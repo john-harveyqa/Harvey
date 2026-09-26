@@ -1,10 +1,9 @@
-import { execFile, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CORPUS_DRIFT_RUNTIME_ROOTS,
@@ -15,10 +14,86 @@ import {
 const CLI = fileURLToPath(new URL("./corpus-drift-relevance.ts", import.meta.url));
 const TSX = createRequire(import.meta.url).resolve("tsx");
 const disposable: string[] = [];
-const execFileAsync = promisify(execFile);
 
-async function git(root: string, args: string[]): Promise<string> {
-  return (await execFileAsync("git", ["-C", root, ...args], { encoding: "utf8" })).stdout.trim();
+const MAX_BUFFER_BYTES = 1024 * 1024;
+type CliRun = { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; firstByteAtNs?: bigint; error?: NodeJS.ErrnoException };
+
+function runCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<CliRun> {
+  return new Promise((resolveRun) => {
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let bytes = 0;
+    let overflow = false;
+    let finished = false;
+    let exited = false;
+    let launchError: NodeJS.ErrnoException | undefined;
+    let firstByteAtNs: bigint | undefined;
+    let forceKill: ReturnType<typeof setTimeout> | undefined;
+    const finish = (status: number | null, signal: NodeJS.Signals | null, error?: NodeJS.ErrnoException) => {
+      if (finished) return;
+      finished = true;
+      if (forceKill) clearTimeout(forceKill);
+      resolveRun({ status, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), firstByteAtNs, error });
+    };
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const collect = (output: Buffer[], chunk: Buffer) => {
+      firstByteAtNs ??= process.hrtime.bigint();
+      if (overflow) return;
+      const remaining = MAX_BUFFER_BYTES - bytes;
+      if (chunk.length <= remaining) {
+        output.push(chunk);
+        bytes += chunk.length;
+        return;
+      }
+      if (remaining > 0) output.push(chunk.subarray(0, remaining));
+      bytes = MAX_BUFFER_BYTES;
+      overflow = true;
+      child.kill("SIGTERM");
+      if (exited) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      } else forceKill = setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, 500);
+    };
+    child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
+    child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      launchError = error;
+      if (child.pid === undefined) finish(null, null, error);
+    });
+    child.once("exit", () => {
+      exited = true;
+      if (overflow) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    });
+    child.once("close", (status, signal) => {
+      if (!overflow) return finish(status, signal, launchError);
+      const error = Object.assign(new Error(`stdout and stderr exceeded ${MAX_BUFFER_BYTES} bytes`), { code: "ENOBUFS", status, signal }) as NodeJS.ErrnoException;
+      finish(status, signal, error);
+    });
+  });
+}
+
+async function expectProcessGone(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`cooperative pipe holder ${pid} did not exit after capture shutdown`);
+}
+
+function throwIfCaptureFailed(result: CliRun): void {
+  if (result.error) throw result.error;
+}
+
+async function git(root: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const result = await runCommand("git", ["-C", root, ...args], root, env);
+  throwIfCaptureFailed(result);
+  if (result.status !== 0 || result.signal !== null) {
+    throw Object.assign(new Error(`git exited ${result.signal ?? result.status}: ${result.stderr}`), { status: result.status, signal: result.signal });
+  }
+  return result.stdout.trim();
 }
 
 function put(root: string, path: string, body: string): void {
@@ -85,15 +160,8 @@ async function run(root: string, base: string): Promise<{ status: number | null;
   writeFileSync(ownershipPath, `${JSON.stringify(defaultCorpusInputOwnership(["fixture"]), null, 2)}\n`);
   let serviced = false;
   const heartbeat = new Promise<void>((resolveHeartbeat) => setImmediate(() => { serviced = true; resolveHeartbeat(); }));
-  const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
-    const child = spawn(process.execPath, ["--import", TSX, CLI, "classify", "--root", root, "--base", base, "--ownership", ownershipPath], {
-      cwd: fileURLToPath(new URL("../..", import.meta.url)), stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "", stderr = "";
-    child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => { stdout += chunk; }); child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-    child.on("error", rejectRun); child.on("close", (status) => resolveRun({ status, stdout, stderr }));
-  });
+  const result = await runCommand(process.execPath, ["--import", TSX, CLI, "classify", "--root", root, "--base", base, "--ownership", ownershipPath], fileURLToPath(new URL("../..", import.meta.url)));
+  throwIfCaptureFailed(result);
   expect(serviced, "corpus relevance child work must service the Vitest worker event loop").toBe(true);
   await heartbeat;
   return {
@@ -109,6 +177,38 @@ afterEach(() => {
 });
 
 describe("corpus-drift-relevance CLI", () => {
+  it("bounds combined CLI output and preserves a zero-exit overflow error", async () => {
+    const script = 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);';
+    const result = await runCommand(process.execPath, ["--eval", script], process.cwd());
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS", status: 0, signal: null } });
+    expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(MAX_BUFFER_BYTES);
+    expect(result.stdout).not.toHaveLength(0);
+    expect(result.stderr).not.toHaveLength(0);
+  });
+
+  it("closes inherited pipes after the overflowed wrapper exits so a cooperative pipe holder exits", async () => {
+    const descendant = 'process.stdout.on("error", () => process.exit(0)); process.stderr.on("error", () => process.exit(0)); setInterval(() => { process.stdout.write("d"); process.stderr.write("d"); }, 10); setTimeout(() => process.exit(0), 1000);';
+    const wrapper = `const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["--eval", ${JSON.stringify(descendant)}], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write("DESCENDANT=" + child.pid + "\\n"); process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);`;
+    const result = await runCommand(process.execPath, ["--eval", wrapper], process.cwd());
+    expect(Number(process.hrtime.bigint() - result.firstByteAtNs!) / 1e6).toBeLessThan(750);
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS", status: 0, signal: null } });
+    const pid = Number(/DESCENDANT=(\d+)/.exec(result.stdout)?.[1]);
+    expect(pid).toBeGreaterThan(0);
+    await expectProcessGone(pid);
+  });
+
+  it("keeps the asynchronous Git adapter fail-closed on combined overflow", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-corpus-relevance-git-overflow-"));
+    disposable.push(root);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    const fakeGit = join(bin, "git");
+    writeFileSync(fakeGit, `#!${process.execPath}\nprocess.on("SIGTERM", () => process.exit(0));\nsetTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30);\nsetTimeout(() => process.exit(2), 2000);\n`);
+    chmodSync(fakeGit, 0o755);
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` };
+    await expect(git(root, ["status"], env)).rejects.toMatchObject({ code: "ENOBUFS", status: 0, signal: null });
+  });
+
   it("loads sync-stdio before every other import", () => {
     expect(readFileSync(CLI, "utf8").split("\n")[0]).toBe('import "./sync-stdio.js";');
   });
@@ -135,13 +235,8 @@ describe("corpus-drift-relevance CLI", () => {
         registryFile: "src/scan/mechanical-dependency-registry.ts",
       }],
     }, null, 2)}\n`);
-    const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
-      const child = spawn(process.execPath, ["--import", TSX, CLI, "ownership", "--mechanical-ownership", mechanical, "--out", out], { cwd: repository.root, stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "", stderr = "";
-      child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => { stdout += chunk; }); child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-      child.on("error", rejectRun); child.on("close", (status) => resolveRun({ status, stdout, stderr }));
-    });
+    const result = await runCommand(process.execPath, ["--import", TSX, CLI, "ownership", "--mechanical-ownership", mechanical, "--out", out], repository.root);
+    throwIfCaptureFailed(result);
     expect(result.status).toBe(0);
     const generated = JSON.parse(readFileSync(out, "utf8")) as ReturnType<typeof defaultCorpusInputOwnership>;
     expect(generated.schema).toBe(1);
@@ -160,13 +255,11 @@ describe("corpus-drift-relevance CLI", () => {
     const outputs = mkdtempSync(join(tmpdir(), "harvey-corpus-shipping-ownership-"));
     disposable.push(outputs);
     const out = join(outputs, "ownership.json");
-    const invoke = () => new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
-      const child = spawn(process.execPath, ["--import", TSX, CLI, "ownership", "--out", out], { cwd: repository.root, stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "", stderr = "";
-      child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => { stdout += chunk; }); child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-      child.on("error", rejectRun); child.on("close", (status) => resolveRun({ status, stdout, stderr }));
-    });
+    const invoke = async () => {
+      const result = await runCommand(process.execPath, ["--import", TSX, CLI, "ownership", "--out", out], repository.root);
+      throwIfCaptureFailed(result);
+      return result;
+    };
 
     const generatedResult = await invoke();
     expect(generatedResult.status).toBe(0);
@@ -216,13 +309,8 @@ describe("corpus-drift-relevance CLI", () => {
   });
 
   it("rejects malformed invocation instead of guessing a Git range", async () => {
-    const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
-      const child = spawn(process.execPath, ["--import", TSX, CLI, "classify", "--head", "HEAD"], { cwd: fileURLToPath(new URL("../..", import.meta.url)), stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "", stderr = "";
-      child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => { stdout += chunk; }); child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-      child.on("error", rejectRun); child.on("close", (status) => resolveRun({ status, stdout, stderr }));
-    });
+    const result = await runCommand(process.execPath, ["--import", TSX, CLI, "classify", "--head", "HEAD"], fileURLToPath(new URL("../..", import.meta.url)));
+    throwIfCaptureFailed(result);
     expect(result.status).toBe(2);
     expect(result.stderr).toMatch(/requires --base.*--ownership/);
   });

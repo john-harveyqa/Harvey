@@ -308,6 +308,186 @@ describe("schema-v3 route graph", () => {
     expect(discoverEffectivenessRouteGraph(root, [implementation]).routes).toEqual([]);
   });
 
+  it("attributes native execution through an anonymous Promise executor to its nearest named callable", () => {
+    const root = fixture("export {};\n");
+    symlinkSync(join(process.cwd(), "node_modules"), join(root, "node_modules"), "dir");
+    mkdirSync(join(root, "src", "cli"));
+    writeFileSync(join(root, "src", "child.ts"), 'import { produce } from "./producer.js"; produce();\n');
+    const runner = (invokeOwned = true): string => `import { execFileSync } from "node:child_process";
+export function executeChild(command: string, args: string[]) {
+  return new Promise((resolve) => { resolve(execFileSync(command, args)); });
+}
+export async function probeExec(command: string, args: string[]) {
+  ${invokeOwned ? "return executeChild(command, args);" : "return [];"}
+}
+export function unrelatedOuter(command: string, args: string[]) {
+  const neverCalled = () => execFileSync(command, args);
+  void neverCalled;
+}
+`;
+    writeFileSync(join(root, "src", "runner.ts"), runner());
+    writeFileSync(join(root, "src", "cli", "run-audit.ts"), 'import { probeExec, unrelatedOuter } from "../runner.js"; probeExec("node", ["src/child.ts"]); unrelatedOuter("node", ["src/child.ts"]);\n');
+
+    const live = discoverEffectivenessRouteGraph(root, [implementation]);
+    expect(live.calls.map((call) => call.id)).toContain("command:src/cli/run-audit.ts->src/child.ts");
+    expect(live.routes).toEqual([
+      expect.objectContaining({
+        producerId: "one",
+        rootId: "src/cli/run-audit.ts",
+        callReceiptIds: expect.arrayContaining([
+          "command:src/cli/run-audit.ts->src/child.ts",
+          "call:src/child.ts->src/producer.ts#produce",
+        ]),
+      }),
+    ]);
+
+    // The native call remains in a defined-but-never-called nested function, but removing the
+    // executeChild edge from probeExec must physically break the shipping command route.
+    writeFileSync(join(root, "src", "runner.ts"), runner(false));
+    expect(discoverEffectivenessRouteGraph(root, [implementation]).routes).toEqual([]);
+  });
+
+  const anonymousOwnerCases = [
+    {
+      name: "intrinsic Promise executor",
+      executed: true,
+      source: 'export function runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "nested intrinsic Promise executors",
+      executed: true,
+      source: 'export function runner(command: string, args: string[]) { return new Promise((resolve) => new Promise((inner) => inner(execFileSync(command, args))).then(resolve)); }',
+    },
+    {
+      name: "direct IIFE",
+      executed: true,
+      source: 'export function runner(command: string, args: string[]) { return (() => execFileSync(command, args))(); }',
+    },
+    {
+      name: "renamed forwarded arguments",
+      executed: true,
+      source: 'export function runner(cmd: string, argv: string[]) { return new Promise((resolve) => resolve(execFileSync(cmd, argv))); }',
+    },
+    {
+      name: "returned callback",
+      executed: false,
+      source: 'export function runner(command: string, args: string[]) { return () => execFileSync(command, args); }',
+    },
+    {
+      name: "ignored callback",
+      executed: false,
+      source: 'function ignore(_callback: () => unknown) {} export function runner(command: string, args: string[]) { ignore(() => execFileSync(command, args)); }',
+    },
+    {
+      name: "local shadowed Promise",
+      executed: false,
+      source: 'export function runner(command: string, args: string[]) { class Promise { constructor(_callback: unknown) {} } return new Promise((resolve: (value: unknown) => void) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "parameter shadowed Promise",
+      executed: false,
+      source: 'class Deferred { constructor(_callback: unknown) {} } export function runner(command: string, args: string[], Promise = Deferred) { return new Promise((resolve: (value: unknown) => void) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "import shadowed Promise",
+      executed: false,
+      extra: { "src/lazy-promise.ts": "export class Promise { constructor(_callback: unknown) {} }\n" },
+      source: 'import { Promise } from "./lazy-promise.ts"; export function runner(command: string, args: string[]) { return new Promise((resolve: (value: unknown) => void) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "returned generator callback",
+      executed: false,
+      source: 'export function runner(command: string, args: string[]) { return function* () { execFileSync(command, args); }; }',
+    },
+    {
+      name: "empty map callback",
+      executed: false,
+      source: 'export function runner(command: string, args: string[]) { return [].map(() => execFileSync(command, args)); }',
+    },
+    {
+      name: "unresolved then callback",
+      executed: false,
+      source: 'export function runner(command: string, args: string[]) { return new Promise(() => {}).then(() => execFileSync(command, args)); }',
+    },
+    {
+      name: "intrinsic Promise generator executor",
+      executed: false,
+      source: 'export function runner(command: string, args: string[]) { return new Promise(function* () { execFileSync(command, args); }); }',
+    },
+    {
+      name: "intrinsic Promise async-generator executor",
+      executed: false,
+      source: 'export function runner(command: string, args: string[]) { return new Promise(async function* () { execFileSync(command, args); }); }',
+    },
+    {
+      name: "named generator wrapping an intrinsic Promise executor",
+      executed: false,
+      source: 'export function* runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "named async generator wrapping an intrinsic Promise executor",
+      executed: false,
+      source: 'export async function* runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "direct IIFE inside a named generator",
+      executed: false,
+      source: 'export function* runner(command: string, args: string[]) { return (() => execFileSync(command, args))(); }',
+    },
+    {
+      name: "visibly reassigned global Promise constructor",
+      executed: false,
+      source: 'globalThis.Promise = class { constructor(_callback: unknown) {} } as any; export function runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "visibly reassigned computed global Promise constructor",
+      executed: false,
+      source: 'globalThis["Promise"] = class { constructor(_callback: unknown) {} } as any; export function runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "visibly reassigned template-key global Promise constructor",
+      executed: false,
+      source: 'globalThis[`Promise`] = class { constructor(_callback: unknown) {} } as any; export function runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "visibly reassigned bare intrinsic Promise constructor",
+      executed: false,
+      source: 'Promise = class { constructor(_callback: unknown) {} } as any; export function runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "shadowed globalThis Promise property",
+      executed: true,
+      source: 'const globalThis = { Promise }; globalThis.Promise = class { constructor(_callback: unknown) {} } as any; export function runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "unrelated object Promise property",
+      executed: true,
+      source: 'const object = { Promise }; object.Promise = class { constructor(_callback: unknown) {} } as any; export function runner(command: string, args: string[]) { return new Promise((resolve) => resolve(execFileSync(command, args))); }',
+    },
+    {
+      name: "callback returned by an intrinsic Promise executor",
+      executed: false,
+      source: 'export function runner(command: string, args: string[]) { return new Promise((resolve) => resolve(() => execFileSync(command, args))); }',
+    },
+  ];
+
+  it.each(anonymousOwnerCases)("requires proven invocation semantics for a $name", ({ source, extra, executed }) => {
+    const root = fixture("export {};\n");
+    mkdirSync(join(root, "src", "cli"));
+    writeFileSync(join(root, "src", "producer.ts"), "export function produce() { return []; }\n");
+    writeFileSync(join(root, "src", "child.ts"), 'import { produce } from "./producer.ts"; produce(); console.log("PRODUCER_EXECUTED");\n');
+    writeFileSync(join(root, "src", "runner.ts"), `import { execFileSync } from "node:child_process"; ${source}\n`);
+    for (const [path, body] of Object.entries(extra ?? {})) {
+      writeFileSync(join(root, path), body);
+    }
+    writeFileSync(join(root, "src", "cli", "run-audit.ts"), 'import { runner } from "../runner.ts"; Promise.resolve(runner("node", ["src/child.ts"])).then((value) => console.log(String(value)));\n');
+
+    expect(runNode(root, ["src/cli/run-audit.ts"]).executed).toBe(executed);
+    const graph = discoverEffectivenessRouteGraph(root, [implementation]);
+    expect(graph.routes).toHaveLength(executed ? 1 : 0);
+    expect(graph.calls.filter((call) => call.id === "command:src/cli/run-audit.ts->src/child.ts")).toHaveLength(executed ? 1 : 0);
+  });
+
   const transparentWrappers = [
     { name: "parenthesized", wrap: (body: string) => `(${body})` },
     { name: "as expression", wrap: (body: string) => `(${body}) as Context["exec"]` },

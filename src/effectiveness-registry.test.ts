@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { AUDIT_MODULES } from "./audit-coverage.js";
 import { serializeEffectivenessInventory } from "./effectiveness-registry.js";
 import { ValidationWorker, type PendingValidation } from "./__fixtures__/effectiveness-delivery/validation-worker.mjs";
 import type { ScoredGate } from "./scored-gates.js";
@@ -18,9 +19,13 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // Binds the semantic producer/family/venue inventory, including OSV selected-input
 // assessment routes and the aggregate calibration disclosure positive (#2033),
 // plus the scheduled venue times (#2002).
-const EXPECTED_INVENTORY_SHA = "403d4c23b111fc6d20dd8883614aa768982e235b3b288e79a0b730e6ec1e0cd0";
+const EXPECTED_INVENTORY_SHA = "556d65d939bb6ecda4449b10e7f2b9bfeb2ac3deed0a1700620f1f729b194e3f";
 const CENSUS_SLICE_MS = 10_000;
-const CENSUS_SLICE_COUNT = 8;
+// Both input orders build and validate the complete source graph before emitting JSON.
+// Match the default census's finite 180s window (#2218), while preserving the
+// independent cold-validation budget and bounded 10s yields.
+const CENSUS_SLICE_COUNT = 18;
+const COLD_SOURCE_SLICE_COUNT = 8;
 const PARENT_INVENTORY_GETTER = ["get", "Effectiveness", "Inventory"].join("");
 
 type ManagedChild = {
@@ -32,9 +37,16 @@ type ManagedChild = {
   error: Error | undefined;
   stdout: string;
   stderr: string;
+  startedAt: number;
+  firstByteAt?: number;
+  exitedAt?: number;
+  closedAt?: number;
+  heartbeatTicks: number;
+  heartbeatTicksAtClose?: number;
 };
 
 function startManagedChild(command: string, args: readonly string[]): ManagedChild {
+  const startedAt = Date.now();
   const child = spawn(command, [...args], {
     cwd: REPO_ROOT,
     stdio: ["ignore", "pipe", "pipe"],
@@ -49,22 +61,32 @@ function startManagedChild(command: string, args: readonly string[]): ManagedChi
     error: undefined,
     stdout: "",
     stderr: "",
+    startedAt,
+    heartbeatTicks: 0,
   };
+  const heartbeat = setInterval(() => { run.heartbeatTicks++; }, 100);
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => { run.stdout += chunk; });
+  child.stdout.on("data", (chunk: string) => { run.firstByteAt ??= Date.now(); run.stdout += chunk; });
   child.stderr.on("data", (chunk: string) => { run.stderr += chunk; });
+  child.once("exit", () => { run.exitedAt = Date.now(); });
   child.once("error", (error) => {
     run.error = error;
     if (child.pid === undefined) {
+      clearInterval(heartbeat);
       run.closed = true;
+      run.closedAt = Date.now();
+      run.heartbeatTicksAtClose = run.heartbeatTicks;
       resolveClose();
     }
   });
   child.once("close", (code, signal) => {
+    clearInterval(heartbeat);
     run.closed = true;
     run.code = code;
     run.signal = signal;
+    run.closedAt = Date.now();
+    run.heartbeatTicksAtClose = run.heartbeatTicks;
     resolveClose();
   });
   return run;
@@ -76,8 +98,13 @@ function delay(ms: number): Promise<void> {
 
 async function waitForClose(run: ManagedChild, ms: number): Promise<boolean> {
   if (run.closed) return true;
-  await Promise.race([run.close, delay(ms)]);
-  return run.closed;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([run.close, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+    return run.closed;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function terminateAndReap(run: ManagedChild): Promise<void> {
@@ -91,7 +118,12 @@ async function terminateAndReap(run: ManagedChild): Promise<void> {
 }
 
 async function waitForCensusSlice(run: ManagedChild): Promise<void> {
+  const startedAt = Date.now();
+  const beforeTicks = run.heartbeatTicks;
   await waitForClose(run, CENSUS_SLICE_MS);
+  if (Date.now() - startedAt >= 1_000 && run.heartbeatTicks === beforeTicks) {
+    throw new Error("parent event loop did not service a heartbeat while the census child ran");
+  }
   if (run.error !== undefined && !run.closed) {
     await terminateAndReap(run);
     throw run.error;
@@ -99,6 +131,19 @@ async function waitForCensusSlice(run: ManagedChild): Promise<void> {
   if (run.closed && (run.error !== undefined || run.code !== 0)) {
     throw new Error(`detector-census exited ${run.code ?? run.signal ?? "before-spawn"}: ${run.error?.message ?? run.stderr}`);
   }
+}
+
+async function assertCensusCompleted(run: ManagedChild, remainingMs: number): Promise<void> {
+  if (!run.closed && !(await waitForClose(run, remainingMs))) {
+    await terminateAndReap(run);
+    throw new Error(`reversed detector-census exceeded ${remainingMs}ms remaining bounded window: ${Date.now() - run.startedAt}ms elapsed, ${run.stdout.length} stdout characters, ${run.heartbeatTicksAtClose} parent heartbeat ticks; stderr: ${run.stderr}`);
+  }
+  await waitForCensusSlice(run);
+}
+
+function canonicalCensusOutput(run: ManagedChild): string {
+  if (!run.closed || run.code !== 0) throw new Error("reversed detector-census did not close successfully");
+  return serializeEffectivenessInventory(JSON.parse(run.stdout) as EffectivenessInventory);
 }
 
 function deepFreeze<T>(value: T): T {
@@ -143,7 +188,7 @@ function coldSourceValidation(label: string): void {
       if (!validationWorker) throw new Error("source validation child unavailable");
       request = validationWorker.start({ kind: "inventory", inventory: freshInventory() });
     });
-    it.each(Array.from({ length: CENSUS_SLICE_COUNT }, (_, index) => index + 1))(
+    it.each(Array.from({ length: COLD_SOURCE_SLICE_COUNT }, (_, index) => index + 1))(
       "yields while independently deriving cold source evidence (slice %i)",
       async () => { await validationWorker!.waitSlice(request, CENSUS_SLICE_MS); },
     );
@@ -216,13 +261,11 @@ describe("awaited reversed detector-census integration", () => {
 
   it("preserves the exact schema-v3 inventory bytes under reversed inputs", async () => {
     if (censusRun === undefined) throw new Error("reversed detector-census child did not start");
-    if (!censusRun.closed) {
-      await terminateAndReap(censusRun);
-      throw new Error(`reversed detector-census exceeded ${CENSUS_SLICE_COUNT} bounded wait slices`);
-    }
-    await waitForCensusSlice(censusRun);
+    await assertCensusCompleted(censusRun, 0);
+    expect(censusRun.heartbeatTicksAtClose).toBeGreaterThan(0);
+    console.info(`reversed detector-census child ${censusRun.child.pid ?? "no-pid"} on ${process.version}: first byte ${censusRun.firstByteAt! - censusRun.startedAt}ms, exit ${censusRun.exitedAt! - censusRun.startedAt}ms, close ${censusRun.closedAt! - censusRun.startedAt}ms, ${censusRun.heartbeatTicksAtClose} parent heartbeat ticks`);
     const output = censusRun.stdout;
-    const canonical = serializeEffectivenessInventory(JSON.parse(output) as EffectivenessInventory);
+    const canonical = canonicalCensusOutput(censusRun);
     expect(output).toBe(`${canonical}\n`);
     expect(createHash("sha256").update(output).digest("hex")).toBe(EXPECTED_INVENTORY_SHA);
     censusInventory = deepFreeze(JSON.parse(output) as EffectivenessInventory);
@@ -283,6 +326,77 @@ describe("awaited reversed detector-census integration", () => {
       expect(selectHeavyWorkloads(registry, [file]).selected, file).toEqual(expect.arrayContaining([
         "effectiveness-registry", "effectiveness-delivery",
       ]));
+    }
+  });
+
+  it("bounds and reaps a silent child before publishing an inventory fixture", async () => {
+    const run = startManagedChild(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    const pid = run.child.pid;
+    expect(pid).toBeDefined();
+    try {
+      await expect(assertCensusCompleted(run, 150)).rejects.toThrow(/exceeded 150ms remaining bounded window/);
+      expect(run.closed).toBe(true);
+      expect(run.code).not.toBe(0);
+      expect(() => process.kill(pid!, 0)).toThrow();
+      expect(() => canonicalCensusOutput(run)).toThrow("did not close successfully");
+    } finally {
+      if (!run.closed) {
+        run.child.kill("SIGKILL");
+        await waitForClose(run, 5_000);
+      }
+    }
+  });
+
+  it("reaps a child that ignores graceful termination before rejecting its partial output", async () => {
+    const run = startManagedChild(process.execPath, ["-e", "process.on('SIGTERM', () => {}); process.stdout.write('{}'); setInterval(() => {}, 1000)"]);
+    const pid = run.child.pid;
+    expect(pid).toBeDefined();
+    try {
+      for (let attempt = 0; attempt < 100 && run.stdout !== "{}"; attempt++) await delay(20);
+      expect(run.stdout).toBe("{}");
+      expect(() => canonicalCensusOutput(run)).toThrow("did not close successfully");
+      await expect(assertCensusCompleted(run, 150)).rejects.toThrow(/exceeded 150ms remaining bounded window/);
+      expect(run.closed).toBe(true);
+      expect(run.signal).toBe("SIGKILL");
+      expect(() => process.kill(pid!, 0)).toThrow();
+    } finally {
+      if (!run.closed) {
+        run.child.kill("SIGKILL");
+        await waitForClose(run, 5_000);
+      }
+    }
+  });
+
+  it("rejects a nonzero census child and retains its stderr despite plausible output", async () => {
+    const run = startManagedChild(process.execPath, ["-e", "process.stdout.write('{}'); process.stderr.write('census failed'); process.exit(7)"]);
+    try {
+      await expect(waitForCensusSlice(run)).rejects.toThrow(/exited 7: census failed/);
+      expect(run.closed).toBe(true);
+      expect(run.stdout).toBe("{}");
+      expect(() => canonicalCensusOutput(run)).toThrow("did not close successfully");
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  it("rejects a signaled census child even after it emitted plausible JSON", async () => {
+    const run = startManagedChild(process.execPath, ["-e", "process.stdout.write('{}'); process.kill(process.pid, 'SIGTERM')"]);
+    try {
+      await expect(waitForCensusSlice(run)).rejects.toThrow(/exited SIGTERM/);
+      expect(run.stdout).toBe("{}");
+      expect(() => canonicalCensusOutput(run)).toThrow("did not close successfully");
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  it("rejects malformed census JSON after an otherwise successful child exit", async () => {
+    const run = startManagedChild(process.execPath, ["-e", "process.stdout.write('{not-json')"]);
+    try {
+      await waitForCensusSlice(run);
+      expect(() => canonicalCensusOutput(run)).toThrow(SyntaxError);
+    } finally {
+      await terminateAndReap(run);
     }
   });
 
@@ -712,6 +826,30 @@ describe("effectiveness producer inventory (#1910)", () => {
       id: "synthesizer:m2-apply-verify-results",
       populationClass: "synthesizer",
     });
+  });
+
+  it("classifies the calibration failing-direction control without weakening finding discovery", () => {
+    const inventory = freshInventory();
+    const control = producer(inventory, "adapter:calibration-negative-control");
+    expect(control).toMatchObject({
+      populationClass: "adapter",
+      findingFamilies: [],
+    });
+    expect(new Set(control.modules)).toEqual(new Set(AUDIT_MODULES));
+    expect(control.implementations).toEqual([{
+      file: "src/scan/calibration.ts",
+      symbol: "darkenEntry",
+      kind: "adapter",
+    }]);
+    expect(control.routeIds).toEqual([
+      "route:adapter:calibration-negative-control:call:src/cli/validate-calibration.ts->src/scan/calibration.ts#darkenEntry",
+      "route:adapter:calibration-negative-control:call:src/scan/calibration/graduation.ts->src/scan/calibration.ts#darkenEntry",
+    ]);
+    expect(inventory.exemptions.find((row) => row.id === "exemption:not-a-producer:adapter")?.applicableProducerIds)
+      .toContain(control.id);
+    expect(inventory.receipt.unresolvedFindingDispatches).toEqual([]);
+    expect(inventory.summary.adapters).toBeGreaterThan(0);
+    expect(inventory.summary.denominatorConserved).toBe(true);
   });
 
   it("discovers a neutral-name producer through aliases and fails when its real call is deleted", async () => {

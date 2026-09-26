@@ -178,14 +178,14 @@ ${stage === "mutation" ? EXIT_ZERO_OVERFLOW : ""}
     const context: RunContext = {
       targetDir: repo, env: { connected: false, dynamic: false, llm: false }, captureDir: repo,
       exists: existsSync, readFindings: () => [], readArtifact: () => artifact,
-      exec: (_command, args) => args.includes("mutation-scan")
+      exec: async (_command, args) => args.includes("mutation-scan")
         ? { ok: true, output: out }
         : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
     };
     const runners = AUDIT_RUNNERS.map(runner => runner.module === "M8" ? runner : {
-      ...runner, run: () => ({ kind: "not-assessed" as const, reason: "Outside this receipt acceptance fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+      ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this receipt acceptance fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
     });
-    const delivered = runAudit(runners, context);
+    const delivered = await runAudit(runners, context);
     expect(delivered.recorded.find(row => row.module === "M8")).toMatchObject({ status: "partial", reason: expect.stringContaining("output-limit-exceeded") });
     expect(delivered.testQuality).toBeUndefined();
     const meta: ReportMeta = { client: "Synthetic", subtitle: "Receipt acceptance", date: "2026-09-25", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Command receipts", scope: "Synthetic child", methodology: "M8", outOfScope: "Other modules" };

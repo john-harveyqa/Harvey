@@ -21,6 +21,74 @@ const workflow = parse(readFileSync(join(root, ".github/workflows/corpus-drift.y
 const command = workflow.jobs.drift.steps.find(({ name }) => name === "Merge and validate the complete live advisory population")!.run!;
 afterEach(() => directories.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
+const MAX_BUFFER_BYTES = 1024 * 1024;
+type CliRun = { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; firstByteAtNs?: bigint; error?: NodeJS.ErrnoException };
+
+function runCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<CliRun> {
+  return new Promise((resolveRun) => {
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let bytes = 0;
+    let overflow = false;
+    let finished = false;
+    let exited = false;
+    let launchError: NodeJS.ErrnoException | undefined;
+    let firstByteAtNs: bigint | undefined;
+    let forceKill: ReturnType<typeof setTimeout> | undefined;
+    const finish = (status: number | null, signal: NodeJS.Signals | null, error?: NodeJS.ErrnoException) => {
+      if (finished) return;
+      finished = true;
+      if (forceKill) clearTimeout(forceKill);
+      resolveRun({ status, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), firstByteAtNs, error });
+    };
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const collect = (output: Buffer[], chunk: Buffer) => {
+      firstByteAtNs ??= process.hrtime.bigint();
+      if (overflow) return;
+      const remaining = MAX_BUFFER_BYTES - bytes;
+      if (chunk.length <= remaining) {
+        output.push(chunk);
+        bytes += chunk.length;
+        return;
+      }
+      if (remaining > 0) output.push(chunk.subarray(0, remaining));
+      bytes = MAX_BUFFER_BYTES;
+      overflow = true;
+      child.kill("SIGTERM");
+      if (exited) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      } else forceKill = setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, 500);
+    };
+    child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
+    child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      launchError = error;
+      if (child.pid === undefined) finish(null, null, error);
+    });
+    child.once("exit", () => {
+      exited = true;
+      if (overflow) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    });
+    child.once("close", (status, signal) => {
+      if (!overflow) return finish(status, signal, launchError);
+      const error = Object.assign(new Error(`stdout and stderr exceeded ${MAX_BUFFER_BYTES} bytes`), { code: "ENOBUFS", status, signal }) as NodeJS.ErrnoException;
+      finish(status, signal, error);
+    });
+  });
+}
+
+async function expectProcessGone(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`cooperative pipe holder ${pid} did not exit after capture shutdown`);
+}
+
 async function run(mutation: string) {
   const dir = mkdtempSync(join(tmpdir(), "corpus-observation-cli-"));
   directories.push(dir);
@@ -90,15 +158,10 @@ if (files.length !== 6 || files.some((file) => fs.readFileSync(file, "utf8") !==
   parts.forEach((part, index) => writeFileSync(join(partsDir, `corpus-advisory-observation-shard${index + 1}.json`), JSON.stringify(part)));
   let serviced = false;
   const heartbeat = new Promise<void>((resolveHeartbeat) => setImmediate(() => { serviced = true; resolveHeartbeat(); }));
-  const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
-    const child = spawn("bash", ["-c", 'pnpm() { [ "$1" = exec ] && [ "$2" = tsx ] || return 99; shift 2; "$TEST_NODE" --import "$TEST_TSX" "$TEST_SOURCE/$1" "${@:2}"; }\n' + command], {
-      cwd: source, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, TEST_NODE: process.execPath, TEST_TSX: tsxLoader, TEST_SOURCE: root, GITHUB_SHA: provenance.headSha, GITHUB_RUN_ID: provenance.runId, GITHUB_RUN_ATTEMPT: provenance.runAttempt }, stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "", stderr = "";
-    child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => { stdout += chunk; }); child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-    child.on("error", rejectRun); child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+  const result = await runCommand("bash", ["-c", 'pnpm() { [ "$1" = exec ] && [ "$2" = tsx ] || return 99; shift 2; "$TEST_NODE" --import "$TEST_TSX" "$TEST_SOURCE/$1" "${@:2}"; }\n' + command], source, {
+    ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, TEST_NODE: process.execPath, TEST_TSX: tsxLoader, TEST_SOURCE: root, GITHUB_SHA: provenance.headSha, GITHUB_RUN_ID: provenance.runId, GITHUB_RUN_ATTEMPT: provenance.runAttempt,
   });
+  if (result.error) throw result.error;
   expect(serviced, "workflow aggregation child work must service the Vitest worker event loop").toBe(true);
   await heartbeat;
   const path = join(dir, "corpus-advisory-observation.json");
@@ -106,6 +169,26 @@ if (files.length !== 6 || files.some((file) => fs.readFileSync(file, "utf8") !==
 }
 
 describe("shipping live observation aggregation command (#2153)", () => {
+  it("bounds combined workflow output and preserves a zero-exit overflow error", async () => {
+    const script = 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);';
+    const result = await runCommand(process.execPath, ["--eval", script], process.cwd(), process.env);
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS", status: 0, signal: null } });
+    expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(MAX_BUFFER_BYTES);
+    expect(result.stdout).not.toHaveLength(0);
+    expect(result.stderr).not.toHaveLength(0);
+  });
+
+  it("closes inherited pipes after the overflowed wrapper exits so a cooperative pipe holder exits", async () => {
+    const descendant = 'process.stdout.on("error", () => process.exit(0)); process.stderr.on("error", () => process.exit(0)); setInterval(() => { process.stdout.write("d"); process.stderr.write("d"); }, 10); setTimeout(() => process.exit(0), 1000);';
+    const wrapper = `const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["--eval", ${JSON.stringify(descendant)}], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write("DESCENDANT=" + child.pid + "\\n"); process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);`;
+    const result = await runCommand(process.execPath, ["--eval", wrapper], process.cwd(), process.env);
+    expect(Number(process.hrtime.bigint() - result.firstByteAtNs!) / 1e6).toBeLessThan(750);
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS", status: 0, signal: null } });
+    const pid = Number(/DESCENDANT=(\d+)/.exec(result.stdout)?.[1]);
+    expect(pid).toBeGreaterThan(0);
+    await expectProcessGone(pid);
+  });
+
   it("assembles the complete pinned population through the actual workflow command", async () => {
     const { result, parts, artifact } = await run("complete");
     expect(result.status, result.stderr).toBe(0);

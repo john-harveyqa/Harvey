@@ -12,7 +12,7 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // Binds the semantic producer/family/venue inventory, including OSV selected-input
 // assessment routes and the aggregate calibration disclosure positive (#2033),
 // plus the scheduled venue times (#2002).
-const EXPECTED_INVENTORY_SHA = "403d4c23b111fc6d20dd8883614aa768982e235b3b288e79a0b730e6ec1e0cd0";
+const EXPECTED_INVENTORY_SHA = "556d65d939bb6ecda4449b10e7f2b9bfeb2ac3deed0a1700620f1f729b194e3f";
 const CENSUS_SLICE_MS = 10_000;
 // Route discovery is CPU-bound and emits its canonical JSON only when complete. At this
 // revision CI reached the old 80s bound and a complete child took 146s with concurrent

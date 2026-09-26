@@ -330,8 +330,20 @@ function producerPopulation(
     findingFamilies: [family(plant.module, `@conservation-plant:${plant.module}`, plant.taxonomy)],
     deliveryKind: "conservation",
   }));
+  const calibrationControlBindings: ProductionProducerBinding[] = [{
+    id: "adapter:calibration-negative-control",
+    modules: [...AUDIT_MODULES],
+    tiers: ["free"],
+    populationClass: "adapter",
+    implementations: [implementation("src/scan/calibration.ts", "darkenEntry", "adapter")],
+    findingFamilies: [],
+    // darkenEntry removes already-scored findings to prove the recall gate's failing direction.
+    // It neither detects a defect nor creates a finding family, but its Finding[] return makes its
+    // production calibration call deliberately visible to the source-route census.
+    deliveryKind: "semantic-call",
+  }];
   return {
-    bindings: [...auditBindings, ...mechanicalBindings, ...plantBindings].map((binding) => normalizeBinding(binding, readTaxonomies)),
+    bindings: [...auditBindings, ...mechanicalBindings, ...plantBindings, ...calibrationControlBindings].map((binding) => normalizeBinding(binding, readTaxonomies)),
     local,
     auditIds: auditBindings.map((binding) => binding.id).sort(byText),
     mechanicalIds: mechanicalRegistry.map((entry) => `${entry.phase}:${entry.id}`).sort(byText),

@@ -104,6 +104,89 @@ interface PackageManifest {
   readonly scripts?: Readonly<Record<string, string>>;
 }
 
+function intrinsicGlobalThisReference(checker: ts.TypeChecker, expression: ts.Expression): boolean {
+  if (!ts.isIdentifier(expression) || expression.text !== "globalThis") return false;
+  const referenced = canonicalSymbol(checker, checker.getSymbolAtLocation(expression));
+  const intrinsic = canonicalSymbol(checker, checker.resolveName("globalThis", undefined, ts.SymbolFlags.Value, false));
+  return referenced !== undefined && referenced === intrinsic;
+}
+
+const intrinsicPromiseReassignmentCache = new WeakMap<ts.Program, boolean>();
+
+function intrinsicPromiseReassigned(program: ts.Program, checker: ts.TypeChecker, promiseSymbol: ts.Symbol): boolean {
+  const cached = intrinsicPromiseReassignmentCache.get(program);
+  if (cached !== undefined) return cached;
+  const promiseKey = symbolKey(checker, promiseSymbol);
+  for (const source of program.getSourceFiles()) {
+    if (source.isDeclarationFile) continue;
+    let reassigned = false;
+    const visit = (node: ts.Node): void => {
+      if (reassigned) return;
+      if (ts.isBinaryExpression(node)
+        && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+        && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+        const left = transparentExpressionOperand(node.left) ?? node.left;
+        const assignedSymbol = ts.isIdentifier(left)
+          ? canonicalSymbol(checker, checker.getSymbolAtLocation(left))
+          : ts.isPropertyAccessExpression(left)
+            ? canonicalSymbol(checker, checker.getSymbolAtLocation(left.name))
+            : undefined;
+        if (promiseKey && symbolKey(checker, assignedSymbol) === promiseKey) {
+          reassigned = true;
+          return;
+        }
+        if (ts.isPropertyAccessExpression(left)
+          && left.name.text === "Promise"
+          && intrinsicGlobalThisReference(checker, left.expression)) {
+          reassigned = true;
+          return;
+        }
+        if (ts.isElementAccessExpression(left)
+          && left.argumentExpression
+          && ts.isStringLiteralLike(left.argumentExpression)
+          && left.argumentExpression.text === "Promise"
+          && intrinsicGlobalThisReference(checker, left.expression)) {
+          reassigned = true;
+          return;
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    if (reassigned) {
+      intrinsicPromiseReassignmentCache.set(program, true);
+      return true;
+    }
+  }
+  intrinsicPromiseReassignmentCache.set(program, false);
+  return false;
+}
+
+function intrinsicPromiseConstructor(program: ts.Program, checker: ts.TypeChecker, expression: ts.Expression): boolean {
+  const operand = transparentExpressionOperand(expression);
+  if (operand) return intrinsicPromiseConstructor(program, checker, operand);
+  if (!ts.isIdentifier(expression) || expression.text !== "Promise") return false;
+  const symbol = canonicalSymbol(checker, checker.getSymbolAtLocation(expression));
+  return symbol?.declarations?.some((declaration) => program.isSourceFileDefaultLibrary(declaration.getSourceFile())) === true
+    && !intrinsicPromiseReassigned(program, checker, symbol);
+}
+
+/** Anonymous owners execute only when the syntax and callee identity prove invocation. */
+function provenAnonymousInvocation(
+  program: ts.Program,
+  checker: ts.TypeChecker,
+  declaration: ts.FunctionLikeDeclaration,
+  expression: ts.Node,
+): boolean {
+  if (!ts.isArrowFunction(declaration) && !ts.isFunctionExpression(declaration)) return false;
+  if (ts.isFunctionExpression(declaration) && declaration.asteriskToken) return false;
+  const parent = expression.parent;
+  if (ts.isCallExpression(parent) && parent.expression === expression) return true;
+  return ts.isNewExpression(parent)
+    && parent.arguments?.[0] === expression
+    && intrinsicPromiseConstructor(program, checker, parent.expression);
+}
+
 function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker): Set<string> {
   const result = new Set<string>();
   const add = (symbol: ts.Symbol | undefined): boolean => {
@@ -156,9 +239,14 @@ function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker):
           const called = expressionSymbol(checker, node.expression);
           if (has(called)) {
             let functionOwner: ts.Node | undefined = node.parent;
-            while (functionOwner && !ts.isFunctionLike(functionOwner)) functionOwner = functionOwner.parent;
-            if (functionOwner) {
+            while (functionOwner) {
+              while (functionOwner && !ts.isFunctionLike(functionOwner)) functionOwner = functionOwner.parent;
+              if (!functionOwner) break;
               const declaration = functionOwner as ts.FunctionLikeDeclaration;
+              // Calling a generator only constructs its iterator. Nothing in its body executes
+              // until a separately proven iteration step, so neither a direct native call nor an
+              // eager nested owner may make the generator callable an execution symbol.
+              if (declaration.asteriskToken) break;
               let memberExpression: ts.Node = declaration;
               while (memberExpression.parent && transparentExpressionOperand(memberExpression.parent) === memberExpression) {
                 memberExpression = memberExpression.parent;
@@ -180,9 +268,20 @@ function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker):
                   ? declaration
                   : undefined;
               if (property) symbols.push(...objectMemberSymbols(checker, property));
-              for (const named of symbols) {
-                changed = add(named) || changed;
+              // An anonymous owner has no callable identity. Climb only when syntax and callee
+              // provenance prove that owner executes: an IIFE, or the first argument to the
+              // intrinsic Promise constructor. Unknown callbacks and shadowed Promise bindings are
+              // dormant until an independently discovered call proves otherwise.
+              const named = symbols.filter((symbol): symbol is ts.Symbol => symbol !== undefined);
+              if (named.length === 0) {
+                if (!provenAnonymousInvocation(program, checker, declaration, memberExpression)) break;
+                functionOwner = functionOwner.parent;
+                continue;
               }
+              for (const symbol of named) {
+                changed = add(symbol) || changed;
+              }
+              break;
             }
           }
         }

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { validateRestoredSemgrepPackArtifact } from "../corpus-mechanical-readiness.js";
 import { REGISTRY_PACK_FETCH_POLICY, REGISTRY_PACKS } from "../scan/semgrep.js";
@@ -106,29 +106,98 @@ process.stdout.write(JSON.stringify({ errors: [], paths: { scanned: [] }, skippe
   return { bin, state };
 }
 
-function run(dir: string, fixtureRoot: { bin: string; state: string }, mode: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(process.execPath, ["--import", "tsx", CLI, "--dir", dir, "--out", join(dir, "receipt.json")], {
-      cwd: ROOT,
-      env: { ...process.env, PATH: `${fixtureRoot.bin}:${process.env.PATH ?? ""}`, FAKE_CURL_MODE: mode, FAKE_CURL_STATE: fixtureRoot.state },
-      stdio: ["ignore", "pipe", "pipe"],
+const MAX_BUFFER_BYTES = 1024 * 1024;
+type CliRun = { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; firstByteAtNs?: bigint; error?: NodeJS.ErrnoException };
+
+function runCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<CliRun> {
+  return new Promise((resolveRun) => {
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let bytes = 0;
+    let overflow = false;
+    let finished = false;
+    let exited = false;
+    let launchError: NodeJS.ErrnoException | undefined;
+    let firstByteAtNs: bigint | undefined;
+    let forceKill: ReturnType<typeof setTimeout> | undefined;
+    const finish = (status: number | null, signal: NodeJS.Signals | null, error?: NodeJS.ErrnoException) => {
+      if (finished) return;
+      finished = true;
+      if (forceKill) clearTimeout(forceKill);
+      resolveRun({ status, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), firstByteAtNs, error });
+    };
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const collect = (output: Buffer[], chunk: Buffer) => {
+      firstByteAtNs ??= process.hrtime.bigint();
+      if (overflow) return;
+      const remaining = MAX_BUFFER_BYTES - bytes;
+      if (chunk.length <= remaining) {
+        output.push(chunk);
+        bytes += chunk.length;
+        return;
+      }
+      if (remaining > 0) output.push(chunk.subarray(0, remaining));
+      bytes = MAX_BUFFER_BYTES;
+      overflow = true;
+      child.kill("SIGTERM");
+      if (exited) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      } else forceKill = setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, 500);
+    };
+    child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
+    child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      launchError = error;
+      if (child.pid === undefined) finish(null, null, error);
     });
-    let stdout = "", stderr = "";
-    child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => { stdout += chunk; });
-    child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-    child.on("error", rejectRun);
-    child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+    child.once("exit", () => {
+      exited = true;
+      if (overflow) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    });
+    child.once("close", (status, signal) => {
+      if (!overflow) return finish(status, signal, launchError);
+      const error = Object.assign(new Error(`stdout and stderr exceeded ${MAX_BUFFER_BYTES} bytes`), { code: "ENOBUFS", status, signal }) as NodeJS.ErrnoException;
+      finish(status, signal, error);
+    });
   });
 }
 
-async function runResponsive(dir: string, fixtureRoot: { bin: string; state: string }, mode: string) {
-  let serviced = false;
-  const heartbeat = new Promise<void>((resolveHeartbeat) => setImmediate(() => { serviced = true; resolveHeartbeat(); }));
-  const result = await run(dir, fixtureRoot, mode);
-  expect(serviced, "registry CLI child work must service the Vitest worker event loop").toBe(true);
-  await heartbeat;
-  return result;
+async function expectProcessGone(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`cooperative pipe holder ${pid} did not exit after capture shutdown`);
+}
+
+function run(dir: string, fixtureRoot: { bin: string; state: string }, mode: string): Promise<CliRun> {
+  return runCommand(process.execPath, ["--import", "tsx", CLI, "--dir", dir, "--out", join(dir, "receipt.json")], ROOT, {
+    ...process.env,
+    PATH: `${fixtureRoot.bin}:${process.env.PATH ?? ""}`,
+    FAKE_CURL_MODE: mode,
+    FAKE_CURL_STATE: fixtureRoot.state,
+  });
+}
+
+async function runResponsive(dir: string, fixtureRoot: { bin: string; state: string }, mode: string): Promise<CliRun> {
+  let finished = false;
+  let heartbeats = 0;
+  const heartbeat = setInterval(() => { if (!finished) heartbeats += 1; }, 5);
+  try {
+    const result = await run(dir, fixtureRoot, mode);
+    if (result.error) throw result.error;
+    finished = true;
+    // Sampling ends before the assertion to exclude timer work after child completion.
+    expect(heartbeats, "registry CLI child work must service the Vitest worker event loop").toBeGreaterThan(0);
+    return result;
+  } finally {
+    finished = true;
+    clearInterval(heartbeat);
+  }
 }
 
 function attempts(state: string, pack: string): number {
@@ -147,6 +216,51 @@ function validate(dir: string, fixtureRoot: { bin: string; state: string }) {
 }
 
 describe("current Semgrep registry materialization transport (#2171)", () => {
+  it("closes inherited pipes after the overflowed wrapper exits so a cooperative pipe holder exits", async () => {
+    const descendant = 'process.stdout.on("error", () => process.exit(0)); process.stderr.on("error", () => process.exit(0)); setInterval(() => { process.stdout.write("d"); process.stderr.write("d"); }, 10); setTimeout(() => process.exit(0), 1000);';
+    const wrapper = `const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["--eval", ${JSON.stringify(descendant)}], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write("DESCENDANT=" + child.pid + "\\n"); process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);`;
+    const result = await runCommand(process.execPath, ["--eval", wrapper], ROOT, process.env);
+    expect(Number(process.hrtime.bigint() - result.firstByteAtNs!) / 1e6).toBeLessThan(750);
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS", status: 0, signal: null } });
+    const pid = Number(/DESCENDANT=(\d+)/.exec(result.stdout)?.[1]);
+    expect(pid).toBeGreaterThan(0);
+    await expectProcessGone(pid);
+  });
+
+  it("rejects zero-exit overflow through the actual responsive registry CLI consumer", async () => {
+    const root = temporary("harvey-registry-responsive-overflow-");
+    const preload = join(root, "overflow.mjs");
+    // The async preload supplies real CLI-child output before the command starts its registry work.
+    writeFileSync(preload, `process.on("SIGTERM", () => process.exit(0));
+setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30);
+setTimeout(() => process.exit(2), 2000);
+await new Promise(() => {});
+`);
+    const originalNodeOptions = process.env.NODE_OPTIONS;
+    try {
+      process.env.NODE_OPTIONS = `${originalNodeOptions ?? ""} --import=${pathToFileURL(preload).href}`.trim();
+      await expect(runResponsive(join(root, "output"), fixture(), "transient-403")).rejects.toMatchObject({ code: "ENOBUFS" });
+    } finally {
+      if (originalNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = originalNodeOptions;
+    }
+  });
+
+  it("retains the actual zero-exit close state and overflow error after a termination handler", async () => {
+    const script = 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);';
+    const result = await runCommand(process.execPath, ["--eval", script], ROOT, process.env);
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS" } });
+    expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(MAX_BUFFER_BYTES);
+  });
+
+  it("caps combined local-child stdout and stderr at the former 1 MiB synchronous limit", async () => {
+    const result = await runCommand(process.execPath, ["--eval", 'process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); setTimeout(() => process.exit(0), 1000);'], ROOT, process.env);
+    expect(result).toMatchObject({ status: null, signal: "SIGTERM", error: { code: "ENOBUFS" } });
+    expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(MAX_BUFFER_BYTES);
+    expect(result.stdout).not.toHaveLength(0);
+    expect(result.stderr).not.toHaveLength(0);
+  });
+
   it("keeps the six-pack retry budget within the prior six times 60 second bound", () => {
     expect(REGISTRY_PACK_FETCH_POLICY.perPackBudgetMs).toBe(60_000);
     expect(REGISTRY_PACK_FETCH_POLICY.perPackBudgetMs * REGISTRY_PACKS.length).toBe(360_000);

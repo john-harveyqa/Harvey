@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { EXTERNAL_CORPUS } from "../scan/external-corpus.js";
 import { M8_CORPUS_CONFIGS } from "../scan/m8-corpus.js";
@@ -14,25 +15,93 @@ const plan = buildM8CorpusPlan(EXTERNAL_CORPUS, M8_CORPUS_CONFIGS);
 const cli = join(import.meta.dirname, "corpus-m8.ts");
 const tsxLoader = createRequire(import.meta.url).resolve("tsx");
 
-function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(process.execPath, ["--import", tsxLoader, cli, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "", stderr = "";
-    child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => { stdout += chunk; });
-    child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-    child.on("error", rejectRun);
-    child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+const MAX_BUFFER_BYTES = 1024 * 1024;
+type CliRun = { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; firstByteAtNs?: bigint; error?: NodeJS.ErrnoException };
+
+function runCommand(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<CliRun> {
+  return new Promise((resolveRun) => {
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let bytes = 0;
+    let overflow = false;
+    let finished = false;
+    let exited = false;
+    let launchError: NodeJS.ErrnoException | undefined;
+    let firstByteAtNs: bigint | undefined;
+    let forceKill: ReturnType<typeof setTimeout> | undefined;
+    const finish = (status: number | null, signal: NodeJS.Signals | null, error?: NodeJS.ErrnoException) => {
+      if (finished) return;
+      finished = true;
+      if (forceKill) clearTimeout(forceKill);
+      resolveRun({ status, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), firstByteAtNs, error });
+    };
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const collect = (output: Buffer[], chunk: Buffer) => {
+      firstByteAtNs ??= process.hrtime.bigint();
+      if (overflow) return;
+      const remaining = MAX_BUFFER_BYTES - bytes;
+      if (chunk.length <= remaining) {
+        output.push(chunk);
+        bytes += chunk.length;
+        return;
+      }
+      if (remaining > 0) output.push(chunk.subarray(0, remaining));
+      bytes = MAX_BUFFER_BYTES;
+      overflow = true;
+      child.kill("SIGTERM");
+      if (exited) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      } else forceKill = setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, 500);
+    };
+    child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
+    child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      launchError = error;
+      if (child.pid === undefined) finish(null, null, error);
+    });
+    child.once("exit", () => {
+      exited = true;
+      if (overflow) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    });
+    child.once("close", (status, signal) => {
+      if (!overflow) return finish(status, signal, launchError);
+      const error = Object.assign(new Error(`stdout and stderr exceeded ${MAX_BUFFER_BYTES} bytes`), { code: "ENOBUFS", status, signal }) as NodeJS.ErrnoException;
+      finish(status, signal, error);
+    });
   });
 }
 
-async function runCliResponsive(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
-  let serviced = false;
-  const heartbeat = new Promise<void>((resolveHeartbeat) => setImmediate(() => { serviced = true; resolveHeartbeat(); }));
-  const result = await runCli(args, cwd, env);
-  expect(serviced, "M8 corpus CLI child work must service the Vitest worker event loop").toBe(true);
-  await heartbeat;
-  return result;
+async function expectProcessGone(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`cooperative pipe holder ${pid} did not exit after capture shutdown`);
+}
+
+function runCli(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<CliRun> {
+  return runCommand(process.execPath, ["--import", tsxLoader, cli, ...args], cwd, env);
+}
+
+async function runCliResponsive(args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<CliRun> {
+  let finished = false;
+  let heartbeats = 0;
+  const heartbeat = setInterval(() => { if (!finished) heartbeats += 1; }, 5);
+  try {
+    const result = await runCli(args, cwd, env);
+    if (result.error) throw result.error;
+    finished = true;
+    // This interval runs during the actual CLI child. A synchronous helper blocks it until close.
+    expect(heartbeats, "M8 corpus CLI child work must service the Vitest worker event loop").toBeGreaterThan(0);
+    return result;
+  } finally {
+    finished = true;
+    clearInterval(heartbeat);
+  }
 }
 
 function writePassingPeerArtifacts(artifacts: string, except: string): void {
@@ -48,8 +117,48 @@ function writePassingPeerArtifacts(artifacts: string, except: string): void {
 }
 
 describe("M8 target failure evidence (#2057)", () => {
+  it("retains the actual zero-exit close state and overflow error after a termination handler", async () => {
+    const script = 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);';
+    const result = await runCommand(process.execPath, ["--eval", script], process.cwd(), process.env);
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS" } });
+    expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(MAX_BUFFER_BYTES);
+  });
+
+  it("caps combined local-child stdout and stderr at the former 1 MiB synchronous limit", async () => {
+    const result = await runCommand(process.execPath, ["--eval", 'process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); setTimeout(() => process.exit(0), 1000);'], process.cwd(), process.env);
+    expect(result).toMatchObject({ status: null, signal: "SIGTERM", error: { code: "ENOBUFS" } });
+    expect(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)).toBeLessThanOrEqual(MAX_BUFFER_BYTES);
+    expect(result.stdout).not.toHaveLength(0);
+    expect(result.stderr).not.toHaveLength(0);
+  });
+
   const dirs: string[] = [];
   afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+  it("closes inherited pipes after the overflowed wrapper exits so a cooperative pipe holder exits", async () => {
+    const descendant = 'process.stdout.on("error", () => process.exit(0)); process.stderr.on("error", () => process.exit(0)); setInterval(() => { process.stdout.write("d"); process.stderr.write("d"); }, 10); setTimeout(() => process.exit(0), 1000);';
+    const wrapper = `const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["--eval", ${JSON.stringify(descendant)}], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write("DESCENDANT=" + child.pid + "\\n"); process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);`;
+    const result = await runCommand(process.execPath, ["--eval", wrapper], process.cwd(), process.env);
+    expect(Number(process.hrtime.bigint() - result.firstByteAtNs!) / 1e6).toBeLessThan(750);
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS", status: 0, signal: null } });
+    const pid = Number(/DESCENDANT=(\d+)/.exec(result.stdout)?.[1]);
+    expect(pid).toBeGreaterThan(0);
+    await expectProcessGone(pid);
+  });
+
+  it("rejects zero-exit overflow through the actual responsive M8 CLI consumer", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-m8-responsive-overflow-"));
+    dirs.push(root);
+    const preload = join(root, "overflow.mjs");
+    // The async preload supplies real CLI-child output before any corpus target can run.
+    writeFileSync(preload, `process.on("SIGTERM", () => process.exit(0));
+setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30);
+setTimeout(() => process.exit(2), 2000);
+await new Promise(() => {});
+`);
+    const env = { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}`.trim() };
+    await expect(runCliResponsive(["plan", "--github-output", join(root, "output.txt")], root, env)).rejects.toMatchObject({ code: "ENOBUFS" });
+  });
 
   it.each(["separate streams", "multiline preparation detail"])("retains bounded, redacted %s through target and aggregate artifacts", async (shape) => {
     const root = mkdtempSync(join(tmpdir(), "harvey-m8-wrapper-"));

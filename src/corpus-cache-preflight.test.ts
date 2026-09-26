@@ -506,7 +506,10 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(qualityKeys).toHaveLength(2);
     const scoped = artifacts(cache).find(({ value }) => value.schema === 2 && value.scanner === "quality-scan" && String(value.key).startsWith(qualityKeys[1]!))!;
     rmSync(scoped.path);
-    const result = await invoke(cache, ["--force-cold-cache"]);
+    // This assertion concerns fixture-later's root and nested quality consumers. Selecting that
+    // target retains both real preparation boundaries without spending this test's budget on the
+    // independent fixture-first scan that the population-wide tests already cover.
+    const result = await invoke(cache, ["--force-cold-cache", "--target", "fixture-later"]);
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain('corpus-scanner:quality-scan {"root":"nested","install":true}: incompatible:');
     expect(result.output).toContain("identity.externalInputs.targetConfig");

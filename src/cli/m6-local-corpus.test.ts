@@ -2,12 +2,11 @@
 // files and Git history are deliberately real; a mocked clone or copied selector could prove a
 // helper while leaving the shipped CLI's denominator unchanged.
 
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -17,7 +16,9 @@ const suffixes = ["ts", "tsx", "jsx", "mjs", "js", "cjs", "mts", "cts"];
 const dirs: string[] = [];
 const positive = "const uniq = arr.filter((v, i, a) => a.indexOf(v) === i);\n";
 const generatedPositive = `${positive}${"x".repeat(1_200)}\n`;
-const execFileAsync = promisify(execFile);
+
+const MAX_BUFFER_BYTES = 1024 * 1024;
+type CliRun = { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; firstByteAtNs?: bigint; error?: NodeJS.ErrnoException };
 
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
@@ -37,13 +38,87 @@ function makeSourceTree(): string {
   return root;
 }
 
-function run(cli: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolveRun, rejectRun) => {
+function runCaptured(cli: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<CliRun> {
+  return new Promise((resolveRun) => {
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let bytes = 0;
+    let overflow = false;
+    let finished = false;
+    let exited = false;
+    let launchError: NodeJS.ErrnoException | undefined;
+    let firstByteAtNs: bigint | undefined;
+    let forceKill: ReturnType<typeof setTimeout> | undefined;
+    const finish = (status: number | null, signal: NodeJS.Signals | null, error?: NodeJS.ErrnoException) => {
+      if (finished) return;
+      finished = true;
+      if (forceKill) clearTimeout(forceKill);
+      resolveRun({ status, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), firstByteAtNs, error });
+    };
     const child = spawn(process.execPath, ["--import", "tsx", cli, ...args], { cwd: REPO_ROOT, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "", stderr = "";
-    child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => { stdout += chunk; }); child.stderr.on("data", (chunk: string) => { stderr += chunk; });
-    child.on("error", rejectRun); child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+    const collect = (output: Buffer[], chunk: Buffer) => {
+      firstByteAtNs ??= process.hrtime.bigint();
+      if (overflow) return;
+      const remaining = MAX_BUFFER_BYTES - bytes;
+      if (chunk.length <= remaining) {
+        output.push(chunk);
+        bytes += chunk.length;
+        return;
+      }
+      if (remaining > 0) output.push(chunk.subarray(0, remaining));
+      bytes = MAX_BUFFER_BYTES;
+      overflow = true;
+      child.kill("SIGTERM");
+      if (exited) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      } else forceKill = setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, 500);
+    };
+    child.stdout.on("data", (chunk: Buffer) => collect(stdout, chunk));
+    child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      launchError = error;
+      if (child.pid === undefined) finish(null, null, error);
+    });
+    child.once("exit", () => {
+      exited = true;
+      if (overflow) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+    });
+    child.once("close", (status, signal) => {
+      if (!overflow) return finish(status, signal, launchError);
+      const error = Object.assign(new Error(`stdout and stderr exceeded ${MAX_BUFFER_BYTES} bytes`), { code: "ENOBUFS", status, signal }) as NodeJS.ErrnoException;
+      finish(status, signal, error);
+    });
+  });
+}
+
+async function run(cli: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<CliRun> {
+  const result = await runCaptured(cli, args, env);
+  if (result.error) throw Object.assign(result.error, { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr });
+  return result;
+}
+
+async function expectProcessGone(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`cooperative pipe holder ${pid} did not exit after capture shutdown`);
+}
+
+function runIgnored(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  return new Promise((resolveRun, rejectRun) => {
+    let launchError: NodeJS.ErrnoException | undefined;
+    const child = spawn(command, args, { cwd, env, stdio: "ignore" });
+    child.once("error", (error: NodeJS.ErrnoException) => { launchError = error; });
+    child.once("close", (status, signal) => {
+      if (launchError) rejectRun(launchError);
+      else if (status !== 0 || signal !== null) rejectRun(Object.assign(new Error(`${command} exited ${signal ?? status}`), { status, signal }));
+      else resolveRun();
+    });
   });
 }
 
@@ -69,6 +144,41 @@ function gitSentinel(): { bin: string; sentinel: string } {
 }
 
 describe("M6 local corpus reporting (#2105/#2103)", () => {
+  it("bounds combined local CLI output and preserves a zero-exit overflow error", async () => {
+    const script = join(mkdtempSync(join(tmpdir(), "harvey-m6-overflow-")), "overflow.mjs");
+    dirs.push(dirname(script));
+    writeFileSync(script, 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);\n');
+    let overflow: (NodeJS.ErrnoException & Partial<CliRun>) | undefined;
+    try { await run(script, []); } catch (error) { overflow = error as NodeJS.ErrnoException & Partial<CliRun>; }
+    expect(overflow).toMatchObject({ code: "ENOBUFS", status: 0, signal: null });
+    expect(Buffer.byteLength(overflow?.stdout ?? "") + Buffer.byteLength(overflow?.stderr ?? "")).toBeLessThanOrEqual(MAX_BUFFER_BYTES);
+    expect(overflow?.stdout).not.toHaveLength(0);
+    expect(overflow?.stderr).not.toHaveLength(0);
+  });
+
+  it("closes inherited pipes after the overflowed wrapper exits so a cooperative pipe holder exits", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-m6-pipe-holder-"));
+    dirs.push(root);
+    const script = join(root, "wrapper.mjs");
+    const descendant = 'process.stdout.on("error", () => process.exit(0)); process.stderr.on("error", () => process.exit(0)); setInterval(() => { process.stdout.write("d"); process.stderr.write("d"); }, 10); setTimeout(() => process.exit(0), 1000);';
+    writeFileSync(script, `import { spawn } from "node:child_process"; const child = spawn(process.execPath, ["--eval", ${JSON.stringify(descendant)}], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write("DESCENDANT=" + child.pid + "\\n"); process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);\n`);
+    const result = await runCaptured(script, []);
+    expect(Number(process.hrtime.bigint() - result.firstByteAtNs!) / 1e6).toBeLessThan(750);
+    expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS", status: 0, signal: null } });
+    const pid = Number(/DESCENDANT=(\d+)/.exec(result.stdout)?.[1]);
+    expect(pid).toBeGreaterThan(0);
+    await expectProcessGone(pid);
+  });
+
+  it("keeps fixture Git output ignored and throws nonzero exits", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-m6-git-contract-"));
+    dirs.push(root);
+    const fakeGit = join(root, "git.mjs");
+    writeFileSync(fakeGit, 'import { writeSync } from "node:fs"; writeSync(1, Buffer.alloc(1200000, 111)); writeSync(2, Buffer.alloc(1200000, 101)); process.exit(process.argv[2] === "fail" ? 7 : 0);\n');
+    await expect(runIgnored(process.execPath, [fakeGit, "pass"], root)).resolves.toBeUndefined();
+    await expect(runIgnored(process.execPath, [fakeGit, "fail"], root)).rejects.toMatchObject({ status: 7, signal: null });
+  });
+
   it("reports all eight selected source identities, exact LOC, and the summed repeated shape through the frequency CLI", async () => {
     const root = makeSourceTree();
     const result = await runLocal(FREQUENCY_CLI, root);
@@ -88,7 +198,7 @@ describe("M6 local corpus reporting (#2105/#2103)", () => {
 
   it("reports every suffix's product commits while excluding test and fixture commits from GenAI admission", async () => {
     const root = makeSourceTree();
-    const git = async (...args: string[]) => { await execFileAsync("git", args, { cwd: root }); };
+    const git = async (...args: string[]) => { await runIgnored("git", args, root); };
     await git("init", "-q");
     await git("config", "user.email", "fixture@example.test");
     await git("config", "user.name", "Fixture");
