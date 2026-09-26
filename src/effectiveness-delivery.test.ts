@@ -14,7 +14,12 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // plus the scheduled venue times (#2002).
 const EXPECTED_INVENTORY_SHA = "403d4c23b111fc6d20dd8883614aa768982e235b3b288e79a0b730e6ec1e0cd0";
 const CENSUS_SLICE_MS = 10_000;
-const CENSUS_SLICE_COUNT = 8;
+// Route discovery is CPU-bound and emits its canonical JSON only when complete. At this
+// revision CI reached the old 80s bound and a complete child took 146s with concurrent
+// local gates. Retain bounded 10s yields and a 180s ceiling, paired with the
+// physical hung-child and failure controls below.
+const CENSUS_SLICE_COUNT = 18;
+const COLD_DELIVERY_SLICE_COUNT = 8;
 
 type CensusRun = {
   child: ChildProcessByStdio<null, Readable, Readable>;
@@ -25,10 +30,17 @@ type CensusRun = {
   error: Error | undefined;
   stdout: string;
   stderr: string;
+  startedAt: number;
+  firstByteAt?: number;
+  exitedAt?: number;
+  closedAt?: number;
+  heartbeatTicks: number;
+  heartbeatTicksAtClose?: number;
 };
 
-function startDetectorCensus(): CensusRun {
-  const child = spawn("node", ["--import", "tsx", "src/cli/detector-census.ts", "--effectiveness-json"], {
+function startDetectorCensus(command = "node", args = ["--import", "tsx", "src/cli/detector-census.ts", "--effectiveness-json"]): CensusRun {
+  const startedAt = Date.now();
+  const child = spawn(command, args, {
     cwd: REPO_ROOT,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -42,22 +54,32 @@ function startDetectorCensus(): CensusRun {
     error: undefined,
     stdout: "",
     stderr: "",
+    startedAt,
+    heartbeatTicks: 0,
   };
+  const heartbeat = setInterval(() => { run.heartbeatTicks++; }, 100);
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => { run.stdout += chunk; });
+  child.stdout.on("data", (chunk: string) => { run.firstByteAt ??= Date.now(); run.stdout += chunk; });
   child.stderr.on("data", (chunk: string) => { run.stderr += chunk; });
+  child.once("exit", () => { run.exitedAt = Date.now(); });
   child.once("error", (error) => {
     run.error = error;
     if (child.pid === undefined) {
+      clearInterval(heartbeat);
       run.closed = true;
+      run.closedAt = Date.now();
+      run.heartbeatTicksAtClose = run.heartbeatTicks;
       resolveClose();
     }
   });
   child.once("close", (code, signal) => {
+    clearInterval(heartbeat);
     run.closed = true;
     run.code = code;
     run.signal = signal;
+    run.closedAt = Date.now();
+    run.heartbeatTicksAtClose = run.heartbeatTicks;
     resolveClose();
   });
   return run;
@@ -84,7 +106,12 @@ async function terminateAndReap(run: CensusRun): Promise<void> {
 }
 
 async function waitForCensusSlice(run: CensusRun): Promise<void> {
+  const startedAt = Date.now();
+  const beforeTicks = run.heartbeatTicks;
   await waitForClose(run, CENSUS_SLICE_MS);
+  if (Date.now() - startedAt >= 1_000 && run.heartbeatTicks === beforeTicks) {
+    throw new Error("parent event loop did not service a heartbeat while the census child ran");
+  }
   if (run.error !== undefined && !run.closed) {
     await terminateAndReap(run);
     throw run.error;
@@ -92,6 +119,19 @@ async function waitForCensusSlice(run: CensusRun): Promise<void> {
   if (run.closed && (run.error !== undefined || run.code !== 0)) {
     throw new Error(`detector-census exited ${run.code ?? run.signal ?? "before-spawn"}: ${run.error?.message ?? run.stderr}`);
   }
+}
+
+async function assertCensusCompleted(run: CensusRun, remainingMs: number): Promise<void> {
+  if (!run.closed && !(await waitForClose(run, remainingMs))) {
+    await terminateAndReap(run);
+    throw new Error(`default detector-census exceeded ${remainingMs}ms remaining bounded window`);
+  }
+  await waitForCensusSlice(run);
+}
+
+function canonicalCensusOutput(run: CensusRun): string {
+  if (!run.closed || run.code !== 0) throw new Error("default detector-census did not close successfully");
+  return serializeEffectivenessInventory(JSON.parse(run.stdout) as EffectivenessInventory);
 }
 
 function deepFreeze<T>(value: T): T {
@@ -152,13 +192,11 @@ describe("awaited detector-census integration", () => {
 
   it("preserves the exact default schema-v3 inventory bytes", async () => {
     if (censusRun === undefined) throw new Error("default detector-census child did not start");
-    if (!censusRun.closed) {
-      await terminateAndReap(censusRun);
-      throw new Error(`default detector-census exceeded ${CENSUS_SLICE_COUNT} bounded wait slices`);
-    }
-    await waitForCensusSlice(censusRun);
+    await assertCensusCompleted(censusRun, 0);
+    expect(censusRun.heartbeatTicksAtClose).toBeGreaterThan(0);
+    console.info(`default detector-census child ${censusRun.child.pid ?? "no-pid"} on ${process.version}: first byte ${censusRun.firstByteAt! - censusRun.startedAt}ms, exit ${censusRun.exitedAt! - censusRun.startedAt}ms, close ${censusRun.closedAt! - censusRun.startedAt}ms, ${censusRun.heartbeatTicksAtClose} parent heartbeat ticks`);
     const output = censusRun.stdout;
-    const canonical = serializeEffectivenessInventory(JSON.parse(output) as EffectivenessInventory);
+    const canonical = canonicalCensusOutput(censusRun);
     expect(output).toBe(`${canonical}\n`);
     expect(createHash("sha256").update(output).digest("hex")).toBe(EXPECTED_INVENTORY_SHA);
     censusInventory = deepFreeze(JSON.parse(output) as EffectivenessInventory);
@@ -168,11 +206,55 @@ describe("awaited detector-census integration", () => {
   });
 });
 
+describe("default census child failure controls", () => {
+  it("bounds and reaps a silent child rather than accepting an empty inventory", async () => {
+    const run = startDetectorCensus(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    try {
+      await expect(assertCensusCompleted(run, 150)).rejects.toThrow(/exceeded 150ms remaining bounded window/);
+      expect(run.closed).toBe(true);
+      expect(run.code).not.toBe(0);
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  it("reaps a hung child that ignores the graceful termination signal", async () => {
+    const run = startDetectorCensus(process.execPath, ["-e", "process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000)"]);
+    try {
+      for (let attempt = 0; attempt < 100 && run.stdout !== "ready"; attempt++) await delay(20);
+      expect(run.stdout).toBe("ready");
+      await expect(assertCensusCompleted(run, 150)).rejects.toThrow(/exceeded 150ms remaining bounded window/);
+      expect(run.closed).toBe(true);
+      expect(run.signal).toBe("SIGKILL");
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  it("rejects a nonzero child and retains its stderr", async () => {
+    const run = startDetectorCensus(process.execPath, ["-e", "process.stderr.write('census failed'); process.exit(7)"]);
+    await expect(waitForCensusSlice(run)).rejects.toThrow(/exited 7: census failed/);
+    expect(run.closed).toBe(true);
+  });
+
+  it("rejects a signaled child even if it emitted plausible JSON first", async () => {
+    const run = startDetectorCensus(process.execPath, ["-e", "process.stdout.write('{}'); process.kill(process.pid, 'SIGTERM')"]);
+    await expect(waitForCensusSlice(run)).rejects.toThrow(/exited SIGTERM/);
+    expect(run.stdout).toBe("{}");
+  });
+
+  it("rejects malformed JSON after an otherwise successful child exit", async () => {
+    const run = startDetectorCensus(process.execPath, ["-e", "process.stdout.write('{not-json')"]);
+    await waitForCensusSlice(run);
+    expect(() => canonicalCensusOutput(run)).toThrow(SyntaxError);
+  });
+});
+
 describe("producer-specific client delivery", () => {
   beforeAll(() => {
     if (coldDelivery === undefined) throw new Error("delivery validation unavailable after default census failure");
   });
-  it.each(Array.from({ length: CENSUS_SLICE_COUNT }, (_, index) => index + 1))(
+  it.each(Array.from({ length: COLD_DELIVERY_SLICE_COUNT }, (_, index) => index + 1))(
     "yields while awaiting cold source validation in a separate child (slice %i)",
     async () => { await validationWorker!.waitSlice(coldDelivery!, CENSUS_SLICE_MS); },
   );
