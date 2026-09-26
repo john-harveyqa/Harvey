@@ -12,8 +12,7 @@ read it at runtime, so it lives with the other functional briefs rather than her
 
 ## Written in this repo
 
-Six more runbooks are Harvey's own, and this index used to omit all of them — which made the three
-ported ones look like the whole directory:
+These runbooks describe Harvey's own engagement and repository operations:
 
 - `full-engagement-run.md` — the correct end-to-end sequence for a real ten-module engagement.
 - `engagement-access.md` — operator checklist for what to request from a client at kickoff, and teardown.
@@ -23,3 +22,5 @@ ported ones look like the whole directory:
 - `false-decline-audit.md` — how to audit this repo for false declines (#1548): the populations with the
   commands that measure them, the zero-population finding for PR reviews, why a naive vocabulary grep
   over-counts, and the unaudited remainder.
+- [acceptance-check-recovery.md](acceptance-check-recovery.md) — bounded recovery for an acceptance
+  required check whose raw GitHub rollup remains failed after a valid current-head evaluation (#2204).

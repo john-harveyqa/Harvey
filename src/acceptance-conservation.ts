@@ -503,7 +503,7 @@ export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY
     if (target !== undefined) remainders.push({ remainder: target, original: d.issue, line: d.line, venue });
   }
 
-  const byRef = new Map(closes.map((c) => [`${c.repo ?? ""}#${c.number}`, c]));
+  const byRef = new Map(closes.map((c) => [`${c.repo?.toLowerCase() ?? ""}#${c.number}`, c]));
   return { closes: [...byRef.values()], unresolvedCloses, dispositions, noCriteria, remainders, parseErrors };
 }
 
@@ -1003,7 +1003,7 @@ function venuesOf(c: ClosingRef, lookup: IssueLookup, selfPr?: string): Venue[] 
 
 export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: string, world?: EvidenceWorld, extras?: AcceptanceExtras): AcceptanceReport {
   const parsed = parseBody(prBody, repo);
-  const byRef = new Map([...parsed.closes, ...(extras?.linkedCloses ?? [])].map((c) => [`${c.repo ?? ""}#${c.number}`, c]));
+  const byRef = new Map([...parsed.closes, ...(extras?.linkedCloses ?? [])].map((c) => [`${c.repo?.toLowerCase() ?? ""}#${c.number}`, c]));
   const closes = [...byRef.values()];
 
   const absorb = (v: Venue): void => {

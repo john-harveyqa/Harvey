@@ -62,13 +62,18 @@ on:
         type: boolean
         default: false
 
-# Only ever cancelled by a NEWER run on the same `github.ref` (`refs/pull/N/merge` for a PR), so the
-# superseding run reports against the same head commit branch protection evaluates. A `cancelled`
-# conclusion can therefore never be the latest result for a head SHA and cannot strand a merge —
-# the same posture ci.yml, dry-run-drift.yml and conservation.yml already take.
-concurrency:
-  group: acceptance-${{ github.ref }}
-  cancel-in-progress: true
+# Do not group these read-only runs. On #2196 and #2197, synchronize/edited events for the same
+# source head shared acceptance-refs/pull/N/merge: one job was canceled before it had a runner,
+# while its sibling succeeded. Either action could win. The recorded PR rollup retained the
+# cancellation; this does not establish GitHub's exclusive required-check selection algorithm.
+# cancel-in-progress: false would still allow the default single pending slot to be replaced.
+# Every event must score: the CLI binds to the event source head and checks the live head, exact
+# body and normalized closing references again before recording a verdict. See #2204 for run IDs.
+# Recovery is bounded: fix invalid inputs first. If a successful current-head run is still
+# shadowed, compare the selected required check with the run/check IDs and ACCEPTANCE_INPUT
+# provenance, then rerun that selected stale/canceled run once. If stable validation succeeds but
+# selection remains blocked, retain both identities and escalate the GitHub selection problem;
+# do not loop reruns, weaken the validator, or bypass the required check.
 
 permissions:
   contents: read
@@ -101,6 +106,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
+      # GITHUB_EVENT_PATH supplies the immutable event source head; the body is always read live.
       - name: Acceptance conservation (must PASS)
         if: github.event_name == 'pull_request' && !inputs.liveness_drill
         env:

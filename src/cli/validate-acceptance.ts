@@ -14,7 +14,9 @@
 // linked PR body (however many, minus the PR under test) and every comment on the issue, read
 // cumulatively, one disposition per criterion across all of them — and, on --pr, the same close set,
 // since `closingIssuesReferences` sees a Development-sidebar link that no keyword regex can. So a
-// green --pr predicts the close verdict.
+// green --pr predicts the close verdict for the inputs read. A live --pr run re-reads its source
+// head, exact body and normalized GitHub close set after scoring, before accepting the verdict.
+// On pull_request events its source head is also bound to GITHUB_EVENT_PATH (#2204).
 //
 // PRE-FLIGHT, before the PR exists: write the body to a file and run
 //   pnpm validate-acceptance --body-file <path> --repo <owner/repo>
@@ -45,6 +47,7 @@
 
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
@@ -281,8 +284,78 @@ if (closedIssueFlag) {
   process.exit(closeReport.ok ? 0 : 1);
 }
 
+interface PrSnapshot {
+  head: string;
+  body: string;
+  linkedCloses: ClosingRef[];
+}
+
+/** Read each snapshot fresh: the issue lookup cache must never hide a concurrent PR edit. */
+function readPrSnapshot(pr: string, phase: string): PrSnapshot {
+  const r = gh(["pr", "view", pr, ...repoArgs, "--json", "headRefOid,body,closingIssuesReferences"]);
+  if (r.status !== 0) die(`\`gh pr view ${pr}\` failed during ${phase} (exit ${r.status}): ${r.stderr.trim()}`);
+  let raw: { headRefOid?: unknown; body?: unknown; closingIssuesReferences?: unknown } | null;
+  try { raw = JSON.parse(r.stdout) as typeof raw; }
+  catch { die(`PR #${pr} returned unreadable JSON during ${phase}; no current acceptance verdict is available.`); }
+  if (!raw || typeof raw.headRefOid !== "string" || !/^[a-f0-9]{40}$/i.test(raw.headRefOid)
+    || typeof raw.body !== "string" || !Array.isArray(raw.closingIssuesReferences)) {
+    die(`PR #${pr} omitted a valid headRefOid, body or closingIssuesReferences during ${phase}; no current acceptance verdict is available.`);
+  }
+  const closes = new Map<string, ClosingRef>();
+  for (const value of raw.closingIssuesReferences) {
+    const ref = value as { number?: unknown; repository?: { name?: unknown; owner?: { login?: unknown } } } | null;
+    if (!ref || typeof ref.number !== "number" || !Number.isSafeInteger(ref.number) || ref.number <= 0) {
+      die(`PR #${pr} returned an unreadable closing reference during ${phase}.`);
+    }
+    let owner: string | undefined;
+    if (ref.repository !== undefined) {
+      const repository = ref.repository;
+      if (!repository || typeof repository.name !== "string" || typeof repository.owner?.login !== "string"
+        || !/^[\w.-]+$/.test(repository.name) || !/^[\w.-]+$/.test(repository.owner.login)) {
+        die(`PR #${pr} returned an unreadable closing-reference repository during ${phase}.`);
+      }
+      owner = `${repository.owner.login}/${repository.name}`.toLowerCase();
+    }
+    const otherRepo = owner !== undefined && owner !== self?.toLowerCase() ? owner : undefined;
+    const canonical = `${otherRepo ?? ""}#${ref.number}`;
+    closes.set(canonical, { number: ref.number, ref: canonical, ...(otherRepo ? { repo: otherRepo } : {}) });
+  }
+  return { head: raw.headRefOid.toLowerCase(), body: raw.body, linkedCloses: [...closes].sort(([a], [b]) => a.localeCompare(b)).map(([, ref]) => ref) };
+}
+
+function prEvent(pr: string): { head: string; action: string } | undefined {
+  if (process.env.GITHUB_EVENT_NAME !== "pull_request") return undefined;
+  let event: { action?: unknown; number?: unknown; repository?: { full_name?: unknown }; pull_request?: { head?: { sha?: unknown } } } | null;
+  try { event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8")) as typeof event; }
+  catch { die("The pull_request event cannot be read; refusing an acceptance verdict without its source head."); }
+  const head = event?.pull_request?.head?.sha;
+  if (typeof head !== "string" || !/^[a-f0-9]{40}$/i.test(head) || typeof event?.action !== "string"
+    || event.number !== Number(pr) || typeof event.repository?.full_name !== "string"
+    || event.repository.full_name.toLowerCase() !== self?.toLowerCase()) {
+    die("The pull_request event does not identify this repository, PR and source head; refusing an unbound acceptance verdict.");
+  }
+  return { head: head.toLowerCase(), action: event.action };
+}
+
+function inputProvenance(pr: string, phase: string, snapshot: PrSnapshot, event: ReturnType<typeof prEvent>): void {
+  console.log(`ACCEPTANCE_INPUT ${JSON.stringify({
+    phase, event: process.env.GITHUB_EVENT_NAME ?? "local", action: event?.action ?? null,
+    run: process.env.GITHUB_RUN_ID ?? null, attempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
+    ref: process.env.GITHUB_REF ?? null, sha: process.env.GITHUB_SHA ?? null,
+    repo: self ?? null, pr: Number(pr), expectedHead: event?.head ?? null, head: snapshot.head,
+    bodySha256: createHash("sha256").update(snapshot.body).digest("hex"), bodyBytes: Buffer.byteLength(snapshot.body),
+    closingRefs: snapshot.linkedCloses.map((ref) => ref.ref),
+  })}`);
+}
+
+function changedInput(message: string): never {
+  console.error(`✗ ${message} No current acceptance verdict was recorded. Wait for the newest event run; if GitHub still selects this result after inputs settle, rerun the selected run once and inspect its provenance. Never bypass the required check.`);
+  process.exit(1);
+}
+
 const prFlag = flag("--pr");
 const bodyFile = flag("--body-file");
+if (prFlag && !/^[1-9]\d*$/.test(prFlag)) die("--pr needs a positive PR number");
 if (!prFlag && !bodyFile) die("nothing to check — pass --pr <number>, --body-file <path>, --closed-issue <number>, --selftest or --selftest-close");
 
 let body: string;
@@ -292,6 +365,8 @@ let source: string;
 // on merge reads here as a PR that closes nothing, and the close gate then re-opens the issue.
 let linkedCloses: ClosingRef[] = [];
 let sidebarNote = "";
+let initialPr: PrSnapshot | undefined;
+const event = prFlag && !bodyFile ? prEvent(prFlag) : undefined;
 if (bodyFile) {
   body = readFileSync(bodyFile, "utf8");
   source = bodyFile;
@@ -300,17 +375,12 @@ if (bodyFile) {
   // read — and the opening clause is the part a skimmer keeps.
   sidebarNote = `ℹ NOT ASSESSED  --body-file takes the CLOSE SET from the supplied text alone, so GitHub's own \`closingIssuesReferences\` (which a Development-sidebar link populates with no keyword in the body) was NOT consulted. Issue comments and every LINKED PR body WERE read, over \`gh\`, so the one-disposition-per-criterion rule is checked in full. Re-run with \`--pr <n>\` once the PR exists for the sidebar half.${prFlag ? "" : " If this body already belongs to an open PR, pass `--pr <n>` alongside --body-file so that PR is not read as a linked venue AND as this body."}`;
 } else {
-  const r = gh(["pr", "view", prFlag!, ...repoArgs, "--json", "body,closingIssuesReferences"]);
-  if (r.status !== 0) die(`\`gh pr view ${prFlag}\` failed (exit ${r.status}): ${r.stderr.trim()}`);
-  const pr = JSON.parse(r.stdout) as { body: string; closingIssuesReferences?: { number: number; repository?: { name: string; owner: { login: string } } }[] };
-  body = pr.body ?? "";
+  initialPr = readPrSnapshot(prFlag!, "before scoring");
+  inputProvenance(prFlag!, "before", initialPr, event);
+  if (event && initialPr.head !== event.head) changedInput(`PR #${prFlag} source head differs from this event's source head.`);
+  body = initialPr.body;
   source = `PR #${prFlag}`;
-  linkedCloses = (pr.closingIssuesReferences ?? []).map((c) => {
-    const owner = c.repository ? `${c.repository.owner.login}/${c.repository.name}` : undefined;
-    return owner !== undefined && owner.toLowerCase() !== self?.toLowerCase()
-      ? { repo: owner, number: c.number, ref: `${owner}#${c.number}` }
-      : { number: c.number, ref: `#${c.number}` };
-  });
+  linkedCloses = initialPr.linkedCloses;
 }
 
 const seeded: string[] = [];
@@ -343,6 +413,13 @@ if (seeded.length > 0) console.log("  The gate MUST exit 1 below. Exit 0 means i
 // `selfPr` keeps this PR from being read twice: it is one of its issues' linked PRs as well as the
 // body under test (#1581).
 const report = checkAcceptance(body, lookup, self, evidenceWorld(), { linkedCloses, selfPr: prFlag ? `#${prFlag}` : undefined });
+if (initialPr) {
+  const finalPr = readPrSnapshot(prFlag!, "after scoring");
+  inputProvenance(prFlag!, "after", finalPr, event);
+  if (finalPr.head !== initialPr.head) changedInput(`PR #${prFlag} source head changed during acceptance scoring.`);
+  if (finalPr.body !== initialPr.body) changedInput(`PR #${prFlag} exact body changed during acceptance scoring.`);
+  if (JSON.stringify(finalPr.linkedCloses) !== JSON.stringify(initialPr.linkedCloses)) changedInput(`PR #${prFlag} closing references changed during acceptance scoring.`);
+}
 console.log(args.includes("--json") ? JSON.stringify(report, null, 2) : formatAcceptance(report));
 // #1568. A PR that closes nothing is a legitimate green no-op, so it is DECLARED rather than left
 // as an empty receipt — which is what a run that died before reading the PR would also leave.

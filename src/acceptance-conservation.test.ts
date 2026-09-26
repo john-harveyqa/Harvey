@@ -159,6 +159,18 @@ describe("closing-keyword detection", () => {
     expect(parseBody("Closes #5\nalso closes owner/harvey#5\n", "owner/harvey").closes).toHaveLength(1);
   });
 
+  it("deduplicates cross-repository casing within the body and across GitHub closing references", () => {
+    expect(parseBody("Closes OTHER/Repo#5\nCloses other/repo#5\n").closes).toHaveLength(1);
+    const crossRepo: IssueLookup = (n, repo) => n === 5 && repo?.toLowerCase() === "other/repo"
+      ? issue({ number: 5, body: "## Acceptance\n- one criterion\n", comments: ["ACCEPTANCE #5.1 met: src/foo.ts:12 covers it"] })
+      : undefined;
+    const report = checkAcceptance("Closes OTHER/Repo#5\n", crossRepo, "owner/harvey", undefined, {
+      linkedCloses: [{ number: 5, repo: "other/repo", ref: "other/repo#5" }],
+    });
+    expect(report.closes).toHaveLength(1);
+    expect(report.ok).toBe(true);
+  });
+
   it("holds a cross-repo issue to its own acceptance criteria", () => {
     const crossRepo: IssueLookup = (n, repo) =>
       repo === "other/repo" && n === 5 ? issue({ number: 5 }) : undefined;

@@ -14,8 +14,10 @@
 // requested keys, so dropping `closingIssuesReferences` from the CLI's request makes it vanish here
 // exactly as it would against real GitHub.
 
+import { createHash } from "node:crypto";
+import { parse } from "yaml";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +27,9 @@ import { checkClosedIssue, closeFailureComment, SELFTEST_WORLD } from "../accept
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "validate-acceptance.ts");
 const REPO = "acme/widgets";
+const HEAD = "1".repeat(40);
+const NEW_HEAD = "2".repeat(40);
+const MERGE = "3".repeat(40);
 
 // A stand-in for `gh`, faithful in the two ways this gate depends on: it honours `--json` by
 // returning only the requested fields, and it fails with GitHub's own "could not resolve to an
@@ -54,7 +59,28 @@ if (!fs.existsSync(file)) {
   console.error("could not resolve to an " + (kind === "pr" ? "pull request" : "issue") + " with the number of " + id);
   process.exit(1);
 }
-const full = JSON.parse(fs.readFileSync(file, "utf8"));
+let full = JSON.parse(fs.readFileSync(file, "utf8"));
+if (Array.isArray(full.$reads)) {
+  const counter = file + ".reads";
+  const count = fs.existsSync(counter) ? Number(fs.readFileSync(counter, "utf8")) : 0;
+  fs.writeFileSync(counter, String(count + 1));
+  full = full.$reads[Math.min(count, full.$reads.length - 1)];
+}
+if (full.$error) {
+  console.error(full.$error);
+  process.exit(1);
+}
+// A scoring barrier lets the parent edit live state only after this run read its initial PR.
+// The waiting process is the stub child, never vitest's worker, and the wait is bounded.
+if (full.$pause) {
+  const marker = path.join(process.env.HARVEY_GH_FIXTURES, process.env.GITHUB_RUN_ID);
+  fs.writeFileSync(marker + ".ready", "");
+  const started = Date.now();
+  while (!fs.existsSync(marker + ".release")) {
+    if (Date.now() - started > 10000) { console.error("stub gh: scoring barrier timed out"); process.exit(1); }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+}
 const jqAt = args.indexOf("--jq");
 if (jqAt !== -1) {
   if (args[jqAt + 1] !== '[.labels[].name] | join(",")') {
@@ -139,7 +165,7 @@ function world(fixtures: Record<string, unknown>): { bin: string; fixtureDir: st
   const fixtureDir = mkdtempSync(join(tmpdir(), "harvey-gh-fixtures-"));
   dirs.push(fixtureDir);
   for (const [name, value] of Object.entries(fixtures)) {
-    writeFileSync(join(fixtureDir, `${name}.json`), JSON.stringify(value));
+    writeFileSync(join(fixtureDir, `${name}.json`), JSON.stringify(name.startsWith("pr-") ? { headRefOid: HEAD, ...(value as object) } : value));
   }
   const bin = mkdtempSync(join(tmpdir(), "harvey-gh-bin-"));
   dirs.push(bin);
@@ -147,6 +173,14 @@ function world(fixtures: Record<string, unknown>): { bin: string; fixtureDir: st
   writeFileSync(stub, FAKE_GH);
   chmodSync(stub, 0o755);
   return { bin, fixtureDir };
+}
+
+// Hosted vitest itself runs under a real PR event. Unrelated local CLI fixtures must not inherit
+// that event; freshness controls explicitly supply their own immutable event files below.
+function localEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of ["GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REF", "GITHUB_SHA", "HARVEY_LIVENESS_RECEIPT"]) delete env[key];
+  return env;
 }
 
 function run(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; out: string; stdout: string; stderr: string }> {
@@ -169,7 +203,7 @@ function run(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; ou
 
 function cli(args: string[], fixtures: Record<string, unknown>): Promise<{ code: number; out: string }> {
   const { bin, fixtureDir } = world(fixtures);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir };
+  const env = { ...localEnv(), PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir };
   return run(args, env);
 }
 
@@ -245,7 +279,7 @@ describe("validate-acceptance --body-file discloses exactly what it did not cons
     const bodyFile = join(dir, "pr-body.md");
     writeFileSync(bodyFile, "Refactors the seeder. refs #700\n");
     const { bin, fixtureDir } = world({ "issue-700": ISSUE_700 });
-    const result = await run(["--body-file", bodyFile, "--repo", REPO], { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir });
+    const result = await run(["--body-file", bodyFile, "--repo", REPO], { ...localEnv(), PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir });
     expect(result.code).toBe(0);
     expect(result.out).toContain("NOT ASSESSED");
     expect(result.out).toContain("closingIssuesReferences");
@@ -429,7 +463,7 @@ describe("validate-acceptance --act — ONE terminal state for a failed close (#
     const logFile = join(fixtureDir, "mutations.log");
     writeFileSync(logFile, "");
     const result = await run(["--closed-issue", "700", "--repo", REPO, "--act"], {
-      ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir, HARVEY_GH_LOG: logFile,
+      ...localEnv(), PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir, HARVEY_GH_LOG: logFile,
     });
     return { code: result.code, log: readFileSync(logFile, "utf8") };
   }
@@ -495,7 +529,7 @@ describe("validate-acceptance comment argv boundary (#1778)", () => {
     const inputLog = join(fixtureDir, "comment.json");
     const log = join(fixtureDir, "mutations.log");
     const result = await run(["--closed-issue", "700", "--repo", REPO, "--act"], {
-      ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir,
+      ...localEnv(), PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir,
       HARVEY_GH_INPUT_LOG: inputLog, HARVEY_GH_LOG: log,
     });
     expect(result.code).toBe(1);
@@ -514,7 +548,7 @@ describe("validate-acceptance comment argv boundary (#1778)", () => {
     const { bin, fixtureDir } = world({ "issue-700": failedIssue });
     const result = await run(["--closed-issue", "700", "--repo", REPO, "--act"], {
       // No fallback executable is available when the fixture removes its own execute bit.
-      ...process.env, PATH: bin, HARVEY_GH_FIXTURES: fixtureDir,
+      ...localEnv(), PATH: bin, HARVEY_GH_FIXTURES: fixtureDir,
       HARVEY_GH_BREAK_COMMENT: "1",
     });
     expect(result.code).toBe(2);
@@ -524,5 +558,248 @@ describe("validate-acceptance comment argv boundary (#1778)", () => {
     // The existing report intentionally prints criteria on stdout; this repair does not promise
     // general output redaction, only that spawn-error diagnostics do not repeat opaque payloads.
     expect(result.stdout).toContain(canary);
+  });
+});
+
+
+interface AcceptanceWorkflow {
+  on: { pull_request: { types: string[]; paths?: string[]; "paths-ignore"?: string[] } };
+  concurrency?: unknown;
+  permissions: Record<string, string>;
+  jobs: { acceptance: {
+    name: string;
+    concurrency?: unknown;
+    if?: unknown;
+    "continue-on-error"?: unknown;
+    "timeout-minutes": number;
+    permissions: Record<string, string>;
+    steps: { name?: string; uses?: string; run?: string; if?: string; with?: Record<string, unknown>; env?: Record<string, string>; "continue-on-error"?: unknown }[];
+  } };
+}
+
+function acceptanceWorkflow(): AcceptanceWorkflow {
+  return parse(readFileSync(join(REPO_ROOT, ".github/workflows/acceptance.yml"), "utf8")) as AcceptanceWorkflow;
+}
+
+/** Dispatch the shipping command with its actual PR/repository expressions, not a copied argv. */
+function workflowArgs(): string[] {
+  const step = acceptanceWorkflow().jobs.acceptance.steps.find((s) => s.name === "Acceptance conservation (must PASS)")!;
+  const command = step.run!.replace(/\$\{\{ github.event.pull_request.number \}\}/g, "950")
+    .replace(/\$\{\{ github.repository \}\}/g, REPO).trim().split(/\s+/);
+  expect(command.slice(0, 4)).toEqual(["pnpm", "exec", "tsx", "src/cli/validate-acceptance.ts"]);
+  expect(command.slice(4)).toEqual(["--pr", "950", "--repo", REPO]);
+  return command.slice(4);
+}
+
+const VALID_BODY = `Closes #700\n\n${disposition(700, 2)}\n`;
+const INVALID_BODY = `Closes #700\n\n${disposition(700, 1)}\n`;
+function snapshot(body = VALID_BODY, head = HEAD, closingIssuesReferences: unknown[] = [{ number: 700 }]): Record<string, unknown> {
+  return { body, headRefOid: head, closingIssuesReferences };
+}
+
+function eventEnv(w: ReturnType<typeof world>, action = "edited", head = HEAD, runId = "2204"): NodeJS.ProcessEnv {
+  const eventPath = join(w.fixtureDir, `${runId}.event.json`);
+  writeFileSync(eventPath, JSON.stringify({ action, number: 950, repository: { full_name: REPO }, pull_request: { head: { sha: head } } }));
+  return {
+    ...localEnv(), PATH: `${w.bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: w.fixtureDir,
+    GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventPath, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_REF: "refs/pull/950/merge", GITHUB_SHA: MERGE, HARVEY_LIVENESS_RECEIPT: join(w.fixtureDir, `${runId}.receipt`),
+  };
+}
+
+async function workflowCli(reads: Record<string, unknown>[], action = "edited", head = HEAD): ReturnType<typeof run> {
+  const w = world({ "pr-950": { $reads: reads }, "issue-700": ISSUE_700 });
+  return run(workflowArgs(), eventEnv(w, action, head));
+}
+
+function provenance(out: string): Record<string, unknown>[] {
+  return out.split("\n").filter((line) => line.startsWith("ACCEPTANCE_INPUT ")).map((line) => JSON.parse(line.slice("ACCEPTANCE_INPUT ".length)) as Record<string, unknown>);
+}
+
+async function scoringBarrier(w: ReturnType<typeof world>, runId: string): Promise<void> {
+  const marker = join(w.fixtureDir, `${runId}.ready`);
+  const deadline = Date.now() + 10000;
+  while (!existsSync(marker) && Date.now() < deadline) await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  expect(existsSync(marker), `run ${runId} must reach the real issue-scoring lookup`).toBe(true);
+}
+
+function releaseScoring(w: ReturnType<typeof world>, runId: string): void {
+  writeFileSync(join(w.fixtureDir, `${runId}.release`), "");
+}
+
+describe("acceptance workflow — concurrent events score current PR inputs (#2204)", () => {
+  it("keeps every event runnable without shared pending-slot cancellation or bypassing a required guard", () => {
+    const workflow = acceptanceWorkflow();
+    const job = workflow.jobs.acceptance;
+    expect(workflow.concurrency).toBeUndefined();
+    expect(job.concurrency).toBeUndefined();
+    expect(workflow.on.pull_request.types).toEqual(["opened", "edited", "synchronize", "reopened", "ready_for_review"]);
+    expect(workflow.on.pull_request.paths).toBeUndefined();
+    expect(workflow.on.pull_request["paths-ignore"]).toBeUndefined();
+    expect(job.name).toBe("every closed issue's acceptance criteria are accounted for");
+    expect(job.if).toBeUndefined();
+    expect(job["continue-on-error"]).toBeUndefined();
+    expect(job["timeout-minutes"]).toBe(10);
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(job.permissions).toEqual({ contents: "read", issues: "read", "pull-requests": "read" });
+    const gate = job.steps.find((s) => s.name === "Acceptance conservation (must PASS)")!;
+    expect(gate.if).toBe("github.event_name == 'pull_request' && !inputs.liveness_drill");
+    expect(gate["continue-on-error"]).toBeUndefined();
+    expect(gate.env?.GH_TOKEN).toBe("${{ github.token }}");
+    expect(job.steps.find((s) => s.run?.includes("--selftest"))?.if).toBe("${{ !inputs.liveness_drill }}");
+    const liveness = job.steps.find((s) => s.uses === "./.github/actions/gate-liveness")!;
+    expect(liveness.if).toBe("always()");
+    expect(liveness.with?.expect).toBe("acceptance-selftest ${{ github.event_name == 'pull_request' && 'acceptance-pr' || '' }}");
+    workflowArgs();
+  });
+
+  it("leaves synchronize and edited runs green for a stable valid body with distinct run provenance", async () => {
+    const w = world({ "pr-950": snapshot(), "issue-700": ISSUE_700 });
+    const results = await Promise.all(["synchronize", "edited"].map((action, index) =>
+      run(workflowArgs(), eventEnv(w, action, HEAD, String(22040 + index))),
+    ));
+    for (const [index, result] of results.entries()) {
+      expect(result.code, result.out).toBe(0);
+      expect(provenance(result.out)).toEqual(["before", "after"].map((phase) => ({
+        phase, event: "pull_request", action: index === 0 ? "synchronize" : "edited", run: String(22040 + index), attempt: "1",
+        ref: "refs/pull/950/merge", sha: MERGE, repo: REPO, pr: 950, expectedHead: HEAD, head: HEAD,
+        bodySha256: createHash("sha256").update(VALID_BODY).digest("hex"), bodyBytes: Buffer.byteLength(VALID_BODY), closingRefs: ["#700"],
+      })));
+    }
+  });
+
+  it("rejects both the in-flight valid score and a newer body-edit run when one criterion becomes unmapped", async () => {
+    const w = world({ "pr-950": snapshot(), "issue-700": { ...ISSUE_700, $pause: true } });
+    const oldRun = run(workflowArgs(), eventEnv(w, "synchronize", HEAD, "22042"));
+    let newRun: ReturnType<typeof run> | undefined;
+    let barrierError: unknown;
+    try {
+      await scoringBarrier(w, "22042");
+      writeFileSync(join(w.fixtureDir, "pr-950.json"), JSON.stringify(snapshot(INVALID_BODY)));
+      newRun = run(workflowArgs(), eventEnv(w, "edited", HEAD, "22043"));
+      await scoringBarrier(w, "22043");
+    } catch (error) {
+      barrierError = error;
+    } finally {
+      releaseScoring(w, "22042");
+      releaseScoring(w, "22043");
+    }
+    const [oldResult, newResult] = await Promise.all([oldRun, newRun!]);
+    if (barrierError) throw barrierError;
+    expect(oldResult.code, oldResult.out).toBe(1);
+    expect(oldResult.out).toContain("exact body changed");
+    expect(newResult.code, newResult.out).toBe(1);
+    expect(newResult.out).toContain("UNMAPPED");
+    expect(newResult.out).toContain("700.2");
+    expect(existsSync(join(w.fixtureDir, "22042.receipt"))).toBe(false);
+  });
+
+  it("requires a fresh source-head verdict after a head-only push with unchanged body", async () => {
+    const old = await workflowCli([snapshot(VALID_BODY, NEW_HEAD)], "edited", HEAD);
+    const current = await workflowCli([snapshot(VALID_BODY, NEW_HEAD)], "synchronize", NEW_HEAD);
+    expect(old.code, old.out).toBe(1);
+    expect(old.out).toContain("differs from this event's source head");
+    expect(current.code, current.out).toBe(0);
+    expect(provenance(current.out)[1]?.head).toBe(NEW_HEAD);
+  });
+
+  it("allows rapid repeated edits to finish, with only stable final input producing green", async () => {
+    const w = world({ "pr-950": snapshot(), "issue-700": { ...ISSUE_700, $pause: true } });
+    const runs: ReturnType<typeof run>[] = [];
+    let barrierError: unknown;
+    try {
+      for (let index = 0; index < 4; index++) {
+        writeFileSync(join(w.fixtureDir, "pr-950.json"), JSON.stringify(snapshot(`${VALID_BODY}\nrevision ${index}\n`)));
+        const id = String(22050 + index);
+        runs.push(run(workflowArgs(), eventEnv(w, index === 0 ? "synchronize" : "edited", HEAD, id)));
+        await scoringBarrier(w, id);
+      }
+    } catch (error) {
+      barrierError = error;
+    } finally {
+      for (let index = 0; index < runs.length; index++) releaseScoring(w, String(22050 + index));
+    }
+    const results = await Promise.all(runs);
+    if (barrierError) throw barrierError;
+    expect(results.map((result) => result.code)).toEqual([1, 1, 1, 0]);
+    expect(results.map((result) => provenance(result.out).length)).toEqual([2, 2, 2, 2]);
+    expect(acceptanceWorkflow().concurrency).toBeUndefined();
+  });
+
+  it("fails a source-head change during scoring even when the body and close set are unchanged", async () => {
+    const r = await workflowCli([snapshot(), snapshot(VALID_BODY, NEW_HEAD)]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("source head changed during acceptance scoring");
+  });
+
+  it("fails an exact-body change during scoring even when whitespace is the only change", async () => {
+    const r = await workflowCli([snapshot(), snapshot(`${VALID_BODY} `)]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("exact body changed during acceptance scoring");
+  });
+
+  it("fails a close-set change during scoring even with an unchanged valid body", async () => {
+    const r = await workflowCli([snapshot(), snapshot(VALID_BODY, HEAD, [{ number: 700 }, { number: 701 }])]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("closing references changed during acceptance scoring");
+  });
+
+  it("normalizes closing-reference order, duplicates and repository casing before freshness comparison", async () => {
+    const local = { number: 700, repository: { name: "Widgets", owner: { login: "ACME" } } };
+    const other = { number: 701, repository: { name: "OTHER", owner: { login: "ACME" } } };
+    const body = `${VALID_BODY}\n${disposition(701, 1)}`;
+    const w = world({
+      "pr-950": { $reads: [snapshot(body, HEAD, [local, other]), snapshot(body, HEAD, [{ ...other, repository: { name: "other", owner: { login: "acme" } } }, { number: 700 }, local])] },
+      "issue-700": ISSUE_700, "issue-701": issueFixture(701, "## Acceptance\n- cross-repository criterion\n"),
+    });
+    const r = await run(workflowArgs(), eventEnv(w));
+    expect(r.code, r.out).toBe(0);
+    expect(provenance(r.out)[1]?.closingRefs).toEqual(["#700", "acme/other#701"]);
+  });
+
+  it("reads one disposition venue when body and GitHub use different repository casing", async () => {
+    const w = world({
+      "pr-950": snapshot("Closes ACME/Other#701\n", HEAD, [{ number: 701, repository: { name: "Other", owner: { login: "ACME" } } }]),
+      "issue-701": { ...issueFixture(701, "## Acceptance\n- cross-repository criterion\n"), comments: [{ body: disposition(701, 1) }] },
+    });
+    const r = await run(workflowArgs(), eventEnv(w));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("1 closing reference(s)");
+    expect(provenance(r.out)[1]?.closingRefs).toEqual(["acme/other#701"]);
+  });
+
+  it("rechecks a no-op before recording its liveness receipt", async () => {
+    const r = await workflowCli([snapshot("Only commentary", HEAD, []), snapshot("Closes #700", HEAD, [{ number: 700 }])]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("exact body changed");
+    expect(r.out).not.toContain("NO-OP");
+  });
+
+  for (const broken of [
+    { name: "failed read", value: { $error: "upstream unavailable" } },
+    { name: "missing head", value: { body: VALID_BODY, closingIssuesReferences: [{ number: 700 }] } },
+    { name: "missing body", value: { headRefOid: HEAD, closingIssuesReferences: [{ number: 700 }] } },
+    { name: "missing close set", value: { headRefOid: HEAD, body: VALID_BODY } },
+    { name: "malformed close reference", value: snapshot(VALID_BODY, HEAD, [{ number: "700" }]) },
+    { name: "malformed close repository", value: snapshot(VALID_BODY, HEAD, [{ number: 700, repository: null }]) },
+  ]) {
+    it(`refuses an unreadable final PR snapshot: ${broken.name}`, async () => {
+      const r = await workflowCli([snapshot(), broken.value]);
+      expect(r.code, r.out).toBe(2);
+      expect(r.out).not.toContain("every acceptance bullet of every issue this PR closes is mapped");
+    });
+  }
+
+  it("refuses a missing or mismatched pull_request event instead of silently dropping source-head binding", async () => {
+    const w = world({ "pr-950": snapshot(), "issue-700": ISSUE_700 });
+    const env = eventEnv(w);
+    writeFileSync(env.GITHUB_EVENT_PATH!, JSON.stringify({ number: 951, repository: { full_name: REPO }, pull_request: { head: { sha: HEAD } } }));
+    const mismatch = await run(workflowArgs(), env);
+    expect(mismatch.code, mismatch.out).toBe(2);
+    expect(mismatch.out).toContain("does not identify this repository, PR and source head");
+    rmSync(env.GITHUB_EVENT_PATH!);
+    const missing = await run(workflowArgs(), env);
+    expect(missing.code, missing.out).toBe(2);
+    expect(missing.out).toContain("event cannot be read");
   });
 });
