@@ -3,10 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import { statSafe } from "./fs-walk.js";
-import type { SemgrepExecutionPlanReceipt } from "./scan/semgrep-family-cache.js";
-import { assertSuccessfulSemgrepExecutionReceipt } from "./scan/semgrep-family-cache.js";
+import type { SemgrepExecutionOutcomeReceipt, SemgrepFamilyAssessmentReceipt } from "./scan/semgrep-family-cache.js";
+import { assertSemgrepExecutionOutcomeReceipt } from "./scan/semgrep-family-cache.js";
 
 export const PRODUCER_EXECUTION_RECEIPT_SCHEMA = 3 as const;
+export const PRODUCER_ASSESSMENT_RECEIPT_SCHEMA = 1 as const;
 export const LEGACY_COMMAND_EXECUTION_RECEIPT_SCHEMA = 2 as const;
 export const COMMAND_EXECUTION_RECEIPT_SCHEMA = 3 as const;
 
@@ -134,6 +135,28 @@ export interface ProducerExecutionReceipt {
   readonly findingFamilyIds: readonly string[];
   readonly findingIds: readonly string[];
   readonly edges: readonly ProducerRouteEdge[];
+  readonly sha256: string;
+}
+
+export interface ProducerAssessmentReceipt {
+  readonly schema: typeof PRODUCER_ASSESSMENT_RECEIPT_SCHEMA;
+  readonly status: "not-applicable" | "not-assessed";
+  readonly assessmentId: string;
+  readonly producerId: string;
+  readonly implementationId: string;
+  readonly module: AuditModule;
+  readonly tier: "free" | "connected" | "dynamic" | "paid";
+  readonly findingFamilyIds: readonly string[];
+  readonly reason: string;
+  readonly provenance: readonly string[];
+  readonly falsifier: string;
+  readonly applicability: {
+    readonly policy: string;
+    readonly populationSha256: string;
+    readonly configSha256: string;
+    readonly candidatePaths: readonly string[];
+    readonly unresolvedLanguages: readonly string[];
+  };
   readonly sha256: string;
 }
 
@@ -507,11 +530,11 @@ export function remapProducerExecutionReceiptFindingIds(
   });
 }
 
-/** Adapt only PR1954's validated schema-8 *successful runtime* receipt. Plans/failures are rejected. */
+/** Adapt only examined families from a validated schema-10 runtime outcome. */
 export function semgrepProducerExecutionReceipts(value: unknown): ProducerExecutionReceipt[] {
-  assertSuccessfulSemgrepExecutionReceipt(value);
-  const receipt = value as SemgrepExecutionPlanReceipt;
-  return receipt.families.flatMap((family) => {
+  assertSemgrepExecutionOutcomeReceipt(value);
+  const receipt = value as SemgrepExecutionOutcomeReceipt;
+  return receipt.families.filter((family) => family.status === "succeeded").flatMap((family) => {
     if (family.sourceKind === "registry-pack") {
       return [createProducerExecutionReceipt({
         executionId: `semgrep:${family.ordinal}:${family.id}`,
@@ -537,6 +560,94 @@ export function semgrepProducerExecutionReceipts(value: unknown): ProducerExecut
       evidence: { ownershipSha256: receipt.ownershipSha256, family },
     }));
   });
+}
+
+function assessmentWithoutDigest(receipt: ProducerAssessmentReceipt): Omit<ProducerAssessmentReceipt, "sha256"> {
+  const body = { ...receipt } as { -readonly [Key in keyof ProducerAssessmentReceipt]?: ProducerAssessmentReceipt[Key] };
+  delete body.sha256;
+  return body as Omit<ProducerAssessmentReceipt, "sha256">;
+}
+
+function createSemgrepAssessmentReceipt(
+  family: SemgrepFamilyAssessmentReceipt,
+  producerId: string,
+  implementationId: string,
+  findingFamilyIds: readonly string[],
+  ordinal: number,
+): ProducerAssessmentReceipt {
+  const noApplicable = family.status === "not-applicable";
+  const applicability = family.applicability;
+  const reason = noApplicable
+    ? `Independent rule-language selection found no applicable target files for Semgrep family ${family.id}.`
+    : applicability.status === "not-assessed" ? applicability.reason : "Semgrep applicability was not assessed.";
+  const provenance = noApplicable
+    ? ["owned Semgrep config digest", "independent target candidate enumeration"]
+    : applicability.status === "not-assessed" ? applicability.provenance : ["Semgrep family applicability outcome"];
+  const falsifier = noApplicable
+    ? "Add an admitted target-language file or change the owned rule-language population, then rerun."
+    : applicability.status === "not-assessed" ? applicability.falsifier : "Rerun with complete family applicability evidence.";
+  const population = applicability.population;
+  const body: Omit<ProducerAssessmentReceipt, "sha256"> = {
+    schema: PRODUCER_ASSESSMENT_RECEIPT_SCHEMA,
+    status: family.status,
+    assessmentId: `semgrep-assessment:${family.ordinal}:${ordinal}:${family.id}:${producerId}`,
+    producerId,
+    implementationId,
+    module: "M1",
+    tier: "free",
+    findingFamilyIds: [...new Set(findingFamilyIds)].sort(byBytes),
+    reason,
+    provenance,
+    falsifier,
+    applicability: {
+      policy: population.policy,
+      populationSha256: population.sha256,
+      configSha256: population.configSha256,
+      candidatePaths: population.candidatePaths,
+      unresolvedLanguages: population.unresolvedLanguages,
+    },
+  };
+  const receipt = { ...body, sha256: receiptSha256(body) };
+  assertProducerAssessmentReceipt(receipt);
+  return receipt;
+}
+
+export function semgrepProducerAssessmentReceipts(value: unknown): ProducerAssessmentReceipt[] {
+  assertSemgrepExecutionOutcomeReceipt(value);
+  const receipt = value as SemgrepExecutionOutcomeReceipt;
+  const assessments = receipt.families.filter((family) => family.status !== "succeeded") as SemgrepFamilyAssessmentReceipt[];
+  return assessments.flatMap((family) => {
+    if (family.sourceKind === "registry-pack") {
+      return [createSemgrepAssessmentReceipt(family, `semgrep:registry:${family.sourceId}`, `src/scan/semgrep.ts#${family.sourceId}`, family.ownedRuleIds, 0)];
+    }
+    return family.ownedRuleIds.map((ruleId, ordinal) => createSemgrepAssessmentReceipt(
+      family,
+      `semgrep:local:${ruleId}`,
+      `src/scan/rules/semgrep/${family.sourceId}#${ruleId}`,
+      [ruleId],
+      ordinal,
+    ));
+  });
+}
+
+export function assertProducerAssessmentReceipt(value: unknown): asserts value is ProducerAssessmentReceipt {
+  const receipt = value as Partial<ProducerAssessmentReceipt>;
+  if (!receipt || receipt.schema !== PRODUCER_ASSESSMENT_RECEIPT_SCHEMA || (receipt.status !== "not-applicable" && receipt.status !== "not-assessed")) throw new Error("producer assessment receipt is missing or malformed");
+  if (![receipt.assessmentId, receipt.producerId, receipt.implementationId, receipt.reason, receipt.falsifier].every((field) => typeof field === "string" && field.trim().length > 0)) throw new Error("producer assessment identity or disclosure is incomplete");
+  if (receipt.module !== "M1" || receipt.tier !== "free" || !Array.isArray(receipt.findingFamilyIds) || receipt.findingFamilyIds.length === 0 || !Array.isArray(receipt.provenance) || receipt.provenance.length === 0) throw new Error("producer assessment ownership is incomplete");
+  if (!receipt.applicability || receipt.applicability.policy !== "owned-rule-language-extension-candidates-v1" || !/^[a-f0-9]{64}$/.test(receipt.applicability.populationSha256 ?? "") || !/^[a-f0-9]{64}$/.test(receipt.applicability.configSha256 ?? "") || !Array.isArray(receipt.applicability.candidatePaths) || !Array.isArray(receipt.applicability.unresolvedLanguages)) throw new Error("producer assessment applicability population is incomplete");
+  if (receipt.status === "not-applicable" && (receipt.applicability.candidatePaths.length > 0 || receipt.applicability.unresolvedLanguages.length > 0)) throw new Error("producer no-applicable assessment has unresolved or nonempty target candidates");
+  if (!/^[a-f0-9]{64}$/.test(receipt.sha256 ?? "") || receipt.sha256 !== receiptSha256(assessmentWithoutDigest(receipt as ProducerAssessmentReceipt))) throw new Error("producer assessment receipt digest is invalid");
+}
+
+export function assertUniqueProducerAssessmentReceipts(values: readonly unknown[]): asserts values is readonly ProducerAssessmentReceipt[] {
+  const ids = new Set<string>();
+  for (const value of values) {
+    assertProducerAssessmentReceipt(value);
+    const receipt = value as ProducerAssessmentReceipt;
+    if (ids.has(receipt.assessmentId)) throw new Error(`duplicate producer assessment receipt ${receipt.assessmentId}`);
+    ids.add(receipt.assessmentId);
+  }
 }
 
 export function receiptHasRoute(

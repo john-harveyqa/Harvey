@@ -27,7 +27,7 @@ import {
 } from "../effectiveness-registry.js";
 import { discoverEffectivenessRouteGraph } from "../effectiveness-route-graph.js";
 import type { EffectivenessInventory } from "../effectiveness-schema.js";
-import { assertUniqueProducerExecutionReceipts, semgrepProducerExecutionReceipts, type ProducerExecutionReceipt } from "../producer-execution-receipt.js";
+import { assertUniqueProducerExecutionReceipts, semgrepProducerAssessmentReceipts, semgrepProducerExecutionReceipts, type ProducerAssessmentReceipt, type ProducerExecutionReceipt } from "../producer-execution-receipt.js";
 import { isDirectorySafe, readEntriesSafe } from "../fs-walk.js";
 import { SCORED_GATES } from "../scored-gates.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
@@ -43,6 +43,7 @@ const ROOT = new URL("../..", import.meta.url).pathname;
 function effectivenessJson(): string {
   const receiptFlag = process.argv.indexOf("--execution-receipts");
   let producerExecutionReceipts: ProducerExecutionReceipt[] = [];
+  let producerAssessmentReceipts: ProducerAssessmentReceipt[] = [];
   if (receiptFlag >= 0) {
     const path = process.argv[receiptFlag + 1];
     if (!path) throw new Error("--execution-receipts needs a JSON file");
@@ -52,6 +53,7 @@ function effectivenessJson(): string {
       producerExecutionReceipts = parsed;
     } else {
       producerExecutionReceipts = semgrepProducerExecutionReceipts(parsed);
+      producerAssessmentReceipts = semgrepProducerAssessmentReceipts(parsed);
       assertUniqueProducerExecutionReceipts(producerExecutionReceipts);
     }
   }
@@ -66,10 +68,11 @@ function effectivenessJson(): string {
         plants: [...CALIBRATION_PLANTS].reverse(),
         registryPacks: [...REGISTRY_PACKS].reverse(),
         producerExecutionReceipts,
+        producerAssessmentReceipts,
       })
-    : producerExecutionReceipts.length === 0
+    : producerExecutionReceipts.length === 0 && producerAssessmentReceipts.length === 0
       ? getEffectivenessInventory()
-      : buildEffectivenessInventory({ root: ROOT, producerExecutionReceipts });
+      : buildEffectivenessInventory({ root: ROOT, producerExecutionReceipts, producerAssessmentReceipts });
   const problems = validateEffectivenessInventory(inventory, { root: ROOT });
   if (problems.length > 0) throw new Error(`effectiveness inventory invalid:\n${problems.join("\n")}`);
   if (!Object.isFrozen(inventory)) throw new Error("effectiveness inventory must be deeply frozen at the production boundary");
@@ -87,7 +90,7 @@ function effectivenessJson(): string {
   }
 
   const serialized = serializeEffectivenessInventory(inventory);
-  if (!reverseInputs && producerExecutionReceipts.length === 0
+  if (!reverseInputs && producerExecutionReceipts.length === 0 && producerAssessmentReceipts.length === 0
     && (serialized !== getEffectivenessInventoryJson()
       || JSON.stringify(inventory) !== JSON.stringify(getEffectivenessInventory()))) {
     throw new Error("effectiveness inventory drifted from its deterministic module export");

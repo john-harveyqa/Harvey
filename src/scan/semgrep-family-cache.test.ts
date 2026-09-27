@@ -7,9 +7,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   assertSemgrepFamilyPlan,
   assertSemgrepFamilyVerification,
+  assertSemgrepExecutionOutcomeReceipt,
   buildSemgrepCommandSemanticReceipt,
   canonicalizeOwnedSemgrepOutput,
   canonicalizeSemgrepOutput,
+  comparableSemanticReceipt,
   discoverLocalSemgrepFamilies,
   executeSemgrepFamily,
   inspectSemgrepFamilySeed,
@@ -20,6 +22,7 @@ import {
   type SemgrepFamilyCacheOptions,
   type SemgrepFamilyRecord,
   type SemgrepFamilyExecutionReceipt,
+  type SemgrepFamilyOutcomeReceipt,
   type SemgrepPlannedFamilyReceipt,
   type SemgrepCommandSemanticReceipt,
 } from "./semgrep-family-cache.js";
@@ -47,38 +50,66 @@ function stableFixture(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function executed(family: SemgrepFamily, value: SemgrepOutput): { output: SemgrepOutput; execution: SemgrepFamilyExecutionReceipt } {
+function applicabilityPopulation(configSha256: string, ownedRuleIds: string[], candidatePaths: string[]) {
+  const body = { policy: "owned-rule-language-extension-candidates-v1" as const, configSha256, ownedRuleIds: [...ownedRuleIds].sort(), rules: [...ownedRuleIds].sort().map((ruleId) => ({ ruleId, languages: ["typescript"] })), candidatePaths: [...candidatePaths].sort(), unresolvedLanguages: [], resolution: "resolved" as const };
+  return { ...body, sha256: createHash("sha256").update(stableFixture(body)).digest("hex") };
+}
+
+function executed(family: SemgrepFamily, value: SemgrepOutput): { output: SemgrepOutput; execution: SemgrepFamilyOutcomeReceipt } {
   const loadedRuleIds = [...new Set((value.time?.rules ?? []) as string[])].sort();
   const rawTimeouts = canonicalizeSemgrepTime(value.time, loadedRuleIds).fixpoint_timeouts;
   const configured = parseYaml(readFileSync(family.configPath, "utf8")) as { rules?: Array<{ id?: string; mode?: string }> };
   const ownedTaintRuleIds = (configured.rules ?? []).filter((rule) => rule.mode === "taint" && typeof rule.id === "string").map((rule) => rule.id!);
   const loadedTaintRuleIds = loadedRuleIds.filter((id) => ownedTaintRuleIds.includes(id));
   const taintCoverage = rawTimeouts.length > 0 ? "not-assessed" as const : "no-timeout-observed" as const;
+  const errors = value.errors ?? [];
+  const skipped = value.paths?.skipped ?? [];
+  const scanned = value.paths?.scanned ?? [];
+  const configSha256 = createHash("sha256").update(readFileSync(family.configPath)).digest("hex");
+  const ownedRuleIds = [...new Set([family.id, ...loadedRuleIds])].sort();
+  const population = applicabilityPopulation(configSha256, ownedRuleIds, scanned.map((path) => path.replace(/^.*\//, "")));
+  const applicability = scanned.length > 0
+    ? { status: "examined" as const, evidence: "loaded-rules-and-scanned-paths" as const, population }
+    : { status: "proven-no-applicable-targets" as const, evidence: "independent-target-population" as const, population };
+  const diagnosticCensus = {
+    errorRecords: errors,
+    errorPaths: [...new Set(errors.flatMap((row) => row.path ? [row.path] : []))].sort(),
+    skippedRecords: skipped,
+    skippedPaths: [...new Set(skipped.flatMap((row) => row.path ? [row.path] : []))].sort(),
+    fixpointTimeoutRecords: rawTimeouts,
+    fixpointTimeoutPaths: [...new Set(rawTimeouts.map((row) => row.location.path))].sort(),
+    loadedRuleCandidates: loadedRuleIds,
+    loadedTaintRuleCandidates: loadedTaintRuleIds,
+    ruleAttribution: "unavailable-family-candidates-only" as const,
+  };
   const semantic = {
     argv: ["semgrep", "--config", family.configPath], loadedRuleIds,
     resultCount: value.results?.length ?? 0,
     resultsSha256: createHash("sha256").update(stableFixture(value.results ?? [])).digest("hex"),
-    scanned: value.paths?.scanned ?? [], skipped: value.paths?.skipped ?? [], skippedRules: value.skipped_rules ?? [],
-    errors: value.errors ?? [], loadedTaintRuleIds, taintCoverage,
+    scanned, skipped, skippedRules: value.skipped_rules ?? [],
+    errors, loadedTaintRuleIds, taintCoverage, applicability, diagnosticCensus,
   };
   const attempt = { status: "succeeded" as const, attempt: 1, ...semantic, semanticSha256: createHash("sha256").update(stableFixture(semantic)).digest("hex") };
-  const configSha256 = createHash("sha256").update(readFileSync(family.configPath)).digest("hex");
-  const ownedRuleIds = [...new Set([family.id, ...loadedRuleIds])].sort();
-  return { output: value, execution: {
-    ordinal: 0, id: family.id, familyId: family.id, sourceKind: "local-config", sourceId: family.id,
-    configSha256, sourceConfigSha256: configSha256, ruleIds: ownedRuleIds, ownedRuleIds, ownedTaintRuleIds,
-    loadedRuleIds, loadedTaintRuleIds, taintCoverage, excludedRuleIds: [], argv: semantic.argv, topology: "single-command-v1",
-    mergeAlgorithm: "single-command-v1", partitions: [], verification: "single", status: "succeeded", attempts: [attempt],
-  } };
+  const common = {
+    ordinal: 0, id: family.id, familyId: family.id, sourceKind: "local-config" as const, sourceId: family.id,
+    configSha256, sourceConfigSha256: configSha256, ruleIds: ownedRuleIds, ownedRuleIds, ownedTaintRuleIds, applicabilityPopulation: population,
+    loadedRuleIds, loadedTaintRuleIds, taintCoverage, excludedRuleIds: [], argv: semantic.argv, topology: "single-command-v1" as const,
+    mergeAlgorithm: "single-command-v1" as const, partitions: [], verification: "single" as const, attempts: [attempt],
+  };
+  return { output: value, execution: applicability.status === "examined"
+    ? { ...common, status: "succeeded" }
+    : { ...common, status: "not-applicable", reusable: true, applicability } };
 }
 
-function planned(execution: SemgrepFamilyExecutionReceipt) {
-  const receipt: SemgrepPlannedFamilyReceipt & Partial<SemgrepFamilyExecutionReceipt> = { ...execution };
+function planned(execution: SemgrepFamilyOutcomeReceipt) {
+  const receipt = { ...execution } as SemgrepPlannedFamilyReceipt & Partial<SemgrepFamilyOutcomeReceipt> & { reusable?: boolean; applicability?: unknown };
   delete receipt.loadedRuleIds;
   delete receipt.loadedTaintRuleIds;
   delete receipt.taintCoverage;
   delete receipt.status;
   delete receipt.attempts;
+  delete receipt.reusable;
+  delete receipt.applicability;
   return receipt;
 }
 
@@ -212,8 +243,13 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
     const cold = await executeSemgrepFamily(families[0]!, options, () => executed(families[0]!, empty));
     const warm = await executeSemgrepFamily(families[0]!, options, () => executed(families[0]!, output("must-not-run")));
     const reusable = { ...empty, time: { rules: [] } };
-    expect(cold).toMatchObject({ cache: "miss", unitsExamined: 1, output: reusable });
-    expect(warm).toMatchObject({ cache: "hit", unitsExamined: 1, output: reusable });
+    expect(cold).toMatchObject({ cache: "miss", unitsExamined: 0, output: reusable });
+    expect(cold.execution?.attempts[0]?.applicability).toMatchObject({ status: "proven-no-applicable-targets", evidence: "independent-target-population", population: { candidatePaths: [] } });
+    expect(cold.execution?.attempts[0]?.diagnosticCensus).toEqual({
+      errorRecords: [], errorPaths: [], skippedRecords: [], skippedPaths: [], fixpointTimeoutRecords: [], fixpointTimeoutPaths: [],
+      loadedRuleCandidates: [], loadedTaintRuleCandidates: [], ruleAttribution: "unavailable-family-candidates-only",
+    });
+    expect(warm).toMatchObject({ cache: "hit", unitsExamined: 0, output: reusable });
   });
 
   it("stores a production callback's explicitly canonical timeout output without raw-parsing it again", async () => {
@@ -250,7 +286,8 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
       time: { rules: ["search-only"], fixpoint_timeouts: [semanticTimeout()] },
     };
     expect(() => buildSemgrepCommandSemanticReceipt(
-      raw, "/target", ["semgrep"], 1, ["search-only"], undefined, "raw", [],
+      raw, "/target", ["semgrep"], 1, ["search-only"], undefined, "raw", [], undefined, undefined,
+      applicabilityPopulation("a".repeat(64), ["search-only"], ["a.ts"]),
     )).toThrow(/without any bound loaded taint-mode rule/i);
   });
 
@@ -295,12 +332,14 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
   });
 
   it("rejects legacy, failed, and self-checksummed semantic-receipt tampering before reuse", async () => {
-    type MutableArtifact = { schema: number; output: unknown; unitsExamined: number; payloadDigest: string; execution: { status: string; attempts: SemgrepCommandSemanticReceipt[] } };
+    type MutableArtifact = { schema: number; output: unknown; unitsExamined: number; payloadDigest: string; execution: { status: string; attempts: Array<Partial<SemgrepCommandSemanticReceipt>> } };
     const cases: Array<[string, (artifact: MutableArtifact) => void, RegExp]> = [
       ["schema-5 downgrade", (artifact) => { artifact.schema = 5; }, /identity\/schema mismatch/],
       ["schema-6 downgrade", (artifact) => { artifact.schema = 6; }, /identity\/schema mismatch/],
       ["schema-7 downgrade", (artifact) => { artifact.schema = 7; }, /identity\/schema mismatch/],
-      ["failed execution", (artifact) => { artifact.execution.status = "failed"; }, /successful semantic execution receipt/],
+      ["schema-8 downgrade", (artifact) => { artifact.schema = 8; }, /identity\/schema mismatch/],
+      ["missing diagnostic census", (artifact) => { delete artifact.execution.attempts[0]!.diagnosticCensus; }, /diagnostic census is missing/],
+      ["failed execution", (artifact) => { artifact.execution.status = "failed"; }, /outcome status|successful semantic execution receipt/],
       ["swapped scanned population", (artifact) => {
         artifact.execution.attempts[0]!.scanned = ["different.ts"];
         const attempt = artifact.execution.attempts[0]!;
@@ -321,6 +360,49 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
       expect((await executeSemgrepFamily(families[0]!, options, () => executed(families[0]!, output(`fresh-${name}`)))).cache).toBe("miss");
       expect(events.some((event) => reason.test(event))).toBe(true);
     }
+  });
+
+  it("applies plan, type, attempt, and global ownership bindings to assessment outcomes", () => {
+    const { families } = fixture();
+    const empty: SemgrepOutput = { results: [], errors: [], skipped_rules: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } };
+    const assessment = executed(families[0]!, empty).execution;
+    expect(assessment.status).toBe("not-applicable");
+    const ownership = (rows: SemgrepFamilyOutcomeReceipt[]) => rows.map(({ ordinal, id, sourceKind, sourceId, sourceConfigSha256, configSha256, ownedRuleIds, ownedTaintRuleIds, excludedRuleIds, semanticObjectSha256, selector, routingManifest, topology, mergeAlgorithm, partitions, verification, applicabilityPopulation }) => ({ ordinal, id, sourceKind, sourceId, sourceConfigSha256, configSha256, ownedRuleIds, ownedTaintRuleIds, excludedRuleIds, semanticObjectSha256, selector, routingManifest, topology, mergeAlgorithm, partitions, verification, applicabilityPopulation }));
+    const outcome = (rows: SemgrepFamilyOutcomeReceipt[]) => ({
+      schema: 10 as const,
+      timeoutPolicy: "fixpoint-family-not-assessed-v1" as const,
+      status: rows.every((row) => row.status === "succeeded") ? "succeeded" as const : "partial" as const,
+      strategy: "globally-owned-partitioned-families" as const,
+      ownershipSha256: createHash("sha256").update(stableFixture(ownership(rows))).digest("hex"),
+      families: rows,
+    });
+    expect(() => assertSemgrepExecutionOutcomeReceipt(outcome([assessment]))).not.toThrow();
+
+    const dropped = structuredClone(assessment);
+    dropped.ownedRuleIds = [];
+    expect(() => assertSemgrepExecutionOutcomeReceipt(outcome([dropped]))).toThrow(/missing or malformed|bound applicability population/);
+
+    const invented = structuredClone(assessment) as unknown as Record<string, unknown>;
+    invented.sourceKind = "invented";
+    expect(() => assertSemgrepExecutionOutcomeReceipt(outcome([invented as unknown as SemgrepFamilyOutcomeReceipt]))).toThrow(/missing or malformed/);
+
+    const missingPairedAttempt = structuredClone(assessment);
+    missingPairedAttempt.verification = "paired-cold-exact";
+    expect(() => assertSemgrepExecutionOutcomeReceipt(outcome([missingPairedAttempt]))).toThrow(/missing or malformed/);
+
+    const succeeded = executed(families[0]!, output(families[0]!.id)).execution;
+    if (succeeded.status !== "succeeded") throw new Error("successful fixture unexpectedly produced an assessment");
+    const unresolvedSuccess = structuredClone(succeeded);
+    const populationBody = Object.fromEntries(Object.entries(unresolvedSuccess.applicabilityPopulation).filter(([key]) => key !== "sha256"));
+    const unresolvedPopulation = { ...populationBody, unresolvedLanguages: ["xml"], resolution: "unresolved" as const };
+    unresolvedSuccess.applicabilityPopulation = { ...unresolvedPopulation, sha256: createHash("sha256").update(stableFixture(unresolvedPopulation)).digest("hex") } as typeof unresolvedSuccess.applicabilityPopulation;
+    unresolvedSuccess.attempts[0]!.applicability.population = unresolvedSuccess.applicabilityPopulation;
+    const semanticBody = Object.fromEntries(Object.entries(unresolvedSuccess.attempts[0]!).filter(([key]) => !["status", "attempt", "semanticSha256"].includes(key)));
+    unresolvedSuccess.attempts[0]!.semanticSha256 = createHash("sha256").update(stableFixture(semanticBody)).digest("hex");
+    expect(() => assertSemgrepExecutionOutcomeReceipt(outcome([unresolvedSuccess]))).toThrow(/examined bound applicability population/);
+
+    const duplicate = { ...structuredClone(succeeded), ordinal: 1, id: "duplicate-owner", familyId: "duplicate-owner", sourceId: "duplicate-owner.yml" };
+    expect(() => assertSemgrepExecutionOutcomeReceipt(outcome([succeeded, duplicate]))).toThrow(/duplicate global ownership/);
   });
 
   it("binds routed manifest identity into the family cache key", async () => {
@@ -368,22 +450,24 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
     expect(first.time?.rules).toEqual(["src.scan.rules.semgrep.harvey-log-injection"]);
     expect(JSON.stringify(first)).not.toContain("semgrep-owned-configs");
 
-    const firstReceipt = buildSemgrepCommandSemanticReceipt(generated("private.tmp.cache-one"), "/target", ["semgrep"], 1, ["harvey-log-injection"], undefined, "raw", ["harvey-log-injection"]);
-    const renamedReceipt = buildSemgrepCommandSemanticReceipt(generated("private.tmp.cache-two"), "/target", ["semgrep"], 1, ["harvey-log-injection"], undefined, "raw", ["harvey-log-injection"]);
+    const logPopulation = applicabilityPopulation("a".repeat(64), ["harvey-log-injection"], ["src/route.ts"]);
+    const firstReceipt = buildSemgrepCommandSemanticReceipt(generated("private.tmp.cache-one"), "/target", ["semgrep"], 1, ["harvey-log-injection"], undefined, "raw", ["harvey-log-injection"], undefined, undefined, logPopulation);
+    const renamedReceipt = buildSemgrepCommandSemanticReceipt(generated("private.tmp.cache-two"), "/target", ["semgrep"], 1, ["harvey-log-injection"], undefined, "raw", ["harvey-log-injection"], undefined, undefined, logPopulation);
     expect(firstReceipt).toEqual(renamedReceipt);
 
     const unknown = generated("private.tmp.cache-one");
     unknown.results![0]!.check_id = "private.tmp.unknown.harvey-log-injection";
     unknown.time!.rules = ["private.tmp.unknown.harvey-log-injection"];
     (unknown.time!.fixpoint_timeouts![0]! as Record<string, unknown>).message = "Fixpoint timeout while performing taint analysis at src/route.ts:1:0 [rules: 1, first: private.tmp.unknown.harvey-log-injection]";
-    const unknownReceipt = buildSemgrepCommandSemanticReceipt(unknown, "/target", ["semgrep"], 1, ["private.tmp.unknown.harvey-log-injection"], undefined, "raw", ["private.tmp.unknown.harvey-log-injection"]);
+    const unknownIds = ["private.tmp.unknown.harvey-log-injection"];
+    const unknownReceipt = buildSemgrepCommandSemanticReceipt(unknown, "/target", ["semgrep"], 1, unknownIds, undefined, "raw", unknownIds, undefined, undefined, applicabilityPopulation("a".repeat(64), unknownIds, ["src/route.ts"]));
     expect(unknownReceipt.semanticSha256).not.toBe(firstReceipt.semanticSha256);
 
     const semanticMutation = generated("private.tmp.cache-one");
     semanticMutation.results![0]!.check_id = "private.tmp.cache-one.semgrep-owned-configs.harvey-path-traversal";
     semanticMutation.time!.rules = ["private.tmp.cache-one.semgrep-owned-configs.harvey-path-traversal"];
     (semanticMutation.time!.fixpoint_timeouts![0]! as Record<string, unknown>).message = "Fixpoint timeout while performing taint analysis at src/route.ts:1:0 [rules: 1, first: private.tmp.cache-one.semgrep-owned-configs.harvey-path-traversal]";
-    const mutatedReceipt = buildSemgrepCommandSemanticReceipt(semanticMutation, "/target", ["semgrep"], 1, ["harvey-path-traversal"], undefined, "raw", ["harvey-path-traversal"]);
+    const mutatedReceipt = buildSemgrepCommandSemanticReceipt(semanticMutation, "/target", ["semgrep"], 1, ["harvey-path-traversal"], undefined, "raw", ["harvey-path-traversal"], undefined, undefined, applicabilityPopulation("a".repeat(64), ["harvey-path-traversal"], ["src/route.ts"]));
     expect(mutatedReceipt.semanticSha256).not.toBe(firstReceipt.semanticSha256);
 
     const arbitraryFirst = JSON.parse(JSON.stringify(generated("private.tmp.harvey-semgrep-monolithic-owned-a1b2")).replaceAll(".semgrep-owned-configs", "")) as SemgrepOutput;
@@ -394,7 +478,7 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
       .not.toEqual(canonicalizeOwnedSemgrepOutput(arbitraryFirst, ["harvey-log-injection"]));
   });
 
-  it("keeps raw timeout multiplicity only in a non-reusable content-addressed sidecar", async () => {
+  it("binds raw timeout multiplicity into the reusable receipt and retains the non-reusable sidecar", async () => {
     const { root, families, options } = fixture();
     const rootA = join(root, "checkout-a");
     const rootB = join(root, "checkout-b");
@@ -420,10 +504,11 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
     const relativeFiles = (await import("../fs-walk.js")).readRecursiveSafe(join(options.dir, "semgrep-family-timeout-telemetry", "auth", cold.key));
     expect(relativeFiles).toHaveLength(1);
     const sidecar = JSON.parse(readFileSync(join(options.dir, "semgrep-family-timeout-telemetry", "auth", cold.key, relativeFiles[0]!), "utf8"));
-    expect(sidecar).toMatchObject({ schema: 8, reusable: false, telemetry: { attempt: 1 } });
+    expect(sidecar).toMatchObject({ schema: 10, reusable: false, telemetry: { attempt: 1 } });
     expect(sidecar.telemetry.components[0].fixpointTimeouts).toHaveLength(2);
     const success = JSON.parse(readFileSync(join(options.dir, "semgrep-families", "auth", `${cold.key}.json`), "utf8"));
-    expect(JSON.stringify(success)).not.toContain("Fixpoint timeout while performing taint analysis at");
+    expect(success.execution.attempts[0].diagnosticCensus.fixpointTimeoutRecords).toHaveLength(2);
+    expect(JSON.stringify(success)).not.toContain(rootA);
     rmSync(join(options.dir, "semgrep-family-timeout-telemetry", "auth", cold.key), { recursive: true, force: true });
     const afterSidecarDeletion = await executeSemgrepFamily(families[0]!, { ...options, pathRoot: rootB }, () => {
       throw new Error("a reusable success receipt must not depend on its non-reusable telemetry sidecar");
@@ -443,10 +528,12 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
     });
     const firstRaw = { ...output("auth", path), time: { rules: ["auth"], fixpoint_timeouts: [row("first volatile suffix", 1)] } };
     const secondRaw = { ...output("auth", path), time: { rules: ["auth"], fixpoint_timeouts: [row("second volatile suffix", 9), row("second volatile suffix", 9)] } };
-    const firstReceipt = buildSemgrepCommandSemanticReceipt(firstRaw, root, ["semgrep"], 1, ["auth"], undefined, "raw", ["auth"]);
-    const secondReceipt = buildSemgrepCommandSemanticReceipt(secondRaw, root, ["semgrep"], 2, ["auth"], undefined, "raw", ["auth"]);
-    expect({ ...firstReceipt, attempt: 0 }).toEqual({ ...secondReceipt, attempt: 0 });
+    const population = applicabilityPopulation(createHash("sha256").update(readFileSync(family.configPath)).digest("hex"), ["auth"], ["route.ts"]);
+    const firstReceipt = buildSemgrepCommandSemanticReceipt(firstRaw, root, ["semgrep"], 1, ["auth"], undefined, "raw", ["auth"], undefined, undefined, population);
+    const secondReceipt = buildSemgrepCommandSemanticReceipt(secondRaw, root, ["semgrep"], 2, ["auth"], undefined, "raw", ["auth"], undefined, undefined, population);
+    expect(comparableSemanticReceipt(firstReceipt)).toEqual(comparableSemanticReceipt(secondReceipt));
     const base = executed(family, firstRaw).execution;
+    if (base.status !== "succeeded") throw new Error("fixture expected examined family execution");
     const execution: SemgrepFamilyExecutionReceipt = {
       ...base,
       argv: firstReceipt.argv,
@@ -560,6 +647,30 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
     const warm = await executeSemgrepFamily(families[0]!, options, () => executed(families[0]!, output("must-not-run")));
     expect(cold.output.errors).toEqual([first, second]);
     expect(warm.output.errors).toEqual([first, second]);
+  });
+
+  it("preserves the exact family diagnostic census through cold merge and warm cache replay", async () => {
+    const { root, families, options } = fixture();
+    const family = families[0]!;
+    const path = join(root, "src/broken.ts");
+    const timeout = { ...semanticTimeout(), location: { ...semanticTimeout().location, path } };
+    const raw: SemgrepOutput = {
+      ...output("auth", path),
+      errors: [{ type: "ParseError", path, message: `parse failed at ${path}` }, { type: "ParseError", path, message: `parse failed again at ${path}` }],
+      paths: { scanned: [path], skipped: [{ path, reason: "analysis_failed_parser_or_internal_error" }] },
+      time: { rules: ["auth"], fixpoint_timeouts: [timeout, timeout] },
+    };
+    const value = executed(family, raw);
+    const cold = await executeSemgrepFamily(family, { ...options, pathRoot: root }, () => value);
+    const warm = await executeSemgrepFamily(family, { ...options, pathRoot: root }, () => { throw new Error("warm census re-executed"); });
+    const coldMerged = mergeSemgrepFamilyOutputs([cold]);
+    const warmMerged = mergeSemgrepFamilyOutputs([warm]);
+    expect(warmMerged.family_census).toEqual(coldMerged.family_census);
+    expect(coldMerged.family_census).toMatchObject({
+      errorRecords: 2, errorPaths: ["<SEMGREP_TARGET_ROOT>/src/broken.ts"], skippedRecords: 1, skippedPaths: ["<SEMGREP_TARGET_ROOT>/src/broken.ts"],
+      fixpointTimeoutRecords: 2, fixpointTimeoutPaths: ["<SEMGREP_TARGET_ROOT>/src/broken.ts"],
+      families: [{ family: "auth", errorRecords: 2, skippedRecords: 1, fixpointTimeoutRecords: 2, ruleAttribution: "unavailable-family-candidates-only" }],
+    });
   });
 
   it("preserves the monolithic namespace for a local Harvey rule loaded as one family", () => {

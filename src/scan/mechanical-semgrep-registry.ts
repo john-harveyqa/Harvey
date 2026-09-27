@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { relative } from "node:path";
 import type { Finding } from "../findings.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
@@ -18,7 +20,9 @@ import {
   partitionMarkerSuppressed,
   runSemgrep,
   runSemgrepPartitioned,
-  type SemgrepExecutionPlanReceipt,
+  type SemgrepOutput,
+  type SemgrepExecutionOutcomeReceipt,
+  semgrepApplicabilityFindings,
   semgrepErrorFinding,
   semgrepScopeFinding,
   semgrepSuppressionFinding,
@@ -27,11 +31,13 @@ import {
 } from "./semgrep.js";
 import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-registry-assurance.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { assertSemgrepRegistryExecution, bindSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 
 interface SemgrepInput {
   scanDir: string;
   context: MechanicalScanContext;
   phaseCache?: MechanicalPhaseCacheOptions;
+  semgrepRegistry?: ValidatedSemgrepRegistryInput;
   authGuards?: string[];
   unitsExamined: number;
 }
@@ -52,7 +58,7 @@ interface SemgrepEngineDefinition {
   conservation: MechanicalEngineEvidence;
   corpus: MechanicalEngineEvidence;
   cadence: MechanicalEngineEvidence;
-  invoke: (input: SemgrepInput) => Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionPlanReceipt }>;
+  invoke: (input: SemgrepInput) => Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }>;
   select: (input: SemgrepInput) => readonly unknown[];
   countExaminedUnits: (input: SemgrepInput, selected: readonly unknown[]) => number;
 }
@@ -60,6 +66,9 @@ interface SemgrepEngineDefinition {
 export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze([Object.freeze({
   id: "semgrep-and-companion-config", order: 10, module: "M1", phase: "semgrep",
   implementations: Object.freeze([
+    { file: "src/semgrep-registry-input.ts", exportName: "assertSemgrepRegistryExecution" },
+    { file: "src/semgrep-registry-input.ts", exportName: "bindSemgrepRegistryInput" },
+    { file: "src/semgrep-registry-input.ts", exportName: "materializeSemgrepRegistryExecution" },
     { file: "src/scan/semgrep.ts", exportName: "runSemgrep" },
     { file: "src/scan/semgrep.ts", exportName: "runSemgrepPartitioned" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
@@ -71,6 +80,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "semgrepSuppressionFinding" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepScopeFinding" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepErrorFinding" },
+    { file: "src/scan/semgrep.ts", exportName: "semgrepApplicabilityFindings" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepTaintNotAssessedFindings" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepUnavailableFinding" },
     { file: "src/scan/semgrep.ts", exportName: "checkMissingCsp" },
@@ -88,73 +98,113 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
   invoke: runSemgrepEngine,
 })]);
 
-async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards }: SemgrepInput): Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionPlanReceipt }> {
+function canonicalFindingRows(scanDir: string, rows: Finding[]): Finding[] {
+  const canonicalRoot = realpathSync(scanDir);
+  const scanRoots = [...new Set([scanDir, canonicalRoot])].sort((a, b) => b.length - a.length);
+  return JSON.parse(scanRoots.reduce((text, root) => text.replaceAll(root, "<SEMGREP_SCAN_ROOT>"), JSON.stringify(rows))) as Finding[];
+}
+
+function diagnosticParityValue(scanDir: string, output: SemgrepOutput): unknown {
+  const evidence = semgrepDiagnosticEvidence(output, scanDir);
+  const deduplicated = <T>(rows: readonly T[]): T[] => [...new Map(rows.map((row) => [JSON.stringify(row), row])).values()]
+    .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  const errors = deduplicated(evidence.errors);
+  const skipped = deduplicated(evidence.skipped);
+  const errorPaths = [...new Set(errors.flatMap((row) => row.path ? [row.path] : []))].sort();
+  const skippedPaths = [...new Set(skipped.flatMap((row) => row.path ? [row.path] : []))].sort();
+  return { errors, skipped, errorPaths, skippedPaths };
+}
+
+/** Compare semantic findings plus exact deduplicated diagnostics, excluding topology-only census prose. */
+export function assertSemgrepMonolithicParity(
+  scanDir: string,
+  monolithicOutput: SemgrepOutput,
+  partitionedOutput: SemgrepOutput,
+  monolithicFindings: Finding[],
+  partitionedFindings: Finding[],
+): void {
+  const canonicalMonolithic = canonicalFindingRows(scanDir, monolithicFindings.filter((finding) => finding.id !== "SEM-ERR-00"));
+  const canonicalPartitioned = canonicalFindingRows(scanDir, partitionedFindings.filter((finding) => finding.id !== "SEM-ERR-00"));
+  const monolithicDiagnostics = diagnosticParityValue(scanDir, monolithicOutput);
+  const partitionedDiagnostics = diagnosticParityValue(scanDir, partitionedOutput);
+  if (JSON.stringify(canonicalMonolithic) === JSON.stringify(canonicalPartitioned)
+    && JSON.stringify(monolithicDiagnostics) === JSON.stringify(partitionedDiagnostics)) return;
+  const monolithicRows = new Set(canonicalMonolithic.map((finding) => JSON.stringify(finding)));
+  const partitionedRows = new Set(canonicalPartitioned.map((finding) => JSON.stringify(finding)));
+  const added = canonicalPartitioned.filter((finding) => !monolithicRows.has(JSON.stringify(finding))).map((finding) => `${finding.id}@${finding.location}`).slice(0, 10);
+  const missing = canonicalMonolithic.filter((finding) => !partitionedRows.has(JSON.stringify(finding))).map((finding) => `${finding.id}@${finding.location}`).slice(0, 10);
+  const diagnosticMismatch = JSON.stringify(monolithicDiagnostics) === JSON.stringify(partitionedDiagnostics) ? "" : "; deduplicated errors/skips/path census differs";
+  throw new Error(`partitioned Semgrep result differs from the monolithic cold control: partitioned=${partitionedFindings.length}, monolithic=${monolithicFindings.length}; partition-only [${added.join(", ")}]; monolithic-only [${missing.join(", ")}]${diagnosticMismatch}`);
+}
+
+async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semgrepRegistry }: SemgrepInput): Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }> {
   const findings: Finding[] = [];
-  const registryConfigs = phaseCache?.materializedInputs?.semgrep;
-  const semgrep = phaseCache?.semgrepFamilies && registryConfigs
-    ? await runSemgrepPartitioned(scanDir, registryConfigs, phaseCache.semgrepFamilies)
-    : runSemgrep(scanDir, registryConfigs);
-  if (semgrep.failure) {
-    findings.push(semgrepUnavailableFinding(semgrep.failure));
-  } else {
-    const projectGuards = [
-      ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path))),
-      ...(authGuards ?? []),
-    ];
-    const findingsFor = (raw: typeof semgrep.result): Finding[] => {
-      // runSemgrep/runSemgrepPartitioned already crossed the strict raw binary boundary and
-      // intentionally removed raw timeout telemetry. Treat their returned value as canonical;
-      // parsing it as raw again rejects the deliberately absent fixpoint_timeouts field.
-      const output = canonicalizeSemgrepOutput(raw, "canonical");
-      const { reported: guardCleared } = partitionGuardTokenSuppressed(output, projectGuards);
-      const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
-      return [
-        ...parseSemgrepFindings({ results: reported }),
-        ...semgrepSuppressionFinding(suppressed, scanDir),
-        ...semgrepScopeFinding(scanDir, output),
-        ...semgrepErrorFinding(scanDir, output),
+  if (semgrepRegistry) phaseCache = bindSemgrepRegistryInput(semgrepRegistry, phaseCache);
+  const owned = semgrepRegistry ? materializeSemgrepRegistryExecution(semgrepRegistry) : undefined;
+  try {
+    const registryConfigs = owned?.files ?? phaseCache?.materializedInputs?.semgrep;
+    const semgrep = phaseCache?.semgrepFamilies && registryConfigs
+      ? await runSemgrepPartitioned(scanDir, registryConfigs, phaseCache.semgrepFamilies)
+      : runSemgrep(scanDir, registryConfigs);
+    if (semgrepRegistry && semgrep.executionPlan) assertSemgrepRegistryExecution(semgrepRegistry, semgrep.executionPlan);
+    if (semgrep.failure) {
+      findings.push(semgrepUnavailableFinding(semgrep.failure));
+    } else {
+      const projectGuards = [
+        ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path))),
+        ...(authGuards ?? []),
       ];
-    };
-    const partitionedFindings = [
-      ...findingsFor(semgrep.result),
-      ...(semgrep.executionPlan ? semgrepTaintNotAssessedFindings(semgrep.executionPlan) : []),
-    ];
-    findings.push(...partitionedFindings);
-    if (phaseCache?.semgrepFamilies?.mode === "verify") {
-      const monolithic = runSemgrep(scanDir, registryConfigs);
-      if (monolithic.failure) throw new Error(`Semgrep monolithic parity control did not complete: ${monolithic.failure}`);
-      // Family-level timeout assessment is topology-specific one-way telemetry. The strict parity
-      // control compares finding/error/scope semantics; the partitioned production plan alone
-      // supplies its conservatively attributed NotAssessed rows.
-      const monolithicFindings = findingsFor(monolithic.result);
-      const strictPartitionedFindings = findingsFor(semgrep.result);
-      const canonicalRoot = realpathSync(scanDir);
-      const scanRoots = [...new Set([scanDir, canonicalRoot])].sort((a, b) => b.length - a.length);
-      const canonicalRows = (rows: Finding[]): Finding[] => JSON.parse(scanRoots.reduce((text, root) => text.replaceAll(root, "<SEMGREP_SCAN_ROOT>"), JSON.stringify(rows))) as Finding[];
-      const canonicalMonolithic = canonicalRows(monolithicFindings);
-      const canonicalPartitioned = canonicalRows(strictPartitionedFindings);
-      if (JSON.stringify(canonicalMonolithic) !== JSON.stringify(canonicalPartitioned)) {
-        const monolithicRows = new Set(canonicalMonolithic.map((finding) => JSON.stringify(finding)));
-        const partitionedRows = new Set(canonicalPartitioned.map((finding) => JSON.stringify(finding)));
-        const added = canonicalPartitioned.filter((finding) => !monolithicRows.has(JSON.stringify(finding))).map((finding) => `${finding.id}@${finding.location}`).slice(0, 10);
-        const missing = canonicalMonolithic.filter((finding) => !partitionedRows.has(JSON.stringify(finding))).map((finding) => `${finding.id}@${finding.location}`).slice(0, 10);
-        throw new Error(`partitioned Semgrep result differs from the monolithic cold control: partitioned=${strictPartitionedFindings.length}, monolithic=${monolithicFindings.length}; partition-only [${added.join(", ")}]; monolithic-only [${missing.join(", ")}]`);
+      const findingsFor = (raw: typeof semgrep.result): Finding[] => {
+        // runSemgrep/runSemgrepPartitioned already crossed the strict raw binary boundary and
+        // intentionally removed raw timeout telemetry. Treat their returned value as canonical;
+        // parsing it as raw again rejects the deliberately absent fixpoint_timeouts field.
+        const output = canonicalizeSemgrepOutput(raw, "canonical");
+        const { reported: guardCleared } = partitionGuardTokenSuppressed(output, projectGuards);
+        const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
+        return [
+          ...parseSemgrepFindings({ results: reported }),
+          ...semgrepSuppressionFinding(suppressed, scanDir),
+          ...semgrepScopeFinding(scanDir, output),
+          ...semgrepErrorFinding(scanDir, output),
+        ];
+      };
+      const partitionedFindings = [
+        ...findingsFor(semgrep.result),
+        ...(semgrep.executionPlan ? semgrepApplicabilityFindings(semgrep.executionPlan) : []),
+        ...(semgrep.executionPlan ? semgrepTaintNotAssessedFindings(semgrep.executionPlan) : []),
+      ];
+      findings.push(...partitionedFindings);
+      if (phaseCache?.semgrepFamilies?.mode === "verify") {
+        const monolithic = runSemgrep(scanDir, registryConfigs);
+        if (semgrepRegistry && monolithic.executionPlan) assertSemgrepRegistryExecution(semgrepRegistry, monolithic.executionPlan);
+        if (monolithic.failure) throw new Error(`Semgrep monolithic parity control did not complete: ${monolithic.failure}`);
+        // Family-level timeout assessment is topology-specific one-way telemetry. The strict parity
+        // control compares finding/error/scope semantics; the partitioned production plan alone
+        // supplies its conservatively attributed NotAssessed rows.
+        const monolithicFindings = findingsFor(monolithic.result);
+        const strictPartitionedFindings = findingsFor(semgrep.result);
+        assertSemgrepMonolithicParity(scanDir, monolithic.result, semgrep.result, monolithicFindings, strictPartitionedFindings);
+        phaseCache.onEvent?.(`SEMGREP MONOLITHIC PARITY PASS: ${strictPartitionedFindings.length} normalized finding(s) from ${(semgrep as { records?: unknown[] }).records?.length ?? 0} exhaustive family artifact(s)`);
       }
-      phaseCache.onEvent?.(`SEMGREP MONOLITHIC PARITY PASS: ${strictPartitionedFindings.length} normalized finding(s) from ${(semgrep as { records?: unknown[] }).records?.length ?? 0} exhaustive family artifact(s)`);
     }
+    findings.push(...checkMissingCsp(scanDir));
+    findings.push(...checkHostingConfigHeaders(scanDir));
+    findings.push(...checkPublicDirSensitive(scanDir));
+    const diagnostics = semgrepDiagnosticEvidence(semgrep.failure
+      ? { results: [], errors: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } }
+      : semgrep.result, scanDir);
+    const executionPlan = "executionPlan" in semgrep ? semgrep.executionPlan as SemgrepExecutionOutcomeReceipt | undefined : undefined;
+    if (phaseCache?.semgrepFamilies && registryConfigs && !semgrep.failure && !executionPlan) {
+      throw new Error("partitioned Semgrep completed without an actual runtime family execution-plan receipt");
+    }
+    if (!semgrep.failure && !executionPlan) {
+      findings.push(semgrepUnavailableFinding("Semgrep completed without a schema-10 family applicability outcome receipt"));
+    }
+    context.recordToolResult("semgrep", { failure: semgrep.failure, findings: findings.length, diagnostics, executionPlan });
+    return { findings, diagnostics, ...(executionPlan ? { executionPlan } : {}) };
+  } finally {
+    owned?.cleanup();
   }
-  findings.push(...checkMissingCsp(scanDir));
-  findings.push(...checkHostingConfigHeaders(scanDir));
-  findings.push(...checkPublicDirSensitive(scanDir));
-  const diagnostics = semgrepDiagnosticEvidence(semgrep.failure
-    ? { results: [], errors: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } }
-    : semgrep.result, scanDir);
-  const executionPlan = "executionPlan" in semgrep ? semgrep.executionPlan as SemgrepExecutionPlanReceipt | undefined : undefined;
-  if (phaseCache?.semgrepFamilies && registryConfigs && !semgrep.failure && !executionPlan) {
-    throw new Error("partitioned Semgrep completed without an actual runtime family execution-plan receipt");
-  }
-  context.recordToolResult("semgrep", { failure: semgrep.failure, findings: findings.length, diagnostics, executionPlan });
-  return { findings, diagnostics, ...(executionPlan ? { executionPlan } : {}) };
 }
 
 function targetPathExaminedUnits(producer: string, paths: readonly string[]): MechanicalExaminedUnitIdentity[] {
@@ -165,26 +215,62 @@ function receiptRecord(input: Omit<MechanicalProducerRecord, "unitsExamined">): 
   return { ...input, unitsExamined: input.examinedUnitIdentities.length };
 }
 
-export async function runRegisteredSemgrepEngines(input: SemgrepInput): Promise<{ findings: Finding[]; records: MechanicalProducerRecord[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionPlanReceipt }> {
+function companionPaths(paths: readonly string[]): string[] {
+  const names = new Set(["next.config.js", "next.config.mjs", "next.config.ts", "middleware.ts", "middleware.js", "src/middleware.ts", "src/middleware.js", "vercel.json", "_headers", "netlify.toml", "public/_headers"]);
+  return paths.filter((path) => names.has(path) || path.startsWith("public/")).sort();
+}
+
+function examinedSemgrepPaths(scanDir: string, execution: SemgrepExecutionOutcomeReceipt | undefined): string[] {
+  if (!execution) return [];
+  return [...new Set(execution.families
+    .filter((family) => family.status === "succeeded")
+    .flatMap((family) => family.attempts[0]?.scanned ?? [])
+    .map((path) => path.startsWith("<SEMGREP_TARGET_ROOT>/")
+      ? path.slice("<SEMGREP_TARGET_ROOT>/".length)
+      : path.startsWith("/") ? relative(scanDir, path) : path))].sort();
+}
+
+function pathSetDigest(paths: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify([...paths].sort())).digest("hex");
+}
+
+export async function runRegisteredSemgrepEngines(input: SemgrepInput): Promise<{ findings: Finding[]; records: MechanicalProducerRecord[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }> {
   const findings: Finding[] = [];
   const records: MechanicalProducerRecord[] = [];
   let diagnostics: SemgrepDiagnosticEvidence | undefined;
-  let executionPlan: SemgrepExecutionPlanReceipt | undefined;
+  let executionPlan: SemgrepExecutionOutcomeReceipt | undefined;
   for (const engine of SEMGREP_ENGINES) {
-    const selected = engine.select(input);
-    const examinedUnitIdentities = targetPathExaminedUnits(engine.id, selected.map((unit) => {
-      if (typeof unit !== "string") throw new Error(`${engine.id}: Semgrep selector returned a non-path unit`);
-      return unit;
-    }));
-    const unitsExamined = engine.countExaminedUnits(input, selected);
-    if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${engine.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
     const started = performance.now();
     const emitted = await engine.invoke(input);
     assertProducerTaxonomyOwnership(engine, emitted.findings);
     findings.push(...emitted.findings);
     diagnostics = emitted.diagnostics;
     executionPlan = emitted.executionPlan;
-    records.push(receiptRecord({ detector: engine.id, phase: engine.phase, order: engine.order, module: engine.module, examinedUnitIdentities, findings: emitted.findings.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));
+    const companions = companionPaths(input.context.paths);
+    const examinedPaths = [...new Set([...examinedSemgrepPaths(input.scanDir, executionPlan), ...companions])].sort();
+    const examinedUnitIdentities = targetPathExaminedUnits(engine.id, examinedPaths);
+    const unresolved = !executionPlan || executionPlan.families.some((family) => family.status === "not-assessed");
+    const noApplicable = !!executionPlan && executionPlan.families.every((family) => family.status === "not-applicable");
+    const broadPaths = [...new Set(executionPlan
+      ? executionPlan.families.flatMap((family) => family.applicabilityPopulation.resolution === "unresolved"
+        ? input.context.paths
+        : family.applicabilityPopulation.candidatePaths)
+      : input.context.paths)].sort();
+    const status: MechanicalProducerRecord["status"] = unresolved
+      ? examinedPaths.length > 0 ? "partial" : "not-assessed"
+      : noApplicable && companions.length === 0 ? "not-applicable" : "ran";
+    const notAssessed = unresolved ? {
+      reason: "One or more Semgrep families lacked an examined or independently proven no-applicable runtime outcome.",
+      provenance: "Schema-10 Semgrep family applicability outcomes and companion configuration path selection.",
+      falsifier: "Rerun until every planned Semgrep family is examined or independently proves an empty applicable target population.",
+      inventory: {
+        broadUnits: broadPaths.length,
+        selectedUnits: examinedPaths.length,
+        pathSetDigest: pathSetDigest(broadPaths),
+        scope: "Schema-10 resolved rule candidates plus the complete tracked target inventory for unresolved language selectors.",
+      },
+    } : undefined;
+    records.push(receiptRecord({ detector: engine.id, phase: engine.phase, order: engine.order, module: engine.module, examinedUnitIdentities, findings: emitted.findings.length, durationMs: performance.now() - started, status, ...(notAssessed ? { notAssessed } : {}) }));
   }
   if (!diagnostics) throw new Error("Semgrep registry produced no diagnostic evidence");
   return { findings, records, diagnostics, ...(executionPlan ? { executionPlan } : {}) };

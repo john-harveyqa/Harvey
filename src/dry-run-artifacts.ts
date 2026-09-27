@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { buildDryRunScorecard } from "./cli/dry-run-scorecard.js";
 import { validateFindings, type Finding, type FindingsDocument, type ValidationResult } from "./findings.js";
 import type { DynamicScorecard } from "./pentest/scorecard.js";
+import { assertSemgrepRegistryProvenance, type SemgrepRegistryProvenance } from "./semgrep-registry-input.js";
 
 const ARTIFACT_FILES = ["findings.json", "pii-data-map.json", "scorecard.json", "findings-report.json"] as const;
 type ArtifactFile = typeof ARTIFACT_FILES[number];
@@ -33,6 +34,8 @@ interface DryRunSource {
   target: string;
   /** Git tree of the retained scratch repository, including force-added secret fixtures. */
   targetTree: string;
+  /** Exact validated Semgrep six-pack selected before the mechanical producer started. */
+  semgrepRegistry: SemgrepRegistryProvenance;
 }
 
 interface RetainedDynamicInput {
@@ -46,6 +49,7 @@ interface Linkage {
   rawSha256: string;
   targetTree: string;
   dynamicSha256: string | null;
+  semgrepRegistryIdentity: string;
 }
 
 interface Receipt {
@@ -81,11 +85,12 @@ export interface DryRunFamily {
 
 /** Wrap the exact in-memory raw array. No dedupe, cap, suppression, or finding rewrite occurs here. */
 export function buildDryRunFamily(findings: Finding[], dataMap: unknown, source: DryRunSource, dynamic?: DynamicScorecard): DryRunFamily {
+  assertSemgrepRegistryProvenance(source.semgrepRegistry);
   const raw = structuredClone(findings);
   const retainedDynamic: RetainedDynamicInput | null = dynamic
     ? { role: "historical-dynamic-evidence", sha256: digest(dynamic), document: structuredClone(dynamic) }
     : null;
-  const artifactLinkage: Linkage = { schemaVersion: 1, rawSha256: digest(raw), targetTree: source.targetTree, dynamicSha256: retainedDynamic?.sha256 ?? null };
+  const artifactLinkage: Linkage = { schemaVersion: 1, rawSha256: digest(raw), targetTree: source.targetTree, dynamicSha256: retainedDynamic?.sha256 ?? null, semgrepRegistryIdentity: source.semgrepRegistry.identity };
   const scorecard = { ...buildDryRunScorecard(raw, retainedDynamic?.document), artifactLinkage };
   const { summary } = scorecard;
   const plantedTotal = Object.values(summary).reduce((sum, n) => sum + n, 0);
@@ -186,23 +191,27 @@ export function validateDryRunFamily(outDir: string): ValidationResult {
   const receipt = files["artifact-family.json"] as Receipt | undefined;
   if (receipt?.schemaVersion !== 1 || receipt.producer !== "src/cli/dry-run.ts" || !/^[a-f0-9]{40}$/.test(receipt.source?.targetTree ?? "") || typeof receipt.source?.target !== "string") {
     errors.push("artifact-family.json: expected a version-1 dry-run receipt with a retained target tree");
-  } else if (Array.isArray(raw)) {
-    try {
-      const retained = receipt.retainedDynamic;
-      if (retained !== null && (retained.role !== "historical-dynamic-evidence" || retained.sha256 !== digest(retained.document))) {
-        errors.push("artifact-family.json: historical dynamic input does not match its retained digest/classification");
+  } else {
+    try { assertSemgrepRegistryProvenance(receipt.source.semgrepRegistry); }
+    catch (error) { errors.push(`artifact-family.json: invalid retained Semgrep registry input (${error instanceof Error ? error.message : String(error)})`); }
+    if (errors.length === 0 && Array.isArray(raw)) {
+      try {
+        const retained = receipt.retainedDynamic;
+        if (retained !== null && (retained.role !== "historical-dynamic-evidence" || retained.sha256 !== digest(retained.document))) {
+          errors.push("artifact-family.json: historical dynamic input does not match its retained digest/classification");
+        }
+        const expected = buildDryRunFamily(raw as Finding[], files["pii-data-map.json"], receipt.source, retained?.document);
+        for (const name of ARTIFACT_FILES) {
+          if (digest(files[name]) !== receipt.artifacts?.[name]?.sha256) errors.push(`${name}: content digest differs from artifact-family.json; files from different generations or a partial edit were mixed`);
+        }
+        // Recompute the actual transforms, including metadata and the scorecard join, to detect
+        // stale coverage prose or a receipt that declares a fictitious drop.
+        for (const name of ["scorecard.json", "findings-report.json", "artifact-family.json"] as const) {
+          if (digest(files[name]) !== digest(expected[name])) errors.push(`${name}: source linkage or classified transformation differs from the retained raw findings/input snapshot`);
+        }
+      } catch (error) {
+        errors.push(`artifact-family.json: invalid retained input (${error instanceof Error ? error.message : String(error)})`);
       }
-      const expected = buildDryRunFamily(raw as Finding[], files["pii-data-map.json"], receipt.source, retained?.document);
-      for (const name of ARTIFACT_FILES) {
-        if (digest(files[name]) !== receipt.artifacts?.[name]?.sha256) errors.push(`${name}: content digest differs from artifact-family.json; files from different generations or a partial edit were mixed`);
-      }
-      // Recompute the actual transforms, including metadata and the scorecard join, to detect
-      // stale coverage prose or a receipt that declares a fictitious drop.
-      for (const name of ["scorecard.json", "findings-report.json", "artifact-family.json"] as const) {
-        if (digest(files[name]) !== digest(expected[name])) errors.push(`${name}: source linkage or classified transformation differs from the retained raw findings/input snapshot`);
-      }
-    } catch (error) {
-      errors.push(`artifact-family.json: invalid retained input (${error instanceof Error ? error.message : String(error)})`);
     }
   }
   if (errors.length > 0) errors.push(`Artifact comparison: ${counts}. Regenerate the entire family with pnpm exec tsx src/cli/dry-run.ts --out ${outDir}. If publication was interrupted, inspect ${join(dirname(resolve(outDir)), `.${basename(outDir)}.generation-lock`)} for the retained previous directory; never repair by copying a single artifact.`);

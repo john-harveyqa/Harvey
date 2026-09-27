@@ -48,6 +48,7 @@
 // a target are scope-invalid by construction.
 
 import "./sync-stdio.js";
+import { corpusCacheOwnershipScope, invalidateCorpusCacheScoring, writeCorpusCacheScoringReceipt } from "../corpus-cache-transport.js";
 import { corpusAdvisoryObservationProvenance } from "../corpus-advisory-observation.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -266,6 +267,17 @@ if (shardSpec) {
     console.error(`shard ${shardIndex}/${shardCount} drew no targets — the partition or the shard count is wrong`);
     process.exit(2);
   }
+}
+
+// Revoke restored completion proof before this attempt starts mutating its owner namespace.
+if (phaseCacheDir) {
+  for (const namespace of new Set(targets.map((target) => corpusCacheNamespaceForTarget(EXTERNAL_CORPUS.map((target) => target.slug), target.slug)))) {
+    invalidateCorpusCacheScoring(join(phaseCacheDir, `shard${namespace}`));
+  }
+}
+const cacheProducerJobId = process.env.HARVEY_CORPUS_CACHE_JOB_ID;
+if (cacheProducerJobId && (!phaseCacheDir || !jsonOut || onlySlug || m8 || currentShard.count !== 4)) {
+  throw new Error("cache publication requires a complete canonical source-tier shard and a scorecard output");
 }
 
 let priorFindingsBySlug: Record<string, Finding[]> | undefined;
@@ -874,7 +886,8 @@ for (const target of targets) {
       }
       if (currentExecution) {
         if (!deterministicSnapshot || !secretCandidateIdentity) throw new Error(`${target.slug}: current readiness requires deterministic external-state receipts`);
-        if (!mechanicalRun.semgrepExecution) throw new Error(`${target.slug}: current readiness requires an actual successful Semgrep semantic execution receipt`);
+        const semgrepOutcome = mechanicalRun.semgrepOutcome;
+        if (!semgrepOutcome) throw new Error(`${target.slug}: current readiness requires an actual Semgrep semantic execution outcome receipt`);
         currentExecution.targets[target.slug] = {
           slug: target.slug,
           repo: target.repo,
@@ -896,7 +909,7 @@ for (const target of targets) {
           findings: mechanicalRun.findings,
           producers: mechanicalRun.detectors,
           context: mechanicalRun.context,
-          executionPlan: { ...currentPlan!.executionPlan, semgrep: mechanicalRun.semgrepExecution },
+          executionPlan: { ...currentPlan!.executionPlan, semgrep: semgrepOutcome },
           cachePolicy: currentPlan!.cachePolicy,
           semgrepDiagnostics: mechanicalRun.semgrepDiagnostics,
         };
@@ -1162,6 +1175,15 @@ for (const b of floorBreaches) console.error(`✗ SATURATED FLOOR ${b.slug} / ${
 
 const failed = rows.filter((r) => !r.pass);
 if (failed.length === 0 && unscored.length === 0 && floorBreaches.length === 0) {
+  if (cacheProducerJobId) {
+    const ownership = corpusCacheOwnershipScope(EXTERNAL_CORPUS.map((target) => ({ ...target, installFlags: target.m8?.installFlags })), currentShard.index);
+    writeCorpusCacheScoringReceipt(join(phaseCacheDir!, `shard${currentShard.index}`), {
+      event: process.env.GITHUB_EVENT_NAME ?? "", ref: process.env.GITHUB_REF ?? "",
+      runId: process.env.GITHUB_RUN_ID ?? "", runAttempt: process.env.GITHUB_RUN_ATTEMPT ?? "",
+      headSha: process.env.GITHUB_SHA ?? "", runHeadSha: process.env.HARVEY_CORPUS_CACHE_RUN_HEAD_SHA ?? "", jobId: cacheProducerJobId,
+      jobName: process.env.HARVEY_CORPUS_CACHE_JOB_NAME ?? "",
+    }, ownership, JSON.parse(readFileSync(jsonOut!, "utf8")) as unknown);
+  }
   console.error(`\n✓ ${rows.length} checks pass — every module reproduces its baseline and the free-tier invariant holds.`);
   process.exit(0);
 }

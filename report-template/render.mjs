@@ -200,6 +200,17 @@ function groupCard(g) {
   const withheldLocs = withheld
     .map((f) => `<div><span class="fid">${esc(f.id)}</span> <code>${esc(f.location)}</code></div>`)
     .join("");
+  const withheldReasons = new Map();
+  for (const finding of withheld) {
+    const reason = finding.assessment?.reason;
+    if (!reason?.trim()) continue;
+    const entry = withheldReasons.get(reason) ?? [];
+    entry.push(finding.id);
+    withheldReasons.set(reason, entry);
+  }
+  const withheldReasonRows = [...withheldReasons.entries()]
+    .map(([reason, ids]) => `<li><b>${ids.length} withheld finding(s):</b> ${esc(reason)}<br><span class="withheld-reason-ids">Finding ID${ids.length === 1 ? "" : "s"}: ${ids.map((id) => `<span class="fid">${esc(id)}</span>`).join(", ")}</span></li>`)
+    .join("");
   return `<div class="group" data-shape="${findingIdAttribute(JSON.stringify([g.taxonomy, g.severity, g.disposition]))}">
     <div class="group-head">
       <span class="badge" style="background:${sc}">${esc(g.severity)}</span>
@@ -212,6 +223,7 @@ function groupCard(g) {
       <b>${withheld.length} more ${esc(g.severity)} finding(s) of this shape are not individually rendered.</b>
       Every one is in the machine-readable findings.json (and the SARIF export when produced) with its
       full evidence and fix; locations below.
+      ${withheldReasonRows ? `<div class="withheld-reasons"><b>Withheld assessment reasons (${withheldReasons.size})</b><ul>${withheldReasonRows}</ul></div>` : ""}
       <details><summary>All ${withheld.length} withheld locations</summary>${withheldLocs}</details>
     </div>` : ""}
   </div>`;
@@ -639,6 +651,10 @@ export function buildHtml(data) {
   .group-rest details{margin-top:6px}
   .group-rest summary{cursor:pointer;font-weight:700}
   .group-rest code{background:#f1f5f9;border-radius:4px;padding:1px 5px}
+  .withheld-reasons{margin-top:7px}
+  .withheld-reasons ul{margin:4px 0 0;padding-left:20px}
+  .withheld-reasons li{margin:3px 0;overflow-wrap:anywhere}
+  .withheld-reason-ids{color:var(--muted)}
   .cov-badge{border-radius:5px;padding:1px 8px;font-size:10px;font-weight:700;letter-spacing:.3px;white-space:nowrap}
   table.cov td:first-child{white-space:nowrap;font-weight:800}
   .tq{display:flex;gap:16px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin-top:6px}

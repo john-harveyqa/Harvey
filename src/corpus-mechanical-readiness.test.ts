@@ -8,6 +8,7 @@ import { readRecursiveSafe } from "./fs-walk.js";
 import type { Finding } from "./findings.js";
 import {
   compareCurrentMechanicalExecutions,
+  assertSemgrepPackReceipt,
   assertPreparedTargetUnchanged,
   buildCurrentMechanicalPhasePlan,
   CURRENT_MECHANICAL_POPULATION,
@@ -20,9 +21,10 @@ import {
   type CurrentMechanicalExecutionArtifact,
 } from "./corpus-mechanical-readiness.js";
 import { digestParts, MECHANICAL_PHASES, mechanicalExaminedUnitDigest } from "./scan/mechanical-phase-cache.js";
-import type { SemgrepCommandSemanticReceipt } from "./scan/semgrep-family-cache.js";
+import type { SemgrepCommandSemanticReceipt, SemgrepPartitionSemanticReceipt } from "./scan/semgrep-family-cache.js";
+import type { SemgrepFixpointTimeout } from "./scan/semgrep-time.js";
 import { shardTargets } from "./scan/corpus-shards.js";
-import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
+import { REGISTRY_PACK_FETCH_POLICY, REGISTRY_PACKS, registryPackIdentity, semgrepTaintNotAssessedFindings } from "./scan/semgrep.js";
 
 const digest = "a".repeat(64);
 const packBody = Buffer.from("rules:\n  - id: fixture-rule\n    message: fixture\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n");
@@ -75,10 +77,19 @@ function stableFixture(value: unknown): string {
 }
 
 function semgrepExecutionFixture() {
+  const population = (configSha256: string, ruleIds: string[]) => {
+    const body = { policy: "owned-rule-language-extension-candidates-v1" as const, configSha256, ownedRuleIds: ruleIds, rules: ruleIds.map((ruleId) => ({ ruleId, languages: ["typescript"] })), candidatePaths: ["a.ts"], unresolvedLanguages: [], resolution: "resolved" as const };
+    return { ...body, sha256: createHash("sha256").update(stableFixture(body)).digest("hex") };
+  };
+  const receiptEvidence = (loadedRuleIds: string[], applicabilityPopulation: ReturnType<typeof population>, loadedTaintRuleIds: string[] = []) => ({
+    applicability: { status: "examined" as const, evidence: "loaded-rules-and-scanned-paths" as const, population: applicabilityPopulation },
+    diagnosticCensus: { errorRecords: [], errorPaths: [], skippedRecords: [], skippedPaths: [], fixpointTimeoutRecords: [], fixpointTimeoutPaths: [], loadedRuleCandidates: loadedRuleIds, loadedTaintRuleCandidates: loadedTaintRuleIds, ruleAttribution: "unavailable-family-candidates-only" as const },
+  });
   const family = (input: { ordinal: number; id: string; sourceKind: "registry-pack" | "local-config"; sourceId: string; configSha256: string; ruleIds: string[]; argv: string[] }) => {
-    const semantic = { argv: input.argv, loadedRuleIds: input.ruleIds, resultCount: 1, resultsSha256: digest, scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [], loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const };
+    const applicabilityPopulation = population(input.configSha256, input.ruleIds);
+    const semantic = { argv: input.argv, loadedRuleIds: input.ruleIds, resultCount: 1, resultsSha256: digest, scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [], loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const, ...receiptEvidence(input.ruleIds, applicabilityPopulation) };
     const attempts = [{ status: "succeeded" as const, attempt: 1, ...semantic, semanticSha256: createHash("sha256").update(stableFixture(semantic)).digest("hex") }];
-    return { ...input, familyId: input.id, sourceConfigSha256: input.configSha256, ownedRuleIds: input.ruleIds, ownedTaintRuleIds: [], loadedRuleIds: input.ruleIds, loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const, excludedRuleIds: [], semanticObjectSha256: undefined as string | undefined, topology: "single-command-v1" as const, mergeAlgorithm: "single-command-v1" as const, partitions: [], verification: "single" as const, status: "succeeded" as const, attempts };
+    return { ...input, familyId: input.id, sourceConfigSha256: input.configSha256, ownedRuleIds: input.ruleIds, ownedTaintRuleIds: [], loadedRuleIds: input.ruleIds, loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const, excludedRuleIds: [], applicabilityPopulation, semanticObjectSha256: undefined as string | undefined, topology: "single-command-v1" as const, mergeAlgorithm: "single-command-v1" as const, partitions: [], verification: "single" as const, status: "succeeded" as const, attempts };
   };
   const injectionRuleIds = ["harvey-log-injection", ...Array.from({ length: 29 }, (_, index) => `harvey-injection-${index}`)].sort();
   const selector = { extensions: ["js", "jsx", "ts", "tsx"] as ["js", "jsx", "ts", "tsx"], lowerExclusiveBytes: 81920 as const, upperExclusiveBytes: 1000000 as const, excludedDirectories: [".git", "node_modules"] as [".git", "node_modules"], order: "posix-relative-path" as const };
@@ -87,15 +98,17 @@ function semgrepExecutionFixture() {
     { ordinal: 0, id: "log-remainder", component: "log-remainder" as const, target: "<SEMGREP_ROUTING_VIEW:remainder>" as const, configSha256: "c".repeat(64), ownedRuleIds: ["harvey-log-injection"], ownedTaintRuleIds: ["harvey-log-injection"], argv: ["--x-ignore-semgrepignore-files", "--x-parmap", "-j", "1", "--config", "log", "--timeout", "0"] },
     { ordinal: 1, id: "complement", component: "complement" as const, target: "<SEMGREP_TARGET_ROOT>" as const, configSha256: "d".repeat(64), ownedRuleIds: injectionRuleIds.filter((id) => id !== "harvey-log-injection"), ownedTaintRuleIds: [], argv: ["--x-ignore-semgrepignore-files", "--x-parmap", "-j", "1", "--config", "complement", "--timeout", "0"] },
   ];
+  const injectionPopulation = population("b".repeat(64), injectionRuleIds);
   const injectionAttempts = [1, 2].map((attempt) => {
     const components = partitions.map((partition) => {
-      const semantic = { argv: partition.argv, loadedRuleIds: partition.ownedRuleIds, resultCount: 1, resultsSha256: digest, scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [] };
+      const loadedTaintRuleIds = partition.ownedTaintRuleIds.filter((id) => partition.ownedRuleIds.includes(id));
+      const semantic = { argv: partition.argv, loadedRuleIds: partition.ownedRuleIds, resultCount: 1, resultsSha256: digest, scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [], ...receiptEvidence(partition.ownedRuleIds, injectionPopulation, loadedTaintRuleIds) };
       return { status: "succeeded" as const, ordinal: partition.ordinal, id: partition.id, component: partition.component, target: partition.target, configSha256: partition.configSha256, ownedRuleIds: partition.ownedRuleIds, ownedTaintRuleIds: partition.ownedTaintRuleIds, ...semantic, semanticSha256: createHash("sha256").update(stableFixture(semantic)).digest("hex") };
     });
-    const semantic = { argv: ["<SEMGREP_ROUTED_SEQUENCE:log-remainder,complement>", "<SEMGREP_MERGE:canonical-routed-semgrep-family-output-v1>"], loadedRuleIds: injectionRuleIds, resultCount: 1, resultsSha256: digest, scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [], loadedTaintRuleIds: ["harvey-log-injection"], taintCoverage: "no-timeout-observed" as const, components };
+    const semantic = { argv: ["<SEMGREP_ROUTED_SEQUENCE:log-remainder,complement>", "<SEMGREP_MERGE:canonical-routed-semgrep-family-output-v1>"], loadedRuleIds: injectionRuleIds, resultCount: 1, resultsSha256: digest, scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [], loadedTaintRuleIds: ["harvey-log-injection"], taintCoverage: "no-timeout-observed" as const, ...receiptEvidence(injectionRuleIds, injectionPopulation, ["harvey-log-injection"]), components };
     return { status: "succeeded" as const, attempt, ...semantic, semanticSha256: createHash("sha256").update(stableFixture(semantic)).digest("hex") };
   });
-  const injection = { ordinal: 1, id: "local-injection", familyId: "local-injection", sourceKind: "local-config" as const, sourceId: "injection.yml", sourceConfigSha256: "b".repeat(64), configSha256: "b".repeat(64), ruleIds: injectionRuleIds, ownedRuleIds: injectionRuleIds, ownedTaintRuleIds: ["harvey-log-injection"], loadedRuleIds: injectionRuleIds, loadedTaintRuleIds: ["harvey-log-injection"], taintCoverage: "no-timeout-observed" as const, excludedRuleIds: [], semanticObjectSha256: undefined as string | undefined, selector, routingManifest, argv: ["<SEMGREP_ROUTED_SEQUENCE:log-remainder,complement>", "<SEMGREP_MERGE:canonical-routed-semgrep-family-output-v1>"], topology: "rule-and-size-routed-file-capsule-v2" as const, mergeAlgorithm: "canonical-routed-semgrep-family-output-v1" as const, partitions, verification: "paired-topology-exact" as const, status: "succeeded" as const, attempts: injectionAttempts };
+  const injection = { ordinal: 1, id: "local-injection", familyId: "local-injection", sourceKind: "local-config" as const, sourceId: "injection.yml", sourceConfigSha256: "b".repeat(64), configSha256: "b".repeat(64), ruleIds: injectionRuleIds, ownedRuleIds: injectionRuleIds, ownedTaintRuleIds: ["harvey-log-injection"], loadedRuleIds: injectionRuleIds, loadedTaintRuleIds: ["harvey-log-injection"], taintCoverage: "no-timeout-observed" as const, excludedRuleIds: [], applicabilityPopulation: injectionPopulation, semanticObjectSha256: undefined as string | undefined, selector, routingManifest, argv: ["<SEMGREP_ROUTED_SEQUENCE:log-remainder,complement>", "<SEMGREP_MERGE:canonical-routed-semgrep-family-output-v1>"], topology: "rule-and-size-routed-file-capsule-v2" as const, mergeAlgorithm: "canonical-routed-semgrep-family-output-v1" as const, partitions, verification: "paired-topology-exact" as const, status: "succeeded" as const, attempts: injectionAttempts };
   const families = [
     family({ ordinal: 0, id: "registry-0", sourceKind: "registry-pack", sourceId: "p/typescript", configSha256: digest, ruleIds: ["registry-rule"], argv: ["--x-parmap", "-j", "9", "--timeout", "0"] }),
     injection,
@@ -117,8 +130,18 @@ function semgrepExecutionFixture() {
     mergeAlgorithm: entry.mergeAlgorithm,
     partitions: entry.partitions,
     verification: entry.verification,
+    applicabilityPopulation: entry.applicabilityPopulation,
   }));
-  return { schema: 8 as const, timeoutPolicy: "fixpoint-family-not-assessed-v1" as const, status: "succeeded" as const, strategy: "globally-owned-partitioned-families" as const, ownershipSha256: createHash("sha256").update(stableFixture(ownership)).digest("hex"), families };
+  return { schema: 10 as const, timeoutPolicy: "fixpoint-family-not-assessed-v1" as const, status: "succeeded" as const, strategy: "globally-owned-partitioned-families" as const, ownershipSha256: createHash("sha256").update(stableFixture(ownership)).digest("hex"), families };
+}
+
+function semgrepPartialExecutionFixture() {
+  const successful = semgrepExecutionFixture();
+  const family = successful.families[0]!;
+  const applicability = { status: "not-assessed" as const, evidence: "engine-empty-with-candidates" as const, population: family.applicabilityPopulation, reason: "Semgrep returned an empty examined-path envelope despite independently enumerated target candidates.", provenance: ["owned Semgrep config", "independent target candidate enumeration", "Semgrep JSON execution envelope"], falsifier: "Rerun with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population." };
+  const semantic = { argv: family.argv, loadedRuleIds: [], resultCount: 0, resultsSha256: digest, scanned: [], skipped: [], skippedRules: [], errors: [], loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const, applicability, diagnosticCensus: { errorRecords: [], errorPaths: [], skippedRecords: [], skippedPaths: [], fixpointTimeoutRecords: [], fixpointTimeoutPaths: [], loadedRuleCandidates: [], loadedTaintRuleCandidates: [], ruleAttribution: "unavailable-family-candidates-only" as const } };
+  const assessment = { ...family, status: "not-assessed" as const, reusable: false, loadedRuleIds: [], loadedTaintRuleIds: [], applicability, attempts: [{ status: "succeeded" as const, attempt: 1, ...semantic, semanticSha256: createHash("sha256").update(stableFixture(semantic)).digest("hex") }] };
+  return { ...successful, status: "partial" as const, families: [assessment, ...successful.families.slice(1)] };
 }
 
 function artifact(side: CurrentMechanicalExecutionArtifact["side"]): CurrentMechanicalExecutionArtifact {
@@ -145,7 +168,7 @@ function artifact(side: CurrentMechanicalExecutionArtifact["side"]): CurrentMech
         captureBeforeInstall: true, installMutationAtCapture: false, skipBundleScan: true,
         bundleDigest: digestParts(["bundle-pinned-off-v1"]),
         advisorySha256: digest, advisoryVersion: "osv-1", secretCandidateIdentity: digest,
-        findings: [finding],
+        findings: [structuredClone(finding)],
         producers: [{ detector: "producer", phase: "structural-ast", order: 1, module: "M1", unitsExamined: 1, examinedUnitIdentities: [{ producer: "producer", kind: "target-path", identity: "a.ts" }], examinedUnitDigest: mechanicalExaminedUnitDigest([{ producer: "producer", kind: "target-path", identity: "a.ts" }]), findings: 1, durationMs: 1, status: "ran" }],
         context: { filesPresent: 1 } as never,
         executionPlan: {
@@ -169,12 +192,76 @@ function expectDifference(mutate: (value: CurrentMechanicalExecutionArtifact) =>
   expect(() => compareCurrentMechanicalExecutions(producer, replay)).toThrow(message);
 }
 
-function rehashAttempt(attempt: SemgrepCommandSemanticReceipt): void {
-  const semantic = Object.fromEntries(Object.entries(attempt).filter(([key]) => !["status", "attempt", "semanticSha256"].includes(key)));
+function rehashAttempt(attempt: SemgrepCommandSemanticReceipt | SemgrepPartitionSemanticReceipt): void {
+  const semantic = Object.fromEntries(Object.entries(attempt).filter(([key]) => ![
+    "status", "attempt", "semanticSha256", "ordinal", "id", "component", "target", "configSha256", "ownedRuleIds", "ownedTaintRuleIds", "route", "capsule",
+  ].includes(key)));
   attempt.semanticSha256 = createHash("sha256").update(stableFixture(semantic)).digest("hex");
 }
 
+function timeoutRow(path: string, namespace: string): SemgrepFixpointTimeout {
+  return {
+    error_type: "Fixpoint timeout", severity: "warn",
+    message: `Fixpoint timeout while performing taint analysis at ${path}:1:0 [rules: 1, first: ${namespace}.harvey-log-injection]`,
+    location: { path, start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } },
+  };
+}
+
+function setTimeoutEvidence(attempt: SemgrepCommandSemanticReceipt | SemgrepPartitionSemanticReceipt, records: SemgrepFixpointTimeout[]): void {
+  attempt.diagnosticCensus.fixpointTimeoutRecords = records;
+  attempt.diagnosticCensus.fixpointTimeoutPaths = [...new Set(records.map((record) => record.location.path))].sort();
+  if ("taintCoverage" in attempt) attempt.taintCoverage = records.length > 0 ? "not-assessed" : "no-timeout-observed";
+  rehashAttempt(attempt);
+}
+
+function partialArtifactWithTimeouts(side: CurrentMechanicalExecutionArtifact["side"]): CurrentMechanicalExecutionArtifact {
+  const value = artifact(side);
+  value.targets.target!.executionPlan.semgrep = semgrepPartialExecutionFixture();
+  const family = value.targets.target!.executionPlan.semgrep.families[1]!;
+  family.taintCoverage = "not-assessed";
+  // The retained hosted run had distinct config-root namespaces and one fewer timeout
+  // path in the replay's routed component, while both sides disclosed incomplete taint.
+  const namespace = side === "hosted-producer" ? "harvey-corpus-phase-cache.shard1.semgrep-owned-configs" : "tmp.harvey-current-replay-target.fixture.semgrep-owned-configs";
+  const records = [timeoutRow("<SEMGREP_TARGET_ROOT>/a.ts", namespace)];
+  if (side === "hosted-producer") records.push(timeoutRow("<SEMGREP_TARGET_ROOT>/b.ts", namespace));
+  for (const attempt of family.attempts) {
+    setTimeoutEvidence(attempt.components![0]!, records);
+    setTimeoutEvidence(attempt, records);
+  }
+  value.targets.target!.findings.push(...semgrepTaintNotAssessedFindings(value.targets.target!.executionPlan.semgrep));
+  value.targets.target!.producers[0]!.findings = value.targets.target!.findings.length;
+  return value;
+}
+
 describe("fresh current mechanical producer ↔ replay readiness", () => {
+  it("accepts only a complete canonical Semgrep pack receipt before byte decoding", () => {
+    const valid = structuredClone(artifact("hosted-producer").semgrepRegistry);
+    expect(() => assertSemgrepPackReceipt(valid, "valid fixture")).not.toThrow();
+
+    const cases: Array<[string, unknown]> = [
+      ["missing receipt object", null],
+      ["non-array file population", { ...valid, files: {} }],
+      ["short file population", { ...valid, files: valid.files.slice(0, -1) }],
+      ["non-object file", { ...valid, files: [null, ...valid.files.slice(1)] }],
+      ["array coerced by Buffer", { ...valid, files: [{ ...valid.files[0]!, bodyBase64: [...packBody] }, ...valid.files.slice(1)] }],
+      ["Buffer-shaped JSON", { ...valid, files: [{ ...valid.files[0]!, bodyBase64: { type: "Buffer", data: [...packBody] } }, ...valid.files.slice(1)] }],
+      ["noncanonical base64", { ...valid, files: [{ ...valid.files[0]!, bodyBase64: `${valid.files[0]!.bodyBase64}\n` }, ...valid.files.slice(1)] }],
+      ["over-bound encoded body", { ...valid, files: [{ ...valid.files[0]!, bodyBase64: "A".repeat(Math.ceil(REGISTRY_PACK_FETCH_POLICY.maxResponseBytes / 3) * 4 + 1) }, ...valid.files.slice(1)] }],
+      ["reordered file", { ...valid, files: [valid.files[1]!, valid.files[0]!, ...valid.files.slice(2)] }],
+      ["duplicate file", { ...valid, files: [valid.files[0]!, valid.files[0]!, ...valid.files.slice(2)] }],
+      ["wrong byte count", { ...valid, files: [{ ...valid.files[0]!, bytes: valid.files[0]!.bytes + 1 }, ...valid.files.slice(1)] }],
+      ["wrong file digest", { ...valid, files: [{ ...valid.files[0]!, sha256: "0".repeat(64) }, ...valid.files.slice(1)] }],
+      ["wrong aggregate", { ...valid, aggregateSha256: "0".repeat(64) }],
+    ];
+    for (const [label, receipt] of cases) expect(() => assertSemgrepPackReceipt(receipt, label)).toThrow();
+  });
+
+  it("retains a valid partial Semgrep family outcome instead of requiring a fabricated all-success execution", () => {
+    const partial = artifact("hosted-producer");
+    partial.targets.target!.executionPlan.semgrep = semgrepPartialExecutionFixture();
+    expect(mergeCurrentMechanicalShards([partial], "partial producer").targets.target!.executionPlan.semgrep.status).toBe("partial");
+  });
+
   it("requires schema 3 target-bound Git provenance and rejects legacy aggregate-only receipts", () => {
     const legacy = artifact("hosted-producer") as unknown as { schema: number; runtime: Record<string, string>; targets: Record<string, { gitVersion?: string }> };
     legacy.schema = 2;
@@ -190,6 +277,7 @@ describe("fresh current mechanical producer ↔ replay readiness", () => {
   it("wires the required aggregate to shared bytes and two fresh sides without claiming historical proof", () => {
     const workflow = readFileSync(new URL("../.github/workflows/corpus-drift.yml", import.meta.url), "utf8");
     const producer = readFileSync(new URL("./cli/corpus-drift.ts", import.meta.url), "utf8");
+    const replay = readFileSync(new URL("./cli/replay-current-mechanical.ts", import.meta.url), "utf8");
     expect(workflow).toContain("prepare-current-inputs:");
     expect(workflow).toContain("name: current-mechanical-semgrep-pack");
     expect(workflow).toContain("HARVEY_SEMGREP_REGISTRY_SNAPSHOT_MODE: reuse");
@@ -208,6 +296,12 @@ describe("fresh current mechanical producer ↔ replay readiness", () => {
     expect(producer).toContain("runMutationScan(target.slug, scanDir, target.m8, dependencyPreparation)");
     expect(producer).toContain("join(scanDir, m5Root)");
     expect(producer).toContain("join(scanDir, target.schemaPath)");
+    expect(producer).toContain("const semgrepOutcome = mechanicalRun.semgrepOutcome;");
+    expect(producer).toContain("semgrep: semgrepOutcome");
+    expect(producer).not.toContain("mechanicalRun.semgrepExecution");
+    expect(replay).toContain("const semgrepOutcome = result.semgrepOutcome;");
+    expect(replay).toContain("semgrep: semgrepOutcome");
+    expect(replay).not.toContain("result.semgrepExecution");
   });
 
   it("accepts two distinct exact-head executions and ignores duration/cache status only", () => {
@@ -217,6 +311,270 @@ describe("fresh current mechanical producer ↔ replay readiness", () => {
     replay.targets.target!.producers[0]!.durationMs = 99;
     replay.targets.target!.producers[0]!.status = "cached";
     expect(() => compareCurrentMechanicalExecutions(producer, replay)).not.toThrow();
+  });
+
+  it("compares invocation-specific timeout evidence without changing either full partial outcome", () => {
+    const producer = partialArtifactWithTimeouts("hosted-producer");
+    const replay = partialArtifactWithTimeouts("independent-replay");
+    const before = structuredClone({ producer, replay });
+    expect(producer.targets.target!.executionPlan).not.toEqual(replay.targets.target!.executionPlan);
+    expect(() => compareCurrentMechanicalExecutions(producer, replay)).not.toThrow();
+    expect({ producer, replay }).toEqual(before);
+    for (const value of [producer, replay]) {
+      const merged = mergeCurrentMechanicalShards([value], value.side);
+      expect(merged.targets.target!.executionPlan.semgrep).toEqual(value.targets.target!.executionPlan.semgrep);
+      expect(merged.targets.target!.executionPlan.semgrep.status).toBe("partial");
+      expect(merged.targets.target!.executionPlan.semgrep.families[0]).toMatchObject({
+        status: "not-assessed", reusable: false,
+        applicability: {
+          reason: "Semgrep returned an empty examined-path envelope despite independently enumerated target candidates.",
+          provenance: ["owned Semgrep config", "independent target candidate enumeration", "Semgrep JSON execution envelope"],
+          falsifier: "Rerun with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population.",
+        },
+      });
+    }
+  });
+
+  it("runs the shipping CLI with the explicit receipt-bound telemetry exception and retains raw artifacts", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-readiness-disclosure-cli-"));
+    try {
+      const paths = ["hosted-producer", "independent-replay"].map((side) => {
+        const path = join(root, `${side}.json`);
+        const bytes = JSON.stringify(partialArtifactWithTimeouts(side as CurrentMechanicalExecutionArtifact["side"]));
+        writeFileSync(path, bytes);
+        return { path, bytes };
+      });
+      const output = execFileSync(process.execPath, [
+        "--import", "tsx", new URL("./cli/validate-current-mechanical-readiness.ts", import.meta.url).pathname,
+        "--producer", paths[0]!.path, "--replay", paths[1]!.path,
+      ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      expect(output).toContain("EQUIVALENCE PASS");
+      expect(output).toContain("Only raw timeout telemetry and its exactly receipt-bound generated taint-disclosure census may differ");
+      expect(output).toContain("partial assessments remain partial");
+      expect(output).not.toContain("match field-for-field");
+      paths.forEach(({ path, bytes }) => { expect(readFileSync(path, "utf8")).toBe(bytes); });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("requires every generated taint disclosure to bind exactly to its own complete receipt", () => {
+    const mutations: Array<[string, (row: Finding) => void]> = [
+      ["arbitrary evidence", (row) => { row.evidence += " unbound additional assertion"; }],
+      ["count without own receipt", (row) => { row.evidence = row.evidence.replace("1 raw fixpoint", "99 raw fixpoint"); }],
+      ["path without own receipt", (row) => { row.evidence = row.evidence.replace("<SEMGREP_TARGET_ROOT>/a.ts", "<SEMGREP_TARGET_ROOT>/forged.ts"); }],
+      ["assessment reason", (row) => { row.evidence = row.evidence.replace("did not complete", "completed successfully"); }],
+      ["rule candidates", (row) => { row.evidence = row.evidence.replace("harvey-log-injection", "forged-rule"); }],
+      ["scope digest", (row) => { row.evidence = row.evidence.replace(createHash("sha256").update(stableFixture(["<SEMGREP_TARGET_ROOT>/a.ts"])).digest("hex"), "f".repeat(64)); }],
+      ["title", (row) => { row.title = "Taint analysis passed"; }],
+      ["severity", (row) => { row.severity = "Low"; }],
+      ["status", (row) => { row.status = "Fixed"; }],
+      ["location", (row) => { row.location = "different.ts:1"; }],
+      ["impact", (row) => { row.impact = "No coverage limitation"; }],
+      ["fix", (row) => { row.fix = "No rerun required"; }],
+      ["okWhen", (row) => { row.okWhen = "Timeouts are always acceptable"; }],
+      ["notOkWhen", (row) => { row.notOkWhen = "Never"; }],
+    ];
+    for (const [label, mutate] of mutations) {
+      const value = partialArtifactWithTimeouts("independent-replay");
+      const row = value.targets.target!.findings[1]!;
+      const before = structuredClone(row);
+      mutate(row);
+      expect(row, label).not.toEqual(before);
+      expect(() => mergeCurrentMechanicalShards([value], label), label).toThrow(/receipt-bound taint disclosure/);
+    }
+  });
+
+  it("rejects missing, duplicate, forged and relocated taint disclosure rows", () => {
+    const mutations: Array<(value: CurrentMechanicalExecutionArtifact) => void> = [
+      (value) => { value.targets.target!.findings.pop(); },
+      (value) => { value.targets.target!.findings.push(structuredClone(value.targets.target!.findings[1]!)); },
+      (value) => { value.targets.target!.findings[1]!.id = "SEM-TAINT-NA-unbound-family"; },
+      (value) => { value.targets.target!.findings[0]!.id = "SEM-TAINT-NA-prefix-only-forgery"; },
+    ];
+    for (const mutate of mutations) {
+      const value = partialArtifactWithTimeouts("independent-replay");
+      mutate(value);
+      expect(() => mergeCurrentMechanicalShards([value], "invalid taint population")).toThrow(/receipt-bound taint disclosure population\/order/);
+    }
+    const producer = partialArtifactWithTimeouts("hosted-producer");
+    const replay = partialArtifactWithTimeouts("independent-replay");
+    replay.targets.target!.findings.reverse();
+    expect(() => compareCurrentMechanicalExecutions(producer, replay)).toThrow(/ordered raw mechanical finding/);
+  });
+
+  it("binds multiple taint disclosure rows to the validated family order", () => {
+    const value = artifact("independent-replay");
+    const execution = value.targets.target!.executionPlan.semgrep;
+    const registry = execution.families[0]!;
+    registry.ownedTaintRuleIds = ["registry-rule"];
+    registry.loadedTaintRuleIds = ["registry-rule"];
+    for (const family of execution.families) {
+      family.taintCoverage = "not-assessed";
+      for (const attempt of family.attempts) {
+        attempt.loadedTaintRuleIds = family.loadedTaintRuleIds;
+        attempt.diagnosticCensus.loadedTaintRuleCandidates = family.loadedTaintRuleIds;
+        const records = [timeoutRow("<SEMGREP_TARGET_ROOT>/a.ts", family.id)];
+        if (attempt.components) setTimeoutEvidence(attempt.components[0]!, records);
+        setTimeoutEvidence(attempt, records);
+      }
+    }
+    const ownershipKeys = ["ordinal", "id", "sourceKind", "sourceId", "sourceConfigSha256", "configSha256", "ownedRuleIds", "ownedTaintRuleIds", "excludedRuleIds", "semanticObjectSha256", "selector", "routingManifest", "topology", "mergeAlgorithm", "partitions", "verification", "applicabilityPopulation"];
+    execution.ownershipSha256 = createHash("sha256").update(stableFixture(execution.families.map((family) => Object.fromEntries(ownershipKeys.map((key) => [key, family[key as keyof typeof family]]))))).digest("hex");
+    value.targets.target!.findings.push(...semgrepTaintNotAssessedFindings(execution));
+    expect(value.targets.target!.findings).toHaveLength(3);
+    expect(() => mergeCurrentMechanicalShards([value], "correct family order")).not.toThrow();
+    value.targets.target!.findings = [finding, value.targets.target!.findings[2]!, value.targets.target!.findings[1]!];
+    expect(() => mergeCurrentMechanicalShards([value], "reordered disclosures")).toThrow(/receipt-bound taint disclosure population\/order/);
+  });
+
+  it("rejects material taint receipt changes after coherently regenerating the own disclosure", () => {
+    for (const field of ["result-digest", "result-count", "scanned", "errors", "skipped"]) {
+      const producer = partialArtifactWithTimeouts("hosted-producer");
+      const replay = partialArtifactWithTimeouts("independent-replay");
+      for (const attempt of replay.targets.target!.executionPlan.semgrep.families[1]!.attempts) {
+        if (field === "result-digest") attempt.resultsSha256 = "f".repeat(64);
+        if (field === "result-count") attempt.resultCount += 1;
+        if (field === "scanned") attempt.scanned = ["<SEMGREP_TARGET_ROOT>/different.ts"];
+        if (field === "errors") {
+          attempt.errors = [{ path: "<SEMGREP_TARGET_ROOT>/a.ts", message: "different error" }];
+          attempt.diagnosticCensus.errorRecords = attempt.errors;
+          attempt.diagnosticCensus.errorPaths = ["<SEMGREP_TARGET_ROOT>/a.ts"];
+        }
+        if (field === "skipped") {
+          attempt.skipped = [{ path: "<SEMGREP_TARGET_ROOT>/a.ts", reason: "different skip" }];
+          attempt.diagnosticCensus.skippedRecords = attempt.skipped;
+          attempt.diagnosticCensus.skippedPaths = ["<SEMGREP_TARGET_ROOT>/a.ts"];
+        }
+        rehashAttempt(attempt);
+      }
+      replay.targets.target!.findings = [finding, ...semgrepTaintNotAssessedFindings(replay.targets.target!.executionPlan.semgrep)];
+      expect(() => mergeCurrentMechanicalShards([replay], field)).not.toThrow();
+      expect(() => compareCurrentMechanicalExecutions(producer, replay)).toThrow(/execution-plan/);
+    }
+  });
+
+  it("keeps ordinary findings strict beside valid receipt-bound taint disclosures", () => {
+    const mutations: Array<(row: Finding) => void> = [
+      (row) => { row.evidence = "different ordinary evidence"; },
+      (row) => { row.title = "different ordinary title"; },
+      (row) => { row.status = "Fixed"; },
+      (row) => { row.severity = "High"; },
+      (row) => { row.location = "different.ts:2"; },
+    ];
+    for (const mutate of mutations) {
+      const producer = partialArtifactWithTimeouts("hosted-producer");
+      const replay = partialArtifactWithTimeouts("independent-replay");
+      mutate(replay.targets.target!.findings[0]!);
+      expect(() => mergeCurrentMechanicalShards([replay], "valid ordinary row")).not.toThrow();
+      expect(() => compareCurrentMechanicalExecutions(producer, replay)).toThrow(/ordered raw mechanical finding/);
+    }
+  });
+
+  it("keeps timeout presence material at both family and routed-component scope", () => {
+    const producer = partialArtifactWithTimeouts("hosted-producer");
+    const replay = partialArtifactWithTimeouts("independent-replay");
+    const family = replay.targets.target!.executionPlan.semgrep.families[1]!;
+    family.taintCoverage = "no-timeout-observed";
+    for (const attempt of family.attempts) {
+      setTimeoutEvidence(attempt.components![0]!, []);
+      setTimeoutEvidence(attempt, []);
+    }
+    replay.targets.target!.findings = [finding];
+    replay.targets.target!.producers[0]!.findings = 1;
+    expect(() => compareCurrentMechanicalExecutions(producer, replay)).toThrow(/execution-plan/);
+
+    const componentReplay = partialArtifactWithTimeouts("independent-replay");
+    for (const attempt of componentReplay.targets.target!.executionPlan.semgrep.families[1]!.attempts) {
+      const records = attempt.diagnosticCensus.fixpointTimeoutRecords;
+      setTimeoutEvidence(attempt.components![0]!, []);
+      setTimeoutEvidence(attempt.components![1]!, records);
+      rehashAttempt(attempt);
+    }
+    expect(() => compareCurrentMechanicalExecutions(producer, componentReplay)).toThrow(/execution-plan/);
+  });
+
+  it("validates raw attempt and component identities before projecting their timeout evidence", () => {
+    for (const component of [false, true]) {
+      const producer = partialArtifactWithTimeouts("hosted-producer");
+      const replay = partialArtifactWithTimeouts("independent-replay");
+      const attempt = replay.targets.target!.executionPlan.semgrep.families[1]!.attempts[0]!;
+      const receipt = component ? attempt.components![0]! : attempt;
+      receipt.diagnosticCensus.fixpointTimeoutRecords[0]!.message += " unbound evidence";
+      expect(() => compareCurrentMechanicalExecutions(producer, replay)).toThrow(/execution-plan/);
+    }
+  });
+
+  it("requires well-formed timeout rows and truthful family coverage before comparison", () => {
+    const mutations: Array<(attempt: SemgrepCommandSemanticReceipt) => void> = [
+      (attempt) => { attempt.diagnosticCensus.fixpointTimeoutRecords[0]!.message = ""; },
+      (attempt) => { attempt.diagnosticCensus.fixpointTimeoutRecords[0]!.location.start.line = 0; },
+      (attempt) => { Object.assign(attempt.diagnosticCensus.fixpointTimeoutRecords[0]!, { unexpected: "unclassified evidence" }); },
+      (attempt) => { attempt.taintCoverage = "no-timeout-observed"; },
+      (attempt) => {
+        setTimeoutEvidence(attempt.components![0]!, []);
+        setTimeoutEvidence(attempt, []);
+        attempt.taintCoverage = "not-assessed";
+      },
+      (attempt) => { setTimeoutEvidence(attempt, []); },
+      (attempt) => { setTimeoutEvidence(attempt.components![0]!, []); },
+    ];
+    for (const mutate of mutations) {
+      const value = partialArtifactWithTimeouts("independent-replay");
+      const family = value.targets.target!.executionPlan.semgrep.families[1]!;
+      for (const attempt of family.attempts) {
+        mutate(attempt);
+        attempt.components!.forEach(rehashAttempt);
+        rehashAttempt(attempt);
+      }
+      family.taintCoverage = family.attempts[0]!.taintCoverage;
+      expect(() => mergeCurrentMechanicalShards([value], "malformed timeout receipt")).toThrow(/timeout|coverage/);
+    }
+  });
+
+  it("rejects material execution and partial-disclosure changes even with valid rebuilt receipt hashes", () => {
+    const mutations: Array<(value: CurrentMechanicalExecutionArtifact) => void> = [
+      (value) => { value.targets.target!.executionPlan.implementation.semgrep = "c".repeat(64); },
+      (value) => { value.targets.target!.executionPlan.externalInputs.semgrep!.node = "different-node"; },
+      (value) => {
+        const family = value.targets.target!.executionPlan.semgrep.families[0]!;
+        family.argv = [...family.argv, "--changed-flag"];
+        family.attempts.forEach((attempt) => { attempt.argv = family.argv; rehashAttempt(attempt); });
+      },
+      ...["reason", "provenance", "falsifier"].map((key) => (value: CurrentMechanicalExecutionArtifact) => {
+        const family = value.targets.target!.executionPlan.semgrep.families[0]!;
+        if (family.status !== "not-assessed" || family.applicability.status !== "not-assessed") throw new Error("fixture must retain a not-assessed family");
+        if (key === "reason") family.applicability.reason = "Changed assessment reason";
+        if (key === "provenance") family.applicability.provenance = ["different evidence source"];
+        if (key === "falsifier") family.applicability.falsifier = "Different rerun requirement";
+        family.attempts.forEach((attempt) => { attempt.applicability = family.applicability; rehashAttempt(attempt); });
+      }),
+      ...["results", "scanned", "errors", "skipped", "skipped-rules"].map((field) => (value: CurrentMechanicalExecutionArtifact) => {
+        for (const attempt of value.targets.target!.executionPlan.semgrep.families[0]!.attempts) {
+          if (field === "results") attempt.resultsSha256 = "f".repeat(64);
+          if (field === "scanned") attempt.scanned = ["<SEMGREP_TARGET_ROOT>/changed.ts"];
+          if (field === "errors") {
+            attempt.errors = [{ path: "<SEMGREP_TARGET_ROOT>/a.ts", message: "changed error" }];
+            attempt.diagnosticCensus.errorRecords = attempt.errors;
+            attempt.diagnosticCensus.errorPaths = ["<SEMGREP_TARGET_ROOT>/a.ts"];
+          }
+          if (field === "skipped") {
+            attempt.skipped = [{ path: "<SEMGREP_TARGET_ROOT>/a.ts", reason: "changed skip" }];
+            attempt.diagnosticCensus.skippedRecords = attempt.skipped;
+            attempt.diagnosticCensus.skippedPaths = ["<SEMGREP_TARGET_ROOT>/a.ts"];
+          }
+          if (field === "skipped-rules") attempt.skippedRules = [{ ruleId: "registry-rule", reason: "changed skip" }];
+          rehashAttempt(attempt);
+        }
+      }),
+    ];
+    for (const mutate of mutations) {
+      const producer = partialArtifactWithTimeouts("hosted-producer");
+      const replay = partialArtifactWithTimeouts("independent-replay");
+      mutate(replay);
+      expect(() => mergeCurrentMechanicalShards([replay], "individually valid replay")).not.toThrow();
+      expect(() => compareCurrentMechanicalExecutions(producer, replay)).toThrow(/execution-plan/);
+    }
   });
 
   it("rejects same-count substitution, one-field mutation, reorder, add/remove, and duplicate", () => {

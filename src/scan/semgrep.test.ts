@@ -32,7 +32,12 @@ import {
   type SemgrepOutput,
   type SemgrepResult,
 } from "./semgrep.js";
-import { assertSuccessfulSemgrepExecutionReceipt, comparePosixRelativePaths, semgrepRoutedCapsuleIdentity, type SemgrepExecutionPlanReceipt } from "./semgrep-family-cache.js";
+import { assertSemgrepExecutionOutcomeReceipt, assertSuccessfulSemgrepExecutionReceipt, comparePosixRelativePaths, semgrepRoutedCapsuleIdentity, type SemgrepExecutionPlanReceipt } from "./semgrep-family-cache.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredSemgrepEngines } from "./mechanical-semgrep-registry.js";
+import { executeMechanicalPhase } from "./mechanical-phase-cache.js";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { buildHtml } from "../../report-template/render.mjs";
 
 const CACHE_REGISTRY_PACKS = ["p/typescript", "p/react", "p/nextjs", "p/owasp-top-ten", "p/secrets", "p/security-audit"];
 
@@ -736,7 +741,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
     }
   });
 
-  it("binds local-injection and YAML taint ownership to the schema-8 execution plan", () => {
+  it("binds local-injection and YAML taint ownership to the schema-10 execution plan", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-plan-"));
     try {
       const target = join(dir, "target");
@@ -751,7 +756,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       writeFileSync(join(target, ".git", "hidden.ts"), Buffer.alloc(90_000));
       writeFileSync(join(target, "node_modules", "hidden.ts"), Buffer.alloc(90_000));
       const receipt = semgrepExecutionPlanReceipt(seedRegistrySnapshot(dir).files, target);
-      expect(receipt.schema).toBe(8);
+      expect(receipt.schema).toBe(10);
       expect(receipt.timeoutPolicy).toBe("fixpoint-family-not-assessed-v1");
       const injection = receipt.families.find((family) => family.id === "local-injection");
       expect(injection?.topology).toBe("rule-and-size-routed-file-capsule-v2");
@@ -846,12 +851,13 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       const isolated = target.includes("harvey-semgrep-routed-capsules-v1") && /\.(?:js|jsx|ts|tsx)$/.test(target);
       if (isolated) calls.push({ argv: [...argv], cwd: (opts as { cwd?: string } | undefined)?.cwd });
       const lines = isolated ? (target.includes("replay-root") ? [1] : [1, 2]) : [];
+      const scannedTarget = isolated ? target : join(target, relativePath);
       return JSON.stringify({
         version: "1.173.0",
         results: lines.map((line) => ({ check_id: "harvey-log-injection", path: target, start: { line } })),
         errors: isolated ? [{ type: "Syntax error", path: target, message: `diagnostic target ${target}; config ${configPaths[0]}` }] : [],
         skipped_rules: [],
-        paths: { scanned: [target], skipped: isolated ? [{ path: target, reason: `config ${configPaths[0]}` }] : [] },
+        paths: { scanned: [scannedTarget], skipped: isolated ? [{ path: target, reason: `config ${configPaths[0]}` }] : [] },
         time: { rules: ruleIds, fixpoint_timeouts: [] },
       });
     };
@@ -1076,7 +1082,9 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
     try {
       const run = runSemgrepWithFixture();
       expect(run.failure).toBeUndefined();
-      expect(() => assertSuccessfulSemgrepExecutionReceipt(run.executionPlan)).not.toThrow();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(run.executionPlan?.status).toBe("partial");
+      expect(run.executionPlan?.families.find((family) => family.id === "local-injection")?.status).toBe("succeeded");
       expect(run.result.results?.map((result) => `${result.check_id}:${result.start?.line}`)).toEqual([
         "registry.other:1",
         "src.scan.rules.semgrep.harvey-log-injection:10",
@@ -1204,7 +1212,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         implementation: "implementation", externalInputs: { semgrep: "1.173.0" },
       });
       expect(run.failure).toBeUndefined();
-      expect(run.executionPlan).toMatchObject({ schema: 8, status: "succeeded", strategy: plan.strategy, ownershipSha256: plan.ownershipSha256 });
+      expect(run.executionPlan).toMatchObject({ schema: 10, status: "succeeded", strategy: plan.strategy, ownershipSha256: plan.ownershipSha256 });
       expect(run.executionPlan?.families.map((family) => Object.fromEntries(Object.entries(family).filter(([key]) => !["loadedRuleIds", "loadedTaintRuleIds", "taintCoverage", "status", "attempts"].includes(key))))).toEqual(plan.families);
       expect(plan.families.find((family) => family.id === "local-injection")?.partitions.map((partition) => partition.ownedRuleIds.length)).toEqual([1, 1, 29]);
       const calls = semgrepArgvs();
@@ -1339,7 +1347,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       expect(evidence).toMatchObject({
         reusable: false,
         failure: {
-          mismatchFields: expect.arrayContaining(["taintCoverage", "semanticSha256"]),
+          mismatchFields: expect.arrayContaining(["taintCoverage", "diagnosticCensus"]),
           attempts: [{ attempt: 1, components: [] }, { attempt: 2, components: [] }],
         },
       });
@@ -1399,7 +1407,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       const failed = await runSemgrepPartitioned(target, registry, options);
       expect(failed.result).toEqual({});
       expect(failed.executionPlan).toBeUndefined();
-      expect(failed.failure).toMatch(/paired cold.*registry-0-p-typescript.*taintCoverage.*semanticSha256/i);
+      expect(failed.failure).toMatch(/paired cold.*registry-0-p-typescript.*taintCoverage.*diagnosticCensus/i);
       expect(existsSync(join(cache, "semgrep-families", typescript.id))).toBe(false);
       const failureKeyDirs = readNamesSafe(join(cache, "semgrep-family-failures", typescript.id));
       expect(failureKeyDirs).toHaveLength(1);
@@ -1412,7 +1420,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       expect(evidence).toMatchObject({
         reusable: false,
         failure: {
-          mismatchFields: expect.arrayContaining(["taintCoverage", "semanticSha256"]),
+          mismatchFields: expect.arrayContaining(["taintCoverage", "diagnosticCensus"]),
           attempts: [
             { attempt: 1, merged: { receipt: { taintCoverage: "no-timeout-observed" } } },
             { attempt: 2, merged: { receipt: { taintCoverage: "not-assessed" } } },
@@ -1429,7 +1437,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
     }
   });
 
-  it("retains malformed raw timeout evidence as non-reusable schema-8 failure and re-executes the same key", async () => {
+  it("retains malformed raw timeout evidence as non-reusable schema-9 failure and re-executes the same key", async () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-timeout-failure-evidence-"));
     try {
       const target = join(dir, "target");
@@ -1474,7 +1482,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       const artifact = JSON.parse(readFileSync(join(cache, "semgrep-family-failures", "local-xss", keyDirs[0]!, evidenceFiles[0]!), "utf8")) as {
         schema: number; reusable: boolean; failure: { rawEvidence: { message: string }; attempts: unknown[] };
       };
-      expect(artifact).toMatchObject({ schema: 8, reusable: false, failure: { rawEvidence: { message: "unclassified timeout format", future: true }, attempts: [] } });
+      expect(artifact).toMatchObject({ schema: 10, reusable: false, failure: { rawEvidence: { message: "unclassified timeout format", future: true }, attempts: [] } });
 
       semgrepMock.outputs.push(JSON.stringify(invalid(xss.ruleIds[0]!)));
       const callsBefore = semgrepArgvs().length;
@@ -1541,6 +1549,214 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
     }
   });
 
+  it("retains every family as nonreusable NotAssessed when scanned candidates have an empty loaded-rule envelope", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-empty-loaded-rules-"));
+    try {
+      const target = join(dir, "target");
+      const cache = join(dir, "cache");
+      mkdirSync(target);
+      const path = join(target, "a.ts");
+      writeFileSync(path, "export {};\n");
+      const registry = seedRegistrySnapshot(dir).files;
+      const emptyLoaded = JSON.stringify({
+        version: "1.173.0", results: [], errors: [], skipped_rules: [],
+        paths: { scanned: [path], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] },
+      });
+      const options = {
+        dir: cache, mode: "read-write" as const, targetRevision: "revision", targetTree: "tree",
+        implementation: "implementation", externalInputs: { semgrep: "1.173.0" },
+      };
+      const before = semgrepArgvs().length;
+      semgrepMock.outputs.push(...Array.from({ length: 64 }, () => emptyLoaded));
+      const first = await runSemgrepPartitioned(target, registry, options);
+      const afterFirst = semgrepArgvs().length;
+      semgrepMock.outputs.push(...Array.from({ length: 64 }, () => emptyLoaded));
+      const second = await runSemgrepPartitioned(target, registry, options);
+      expect(first.failure).toBeUndefined();
+      expect(second.failure).toBeUndefined();
+      expect(first.executionPlan?.status).toBe("partial");
+      expect(second.executionPlan?.status).toBe("partial");
+      expect(first.records).toHaveLength(semgrepExecutionPlanReceipt(registry, target).families.length);
+      expect(first.records.every((record) => record.unitsExamined === 0 && record.execution?.status === "not-assessed")).toBe(true);
+      expect(second.records.every((record) => record.unitsExamined === 0 && record.execution?.status === "not-assessed")).toBe(true);
+      expect(afterFirst - before).toBeGreaterThan(first.records.length);
+      expect(semgrepArgvs().length - afterFirst).toBe(afterFirst - before);
+      expect(existsSync(join(cache, "semgrep-families", "registry-0-p-typescript"))).toBe(false);
+      expect(existsSync(join(cache, "semgrep-family-assessments", "registry-0-p-typescript"))).toBe(true);
+    } finally {
+      semgrepMock.outputs.length = 0;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("delivers every all-empty candidate-bearing family as NotAssessed through the shipping registry and repeats the engine work", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-shipping-empty-envelope-"));
+    const target = join(dir, "target");
+    const cache = join(dir, "cache");
+    mkdirSync(target);
+    writeFileSync(join(target, "a.ts"), "export {};\n");
+    const registry = seedRegistrySnapshot(dir).files;
+    writeFileSync(registry[5]!, "rules:\n  - id: fixture-registry-xml\n    message: fixture\n    severity: WARNING\n    languages: [xml]\n    pattern: <root>$X</root>\n");
+    const context = new MechanicalScanContext(target);
+    const repeatedContext = new MechanicalScanContext(target);
+    const emptyLoaded = JSON.stringify({ version: "1.173.0", results: [], errors: [], skipped_rules: [], paths: { scanned: [join(target, "a.ts")], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } });
+    const phaseCache = { dir: cache, mode: "read-write" as const, targetRevision: "revision", targetTree: "tree", implementation: { semgrep: "implementation" }, externalInputs: { semgrep: { semgrep: "1.173.0" } }, materializedInputs: { semgrep: registry }, semgrepFamilies: { dir: cache, mode: "read-write" as const, targetRevision: "revision", targetTree: "tree", implementation: "implementation", externalInputs: { semgrep: "1.173.0" } } };
+    try {
+      semgrepMock.outputs.push(...Array.from({ length: 64 }, () => emptyLoaded));
+      const before = semgrepArgvs().length;
+      const cold = await runRegisteredSemgrepEngines({ scanDir: target, context, unitsExamined: context.paths.length, phaseCache });
+      const afterCold = semgrepArgvs().length;
+      semgrepMock.outputs.push(...Array.from({ length: 64 }, () => emptyLoaded));
+      const repeated = await runRegisteredSemgrepEngines({ scanDir: target, context: repeatedContext, unitsExamined: repeatedContext.paths.length, phaseCache });
+      expect(cold.executionPlan?.status).toBe("partial");
+      expect(repeated.executionPlan?.status).toBe("partial");
+      expect(cold.executionPlan?.families.every((family) => family.status === "not-assessed")).toBe(true);
+      expect(cold.findings.filter((finding) => finding.id.startsWith("SEM-APPLICABILITY-UNRESOLVED-"))).toHaveLength(cold.executionPlan!.families.length);
+      expect(cold.records).toMatchObject([{ status: "not-assessed", unitsExamined: 0, notAssessed: { inventory: { selectedUnits: 0 } } }]);
+      expect(cold.records[0]!.findings).toBe(cold.findings.length);
+      const xml = cold.findings.find((finding) => finding.id.startsWith("SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-"));
+      expect(xml?.assessment?.reason).toBe("Rule language selection is unresolved for: xml.");
+      const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, cold.findings, {
+        client: "Shipping Semgrep XML reason fixture", subtitle: "Client report", date: "2026-09-26", commit: "f19515bf", auditor: "Harvey",
+        confidential: true, overallHealth: 0, tenantIsolation: "Not assessed", authModel: "Not assessed", headline: "Controlled registry envelope",
+        scope: "controlled source fixture", methodology: "shipping registry through report assembly", outOfScope: "No live target or browser export",
+      }, [], {});
+      const html = buildHtml(document);
+      expect(html).toContain("11 more Info finding(s) of this shape are not individually rendered");
+      expect(html).toContain("Rule language selection is unresolved for: xml.");
+      expect(html).toContain(xml!.id);
+      expect(semgrepArgvs().length - afterCold).toBe(afterCold - before);
+    } finally {
+      semgrepMock.outputs.length = 0;
+      context.dispose();
+      repeatedContext.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not copy a monolithic YAML family result or scanned path into no-applicable families", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-family-projection-"));
+    const target = join(dir, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "config.yaml"), "control: yes\n");
+    const registry = CACHE_REGISTRY_PACKS.map((pack, index) => {
+      const path = join(dir, `registry-${index}.yml`);
+      writeFileSync(path, `rules:\n  - id: acceptance-${index}\n    message: control\n    severity: WARNING\n    languages: [${index === 1 ? "yaml" : "typescript"}]\n    pattern: $X\n`);
+      return path;
+    });
+    semgrepMock.handler = (argv) => {
+      const targetRoot = argv.at(-1)!;
+      const configs = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : []);
+      const yaml = configs.some((config) => readFileSync(config, "utf8").includes("acceptance-1"));
+      const path = join(targetRoot, "config.yaml");
+      return JSON.stringify({
+        version: "1.173.0",
+        results: yaml ? [{ check_id: "acceptance-1", path, start: { line: 1 } }] : [],
+        errors: [], skipped_rules: [],
+        paths: { scanned: yaml ? [path] : [], skipped: [] },
+        time: { rules: yaml ? ["acceptance-1"] : [], fixpoint_timeouts: [] },
+      });
+    };
+    try {
+      const run = runSemgrep(target, registry);
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      expect(run.result.results).toHaveLength(1);
+      const yaml = run.executionPlan!.families.find((family) => family.sourceId === "p/react")!;
+      expect(yaml).toMatchObject({ status: "succeeded", attempts: [{ scanned: ["<SEMGREP_TARGET_ROOT>/config.yaml"], resultCount: 1 }] });
+      const noApplicable = run.executionPlan!.families.filter((family) => family.status === "not-applicable");
+      expect(noApplicable.length).toBeGreaterThan(10);
+      expect(noApplicable.every((family) => family.attempts.every((attempt) => attempt.scanned.length === 0 && attempt.resultCount === 0))).toBe(true);
+    } finally {
+      semgrepMock.handler = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts monolithic diagnostic paths once across raw and portable family censuses", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-path-census-"));
+    const target = join(dir, "target");
+    mkdirSync(target);
+    const paths = ["broken.ts", "broken.tsx", "invalid-template.ts"].map((name) => join(target, name));
+    for (const path of paths) writeFileSync(path, "export {};\n");
+    const registry = seedRegistrySnapshot(dir).files;
+    semgrepMock.handler = (argv) => {
+      const configs = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : []);
+      const loaded = configs.flatMap((config) => [...readFileSync(config, "utf8").matchAll(/^-?\s*- id: (.+)$/gm)].map((match) => match[1]!));
+      return JSON.stringify({
+        version: "1.173.0", results: [], skipped_rules: [],
+        errors: paths.map((path) => ({ path, type: "ParseError", message: "syntax control" })),
+        paths: { scanned: paths, skipped: paths.map((path) => ({ path, reason: "analysis_failed_parser_or_internal_error" })) },
+        time: { rules: loaded, fixpoint_timeouts: [] },
+      });
+    };
+    try {
+      const run = runSemgrep(target, registry);
+      expect(run.failure).toBeUndefined();
+      expect(() => assertSemgrepExecutionOutcomeReceipt(run.executionPlan)).not.toThrow();
+      const census = run.result.family_census!;
+      expect(census.errorRecords).toBeGreaterThan(paths.length);
+      expect(census.skippedRecords).toBeGreaterThan(paths.length);
+      const portablePaths = paths.map((path) => `<SEMGREP_TARGET_ROOT>/${relative(target, path)}`).sort();
+      expect(census.errorPaths).toEqual(portablePaths);
+      expect(census.skippedPaths).toEqual(portablePaths);
+      expect(run.result.errors).toHaveLength(paths.length);
+      expect(run.result.paths?.skipped).toHaveLength(paths.length);
+      const disclosure = semgrepErrorFinding(target, run.result)[0]!;
+      expect(disclosure.evidence).toContain(`across ${paths.length} unique path(s)`);
+      expect(disclosure.evidence).toContain(`${census.errorRecords} raw per-family error record(s) and ${census.skippedRecords} raw per-family skip record(s)`);
+    } finally {
+      semgrepMock.handler = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("carries unresolved XML selection through the shipping registry and phase as a nonempty NotAssessed disclosure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-unresolved-language-"));
+    const target = join(dir, "target");
+    const cache = join(dir, "cache");
+    mkdirSync(target);
+    writeFileSync(join(target, "file.xml"), "<root>control</root>\n");
+    const registry = CACHE_REGISTRY_PACKS.map((pack, index) => {
+      const path = join(dir, `registry-${index}.yml`);
+      writeFileSync(path, `rules:\n  - id: acceptance-xml-${index}\n    message: control\n    severity: WARNING\n    languages: [${index === 1 ? "xml" : "typescript"}]\n    pattern: ${index === 1 ? "<root>$X</root>" : "$X"}\n`);
+      return path;
+    });
+    semgrepMock.handler = (argv) => {
+      const targetRoot = argv.at(-1)!;
+      const configs = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : []);
+      const xml = configs.some((config) => readFileSync(config, "utf8").includes("acceptance-xml-1"));
+      const path = join(targetRoot, "file.xml");
+      return JSON.stringify({
+        version: "1.173.0",
+        results: xml ? [{ check_id: "acceptance-xml-1", path, start: { line: 1 } }] : [],
+        errors: [], skipped_rules: [], paths: { scanned: xml ? [path] : [], skipped: [] },
+        time: { rules: xml ? ["acceptance-xml-1"] : [], fixpoint_timeouts: [] },
+      });
+    };
+    const context = new MechanicalScanContext(target);
+    const familyCache = { dir: cache, mode: "read-write" as const, targetRevision: "revision", targetTree: "tree", implementation: "implementation", externalInputs: { semgrep: "1.173.0" } };
+    const phaseCache = { ...familyCache, implementation: { semgrep: familyCache.implementation }, externalInputs: { semgrep: familyCache.externalInputs }, materializedInputs: { semgrep: registry }, semgrepFamilies: familyCache };
+    try {
+      const run = await runRegisteredSemgrepEngines({ scanDir: target, context, unitsExamined: context.paths.length, phaseCache });
+      const xml = run.executionPlan!.families.find((family) => family.sourceId === "p/react")!;
+      expect(xml).toMatchObject({ status: "not-assessed", applicability: { status: "not-assessed", evidence: "selection-semantics-unresolved" } });
+      expect(run.records).toMatchObject([{ status: "not-assessed", unitsExamined: 0, notAssessed: { inventory: { broadUnits: 1, selectedUnits: 0 } } }]);
+      expect(run.findings.some((finding) => finding.id.startsWith("SEM-APPLICABILITY-UNRESOLVED-"))).toBe(true);
+      const phase = await executeMechanicalPhase("semgrep", phaseCache, () => ({
+        findings: run.findings,
+        scope: { unitsExamined: context.paths.length, description: "complete tracked target population" },
+        producers: run.records,
+        evidence: { semgrepDiagnostics: run.diagnostics, semgrepExecution: run.executionPlan! },
+      }));
+      expect(phase.cache).toBe("non-cacheable");
+    } finally {
+      semgrepMock.handler = undefined;
+      context.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects a metadata-planned family whose runtime command never completes", async () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-partitioned-missing-family-"));
     try {
@@ -1562,7 +1778,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
     }
   });
 
-  it("rejects an isolated-file get-method row loss, retains non-reusable schema-8 evidence, and re-executes the same key", async () => {
+  it("rejects an isolated-file get-method row loss, retains non-reusable schema-9 evidence, and re-executes the same key", async () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-partitioned-mismatch-"));
     try {
       const target = join(dir, "target");
@@ -1606,7 +1822,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         reusable: boolean;
         failure: { attempts: Array<{ attempt: number; components: Array<{ plan: { id: string }; output: SemgrepOutput }> }> };
       };
-      expect(failedArtifact).toMatchObject({ schema: 8, reusable: false, failure: { attempts: [{ attempt: 1 }, { attempt: 2 }] } });
+      expect(failedArtifact).toMatchObject({ schema: 10, reusable: false, failure: { attempts: [{ attempt: 1 }, { attempt: 2 }] } });
       const isolatedRows = failedArtifact.failure.attempts.map((attempt) => attempt.components.find((component) => component.plan.id === "log-file-001")!.output.results!.map((row) => row.start?.line));
       expect(isolatedRows).toEqual([[4276, 4279], [4276]]);
 
@@ -1906,7 +2122,8 @@ describe("semgrepErrorFinding (#1077)", () => {
     });
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ id: "SEM-ERR-00", confidence: "N/A", severity: "Info", category: "Coverage" });
-    expect(findings[0]?.evidence).toContain("app/broken.tsx (Syntax error: Syntax error at line /target/app/broken.tsx:1:)");
+    expect(findings[0]?.evidence).toContain("app/broken.tsx (Syntax error: Syntax error at line <target>/app/broken.tsx:1:)");
+    expect(findings[0]?.evidence).not.toContain("/target/");
   });
 
   // MEASURED 2026-07-25: semgrep emits errors[].type as a bare string for a whole-file syntax
@@ -1917,6 +2134,30 @@ describe("semgrepErrorFinding (#1077)", () => {
     });
     expect(findings[0]?.evidence).toContain("PartialParsing");
     expect(findings[0]?.evidence).not.toContain("[object Object]");
+  });
+
+  it("delivers conditional parser and skip guidance to the client artifact without classifying source syntax", () => {
+    const [finding] = semgrepErrorFinding("/target", {
+      errors: [
+        { type: ["PartialParsing", ["scanner detail"]], message: "unexpected supported construct", path: "/target/app/native-valid.tsx" },
+        { type: "ParseError", message: "parser stopped", path: "/target/app/needs-validation.ts" },
+      ],
+      paths: { scanned: ["/target/app/native-valid.tsx", "/target/app/needs-validation.ts"], skipped: [{ path: "/target/app/large.ts", reason: "too_big" }] },
+    });
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [finding!], {
+      client: "Semgrep diagnostic guidance fixture", subtitle: "Client report", date: "2026-09-26", commit: "85500759", auditor: "Harvey",
+      confidential: true, overallHealth: 0, tenantIsolation: "Not assessed", authModel: "Not assessed", headline: "Controlled parser diagnostics",
+      scope: "controlled source fixture", methodology: "producer through report assembly", outOfScope: "No live target or browser export",
+    }, [], {});
+    const html = buildHtml(document);
+
+    expect(html).toContain("native-valid.tsx (PartialParsing/[\"scanner detail\"]: unexpected supported construct)");
+    expect(html).toContain("needs-validation.ts (ParseError: parser stopped)");
+    expect(html).toContain("large.ts (skipped: too_big)");
+    expect(html).toContain("Semgrep parser and skip diagnostics alone do not prove the target source is invalid");
+    expect(html).toContain("If it is invalid, fix the source and rerun");
+    expect(html).toContain("If it is native-valid but Semgrep cannot parse supported syntax, upgrade Semgrep or use a validated supported engine/invocation with same-unit rule coverage");
+    expect(html).toContain("bounded retry or control-scope review without dropping units or rules or blindly raising budgets");
   });
 
   // #1954, measured with the current paired-cold production topology over carbon@92e19c0. Each
@@ -1984,29 +2225,55 @@ describe("semgrepErrorFinding (#1077)", () => {
     expect(findings[0]?.evidence).not.toContain("fixpoint timeout");
   });
 
+  it("delivers raw family records, unique paths, and candidate-only attribution from the final census", () => {
+    const path = "/private/work/target/app/broken.ts";
+    const error = { type: "ParseError", path, message: `parse failed in ${path}` };
+    const [finding] = semgrepErrorFinding("/private/work/target", {
+      errors: [error], paths: { scanned: [path], skipped: [] },
+      family_census: {
+        errorRecords: 2, errorPaths: [path], skippedRecords: 1, skippedPaths: [path], fixpointTimeoutRecords: 0, fixpointTimeoutPaths: [],
+        families: [{ family: "registry-typescript", errorRecords: 2, errorPaths: [path], errors: [error, error], skippedRecords: 1, skippedPaths: [path], skipped: [{ path, reason: "parser" }], fixpointTimeoutRecords: 0, fixpointTimeoutPaths: [], fixpointTimeouts: [], loadedRuleCandidates: ["typescript.rule-a", "typescript.rule-b"], loadedTaintRuleCandidates: [], ruleAttribution: "unavailable-family-candidates-only", timeoutAssessment: "no-timeout-observed" }],
+      },
+    });
+    expect(finding?.title).toBe("3 analysis records semgrep could not fully evaluate");
+    expect(finding?.evidence).toContain("2 raw per-family error record(s) and 1 raw per-family skip record(s) across 1 unique path(s)");
+    expect(finding?.evidence).toContain("loaded rule candidates [typescript.rule-a, typescript.rule-b] (candidate family only; exact rule attribution unavailable)");
+    expect(finding?.evidence).not.toContain("/private/work/target");
+  });
+
   it("stays silent when there are no errors and nothing was skipped", () => {
     expect(semgrepErrorFinding("/target", { paths: { scanned: ["/target/app/ok.ts"] } })).toEqual([]);
   });
 });
 
-describe("semgrepTaintNotAssessedFindings schema-8 delivery", () => {
+describe("semgrepTaintNotAssessedFindings schema-10 delivery", () => {
   const execution = (ids: string[]): SemgrepExecutionPlanReceipt => ({
-    schema: 8,
+    schema: 10,
     timeoutPolicy: "fixpoint-family-not-assessed-v1",
     status: "succeeded",
     strategy: "globally-owned-partitioned-families",
     ownershipSha256: "a".repeat(64),
-    families: ids.map((id, ordinal) => ({
+    families: ids.map((id, ordinal) => {
+      const body = { policy: "owned-rule-language-extension-candidates-v1" as const, configSha256: "b".repeat(64), ownedRuleIds: [`${id}-taint`], rules: [{ ruleId: `${id}-taint`, languages: ["typescript"] }], candidatePaths: ["a.ts"], unresolvedLanguages: [], resolution: "resolved" as const };
+      const applicabilityPopulation = { ...body, sha256: createHash("sha256").update(stableReceipt(body)).digest("hex") };
+      return {
       ordinal, id, familyId: id, sourceKind: "local-config", sourceId: `${id}.yml`,
       configSha256: "b".repeat(64), sourceConfigSha256: "b".repeat(64),
       ruleIds: [`${id}-taint`], ownedRuleIds: [`${id}-taint`], ownedTaintRuleIds: [`${id}-taint`],
-      loadedRuleIds: [`${id}-taint`], loadedTaintRuleIds: [`${id}-taint`], excludedRuleIds: [],
+      loadedRuleIds: [`${id}-taint`], loadedTaintRuleIds: [`${id}-taint`], excludedRuleIds: [], applicabilityPopulation,
       taintCoverage: "not-assessed", argv: ["--x-parmap", "-j", "1"], topology: "single-command-v1",
       mergeAlgorithm: "single-command-v1", partitions: [], verification: "single", status: "succeeded",
       attempts: [{ status: "succeeded", attempt: 1, argv: ["--x-parmap", "-j", "1"], loadedRuleIds: [`${id}-taint`],
         loadedTaintRuleIds: [`${id}-taint`], taintCoverage: "not-assessed", resultCount: 0, resultsSha256: "c".repeat(64),
-        scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [], semanticSha256: "d".repeat(64) }],
-    })),
+        scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [],
+        applicability: { status: "examined", evidence: "loaded-rules-and-scanned-paths", population: applicabilityPopulation },
+        diagnosticCensus: {
+          errorRecords: [], errorPaths: [], skippedRecords: [], skippedPaths: [],
+          fixpointTimeoutRecords: [{ error_type: "Fixpoint timeout", severity: "warn", message: "timeout", location: { path: "<SEMGREP_TARGET_ROOT>/a.ts", start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } } }],
+          fixpointTimeoutPaths: ["<SEMGREP_TARGET_ROOT>/a.ts"], loadedRuleCandidates: [`${id}-taint`], loadedTaintRuleCandidates: [`${id}-taint`], ruleAttribution: "unavailable-family-candidates-only",
+        }, semanticSha256: "d".repeat(64) }],
+      };
+    }),
   });
 
   it("emits one collision-free family row with candidate rules and exact scope identity", () => {

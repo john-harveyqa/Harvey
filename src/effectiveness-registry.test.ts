@@ -19,7 +19,7 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // Binds the semantic producer/family/venue inventory, including OSV selected-input
 // assessment routes and the aggregate calibration disclosure positive (#2033),
 // plus the scheduled venue times (#2002).
-const EXPECTED_INVENTORY_SHA = "556d65d939bb6ecda4449b10e7f2b9bfeb2ac3deed0a1700620f1f729b194e3f";
+const EXPECTED_INVENTORY_SHA = "14166bbec5f540caa1bf6a1c80003903e01fce26049176e3f5e4bda09676f5d3";
 const CENSUS_SLICE_MS = 10_000;
 // Both input orders build and validate the complete source graph before emitting JSON.
 // Match the default census's finite 180s window (#2218), while preserving the
@@ -259,7 +259,7 @@ describe("awaited reversed detector-census integration", () => {
     async () => { await waitForCensusSlice(censusRun!); },
   );
 
-  it("preserves the exact schema-v3 inventory bytes under reversed inputs", async () => {
+  it("preserves the exact schema-v4 inventory bytes under reversed inputs", async () => {
     if (censusRun === undefined) throw new Error("reversed detector-census child did not start");
     await assertCensusCompleted(censusRun, 0);
     expect(censusRun.heartbeatTicksAtClose).toBeGreaterThan(0);
@@ -651,7 +651,7 @@ describe("effectiveness producer inventory (#1910)", () => {
     const censusSource = readFileSync(join(REPO_ROOT, "src", "cli", "detector-census.ts"), "utf8");
     expect(registrySource).not.toMatch(/^(?:export )?const \w+\s*=\s*buildEffectivenessInventory\(\);$/m);
     expect(registrySource).toContain("defaultEffectivenessInventory ??= buildEffectivenessInventory()");
-    expect(censusSource).toContain(`producerExecutionReceipts.length === 0\n      ? ${PARENT_INVENTORY_GETTER}()`);
+    expect(censusSource).toContain(`producerExecutionReceipts.length === 0 && producerAssessmentReceipts.length === 0\n      ? ${PARENT_INVENTORY_GETTER}()`);
     expect(serializeEffectivenessInventory(immutableInventory())).not.toContain(process.cwd());
     expect(new Set(immutableInventory().receipt.calls.map((receipt) => receipt.kind))).toEqual(new Set(["call", "command"]));
     expect(immutableInventory().receipt.producerExecutions).toEqual([]);

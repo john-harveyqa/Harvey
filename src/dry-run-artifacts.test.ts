@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,6 +8,7 @@ import { buildHtml } from "../report-template/render.mjs";
 import { buildDryRunFamily, publishDryRunFamily, validateDryRunFamily, type DryRunFamily } from "./dry-run-artifacts.js";
 import type { Finding } from "./findings.js";
 import type { DynamicScorecard } from "./pentest/scorecard.js";
+import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const CLI = join(ROOT, "src/cli/validate-findings.ts");
@@ -14,7 +16,20 @@ const row = (id: string, evidence = "retained evidence"): Finding => ({
   id, evidence, title: `${id} title`, severity: "High", confidence: "Confirmed", category: "Security",
   taxonomy: "M1-TEST", location: `src/${id}.ts:1`, status: "Open", impact: "tenant data", fix: "check the tenant", value: 3, ease: 3, safety: 3,
 });
-const source = { target: "targets/calibration", targetTree: "a".repeat(40) };
+const registryBody = "rules:\n  - id: fixture-rule\n    message: fixture\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n";
+const source = {
+  target: "targets/calibration",
+  targetTree: "a".repeat(40),
+  semgrepRegistry: {
+    schema: 1 as const,
+    identity: registryPackIdentity(REGISTRY_PACKS.map((pack) => ({ pack, body: registryBody }))),
+    receipt: {
+      schema: 1 as const,
+      aggregateSha256: registryPackIdentity(REGISTRY_PACKS.map((pack) => ({ pack, body: registryBody }))),
+      files: REGISTRY_PACKS.map((pack, ordinal) => ({ ordinal, name: `${ordinal}-${pack.replaceAll("/", "-")}.yml`, bytes: Buffer.byteLength(registryBody), sha256: createHash("sha256").update(registryBody).digest("hex"), bodyBase64: Buffer.from(registryBody).toString("base64") })),
+    },
+  },
+};
 const family = (rows = [row("RETAINED"), row("PREVIOUS-ONLY")]) => buildDryRunFamily(rows, { profiles: { columns: [{ column: "email" }] } }, source);
 const write = (dir: string, name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value, null, 2));
 const read = (dir: string, name: string) => JSON.parse(readFileSync(join(dir, name), "utf8")) as unknown;
@@ -106,6 +121,7 @@ describe("dry-run provenance and conservation at the repository/validator/report
       (f: DryRunFamily) => { delete (f["findings-report.json"] as Partial<DryRunFamily["findings-report.json"]>).artifactLinkage; },
       (f: DryRunFamily) => { f["findings-report.json"].meta.headline = "Stale generation"; },
       (f: DryRunFamily) => { f["artifact-family.json"].transformations.report.suppressed = 1; },
+      (f: DryRunFamily) => { f["artifact-family.json"].source.semgrepRegistry.receipt.files[0]!.sha256 = "f".repeat(64); },
       (f: DryRunFamily) => { (f["findings.json"] as unknown[])[0] = null; },
     ]) {
       const corrupt = family();
@@ -137,6 +153,22 @@ describe("dry-run provenance and conservation at the repository/validator/report
     expect(html).toContain("this invocation ran no dynamic probes");
     expect(current["artifact-family.json"].retainedDynamic?.document.probes).toHaveLength(1);
     expect(validateDryRunFamily(out).ok).toBe(true);
+  });
+
+  it("binds an authorized registry A/B/A selection into linkage without changing retained findings", () => {
+    const a = family([row("RETAINED")]);
+    const sourceB = structuredClone(source);
+    const bodyB = "rules:\n  - id: fixture-rule-b\n    message: fixture\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n";
+    const identityB = registryPackIdentity(REGISTRY_PACKS.map((pack) => ({ pack, body: bodyB })));
+    sourceB.semgrepRegistry.identity = identityB;
+    sourceB.semgrepRegistry.receipt.aggregateSha256 = identityB;
+    sourceB.semgrepRegistry.receipt.files = REGISTRY_PACKS.map((pack, ordinal) => ({ ordinal, name: `${ordinal}-${pack.replaceAll("/", "-")}.yml`, bytes: Buffer.byteLength(bodyB), sha256: createHash("sha256").update(bodyB).digest("hex"), bodyBase64: Buffer.from(bodyB).toString("base64") }));
+    const b = buildDryRunFamily([row("RETAINED")], {}, sourceB);
+    const restoredA = family([row("RETAINED")]);
+    expect(a["findings.json"]).toEqual(b["findings.json"]);
+    expect(b["findings-report.json"].artifactLinkage.semgrepRegistryIdentity).toBe(identityB);
+    expect(restoredA["artifact-family.json"]).toEqual(a["artifact-family.json"]);
+    expect(restoredA["findings-report.json"].artifactLinkage.semgrepRegistryIdentity).toBe(source.semgrepRegistry.identity);
   });
 
   it("refuses independent scorecard rebuilding inside the published family", () => {

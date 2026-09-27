@@ -320,7 +320,7 @@ jobs:
           # Retry attempts request attempt 1's exact key. `cache-hit` below distinguishes that
           # artifact from an older rolling-prefix fallback, whose registry bytes have no lineage
           # to this run and therefore may not be reused as though they did.
-          key: corpus-phase-run-v6-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-${{ github.run_id }}-1-${{ github.sha }}
+          key: corpus-phase-run-v7-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-${{ github.run_id }}-1-${{ github.sha }}
 
       - name: Restore content-addressed corpus phase results — owner 2
         id: phase-cache-2
@@ -328,7 +328,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .harvey-corpus-phase-cache/shard2
-          key: corpus-phase-run-v6-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-${{ github.run_id }}-1-${{ github.sha }}
+          key: corpus-phase-run-v7-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-${{ github.run_id }}-1-${{ github.sha }}
 
       - name: Restore content-addressed corpus phase results — owner 3
         id: phase-cache-3
@@ -336,7 +336,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .harvey-corpus-phase-cache/shard3
-          key: corpus-phase-run-v6-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-${{ github.run_id }}-1-${{ github.sha }}
+          key: corpus-phase-run-v7-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-${{ github.run_id }}-1-${{ github.sha }}
 
       - name: Restore content-addressed corpus phase results — owner 4
         id: phase-cache-4
@@ -344,7 +344,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .harvey-corpus-phase-cache/shard4
-          key: corpus-phase-run-v6-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.run_id }}-1-${{ github.sha }}
+          key: corpus-phase-run-v7-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.run_id }}-1-${{ github.sha }}
 
       # A PR-prefix fallback can be newer than main and shadow the trusted seed, only to be rejected
       # by provenance after restore. Separate key families make that impossible: retries get only
@@ -355,9 +355,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .harvey-corpus-phase-cache/shard1
-          key: corpus-phase-main-v6-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-${{ github.sha }}
+          key: corpus-phase-main-v7-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-${{ github.sha }}
           restore-keys: |
-            corpus-phase-main-v6-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-
+            corpus-phase-main-v7-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-
 
       - name: Restore trusted-main corpus phase results — owner 2
         id: main-phase-cache-2
@@ -365,9 +365,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .harvey-corpus-phase-cache/shard2
-          key: corpus-phase-main-v6-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-${{ github.sha }}
+          key: corpus-phase-main-v7-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-${{ github.sha }}
           restore-keys: |
-            corpus-phase-main-v6-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-
+            corpus-phase-main-v7-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-
 
       - name: Restore trusted-main corpus phase results — owner 3
         id: main-phase-cache-3
@@ -375,9 +375,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .harvey-corpus-phase-cache/shard3
-          key: corpus-phase-main-v6-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-${{ github.sha }}
+          key: corpus-phase-main-v7-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-${{ github.sha }}
           restore-keys: |
-            corpus-phase-main-v6-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-
+            corpus-phase-main-v7-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-
 
       - name: Restore trusted-main corpus phase results — owner 4
         id: main-phase-cache-4
@@ -385,9 +385,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .harvey-corpus-phase-cache/shard4
-          key: corpus-phase-main-v6-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.sha }}
+          key: corpus-phase-main-v7-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.sha }}
           restore-keys: |
-            corpus-phase-main-v6-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-
+            corpus-phase-main-v7-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-
 
       - name: Restore the run's exact shared Semgrep bytes
         if: needs.prepare-current-inputs.outputs.relevant == 'true'
@@ -427,9 +427,11 @@ jobs:
               --event '${{ github.event_name }}' \
               --ref '${{ github.ref }}' \
               --run-id '${{ github.run_id }}' \
+              --run-attempt '${{ github.run_attempt }}' \
               --default-ref 'refs/heads/${{ github.event.repository.default_branch }}' \
               --platform '${{ runner.os }}' \
               --namespace "$namespace" \
+              --run-head-sha '${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}' \
               --head-sha '${{ github.sha }}'
           done
 
@@ -484,12 +486,36 @@ jobs:
             echo "Run $run_id has no corpus-drift-scorecard artifact (expired, or that run errored before uploading) — proceeding without it."
           fi
 
+      # Bind the completion receipt to one numeric job ID in this exact attempt. A name alone
+      # is ambiguous across attempts; failed lookup prevents publication rather than inventing it.
+      - name: Resolve the exact cache producer job
+        id: cache-producer
+        if: needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_NAME: corpus shard ${{ matrix.shard }}
+          # The jobs API names the PR head; GITHUB_SHA is its tested merge checkout.
+          WORKFLOW_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          job_id=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -er --arg name "$JOB_NAME" --arg sha "$WORKFLOW_HEAD_SHA" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '
+              [.[].jobs[] | select(.name == $name and .head_sha == $sha and .run_id == $run and .run_attempt == $attempt and .status == "in_progress")] |
+              if length == 1 then .[0].id else error("expected one exact running cache producer job") end')
+          [[ "$job_id" =~ ^[1-9][0-9]*$ ]]
+          echo "job-id=$job_id" >> "$GITHUB_OUTPUT"
+          echo "run-head-sha=$WORKFLOW_HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "Cache producer: run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT job=$job_id ($JOB_NAME) checkout=$GITHUB_SHA run-head=$WORKFLOW_HEAD_SHA"
+
       - name: Score the corpus against its baselines
         id: score
         if: needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill
         env:
           HARVEY_CORPUS_CACHE_DIR: ${{ steps.corpus-cache.outputs.cache-dir }}
           HARVEY_CORPUS_PHASE_CACHE_DIR: .harvey-corpus-phase-cache
+          HARVEY_CORPUS_CACHE_JOB_ID: ${{ steps.cache-producer.outputs.job-id }}
+          HARVEY_CORPUS_CACHE_JOB_NAME: corpus shard ${{ matrix.shard }}
+          HARVEY_CORPUS_CACHE_RUN_HEAD_SHA: ${{ steps.cache-producer.outputs.run-head-sha }}
           HARVEY_SEMGREP_REGISTRY_SNAPSHOT_DIR: .harvey-current-semgrep
           # `prepare-current-inputs` fetched these exact six YAML files once for the whole run.
           # Producers are reuse-only: no shard may race the live registry independently.
@@ -554,6 +580,7 @@ jobs:
           done
 
       - name: Record corpus phase-cache transport provenance
+        id: cache-provenance
         if: success() && steps.score.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (steps.targets.outputs.scope == 'all' || matrix.shard == 1)
         run: |
           set -euo pipefail
@@ -569,68 +596,73 @@ jobs:
               --run-attempt '${{ github.run_attempt }}' \
               --head-sha '${{ github.sha }}' \
               --platform '${{ runner.os }}' \
+              --run-head-sha '${{ steps.cache-producer.outputs.run-head-sha }}' \
+              --job-id '${{ steps.cache-producer.outputs.job-id }}' \
+              --job-name 'corpus shard ${{ matrix.shard }}' \
+              --default-ref 'refs/heads/${{ github.event.repository.default_branch }}' \
               --family '${{ github.event_name == 'push' && 'main' || 'run' }}' \
               --namespace "$namespace"
           done
 
       - name: Save current-run corpus phase results for an exact retry — owner 1
-        if: success() && steps.score.outcome == 'success' && github.event_name != 'push' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (matrix.shard == 1)
+        if: success() && steps.score.outcome == 'success' && steps.cache-provenance.outcome == 'success' && github.event_name != 'push' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (matrix.shard == 1)
         uses: actions/cache/save@v4
         with:
           path: .harvey-corpus-phase-cache/shard1
-          key: corpus-phase-run-v6-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          key: corpus-phase-run-v7-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
 
       - name: Save current-run corpus phase results for an exact retry — owner 2
-        if: success() && steps.score.outcome == 'success' && github.event_name != 'push' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (matrix.shard == 2)
+        if: success() && steps.score.outcome == 'success' && steps.cache-provenance.outcome == 'success' && github.event_name != 'push' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (matrix.shard == 2)
         uses: actions/cache/save@v4
         with:
           path: .harvey-corpus-phase-cache/shard2
-          key: corpus-phase-run-v6-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          key: corpus-phase-run-v7-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
 
       - name: Save current-run corpus phase results for an exact retry — owner 3
-        if: success() && steps.score.outcome == 'success' && github.event_name != 'push' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (matrix.shard == 3)
+        if: success() && steps.score.outcome == 'success' && steps.cache-provenance.outcome == 'success' && github.event_name != 'push' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (matrix.shard == 3)
         uses: actions/cache/save@v4
         with:
           path: .harvey-corpus-phase-cache/shard3
-          key: corpus-phase-run-v6-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          key: corpus-phase-run-v7-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
 
       - name: Save current-run corpus phase results for an exact retry — owner 4
-        if: success() && steps.score.outcome == 'success' && github.event_name != 'push' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (matrix.shard == 4)
+        if: success() && steps.score.outcome == 'success' && steps.cache-provenance.outcome == 'success' && github.event_name != 'push' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && (matrix.shard == 4)
         uses: actions/cache/save@v4
         with:
           path: .harvey-corpus-phase-cache/shard4
-          key: corpus-phase-run-v6-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          key: corpus-phase-run-v7-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
 
-      # Only a successful default-branch shard can publish a trusted rolling seed. A cancelled,
-      # timed-out, drifted or setup-failed leg never reaches this step and cannot shadow the prior
-      # trusted key. Each matrix leg writes only its own namespace.
-      - name: Save successful main-shard corpus phase results — owner 1
-        if: success() && steps.score.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.shard == 1
+      # Eligibility is completed successful scoring plus a validated owner/check/byte receipt.
+      # A seed saved before a later failure, timeout, or cancellation remains reusable. It never
+      # proves final job/main success: the required aggregate still rejects any cancelled scorer
+      # or required replay. Incomplete scoring has no completion receipt and cannot publish.
+      - name: Save completed-scoring main corpus phase results — owner 1
+        if: success() && steps.score.outcome == 'success' && steps.cache-provenance.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.shard == 1
         uses: actions/cache/save@v4
         with:
           path: .harvey-corpus-phase-cache/shard1
-          key: corpus-phase-main-v6-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          key: corpus-phase-main-v7-${{ runner.os }}-shard1-scope${{ steps.phase-cache-scopes.outputs.scope1 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
 
-      - name: Save successful main-shard corpus phase results — owner 2
-        if: success() && steps.score.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.shard == 2
+      - name: Save completed-scoring main corpus phase results — owner 2
+        if: success() && steps.score.outcome == 'success' && steps.cache-provenance.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.shard == 2
         uses: actions/cache/save@v4
         with:
           path: .harvey-corpus-phase-cache/shard2
-          key: corpus-phase-main-v6-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          key: corpus-phase-main-v7-${{ runner.os }}-shard2-scope${{ steps.phase-cache-scopes.outputs.scope2 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
 
-      - name: Save successful main-shard corpus phase results — owner 3
-        if: success() && steps.score.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.shard == 3
+      - name: Save completed-scoring main corpus phase results — owner 3
+        if: success() && steps.score.outcome == 'success' && steps.cache-provenance.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.shard == 3
         uses: actions/cache/save@v4
         with:
           path: .harvey-corpus-phase-cache/shard3
-          key: corpus-phase-main-v6-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          key: corpus-phase-main-v7-${{ runner.os }}-shard3-scope${{ steps.phase-cache-scopes.outputs.scope3 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
 
-      - name: Save successful main-shard corpus phase results — owner 4
-        if: success() && steps.score.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.shard == 4
+      - name: Save completed-scoring main corpus phase results — owner 4
+        if: success() && steps.score.outcome == 'success' && steps.cache-provenance.outcome == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && !inputs.liveness_drill && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && matrix.shard == 4
         uses: actions/cache/save@v4
         with:
           path: .harvey-corpus-phase-cache/shard4
-          key: corpus-phase-main-v6-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          key: corpus-phase-main-v7-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
 
       # Unique parts survive drift/setup failures. Only the aggregate may publish the canonical
       # name after checking exact file and target populations.
@@ -904,7 +936,7 @@ jobs:
           result='${{ needs.shard.result }}'
           echo "shard matrix aggregate result: $result"
           if [ "$result" != "success" ]; then
-            echo "::error::corpus-drift: the shard matrix reported '$result'. A baseline drifted, or a shard errored before it could score. Open the individual 'corpus shard N' jobs and the corpus-drift-scorecard artifact. For a counted drift, remeasure the complete matching/loading/resolution/reachability/invocation blast radius before changing baselines; see docs/design/corpus-drift.md."
+            echo "::error::corpus-drift: the shard matrix reported '$result'. A scorer failed or was cancelled, possibly after complete scoring/cache publication; a cache never proves final job success. Open the individual 'corpus shard N' jobs and the corpus-drift-scorecard artifact. For a counted drift, remeasure the complete matching/loading/resolution/reachability/invocation blast radius before changing baselines; see docs/design/corpus-drift.md."
             exit 1
           fi
           if [ '${{ github.event_name }}' != 'schedule' ] \

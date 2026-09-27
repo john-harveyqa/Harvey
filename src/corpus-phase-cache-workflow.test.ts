@@ -54,12 +54,12 @@ function transportWorkflowErrors(text: string, cli = corpusCli): string[] {
   if ((text.match(/Restore content-addressed corpus phase results — owner [1-4]/g) ?? []).length !== 4) errors.push("exact-run restore ownership");
   if ((text.match(/Restore trusted-main corpus phase results — owner [1-4]/g) ?? []).length !== 4) errors.push("trusted-main restore ownership");
   if ((text.match(/Save current-run corpus phase results for an exact retry — owner [1-4]/g) ?? []).length !== 4) errors.push("exact-run save ownership");
-  if ((text.match(/Save successful main-shard corpus phase results — owner [1-4]/g) ?? []).length !== 4) errors.push("trusted-main save ownership");
+  if ((text.match(/Save completed-scoring main corpus phase results — owner [1-4]/g) ?? []).length !== 4) errors.push("trusted-main save ownership");
   for (const namespace of [1, 2, 3, 4]) {
     if ((text.match(new RegExp(`path: \\.harvey-corpus-phase-cache/shard${namespace}`, "g")) ?? []).length !== 4) errors.push(`owner ${namespace} path`);
     if (!text.includes(`shard${namespace}-scope\${{ steps.phase-cache-scopes.outputs.scope${namespace} }}`)) errors.push(`owner ${namespace} scope`);
   }
-  if (text.includes("corpus-phase-run-v5-") || text.includes("corpus-phase-main-v5-")) errors.push("legacy v5 fallback");
+  if (/corpus-phase-(run|main)-v[1-6]-/.test(text)) errors.push("legacy v5 fallback");
   if (JSON.stringify((parse(text) as WorkflowDocument).jobs.shard?.strategy?.matrix.shard) !== "[1,2,3,4]") errors.push("all-event four-owner activation");
   if (!/name: Upload drift scorecard\n\s+if: always\(\)/.test(text)) errors.push("scorecard failure delivery");
   const scorecardUpload = artifactUploads(text).find((step) => String(step.with.name).includes("corpus-drift-scorecard"));
@@ -176,12 +176,13 @@ function context(event: string, relevant = true, shard = 1) {
     "target-slugs": JSON.stringify(relevant ? liveSlugs : []), scope: relevant ? "all pinned targets" : "nothing assessed",
   };
   return {
-    github: { event_name: event, ref: "refs/heads/main", sha: "a".repeat(40), run_id: "123", run_attempt: "1", event: { repository: { default_branch: "main" } } },
+    github: { token: "fixture-token", event_name: event, ref: "refs/heads/main", sha: "a".repeat(40), run_id: "123", run_attempt: "1", event: { repository: { default_branch: "main" }, pull_request: { head: { sha: "b".repeat(40) } } } },
     needs: {
       "prepare-current-inputs": { result: "success", outputs: route },
       shard: { result: "success" }, "current-replay": { result: ["push", "pull_request", "merge_group"].includes(event) ? "success" : "skipped" },
     },
     steps: {
+      "cache-producer": { outputs: { "job-id": "107531560982", "run-head-sha": event === "pull_request" ? "b".repeat(40) : "a".repeat(40) } }, "cache-provenance": { outcome: "success" },
       score: { outcome: "success" }, targets: { outputs: { scope: "all" } }, merge: { outputs: { merged: "true" } },
       route: { outputs: route }, "phase-cache-scopes": { outcome: "success", outputs: Object.fromEntries([1, 2, 3, 4].map((n) => [`scope${n}`, `scope-${n}`])) },
       ...Object.fromEntries([1, 2, 3, 4].flatMap((n) => [
@@ -337,7 +338,7 @@ async function assertTopology(doc: WorkflowDocument, event: string, relevant = t
         [`Restore content-addressed corpus phase results — owner ${n}`, own],
         [`Restore trusted-main corpus phase results — owner ${n}`, own],
         [`Save current-run corpus phase results for an exact retry — owner ${n}`, own && event !== "push"],
-        [`Save successful main-shard corpus phase results — owner ${n}`, own && event === "push"],
+        [`Save completed-scoring main corpus phase results — owner ${n}`, own && event === "push"],
       ] as const) {
         const step = named(doc, "shard", name);
         expect(active(step, ctx), `${event}/${shard}: ${name}`).toBe(expected);
@@ -547,6 +548,43 @@ describe("#1870 actual corpus workflow event and artifact topology", () => {
     }
   });
 
+  it("requires the completion/byte validation before every publication and fails cancelled aggregates despite saved evidence", async () => {
+    const dir = temporary("corpus-complete-cancelled-");
+    writeFileSync(join(dir, "corpus-drift.json"), JSON.stringify(scorecardParts()));
+    writeFileSync(join(dir, "transport-provenance.json"), "complete saved transport fixture");
+    for (const event of events) {
+      const ctx = context(event);
+      ctx.steps["cache-provenance"]!.outcome = "failure";
+      for (const step of document.jobs.shard!.steps.filter((step) => step.uses === "actions/cache/save@v4")) expect(active(step, ctx)).toBe(false);
+      ctx.steps["cache-provenance"]!.outcome = "success";
+      ctx.needs.shard.result = "cancelled";
+      const required = named(document, "drift", "Every required corpus execution must have succeeded");
+      expect(active(required, ctx)).toBe(true);
+      expect((await shell(required, ctx, { dir })).status).toBe(1);
+      ctx.needs.shard.result = "success";
+      ctx.needs["current-replay"].result = "cancelled";
+      expect((await shell(required, ctx, { dir })).status).toBe(["push", "pull_request", "merge_group"].includes(event) ? 1 : 0);
+      ctx.status = "cancelled";
+      for (const step of document.jobs.shard!.steps.filter((step) => step.uses === "actions/cache/save@v4")) expect(active(step, ctx)).toBe(false);
+    }
+  });
+
+  it.each(events)("resolves one numeric %s producer job, distinguishing PR head from tested merge SHA", async (event) => {
+    const ctx = context(event);
+    const step = named(document, "shard", "Resolve the exact cache producer job");
+    const runHeadSha = event === "pull_request" ? ctx.github.event.pull_request.head.sha : ctx.github.sha;
+    const job = { id: 107531560982, name: "corpus shard 1", head_sha: runHeadSha, run_id: 123, run_attempt: 1, status: "in_progress" };
+    for (const jobs of [[job], [], [job, job], [{ ...job, run_attempt: 2 }], [{ ...job, head_sha: "c".repeat(40) }], [{ ...job, status: "completed" }]]) {
+      const result = await shell(step, ctx, { env: { GITHUB_REPOSITORY: "fixture/Harvey", GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: ctx.github.sha, JOBS: JSON.stringify([{ jobs }]) }, prelude: 'gh() { printf "%s" "$JOBS"; }' });
+      expect(result.status).toBe(jobs.length === 1 && jobs[0] === job ? 0 : 5);
+      if (result.status === 0) expect(result.output).toBe(`job-id=107531560982\nrun-head-sha=${runHeadSha}\n`);
+    }
+    const score = named(document, "shard", "Score the corpus against its baselines");
+    expect(render(score.env!.HARVEY_CORPUS_CACHE_JOB_ID!, ctx)).toBe("107531560982");
+    expect(render(score.env!.HARVEY_CORPUS_CACHE_JOB_NAME!, ctx)).toBe("corpus shard 1");
+    expect(render(score.env!.HARVEY_CORPUS_CACHE_RUN_HEAD_SHA!, ctx)).toBe(runHeadSha);
+  });
+
   it("preserves distinct manual liveness and alert drills without invoking an alert action", async () => {
     for (const drill of ["liveness_drill", "alert_drill"] as const) {
       const ctx = context("workflow_dispatch");
@@ -741,7 +779,7 @@ describe("#1870 actual corpus workflow event and artifact topology", () => {
 
   it("detects a trusted-main save spilling across owner namespaces", async () => {
     const changed = structuredClone(document);
-    const step = named(changed, "shard", "Save successful main-shard corpus phase results — owner 4");
+    const step = named(changed, "shard", "Save completed-scoring main corpus phase results — owner 4");
     step.if = step.if!.replace("matrix.shard == 4", "true");
     await expect(assertTopology(changed, "push")).rejects.toThrow();
   });
@@ -828,7 +866,8 @@ describe("#1864 corpus phase-cache workflow contract", () => {
   });
 
   it.each([
-    ["v5 key fallback", workflow.replace("corpus-phase-run-v6-", "corpus-phase-run-v5-")],
+    ["v6 key fallback", workflow.replace("corpus-phase-run-v7-", "corpus-phase-run-v6-")],
+    ["v5 key fallback", workflow.replace("corpus-phase-run-v7-", "corpus-phase-run-v5-")],
     ["missing owner restore", workflow.replace("Restore content-addressed corpus phase results — owner 4", "Restore content-addressed corpus phase results — missing")],
     ["shared parent path", workflow.replace("path: .harvey-corpus-phase-cache/shard3", "path: .harvey-corpus-phase-cache")],
     ["scheduled single transport", workflow.replace("shard: [1, 2, 3, 4]", "shard: [1]")],
@@ -901,12 +940,12 @@ describe("#1864 corpus phase-cache workflow contract", () => {
     await assertTopology(document, "push");
     expect(workflow).toContain("if: needs.prepare-current-inputs.result == 'success' && needs.prepare-current-inputs.outputs.relevant == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group')");
     expect(workflow).toContain("if: needs.prepare-current-inputs.outputs.relevant == 'true' && steps.merge.outputs.merged == 'true' && (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group')");
-    expect(workflow.match(/Save successful main-shard corpus phase results — owner [1-4]/g)).toHaveLength(4);
-    expect(workflow).toContain("key: corpus-phase-main-v6-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}");
+    expect(workflow.match(/Save completed-scoring main corpus phase results — owner [1-4]/g)).toHaveLength(4);
+    expect(workflow).toContain("key: corpus-phase-main-v7-${{ runner.os }}-shard4-scope${{ steps.phase-cache-scopes.outputs.scope4 }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}");
     expect(workflow).not.toContain("Save shard2 main-visible corpus phase results");
     expect(workflow).not.toContain("Save shard3 main-visible corpus phase results");
     expect(workflow).toContain("success() && steps.score.outcome == 'success'");
-    expect(workflow).not.toMatch(/Save successful main-shard corpus phase results[\s\S]{0,250}if: always\(\)/);
+    expect(workflow).not.toMatch(/Save completed-scoring main corpus phase results[\s\S]{0,250}if: always\(\)/);
     expect(workflow.match(/github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\) && matrix\.shard == [1-4]/g)).toHaveLength(4);
   });
 

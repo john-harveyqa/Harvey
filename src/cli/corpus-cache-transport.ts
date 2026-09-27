@@ -49,14 +49,16 @@ if (command === "scopes") {
     event: flag("--event"),
     ref: flag("--ref"),
     runId: flag("--run-id"),
+    runAttempt: flag("--run-attempt"),
     defaultRef: flag("--default-ref"),
     platform: flag("--platform"),
     namespace,
     headSha: flag("--head-sha"),
+    runHeadSha: flag("--run-head-sha"),
     scope: scopeFor(namespace),
   });
   const source = decision.source
-    ? `; source=${decision.source.event} ${decision.source.ref} run=${decision.source.runId} attempt=${decision.source.runAttempt} sha=${decision.source.headSha}`
+    ? `; source=${decision.source.event} ${decision.source.ref} run=${decision.source.runId} attempt=${decision.source.runAttempt} job=${decision.source.jobId} (${decision.source.jobName}) sha=${decision.source.headSha} run-head=${decision.source.runHeadSha}`
     : "";
   if (decision.accepted) {
     console.log(`CACHE TRANSPORT ACCEPT: key=${optionalFlag("--matched-key") || "(miss)"}; ${decision.reason}${source}`);
@@ -74,8 +76,8 @@ if (command === "scopes") {
   const namespace = flag("--namespace");
   const scope = scopeFor(namespace);
   const scopeSha256 = corpusCacheScopeSha256(scope);
-  const manifest: Omit<CorpusCacheTransportManifest, "payload"> = {
-    schema: 4,
+  const manifest: Omit<CorpusCacheTransportManifest, "payload" | "scoring"> = {
+    schema: 5,
     family,
     key: corpusCacheTransportKey({
       family,
@@ -91,12 +93,15 @@ if (command === "scopes") {
     runId: flag("--run-id"),
     runAttempt: flag("--run-attempt"),
     headSha: flag("--head-sha"),
+    runHeadSha: flag("--run-head-sha"),
+    jobId: flag("--job-id"),
+    jobName: flag("--job-name"),
     writtenAt: new Date().toISOString(),
     scope,
     scopeSha256,
   };
-  const written = writeCorpusCacheTransport(dir, manifest);
-  console.log(`CACHE TRANSPORT SAVE: key=${written.key}; scope=${written.scopeSha256}; owners=${written.scope.owners.join(",")}; source=${written.event} ${written.ref} run=${written.runId} attempt=${written.runAttempt} sha=${written.headSha}; payload=${written.payload.bytes}/${written.payload.maxBytes} bytes in ${written.payload.files} files; inventory=${written.payload.inventorySha256}; classes=${JSON.stringify(written.payload.classes)}; symlinks=${written.payload.symlinks}`);
+  const written = writeCorpusCacheTransport(dir, manifest, flag("--default-ref"));
+  console.log(`CACHE TRANSPORT SAVE: key=${written.key}; scope=${written.scopeSha256}; owners=${written.scope.owners.join(",")}; source=${written.event} ${written.ref} run=${written.runId} attempt=${written.runAttempt} job=${written.jobId} (${written.jobName}) sha=${written.headSha} run-head=${written.runHeadSha}; payload=${written.payload.bytes}/${written.payload.maxBytes} bytes in ${written.payload.files} files; inventory=${written.payload.inventorySha256}; classes=${JSON.stringify(written.payload.classes)}; symlinks=${written.payload.symlinks}; eligibility=${written.scoring.policy}; checks=${written.scoring.checks}; final job success is not cache eligibility`);
 } else {
   console.error("usage: corpus-cache-transport <scopes|restore|save> [--dir <path>] ...");
   process.exit(2);

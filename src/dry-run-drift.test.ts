@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { parse } from "yaml";
 import { buildDryRunFamily, DETERMINISTIC_DRY_RUN_FILES, publishDryRunFamily } from "./dry-run-artifacts.js";
 import { classifyDryRunChanges, compareDryRunFamilies, discoverDryRunDependencies } from "./dry-run-drift.js";
 import type { Finding } from "./findings.js";
+import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const temporary: string[] = [];
@@ -146,7 +148,10 @@ async function runShippingFilter(source: string, changed: string, executeProduce
 
 function family(dir: string, id = "F-1"): void {
   const findings: Finding[] = [{ id, title: "finding", severity: "Low", confidence: "Confirmed", category: "test", taxonomy: "M1-TEST", location: "a.ts:1", evidence: "e", status: "Open", impact: "impact", fix: "f", value: 3, ease: 3, safety: 3 }];
-  publishDryRunFamily(dir, buildDryRunFamily(findings, { public: ["email"] }, { target: "targets/calibration", targetTree: "a".repeat(40) }), [{ phase: "test", ms: Math.random() }]);
+  const registryBody = "rules:\n  - id: fixture-rule\n    message: fixture\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n";
+  const registryIdentity = registryPackIdentity(REGISTRY_PACKS.map((pack) => ({ pack, body: registryBody })));
+  const semgrepRegistry = { schema: 1 as const, identity: registryIdentity, receipt: { schema: 1 as const, aggregateSha256: registryIdentity, files: REGISTRY_PACKS.map((pack, ordinal) => ({ ordinal, name: `${ordinal}-${pack.replaceAll("/", "-")}.yml`, bytes: Buffer.byteLength(registryBody), sha256: createHash("sha256").update(registryBody).digest("hex"), bodyBase64: Buffer.from(registryBody).toString("base64") })) } };
+  publishDryRunFamily(dir, buildDryRunFamily(findings, { public: ["email"] }, { target: "targets/calibration", targetTree: "a".repeat(40), semgrepRegistry }), [{ phase: "test", ms: Math.random() }]);
 }
 
 describe("complete deterministic dry-run family comparison", () => {

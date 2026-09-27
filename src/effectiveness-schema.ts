@@ -1,9 +1,9 @@
 import type { AuditModule } from "./audit-coverage.js";
 import type { FindingFamilyKind } from "./findings.js";
-import type { ProducerExecutionReceipt, ProducerRouteEdgeKind } from "./producer-execution-receipt.js";
+import type { ProducerAssessmentReceipt, ProducerExecutionReceipt, ProducerRouteEdgeKind } from "./producer-execution-receipt.js";
 
 /** Version of the deterministic producer-inventory contract consumed by downstream metrics. */
-export const EFFECTIVENESS_INVENTORY_SCHEMA = 3 as const;
+export const EFFECTIVENESS_INVENTORY_SCHEMA = 4 as const;
 
 export const PRODUCER_POPULATION_CLASSES = [
   "true-finding-producer",
@@ -147,6 +147,8 @@ export interface EffectivenessProducer extends Omit<ProductionProducerBinding, "
   readonly exemptionId?: string;
   /** Exact successful runtime receipts supplied to this inventory build; empty means not witnessed. */
   readonly executionReceiptIds: readonly string[];
+  /** Exact non-success applicability observations; never count as successful execution. */
+  readonly assessmentReceiptIds: readonly string[];
 }
 
 export interface EffectivenessPopulationSummary {
@@ -183,6 +185,7 @@ export interface EffectivenessDiscoveryReceipt {
   readonly conservation: readonly EffectivenessConservationReceipt[];
   readonly unresolvedFindingDispatches: readonly string[];
   readonly producerExecutions: readonly ProducerExecutionReceipt[];
+  readonly producerAssessments: readonly ProducerAssessmentReceipt[];
 }
 
 export interface EffectivenessInventory {

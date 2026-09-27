@@ -120,16 +120,38 @@ dependency classifier report an explicit no-op without allocating a producer sha
 
 ## Cross-run transport, scanner families, and deterministic hosted state
 
-The `corpus-phase-run-v6` and `corpus-phase-main-v6` transports carry a context-bound provenance
+The `corpus-phase-run-v7` and `corpus-phase-main-v7` transports carry a context-bound provenance
 manifest. Scheduled/manual retries can use their exact run family; a rolling-prefix lookup is
 restricted to the trusted default-branch family. Relevant pull requests and merge groups use
-their exact run family and may restore compatible trusted-main seeds; classified no-op runs use
-neither transport. The key encodes family, platform, shard namespace, run,
+an earlier attempt of their exact run/ref/head/event family and may restore compatible trusted-main
+seeds; classified no-op runs use neither transport. The key encodes family, platform, shard namespace, run,
 attempt, and head SHA. The validator reconstructs that key, checks the matched source key/current
 namespace, then checks the source event/ref/SHA trust relationship before any inner artifact is
 read. Missing, corrupt, forged, mismatched, or untrusted transport is deleted visibly.
 
-Default-branch pushes use four producer shards and four independent replay shards. Each successful
+Cache eligibility uses `completed-scoring-v1`: successful scoring with a complete validated
+scorecard and byte inventory, independently of the producer job's eventual conclusion. The scorer
+invalidates any prior completion receipt before changing a restored namespace, then writes
+`scoring-complete.json` only after every check passes. Publication and admission reconstruct the
+expected baseline/free-tier check population from the corpus manifest, require exactly the owner's
+target evidence maps, and bind the receipt and byte inventory to the scope, event/ref, run, attempt,
+checkout head SHA, workflow-run head SHA, and numeric GitHub producer job ID. For pull requests,
+the jobs API head is the PR branch head while the tested/cache-key head is the merge checkout. Failed/incomplete scoring, absent or corrupt receipts,
+stale owners, and untrusted refs cause visible rejection and recomputation. Legacy transports have
+no such proof and are not eligible.
+
+A complete seed saved before a later failure, timeout, or cancellation remains reusable. It is
+evidence of completed scoring and intact cache bytes, never proof that main or the final job passed.
+The deterministic late-cancellation control in `src/corpus-cache-transport.test.ts` terminates its
+producer after manifest generation/publication and restores through the shipping CLI. The workflow
+controls separately execute the required aggregate and reject cancelled scorers and required replays
+even when scorecard/cache files exist. Run these controls with:
+
+```bash
+pnpm exec vitest run src/corpus-cache-transport.test.ts src/corpus-phase-cache-workflow.test.ts
+```
+
+Default-branch pushes use four producer shards and four independent replay shards. Each eligible
 main producer leg saves only its corresponding trusted namespace after scoring, and the aggregate
 compares the two executions. Relevant pull requests and merge groups use the same snapshot
 producer/replay proof. Only changes classified as irrelevant use the required aggregate's

@@ -216,6 +216,34 @@ function validate(dir: string, fixtureRoot: { bin: string; state: string }) {
 }
 
 describe("current Semgrep registry materialization transport (#2171)", () => {
+  it("exports the validated exact receipt without a provider request and refuses overwrite", async () => {
+    const f = fixture(); const dir = join(temporary("harvey-receipt-export-source-"), "registry");
+    expect((await runResponsive(dir, f, "success")).status).toBe(0);
+    const out = join(temporary("harvey-receipt-export-out-"), "receipt.json");
+    const before = REGISTRY_PACKS.map((pack) => attempts(f.state, pack));
+    const exportReceipt = () => new Promise<{ status: number | null; stderr: string }>((resolveRun, rejectRun) => {
+      const child = spawn(process.execPath, ["--import", "tsx", CLI, "--export-receipt-only", "--dir", dir, "--out", out], {
+        cwd: ROOT,
+        env: { ...process.env, PATH: `${f.bin}:${process.env.PATH ?? ""}`, FAKE_CURL_MODE: "persistent-403", FAKE_CURL_STATE: f.state },
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+      const deadline = setTimeout(() => {
+        child.kill("SIGKILL");
+        rejectRun(new Error("receipt-only export exceeded 20 seconds"));
+      }, 20_000);
+      child.on("error", (error) => { clearTimeout(deadline); rejectRun(error); });
+      child.on("close", (status) => { clearTimeout(deadline); resolveRun({ status, stderr }); });
+    });
+    const exported = await exportReceipt(); expect(exported.status, exported.stderr).toBe(0);
+    expect(readFileSync(out)).toEqual(readFileSync(join(dir, "receipt.json")));
+    expect(REGISTRY_PACKS.map((pack) => attempts(f.state, pack))).toEqual(before);
+    expect((await exportReceipt()).status).not.toBe(0);
+    expect(readFileSync(out)).toEqual(readFileSync(join(dir, "receipt.json")));
+  });
+
   it("closes inherited pipes after the overflowed wrapper exits so a cooperative pipe holder exits", async () => {
     const descendant = 'process.stdout.on("error", () => process.exit(0)); process.stderr.on("error", () => process.exit(0)); setInterval(() => { process.stdout.write("d"); process.stderr.write("d"); }, 10); setTimeout(() => process.exit(0), 1000);';
     const wrapper = `const { spawn } = require("node:child_process"); const child = spawn(process.execPath, ["--eval", ${JSON.stringify(descendant)}], { stdio: ["ignore", "inherit", "inherit"] }); process.stdout.write("DESCENDANT=" + child.pid + "\\n"); process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);`;

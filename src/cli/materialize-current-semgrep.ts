@@ -16,6 +16,13 @@ if (args.includes("--validate-only")) {
   console.log(`CURRENT SEMGREP PACK RESTORE VALID — ${restored.files.length} exact YAML file(s), aggregate sha256:${restored.identity}`);
   process.exit(0);
 }
+if (args.includes("--export-receipt-only")) {
+  if (!flag("--out") || out === resolve(dir, "receipt.json")) throw new Error("--export-receipt-only requires a separate --out file");
+  const restored = validateRestoredSemgrepPackArtifact(dir);
+  writeFileSync(out, `${JSON.stringify(restored.receipt, null, 2)}\n`, { flag: "wx" });
+  console.log(`CURRENT SEMGREP RECEIPT EXPORTED — ${restored.files.length} exact YAML bodies, aggregate sha256:${restored.identity}`);
+  process.exit(0);
+}
 mkdirSync(dir, { recursive: true });
 rmSync(out, { force: true });
 const snapshot = materializeRegistryPacks(dir, "refresh");

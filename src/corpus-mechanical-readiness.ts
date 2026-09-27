@@ -11,8 +11,9 @@ import type { MechanicalPhaseCacheOptions, MechanicalProducerRecord } from "./sc
 import { binaryVersion, digestFiles, digestParts, MECHANICAL_PHASES, mechanicalExaminedUnitDigest, resolveGitTree } from "./scan/mechanical-phase-cache.js";
 import { buildMechanicalPhaseCache } from "./scan/mechanical-phase-identity.js";
 import { shardTargets } from "./scan/corpus-shards.js";
-import { assertSuccessfulSemgrepExecutionReceipt, type SemgrepDiagnosticEvidence } from "./scan/semgrep-family-cache.js";
-import { REGISTRY_PACK_FETCH_POLICY, REGISTRY_PACKS, registryPackIdentity, semgrepExecutionPlanReceipt, validateRegistryPackConfigs, type SemgrepExecutionPlanReceipt, type SemgrepPlannedExecutionReceipt } from "./scan/semgrep.js";
+import { assertSemgrepExecutionOutcomeReceipt, comparableSemanticReceipt, type SemgrepCommandSemanticReceipt, type SemgrepDiagnosticEvidence, type SemgrepPartitionSemanticReceipt } from "./scan/semgrep-family-cache.js";
+import { canonicalizeSemgrepTime } from "./scan/semgrep-time.js";
+import { REGISTRY_PACK_FETCH_POLICY, REGISTRY_PACKS, registryPackIdentity, semgrepExecutionPlanReceipt, semgrepTaintNotAssessedFindings, validateRegistryPackConfigs, type SemgrepExecutionOutcomeReceipt, type SemgrepPlannedExecutionReceipt } from "./scan/semgrep.js";
 
 export const CURRENT_MECHANICAL_POPULATION = "runMechanicalScanDetailed.current-readiness-v1" as const;
 export const CURRENT_MECHANICAL_PREPARATION = "pinned-tracked-tree/shared-pruned-scan-root/copy-before-install/bundle-off-v3" as const;
@@ -74,7 +75,7 @@ interface CurrentMechanicalExecutionPlanReceipt {
   phases: typeof MECHANICAL_PHASES;
   implementation: MechanicalPhaseCacheOptions["implementation"];
   externalInputs: MechanicalPhaseCacheOptions["externalInputs"];
-  semgrep: SemgrepExecutionPlanReceipt;
+  semgrep: SemgrepExecutionOutcomeReceipt;
 }
 
 interface CurrentMechanicalCachePolicyReceipt {
@@ -332,7 +333,7 @@ export function validateRestoredSemgrepPackArtifact(dir: string): RestoredSemgre
   } catch (error) {
     throw new Error(`restored Semgrep artifact receipt.json is unreadable: ${error instanceof Error ? error.message : String(error)}`);
   }
-  validatePack(receipt, "restored Semgrep artifact receipt.json");
+  validateSemgrepPackReceipt(receipt, "restored Semgrep artifact receipt.json");
 
   const identity = manifest.identity;
   const files = REGISTRY_PACKS.map((pack, ordinal) => join(dir, "registry-packs", identity, `${ordinal}-${pack.replaceAll("/", "-")}.yml`));
@@ -514,23 +515,43 @@ function assertSha(value: unknown, label: string): asserts value is string {
   if (typeof value !== "string" || !SHA256.test(value)) throw new Error(`${label} is not a SHA-256 digest`);
 }
 
-function validatePack(pack: SemgrepPackReceipt, source: string): void {
-  if (pack.schema !== 1 || pack.files.length !== 6) throw new Error(`${source}: Semgrep receipt is incomplete`);
-  assertSha(pack.aggregateSha256, `${source}: Semgrep aggregate`);
-  pack.files.forEach((file, ordinal) => {
-    const maximumBase64Length = Math.ceil(REGISTRY_PACK_FETCH_POLICY.maxResponseBytes / 3) * 4;
-    if (!Number.isInteger(file.bytes) || file.bytes <= 0 || file.bytes > REGISTRY_PACK_FETCH_POLICY.maxResponseBytes
-      || typeof file.bodyBase64 !== "string" || file.bodyBase64.length > maximumBase64Length) {
-      throw new Error(`${source}: Semgrep file ${ordinal} exceeds the bounded response population`);
-    }
-    const body = typeof file.bodyBase64 === "string" ? Buffer.from(file.bodyBase64, "base64") : Buffer.alloc(0);
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/** Validate the JSON-safe receipt before any caller materializes its pack bytes or invokes Semgrep. */
+export function assertSemgrepPackReceipt(value: unknown, source: string): asserts value is SemgrepPackReceipt {
+  if (!isPlainRecord(value) || value.schema !== 1 || !Array.isArray(value.files) || value.files.length !== REGISTRY_PACKS.length) {
+    throw new Error(`${source}: Semgrep receipt is incomplete`);
+  }
+  assertSha(value.aggregateSha256, `${source}: Semgrep aggregate`);
+  const maximumBase64Length = Math.ceil(REGISTRY_PACK_FETCH_POLICY.maxResponseBytes / 3) * 4;
+  const decoded: Buffer[] = [];
+  value.files.forEach((file, ordinal) => {
+    if (!isPlainRecord(file)) throw new Error(`${source}: Semgrep file ${ordinal} receipt is not an object`);
     const expectedName = `${ordinal}-${REGISTRY_PACKS[ordinal]!.replaceAll("/", "-")}.yml`;
-    if (file.ordinal !== ordinal || file.name !== expectedName || body.byteLength !== file.bytes) throw new Error(`${source}: Semgrep file receipt name/order/population/bytes is invalid`);
+    const bytes = file.bytes;
+    if (file.ordinal !== ordinal || file.name !== expectedName || typeof bytes !== "number" || !Number.isInteger(bytes) || bytes <= 0 || bytes > REGISTRY_PACK_FETCH_POLICY.maxResponseBytes
+      || typeof file.sha256 !== "string" || typeof file.bodyBase64 !== "string" || file.bodyBase64.length > maximumBase64Length) {
+      throw new Error(`${source}: Semgrep file ${ordinal} receipt name/order/population is invalid`);
+    }
     assertSha(file.sha256, `${source}: Semgrep file ${ordinal}`);
+    // Node's base64 decoder accepts whitespace, ignored characters, and malformed padding. Do
+    // not let that coercion turn an arbitrary JSON value into accepted pack bytes.
+    const body = Buffer.from(file.bodyBase64, "base64");
+    if (body.toString("base64") !== file.bodyBase64) throw new Error(`${source}: Semgrep file ${ordinal} bodyBase64 is not canonical base64`);
+    if (body.byteLength !== bytes) throw new Error(`${source}: Semgrep file ${ordinal} bytes differ from their receipt`);
     if (sha256(body) !== file.sha256) throw new Error(`${source}: Semgrep file ${ordinal} bytes differ from their digest`);
+    decoded.push(body);
   });
-  const actual = registryPackIdentity(pack.files.map((file, ordinal) => ({ pack: REGISTRY_PACKS[ordinal]!, body: Buffer.from(file.bodyBase64, "base64").toString("utf8") })));
-  if (actual !== pack.aggregateSha256) throw new Error(`${source}: Semgrep aggregate differs from its exact ordered bytes`);
+  const actual = registryPackIdentity(decoded.map((body, ordinal) => ({ pack: REGISTRY_PACKS[ordinal]!, body: body.toString("utf8") })));
+  if (actual !== value.aggregateSha256) throw new Error(`${source}: Semgrep aggregate differs from its exact ordered bytes`);
+}
+
+export function validateSemgrepPackReceipt(pack: unknown, source: string): asserts pack is SemgrepPackReceipt {
+  assertSemgrepPackReceipt(pack, source);
   const validationRoot = mkdtempSync(join(tmpdir(), "harvey-semgrep-receipt-validation-"));
   try {
     const files = pack.files.map((file) => {
@@ -550,7 +571,68 @@ function normalizedProducer(record: MechanicalProducerRecord): unknown {
     : [[key, key === "status" && value === "cached" ? "ran" : value]]));
 }
 
-function validateArtifact(artifact: CurrentMechanicalExecutionArtifact, source: string): void {
+function assertSemgrepTimeoutEvidence(receipt: SemgrepCommandSemanticReceipt | SemgrepPartitionSemanticReceipt): void {
+  const time = canonicalizeSemgrepTime({ rules: receipt.loadedRuleIds, fixpoint_timeouts: receipt.diagnosticCensus.fixpointTimeoutRecords });
+  const timedOut = time.fixpoint_timeouts.length > 0;
+  if ("taintCoverage" in receipt && receipt.taintCoverage !== (timedOut ? "not-assessed" : "no-timeout-observed")) {
+    throw new Error("Semgrep timeout evidence differs from its taint coverage claim");
+  }
+  if ("components" in receipt && receipt.components) {
+    receipt.components.forEach(assertSemgrepTimeoutEvidence);
+    if (timedOut !== receipt.components.some((component) => component.diagnosticCensus.fixpointTimeoutRecords.length > 0)) {
+      throw new Error("Semgrep family timeout evidence differs from its routed components");
+    }
+  }
+}
+
+function comparableExecutionPlan(plan: CurrentMechanicalExecutionPlanReceipt): unknown {
+  // Full receipts and their raw hashes are validated first and remain untouched. Timeout
+  // text/path/count varies per invocation; the shared policy compares its presence while
+  // retaining every family plan, applicability disclosure, and non-timeout attempt field.
+  return {
+    ...plan,
+    semgrep: {
+      ...plan.semgrep,
+      families: plan.semgrep.families.map((family) => ({ ...family, attempts: family.attempts.map(comparableSemanticReceipt) })),
+    },
+  };
+}
+
+function bindTaintDisclosureComparisons(target: CurrentMechanicalTargetReceipt, source: string): Map<number, string> {
+  const execution = target.executionPlan.semgrep;
+  const expected = semgrepTaintNotAssessedFindings(execution);
+  // The namespace only detects unbound claims. Eligibility comes from the validated own
+  // receipt and exact generated row, including its reason, rule/scope evidence and falsifiers.
+  const actual = target.findings.flatMap((finding, index) => finding.id.startsWith("SEM-TAINT-NA-") ? [{ finding, index }] : []);
+  if (new Set(expected.map((finding) => finding.id)).size !== expected.length
+    || stable(actual.map(({ finding }) => finding.id)) !== stable(expected.map((finding) => finding.id))) {
+    throw new Error(`${source}: ${target.slug} receipt-bound taint disclosure population/order differs`);
+  }
+  actual.forEach(({ finding }, index) => {
+    if (stable(finding) !== stable(expected[index])) throw new Error(`${source}: ${target.slug} receipt-bound taint disclosure ${finding.id} differs from its own execution receipt`);
+  });
+
+  // This is an internal comparison view, never a receipt or emitted finding. Regenerate only
+  // the raw timeout census as presence, preserving the formatter's remaining prose verbatim.
+  const presenceView = {
+    ...execution,
+    families: execution.families.map((family) => ({
+      ...family,
+      attempts: family.attempts.map((attempt) => ({
+        ...attempt,
+        diagnosticCensus: {
+          ...attempt.diagnosticCensus,
+          fixpointTimeoutRecords: attempt.diagnosticCensus.fixpointTimeoutRecords.slice(0, 1),
+          fixpointTimeoutPaths: attempt.diagnosticCensus.fixpointTimeoutRecords.length > 0 ? ["<SEMGREP_TIMEOUT_PRESENT>"] : [],
+        },
+      })),
+    })),
+  } as SemgrepExecutionOutcomeReceipt;
+  const comparable = semgrepTaintNotAssessedFindings(presenceView);
+  return new Map(actual.map(({ index }, ordinal) => [index, comparable[ordinal]!.evidence]));
+}
+
+function validateArtifact(artifact: CurrentMechanicalExecutionArtifact, source: string): Map<string, Map<number, string>> {
   if (artifact.schema !== 3 || artifact.kind !== "current-mechanical-execution" || artifact.population !== CURRENT_MECHANICAL_POPULATION) throw new Error(`${source}: not a current mechanical execution artifact`);
   if (artifact.side !== "hosted-producer" && artifact.side !== "independent-replay") throw new Error(`${source}: execution side is invalid`);
   if (!artifact.executionId.startsWith(`${artifact.side}:`)) throw new Error(`${source}: execution id is missing or belongs to another side`);
@@ -561,7 +643,7 @@ function validateArtifact(artifact: CurrentMechanicalExecutionArtifact, source: 
   if (!artifact.runtime || [artifact.runtime.node, artifact.runtime.platform, artifact.runtime.arch, artifact.runtime.semgrep, artifact.runtime.gitleaks].some((value) => typeof value !== "string" || value.length === 0)) {
     throw new Error(`${source}: runtime receipt is missing or malformed`);
   }
-  validatePack(artifact.semgrepRegistry, source);
+  validateSemgrepPackReceipt(artifact.semgrepRegistry, source);
   if (artifact.options.skipNetworkChecks !== true || artifact.options.skipBundleScan !== true || artifact.options.advisoryMode !== "snapshot"
     || artifact.options.bundleDir !== null || artifact.options.handrolledIndicators !== false || artifact.options.authGuards.length !== 0) {
     throw new Error(`${source}: current execution did not retain the globally pinned scan options`);
@@ -574,6 +656,7 @@ function validateArtifact(artifact: CurrentMechanicalExecutionArtifact, source: 
   if (owned.length === 0) throw new Error(`${source}: target population is empty`);
   const expectedOwned = shardTargets(targetNames, artifact.shard.index, artifact.shard.count).sort();
   if (stable(owned) !== stable(expectedOwned)) throw new Error(`${source}: target population differs from declared shard ${artifact.shard.index}/${artifact.shard.count}`);
+  const disclosureComparisons = new Map<string, Map<number, string>>();
   for (const slug of owned) {
     const target = artifact.targets[slug]!;
     const declared = artifact.allTargets.find((candidate) => candidate.slug === slug);
@@ -591,7 +674,8 @@ function validateArtifact(artifact: CurrentMechanicalExecutionArtifact, source: 
       throw new Error(`${source}: ${slug} semantic execution-plan receipt is missing or malformed`);
     }
     try {
-      assertSuccessfulSemgrepExecutionReceipt(target.executionPlan.semgrep);
+      assertSemgrepExecutionOutcomeReceipt(target.executionPlan.semgrep);
+      target.executionPlan.semgrep.families.forEach((family) => family.attempts.forEach(assertSemgrepTimeoutEvidence));
     } catch (error) {
       throw new Error(`${source}: ${slug} semantic execution-plan receipt is missing or malformed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -617,7 +701,9 @@ function validateArtifact(artifact: CurrentMechanicalExecutionArtifact, source: 
         throw new Error(`${source}: ${slug}:${producer.detector} exact examined-unit population/digest is missing or inconsistent`);
       }
     }
+    disclosureComparisons.set(slug, bindTaintDisclosureComparisons(target, source));
   }
+  return disclosureComparisons;
 }
 
 function invariant(artifact: CurrentMechanicalExecutionArtifact): unknown {
@@ -663,8 +749,8 @@ export function mergeCurrentMechanicalShards(artifacts: CurrentMechanicalExecuti
 }
 
 export function compareCurrentMechanicalExecutions(producer: CurrentMechanicalExecutionArtifact, replay: CurrentMechanicalExecutionArtifact): void {
-  validateArtifact(producer, "hosted producer");
-  validateArtifact(replay, "independent replay");
+  const producerDisclosures = validateArtifact(producer, "hosted producer");
+  const replayDisclosures = validateArtifact(replay, "independent replay");
   if (producer.side !== "hosted-producer" || replay.side !== "independent-replay") throw new Error("current equivalence requires one real hosted producer artifact and one independent replay artifact");
   if (producer.executionId === replay.executionId) throw new Error("scorecard self-comparison or one-side execution is not equivalence");
   const common = (artifact: CurrentMechanicalExecutionArtifact): unknown => ({
@@ -704,10 +790,13 @@ export function compareCurrentMechanicalExecutions(producer: CurrentMechanicalEx
     });
     if (stable(receipt(left)) !== stable(receipt(right))) throw new Error(`${slug}: producer/replay preparation or external-state receipt differs`);
     if (stable(left.emptyGitlinks) !== stable(right.emptyGitlinks)) throw new Error(`${slug}: explicit empty-gitlink path/object/representation receipt differs`);
-    if (stable(left.executionPlan) !== stable(right.executionPlan)) throw new Error(`${slug}: semantic execution-plan strategy/families/flags/config/identity differs`);
+    if (stable(comparableExecutionPlan(left.executionPlan)) !== stable(comparableExecutionPlan(right.executionPlan))) throw new Error(`${slug}: semantic execution-plan strategy/families/flags/config/identity differs`);
     if (left.cachePolicy.namespaceSha256 === right.cachePolicy.namespaceSha256) throw new Error(`${slug}: producer/replay cache namespaces overlap`);
     if (stable(left.semgrepDiagnostics) !== stable(right.semgrepDiagnostics)) throw new Error(`${slug}: complete ordered Semgrep errors/skipped evidence differs`);
-    if (stable(left.findings) !== stable(right.findings)) throw new Error(`${slug}: ordered raw mechanical finding fields/order/population differ`);
+    const comparableFindings = (target: CurrentMechanicalTargetReceipt, disclosures: Map<number, string>): Finding[] => target.findings.map((finding, index) => disclosures.has(index)
+      ? { ...finding, evidence: disclosures.get(index)! }
+      : finding);
+    if (stable(comparableFindings(left, producerDisclosures.get(slug)!)) !== stable(comparableFindings(right, replayDisclosures.get(slug)!))) throw new Error(`${slug}: ordered raw mechanical finding fields/order/population differ outside receipt-bound timeout telemetry`);
     if (stable(left.producers.map(normalizedProducer)) !== stable(right.producers.map(normalizedProducer))) throw new Error(`${slug}: producer order, findings, status, or exact examined-unit population differs`);
   }
 }

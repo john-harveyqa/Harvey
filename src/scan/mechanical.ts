@@ -32,7 +32,8 @@ import { runRegisteredSemgrepEngines } from "./mechanical-semgrep-registry.js";
 import { runRegisteredSecretsEngines } from "./mechanical-secrets-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
 import { MECHANICAL_REGISTRY, type MechanicalRegistryEntry } from "./mechanical-engine-registry.js";
-import type { SemgrepDiagnosticEvidence, SemgrepExecutionPlanReceipt } from "./semgrep-family-cache.js";
+import type { SemgrepDiagnosticEvidence, SemgrepExecutionOutcomeReceipt, SemgrepExecutionPlanReceipt } from "./semgrep-family-cache.js";
+import { assertSemgrepRegistryExecution, bindSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 
 interface PackageJson {
   dependencies?: DependencyMap;
@@ -76,6 +77,8 @@ interface MechanicalScanOptions {
   // route-noauth / authed-no-role-check clearance test alongside the ones discoverAuthGuards finds
   // in the target's own source (option (1)). #126 recommended both; PR #127 shipped neither.
   authGuards?: string[];
+  /** A complete, validated six-pack snapshot selected by a deterministic caller. */
+  semgrepRegistry?: ValidatedSemgrepRegistryInput;
   phaseCache?: MechanicalPhaseCacheOptions;
   advisorySnapshot?: { result: OsvScanResult; assessment: OsvAssessment; digest: string; capturedAt: string; expiresAt: string; osvScannerVersion: string };
   advisoryParitySnapshot?: { result: OsvScanResult; assessment: OsvAssessment; digest: string; capturedAt: string };
@@ -90,7 +93,10 @@ interface MechanicalScanResult {
   detectors: DetectorExecutionRecord[];
   context: MechanicalContextMetrics;
   semgrepDiagnostics: SemgrepDiagnosticEvidence;
+  /** Compatibility success-only view; absent for a partial family outcome. */
   semgrepExecution?: SemgrepExecutionPlanReceipt;
+  /** Complete family population, including explicit applicability assessments. */
+  semgrepOutcome?: SemgrepExecutionOutcomeReceipt;
   advisoryObservation?: CorpusAdvisoryComparisonReceipt;
 }
 
@@ -128,7 +134,7 @@ export function discoverMechanicalCorpusOwnership(
 }
 
 export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Promise<MechanicalScanResult> {
-  const { dir, bundleDir, tenancyOverride, handrolledIndicators, skipNetworkChecks, skipBundleScan, advisorySnapshot, advisoryParitySnapshot, secretCandidateIdentity } = opts;
+  const { dir, bundleDir, tenancyOverride, handrolledIndicators, skipNetworkChecks, skipBundleScan, advisorySnapshot, advisoryParitySnapshot, secretCandidateIdentity, semgrepRegistry } = opts;
   if (advisorySnapshot && !skipNetworkChecks) throw new Error("an immutable advisory snapshot requires skipNetworkChecks so live registry fallbacks cannot masquerade as deterministic input");
 
   // Scope the walk to what should actually be scanned (issue #101): git-tracked files only
@@ -152,10 +158,14 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
         : value]),
     ) as unknown as Finding);
     const runPhase = async (phase: Parameters<typeof executeMechanicalPhase>[0], execute: () => MechanicalPhaseValue | Promise<MechanicalPhaseValue>): Promise<MechanicalPhaseValue> => {
-      const record = await executeMechanicalPhase(phase, opts.phaseCache, async () => {
+      const phaseCache = phase === "semgrep" && semgrepRegistry ? bindSemgrepRegistryInput(semgrepRegistry, opts.phaseCache) : opts.phaseCache;
+      const record = await executeMechanicalPhase(phase, phaseCache, async () => {
         const value = await execute();
         return { ...value, findings: stablePaths(value.findings) };
       });
+      if (phase === "semgrep" && semgrepRegistry && record.evidence?.semgrepExecution) {
+        assertSemgrepRegistryExecution(semgrepRegistry, record.evidence?.semgrepExecution as SemgrepExecutionOutcomeReceipt);
+      }
       phases.push(record);
       return record;
     };
@@ -226,7 +236,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // counted in SEM-SCOPE-00. A suppression the deliverable does not mention is one the audited
     // party made on the auditor's behalf.
     const semgrepPhase = await runPhase("semgrep", async () => {
-      const result = await runRegisteredSemgrepEngines({ scanDir, context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, unitsExamined: allUnits });
+      const result = await runRegisteredSemgrepEngines({ scanDir, context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits });
       return {
         findings: result.findings,
         producers: result.records,
@@ -314,14 +324,15 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // #975 — declare each AST detector's CWE (semgrep rows already carry theirs from rule metadata).
     const semgrepDiagnostics = semgrepPhase.evidence?.semgrepDiagnostics;
     if (!semgrepDiagnostics) throw new Error("Semgrep phase did not retain complete diagnostic evidence");
-    const semgrepExecution = semgrepPhase.evidence?.semgrepExecution;
+    const semgrepOutcome = semgrepPhase.evidence?.semgrepExecution;
     return {
       findings: normalized.findings,
       phases,
       detectors: detectorRecords,
       context: context.metrics(),
       semgrepDiagnostics,
-      ...(semgrepExecution ? { semgrepExecution } : {}),
+      ...(semgrepOutcome ? { semgrepOutcome } : {}),
+      ...(semgrepOutcome?.status === "succeeded" ? { semgrepExecution: semgrepOutcome } : {}),
       ...(advisoryObservation ? { advisoryObservation } : {}),
     };
   } finally {

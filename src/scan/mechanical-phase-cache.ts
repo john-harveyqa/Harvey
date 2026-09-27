@@ -5,7 +5,7 @@ import { dirname, join, relative } from "node:path";
 import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
 import { readEntriesSafe, readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { inspectCorpusCacheSeed, type CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
-import { assertSuccessfulSemgrepExecutionReceipt, type SemgrepDiagnosticEvidence, type SemgrepExecutionPlanReceipt, type SemgrepFamilyCacheOptions } from "./semgrep-family-cache.js";
+import { assertSemgrepExecutionOutcomeReceipt, type SemgrepDiagnosticEvidence, type SemgrepExecutionOutcomeReceipt, type SemgrepFamilyCacheOptions } from "./semgrep-family-cache.js";
 
 export const MECHANICAL_PHASES = [
   "secrets-history",
@@ -39,7 +39,7 @@ export interface MechanicalProducerNotAssessed {
   falsifier: string;
   inventory: {
     broadUnits: number;
-    selectedUnits: 0;
+    selectedUnits: number;
     pathSetDigest: string;
     scope: string;
   };
@@ -55,7 +55,7 @@ export interface MechanicalProducerRecord {
   examinedUnitDigest?: string;
   findings: number;
   durationMs: number;
-  status: "ran" | "not-assessed" | "not-applicable" | "cached";
+  status: "ran" | "partial" | "not-assessed" | "not-applicable" | "cached";
   notAssessed?: MechanicalProducerNotAssessed;
 }
 
@@ -63,7 +63,7 @@ export interface MechanicalPhaseValue {
   findings: Finding[];
   scope: MechanicalPhaseScope;
   producers?: MechanicalProducerRecord[];
-  evidence?: { semgrepDiagnostics: SemgrepDiagnosticEvidence; semgrepExecution?: SemgrepExecutionPlanReceipt };
+  evidence?: { semgrepDiagnostics: SemgrepDiagnosticEvidence; semgrepExecution?: SemgrepExecutionOutcomeReceipt };
 }
 
 export interface MechanicalPhaseRecord extends MechanicalPhaseValue {
@@ -222,16 +222,17 @@ function producerRecordProblems(producer: unknown, expectedPhase: MechanicalPhas
   if (!Number.isInteger(row.unitsExamined) || row.unitsExamined! < 0) problems.push("producer examined count is malformed");
   if (!Number.isInteger(row.findings) || row.findings! < 0) problems.push("producer finding count is malformed");
   if (typeof row.durationMs !== "number" || !Number.isFinite(row.durationMs) || row.durationMs < 0) problems.push("producer duration is malformed");
-  if (row.status !== "ran" && row.status !== "not-assessed" && row.status !== "not-applicable" && row.status !== "cached") problems.push("producer status is malformed");
+  if (row.status !== "ran" && row.status !== "partial" && row.status !== "not-assessed" && row.status !== "not-applicable" && row.status !== "cached") problems.push("producer status is malformed");
   const unitProblems = examinedUnitProblems(row.detector ?? "", row.examinedUnitIdentities);
   problems.push(...unitProblems);
   if (Array.isArray(row.examinedUnitIdentities) && row.unitsExamined !== row.examinedUnitIdentities.length) problems.push("producer examined count differs from its exact identity population");
   if (requireDigest && typeof row.examinedUnitDigest !== "string") problems.push("producer examined-unit digest is missing");
   if (Array.isArray(row.examinedUnitIdentities) && row.examinedUnitDigest !== undefined && row.examinedUnitDigest !== mechanicalExaminedUnitDigest(row.examinedUnitIdentities)) problems.push("producer examined-unit digest does not match its raw identity population");
   const receipt = row.notAssessed;
-  if (row.status === "not-assessed") {
-    if (row.unitsExamined !== 0) problems.push("not-assessed producer must examine zero selected units");
-    if (!Number.isInteger(row.findings) || row.findings! <= 0) problems.push("not-assessed producer must emit a client-visible disclosure finding");
+  if (row.status === "not-assessed" || row.status === "partial") {
+    if (row.status === "not-assessed" && row.unitsExamined !== 0) problems.push("not-assessed producer must examine zero selected units");
+    if (row.status === "partial" && row.unitsExamined === 0) problems.push("partial producer must retain its examined units");
+    if (!Number.isInteger(row.findings) || row.findings! <= 0) problems.push(`${row.status} producer must emit a client-visible disclosure finding`);
     if (!receipt || typeof receipt !== "object") {
       problems.push("not-assessed producer is missing its typed reason receipt");
     } else {
@@ -242,7 +243,7 @@ function producerRecordProblems(producer: unknown, expectedPhase: MechanicalPhas
         problems.push("not-assessed inventory is missing");
       } else {
         if (!Number.isInteger(receipt.inventory.broadUnits) || receipt.inventory.broadUnits <= 0) problems.push("not-assessed broad inventory must be non-empty");
-        if (receipt.inventory.selectedUnits !== 0) problems.push("not-assessed selected inventory must be exactly zero");
+        if (!Number.isInteger(receipt.inventory.selectedUnits) || receipt.inventory.selectedUnits !== row.unitsExamined) problems.push(`${row.status} selected inventory must equal examined units`);
         if (!/^[a-f0-9]{64}$/.test(receipt.inventory.pathSetDigest ?? "")) problems.push("not-assessed path-set digest is malformed");
         if (typeof receipt.inventory.scope !== "string" || receipt.inventory.scope.trim().length < 20) problems.push("not-assessed scope is incomplete");
       }
@@ -266,7 +267,7 @@ function phaseValueProblems(phase: MechanicalPhase, value: MechanicalPhaseValue,
     }
     if (value.evidence.semgrepExecution !== undefined) {
       try {
-        assertSuccessfulSemgrepExecutionReceipt(value.evidence.semgrepExecution);
+        assertSemgrepExecutionOutcomeReceipt(value.evidence.semgrepExecution);
       } catch (error) {
         problems.push(error instanceof Error ? error.message : String(error));
       }
@@ -383,6 +384,9 @@ function parseArtifact(text: string, expected: Pick<CacheArtifact, "schema" | "p
   }
   if (value.producers !== undefined && !Array.isArray(value.producers)) throw new Error("artifact producer execution receipts are malformed");
   if (requireSemgrepExecution && value.evidence?.semgrepExecution === undefined) throw new Error("artifact successful Semgrep semantic execution receipt is missing");
+  if (expected.phase === "semgrep" && value.evidence?.semgrepExecution?.status === "partial") {
+    throw new Error("artifact partial Semgrep applicability outcome is nonreusable");
+  }
   const receiptProblems = phaseValueProblems(expected.phase, {
     findings: value.findings,
     scope: value.scope,
@@ -503,8 +507,12 @@ export async function executeMechanicalPhase(
   }
   const value = withProducerDigests(await execute());
   assertPhaseValue(phase, value, true);
-  if (requireSemgrepExecution && value.evidence?.semgrepExecution === undefined) throw new Error("semgrep: cacheable current-readiness phase cannot publish without an actual successful semantic execution receipt");
+  if (requireSemgrepExecution && value.evidence?.semgrepExecution === undefined) throw new Error("semgrep: cacheable current-readiness phase cannot publish without an actual semantic execution outcome receipt");
   if (!Number.isInteger(value.scope.unitsExamined) || value.scope.unitsExamined <= 0) throw new Error(`${phase}: examined scope must be a positive integer`);
+  if (phase === "semgrep" && value.evidence?.semgrepExecution?.status === "partial") {
+    cache.onEvent?.(`CACHE BYPASS ${phase}: partial Semgrep applicability outcome is nonreusable`);
+    return { phase, ...value, durationMs: Date.now() - started, cache: "non-cacheable", reason: "partial Semgrep applicability outcome is nonreusable", key };
+  }
   const hitValue = hit ? { findings: hit.findings, scope: hit.scope, ...(hit.evidence === undefined ? {} : { evidence: hit.evidence }), ...(hit.producers === undefined ? {} : { producers: hit.producers }) } : undefined;
   if (hitValue && !equivalent(value, hitValue)) throw new Error(`${phase}: forced-cold result differs from cached findings, examined scope, or producer census for ${key}`);
   mkdirSync(dirname(path), { recursive: true });

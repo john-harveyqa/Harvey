@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
+import { buildQuickScanReport } from "./quick-scan.js";
+import { EXTERNAL_CORPUS, FREE_TIER_EXPECTATIONS, fpFloorViolations, isMutationBaseline, isNotRun, scoreFreeTierExpectation } from "./scan/external-corpus.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import {
   assertPartitionCoversEveryTarget,
@@ -16,6 +18,34 @@ import {
 
 export const CORPUS_CACHE_MAX_PAYLOAD_BYTES = 6 * 1024 * 1024 * 1024;
 export type CorpusCacheTransportFamily = "run" | "main";
+const CORPUS_CACHE_ELIGIBILITY_POLICY = "completed-scoring-v1";
+
+interface CorpusCacheProducer {
+  event: string;
+  ref: string;
+  runId: string;
+  runAttempt: string;
+  headSha: string;
+  runHeadSha: string;
+  jobId: string;
+  jobName: string;
+}
+
+interface CorpusCacheScoringSummary {
+  policy: typeof CORPUS_CACHE_ELIGIBILITY_POLICY;
+  receiptSha256: string;
+  checks: number;
+  targets: string[];
+}
+
+interface CorpusCacheScoringReceipt {
+  schema: 1;
+  policy: typeof CORPUS_CACHE_ELIGIBILITY_POLICY;
+  producer: CorpusCacheProducer;
+  scopeSha256: string;
+  completedAt: string;
+  scorecard: unknown;
+}
 
 interface CorpusCacheScopeTarget {
   slug: string;
@@ -61,19 +91,15 @@ interface CorpusCachePayloadReceipt {
   symlinks: 0;
 }
 
-export interface CorpusCacheTransportManifest {
-  schema: 4;
+export interface CorpusCacheTransportManifest extends CorpusCacheProducer {
+  schema: 5;
   key: string;
   family: CorpusCacheTransportFamily;
-  event: string;
-  ref: string;
-  runId: string;
-  runAttempt: string;
-  headSha: string;
   writtenAt: string;
   scope: CorpusCacheOwnershipScope;
   scopeSha256: string;
   payload: CorpusCachePayloadReceipt;
+  scoring: CorpusCacheScoringSummary;
 }
 
 interface CorpusCacheRestoreContext {
@@ -81,10 +107,12 @@ interface CorpusCacheRestoreContext {
   event: string;
   ref: string;
   runId: string;
+  runAttempt: string;
   defaultRef: string;
   platform: string;
   namespace: string;
   headSha: string;
+  runHeadSha: string;
   scope: CorpusCacheOwnershipScope;
 }
 
@@ -95,8 +123,9 @@ interface CorpusCacheTransportDecision {
 }
 
 const MANIFEST = "transport-provenance.json";
+const SCORING_RECEIPT = "scoring-complete.json";
 const SHA256 = /^[0-9a-f]{64}$/;
-const KEY = /^corpus-phase-(run|main)-v6-([A-Za-z0-9_.-]+)-shard([1-9]\d*)-scope([0-9a-f]{64})-(\d+)-(\d+)-([0-9a-f]{40})$/;
+const KEY = /^corpus-phase-(run|main)-v7-([A-Za-z0-9_.-]+)-shard([1-9]\d*)-scope([0-9a-f]{64})-(\d+)-(\d+)-([0-9a-f]{40})$/;
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
   if (value && typeof value === "object") {
@@ -164,7 +193,7 @@ export function corpusCacheTransportKey(input: {
   if (!SHA256.test(input.scopeSha256)) throw new Error("transport provenance scopeSha256 is invalid");
   if (!/^\d+$/.test(input.runId) || !/^\d+$/.test(input.runAttempt)) throw new Error("transport provenance run identity is invalid");
   if (!/^[0-9a-f]{40}$/.test(input.headSha)) throw new Error("transport provenance headSha is not a 40-character lowercase commit SHA");
-  return `corpus-phase-${input.family}-v6-${input.platform}-shard${input.namespace}-scope${input.scopeSha256}-${input.runId}-${input.runAttempt}-${input.headSha}`;
+  return `corpus-phase-${input.family}-v7-${input.platform}-shard${input.namespace}-scope${input.scopeSha256}-${input.runId}-${input.runAttempt}-${input.headSha}`;
 }
 
 function fileSha256(path: string, buffer: Buffer): string {
@@ -241,8 +270,8 @@ function payloadReceipt(dir: string): CorpusCachePayloadReceipt {
 
 function parseManifest(value: unknown): CorpusCacheTransportManifest {
   const manifest = value as Partial<CorpusCacheTransportManifest>;
-  if (manifest.schema !== 4) throw new Error("unsupported transport provenance schema");
-  for (const field of ["key", "event", "ref", "runId", "runAttempt", "headSha", "writtenAt", "family", "scopeSha256"] as const) {
+  if (manifest.schema !== 5) throw new Error("unsupported transport provenance schema");
+  for (const field of ["key", "event", "ref", "runId", "runAttempt", "headSha", "writtenAt", "family", "scopeSha256", "jobId", "jobName", "runHeadSha"] as const) {
     if (typeof manifest[field] !== "string" || manifest[field]!.length === 0) throw new Error(`transport provenance is missing ${field}`);
   }
   if (!/^\d{4}-\d{2}-\d{2}T/.test(manifest.writtenAt!)) throw new Error("transport provenance writtenAt is not an ISO timestamp");
@@ -270,6 +299,11 @@ function parseManifest(value: unknown): CorpusCacheTransportManifest {
   if (payload.classes.reduce((n, row) => n + row.files, 0) !== payload.files || payload.classes.reduce((n, row) => n + row.bytes, 0) !== payload.bytes) {
     throw new Error("transport provenance payload class census does not conserve files and bytes");
   }
+  assertProducer(manifest as CorpusCacheProducer, manifest.scope);
+  const scoring = manifest.scoring;
+  if (scoring?.policy !== CORPUS_CACHE_ELIGIBILITY_POLICY || !SHA256.test(scoring.receiptSha256) || !Number.isSafeInteger(scoring.checks) || scoring.checks < 1 || stable(scoring.targets) !== stable(manifest.scope.owners)) {
+    throw new Error("transport provenance completed-scoring receipt is missing or invalid");
+  }
   return manifest as CorpusCacheTransportManifest;
 }
 
@@ -286,8 +320,8 @@ export function decideCorpusCacheRestore(source: CorpusCacheTransportManifest, c
   if (source.scopeSha256 !== expectedScopeSha256 || stable(source.scope) !== stable(current.scope)) {
     return { accepted: false, source, reason: `source ownership scope ${source.scopeSha256} is not current scope ${expectedScopeSha256}` };
   }
-  if (source.family === "main" && source.ref === current.defaultRef && source.event === "push") return { accepted: true, source, reason: `trusted default-branch seed from ${source.event} ${source.ref}` };
-  if (source.family === "run" && source.ref === current.ref && source.runId === current.runId && source.headSha === current.headSha) return { accepted: true, source, reason: `same-run retry/fallback from ${source.event} ${source.ref}` };
+  if (source.family === "main" && source.ref === current.defaultRef && source.event === "push") return { accepted: true, source, reason: `trusted default-branch completed-scoring seed from ${source.event} ${source.ref}; final job success is not cache eligibility` };
+  if (source.family === "run" && source.event === current.event && source.ref === current.ref && source.runId === current.runId && source.headSha === current.headSha && source.runHeadSha === current.runHeadSha && /^[1-9]\d*$/.test(current.runAttempt) && Number(source.runAttempt) < Number(current.runAttempt)) return { accepted: true, source, reason: `same-run completed-scoring retry from attempt ${source.runAttempt} into ${current.runAttempt}; final job success is not cache eligibility` };
   return { accepted: false, source, reason: `untrusted cache scope: ${source.event} ${source.ref} run ${source.runId} sha ${source.headSha} is neither ${current.defaultRef} nor current run ${current.runId} sha ${current.headSha} on ${current.ref}` };
 }
 
@@ -299,6 +333,8 @@ export function validateCorpusCacheTransport(dir: string, current: CorpusCacheRe
     const manifest = parseManifest(JSON.parse(readFileSync(path, "utf8")));
     const payload = payloadReceipt(dir);
     if (stable(payload) !== stable(manifest.payload)) return { accepted: false, source: manifest, reason: `transport payload inventory ${payload.inventorySha256}/${payload.files}/${payload.bytes} disagrees with receipt ${manifest.payload.inventorySha256}/${manifest.payload.files}/${manifest.payload.bytes}` };
+    const scoring = readScoringReceipt(dir, manifest, manifest.scope);
+    if (stable(scoring) !== stable(manifest.scoring)) return { accepted: false, source: manifest, reason: "completed-scoring receipt disagrees with transport provenance" };
     return decideCorpusCacheRestore(manifest, current);
   } catch (error) {
     return { accepted: false, reason: `invalid transport provenance: ${error instanceof Error ? error.message : String(error)}` };
@@ -310,9 +346,86 @@ export function rejectCorpusCacheTransport(dir: string): void {
   mkdirSync(dir, { recursive: true });
 }
 
-export function writeCorpusCacheTransport(dir: string, manifest: Omit<CorpusCacheTransportManifest, "payload">): CorpusCacheTransportManifest {
+export function writeCorpusCacheTransport(dir: string, manifest: Omit<CorpusCacheTransportManifest, "payload" | "scoring">, defaultRef: string): CorpusCacheTransportManifest {
   mkdirSync(dir, { recursive: true });
-  const complete = parseManifest({ ...manifest, payload: payloadReceipt(dir) });
+  if (manifest.family === "main" && (manifest.event !== "push" || manifest.ref !== defaultRef)) throw new Error("only a default-branch push may publish a main seed");
+  const payload = payloadReceipt(dir);
+  const scoring = readScoringReceipt(dir, manifest, manifest.scope);
+  const complete = parseManifest({ ...manifest, scoring, payload });
   writeFileSync(join(dir, MANIFEST), `${JSON.stringify(complete, null, 2)}\n`);
   return complete;
+}
+
+function assertProducer(producer: CorpusCacheProducer, scope: CorpusCacheOwnershipScope): void {
+  for (const field of ["runId", "runAttempt", "jobId"] as const) {
+    if (!/^[1-9]\d*$/.test(producer[field])) throw new Error(`completed-scoring producer ${field} is invalid`);
+  }
+  if (!/^[0-9a-f]{40}$/.test(producer.headSha) || !/^[0-9a-f]{40}$/.test(producer.runHeadSha) || !producer.event || !producer.ref || producer.jobName !== `corpus shard ${scope.namespace}`) {
+    throw new Error("completed-scoring producer event, ref, head, or job identity is invalid");
+  }
+}
+
+function producerIdentity(source: CorpusCacheProducer): CorpusCacheProducer {
+  return { event: source.event, ref: source.ref, runId: source.runId, runAttempt: source.runAttempt, headSha: source.headSha, runHeadSha: source.runHeadSha, jobId: source.jobId, jobName: source.jobName };
+}
+
+function scoringChecks(scorecard: unknown, scope: CorpusCacheOwnershipScope): number {
+  if (!scorecard || typeof scorecard !== "object" || Array.isArray(scorecard)) throw new Error("completed-scoring scorecard is missing");
+  const card = scorecard as Record<string, unknown>;
+  const owners = scope.owners;
+  const expected: string[] = [];
+  for (const slug of owners) {
+    const target = EXTERNAL_CORPUS.find((target) => target.slug === slug);
+    if (!target) throw new Error(`completed-scoring owner ${slug} is not in the corpus`);
+    for (const [module, baseline] of Object.entries(target.modules)) {
+      if (!isNotRun(baseline) && !isMutationBaseline(baseline)) expected.push(`${slug}\0${module} baseline`);
+    }
+    if (isMutationBaseline(target.modules.M8)) expected.push(`${slug}\0M8 mutation baseline`);
+    const expectation = FREE_TIER_EXPECTATIONS.find((row) => row.slug === slug);
+    if (expectation) expected.push(...scoreFreeTierExpectation(expectation, buildQuickScanReport([])).map((row) => `${slug}\0free tier: ${row.check}`));
+  }
+  if (!Array.isArray(card.rows) || card.rows.length === 0 || card.rows.some((row: unknown) => !row || typeof row !== "object" || (row as Record<string, unknown>).pass !== true || typeof (row as Record<string, unknown>).detail !== "string")) {
+    throw new Error("completed-scoring requires nonempty, successful scoring rows");
+  }
+  const actual = card.rows.map((row: { slug: string; check: string }) => `${row.slug}\0${row.check}`).sort(compareUtf8Bytes);
+  if (stable(actual) !== stable(expected.sort(compareUtf8Bytes))) throw new Error("completed-scoring check population is incomplete, duplicated, or unexpected");
+  for (const field of ["findings", "detectors", "mechanicalContexts", "dependencyPreparations"]) {
+    const evidence = card[field];
+    if (!evidence || typeof evidence !== "object" || Array.isArray(evidence) || stable(Object.keys(evidence).sort(compareUtf8Bytes)) !== stable(owners)) {
+      throw new Error(`completed-scoring ${field} target population is incomplete or unexpected`);
+    }
+    for (const value of Object.values(evidence)) {
+      if (field === "mechanicalContexts" ? !value || typeof value !== "object" || Array.isArray(value) : !Array.isArray(value)) {
+        throw new Error(`completed-scoring ${field} evidence has an invalid shape`);
+      }
+    }
+  }
+  if (fpFloorViolations().length > 0) throw new Error("completed-scoring false-positive floor checks failed");
+  return actual.length;
+}
+
+function readScoringReceipt(dir: string, producer: CorpusCacheProducer, scope: CorpusCacheOwnershipScope): CorpusCacheScoringSummary {
+  const path = join(dir, SCORING_RECEIPT);
+  if (!existsSync(path)) throw new Error("completed-scoring receipt is missing; incomplete scoring cannot publish or restore a seed");
+  const bytes = readFileSync(path);
+  const receipt = JSON.parse(bytes.toString("utf8")) as CorpusCacheScoringReceipt;
+  assertProducer(producer, scope);
+  if (receipt.schema !== 1 || receipt.policy !== CORPUS_CACHE_ELIGIBILITY_POLICY || !receipt.producer || stable(receipt.producer) !== stable(producerIdentity(producer)) || receipt.scopeSha256 !== corpusCacheScopeSha256(scope) || !/^\d{4}-\d{2}-\d{2}T/.test(receipt.completedAt)) {
+    throw new Error("completed-scoring receipt policy, producer identity, or ownership disagrees");
+  }
+  return { policy: CORPUS_CACHE_ELIGIBILITY_POLICY, receiptSha256: createHash("sha256").update(bytes).digest("hex"), checks: scoringChecks(receipt.scorecard, scope), targets: [...scope.owners] };
+}
+
+/** Invalidate the previous producer's proof before any scanner mutates its restored namespace. */
+export function invalidateCorpusCacheScoring(dir: string): void {
+  for (const file of [SCORING_RECEIPT, MANIFEST]) rmSync(join(dir, file), { force: true });
+}
+
+/** Called only at the scorer's successful exit, after every target and floor check completed. */
+export function writeCorpusCacheScoringReceipt(dir: string, producer: CorpusCacheProducer, scope: CorpusCacheOwnershipScope, scorecard: unknown): void {
+  assertProducer(producer, scope);
+  scoringChecks(scorecard, scope);
+  const receipt: CorpusCacheScoringReceipt = { schema: 1, policy: CORPUS_CACHE_ELIGIBILITY_POLICY, producer: producerIdentity(producer), scopeSha256: corpusCacheScopeSha256(scope), completedAt: new Date().toISOString(), scorecard };
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, SCORING_RECEIPT), `${JSON.stringify(receipt)}\n`);
 }

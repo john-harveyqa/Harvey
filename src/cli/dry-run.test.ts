@@ -2,15 +2,37 @@
 // snapshotting, migration classification, report/scorecard derivation, validation and publication
 // are the production path; the separate live regeneration exercises the real scanner binaries.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateDryRun } from "./dry-run.js";
 import { validateDryRunFamily } from "../dry-run-artifacts.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
+import { loadValidatedSemgrepRegistryReceipt, loadValidatedSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
+import { REGISTRY_PACKS, registryPackIdentity } from "../scan/semgrep.js";
 import type { Finding } from "../findings.js";
 
 vi.mock("../scan/mechanical.js", () => ({ runMechanicalScan: vi.fn() }));
+vi.mock("../semgrep-registry-input.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../semgrep-registry-input.js")>(),
+  loadValidatedSemgrepRegistryInput: vi.fn(),
+  loadValidatedSemgrepRegistryReceipt: vi.fn(),
+}));
+
+const registryBody = "rules:\n  - id: fixture-rule\n    message: fixture\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n";
+const registryReceipt = {
+  schema: 1 as const,
+  aggregateSha256: registryPackIdentity(REGISTRY_PACKS.map((pack) => ({ pack, body: registryBody }))),
+  files: REGISTRY_PACKS.map((pack, ordinal) => ({
+    ordinal,
+    name: `${ordinal}-${pack.replaceAll("/", "-")}.yml`,
+    bytes: Buffer.byteLength(registryBody),
+    sha256: createHash("sha256").update(registryBody).digest("hex"),
+    bodyBase64: Buffer.from(registryBody).toString("base64"),
+  })),
+};
+const registryInput: ValidatedSemgrepRegistryInput = { source: { kind: "receipt-carrier", path: "/unused-mocked-input/receipt.json", sha256: "a".repeat(64) }, directory: "/unused-mocked-input", identity: registryReceipt.aggregateSha256, files: [], receipt: registryReceipt };
 
 const finding: Finding = {
   id: "THIS-RUN", title: "Retained finding", evidence: "the scanned source", severity: "High", confidence: "Confirmed", category: "Security",
@@ -28,10 +50,18 @@ beforeEach(() => {
   mkdirSync(join(target, "supabase/migrations"), { recursive: true });
   writeFileSync(migration, "CREATE TABLE public.profiles (\n  id uuid PRIMARY KEY,\n  email text\n);\n");
   vi.mocked(runMechanicalScan).mockReset().mockResolvedValue([structuredClone(finding)]);
+  vi.mocked(loadValidatedSemgrepRegistryInput).mockReset().mockReturnValue(registryInput);
+  vi.mocked(loadValidatedSemgrepRegistryReceipt).mockReset().mockReturnValue(registryInput);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("owning dry-run generator (#1957)", () => {
+  it("keeps an explicit directory strict instead of falling back to the committed carrier", async () => {
+    vi.mocked(loadValidatedSemgrepRegistryInput).mockImplementationOnce(() => { throw new Error("explicit directory is incomplete"); });
+    await expect(generateDryRun(target, out, undefined, "/explicit-incomplete")).rejects.toThrow("explicit directory is incomplete");
+    expect(loadValidatedSemgrepRegistryReceipt).not.toHaveBeenCalled();
+    expect(runMechanicalScan).not.toHaveBeenCalled();
+  });
   it("derives the report from this invocation and uses the same retained SQL despite a changed original target", async () => {
     mkdirSync(out);
     writeFileSync(join(out, "findings.json"), "[]");
@@ -50,6 +80,8 @@ describe("owning dry-run generator (#1957)", () => {
     expect(report.findings).toEqual(raw);
     expect(JSON.parse(readFileSync(join(out, "pii-data-map.json"), "utf8"))).toHaveProperty("profiles");
     expect(validateDryRunFamily(out)).toEqual({ ok: true, errors: [] });
+    expect(vi.mocked(runMechanicalScan)).toHaveBeenCalledWith(expect.objectContaining({ semgrepRegistry: registryInput }));
+    expect((JSON.parse(readFileSync(join(out, "artifact-family.json"), "utf8")) as { source: { semgrepRegistry: { identity: string } } }).source.semgrepRegistry.identity).toBe(registryInput.identity);
     expect(existsSync(retained)).toBe(false);
   });
 
@@ -60,6 +92,19 @@ describe("owning dry-run generator (#1957)", () => {
     await expect(generateDryRun(target, out)).rejects.toThrow("scanner failed");
     vi.mocked(runMechanicalScan).mockResolvedValueOnce([{ ...finding, id: "SEM-00" }]);
     await expect(generateDryRun(target, out)).rejects.toThrow("incomplete mechanical run");
+    expect(readFileSync(join(out, "artifact-family.json"), "utf8")).toBe(before);
+    expect(validateDryRunFamily(out)).toEqual({ ok: true, errors: [] });
+  });
+
+  it("refuses a missing deterministic registry before the producer and retains the prior family", async () => {
+    await generateDryRun(target, out);
+    const before = readFileSync(join(out, "artifact-family.json"), "utf8");
+    vi.mocked(runMechanicalScan).mockClear();
+    vi.mocked(loadValidatedSemgrepRegistryReceipt).mockImplementationOnce(() => {
+      throw new Error("restored Semgrep artifact is not canonical: receipt.json is missing");
+    });
+    await expect(generateDryRun(target, out)).rejects.toThrow("receipt.json is missing");
+    expect(runMechanicalScan).not.toHaveBeenCalled();
     expect(readFileSync(join(out, "artifact-family.json"), "utf8")).toBe(before);
     expect(validateDryRunFamily(out)).toEqual({ ok: true, errors: [] });
   });

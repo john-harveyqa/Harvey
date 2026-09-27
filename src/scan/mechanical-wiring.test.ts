@@ -18,8 +18,75 @@ import {
   type MechanicalRegistryEntry,
 } from "./mechanical-engine-registry.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { assertSemgrepMonolithicParity } from "./mechanical-semgrep-registry.js";
+import type { Finding } from "../findings.js";
+import type { SemgrepOutput } from "./semgrep.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+const parityFinding = (id: string, evidence: string): Finding => ({
+  id, title: id, severity: "Info", confidence: "N/A", category: "Coverage", taxonomy: "Coverage",
+  location: "(repo-wide)", status: "Open", evidence, impact: "impact", fix: "fix", value: 1, ease: 1, safety: 1, mechanical: true,
+});
+
+describe("Semgrep monolithic diagnostic parity", () => {
+  it("accepts equal deduplicated diagnostics while retaining partitioned family multiplicity", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-parity-"));
+    try {
+      const path = join(root, "src/broken.ts");
+      const error = { type: "ParseError", path, message: `parse failed at ${path}` };
+      const skipped = { path, reason: "analysis_failed_parser_or_internal_error" };
+      const monolithic: SemgrepOutput = { errors: [error], paths: { scanned: [path], skipped: [skipped] } };
+      const partitioned: SemgrepOutput = {
+        errors: [error, error], paths: { scanned: [path], skipped: [skipped, skipped] },
+        family_census: {
+          errorRecords: 2, errorPaths: [path], skippedRecords: 2, skippedPaths: [path], fixpointTimeoutRecords: 0, fixpointTimeoutPaths: [],
+          families: [],
+        },
+      };
+      expect(() => assertSemgrepMonolithicParity(
+        root, monolithic, partitioned,
+        [parityFinding("SEM-ERR-00", "one monolithic record")],
+        [parityFinding("SEM-ERR-00", "four raw partitioned family records")],
+      )).not.toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects missing or changed diagnostic records and paths, plus non-diagnostic finding drift", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-parity-inverse-"));
+    try {
+      const path = join(root, "src/broken.ts");
+      const error = { type: "ParseError", path, message: "parse failed" };
+      const baseline: SemgrepOutput = { errors: [error], paths: { scanned: [path], skipped: [{ path, reason: "parser" }] } };
+      const findings = [parityFinding("SEM-ERR-00", "topology-specific census"), parityFinding("RULE-1", "match")];
+      expect(() => assertSemgrepMonolithicParity(root, baseline, { errors: [], paths: baseline.paths }, findings, findings))
+        .toThrow(/deduplicated errors\/skips\/path census differs/);
+      expect(() => assertSemgrepMonolithicParity(root, baseline, { ...baseline, errors: [{ ...error, path: join(root, "src/other.ts") }] }, findings, findings))
+        .toThrow(/deduplicated errors\/skips\/path census differs/);
+      expect(() => assertSemgrepMonolithicParity(root, baseline, baseline, findings, [findings[0]!, parityFinding("RULE-1", "changed match evidence")]))
+        .toThrow(/partitioned Semgrep result differs/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("requires the verify-mode shipping branch to invoke the monolithic parity guard", () => {
+    const source = readFileSync(join(repoRoot, "src/scan/mechanical-semgrep-registry.ts"), "utf8");
+    const assertInvocation = (value: string): void => {
+      const occurrences = value.match(/assertSemgrepMonolithicParity\(/g) ?? [];
+      if (occurrences.length !== 2) throw new Error("shipping verify mode does not invoke assertSemgrepMonolithicParity exactly once");
+    };
+    expect(() => assertInvocation(source)).not.toThrow();
+    const disabled = source.replace(
+      "assertSemgrepMonolithicParity(scanDir, monolithic.result, semgrep.result, monolithicFindings, strictPartitionedFindings);",
+      "void strictPartitionedFindings;",
+    );
+    expect(disabled).not.toBe(source);
+    expect(() => assertInvocation(disabled)).toThrow(/does not invoke/);
+  });
+});
 
 function replace(id: string, update: (definition: MechanicalDetectorDefinition) => MechanicalDetectorDefinition): MechanicalDetectorDefinition[] {
   return MECHANICAL_DETECTORS.map((definition) => definition.id === id ? update(definition) : definition);

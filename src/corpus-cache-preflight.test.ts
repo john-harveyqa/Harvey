@@ -333,6 +333,31 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     directories.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
   });
 
+  it("emits completion only at the real scorer's successful exit and invalidates it before a failed retry", async () => {
+    const cache = copyCache();
+    const producer = { HARVEY_CORPUS_CACHE_JOB_ID: "107531560982", HARVEY_CORPUS_CACHE_JOB_NAME: "corpus shard 1", GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main", GITHUB_RUN_ID: "35968096776", GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: "a".repeat(40), HARVEY_CORPUS_CACHE_RUN_HEAD_SHA: "a".repeat(40) };
+    const success = await invoke(cache, ["--shard", "1/4"], producer);
+    expect(success.status, success.output).toBe(0);
+    const receiptPath = join(cache, "shard1", "scoring-complete.json");
+    const receipt = JSON.parse(readFileSync(receiptPath, "utf8")) as { policy: string; producer: Record<string, string>; scorecard: { rows: Array<{ pass: boolean }>; findings: Record<string, unknown> } };
+    expect(receipt.policy).toBe("completed-scoring-v1");
+    expect(receipt.producer).toEqual({ event: "push", ref: "refs/heads/main", runId: "35968096776", runAttempt: "1", headSha: "a".repeat(40), runHeadSha: "a".repeat(40), jobId: "107531560982", jobName: "corpus shard 1" });
+    expect(receipt.scorecard.rows.length).toBeGreaterThan(0);
+    expect(receipt.scorecard.rows.every((row) => row.pass)).toBe(true);
+    expect(Object.keys(receipt.scorecard.findings)).toEqual(["fixture-first"]);
+    const staleManifest = join(cache, "shard1", "transport-provenance.json");
+    writeFileSync(staleManifest, "prior transport manifest");
+    const changedTargets = join(temporary("harvey-incomplete-scoring-"), "targets.json");
+    const targetDefinitions = JSON.parse(readFileSync(environment.HARVEY_PREFLIGHT_TARGETS!, "utf8")) as Array<{ slug: string; modules: { M4: { counted: number } } }>;
+    targetDefinitions.find((target) => target.slug === "fixture-first")!.modules.M4.counted = 1;
+    writeFileSync(changedTargets, JSON.stringify(targetDefinitions));
+    const failed = await invoke(cache, ["--shard", "1/4"], { ...producer, GITHUB_RUN_ATTEMPT: "2", HARVEY_PREFLIGHT_TARGETS: changedTargets });
+    expect(failed.status, failed.output).toBe(1);
+    expect(failed.output).toContain("DRIFT");
+    expect(existsSync(receiptPath)).toBe(false);
+    expect(existsSync(staleManifest)).toBe(false);
+  });
+
   it.each([
     ["fixture-first", 22],
     ["fixture-later", 23],
@@ -341,7 +366,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     const result = await invoke(copyCache(), ["--force-cold-cache", "--target", slug]);
     expect(result.status, result.output).toBe(0);
     const expected = before.flatMap(({ path, value }) => {
-      const component = value.schema === 8 && value.family && value.output ? `semgrep family ${String(value.family)}`
+      const component = value.schema === 10 && value.family && value.output ? `semgrep family ${String(value.family)}`
         : value.schema === 5 && value.phase ? String(value.phase)
           : value.schema === 2 && value.scanner ? String(value.scanner) : undefined;
       const artifactSlug = path.startsWith(join(seedCache, "shard1")) ? "fixture-first" : "fixture-later";
@@ -481,7 +506,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
 
   it("rejects a malformed exact-address family artifact before expensive execution", async () => {
     const cache = copyCache();
-    const family = artifacts(cache).find(({ value }) => value.schema === 8 && value.family && value.output)!;
+    const family = artifacts(cache).find(({ value }) => value.schema === 10 && value.family && value.output)!;
     writeFileSync(family.path, "{corrupt");
     const result = await invoke(cache, ["--force-cold-cache"]);
     expect(result.status, result.output).not.toBe(0);
@@ -555,7 +580,10 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
   it("reaps a cancelled CLI group before its disposable tool fixture can write again", async () => {
     const record = join(temporary("harvey-preflight-cancel-record-"), "lifecycle.json");
     const stagedWrite = `${record}.writing`;
-    const pending = invoke(temporary("harvey-preflight-cancel-cache-"), [], {
+    const cache = temporary("harvey-preflight-cancel-cache-");
+    mkdirSync(join(cache, "shard1"));
+    for (const name of ["scoring-complete.json", "transport-provenance.json"]) writeFileSync(join(cache, "shard1", name), "previous producer proof");
+    const pending = invoke(cache, [], {
       HARVEY_PREFLIGHT_HANG: "semgrep",
       HARVEY_PREFLIGHT_CANCEL_RECORD: record,
       HARVEY_PREFLIGHT_CANCEL_STAGED_WRITE: stagedWrite,
@@ -583,6 +611,8 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     await terminateAndReap(invocation!);
     const result = await pending;
     expect(result.status, result.output).not.toBe(0);
+    expect(existsSync(join(cache, "shard1", "scoring-complete.json"))).toBe(false);
+    expect(existsSync(join(cache, "shard1", "transport-provenance.json"))).toBe(false);
     expect(() => process.kill(toolPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
     expect(() => process.kill(descendantPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
     await wait(75);

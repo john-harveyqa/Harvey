@@ -66,6 +66,86 @@ function receiptSha(value: unknown): string {
   return createHash("sha256").update(stableReceipt(value)).digest("hex");
 }
 
+function partialSemgrepExecutionFixture() {
+  const configSha256 = "9".repeat(64);
+  const populationBody = {
+    policy: "owned-rule-language-extension-candidates-v1" as const,
+    configSha256,
+    ownedRuleIds: ["harvey-receipt-control"],
+    rules: [{ ruleId: "harvey-receipt-control", languages: ["typescript"] }],
+    candidatePaths: ["src/control.ts"],
+    unresolvedLanguages: [],
+    resolution: "resolved" as const,
+  };
+  const applicabilityPopulation = { ...populationBody, sha256: receiptSha(populationBody) };
+  const attempt = buildSemgrepCommandSemanticReceipt(
+    { results: [], errors: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } },
+    "/target",
+    ["semgrep", "--json", "<SEMGREP_TARGET_ROOT>"],
+    1,
+    [],
+    undefined,
+    "raw",
+    [],
+    undefined,
+    undefined,
+    applicabilityPopulation,
+  );
+  const family = {
+    ordinal: 0,
+    id: "local-receipt-control",
+    familyId: "local-receipt-control",
+    sourceKind: "local-config" as const,
+    sourceId: "receipt-control.yml",
+    sourceConfigSha256: configSha256,
+    configSha256,
+    ruleIds: ["harvey-receipt-control"],
+    ownedRuleIds: ["harvey-receipt-control"],
+    ownedTaintRuleIds: [],
+    loadedRuleIds: [],
+    loadedTaintRuleIds: [],
+    taintCoverage: "no-timeout-observed" as const,
+    excludedRuleIds: [],
+    applicabilityPopulation,
+    argv: attempt.argv,
+    topology: "single-command-v1" as const,
+    mergeAlgorithm: "single-command-v1" as const,
+    partitions: [],
+    verification: "single" as const,
+    status: "not-assessed" as const,
+    reusable: false,
+    applicability: attempt.applicability,
+    attempts: [attempt],
+  };
+  const ownership = [{
+    ordinal: family.ordinal,
+    id: family.id,
+    sourceKind: family.sourceKind,
+    sourceId: family.sourceId,
+    sourceConfigSha256: family.sourceConfigSha256,
+    configSha256: family.configSha256,
+    ownedRuleIds: family.ownedRuleIds,
+    ownedTaintRuleIds: family.ownedTaintRuleIds,
+    excludedRuleIds: family.excludedRuleIds,
+    semanticObjectSha256: undefined,
+    selector: undefined,
+    routingManifest: undefined,
+    topology: family.topology,
+    mergeAlgorithm: family.mergeAlgorithm,
+    partitions: family.partitions,
+    verification: family.verification,
+    applicabilityPopulation: family.applicabilityPopulation,
+  }];
+  return {
+    schema: 10 as const,
+    timeoutPolicy: "fixpoint-family-not-assessed-v1" as const,
+    status: "partial" as const,
+    strategy: "globally-owned-partitioned-families" as const,
+    ownershipSha256: receiptSha(ownership),
+    families: [family],
+  };
+}
+
 describe("mechanical corpus ownership discovery", () => {
   it("projects every live registry producer and discovers a newly registered producer without another ID list", () => {
     const live = discoverMechanicalCorpusOwnership();
@@ -625,11 +705,37 @@ describe("runMechanicalScan degrades when semgrep is unavailable (#950)", () => 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it("does not throw, and substitutes the SEM-00 disclosure for the failed pass", async () => {
-    const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
-    const disclosure = findings.find((f) => f.id === "SEM-00");
+    const scan = await runMechanicalScanDetailed({ dir, skipNetworkChecks: true });
+    const disclosure = scan.findings.find((f) => f.id === "SEM-00");
     expect(disclosure).toBeDefined();
     expect(disclosure?.severity).toBe("Info");
     expect(disclosure?.evidence).toContain("semgrep not found on PATH");
+    expect(scan.semgrepExecution).toBeUndefined();
+  });
+});
+
+describe("runMechanicalScan retains actual Semgrep outcome receipts", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harvey-mechanical-semgrep-outcome-"));
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture" }));
+    writeFileSync(join(dir, "src", "control.ts"), "export const control = true;\n");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("keeps a completed partial applicability outcome on the corpus execution path", async () => {
+    const executionPlan = partialSemgrepExecutionFixture();
+    runSemgrep.mockReturnValueOnce({
+      result: { results: [], errors: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } },
+      executionPlan,
+    });
+
+    const scan = await runMechanicalScanDetailed({ dir, skipNetworkChecks: true });
+
+    expect(scan.semgrepOutcome).toEqual(executionPlan);
+    expect(scan.semgrepExecution).toBeUndefined();
+    expect(scan.semgrepOutcome?.families).toMatchObject([{ status: "not-assessed", reusable: false }]);
   });
 });
 
@@ -686,10 +792,12 @@ describe("runMechanicalScan delivers stable Semgrep taint NotAssessed findings (
         }],
       },
     };
-    const attempt = buildSemgrepCommandSemanticReceipt(
-      raw, dir, ["semgrep"], 1, ["harvey-auth-taint"], undefined, "raw", ["harvey-auth-taint"],
-    );
     const configSha256 = "1".repeat(64);
+    const populationBody = { policy: "owned-rule-language-extension-candidates-v1" as const, configSha256, ownedRuleIds: ["harvey-auth-taint"], rules: [{ ruleId: "harvey-auth-taint", languages: ["typescript"] }], candidatePaths: ["src/route.ts"], unresolvedLanguages: [], resolution: "resolved" as const };
+    const applicabilityPopulation = { ...populationBody, sha256: receiptSha(populationBody) };
+    const attempt = buildSemgrepCommandSemanticReceipt(
+      raw, dir, ["semgrep"], 1, ["harvey-auth-taint"], undefined, "raw", ["harvey-auth-taint"], undefined, undefined, applicabilityPopulation,
+    );
     const family = {
       ordinal: 0,
       id: "local-auth",
@@ -705,6 +813,7 @@ describe("runMechanicalScan delivers stable Semgrep taint NotAssessed findings (
       loadedTaintRuleIds: ["harvey-auth-taint"],
       taintCoverage: "not-assessed" as const,
       excludedRuleIds: [],
+      applicabilityPopulation,
       argv: ["semgrep"],
       topology: "single-command-v1" as const,
       mergeAlgorithm: "single-command-v1" as const,
@@ -730,6 +839,7 @@ describe("runMechanicalScan delivers stable Semgrep taint NotAssessed findings (
       mergeAlgorithm: family.mergeAlgorithm,
       partitions: family.partitions,
       verification: family.verification,
+      applicabilityPopulation: family.applicabilityPopulation,
     }];
     runSemgrep.mockReturnValueOnce({
       result: {
@@ -737,7 +847,7 @@ describe("runMechanicalScan delivers stable Semgrep taint NotAssessed findings (
         time: { rules: ["harvey-auth-taint"] },
       },
       executionPlan: {
-        schema: 8,
+        schema: 10,
         timeoutPolicy: "fixpoint-family-not-assessed-v1",
         status: "succeeded",
         strategy: "globally-owned-partitioned-families",

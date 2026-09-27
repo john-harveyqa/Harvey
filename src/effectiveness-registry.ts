@@ -54,10 +54,13 @@ import {
 import { discoverLocalSemgrepFamilies } from "./scan/semgrep-family-cache.js";
 import { REGISTRY_PACKS } from "./scan/semgrep.js";
 import {
+  assertProducerAssessmentReceipt,
   assertProducerExecutionReceipt,
+  assertUniqueProducerAssessmentReceipts,
   assertUniqueProducerExecutionReceipts,
   receiptHasRoute,
   type ProducerExecutionReceipt,
+  type ProducerAssessmentReceipt,
 } from "./producer-execution-receipt.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -82,6 +85,7 @@ interface RegistryInputs {
   /** Optional exact ids from a materialized registry snapshot; the six pack identities remain stable. */
   readonly registryPackRuleIds?: Readonly<Record<string, readonly string[]>>;
   readonly producerExecutionReceipts?: readonly ProducerExecutionReceipt[];
+  readonly producerAssessmentReceipts?: readonly ProducerAssessmentReceipt[];
 }
 
 const nonEmpty = (value: string): boolean => value.trim().length > 0;
@@ -287,11 +291,9 @@ function expandSemgrepAggregate(
     const ruleIds = unique(resolvedPackRules[pack] ?? []).sort(byText);
     result.push({
       id: `semgrep:registry:${pack}`,
-      modules: ["M1"], tiers: ["free"], populationClass: "true-finding-producer",
+      modules: ["M1"], tiers: ["free"], populationClass: ruleIds.length > 0 ? "true-finding-producer" : "adapter",
       implementations: [implementation("src/scan/semgrep.ts", pack, "rule")],
-      findingFamilies: ruleIds.length > 0
-        ? ruleIds.map((id) => family("M1", id, id))
-        : [family("M1", "@resolved-registry-rule-ids", `Semgrep registry pack ${pack}`)],
+      findingFamilies: ruleIds.map((id) => family("M1", id, id)),
       deliveryKind: "registry-dispatch",
     });
   }
@@ -518,6 +520,7 @@ function normalizeProducer(
   venuesByFamily: ReadonlyMap<string, readonly string[]>,
   exemptionByFamily: ReadonlyMap<string, string>,
   executionReceiptIds: readonly string[],
+  assessmentReceiptIds: readonly string[],
 ): EffectivenessProducer {
   const findingFamilies = binding.findingFamilies.map((entry) => {
     const id = familyIdentity(binding.id, entry);
@@ -533,6 +536,7 @@ function normalizeProducer(
     routeIds: [...routes].sort(byText),
     venueIds,
     executionReceiptIds: [...executionReceiptIds].sort(byText),
+    assessmentReceiptIds: [...assessmentReceiptIds].sort(byText),
     ...(exemptions.length === 1 ? { exemptionId: exemptions[0] } : {}),
   };
 }
@@ -656,7 +660,9 @@ export function buildEffectivenessInventory(inputs: RegistryInputs = {}): Effect
   if (gateProblems.length > 0) throw new Error(`scored venue registry is invalid:\n${gateProblems.join("\n")}`);
   const producerExecutions = [...(inputs.producerExecutionReceipts ?? [])];
   assertUniqueProducerExecutionReceipts(producerExecutions);
-  const runtimePackRuleIds = Object.fromEntries(producerExecutions
+  const producerAssessments = [...(inputs.producerAssessmentReceipts ?? [])];
+  assertUniqueProducerAssessmentReceipts(producerAssessments);
+  const runtimePackRuleIds = Object.fromEntries([...producerExecutions, ...producerAssessments]
     .filter((receipt) => receipt.producerId.startsWith("semgrep:registry:"))
     .map((receipt) => [receipt.producerId.slice("semgrep:registry:".length), receipt.findingFamilyIds]));
   // Share syntax facts across the two independent populations in this build.
@@ -725,6 +731,7 @@ export function buildEffectivenessInventory(inputs: RegistryInputs = {}): Effect
     venuesByFamily,
     exemptionByFamily,
     producerExecutions.filter((receipt) => receipt.producerId === binding.id).map((receipt) => receipt.executionId),
+    producerAssessments.filter((receipt) => receipt.producerId === binding.id).map((receipt) => receipt.assessmentId),
   )).sort((a, b) => a.id.localeCompare(b.id));
   const coveredFamilyIds = new Map(semanticVenues.map((venue) => [venue.gate.id, producers.flatMap((producer) => producer.findingFamilies.filter((entry) => entry.venueIds.includes(venue.gate.id)).map((entry) => entry.id)).sort(byText)]));
   const venues = buildVenues(semanticVenues, coveredFamilyIds);
@@ -774,6 +781,7 @@ export function buildEffectivenessInventory(inputs: RegistryInputs = {}): Effect
       conservation,
       unresolvedFindingDispatches: routeGraph.unresolvedFindingDispatches,
       producerExecutions: producerExecutions.sort((a, b) => a.executionId.localeCompare(b.executionId)),
+      producerAssessments: producerAssessments.sort((a, b) => a.assessmentId.localeCompare(b.assessmentId)),
     },
   };
   const problems = validateEffectivenessInventory(inventory, { root, scoredGates });
@@ -891,6 +899,28 @@ export function validateEffectivenessInventory(
   for (const producer of inventory.producers) {
     const expected = inventory.receipt.producerExecutions.filter((receipt) => receipt.producerId === producer.id).map((receipt) => receipt.executionId).sort(byText);
     if (JSON.stringify(expected) !== JSON.stringify([...producer.executionReceiptIds].sort(byText))) problems.push(`${producer.id}: execution receipt backlink drift`);
+    const expectedAssessments = inventory.receipt.producerAssessments.filter((receipt) => receipt.producerId === producer.id).map((receipt) => receipt.assessmentId).sort(byText);
+    if (JSON.stringify(expectedAssessments) !== JSON.stringify([...producer.assessmentReceiptIds].sort(byText))) problems.push(`${producer.id}: assessment receipt backlink drift`);
+  }
+
+  const assessmentIds = inventory.receipt.producerAssessments.map((receipt) => receipt.assessmentId);
+  if (unique(assessmentIds).length !== assessmentIds.length) problems.push("producer assessment receipt ids are duplicated");
+  for (const receipt of inventory.receipt.producerAssessments) {
+    try { assertProducerAssessmentReceipt(receipt); } catch (error) {
+      problems.push(`producer assessment ${receipt.assessmentId ?? "<unknown>"}: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    const producer = producerById.get(receipt.producerId);
+    if (!producer) {
+      problems.push(`${receipt.assessmentId}: unknown producer ${receipt.producerId}`);
+      continue;
+    }
+    if (!producer.assessmentReceiptIds.includes(receipt.assessmentId)) problems.push(`${receipt.assessmentId}: producer does not point back to this assessment`);
+    if (!producer.modules.includes(receipt.module)) problems.push(`${receipt.assessmentId}: assessment module is outside producer ownership`);
+    if (!producer.tiers.includes(receipt.tier)) problems.push(`${receipt.assessmentId}: assessment tier is outside producer ownership`);
+    if (!producer.implementations.some((implementation) => `${implementation.file}#${implementation.symbol}` === receipt.implementationId)) problems.push(`${receipt.assessmentId}: assessment implementation is not owned by ${producer.id}`);
+    const knownFamilies = new Set(producer.findingFamilies.flatMap((family) => [family.id, family.idPattern]));
+    for (const familyId of receipt.findingFamilyIds) if (!knownFamilies.has(familyId)) problems.push(`${receipt.assessmentId}: unknown assessed family ${familyId}`);
   }
 
   for (const venue of inventory.venues) {

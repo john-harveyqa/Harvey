@@ -98,6 +98,37 @@ describe("reviewed report populations #2127", () => {
     expect(validateFindings(invalid).ok).toBe(false);
     expect(() => buildHtml(invalid)).toThrow(/non-delivery reasons/);
   });
+  it("keeps distinct later withheld M4 and M8 reasons readable, escaped, and tied to their IDs", () => {
+    const current = (module: "M4" | "M8", index: number, reason: string): Finding => ({
+      ...fixture.templates.confirmed!,
+      id: `${module.toLowerCase()}-withheld-${index}`,
+      taxonomy: `${module} — Current rollup reason coverage`,
+      category: module === "M4" ? "Maintainability" : "Testing",
+      severity: "Info",
+      location: `src/${module.toLowerCase()}/${index}.ts`,
+      value: 1, ease: 1, safety: 1,
+      assessment: { ...fixture.templates.confirmed!.assessment!, reason },
+    });
+    const m4Reason = "M4 later withheld reason <must remain & readable>";
+    const m8Reason = "M8 later withheld reason <must remain & readable>";
+    const input = [
+      ...Array.from({ length: 12 }, (_, index) => current("M4", index, index === 11 ? m4Reason : "M4 grouped assessment reason")),
+      ...Array.from({ length: 12 }, (_, index) => current("M8", index, index === 11 ? m8Reason : "M8 grouped assessment reason")),
+    ];
+    const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, input, fixture.meta, [], {});
+    const html = buildHtml(doc);
+
+    expect(doc.conservation).toMatchObject({ produced: 24, delivered: 24, ok: true });
+    expect(html).toContain("12 findings of this shape — 6 available in full");
+    expect(html).toContain("12 findings of this shape — 5 available in full");
+    expect(html).toContain("6 more Info finding(s) of this shape are not individually rendered");
+    expect(html).toContain("7 more Info finding(s) of this shape are not individually rendered");
+    expect(html).toContain("M4 later withheld reason &lt;must remain &amp; readable&gt;");
+    expect(html).toContain("M8 later withheld reason &lt;must remain &amp; readable&gt;");
+    expect(html).toMatch(/1 withheld finding\(s\):<\/b> M4 later withheld reason &lt;must remain &amp; readable&gt;<br><span class="withheld-reason-ids">Finding ID: <span class="fid">m4-withheld-11<\/span>/);
+    expect(html).toMatch(/1 withheld finding\(s\):<\/b> M8 later withheld reason &lt;must remain &amp; readable&gt;<br><span class="withheld-reason-ids">Finding ID: <span class="fid">m8-withheld-11<\/span>/);
+    expect(html).not.toContain("M8 later withheld reason <must remain & readable>");
+  });
   it("keeps occurrence attribution stable for different reviews and avoids natural/generated ID collisions", () => {
     const a = { ...fixture.templates.candidate!, id: "same" };
     const reviewed = { ...a, assessment: fixture.templates.confirmed!.assessment };

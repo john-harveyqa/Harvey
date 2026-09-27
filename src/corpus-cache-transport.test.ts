@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CORPUS_CACHE_MAX_PAYLOAD_BYTES,
+  invalidateCorpusCacheScoring,
+  writeCorpusCacheScoringReceipt,
   corpusCacheOwnershipScope,
   corpusCacheScopeSha256,
   corpusCacheTransportKey,
@@ -16,7 +18,8 @@ import {
   type CorpusCacheOwnershipScope,
   type CorpusCacheTransportManifest,
 } from "./corpus-cache-transport.js";
-import { EXTERNAL_CORPUS } from "./scan/external-corpus.js";
+import { buildQuickScanReport } from "./quick-scan.js";
+import { EXTERNAL_CORPUS, FREE_TIER_EXPECTATIONS, scoreExternalBaseline, isMutationBaseline, scoreFreeTierExpectation } from "./scan/external-corpus.js";
 import { compareUtf8Bytes, CORPUS_SHARD_JOB_BUDGET_SECONDS, CORPUS_SHARD_OVERHEAD_SECONDS, TARGET_SCAN_SECONDS } from "./scan/corpus-shards.js";
 
 const targets = EXTERNAL_CORPUS.map((target) => ({
@@ -47,14 +50,18 @@ const source = (overrides: Partial<CorpusCacheTransportManifest> = {}, namespace
   const ownership = overrides.scope ?? scope(namespace);
   const scopeSha256 = overrides.scopeSha256 ?? corpusCacheScopeSha256(ownership);
   const manifest = {
-    schema: 4 as const,
+    schema: 5 as const,
     family: (overrides.family ?? "main") as "run" | "main",
     event: "push",
     ref: "refs/heads/main",
     runId: "100",
     runAttempt: "1",
     headSha: "a".repeat(40),
+    runHeadSha: "a".repeat(40),
+    jobId: "107531560982",
+    jobName: `corpus shard ${namespace}`,
     writtenAt: "2026-08-22T01:00:00.000Z",
+    scoring: { policy: "completed-scoring-v1" as const, receiptSha256: "c".repeat(64), checks: 1, targets: ownership.owners },
     scope: ownership,
     scopeSha256,
     payload: { bytes: 0, files: 0, inventorySha256: EMPTY_INVENTORY_SHA, classes: [], maxBytes: CORPUS_CACHE_MAX_PAYLOAD_BYTES, symlinks: 0 as const },
@@ -71,13 +78,34 @@ const current = (manifest: CorpusCacheTransportManifest, overrides: Partial<Para
   event: "pull_request",
   ref: "refs/pull/200/merge",
   runId: "2000",
+  runAttempt: "2",
   defaultRef: "refs/heads/main",
   platform: "Linux",
   namespace: String(manifest.scope.namespace),
   headSha: "b".repeat(40),
+  runHeadSha: manifest.runHeadSha,
   scope: manifest.scope,
   ...overrides,
 });
+
+function successfulScorecard(ownership: CorpusCacheOwnershipScope) {
+  const owners = EXTERNAL_CORPUS.filter((target) => ownership.owners.includes(target.slug));
+  const rows = owners.flatMap((target) => [
+    ...scoreExternalBaseline(target, []).map((row) => ({ slug: row.slug, check: `${row.module} baseline`, pass: true, detail: "fixture passing baseline" })),
+    ...(isMutationBaseline(target.modules.M8) ? [{ slug: target.slug, check: "M8 mutation baseline", pass: true, detail: "deferred" }] : []),
+    ...FREE_TIER_EXPECTATIONS.filter((expectation) => expectation.slug === target.slug).flatMap((expectation) => scoreFreeTierExpectation(expectation, buildQuickScanReport([])).map((row) => ({ ...row, check: `free tier: ${row.check}`, pass: true }))),
+  ]);
+  return { rows, findings: Object.fromEntries(owners.map((target) => [target.slug, []])), detectors: Object.fromEntries(owners.map((target) => [target.slug, []])), mechanicalContexts: Object.fromEntries(owners.map((target) => [target.slug, {}])), dependencyPreparations: Object.fromEntries(owners.map((target) => [target.slug, []])) };
+}
+
+function publish(dir: string, manifest: CorpusCacheTransportManifest) {
+  writeCorpusCacheScoringReceipt(dir, manifest, manifest.scope, successfulScorecard(manifest.scope));
+  return writeCorpusCacheTransport(dir, manifest, "refs/heads/main");
+}
+
+function transportArgs(command: string, dir: string, manifest: CorpusCacheTransportManifest): string[] {
+  return ["--import", "tsx", join(process.cwd(), "src/cli/corpus-cache-transport.ts"), command, "--dir", dir, "--family", manifest.family, "--event", manifest.event, "--ref", manifest.ref, "--run-id", manifest.runId, "--run-attempt", manifest.runAttempt, "--head-sha", manifest.headSha, "--run-head-sha", manifest.runHeadSha, "--job-id", manifest.jobId, "--job-name", manifest.jobName, "--default-ref", "refs/heads/main", "--platform", "Linux", "--namespace", String(manifest.scope.namespace), "--matched-key", manifest.key];
+}
 
 describe("ownership-bound corpus cache transport", () => {
   const dirs: string[] = [];
@@ -88,11 +116,113 @@ describe("ownership-bound corpus cache transport", () => {
   };
   afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
+  it("rejects missing completion and byte receipts even when the other manifest claims are valid", () => {
+    const dir = temporary("cache-incomplete");
+    const manifest = source();
+    expect(() => writeCorpusCacheTransport(dir, manifest, "refs/heads/main")).toThrow("receipt is missing");
+    for (const field of ["scoring", "payload"] as const) {
+      const incomplete = structuredClone(manifest);
+      Reflect.deleteProperty(incomplete, field);
+      expect(decideCorpusCacheRestore(incomplete, current(incomplete)).accepted).toBe(false);
+    }
+    publish(dir, manifest);
+    invalidateCorpusCacheScoring(dir);
+    expect(existsSync(join(dir, "transport-provenance.json"))).toBe(false);
+    expect(existsSync(join(dir, "scoring-complete.json"))).toBe(false);
+    expect(() => writeCorpusCacheTransport(dir, manifest, "refs/heads/main")).toThrow("receipt is missing");
+  });
+
+  it("rejects failed, omitted, duplicate, unknown and incomplete scored populations", () => {
+    const manifest = source();
+    const good = successfulScorecard(manifest.scope);
+    const variants = [
+      { ...good, rows: [] },
+      { ...good, rows: good.rows.map((row, index) => ({ ...row, pass: index !== 0 })) },
+      { ...good, rows: good.rows.slice(1) },
+      { ...good, rows: [...good.rows, good.rows[0]] },
+      { ...good, rows: good.rows.map((row, index) => ({ ...row, check: index === 0 ? "unexpected check" : row.check })) },
+      ...["findings", "detectors", "mechanicalContexts", "dependencyPreparations"].map((field) => ({ ...good, [field]: {} })),
+    ];
+    for (const card of variants) {
+      const dir = temporary("cache-scoring-invalid");
+      expect(() => writeCorpusCacheScoringReceipt(dir, manifest, manifest.scope, card)).toThrow(/completed-scoring/);
+      expect(existsSync(join(dir, "scoring-complete.json"))).toBe(false);
+    }
+  });
+
+  it("independently rejects missing, corrupt, or incomplete completion even under self-consistent byte receipts", () => {
+    const dir = temporary("cache-scoring-resealed");
+    const manifest = publish(dir, source());
+    const complete = readFileSync(join(dir, "scoring-complete.json"));
+    const incomplete = JSON.parse(complete.toString("utf8")) as { scorecard: { rows: unknown[] } };
+    incomplete.scorecard.rows.pop();
+    for (const body of [null, Buffer.from("{invalid JSON"), Buffer.from(JSON.stringify(incomplete))]) {
+      const next = structuredClone(manifest);
+      const inventory = body ? [{ path: "scoring-complete.json", type: "file", bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") }] : [];
+      if (body) writeFileSync(join(dir, "scoring-complete.json"), body);
+      else rmSync(join(dir, "scoring-complete.json"));
+      next.scoring.receiptSha256 = body ? createHash("sha256").update(body).digest("hex") : next.scoring.receiptSha256;
+      next.payload = { bytes: body?.length ?? 0, files: body ? 1 : 0, inventorySha256: createHash("sha256").update(stableUtf8(inventory)).digest("hex"), classes: body ? [{ name: "scoring-complete.json", files: 1, bytes: body.length }] : [], maxBytes: CORPUS_CACHE_MAX_PAYLOAD_BYTES, symlinks: 0 };
+      writeFileSync(join(dir, "transport-provenance.json"), JSON.stringify(next));
+      const rejected = validateCorpusCacheTransport(dir, current(next));
+      expect(rejected.accepted).toBe(false);
+      expect(rejected.reason).not.toContain("inventory");
+    }
+  });
+
+  it("binds completion to exact producer run, attempt, job, head and scope at publication", () => {
+    const dir = temporary("cache-scoring-identity");
+    const manifest = source();
+    publish(dir, manifest);
+    for (const override of [{ runId: "101" }, { runAttempt: "2" }, { jobId: "107531560983" }, { headSha: "b".repeat(40) }, { runHeadSha: "b".repeat(40) }, { jobName: "corpus shard 2" }]) {
+      expect(() => writeCorpusCacheTransport(dir, { ...manifest, ...override }, "refs/heads/main")).toThrow(/producer/);
+    }
+    const stale = structuredClone(manifest.scope);
+    stale.population[0]!.commit = "f".repeat(40);
+    expect(() => writeCorpusCacheTransport(dir, { ...manifest, scope: stale }, "refs/heads/main")).toThrow(/ownership/);
+    expect(() => writeCorpusCacheTransport(dir, { ...manifest, ref: "refs/heads/feature" }, "refs/heads/main")).toThrow(/default-branch push/);
+  });
+
+  it("admits a complete published seed after deterministic late producer cancellation through the shipping CLI", () => {
+    const dir = temporary("cache-late-cancellation");
+    const restoredDir = temporary("cache-published-snapshot");
+    const manifest = source();
+    writeFileSync(join(dir, "phase-artifact.json"), "fixture phase bytes");
+    writeCorpusCacheScoringReceipt(dir, manifest, manifest.scope, successfulScorecard(manifest.scope));
+    // The child is the producer job: real manifest/byte validation, publication boundary, then
+    // an actual signal, ordered after the publication command completes.
+    const producer = spawnSync("bash", ["-c", '"$@" || exit $?; cp -R "$CACHE_SOURCE/." "$CACHE_PUBLISHED/"; printf "published before cancellation\\n"; kill -TERM $$', "producer", process.execPath, ...transportArgs("save", dir, manifest)], { encoding: "utf8", env: { ...process.env, CACHE_SOURCE: dir, CACHE_PUBLISHED: restoredDir } });
+    expect(producer.signal).toBe("SIGTERM");
+    expect(producer.stdout).toContain("published before cancellation");
+    expect(producer.stdout).toContain(`run=${manifest.runId} attempt=${manifest.runAttempt} job=${manifest.jobId} (${manifest.jobName}) sha=${manifest.headSha}`);
+    const restored = spawnSync(process.execPath, transportArgs("restore", restoredDir, manifest), { encoding: "utf8" });
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(restored.stdout).toContain("CACHE TRANSPORT ACCEPT");
+    expect(restored.stdout).toContain("final job success is not cache eligibility");
+    expect(existsSync(join(restoredDir, "phase-artifact.json"))).toBe(true);
+
+    writeFileSync(join(restoredDir, "phase-artifact.json"), "corrupted phase bytes");
+    const rejected = spawnSync(process.execPath, transportArgs("restore", restoredDir, manifest), { encoding: "utf8" });
+    expect(rejected.status).toBe(0);
+    expect(rejected.stderr).toContain("CACHE TRANSPORT REJECT");
+    expect(rejected.stderr).toContain("restored bytes will not be reused");
+    expect(existsSync(join(restoredDir, "phase-artifact.json"))).toBe(false);
+  });
+
+  it("limits retry admission to an earlier attempt of the exact run/ref/head/event", () => {
+    const retry = source({ family: "run", event: "pull_request", ref: "refs/pull/200/merge", runId: "2000", runHeadSha: "d".repeat(40) });
+    const context = current(retry, { headSha: retry.headSha });
+    expect(decideCorpusCacheRestore(retry, context).accepted).toBe(true);
+    for (const override of [{ runAttempt: "1" }, { runAttempt: "0" }, { headSha: "f".repeat(40) }, { event: "push" }, { runHeadSha: "f".repeat(40) }, { ref: "refs/pull/199/merge" }, { runId: "1990" }]) {
+      expect(decideCorpusCacheRestore(retry, { ...context, ...override }).accepted).toBe(false);
+    }
+  });
+
   it("accepts only a same-scope trusted-main seed or exact current-run retry", () => {
     const main = source();
     expect(decideCorpusCacheRestore(main, current(main))).toMatchObject({ accepted: true, reason: expect.stringContaining("trusted default-branch") });
 
-    const retry = source({ family: "run", event: "pull_request", ref: "refs/pull/200/merge", runId: "2000" });
+    const retry = source({ family: "run", event: "pull_request", ref: "refs/pull/200/merge", runId: "2000", runHeadSha: "d".repeat(40) });
     expect(decideCorpusCacheRestore(retry, current(retry, { ref: retry.ref, runId: retry.runId, headSha: retry.headSha })).accepted).toBe(true);
 
     const otherPr = source({ family: "run", event: "pull_request", ref: "refs/pull/199/merge", runId: "1990" });
@@ -188,9 +318,9 @@ describe("ownership-bound corpus cache transport", () => {
     mkdirSync(join(dir, "dependency-preparation", "receipts"), { recursive: true });
     writeFileSync(join(dir, "semgrep-family-timeout-telemetry", "raw.json"), "raw evidence\n");
     writeFileSync(join(dir, "dependency-preparation", "receipts", "one.json"), "{}\n");
-    const written = writeCorpusCacheTransport(dir, source());
-    expect(written.payload).toMatchObject({ bytes: 16, files: 2, symlinks: 0 });
-    expect(written.payload.classes.map((row) => row.name)).toEqual(["dependency-preparation", "semgrep-family-timeout-telemetry"]);
+    const written = publish(dir, source());
+    expect(written.payload).toMatchObject({ bytes: 16 + readFileSync(join(dir, "scoring-complete.json")).length, files: 3, symlinks: 0 });
+    expect(written.payload.classes.map((row) => row.name)).toEqual(["dependency-preparation", "scoring-complete.json", "semgrep-family-timeout-telemetry"]);
     expect(validateCorpusCacheTransport(dir, current(written))).toMatchObject({ accepted: true });
   });
 
@@ -206,21 +336,25 @@ describe("ownership-bound corpus cache transport", () => {
       ...Array.from({ length: 128 }, (_, n): [string, Buffer] => [`store-${n}`, Buffer.from(`package ${n}`)]),
     ]);
     for (const [path, bytes] of contents) writeFileSync(join(dir, path), bytes);
+    const manifest = source();
+    writeCorpusCacheScoringReceipt(dir, manifest, manifest.scope, successfulScorecard(manifest.scope));
+    const receipt = readFileSync(join(dir, "scoring-complete.json"));
+    contents.set("scoring-complete.json", receipt);
     const inventory = [...contents].sort(([a], [b]) => compareUtf8Bytes(a, b)).map(([path, bytes]) => ({
       path, type: "file", bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
     }));
-    const expectedDigest = createHash("sha256").update(stableUtf8(inventory)).digest("hex");
     const allocation = vi.spyOn(Buffer, "allocUnsafe");
     try {
-      const written = writeCorpusCacheTransport(dir, source());
+      const written = writeCorpusCacheTransport(dir, manifest, "refs/heads/main");
+      const expectedDigest = createHash("sha256").update(stableUtf8(inventory)).digest("hex");
       expect(written.payload.inventorySha256).toBe(expectedDigest);
       expect(written.payload.files).toBe(contents.size);
       expect(written.payload.bytes).toBe([...contents.values()].reduce((total, bytes) => total + bytes.length, 0));
       // Bound the resource directly instead of using a runner-dependent elapsed-time assertion.
-      expect(allocation.mock.calls.reduce((total, [size]) => total + size, 0)).toBeLessThanOrEqual(chunkBytes);
+      expect(allocation.mock.calls.reduce((total, [size]) => total + size, 0)).toBeLessThanOrEqual(chunkBytes + receipt.length);
       allocation.mockClear();
       expect(validateCorpusCacheTransport(dir, current(written))).toMatchObject({ accepted: true });
-      expect(allocation.mock.calls.reduce((total, [size]) => total + size, 0)).toBeLessThanOrEqual(chunkBytes);
+      expect(allocation.mock.calls.reduce((total, [size]) => total + size, 0)).toBeLessThanOrEqual(chunkBytes + receipt.length);
     } finally {
       allocation.mockRestore();
     }
@@ -229,12 +363,12 @@ describe("ownership-bound corpus cache transport", () => {
   it("detects undercount, omission, rename, and same-size content mutation", () => {
     const dir = temporary("cache-transport-inventory");
     writeFileSync(join(dir, "artifact.json"), "alpha\n");
-    const written = writeCorpusCacheTransport(dir, source());
+    const written = publish(dir, source());
     writeFileSync(join(dir, "artifact.json"), "bravo\n");
     expect(validateCorpusCacheTransport(dir, current(written)).reason).toContain("inventory");
 
     writeFileSync(join(dir, "artifact.json"), "alpha\n");
-    const fresh = writeCorpusCacheTransport(dir, source());
+    const fresh = publish(dir, source());
     renameSync(join(dir, "artifact.json"), join(dir, "renamed.json"));
     expect(validateCorpusCacheTransport(dir, current(fresh)).reason).toContain("inventory");
 
@@ -247,26 +381,26 @@ describe("ownership-bound corpus cache transport", () => {
     const oversized = temporary("cache-transport-oversized");
     writeFileSync(join(oversized, "sparse"), "");
     truncateSync(join(oversized, "sparse"), CORPUS_CACHE_MAX_PAYLOAD_BYTES + 1);
-    expect(() => writeCorpusCacheTransport(oversized, source())).toThrow(`${CORPUS_CACHE_MAX_PAYLOAD_BYTES}-byte ceiling`);
+    expect(() => publish(oversized, source())).toThrow(`${CORPUS_CACHE_MAX_PAYLOAD_BYTES}-byte ceiling`);
 
     const linked = temporary("cache-transport-linked");
     writeFileSync(join(linked, "content"), "portable\n");
     symlinkSync(join(linked, "content"), join(linked, "link"));
-    expect(() => writeCorpusCacheTransport(linked, source())).toThrow("path-bound link");
+    expect(() => publish(linked, source())).toThrow("path-bound link");
 
     const special = temporary("cache-transport-special");
     execFileSync("mkfifo", [join(special, "pipe")]);
-    expect(() => writeCorpusCacheTransport(special, source())).toThrow("special file");
+    expect(() => publish(special, source())).toThrow("special file");
 
     const pnpm = temporary("cache-transport-pnpm");
     mkdirSync(join(pnpm, "dependency-preparation", "stores", "linux-x64", "pnpm", "v10", "projects"), { recursive: true });
     writeFileSync(join(pnpm, "dependency-preparation", "stores", "linux-x64", "pnpm", "v10", "projects", "root"), "/tmp/checkout\n");
-    expect(() => writeCorpusCacheTransport(pnpm, source())).toThrow("path-bound pnpm data");
+    expect(() => publish(pnpm, source())).toThrow("path-bound pnpm data");
   });
 
   it("rejects legacy schema/key, corrupt provenance, and a changed scope claim", () => {
     const dir = temporary("cache-transport-corrupt");
-    writeFileSync(join(dir, "transport-provenance.json"), JSON.stringify({ ...source(), schema: 3, key: source().key.replace("-v6-", "-v5-") }));
+    writeFileSync(join(dir, "transport-provenance.json"), JSON.stringify({ ...source(), schema: 4, key: source().key.replace("-v7-", "-v6-") }));
     expect(validateCorpusCacheTransport(dir, current(source())).reason).toContain("unsupported transport provenance schema");
     writeFileSync(join(dir, "transport-provenance.json"), "{not-json");
     expect(validateCorpusCacheTransport(dir, current(source())).reason).toContain("invalid transport provenance");

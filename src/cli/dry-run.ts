@@ -31,6 +31,7 @@ import { parseDefinerFunctions, parseRlsState } from "../migration-sql-parse.js"
 import { runMechanicalScan } from "../scan/mechanical.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { buildDryRunFamily, publishDryRunFamily } from "../dry-run-artifacts.js";
+import { loadValidatedSemgrepRegistryInput, loadValidatedSemgrepRegistryReceipt, semgrepRegistryProvenance } from "../semgrep-registry-input.js";
 import type { DynamicScorecard } from "../pentest/scorecard.js";
 
 interface PhaseResult {
@@ -139,7 +140,13 @@ function arg(flag: string, fallback: string): string {
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1]! : fallback;
 }
 
-export async function generateDryRun(targetDir: string, outDir: string, dynamic?: DynamicScorecard): Promise<void> {
+export async function generateDryRun(targetDir: string, outDir: string, dynamic?: DynamicScorecard, semgrepRegistryDir?: string): Promise<void> {
+  // Resolve this before making a scratch target or starting any producer. A bad deterministic
+  // input must leave a previous complete output untouched and must never refresh from the public
+  // registry.
+  const semgrepRegistry = semgrepRegistryDir === undefined
+    ? loadValidatedSemgrepRegistryReceipt(resolve(import.meta.dirname, "../scan/__fixtures__/dry-run-semgrep-registry-receipt.json"))
+    : loadValidatedSemgrepRegistryInput(semgrepRegistryDir);
   const phases: PhaseResult[] = [];
   const allFindings: Finding[] = [];
 
@@ -151,6 +158,7 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
     const source = {
       target: relative(resolve(import.meta.dirname, "../.."), resolve(targetDir)).replaceAll("\\", "/"),
       targetTree: execFileSync("git", ["write-tree"], { cwd: join(scratch.scanDir, ".."), encoding: "utf8" }).trim(),
+      semgrepRegistry: semgrepRegistryProvenance(semgrepRegistry),
     };
     // Retain the same snapshot until all producers and derived artifacts finish. Previously the
     // mechanical scratch was removed here and M1/M10 reread a potentially changed original target.
@@ -163,7 +171,7 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
       // lockfile, which is deterministic, so the copyleft detection stays exercised here instead of
       // going silent. Real engagement scans are unaffected: this flag is opt-in and only the
       // dry-run harness sets it.
-      runMechanicalScan({ dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true }),
+      runMechanicalScan({ dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry }),
     );
     mech.report.notes = "secrets (trufflehog+gitleaks), dependency CVEs (osv-scanner + curated Next.js ranges), semgrep, supply-chain, leftover-auth grep — all ran live against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran) which are skipped to keep this artifact network-independent.";
     phases.push(mech.report);
@@ -233,6 +241,8 @@ async function main(): Promise<void> {
   const calibration = resolve(import.meta.dirname, "../../targets/calibration");
   const targetDir = arg("--target", calibration);
   const outDir = arg("--out", resolve(import.meta.dirname, "../../dry-run"));
+  const semgrepRegistryDir = process.argv.includes("--semgrep-registry-dir") ? arg("--semgrep-registry-dir", "") : undefined;
+  if (semgrepRegistryDir === "") throw new Error("--semgrep-registry-dir requires an explicit snapshot directory");
   // Historical M2 evidence belongs only to calibration. Capture it once before any phase runs;
   // the receipt retains its original target/date and digest, rather than claiming a new live run.
   const explicit = process.argv.includes("--dynamic-scorecard");
@@ -244,7 +254,7 @@ async function main(): Promise<void> {
     try { execFileSync(binary, ["--version"], { stdio: "pipe" }); }
     catch { throw new Error(`Dry-run generation requires a working ${binary} binary on PATH; previous artifacts were not updated.`); }
   }
-  await generateDryRun(targetDir, outDir, dynamic);
+  await generateDryRun(targetDir, outDir, dynamic, semgrepRegistryDir);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((err: unknown) => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import {
   assertCommandExecutionReceipt,
+  assertProducerAssessmentReceipt,
   assertProducerExecutionReceipt,
   commandReceiptSucceeded,
   createCommandExecutionReceipt,
@@ -10,6 +11,7 @@ import {
   LEGACY_COMMAND_EXECUTION_RECEIPT_SCHEMA,
   receiptHasRoute,
   semgrepProducerExecutionReceipts,
+  semgrepProducerAssessmentReceipts,
 } from "./producer-execution-receipt.js";
 
 const canonical = (value: unknown): unknown => Array.isArray(value)
@@ -40,10 +42,20 @@ const runtime = () => createProducerExecutionReceipt({
 const successfulSemgrep = () => {
   const argv = ["--x-parmap", "-j", "1"];
   const stable = (value: unknown): string => Array.isArray(value) ? `[${value.map(stable).join(",")}]` : value && typeof value === "object" ? `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${stable(item)}`).join(",")}}` : JSON.stringify(value);
-  const semantic = { argv, loadedRuleIds: ["fixture-rule"], resultCount: 0, resultsSha256: "a".repeat(64), scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [], loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const };
-  const family = { ordinal: 0, id: "fixture", familyId: "fixture", sourceKind: "local-config" as const, sourceId: "fixture.yml", sourceConfigSha256: "b".repeat(64), configSha256: "b".repeat(64), ruleIds: ["fixture-rule"], ownedRuleIds: ["fixture-rule"], ownedTaintRuleIds: [], loadedRuleIds: ["fixture-rule"], loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const, excludedRuleIds: [], argv, topology: "single-command-v1" as const, mergeAlgorithm: "single-command-v1" as const, partitions: [], verification: "single" as const, status: "succeeded" as const, attempts: [{ status: "succeeded" as const, attempt: 1, ...semantic, semanticSha256: createHash("sha256").update(stable(semantic)).digest("hex") }] };
-  const ownership = [{ ordinal: 0, id: "fixture", sourceKind: "local-config", sourceId: "fixture.yml", sourceConfigSha256: "b".repeat(64), configSha256: "b".repeat(64), ownedRuleIds: ["fixture-rule"], ownedTaintRuleIds: [], excludedRuleIds: [], semanticObjectSha256: undefined, selector: undefined, routingManifest: undefined, topology: "single-command-v1", mergeAlgorithm: "single-command-v1", partitions: [], verification: "single" }];
-  return { schema: 8 as const, timeoutPolicy: "fixpoint-family-not-assessed-v1" as const, status: "succeeded" as const, strategy: "globally-owned-partitioned-families" as const, ownershipSha256: createHash("sha256").update(stable(ownership)).digest("hex"), families: [family] };
+  const populationBody = { policy: "owned-rule-language-extension-candidates-v1" as const, configSha256: "b".repeat(64), ownedRuleIds: ["fixture-rule"], rules: [{ ruleId: "fixture-rule", languages: ["typescript"] }], candidatePaths: ["a.ts"], unresolvedLanguages: [], resolution: "resolved" as const };
+  const applicabilityPopulation = { ...populationBody, sha256: createHash("sha256").update(stable(populationBody)).digest("hex") };
+  const semantic = { argv, loadedRuleIds: ["fixture-rule"], resultCount: 0, resultsSha256: "a".repeat(64), scanned: ["<SEMGREP_TARGET_ROOT>/a.ts"], skipped: [], skippedRules: [], errors: [], loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const, applicability: { status: "examined" as const, evidence: "loaded-rules-and-scanned-paths" as const, population: applicabilityPopulation }, diagnosticCensus: { errorRecords: [], errorPaths: [], skippedRecords: [], skippedPaths: [], fixpointTimeoutRecords: [], fixpointTimeoutPaths: [], loadedRuleCandidates: ["fixture-rule"], loadedTaintRuleCandidates: [], ruleAttribution: "unavailable-family-candidates-only" as const } };
+  const family = { ordinal: 0, id: "fixture", familyId: "fixture", sourceKind: "local-config" as const, sourceId: "fixture.yml", sourceConfigSha256: "b".repeat(64), configSha256: "b".repeat(64), ruleIds: ["fixture-rule"], ownedRuleIds: ["fixture-rule"], ownedTaintRuleIds: [], loadedRuleIds: ["fixture-rule"], loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const, excludedRuleIds: [], applicabilityPopulation, argv, topology: "single-command-v1" as const, mergeAlgorithm: "single-command-v1" as const, partitions: [], verification: "single" as const, status: "succeeded" as const, attempts: [{ status: "succeeded" as const, attempt: 1, ...semantic, semanticSha256: createHash("sha256").update(stable(semantic)).digest("hex") }] };
+  const ownership = [{ ordinal: 0, id: "fixture", sourceKind: "local-config", sourceId: "fixture.yml", sourceConfigSha256: "b".repeat(64), configSha256: "b".repeat(64), ownedRuleIds: ["fixture-rule"], ownedTaintRuleIds: [], excludedRuleIds: [], semanticObjectSha256: undefined, selector: undefined, routingManifest: undefined, topology: "single-command-v1", mergeAlgorithm: "single-command-v1", partitions: [], verification: "single", applicabilityPopulation }];
+  return { schema: 10 as const, timeoutPolicy: "fixpoint-family-not-assessed-v1" as const, status: "succeeded" as const, strategy: "globally-owned-partitioned-families" as const, ownershipSha256: createHash("sha256").update(stable(ownership)).digest("hex"), families: [family] };
+};
+
+const unresolvedSemgrep = () => {
+  const receipt = structuredClone(successfulSemgrep());
+  const family = receipt.families[0]!;
+  const applicability = { status: "not-assessed" as const, evidence: "engine-empty-with-candidates" as const, population: family.applicabilityPopulation, reason: "Semgrep returned an empty examined-path envelope despite independently enumerated target candidates.", provenance: ["owned Semgrep config", "independent target candidate enumeration", "Semgrep JSON execution envelope"], falsifier: "Rerun with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population." };
+  const semanticBody = { argv: family.argv, loadedRuleIds: [], resultCount: 0, resultsSha256: "a".repeat(64), scanned: [], skipped: [], skippedRules: [], errors: [], loadedTaintRuleIds: [], taintCoverage: "no-timeout-observed" as const, applicability, diagnosticCensus: { errorRecords: [], errorPaths: [], skippedRecords: [], skippedPaths: [], fixpointTimeoutRecords: [], fixpointTimeoutPaths: [], loadedRuleCandidates: [], loadedTaintRuleCandidates: [], ruleAttribution: "unavailable-family-candidates-only" as const } };
+  return { ...receipt, status: "partial" as const, families: [{ ...family, status: "not-assessed" as const, reusable: false, loadedRuleIds: [], attempts: [{ status: "succeeded" as const, attempt: 1, ...semanticBody, semanticSha256: digest(semanticBody) }], applicability }] };
 };
 
 describe("ProducerExecutionReceipt", () => {
@@ -65,14 +77,22 @@ describe("ProducerExecutionReceipt", () => {
   });
 
   it("rejects a planned Semgrep receipt before adapting any producers", () => {
-    expect(() => semgrepProducerExecutionReceipts({ schema: 8, strategy: "globally-owned-partitioned-families", families: [] })).toThrow(/successful Semgrep/);
+    expect(() => semgrepProducerExecutionReceipts({ schema: 8, strategy: "globally-owned-partitioned-families", families: [] })).toThrow(/Semgrep execution outcome/);
   });
 
-  it("adapts only an exact schema-8 successful Semgrep family receipt", () => {
+  it("adapts only examined schema-10 Semgrep families and keeps assessment families separate", () => {
     const receipt = successfulSemgrep();
     expect(semgrepProducerExecutionReceipts(receipt)).toMatchObject([{ producerId: "semgrep:local:fixture-rule", findingFamilyIds: ["fixture-rule"] }]);
     expect(() => semgrepProducerExecutionReceipts({ ...receipt, ownershipSha256: "0".repeat(64) })).toThrow(/ownership digest/);
-    expect(() => semgrepProducerExecutionReceipts({ ...receipt, status: "failed" })).toThrow(/successful Semgrep/);
+    expect(() => semgrepProducerExecutionReceipts({ ...receipt, status: "failed" })).toThrow(/Semgrep execution outcome/);
+    const missingCensus = structuredClone(receipt) as unknown as { families: Array<{ attempts: Array<{ diagnosticCensus?: unknown }> }> };
+    delete missingCensus.families[0]!.attempts[0]!.diagnosticCensus;
+    expect(() => semgrepProducerExecutionReceipts(missingCensus)).toThrow(/diagnostic census/);
+    const unresolved = unresolvedSemgrep();
+    expect(semgrepProducerExecutionReceipts(unresolved)).toEqual([]);
+    const assessments = semgrepProducerAssessmentReceipts(unresolved);
+    expect(assessments).toMatchObject([{ status: "not-assessed", producerId: "semgrep:local:fixture-rule", findingFamilyIds: ["fixture-rule"], applicability: { candidatePaths: ["a.ts"] } }]);
+    expect(() => assertProducerAssessmentReceipt({ ...assessments[0], producerId: "forged" })).toThrow(/digest/);
   });
 });
 

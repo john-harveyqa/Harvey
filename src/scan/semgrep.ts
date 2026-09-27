@@ -34,6 +34,7 @@ import {
   buildSemgrepCommandSemanticReceipt,
   canonicalizeOwnedSemgrepOutput,
   canonicalizeSemgrepOutput,
+  comparableSemanticReceipt,
   comparePosixRelativePaths,
   discoverLocalSemgrepFamilies,
   executeSemgrepFamily,
@@ -44,7 +45,6 @@ import {
   semgrepRoutedCapsuleIdentity,
   type SemgrepFamily,
   type SemgrepFamilyCacheOptions,
-  type SemgrepExecutionPlanReceipt,
   type SemgrepPlannedExecutionReceipt,
   type SemgrepPlannedFamilyReceipt,
   type SemgrepCommandSemanticReceipt,
@@ -58,8 +58,12 @@ import {
   type SemgrepFamilyExecutionReceipt,
   type SemgrepFamilyRecord,
   type SemgrepFamilyTimeoutTelemetry,
+  type SemgrepApplicabilityPopulationReceipt,
+  type SemgrepExecutionOutcomeReceipt,
+  type SemgrepFamilyOutcomeReceipt,
+  type SemgrepFamilyAssessmentReceipt,
 } from "./semgrep-family-cache.js";
-import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError } from "./semgrep-time.js";
+import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError, type SemgrepFixpointTimeout } from "./semgrep-time.js";
 import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 
 
@@ -443,9 +447,40 @@ export interface SemgrepOutput {
   // rule id that was evaluated and found nothing" from "not a rule id this scan ever ran at all" —
   // registry packs carry no local file a re-run can read the id list from the way harvey-* rules do.
   time?: { rules?: string[]; fixpoint_timeouts?: unknown[]; [key: string]: unknown };
+  // Harvey-owned census assembled from the complete family records before exact cross-family
+  // deduplication. Semgrep itself never emits this field. Rule ids are candidates loaded alongside
+  // the diagnostic, not proof that one specific rule caused a parser/skip record.
+  family_census?: SemgrepFamilyDiagnosticCensus;
 }
 
-export type { SemgrepExecutionPlanReceipt, SemgrepPlannedExecutionReceipt } from "./semgrep-family-cache.js";
+export interface SemgrepFamilyDiagnosticCensusRow {
+  family: string;
+  errorRecords: number;
+  errorPaths: string[];
+  errors: NonNullable<SemgrepOutput["errors"]>;
+  skippedRecords: number;
+  skippedPaths: string[];
+  skipped: NonNullable<NonNullable<SemgrepOutput["paths"]>["skipped"]>;
+  fixpointTimeoutRecords: number;
+  fixpointTimeoutPaths: string[];
+  fixpointTimeouts: SemgrepFixpointTimeout[];
+  loadedRuleCandidates: string[];
+  loadedTaintRuleCandidates: string[];
+  ruleAttribution: "unavailable-family-candidates-only";
+  timeoutAssessment: "not-assessed" | "no-timeout-observed";
+}
+
+export interface SemgrepFamilyDiagnosticCensus {
+  errorRecords: number;
+  errorPaths: string[];
+  skippedRecords: number;
+  skippedPaths: string[];
+  fixpointTimeoutRecords: number;
+  fixpointTimeoutPaths: string[];
+  families: SemgrepFamilyDiagnosticCensusRow[];
+}
+
+export type { SemgrepExecutionOutcomeReceipt, SemgrepExecutionPlanReceipt, SemgrepPlannedExecutionReceipt } from "./semgrep-family-cache.js";
 
 // #1166: semgrep 1.164 emits its NEW 4-level taxonomy (CRITICAL/HIGH/MEDIUM/LOW) alongside the
 // legacy 3-level one (ERROR/WARNING/INFO) — MEASURED 2026-07-26 (semgrep 1.164.0): a live six-pack
@@ -811,10 +846,60 @@ interface OwnedSemgrepFamily extends SemgrepFamily {
   ownedRuleIds: string[];
   ownedTaintRuleIds: string[];
   excludedRuleIds: string[];
+  applicabilityPopulation?: SemgrepApplicabilityPopulationReceipt;
   semanticObjectSha256?: string;
   partitions?: Array<SemgrepPartitionPlanReceipt & { configPath: string }>;
   selector?: SemgrepRoutingSelectorReceipt;
   routingManifest?: SemgrepRoutingManifestReceipt;
+}
+
+const SEMGREP_LANGUAGE_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
+  apex: [".cls", ".trigger"], bash: [".bash", ".sh"], c: [".c", ".h"], cpp: [".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp"],
+  csharp: [".cs"], elixir: [".ex", ".exs"], go: [".go"], html: [".htm", ".html"], java: [".java"],
+  javascript: [".cjs", ".js", ".jsx", ".mjs"], json: [".json"], kotlin: [".kt", ".kts"], ocaml: [".ml", ".mli"],
+  php: [".php"], python: [".py", ".pyi"], r: [".r"], ruby: [".rb"], rust: [".rs"], scala: [".scala"],
+  solidity: [".sol"], swift: [".swift"], terraform: [".tf", ".tfvars"], typescript: [".ts", ".tsx"], yaml: [".yaml", ".yml"],
+};
+const SEMGREP_ALL_FILE_LANGUAGES = new Set(["generic", "regex"]);
+const SEMGREP_BASENAME_LANGUAGES: Readonly<Record<string, readonly string[]>> = { dockerfile: ["dockerfile", "containerfile"] };
+
+function applicabilityPopulation(family: OwnedSemgrepFamily, targetRoot: string): SemgrepApplicabilityPopulationReceipt {
+  const document = parseYaml(readFileSync(family.configPath, "utf8")) as { rules?: unknown };
+  if (!Array.isArray(document.rules)) throw new Error(`${family.id}: applicability population has no rules array`);
+  const owned = new Set(family.ownedRuleIds);
+  const rules = document.rules.filter((rule): rule is Record<string, unknown> => !!rule && typeof rule === "object" && owned.has(String((rule as { id?: unknown }).id)))
+    .map((rule) => {
+      const ruleId = String(rule.id);
+      const languages = Array.isArray(rule.languages)
+        ? [...new Set(rule.languages.filter((language): language is string => typeof language === "string").map((language) => language.toLowerCase()))].sort()
+        : [];
+      return { ruleId, languages };
+    }).sort((left, right) => left.ruleId.localeCompare(right.ruleId));
+  if (stable(rules.map((rule) => rule.ruleId)) !== stable([...family.ownedRuleIds].sort())) {
+    throw new Error(`${family.id}: applicability rules differ from owned rule population`);
+  }
+  const languages = [...new Set(rules.flatMap((rule) => rule.languages))].sort();
+  const unresolvedLanguages = languages.filter((language) => !(language in SEMGREP_LANGUAGE_EXTENSIONS)
+    && !(language in SEMGREP_BASENAME_LANGUAGES) && !SEMGREP_ALL_FILE_LANGUAGES.has(language));
+  if (rules.some((rule) => rule.languages.length === 0)) unresolvedLanguages.push("<missing>");
+  const files = regularFilesOutsideRoutingExclusions(targetRoot);
+  const candidatePaths = files.filter((file) => languages.some((language) => {
+    if (SEMGREP_ALL_FILE_LANGUAGES.has(language)) return true;
+    const extensions = SEMGREP_LANGUAGE_EXTENSIONS[language];
+    if (extensions?.includes(extname(file.relative).toLowerCase())) return true;
+    const basenames = SEMGREP_BASENAME_LANGUAGES[language];
+    return basenames?.includes(file.relative.split("/").at(-1)!.toLowerCase()) ?? false;
+  })).map((file) => file.relative).sort(comparePosixRelativePaths);
+  const body = {
+    policy: "owned-rule-language-extension-candidates-v1" as const,
+    configSha256: family.configSha256,
+    ownedRuleIds: [...family.ownedRuleIds],
+    rules,
+    candidatePaths,
+    unresolvedLanguages: [...new Set(unresolvedLanguages)].sort(),
+    resolution: (unresolvedLanguages.length === 0 ? "resolved" : "unresolved") as "resolved" | "unresolved",
+  };
+  return { ...body, sha256: sha256(stable(body)) };
 }
 
 function semgrepFamilyPolicy(family: OwnedSemgrepFamily): {
@@ -1110,7 +1195,7 @@ function prepareOwnedSemgrepFamilies(registryConfigs: readonly string[], derived
   if (special) registryOwned.add(DIRECT_RESPONSE_WRITE_RULE);
   const missing = [...occurrences.keys()].filter((id) => !registryOwned.has(id));
   if (missing.length > 0) throw new Error(`Semgrep global execution ownership omitted registry rule(s): ${missing.join(", ")}`);
-  return families;
+  return families.map((family) => ({ ...family, applicabilityPopulation: applicabilityPopulation(family, targetRoot) }));
 }
 
 function plannedFamilyReceipt(family: OwnedSemgrepFamily, ordinal: number): SemgrepPlannedFamilyReceipt {
@@ -1127,6 +1212,7 @@ function plannedFamilyReceipt(family: OwnedSemgrepFamily, ordinal: number): Semg
     ownedRuleIds: family.ownedRuleIds,
     ownedTaintRuleIds: family.ownedTaintRuleIds,
     excludedRuleIds: family.excludedRuleIds,
+    applicabilityPopulation: family.applicabilityPopulation!,
     ...(family.semanticObjectSha256 ? { semanticObjectSha256: family.semanticObjectSha256 } : {}),
     ...(family.selector ? { selector: family.selector } : {}),
     ...(family.routingManifest ? { routingManifest: family.routingManifest } : {}),
@@ -1141,15 +1227,56 @@ function plannedFamilyReceipt(family: OwnedSemgrepFamily, ordinal: number): Semg
 }
 
 function ownershipDigest(families: readonly SemgrepPlannedFamilyReceipt[]): string {
-  return sha256(stable(families.map(({ ordinal, id, sourceKind, sourceId, sourceConfigSha256, configSha256, ownedRuleIds, ownedTaintRuleIds, excludedRuleIds, semanticObjectSha256, selector, routingManifest, topology, mergeAlgorithm, partitions, verification }) => ({ ordinal, id, sourceKind, sourceId, sourceConfigSha256, configSha256, ownedRuleIds, ownedTaintRuleIds, excludedRuleIds, semanticObjectSha256, selector, routingManifest, topology, mergeAlgorithm, partitions, verification }))));
+  return sha256(stable(families.map(({ ordinal, id, sourceKind, sourceId, sourceConfigSha256, configSha256, ownedRuleIds, ownedTaintRuleIds, excludedRuleIds, semanticObjectSha256, selector, routingManifest, topology, mergeAlgorithm, partitions, verification, applicabilityPopulation }) => ({ ordinal, id, sourceKind, sourceId, sourceConfigSha256, configSha256, ownedRuleIds, ownedTaintRuleIds, excludedRuleIds, semanticObjectSha256, selector, routingManifest, topology, mergeAlgorithm, partitions, verification, applicabilityPopulation }))));
 }
 
 function plannedExecutionReceipt(families: readonly OwnedSemgrepFamily[]): SemgrepPlannedExecutionReceipt {
   const rows = families.map(plannedFamilyReceipt);
-  return { schema: 8, timeoutPolicy: SEMGREP_TIMEOUT_POLICY, strategy: "globally-owned-partitioned-families", ownershipSha256: ownershipDigest(rows), families: rows };
+  return { schema: 10, timeoutPolicy: SEMGREP_TIMEOUT_POLICY, strategy: "globally-owned-partitioned-families", ownershipSha256: ownershipDigest(rows), families: rows };
 }
 
-export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { result: SemgrepOutput; executionPlan?: SemgrepExecutionPlanReceipt; failure?: string } {
+function relativeMonolithicPath(targetRoot: string, path: string): string {
+  if (path.startsWith("<SEMGREP_TARGET_ROOT>/")) return path.slice("<SEMGREP_TARGET_ROOT>/".length);
+  const absolute = path.startsWith("/") ? path : resolve(targetRoot, path);
+  return relative(resolve(targetRoot), absolute).replaceAll("\\", "/");
+}
+
+/** A shared monolithic command proves global diagnostics; family receipts retain only independently attributable rows. */
+function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, family: SemgrepPlannedFamilyReceipt, loadedRuleIds: readonly string[]): SemgrepOutput {
+  const candidates = new Set(family.applicabilityPopulation.candidatePaths);
+  const ownsRule = (checkId: string): boolean => family.ownedRuleIds.some((ruleId) => ruleIdMatches(checkId, ruleId));
+  const results = (output.results ?? []).filter((result) => ownsRule(result.check_id));
+  if (family.applicabilityPopulation.resolution === "resolved") {
+    const outside = results.map((result) => relativeMonolithicPath(targetRoot, result.path)).filter((path) => !candidates.has(path));
+    if (outside.length > 0) throw new Error(`${family.id}: Semgrep result falls outside its independently selected target population: ${[...new Set(outside)].sort().join(", ")}`);
+  }
+  const attributablePaths = family.applicabilityPopulation.resolution === "resolved"
+    ? candidates
+    : new Set(results.map((result) => relativeMonolithicPath(targetRoot, result.path)));
+  const attributable = (path: string | undefined): boolean => typeof path === "string" && attributablePaths.has(relativeMonolithicPath(targetRoot, path));
+  const containsOwnedRule = (value: unknown): boolean => {
+    if (typeof value === "string") return ownsRule(value);
+    if (Array.isArray(value)) return value.some(containsOwnedRule);
+    return !!value && typeof value === "object" && Object.values(value as Record<string, unknown>).some(containsOwnedRule);
+  };
+  const time = canonicalizeSemgrepTime(output.time);
+  return {
+    ...(output.version === undefined ? {} : { version: output.version }),
+    results,
+    errors: (output.errors ?? []).filter((error) => attributable(error.path)),
+    skipped_rules: (output.skipped_rules ?? []).filter(containsOwnedRule),
+    paths: {
+      scanned: (output.paths?.scanned ?? []).filter((path) => attributable(path)),
+      skipped: (output.paths?.skipped ?? []).filter((row) => attributable(row.path)),
+    },
+    time: {
+      rules: time.rules.filter((checkId) => loadedRuleIds.some((ruleId) => ruleIdMatches(checkId, ruleId))),
+      fixpoint_timeouts: time.fixpoint_timeouts.filter((row) => attributable(row.location.path)),
+    },
+  };
+}
+
+export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { result: SemgrepOutput; executionPlan?: SemgrepExecutionOutcomeReceipt; failure?: string } {
   const materializedRoot = registryConfigs ? undefined : mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-registry-"));
   const ownedRoot = mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-owned-"));
   try {
@@ -1187,13 +1314,13 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { 
     if (parsed.failure) return parsed;
     const singleOwnedRuleIds = single.flatMap((family) => family.ownedRuleIds);
     const monolithicOutput = canonicalizeOwnedSemgrepOutput(parsed.result, singleOwnedRuleIds);
-    const records: SemgrepFamilyRecord[] = [{ family: "monolithic-global-owners", output: monolithicOutput, cache: "recomputed", key: "direct-execution", unitsExamined: Math.max(1, new Set(parsed.result.paths?.scanned ?? []).size) }];
-    const executions: SemgrepFamilyExecutionReceipt[] = [];
+    const records: SemgrepFamilyRecord[] = [{ family: "monolithic-global-owners", output: monolithicOutput, cache: "recomputed", key: "direct-execution", unitsExamined: new Set(parsed.result.paths?.scanned ?? []).size }];
+    const executions: SemgrepFamilyOutcomeReceipt[] = [];
     for (const family of verified) {
       const ordinal = families.indexOf(family);
       const familyRun = runSemgrepFamily(dir, family, plannedFamilyReceipt(family, ordinal));
       if (familyRun.failure || !familyRun.execution) return { result: {}, failure: familyRun.failure ?? `${family.id}: successful execution receipt is missing` };
-      records.push({ family: family.id, output: familyRun.result, cache: "recomputed", key: "direct-execution", unitsExamined: Math.max(1, new Set(familyRun.result.paths?.scanned ?? []).size), execution: familyRun.execution });
+      records.push({ family: family.id, output: familyRun.result, cache: "recomputed", key: "direct-execution", unitsExamined: new Set(familyRun.result.paths?.scanned ?? []).size, execution: familyRun.execution });
       executions.push(familyRun.execution);
     }
     const planned = plannedExecutionReceipt(families);
@@ -1202,16 +1329,18 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { 
       if (semgrepFamilyPolicy(family).verification !== "single") continue;
       const plan = planned.families[ordinal]!;
       const ownedLoaded = plan.ownedRuleIds.filter((ruleId) => [...loaded].some((id) => ruleIdMatches(id, ruleId))).sort();
-      const monolithicCoverage = canonicalizeSemgrepTime(parsed.result.time).fixpoint_timeouts.length > 0 && plan.ownedTaintRuleIds.some((id) => ownedLoaded.includes(id))
+      const familyOutput = monolithicFamilyOutput(parsed.result, dir, plan, ownedLoaded);
+      const familyTimeouts = canonicalizeSemgrepTime(familyOutput.time).fixpoint_timeouts;
+      const monolithicCoverage = familyTimeouts.length > 0 && plan.ownedTaintRuleIds.some((id) => ownedLoaded.includes(id))
         ? "not-assessed"
         : "no-timeout-observed";
-      const attempt = semanticAttemptReceipt(parsed.result, dir, monolithicArgv, 1, ownedLoaded, plan.ownedTaintRuleIds, monolithicCoverage);
-      executions.push({ ...plan, argv: monolithicArgv, status: "succeeded", loadedRuleIds: attempt.loadedRuleIds, loadedTaintRuleIds: attempt.loadedTaintRuleIds, taintCoverage: attempt.taintCoverage, attempts: [attempt] });
+      const attempt = semanticAttemptReceipt(familyOutput, dir, monolithicArgv, 1, ownedLoaded, plan.ownedTaintRuleIds, plan.applicabilityPopulation, monolithicCoverage);
+      executions.push(familyOutcome({ ...plan, argv: monolithicArgv }, [attempt]));
     }
     executions.sort((a, b) => a.ordinal - b.ordinal);
     return {
-      result: mergeSemgrepFamilyOutputs(records),
-      executionPlan: { schema: 8, timeoutPolicy: SEMGREP_TIMEOUT_POLICY, status: "succeeded", strategy: planned.strategy, ownershipSha256: planned.ownershipSha256, families: executions },
+      result: mergeSemgrepFamilyOutputs(records, resolve(dir)),
+      executionPlan: { schema: 10, timeoutPolicy: SEMGREP_TIMEOUT_POLICY, status: executions.every((family) => family.status === "succeeded") ? "succeeded" : "partial", strategy: planned.strategy, ownershipSha256: planned.ownershipSha256, families: executions } as SemgrepExecutionOutcomeReceipt,
     };
   } catch (error) {
     return { result: {}, failure: error instanceof Error ? error.message : String(error) };
@@ -1278,18 +1407,43 @@ function semanticAttemptReceipt(
   attempt: number,
   loadedRuleIds: string[] | undefined,
   ownedTaintRuleIds: readonly string[],
+  applicabilityPopulation: SemgrepApplicabilityPopulationReceipt,
   taintCoverageOverride?: "not-assessed" | "no-timeout-observed",
 ): SemgrepCommandSemanticReceipt {
-  return buildSemgrepCommandSemanticReceipt(output, dir, argv, attempt, loadedRuleIds, undefined, "raw", ownedTaintRuleIds, taintCoverageOverride);
+  return buildSemgrepCommandSemanticReceipt(output, dir, argv, attempt, loadedRuleIds, undefined, "raw", ownedTaintRuleIds, taintCoverageOverride, undefined, applicabilityPopulation);
 }
 
-type FamilyRun = { result: SemgrepOutput; execution?: SemgrepFamilyExecutionReceipt; telemetry?: SemgrepFamilyTimeoutTelemetry[]; failure?: string; failedExecution?: SemgrepFamilyExecutionFailure };
+type FamilyRun = { result: SemgrepOutput; execution?: SemgrepFamilyOutcomeReceipt; telemetry?: SemgrepFamilyTimeoutTelemetry[]; failure?: string; failedExecution?: SemgrepFamilyExecutionFailure };
+
+function familyOutcome(
+  planned: SemgrepPlannedFamilyReceipt,
+  attempts: SemgrepCommandSemanticReceipt[],
+): SemgrepFamilyOutcomeReceipt {
+  const first = attempts[0];
+  if (!first || attempts.some((attempt) => stable(attempt.applicability) !== stable(first.applicability))) {
+    throw new Error(`${planned.familyId}: attempt applicability outcomes differ`);
+  }
+  const common = {
+    ...planned,
+    loadedRuleIds: first.loadedRuleIds,
+    loadedTaintRuleIds: first.loadedTaintRuleIds,
+    taintCoverage: first.taintCoverage,
+    attempts,
+  };
+  if (first.applicability.status === "examined") return { ...common, status: "succeeded" };
+  return {
+    ...common,
+    status: first.applicability.status === "proven-no-applicable-targets" ? "not-applicable" : "not-assessed",
+    reusable: first.applicability.status === "proven-no-applicable-targets",
+    applicability: first.applicability,
+  };
+}
 
 function timeoutTelemetryFailure(family: string, error: unknown): SemgrepFamilyExecutionFailure | undefined {
   if (!(error instanceof SemgrepTimeoutTelemetryError)) return undefined;
   const reason = `${family}: ${error.message}`;
   return {
-    schema: 8,
+    schema: 10,
     status: "failed",
     reusable: false,
     family,
@@ -1348,7 +1502,7 @@ function runRoutedLocalInjection(
           telemetry.components.push({ id: partition.id, fixpointTimeouts: rawTimeouts });
           const scopedPlan = { ...planned, familyId: `${family.id}/${partition.id}`, ownedRuleIds: plan.ownedRuleIds };
           const loadedRuleIds = executedRuleIds(scopedPlan, routed);
-          const base = semanticAttemptReceipt(routed, dir, plan.argv, attempt, loadedRuleIds, plan.ownedTaintRuleIds);
+          const base = semanticAttemptReceipt(routed, dir, plan.argv, attempt, loadedRuleIds, plan.ownedTaintRuleIds, planned.applicabilityPopulation);
           const partitionSemantic = {
             argv: base.argv,
             loadedRuleIds: base.loadedRuleIds,
@@ -1358,6 +1512,8 @@ function runRoutedLocalInjection(
             skipped: base.skipped,
             skippedRules: base.skippedRules,
             errors: base.errors,
+            applicability: base.applicability,
+            diagnosticCensus: base.diagnosticCensus,
           };
           const receipt: SemgrepPartitionSemanticReceipt = {
             ordinal,
@@ -1375,7 +1531,7 @@ function runRoutedLocalInjection(
           };
           const output = canonicalizeOwnedSemgrepOutput(routed, plan.ownedRuleIds);
           components.push({ plan, output, receipt });
-          records.push({ family: `${family.id}-${partition.id}`, output, cache: "recomputed", key: `attempt-${attempt}`, unitsExamined: Math.max(1, output.paths?.scanned?.length ?? 0) });
+          records.push({ family: `${family.id}-${partition.id}`, output, cache: "recomputed", key: `attempt-${attempt}`, unitsExamined: output.paths?.scanned?.length ?? 0 });
         } catch (error) {
           const failedExecution = timeoutTelemetryFailure(family.id, error);
           return { failure: `${family.id}/${partition.id}: ${error instanceof Error ? error.message : String(error)}`, ...(failedExecution ? { failedExecution } : {}) };
@@ -1384,37 +1540,36 @@ function runRoutedLocalInjection(
     } finally {
       if (remainderView) rmSync(remainderView, { recursive: true, force: true });
     }
-    const output = mergeSemgrepFamilyOutputs(records);
+    const output = mergeSemgrepFamilyOutputs(records, resolve(dir));
     const loadedRuleIds = [...new Set(components.flatMap((component) => component.receipt.loadedRuleIds))].sort();
     const coverage = telemetry.components.some((component) => component.fixpointTimeouts.length > 0) ? "not-assessed" : "no-timeout-observed";
-    const receipt = buildSemgrepCommandSemanticReceipt(output, dir, planned.argv, attempt, loadedRuleIds, components.map((component) => component.receipt), "canonical", planned.ownedTaintRuleIds, coverage);
+    const receipt = buildSemgrepCommandSemanticReceipt(output, dir, planned.argv, attempt, loadedRuleIds, components.map((component) => component.receipt), "canonical", planned.ownedTaintRuleIds, coverage, telemetry.components.flatMap((component) => component.fixpointTimeouts), planned.applicabilityPopulation);
     return { attempt, components, merged: { output, receipt }, telemetry };
   };
   const first = once(1);
   if ("failure" in first) return { result: {}, failure: first.failure, ...(first.failedExecution ? { failedExecution: first.failedExecution } : {}) };
   const second = once(2);
   if ("failure" in second) return { result: {}, failure: second.failure, ...(second.failedExecution ? { failedExecution: second.failedExecution } : {}) };
-  const comparable = (receipt: SemgrepCommandSemanticReceipt | SemgrepPartitionSemanticReceipt): unknown => Object.fromEntries(Object.entries(receipt).filter(([key]) => key !== "attempt"));
   const mismatchFields: string[] = [];
   for (const ordinal of family.partitions.keys()) {
-    const left = comparable(first.components[ordinal]!.receipt) as Record<string, unknown>;
-    const right = comparable(second.components[ordinal]!.receipt) as Record<string, unknown>;
+    const left = comparableSemanticReceipt(first.components[ordinal]!.receipt) as Record<string, unknown>;
+    const right = comparableSemanticReceipt(second.components[ordinal]!.receipt) as Record<string, unknown>;
     for (const field of Object.keys(left)) if (stable(left[field]) !== stable(right[field])) mismatchFields.push(`${first.components[ordinal]!.plan.id}.${field}`);
   }
-  const left = comparable(first.merged.receipt) as Record<string, unknown>;
-  const right = comparable(second.merged.receipt) as Record<string, unknown>;
+  const left = comparableSemanticReceipt(first.merged.receipt) as Record<string, unknown>;
+  const right = comparableSemanticReceipt(second.merged.receipt) as Record<string, unknown>;
   for (const field of Object.keys(left)) if (stable(left[field]) !== stable(right[field])) mismatchFields.push(`merged.${field}`);
   if (mismatchFields.length > 0) {
     const reason = `paired routed Semgrep executions for ${family.id} differ: ${mismatchFields.join(", ")}`;
     return {
       result: {},
       failure: reason,
-      failedExecution: { schema: 8, status: "failed", reusable: false, family: family.id, reason, mismatchFields, timeoutTelemetry: [first.telemetry, second.telemetry], attempts: [first, second] },
+      failedExecution: { schema: 10, status: "failed", reusable: false, family: family.id, reason, mismatchFields, timeoutTelemetry: [first.telemetry, second.telemetry], attempts: [first, second] },
     };
   }
   return {
     result: first.merged.output,
-    execution: { ...planned, status: "succeeded", loadedRuleIds: first.merged.receipt.loadedRuleIds, loadedTaintRuleIds: first.merged.receipt.loadedTaintRuleIds, taintCoverage: first.merged.receipt.taintCoverage, attempts: [first.merged.receipt, second.merged.receipt] },
+    execution: familyOutcome(planned, [first.merged.receipt, second.merged.receipt]),
     telemetry: [first.telemetry, second.telemetry],
   };
 }
@@ -1440,7 +1595,7 @@ function runSemgrepFamily(dir: string, family: OwnedSemgrepFamily, planned: Semg
     try {
       const rawTimeouts = canonicalizeSemgrepTime(parsed.result.time).fixpoint_timeouts;
       const loadedRuleIds = executedRuleIds(planned, parsed.result);
-      const receipt = semanticAttemptReceipt(parsed.result, dir, planned.argv, attempt, loadedRuleIds, planned.ownedTaintRuleIds);
+      const receipt = semanticAttemptReceipt(parsed.result, dir, planned.argv, attempt, loadedRuleIds, planned.ownedTaintRuleIds, planned.applicabilityPopulation);
       const result = canonicalizeOwnedSemgrepOutput(parsed.result, planned.ownedRuleIds);
       return { result, receipt, telemetry: { attempt, components: [{ id: family.id, fixpointTimeouts: rawTimeouts }] } };
     } catch (error) {
@@ -1452,15 +1607,14 @@ function runSemgrepFamily(dir: string, family: OwnedSemgrepFamily, planned: Semg
   if (first.failure || !first.receipt) return { result: first.result, failure: first.failure, ...(first.failedExecution ? { failedExecution: first.failedExecution } : {}) };
   if (policy.verification === "single") return {
     result: first.result,
-    execution: { ...planned, status: "succeeded", loadedRuleIds: first.receipt.loadedRuleIds, loadedTaintRuleIds: first.receipt.loadedTaintRuleIds, taintCoverage: first.receipt.taintCoverage, attempts: [first.receipt] },
+    execution: familyOutcome(planned, [first.receipt]),
     telemetry: first.telemetry ? [first.telemetry] : [],
   };
   const second = once(2);
   if (second.failure) return { result: second.result, failure: second.failure, ...(second.failedExecution ? { failedExecution: second.failedExecution } : {}) };
   if (!second.receipt) return { result: {}, failure: `${family.id}: second successful semantic execution receipt is missing` };
-  const comparable = (receipt: SemgrepCommandSemanticReceipt): unknown => Object.fromEntries(Object.entries(receipt).filter(([key]) => key !== "attempt"));
-  const firstComparable = comparable(first.receipt) as Record<string, unknown>;
-  const secondComparable = comparable(second.receipt) as Record<string, unknown>;
+  const firstComparable = comparableSemanticReceipt(first.receipt) as Record<string, unknown>;
+  const secondComparable = comparableSemanticReceipt(second.receipt) as Record<string, unknown>;
   if (stable(firstComparable) !== stable(secondComparable)) {
     const mismatchFields = Object.keys(firstComparable).filter((field) => stable(firstComparable[field]) !== stable(secondComparable[field]));
     const reason = `paired cold Semgrep executions for ${family.id} differ in findings, diagnostics, or examined scope: ${mismatchFields.join(", ")}`;
@@ -1468,7 +1622,7 @@ function runSemgrepFamily(dir: string, family: OwnedSemgrepFamily, planned: Semg
       result: {},
       failure: reason,
       failedExecution: {
-        schema: 8,
+        schema: 10,
         status: "failed",
         reusable: false,
         family: family.id,
@@ -1484,7 +1638,7 @@ function runSemgrepFamily(dir: string, family: OwnedSemgrepFamily, planned: Semg
   }
   return {
     result: canonicalizeSemgrepOutput(first.result, "canonical"),
-    execution: { ...planned, status: "succeeded", loadedRuleIds: first.receipt.loadedRuleIds, loadedTaintRuleIds: first.receipt.loadedTaintRuleIds, taintCoverage: first.receipt.taintCoverage, attempts: [first.receipt, second.receipt] },
+    execution: familyOutcome(planned, [first.receipt, second.receipt]),
     telemetry: [first.telemetry!, second.telemetry!],
   };
 }
@@ -1493,7 +1647,7 @@ export async function runSemgrepPartitioned(
   dir: string,
   registryConfigs: readonly string[],
   cache: SemgrepFamilyCacheOptions,
-): Promise<{ result: SemgrepOutput; records: SemgrepFamilyRecord[]; executionPlan?: SemgrepExecutionPlanReceipt; failure?: string }> {
+): Promise<{ result: SemgrepOutput; records: SemgrepFamilyRecord[]; executionPlan?: SemgrepExecutionOutcomeReceipt; failure?: string }> {
   const families = prepareOwnedSemgrepFamilies(registryConfigs, join(cache.dir, "semgrep-owned-configs"), dir);
   const planned = plannedExecutionReceipt(families);
   const portableCache = { ...cache, pathRoot: dir };
@@ -1517,15 +1671,16 @@ export async function runSemgrepPartitioned(
     records.push(record);
   }
   assertSemgrepFamilyVerification(records, families, cache.mode);
-  const executionPlan: SemgrepExecutionPlanReceipt = {
-    schema: 8,
+  const outcomes = records.map((record) => record.execution!);
+  const executionPlan: SemgrepExecutionOutcomeReceipt = {
+    schema: 10,
     timeoutPolicy: SEMGREP_TIMEOUT_POLICY,
-    status: "succeeded",
+    status: outcomes.every((family) => family.status === "succeeded") ? "succeeded" : "partial",
     strategy: "globally-owned-partitioned-families",
     ownershipSha256: planned.ownershipSha256,
-    families: records.map((record) => record.execution!),
-  };
-  return { result: mergeSemgrepFamilyOutputs(records), records, executionPlan };
+    families: outcomes,
+  } as SemgrepExecutionOutcomeReceipt;
+  return { result: mergeSemgrepFamilyOutputs(records, resolve(dir)), records, executionPlan };
 }
 
 // A bare rule id (e.g. "harvey-route-noauth") matched against a JSON check_id, which carries a
@@ -1793,6 +1948,11 @@ function describeErrorType(type: string | unknown[] | undefined): string {
   return type ?? "unknown";
 }
 
+function normalizeDiagnosticText(dir: string, text: string): string {
+  const roots = [...new Set([dir, resolve(dir)])].sort((left, right) => right.length - left.length);
+  return roots.reduce((value, root) => value.replaceAll(root, "<target>"), text);
+}
+
 // #1077: the repo already states the principle this violates, verbatim, at runSemgrepOnFile below —
 // "no match on a file the rules never evaluated must never be read as clean" — but only applied it
 // on the fix pipeline's single-file re-run. The whole-tree engagement path discarded `errors[]`
@@ -1808,12 +1968,20 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
   const errorLines = errors.map((e) => {
     const rel = e.path ? relative(dir, e.path) : "(unknown path)";
     const detail = e.message?.trim().split("\n")[0];
-    return `${rel} (${describeErrorType(e.type)}${detail ? `: ${detail}` : ""})`;
+    return normalizeDiagnosticText(dir, `${rel} (${describeErrorType(e.type)}${detail ? `: ${detail}` : ""})`);
   });
-  const skippedLines = skipped.map((s) => `${relative(dir, s.path!)} (skipped: ${s.reason ?? "unspecified reason"})`);
+  const skippedLines = skipped.map((s) => normalizeDiagnosticText(dir, `${relative(dir, s.path!)} (skipped: ${s.reason ?? "unspecified reason"})`));
   const all = [...errorLines, ...skippedLines];
-  const totalRecords = errors.length + skipped.length;
+  const census = output.family_census;
+  const rawErrors = census?.errorRecords ?? errors.length;
+  const rawSkipped = census?.skippedRecords ?? skipped.length;
+  const totalRecords = rawErrors + rawSkipped;
+  const uniquePaths = [...new Set([...(census?.errorPaths ?? errors.flatMap((row) => row.path ? [row.path] : [])), ...(census?.skippedPaths ?? skipped.map((row) => row.path!))])];
+  const familySummary = census?.families.filter((row) => row.errorRecords > 0 || row.skippedRecords > 0)
+    .map((row) => `${row.family}: ${row.errorRecords} error/${row.skippedRecords} skip record(s), ${new Set([...row.errorPaths, ...row.skippedPaths]).size} unique path(s), loaded rule candidates [${row.loadedRuleCandidates.join(", ") || "none"}] (candidate family only; exact rule attribution unavailable)`)
+    .join("; ");
   const shown = all.slice(0, 25);
+  const guidance = "Semgrep parser and skip diagnostics alone do not prove the target source is invalid. Validate each exact affected unit with the target-native parser or compiler. If it is invalid, fix the source and rerun. If it is native-valid but Semgrep cannot parse supported syntax, upgrade Semgrep or use a validated supported engine/invocation with same-unit rule coverage; otherwise retain explicit review or partial-coverage disclosure. For size, timeout, or skip controls, use a bounded retry or control-scope review without dropping units or rules or blindly raising budgets.";
   return [
     {
       id: "SEM-ERR-00",
@@ -1824,9 +1992,9 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
       taxonomy: "Coverage — files semgrep errored on or skipped",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `Semgrep reported ${errors.length} per-file error(s) and ${skipped.length} skipped file(s) — these paths can still count as scanned while analysis did not complete and would otherwise read as clean: ${shown.join("; ")}${all.length > shown.length ? `, and ${all.length - shown.length} more identities` : ""}.`,
-      impact: "A file semgrep could not parse or chose not to analyse can contribute incomplete findings — absence there does not prove the covered footguns are absent.",
-      fix: "Fix the syntax error (or reduce the file below semgrep's size/timeout limits) so semgrep can parse and analyse the file, then re-run the scan.",
+      evidence: `Semgrep reported ${rawErrors} raw per-family error record(s) and ${rawSkipped} raw per-family skip record(s) across ${uniquePaths.length} unique path(s)${census ? ` and ${census.families.filter((row) => row.errorRecords > 0 || row.skippedRecords > 0).length} affected family/families` : ""}. Exact cross-family duplicates remain counted in this census; the displayed identities are deduplicated for readability. These paths can still count as scanned while analysis did not complete and would otherwise read as clean: ${shown.join("; ")}${all.length > shown.length ? `, and ${all.length - shown.length} more identities` : ""}. ${guidance}${familySummary ? ` Family census: ${familySummary}.` : ""}`,
+      impact: "A file semgrep could not parse or chose not to analyse can contribute incomplete findings — absence there does not prove the covered footguns are absent. Native-valid target syntax may be unsupported by the scanner, while genuinely invalid source still requires repair.",
+      fix: guidance,
       value: 1,
       ease: 4,
       safety: 5,
@@ -1836,13 +2004,17 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
 }
 
 /** Convert one-way fixpoint telemetry into stable, family-level client disclosure. */
-export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionPlanReceipt): Finding[] {
+export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionOutcomeReceipt): Finding[] {
   return execution.families
-    .filter((family) => family.taintCoverage === "not-assessed")
+    .filter((family): family is SemgrepFamilyExecutionReceipt => family.status === "succeeded" && family.taintCoverage === "not-assessed")
     .map((family) => {
       if (family.loadedTaintRuleIds.length === 0) throw new Error(`${family.id}: taint NotAssessed receipt has no loaded taint-mode candidates`);
       const scanned = family.attempts[0]!.scanned;
       const scopeSha256 = sha256(stable(scanned));
+      const timeoutCensus = family.attempts.map((attempt) => {
+        const census = attempt.diagnosticCensus;
+        return `attempt ${attempt.attempt}: ${census.fixpointTimeoutRecords.length} raw fixpoint record(s) across ${census.fixpointTimeoutPaths.length} unique path(s) [${census.fixpointTimeoutPaths.join(", ") || "none"}]`;
+      }).join("; ");
       return {
         id: `SEM-TAINT-NA-${family.id}`,
         title: `Semgrep taint coverage was not fully assessed for ${family.id}`,
@@ -1852,7 +2024,7 @@ export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionPlanR
         taxonomy: "Next.js/web footgun — coverage not assessed",
         location: "(repo-wide)",
         status: "Open",
-        evidence: `Semgrep reported one or more experimental fixpoint timeout events while running family ${family.id}. One or more taint rules in this family did not complete. Bound candidate taint rule IDs (not assertions that each timed out): ${family.loadedTaintRuleIds.join(", ")}. Examined scope: ${scanned.length} scanned path(s), exact scope SHA-256 ${scopeSha256}. Emitted findings remain valid; absence of additional taint matches is not clearance.`,
+        evidence: `Semgrep reported fixpoint timeout telemetry while running family ${family.id}: ${timeoutCensus}. One or more taint rules in this family did not complete. Bound candidate taint rule IDs (not assertions that each timed out): ${family.loadedTaintRuleIds.join(", ")}; exact rule attribution is unavailable. Examined scope: ${scanned.length} scanned path(s), exact scope SHA-256 ${scopeSha256}. Emitted findings remain valid; absence of additional taint matches is not clearance.`,
         impact: "Taint-mode analysis was incomplete for at least one bound rule in this family, so this run cannot clear the family merely because no additional matches were emitted.",
         fix: `Re-run the same pinned family until it reports no fixpoint timeout telemetry; then confirm the strict finding, diagnostic, path, rule, argv, and topology receipts still match.`,
         okWhen: `A same-input run of family ${family.id} reports no fixpoint timeout telemetry and all strict semantic receipts remain valid.`,
@@ -1863,6 +2035,57 @@ export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionPlanR
         mechanical: true,
       } satisfies Finding;
     });
+}
+
+/** Surface every family that did not produce an examined execution receipt. */
+export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeReceipt): Finding[] {
+  const assessments = execution.families.filter((family) => family.status !== "succeeded") as SemgrepFamilyAssessmentReceipt[];
+  return assessments.map((family) => {
+      const population = family.applicability.population;
+      const shown = population.candidatePaths.slice(0, 25);
+      const identity = `${family.id.replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").toUpperCase()}-${sha256(family.id).slice(0, 8).toUpperCase()}`;
+      if (family.status === "not-applicable") {
+        const reason = `Independent rule-language selection found no applicable target files for family ${family.id}.`;
+        const provenance = "Owned Semgrep config digest and independently enumerated target candidate paths.";
+        const falsifier = "Add an admitted target-language file or change the owned rule-language population, then rerun.";
+        return {
+          id: `SEM-APPLICABILITY-NA-${identity}`,
+          title: `Semgrep family ${family.id} had no applicable target files`,
+          severity: "Info",
+          confidence: "N/A",
+          category: "Coverage",
+          taxonomy: "Next.js/web footgun — not applicable",
+          location: "(repo-wide)",
+          status: "Open",
+          assessment: { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "current", reason },
+          evidence: `${reason} Independent selection policy ${population.policy} enumerated zero candidates for ${population.ownedRuleIds.length} owned rule(s). Population SHA-256 ${population.sha256}; config SHA-256 ${population.configSha256}. Provenance: ${provenance}.`,
+          impact: "This family made no clean or vulnerable claim because the target contained no file admitted by its bound rule-language population.",
+          fix: falsifier,
+          okWhen: falsifier,
+          notOkWhen: "The target gains an admitted file while this row remains not applicable.",
+          value: 1, ease: 5, safety: 5, mechanical: true,
+        } satisfies Finding;
+      }
+      if (family.applicability.status !== "not-assessed") throw new Error(`${family.id}: not-assessed family lacks a matching applicability receipt`);
+      const unresolved = family.applicability;
+      return {
+        id: `SEM-APPLICABILITY-UNRESOLVED-${identity}`,
+        title: `Semgrep family ${family.id} applicability was not assessed`,
+        severity: "Info",
+        confidence: "N/A",
+        category: "Coverage",
+        taxonomy: "Next.js/web footgun — coverage not assessed",
+        location: "(repo-wide)",
+        status: "Open",
+        assessment: { disposition: "inventory", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "current", reason: unresolved.reason },
+        evidence: `${unresolved.reason} Independent selection policy ${population.policy} identified ${population.candidatePaths.length} candidate path(s) for ${population.ownedRuleIds.length} owned rule(s)${population.unresolvedLanguages.length > 0 ? ` with unresolved language selector(s): ${population.unresolvedLanguages.join(", ")}` : ""}. Candidate paths: ${shown.join(", ") || "none"}${population.candidatePaths.length > shown.length ? `, and ${population.candidatePaths.length - shown.length} more` : ""}. Population SHA-256 ${population.sha256}; config SHA-256 ${population.configSha256}. Provenance: ${unresolved.provenance.join("; ")}.`,
+        impact: "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
+        fix: unresolved.falsifier,
+        okWhen: unresolved.falsifier,
+        notOkWhen: "The same population still lacks a successful examined receipt.",
+        value: 1, ease: 4, safety: 5, mechanical: true,
+      } satisfies Finding;
+  });
 }
 
 // #1012 — the fix pipeline's detector re-run replays ONE finding's rule against ONE fixed file
