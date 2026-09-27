@@ -34,6 +34,7 @@
 
 import { basename } from "node:path";
 import type { Finding } from "./findings.js";
+import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { SourceInput } from "./detectors/common.js";
 import { FRAMEWORK_LABELS, type TargetFramework, type WorkspaceFramework } from "./scan/framework-detect.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
@@ -285,8 +286,10 @@ function whollyUnassessedM9Row(spec: { module: string; label: string }, findings
   };
 }
 
-// Configuration files can still produce real M9 findings when configured boundaries exclude the
-// entire JS/TS product population. Preserve those findings for the client without turning them
+const SOURCE_POPULATION_NEXT_STEP = "Supply product source or correct the target and configured source boundaries, then rerun.";
+
+// Configuration files can still produce real M9 findings when no JS/TS product source is
+// available. Preserve those findings for the client without turning them
 // into a density grade whose denominator was never examined.
 function sourcePopulationGapM9Row(
   spec: { module: string; label: string },
@@ -302,13 +305,13 @@ function sourcePopulationGapM9Row(
     count: defects.length,
     measure: `${defects.length} configuration-visible finding(s); no product-source density grade assigned`,
     scope:
-      "Configuration-visible M9 checks ran and their findings remain visible. A density grade was not assigned because configured boundaries excluded the entire JS/TS product population.",
+      "M9 configuration findings, when present, remain visible. A density grade was not assigned because no JS/TS product population was available.",
     reason: [
       sourcePopulationGap,
       ...disclosures.map((finding) => `${finding.location}: ${finding.title}. ${finding.impact}`),
     ].join("\n"),
     needs: [
-      "re-run after correcting the configured product-source boundary",
+      SOURCE_POPULATION_NEXT_STEP,
       ...new Set(disclosures.map((finding) => finding.fix)),
     ].join("\n"),
     ...(disclosures.length ? { notAssessedRows: disclosures.length } : {}),
@@ -425,7 +428,7 @@ export interface SourceDimensionAssessment {
 export interface ScorecardInput {
   // M1's hygiene grade, computed by src/quick-scan.ts on its own severity-weighted curve and passed
   // in verbatim — this module never re-grades M1, so the #244/#996 pinned promises stay pinned.
-  m1: { grade: Grade; score: number; gradedCount: number; indicatorCount: number; findings?: Finding[] };
+  m1: { grade?: Grade; score?: number; gradedCount: number; indicatorCount: number; findings?: Finding[] };
   // The target's FULL source set, exactly as loadSources returns it — test files included. This
   // module splits it itself rather than taking a pre-filtered list: M5/M7/M9 must see PRODUCT code
   // only (a perf finding in a test file is not an audit finding — the rule every other consumer of
@@ -452,8 +455,12 @@ export interface ScorecardInput {
   // readable at all — the difference between "no sensitive data" and "no schema to read".
   pii?: { tables: number; columns: number; tableBands?: PiiTableBand[] };
   piiGap?: string;
-  /** Positive evidence that configured exclusions removed every discovered product source file. */
+  /** Measured absence of admitted JS/TS product source, including configuration exclusions. */
   sourcePopulationGap?: string;
+  /** M1's own mechanically admitted population may differ from independent module inputs. */
+  m1AssessmentGap?: string;
+  /** An explicitly measured M1 population takes precedence over the pricing inventory. */
+  m1SourcePopulation?: MechanicalSourcePopulation;
   /** A producer-backed M5 assessment that remains valid when the JS/TS pricing population is empty. */
   m5SourceAssessment?: SourceDimensionAssessment;
 }
@@ -468,8 +475,21 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // M1 — graded on the severity curve, not the density curve. Security is the one dimension where a
   // single instance is decisive, which is the whole point of the correction's "security is the
   // OUTLIER" sentence: it stays graded, it just stops being the headline.
-  if (input.sourcePopulationGap && input.m1.gradedCount === 0) {
-    dimensions.push(notAssessedRow(spec("M1"), input.sourcePopulationGap, "re-run after correcting the configured product-source boundary"));
+  const m1PopulationGap = input.m1SourcePopulation
+    ? input.m1SourcePopulation.productJsTs.files === 0
+      ? `The mechanical context admitted no JS/TS product source. ${input.m1SourcePopulation.provenance} Falsifier: ${input.m1SourcePopulation.falsifier}`
+      : undefined
+    : input.sourcePopulationGap;
+  const m1AssessmentGap = input.m1AssessmentGap ?? m1PopulationGap
+    ?? (input.m1.grade === undefined || input.m1.score === undefined ? "No M1 source assessment was supplied for this scorecard." : undefined);
+  if (m1AssessmentGap) {
+    dimensions.push({
+      ...notAssessedRow(spec("M1"), m1AssessmentGap, SOURCE_POPULATION_NEXT_STEP),
+      count: input.m1.gradedCount,
+      measure: `${input.m1.gradedCount} independently assessed mechanical hygiene issue(s); no product-source hygiene grade assigned`,
+      scope: "Independently assessed mechanical findings remain visible. No hygiene grade was assigned because no JS/TS product source was available for examination.",
+      ...(input.m1.findings ? { evidence: rollupExamples(input.m1.findings) } : {}),
+    });
   } else {
     dimensions.push({
       ...spec("M1"),
@@ -504,7 +524,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
 
   // M4 — the operator's first-named source-gradable dimension.
   if (input.sourcePopulationGap) {
-    dimensions.push(notAssessedRow(spec("M4"), input.sourcePopulationGap, "re-run after correcting the configured product-source boundary"));
+    dimensions.push(notAssessedRow(spec("M4"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP));
   } else if (input.duplication) {
     const score = duplicationScore(input.duplication.percentage);
     dimensions.push({
@@ -528,7 +548,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   }
 
   if (input.sourcePopulationGap && !input.m5SourceAssessment) {
-    dimensions.push(notAssessedRow(spec("M5"), input.sourcePopulationGap, "re-run after correcting the configured product-source boundary"));
+    dimensions.push(notAssessedRow(spec("M5"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP));
   } else {
     const assessment = input.m5SourceAssessment;
     const gradedFindings = assessment?.findings ?? detectSlopFindings(sources);
@@ -575,7 +595,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // M6 — indicator-only by the correction's own framing: a hand-rolled shape may be a deliberate
   // choice, so it is surfaced and never composed into the grade.
   dimensions.push(input.sourcePopulationGap && input.handrolledTotal === 0
-    ? notAssessedRow(spec("M6"), input.sourcePopulationGap, "re-run after correcting the configured product-source boundary")
+    ? notAssessedRow(spec("M6"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP)
     : {
         ...spec("M6"),
         status: "indicator-only",
@@ -587,7 +607,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       });
 
   dimensions.push(input.sourcePopulationGap
-    ? notAssessedRow(spec("M7"), input.sourcePopulationGap, "re-run after correcting the configured product-source boundary")
+    ? notAssessedRow(spec("M7"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP)
     : gradedDensityRow(
         spec("M7"),
         detectPerfCodeFindings(sources, input.framework),
@@ -601,7 +621,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // nothing about whether they pass or assert anything, and claiming otherwise from source is the
   // over-reach this tier exists to avoid. Mutation-scored quality stays a connected-tier claim.
   if (input.sourcePopulationGap) {
-    dimensions.push(notAssessedRow(spec("M8"), input.sourcePopulationGap, "re-run after correcting the configured product-source boundary"));
+    dimensions.push(notAssessedRow(spec("M8"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP));
   } else if (testFiles.length === 0) {
     dimensions.push({
       ...spec("M8"),

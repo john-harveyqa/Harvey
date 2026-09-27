@@ -1,0 +1,6 @@
+{
+  "shape": "postinstall-codegen",
+  "packages": [
+    { "dir": ".", "name": "e2e-postinstall-codegen", "stages": ["codegen", "build", "typecheck", "lint", "test"], "postinstall": "npm run codegen", "failureStage": "codegen" }
+  ]
+}

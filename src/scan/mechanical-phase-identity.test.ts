@@ -171,8 +171,8 @@ exit 64
     const root = fixture();
     const mechanical = join(root, "src", "scan", "mechanical.ts");
     writeFileSync(mechanical, `async function scan(): Promise<void> {
-  const runPhase = async (_phase: string, execute: () => unknown): Promise<unknown> => execute();
-  await runPhase("dependency-advisory", () => ({
+  const runPhase = async (_phase: string, _inputUnits: number, execute: () => unknown): Promise<unknown> => execute();
+  await runPhase("dependency-advisory", 1, () => ({
     findings: [],
     scope: { unitsExamined: 1, description: "no implementation ownership" },
   }));
@@ -181,6 +181,22 @@ void scan;
 `);
     expect(() => discoverMechanicalPhaseImplementationFiles(root, ["dependency-advisory"]))
       .toThrow("dependency-advisory: no implementation helpers discovered from its runPhase callback");
+  });
+
+  it.each([
+    ['missing callback', 'runPhase("semgrep", 1)'],
+    ['numeric callback', 'runPhase("semgrep", 1, 42)'],
+    ['old callback position', 'runPhase("semgrep", () => 42, 1)'],
+  ])("rejects %s rather than collecting a counter's dependencies", (_name, invocation) => {
+    const root = fixture();
+    writeFileSync(join(root, "src", "scan", "mechanical.ts"), `async function scan(): Promise<void> {
+  const runPhase = async (_phase: string, _inputUnits: number, execute: () => unknown): Promise<unknown> => execute();
+  await ${invocation};
+}
+void scan;
+`);
+    expect(() => discoverMechanicalPhaseImplementationFiles(root, ["semgrep"]))
+      .toThrow("semgrep: runPhase requires phase, inputUnits, and an execution callback");
   });
 
   it("a configuration helper edit invalidates only configuration", () => {

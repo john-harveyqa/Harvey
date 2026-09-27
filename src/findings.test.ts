@@ -2,10 +2,25 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { bftb, redactDependencyRange, validateFindings } from "./findings.js";
 import { checkNonRegistryDependencies } from "./scan/supply-chain.js";
+import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 const example = JSON.parse(readFileSync(new URL("../report-template/findings.atc.json", import.meta.url), "utf8"));
 
 describe("validateFindings", () => {
+  it("validates an atomic bundle member and detects complete removal against an independent original", () => {
+    const builtBundle = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "source-only" });
+    const document = { ...example, builtBundle };
+    expect(validateFindings(document, { expectedBuiltBundle: builtBundle })).toEqual({ ok: true, errors: [] });
+    expect(validateFindings(example).ok).toBe(true);
+    expect(validateFindings(example, { expectedBuiltBundle: builtBundle }).errors).toContainEqual(expect.stringContaining("builtBundle"));
+    for (const value of [null, undefined, {}, { delivery: builtBundle.delivery }, { source: builtBundle.source }, { ...builtBundle, unexpected: true }]) {
+      expect(validateFindings({ ...example, builtBundle: value }).errors).toContainEqual(expect.stringContaining("builtBundle"));
+    }
+    const replacement = assembleReadinessBuiltBundleDocumentV1({ ...builtBundle.source, availability: "not-assessed", reasonCode: "companion-absent" });
+    expect(validateFindings({ ...document, builtBundle: replacement }).ok).toBe(true);
+    expect(validateFindings({ ...document, builtBundle: replacement }, { expectedBuiltBundle: builtBundle }).errors).toContainEqual(expect.stringContaining("not preserved"));
+  });
+
   it("validates complete producer-to-scope assignments and their version bindings", () => {
     const token = JSON.stringify(["scanner", "1"]);
     const auditContext = { engagementId: "test", kind: "client-audit", target: { id: "target", revision: "one" }, producerVersions: { [token]: "1" }, schemaVersion: "1", assessedScope: ["scope"], scopeComplete: true, producerAssignments: { scope: [token] } };

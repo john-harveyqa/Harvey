@@ -18,8 +18,9 @@ import { createProducerExecutionReceipt, type ProducerExecutionReceipt } from ".
 const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // Binds the semantic producer/family/venue inventory, including OSV selected-input
 // assessment routes and the aggregate calibration disclosure positive (#2033),
-// plus the scheduled venue times (#2002).
-const EXPECTED_INVENTORY_SHA = "14166bbec5f540caa1bf6a1c80003903e01fce26049176e3f5e4bda09676f5d3";
+// plus the scheduled venue times (#2002). The optional audit snapshot adds one
+// existing-adapter validation route; declaration reachability is not execution.
+const EXPECTED_INVENTORY_SHA = "446daa6988cdd5de0a837d7b74a3edd9a9d86834f2cdf9f8a9b362b92484e0f8";
 const CENSUS_SLICE_MS = 10_000;
 // Both input orders build and validate the complete source graph before emitting JSON.
 // Match the default census's finite 180s window (#2218), while preserving the

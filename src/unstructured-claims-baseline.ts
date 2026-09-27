@@ -88,6 +88,10 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "| M1 | git-history secrets (TruffleHog) | mechanical | ran (clean) | **orchestrator falsely skipped it (Harvey #619)**; run manually: 26,311 chunks / 49MB, **0 verified, 0 unverified secrets** |",
     "| M5 | packages/shared-types | knip | requires-live-run | that package has no local `node_modules` — knip can't resolve config imports |",
   ],
+  "docs/design/audit-readiness-corpus.md": [
+    "constraints cannot qualify a cold measurement. Historical installation policy is",
+    "outputs remain retained even though their receipts cannot be counted as validated",
+  ],
   "docs/design/benchproctor-evaluation.md": [
     "from `main`. A `validate-benchproctor` can't cleanly share their shape until they land, which is a",
   ],
@@ -484,6 +488,9 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "// we can't know which is true, so refuse to pick rather than let a \"ran\" mask a gap.",
     "// An unfilled --template row. The gate can't judge whether a reason is TRUE, but it can",
   ],
+  "src/audit-diff.ts": [
+    "// without a companion also cannot prove that a later source-only audit examined their output.",
+  ],
   "src/audit-evidence-import.ts": [
     "/** A recipe selects existing bound receipts. It cannot create execution provenance for raw files. */",
   ],
@@ -500,11 +507,22 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
   "src/audit-plan.ts": [
     "// The ordered plan for the passes the orchestrator cannot run itself. Steps in scope are gated by",
   ],
+  "src/audit-readiness-bundles.ts": [
+    "// Preserved identities and pinned text cannot be rewritten without breaking their bindings.",
+  ],
+  "src/audit-readiness-corpus.ts": [
+    "/** Enumerate before execution. Unobserved constraints cannot qualify a measurement. */",
+  ],
+  "src/audit-readiness-run.ts": [
+    "// This callback still owns the output lease. Later stages cannot change",
+    "// the captured bytes, and a scanner failure cannot erase this build receipt.",
+  ],
   "src/audit-replay-delivery.ts": [
     "// Stale files from a prior attempt cannot satisfy the delivery gate for this invocation.",
   ],
   "src/audit-replay.ts": [
     "/** Historical material may be delivered, but cannot establish current execution or coverage. */",
+    "// A historical label cannot exempt this new typed ownership claim from the command guard.",
   ],
   "src/audit-report.test.ts": [
     "// come from a live/human pass this run cannot observe. M6's free indicator layer CAN collect",
@@ -513,7 +531,6 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "// is different from an empty map (M10 classified and found no regulated data): the first cannot run",
   ],
   "src/audit-runner.test.ts": [
-    "// column tally. A probe that cannot read them now says it examined nothing, so a double that",
     "// cannot be recorded \"ran\" by anyone — there is no parameter through which to claim it.",
   ],
   "src/audit-runner.ts": [
@@ -631,9 +648,12 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "// not the app, and exploitability depends on repo/trigger settings the scan can't see, so they",
   ],
   "src/cli/run-audit.ts": [
+    "// existing disposable containment. This flag cannot authorize M8's source installation.",
     "// toolExecutionNotifications so a module that did not run cannot vanish into \"no results\" — see",
     "// hand: it enforces bookkeeping discipline, but cannot detect that you skipped M5. This command",
+    "// disposable target nor a process and cannot confer execution permission through the descriptor.",
     "// \"no findings\". Meta is engagement metadata run-audit cannot derive: take it from --meta, else",
+    "// A missing optional legacy field is valid historically, but cannot erase a fresh attachment.",
     "// still gets a row), so the two exports of one run cannot disagree about what ran.",
     "// Written with --record so a dry run can't quietly retire an alarm; the diff is reviewed like any",
   ],
@@ -1411,6 +1431,9 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "// legitimate, so a grep can't prove intent — discriminator is the missing WHERE, FP shape the admin",
     "// nearby comment that says \"WHERE\" can't mask an actually-unscoped statement.",
     "// the enable call and the absence of a secret gate in THIS file, not a gate in a wrapper it can't",
+  ],
+  "src/scan/mechanical-session.ts": [
+    "/** Assertion grants no execution permission and cannot be satisfied by matching digests alone. */",
   ],
   "src/scan/mechanical.test.ts": [
     "// purposes, so that disclosure alone can't catch it — this proves runMechanicalScan actually reads",

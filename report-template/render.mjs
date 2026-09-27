@@ -19,11 +19,13 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { tsImport } from "tsx/esm/api";
 import { chromium } from "playwright";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
-import { draftTermsBadge, esc, legalTermsSection, notApplicableSection, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
+import { builtBundleSection, draftTermsBadge, esc, legalTermsSection, notApplicableSection, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, populationSummary, prepareFindings } from "./dispositions.mjs";
+const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await tsImport("../src/audit-built-bundle-evidence.ts", import.meta.url);
 
 const SEV = {
   Critical: { c: "#b3261e", o: 0 },
@@ -138,7 +140,7 @@ function suggestedFixBlock(f) {
 function findingCard(f) {
   const s = bftb(f);
   const sc = SEV[f.severity]?.c ?? "#64748b";
-  return `<div class="finding" id="${findingAnchor(f.id)}" data-finding-id="${findingIdAttribute(f.id)}" tabindex="-1">
+  return `<article class="finding" id="${findingAnchor(f.id)}" data-finding-id="${findingIdAttribute(f.id)}" tabindex="-1">
     <div class="finding-head">
       <span class="fid">${esc(f.id)}</span>
       <span class="ftitle">${esc(f.title)}</span>
@@ -168,7 +170,7 @@ function findingCard(f) {
     ${f.okWhen || f.notOkWhen ? `<div class="crit"><div class="cu">When this is OK vs. not — confirm against your design:</div>
       ${f.okWhen ? `<div><span class="ok">✓ OK when</span> ${esc(f.okWhen)}</div>` : ""}
       ${f.notOkWhen ? `<div><span class="notok">✗ Not OK when</span> ${esc(f.notOkWhen)}</div>` : ""}</div>` : ""}
-  </div>`;
+  </article>`;
 }
 
 function dependencyMetadataSection(findings) {
@@ -540,8 +542,57 @@ function fixSection(h, findings) {
     ${downgradeTable}`;
 }
 
-export function buildHtml(data) {
+function reportBuiltBundle(data, validationContext) {
+  if (validationContext.expectedBuiltBundle !== undefined) return assertReadinessBuiltBundlePreservedV1(validationContext.expectedBuiltBundle, data.builtBundle, data.readiness);
+  if (Object.hasOwn(data, "builtBundle")) return validateReadinessBuiltBundleDocumentV1(data.builtBundle, data.readiness);
+  return assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "companion-absent" });
+}
+
+/** Compare the actual normal cards with separately held original candidate observations. */
+export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html) {
+  const errors = [];
+  const prepared = prepareFindings(findings);
+  const associations = reconcileReadinessBuiltBundleFindingsV1(original, prepared, readiness);
+  const cardsByOpening = new Map();
+  for (const match of html.matchAll(/(<article class="finding"[^>]*>)[\s\S]*?<\/article>/g)) {
+    const cards = cardsByOpening.get(match[1]) ?? [];
+    cards.push(match[0]);
+    cardsByOpening.set(match[1], cards);
+  }
+  const destinations = new Map();
+  for (const [marker] of html.matchAll(/data-finding-id="[^"]*"/g)) destinations.set(marker, (destinations.get(marker) ?? 0) + 1);
+  for (const association of associations) {
+    const finding = prepared[association.findingIndex];
+    const opening = `<article class="finding" id="${findingAnchor(finding.id)}" data-finding-id="${findingIdAttribute(finding.id)}" tabindex="-1">`;
+    const cards = cardsByOpening.get(opening) ?? [];
+    if (cards.length !== 1 || cards[0] !== findingCard(finding)) errors.push(`${finding.id}: original candidate must appear once as a complete unchanged normal finding card`);
+    // Check original observation leaves independently of findingCard's projection: a
+    // regression removing a field from that template must not also erase its oracle.
+    const card = cards[0] ?? "";
+    for (const [label, value] of [["Evidence", finding.evidence], ["Impact", finding.impact], ["Fix", finding.fix]]) {
+      const fields = [...card.matchAll(new RegExp(`<div class="kv"><b>${label}<\\/b> ([^<]*)<\\/div>`, "g"))];
+      if (fields.length !== 1 || fields[0][1] !== esc(value)) errors.push(`${finding.id}: original normal ${label.toLowerCase()} is not visible`);
+    }
+    const title = [...card.matchAll(/<span class="ftitle">([^<]*)<\/span>/g)];
+    const severity = /<span class="badge" style="background:[^"]*">([^<]*)<\/span>/.exec(card);
+    if (title.length !== 1 || title[0][1] !== esc(finding.title) || severity?.[1] !== esc(finding.severity)
+      || !card.includes(`<div class="finding-meta">${esc(finding.category)} · ${esc(finding.taxonomy)} · <code>${esc(finding.location)}</code> · <span class="status">${esc(finding.status)}</span>`)
+      || !card.includes(`<span class="vesc">V${finding.value}·E${finding.ease}·S${finding.safety}</span>`)
+      || !card.includes(`Scanner confidence: ${esc(finding.confidence)}.</div>`)) errors.push(`${finding.id}: original normal identity, severity, location or confidence is not visible`);
+    const marker = `data-finding-id="${findingIdAttribute(finding.id)}"`;
+    if (destinations.get(marker) !== 1) errors.push(`${finding.id}: duplicate or replaced normal finding destination`);
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+export function buildHtml(data, validationContext = {}) {
+  const builtBundle = reportBuiltBundle(data, validationContext);
+  const bundleHtml = builtBundleSection(builtBundle, data.readiness);
+  const readinessHtml = readinessSection(data.readiness);
+  const readinessComparisonHtml = readinessDiffSection(data.readinessDiff, data.readiness);
   const all = prepareFindings(data.findings).map((x) => ({ ...x, _bftb: bftb(x) }));
+  const bundleAssociations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, all, data.readiness);
+  const bundleIds = new Set(bundleAssociations.map((association) => all[association.findingIndex].id));
   const comparisonErrors = baselineIntegrityErrors(data.baseline, all);
   if (comparisonErrors.length) throw new Error(`Invalid baseline: ${comparisonErrors.join("; ")}`);
   const ledgerErrors = conservationIntegrityErrors(data.conservation, all);
@@ -569,6 +620,7 @@ export function buildHtml(data) {
   // Critical/High table stops being a plan, but a silently truncated one is worse.
   const { shown: action, withheldCount: actionWithheld } = capActionPlan(actionAll);
   const linkedIds = new Set([...top, ...action, ...reviewFlagged.filter((x) => !x.reviewFlagOnly)].map((x) => x.id));
+  for (const id of bundleIds) linkedIds.add(id);
   for (const row of data.fixHandoff?.rows ?? []) linkedIds.add(row.findingId);
   for (const x of all) x._linked = linkedIds.has(x.id);
   // Findings lead with the most critical (severity desc), then hotspot, then BFTB as the tiebreak.
@@ -678,6 +730,21 @@ export function buildHtml(data) {
   .pstat{text-align:center}
   .pnum{font-size:26px;font-weight:800;line-height:1}
   .plabel{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin-top:2px}
+  .readiness{margin-top:24px;overflow-wrap:anywhere}
+  .readiness h3{font-size:13px;margin:14px 0 6px}
+  .readiness h4{font-size:12px;margin:0 0 8px;break-after:avoid}
+  .readiness article{border:1px solid var(--line);border-left:3px solid #64748b;border-radius:6px;padding:10px 12px;margin:10px 0}
+  .readiness dl{margin:0}
+  .readiness-field{display:grid;grid-template-columns:minmax(0,31%) minmax(0,1fr);gap:8px;padding:3px 0;border-bottom:1px solid #f1f5f9;break-inside:avoid;font-size:10.5px}
+  .readiness-field dt{color:#475569;font-weight:600;text-transform:none}
+  .readiness-field dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+  .readiness-details{margin:12px 0}
+  .readiness-details>summary{font-weight:700;font-size:12px;cursor:pointer;break-after:avoid}
+  .readiness [data-readiness-summary]{background:#f8fafc;padding:6px;margin-bottom:8px}
+  .readiness [data-readiness-population="workspaceStageEdges"]{break-inside:avoid}
+  .readiness [data-readiness-accounting]{border-left-color:#2563eb}
+  .readiness-diff [data-readiness-diff-population]{break-inside:avoid}
+  .readiness-diff [data-readiness-diff-limits]{background:#f8fafc;padding:10px 12px}
   </style></head><body>
   <div class="cover-band"></div>
   <div class="page">
@@ -725,6 +792,9 @@ export function buildHtml(data) {
     ${data.coverage?.length ? coverageSection(data.coverage, m) : `<div class="kv"><b>Out of scope</b> ${esc(m.outOfScope)}</div>`}
     ${data.coverage?.length ? limitationsSection(data.coverage) : ""}
     ${residualScopeSection(data.residualScope)}
+    ${readinessComparisonHtml}
+    ${readinessHtml}
+    ${bundleHtml}
     ${conservationSection(data.conservation)}
     ${data.auditEvidence?.testQualityByScope?.length > 1
       ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(row.scope.workspace)} — ${esc(row.scope.tier)} / ${esc(row.scope.surface)}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
@@ -738,7 +808,8 @@ export function buildHtml(data) {
     ${data.baseline?.comparison && data.baseline?.resolved?.length ? resolvedSection(data.baseline.resolved) : ""}
     ${data.baseline?.unresolved?.length ? `<h2>Unresolved prior evidence (${data.baseline.unresolved.length})</h2>${data.baseline.unresolved.map((x) => `<div class="na"><b>${esc(x.id)}: ${esc(x.title)}</b> — ${esc(x.baselineReason)} <code>${esc(x.location)}</code></div>`).join("")}` : ""}
     ${reviewFlagged.length ? reviewFlagSection(reviewFlagged) : ""}
-    ${notApplicableSection(na)}
+    ${notApplicableSection(na.filter((finding) => !bundleIds.has(finding.id)))}
+    ${na.filter((finding) => bundleIds.has(finding.id)).map(findingCard).join("")}
     ${dependencyMetadataSection(all)}
     ${legalTermsSection(data)}
   </div>
@@ -759,6 +830,14 @@ export function buildHtml(data) {
   });
   </script></body></html>`;
   assertFindingNavigation(html);
+  const readinessCheck = reconcileReadinessHtml(data.readiness, html);
+  if (!readinessCheck.ok) throw new Error(`Invalid rendered readiness: ${readinessCheck.errors.join("; ")}`);
+  const readinessDiffCheck = reconcileReadinessDiffHtml(data.readinessDiff, data.readiness, html);
+  if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${readinessDiffCheck.errors.join("; ")}`);
+  const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html);
+  if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${bundleCheck.errors.join("; ")}`);
+  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html);
+  if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${candidateCheck.errors.join("; ")}`);
   return html;
 }
 
@@ -770,8 +849,8 @@ function sevRank(f) {
 // run the CLI (argv parsing, a real Chromium launch) as a side effect of importing the exports.
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 /** Rendering permits only its own Chromium process; remote assets and scripts cannot run. */
-export async function renderReport(data, { htmlPath, pdfPath, screenshotPath } = {}) {
-  const html = buildHtml(data);
+export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {} } = {}) {
+  const html = buildHtml(data, validationContext);
   if (htmlPath) fs.writeFileSync(htmlPath, html);
   if (!pdfPath && !screenshotPath) return;
   const browser = await chromium.launch();

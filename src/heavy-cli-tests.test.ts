@@ -31,7 +31,7 @@ describe("heavy CLI test sharding", () => {
     expect(shardHeavyTests(3)).toEqual(shardHeavyTests(3));
   });
 
-  it("gives run-audit a shard to ITSELF at the width CI uses", () => {
+  it("preserves run-audit isolation in the three-runner compatibility partition", () => {
     // The registry reserves a runner for run-audit. The retained hosted receipts and
     // current/stale status live with the planner; this test protects assignment, not duration.
     const shards = shardHeavyTests(3);
@@ -40,6 +40,16 @@ describe("heavy CLI test sharding", () => {
     expect(withRunAudit, "run-audit must retain its reserved shard").toEqual([
       "src/cli/run-audit.test.ts",
     ]);
+  });
+
+  it("gives the expanded inventory its own fourth lane without displacing run-audit", () => {
+    const shards = shardHeavyTests(4);
+    for (const file of ["src/cli/run-audit.test.ts", "src/cli/quick-scan-inventory.test.ts"]) {
+      expect(shards.find((shard) => shard.includes(file))).toEqual([file]);
+    }
+    expect(shards.flat().sort()).toEqual([...HEAVY_CLI_TESTS].sort());
+    expect(shards.every((shard) => shard.length > 0)).toBe(true);
+    expect(shardHeavyTests(4)).toEqual(shards);
   });
 
   it("rejects a nonsensical shard count rather than silently returning nothing", () => {

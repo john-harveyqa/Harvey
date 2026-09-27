@@ -4,8 +4,9 @@
 //   pnpm exec tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm]
 //       [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif]
 //       [--sbom-out sbom.json] [--meta meta.json]
+//       [--semgrep-registry-dir <restored-snapshot>]
 //       [--readiness-plan-out readiness-plan.json]
-//       [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json]
+//       [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install]
 //       [--artifacts-dir dir] [--supabase <project-ref>]... [--allow-target-install]
 //       [--schema <path>]... | [--schema <app-name>=<path>]...
 //
@@ -46,6 +47,10 @@
 // packages into the target via `npm install --no-save` (which runs the target's npm lifecycle
 // scripts). Default off — a real trust-boundary decision, so it must be explicit; without it a cold
 // client target degrades to the loud "re-run with --install" partial instead of installing silently.
+//
+// --readiness-allow-target-install: permits plan-bound readiness installation inside the
+// existing disposable containment. This flag cannot authorize M8's source installation.
+// Stage grants are still required; the flag itself supplies no stage authority.
 //
 // --artifacts-dir (#416): where the out-of-orchestrator passes leave their dated results artifact
 // (<module>.pass.json — see docs/design/audit-pass-artifacts.md). When a fresh, target-matching
@@ -94,6 +99,10 @@ import { assembleEngagementDocument, coverageLedger } from "../audit-report.js";
 import { beginFreshAuditContext, auditContextDigest } from "../audit-context.js";
 import { discoverReadinessPlan, serializeReadinessPlanV1, type ReadinessPlanV1 } from "../audit-readiness.js";
 import { bindReadinessPlanV1, type ReadinessPlanBindingV1 } from "../audit-readiness-authority.js";
+import { createReadinessArtifactsV1 } from "../audit-readiness-artifacts.js";
+import { assembleReadinessDelivery, createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryBindingsV1, type ReadinessDeliveryV1, type ReadinessRawPlanExportV1 } from "../audit-readiness-delivery.js";
+import { closeReadinessExecutionV1, createReadinessNotAssessedReceipt, createReadinessReceiptContext, prepareReadinessPlanExportV1 } from "../audit-readiness-receipts.js";
+import { readinessConservationLedger } from "../readiness-conservation.js";
 import {
   assertDistinctArtifactDestinations,
   captureReadinessAuthorization,
@@ -122,6 +131,7 @@ import { isGitRepoRoot } from "../scan/secrets.js";
 import { enrichFindingsCwe } from "../cwe-map.js";
 import { toSarif } from "../sarif.js";
 import { buildSbom } from "../sbom.js";
+import { loadValidatedSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import { type Finding, type FindingsDocument, type ReportMeta, validateFindings } from "../findings.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 
@@ -161,6 +171,7 @@ const readinessPlanOut = flagValue("--readiness-plan-out");
 const readinessExecuteOut = flagValue("--readiness-execute-out");
 const readinessValidationOut = readinessExecuteOut ? `${readinessExecuteOut}.validation.json` : undefined;
 const readinessAuthorizations = flagValue("--readiness-authorizations");
+const readinessAllowTargetInstall = args.includes("--readiness-allow-target-install");
 const artifactsDir = flagValue("--artifacts-dir");
 const requestedArtifactDestinations: RequestedArtifactDestination[] = [
   ...(findingsOut ? [{ flag: "--findings-out", path: findingsOut }] : []),
@@ -237,7 +248,7 @@ supabaseRefsArg.forEach((ref, i) => {
 });
 
 if (!targetArg) {
-  console.error("usage: pnpm exec tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm] [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif] [--sbom-out sbom.json] [--readiness-plan-out readiness-plan.json] [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json] [--meta meta.json] [--artifacts-dir dir] [--supabase <project-ref>] [--schema <path> | --schema <app-name>=<path>] [--allow-target-install] [--baseline prior-findings.json]");
+  console.error("usage: pnpm exec tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm] [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif] [--sbom-out sbom.json] [--readiness-plan-out readiness-plan.json] [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install] [--meta meta.json] [--artifacts-dir dir] [--supabase <project-ref>] [--schema <path> | --schema <app-name>=<path>] [--allow-target-install] [--baseline prior-findings.json]");
   process.exit(2);
 }
 
@@ -249,16 +260,38 @@ if (baselinePath && !findingsOut) {
 }
 
 const targetDir = resolve(targetArg);
+const registryFlags = args.filter((value) => value === "--semgrep-registry-dir" || value.startsWith("--semgrep-registry-dir="));
+if (registryFlags.length > 1 || registryFlags.some((value) => value !== "--semgrep-registry-dir")) {
+  console.error("--semgrep-registry-dir requires one explicit snapshot directory as a separate argument.");
+  process.exit(2);
+}
 
 // The assembly branch is before discovery, probing and execution. Tier flags authorize fresh
 // execution; importing existing evidence never needs them and refuses them to avoid ambiguity.
 if (assembleDir) {
-  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations"].filter((flag) => args.includes(flag));
+  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir"].filter((flag) => args.includes(flag));
   if (incompatible.length) { console.error(`--assemble cannot be combined with execution/discovery flags: ${incompatible.join(", ")}`); process.exit(2); }
   try {
-    await deliverAuditReplay({ target: targetDir, bundle: resolve(assembleDir), findingsOut, coverageOut: outPath, sarifOut, sbomOut, htmlOut, pdfOut, metaPath, baselinePath, conservationOut: flagValue("--conservation-out"), configPath: flagValue("--replay-config") });
+    await deliverAuditReplay({ target: targetDir, bundle: resolve(assembleDir), findingsOut, coverageOut: outPath, sarifOut, sbomOut, htmlOut, pdfOut, metaPath, baselinePath, conservationOut: flagValue("--conservation-out"), configPath: flagValue("--replay-config"), manifestSha256: flagValue("--replay-manifest-sha256") });
   } catch (error) { console.error(`ASSEMBLY FAIL — ${error instanceof Error ? error.message : String(error)}`); process.exit(1); }
   process.exit(0);
+}
+let semgrepRegistry: ValidatedSemgrepRegistryInput | undefined;
+if (registryFlags.length) {
+  const registryDir = flagValue("--semgrep-registry-dir");
+  if (!registryDir || registryDir.startsWith("--")) {
+    console.error("--semgrep-registry-dir requires one explicit snapshot directory.");
+    process.exit(2);
+  }
+  try { semgrepRegistry = loadValidatedSemgrepRegistryInput(registryDir); }
+  catch (error) {
+    console.error("--semgrep-registry-dir refused: " + (error instanceof Error ? error.message : String(error)));
+    process.exit(2);
+  }
+}
+if (readinessAllowTargetInstall && !readinessExecuteOut) {
+  console.error("--readiness-allow-target-install requires --readiness-execute-out and the existing plan-bound stage grants.");
+  process.exit(2);
 }
 if (htmlOut || pdfOut) { console.error("--html-out/--pdf-out require --assemble; retain fresh evidence with --retain-artifacts first"); process.exit(2); }
 if (retainDir && artifactsDir) {
@@ -271,7 +304,7 @@ if (retainDir && artifactsDir) {
 // enumerates one app and the tiers behave exactly as before (no per-instance rows).
 let readinessSource: SourceSentinelV1 | undefined;
 let readinessSetupFailed = Boolean(readinessAuthorizations && !readinessExecuteOut);
-if (readinessExecuteOut) {
+if (readinessPlanOut || readinessExecuteOut) {
   try { readinessSource = await captureSourceSentinel(targetDir); }
   catch { readinessSetupFailed = true; }
 }
@@ -306,10 +339,10 @@ const env: EngagementEnv = {
 // A coverage-only run (no findings-consuming export) keeps its prior behaviour and never asks the
 // module CLIs for their --out artifacts.
 const captureDir = findingsOut || sarifOut || retainDir ? mkdtempSync(join(tmpdir(), "harvey-audit-")) : undefined;
-const replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schemaHint: schemaHint ?? null, schemaHints, apps: appList, supabaseRefs: supabaseRefsArg, allowTargetInstall: args.includes("--allow-target-install"), runtime: { node: process.version, platform: process.platform, arch: process.arch }, environmentSha256: createHash("sha256").update(JSON.stringify(Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)))).digest("hex") }) : undefined;
+const replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schemaHint: schemaHint ?? null, schemaHints, apps: appList, supabaseRefs: supabaseRefsArg, allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch }, environmentSha256: createHash("sha256").update(JSON.stringify(Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)))).digest("hex") }) : undefined;
 const freshCapture = captureDir ? beginFreshAuditContext({
   target: targetDir,
-  configuration: { ...env, schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
+  configuration: { ...env, schemaHint: schemaHint ? auditContextDigest(resolve(schemaHint)) : null, schemaHints: Object.fromEntries(Object.entries(schemaHints).map(([name, path]) => [name, auditContextDigest(resolve(path))])), apps: appList.map((app) => ({ name: app.name, path: auditContextDigest(app.path) })), supabaseRefs: supabaseRefsArg.map((ref) => auditContextDigest(ref)), allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch } },
   inputs: [...(schemaHint ? [{ role: "schema", path: schemaHint }] : []), ...Object.entries(schemaHints).map(([name, path]) => ({ role: `schema:${name}`, path })), ...(artifactsDir ? [{ role: "historical pass artifacts", path: artifactsDir, historical: true }] : [])],
   retainedBinding: replayBinding,
 }) : undefined;
@@ -389,6 +422,7 @@ function retainedCommandArtifacts(receipts: readonly CommandExecutionReceipt[]):
 const ctx: RunContext = {
   targetDir,
   env,
+  ...(semgrepRegistry ? { semgrepRegistry } : {}),
   exec: async (command, argv, options) => {
     const launchCwd = resolve(options?.cwd ?? process.cwd());
     const launchEnvironment = Object.fromEntries(Object.entries({ ...process.env, ...options?.env }).filter((entry): entry is [string, string] => entry[1] !== undefined));
@@ -483,7 +517,42 @@ const { recorded, failures, findings, findingsByModule, hotspots, dataMap, testQ
 const auditContext = freshCapture?.finish(producerExecutionReceipts);
 let readinessExecutionJson: string | undefined;
 let readinessValidationJson: string | undefined;
+let readinessArtifactBindings: ReadinessDeliveryBindingsV1 | undefined;
+let readinessRawPlanExport: ReadinessRawPlanExportV1 | undefined;
 let readinessExecutionFailed = false;
+let readinessDelivery: ReadinessDeliveryV1 = createReadinessDisclosureV1(readinessPlanOut || readinessExecuteOut || readinessAuthorizations ? "execution-evidence-unavailable" : "not-requested");
+
+function retainReadinessResult(result: ReturnType<typeof discloseReadinessSetupFailure>, binding: ReadinessPlanBindingV1): void {
+  readinessExecutionJson = result.json;
+  readinessValidationJson = result.descriptorJson;
+  readinessArtifactBindings = {
+    descriptorSha256: result.descriptorSha256, executionSha256: result.executionSha256,
+    originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256,
+    ...(binding.source.git.status === "present" ? { sourceGitHead: binding.source.git.head } : {}),
+  };
+  readinessRawPlanExport = result.planExport.status === "ready" ? { status: "ready" } : result.planExport;
+  readinessPlanExportWithheld = Boolean(readinessPlanOut) && result.planExport.status === "withheld";
+  if (result.planExport.status === "ready") {
+    readinessPlanJson = result.planExport.json;
+  }
+}
+
+// A discovery-only request uses the existing not-run receipt producer. It creates neither a
+// disposable target nor a process and cannot confer execution permission through the descriptor.
+if (readinessPlanOut && !readinessExecuteOut && !readinessAuthorizations && readinessPlan && readinessBinding) {
+  try {
+    const evidence = createReadinessReceiptContext(readinessPlan, { approvedEnvNames: [], environment: {} });
+    const receipts = readinessPlan.stages.map((stage) => createReadinessNotAssessedReceipt(evidence, stage.id, {
+      reasonCode: "execution-not-requested",
+      reason: "Readiness discovery was requested; this stage was not executed because readiness execution was not requested.",
+      provenance: ["run-audit --readiness-plan-out without --readiness-execute-out"],
+      falsifier: "Explicitly request readiness execution with the required plan-bound stage authorizations.",
+    }));
+    const execution = closeReadinessExecutionV1(evidence, { binding: readinessBinding, receipts, cleanup: { status: "not-required", root: null, reason: "Readiness discovery created no disposable target or process." } });
+    const pair = createReadinessArtifactsV1(evidence, { binding: readinessBinding, execution });
+    retainReadinessResult({ execution: pair.execution, json: pair.executionJson, descriptorJson: pair.descriptorJson, descriptorSha256: pair.descriptorSha256, executionSha256: pair.executionSha256, planExport: prepareReadinessPlanExportV1(evidence) }, readinessBinding);
+  } catch { readinessSetupFailed = true; }
+}
 if (readinessExecuteOut && readinessPlan && readinessBinding) {
   let authorization: ReturnType<typeof parseReadinessAuthorizations> | undefined;
   try {
@@ -501,8 +570,7 @@ if (readinessExecuteOut && readinessPlan && readinessBinding) {
           capturedReadinessAuthorization.redactionNames.length > 0
             ? { names: capturedReadinessAuthorization.redactionNames, environment: process.env }
             : undefined);
-        readinessExecutionJson = result.json;
-        readinessValidationJson = result.descriptorJson;
+        retainReadinessResult(result, readinessBinding);
       } catch {
         // Known-value collisions in preserved identities require refusal. Withhold
         // readiness artifacts and let their delivery checks fail after M1–M10 finish.
@@ -514,21 +582,30 @@ if (readinessExecuteOut && readinessPlan && readinessBinding) {
     try {
       const result = await executeBoundReadinessPlan({
         sourceRoot: targetDir, plan: readinessPlan, binding: readinessBinding,
-        allowTargetInstall: args.includes("--allow-target-install"), environment: process.env,
+        allowTargetInstall: readinessAllowTargetInstall || args.includes("--allow-target-install"), environment: process.env,
         ...authorization,
       });
-      readinessExecutionJson = result.json;
-      readinessValidationJson = result.descriptorJson;
-      if (result.planExport.status === "ready") {
-        readinessPlanJson = result.planExport.json;
-        readinessPlanExportWithheld = false;
-      }
+      retainReadinessResult(result, readinessBinding);
       readinessExecutionFailed = result.execution.status === "failed";
     } catch {
       // Execution may have begun. The delivery gate exposes the missing receipt rather than
       // substituting a zero-work cleanup or a fabricated process outcome.
       readinessExecutionFailed = true;
     }
+  }
+}
+if (readinessExecutionJson && readinessValidationJson && readinessArtifactBindings) {
+  try {
+    readinessDelivery = assembleReadinessDelivery({
+      artifacts: { descriptorJson: readinessValidationJson, executionJson: readinessExecutionJson },
+      bindings: readinessArtifactBindings,
+      ...(readinessRawPlanExport ? { rawPlanExport: readinessRawPlanExport } : {}),
+    });
+  } catch {
+    readinessDelivery = createReadinessDisclosureV1("integrity-refused");
+    readinessExecutionFailed = true;
+    readinessExecutionJson = undefined;
+    readinessValidationJson = undefined;
   }
 }
 if (retainDir && auditContext) {
@@ -576,7 +653,7 @@ let exportDocument: FindingsDocument | undefined;
 
 if (findingsOut || sarifOut) {
   const meta: ReportMeta = metaPath ? (JSON.parse(readFileSync(metaPath, "utf8")) as ReportMeta) : placeholderMeta(targetDir);
-  let doc = assembleEngagementDocument(recorded, env, findings, meta, hotspots, dataMap, testQuality, auditContext);
+  let doc = assembleEngagementDocument(recorded, env, findings, meta, hotspots, dataMap, testQuality, auditContext, readinessDelivery);
 
   // #1096 invariant (1): every finding the probes produced is delivered, or the pipeline says why.
   // Asserted here, on the real engagement path, because that is where a loss reaches a client — the
@@ -614,6 +691,23 @@ if (findingsOut || sarifOut) {
       process.exit(1);
     }
     console.log(`\nBaseline diff vs ${baselinePath}: ${doc.baseline?.counts.resolved} resolved, ${doc.baseline?.counts.persistent} matched observations, ${doc.baseline?.counts.new} new; comparison ${doc.baseline?.comparison?.kind}, ${doc.baseline?.comparison?.denominators.unresolvedCurrent} current unresolved`);
+  }
+
+  // Compare against this run's retained producer output after every document transformation.
+  // A missing optional legacy field is valid historically, but cannot erase a fresh attachment.
+  try {
+    const carried = validateReadinessDeliveryV1(doc.readiness, readinessDelivery.state === "available" ? readinessDelivery.bindings : undefined);
+    if (readinessDelivery.state === "available" && carried.state === "available") {
+      const readinessLedger = readinessConservationLedger(readinessDelivery.populations, carried.populations);
+      if (!readinessLedger.ok) throw new Error("Readiness population conservation failed.");
+      console.log(`\nREADINESS LEDGER PASS — ${carried.unitsExamined.workspaces} workspace(s), ${carried.unitsExamined.uniqueStages} unique stage(s), ${carried.unitsExamined.workspaceStageEdges} workspace-stage edge(s), ${carried.unitsExamined.receiptOccurrences} receipt occurrence(s), ${carried.unitsExamined.artifactReferences} artifact reference(s).`);
+    }
+    if (JSON.stringify(carried) !== JSON.stringify(readinessDelivery)) throw new Error("Readiness producer evidence changed during delivery.");
+  } catch {
+    // Preserve the independent M1–M10 deliverable, but never let readiness loss finish green.
+    doc.readiness = createReadinessDisclosureV1("integrity-refused");
+    readinessExecutionFailed = true;
+    console.error("\nREADINESS DELIVERY FAIL — source-bound readiness evidence was lost or altered during engagement assembly; its outcomes are withheld.");
   }
 
   // An assembled document that fails the report schema is not a deliverable in ANY format, so this
@@ -654,7 +748,7 @@ if (sarifOut) {
   // document carries (module names filled in, and a module that was never accounted for at all
   // still gets a row), so the two exports of one run cannot disagree about what ran.
   const ledger = coverageLedger(recorded, env);
-  const sarif = toSarif(exportFindings, { coverage: ledger }, { baseUri: targetDir, auditContext: exportDocument?.auditContext, baseline: exportDocument?.baseline, conservation: exportDocument?.conservation });
+  const sarif = toSarif(exportFindings, { coverage: ledger }, { baseUri: targetDir, auditContext: exportDocument?.auditContext, baseline: exportDocument?.baseline, conservation: exportDocument?.conservation, readiness: exportDocument?.readiness ?? readinessDelivery, readinessDiff: exportDocument?.readinessDiff });
   const sarifWritten = writeRequestedArtifact("--sarif-out", sarifOut, `${JSON.stringify(sarif, null, 2)}\n`);
   const gaps = ledger.filter((r) => r.status !== "ran").length;
   // #1061: the result count is printed AGAINST the count the probes captured, so the next time an
@@ -683,8 +777,11 @@ if (retainDir && replayBinding) {
   const retainedSbom = sbomOut ?? join(captureDir!, "sbom.json");
   if (!sbomOut) writeFileSync(retainedSbom, `${JSON.stringify(buildSbom(targetDir, { targetName: basename(targetDir) }).bom, null, 2)}\n`);
   const retainedMeta = metaPath ? JSON.parse(readFileSync(metaPath, "utf8")) as ReportMeta : placeholderMeta(targetDir);
-  const path = writeAuditReplayBundle(resolve(retainDir), { binding: replayBinding, scopes: retainedPasses.map((pass) => pass.scope), passes: retainedPasses, sbomPath: retainedSbom, meta: { ...retainedMeta, auditContext } });
+  const retainedReadiness = validateReadinessDeliveryV1(exportDocument?.readiness ?? readinessDelivery, readinessDelivery.state === "available" ? readinessArtifactBindings : undefined);
+  if (retainedReadiness.state === "not-assessed" && retainedReadiness.reasonCode === "integrity-refused") { console.error("RETENTION FAIL — readiness integrity refusal cannot become reusable evidence"); process.exit(1); }
+  const path = writeAuditReplayBundle(resolve(retainDir), { readiness: { carrierJson: `${JSON.stringify(retainedReadiness, null, 2)}\n`, ...(retainedReadiness.state === "available" ? { bindings: readinessArtifactBindings } : {}) }, binding: replayBinding, scopes: retainedPasses.map((pass) => pass.scope), passes: retainedPasses, sbomPath: retainedSbom, meta: { ...retainedMeta, auditContext } });
   console.log(`Bound module evidence retained → ${path}`);
+  console.log(`Replay manifest byte SHA-256: ${createHash("sha256").update(readFileSync(path)).digest("hex")}. Supply --replay-manifest-sha256 with --assemble to bind the original whole carrier and manifest. This proves byte consistency, not execution authenticity.`);
 }
 
 // Write readiness only after M1–M10 have finished. The operator may intentionally put this JSON

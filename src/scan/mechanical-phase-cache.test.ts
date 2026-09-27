@@ -18,6 +18,7 @@ import {
   type MechanicalPhase,
   type MechanicalPhaseCacheOptions,
   type MechanicalPhaseRecord,
+  type MechanicalPhaseValue,
   type MechanicalExaminedUnitIdentity,
   type MechanicalProducerNotAssessed,
   type MechanicalProducerRecord,
@@ -70,7 +71,7 @@ const finding = (id: string): Finding => ({
 
 interface MutableReceiptArtifact {
   findings: Finding[];
-  scope: { unitsExamined: number; description: string };
+  scope: MechanicalPhaseValue["scope"];
   producers: (Partial<MechanicalProducerRecord> & {
     unitsExamined: number;
     examinedUnitIdentities?: MechanicalExaminedUnitIdentity[];
@@ -136,6 +137,99 @@ describe("content-addressed mechanical phase cache (#1864)", () => {
       status: "not-assessed",
       notAssessed: notAssessedReceipt(),
     })],
+  });
+
+  const zeroPhaseValue = (): MechanicalPhaseValue => {
+    const value = notAssessedValue();
+    const receipt = value.producers[0]!.notAssessed!;
+    receipt.inventory = {
+      broadUnits: 0,
+      selectedUnits: 0,
+      pathSetDigest: createHash("sha256").update("[]").digest("hex"),
+      scope: "Complete admitted target inventory after configured source exclusions.",
+    };
+    return {
+      ...value,
+      scope: {
+        unitsExamined: 0,
+        description: "No admitted source or selected producer units in this phase.",
+        notAssessed: {
+          reason: "Configured source exclusions left no admitted input for this phase.",
+          provenance: "Measured target inventory and exact empty producer-selected identities.",
+          falsifier: "Admit an applicable target input and rerun the phase to record examined identities.",
+        },
+      },
+    };
+  };
+
+  it.each(["read-write", "verify"] as const)("never seeds a typed zero-population phase in %s mode", async (mode) => {
+    const cache = options({ mode });
+    const execute = vi.fn(zeroPhaseValue);
+    const cold = await executeMechanicalPhase("structural-ast", cache, execute);
+    const repeated = await executeMechanicalPhase("structural-ast", cache, execute);
+    expect([cold.cache, repeated.cache]).toEqual(["non-cacheable", "non-cacheable"]);
+    expect(cold.scope).toEqual(zeroPhaseValue().scope);
+    expect(cold.producers?.[0]).toMatchObject({ status: "not-assessed", unitsExamined: 0, examinedUnitIdentities: [] });
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(existsSync(join(cache.dir, "structural-ast"))).toBe(false);
+  });
+
+  it.each(["read-write", "verify"] as const)("bypasses a prior positive artifact before lookup for zero admitted input in %s mode", async (mode) => {
+    const cache = options();
+    const seeded = await executeMechanicalPhase("structural-ast", cache, producerValue);
+    const artifactPath = join(cache.dir, "structural-ast", `${seeded.key}.json`);
+    const before = readFileSync(artifactPath);
+    const execute = vi.fn(zeroPhaseValue);
+    const zero = await executeMechanicalPhase("structural-ast", { ...cache, mode }, execute, { inputUnits: 0 });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(zero).toMatchObject({ cache: "non-cacheable", scope: { unitsExamined: 0 } });
+    expect(zero.producers?.[0]?.status).toBe("not-assessed");
+    expect(readFileSync(artifactPath)).toEqual(before);
+  });
+
+  it.each([-1, 0.5, Number.NaN])("rejects invalid input admission %s before producer execution", async (inputUnits) => {
+    const execute = vi.fn(zeroPhaseValue);
+    await expect(executeMechanicalPhase("structural-ast", options(), execute, { inputUnits })).rejects.toThrow("input population must be a non-negative integer");
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("rejects a synthetic positive scope after zero-input admission", async () => {
+    const value = zeroPhaseValue();
+    value.scope = { unitsExamined: 1, description: "A fabricated one-unit phase scope with no examined identity." };
+    await expect(executeMechanicalPhase("structural-ast", options(), () => value, { inputUnits: 0 })).rejects.toThrow("empty input scope must equal the exact producer-selected unit population");
+  });
+
+  it("rejects malformed or contradictory zero-phase scope receipts", async () => {
+    const corruptions: readonly [string, (value: MechanicalPhaseValue) => void, RegExp][] = [
+      ["negative count", (value) => { value.scope.unitsExamined = -1; }, /phase examined scope must be a non-negative integer/],
+      ["fractional count", (value) => { value.scope.unitsExamined = 0.5; }, /phase examined scope must be a non-negative integer/],
+      ["missing reason", (value) => { delete value.scope.notAssessed; }, /complete typed not-assessed/],
+      ["incomplete provenance", (value) => { value.scope.notAssessed!.provenance = "unknown"; }, /complete typed not-assessed/],
+      ["unknown metadata", (value) => { Object.assign(value.scope.notAssessed!, { status: "ran" }); }, /complete typed not-assessed/],
+      ["positive count with not-assessed reason", (value) => { value.scope.unitsExamined = 1; }, /only valid for zero examined units/],
+      ["missing producer evidence", (value) => { value.producers = []; }, /zero examined identities from every/],
+      ["examined producer work", (value) => { value.producers = producerValue().producers; }, /zero examined identities from every/],
+    ];
+    for (const [name, mutate, reason] of corruptions) {
+      const value = zeroPhaseValue();
+      mutate(value);
+      await expect(executeMechanicalPhase("structural-ast", undefined, () => value), name).rejects.toThrow(reason);
+    }
+  });
+
+  it("rejects a checksum-valid positive cache artifact carrying a typed zero-population reason", async () => {
+    const events: string[] = [];
+    const cache = options({ onEvent: (message) => events.push(message) });
+    const cold = await executeMechanicalPhase("structural-ast", cache, producerValue);
+    const artifactPath = join(cache.dir, "structural-ast", `${cold.key}.json`);
+    const artifact = JSON.parse(readFileSync(artifactPath, "utf8")) as MutableReceiptArtifact;
+    artifact.scope.notAssessed = zeroPhaseValue().scope.notAssessed;
+    artifact.payloadDigest = mechanicalPhasePayloadDigest({ findings: artifact.findings, scope: artifact.scope, producers: artifact.producers as MechanicalProducerRecord[] });
+    writeFileSync(artifactPath, JSON.stringify(artifact));
+    const execute = vi.fn(producerValue);
+    expect((await executeMechanicalPhase("structural-ast", cache, execute)).cache).toBe("miss");
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(events.some((event) => event.includes("typed not-assessed phase scope is only valid for zero examined units"))).toBe(true);
   });
 
   it("returns byte-equivalent normalized findings and examined scope on a real cold then warm large-fixture path", async () => {
@@ -255,10 +349,34 @@ describe("content-addressed mechanical phase cache (#1864)", () => {
     ]);
   });
 
+  it("accepts a disclosed empty broad inventory without claiming an examined unit", () => {
+    const input = notAssessedValue().producers[0]!;
+    input.notAssessed!.inventory = {
+      broadUnits: 0,
+      selectedUnits: 0,
+      pathSetDigest: createHash("sha256").update("[]").digest("hex"),
+      scope: "Complete admitted target inventory after configured source exclusions.",
+    };
+    const producer = createMechanicalProducerRecord(input);
+    expect(producer).toMatchObject({
+      status: "not-assessed",
+      unitsExamined: 0,
+      examinedUnitIdentities: [],
+      findings: 1,
+      notAssessed: { inventory: { broadUnits: 0, selectedUnits: 0 } },
+    });
+    expect(() => createMechanicalProducerRecord({ ...input, findings: 0 })).toThrow("client-visible disclosure finding");
+    expect(() => createMechanicalProducerRecord({ ...input, notAssessed: undefined })).toThrow("missing its typed reason receipt");
+    expect(() => createMechanicalProducerRecord({ ...input, status: "partial" })).toThrow("empty not-assessed inventory must retain zero selected and examined units");
+  });
+
   it("rejects checksum-valid cache artifacts that erase or corrupt the typed NotAssessed reason contract", async () => {
     const corruptions: readonly [string, (producer: Partial<MechanicalProducerRecord>) => void, RegExp][] = [
       ["missing", (producer) => { delete producer.notAssessed; }, /missing its typed reason receipt/],
-      ["empty broad population", (producer) => { producer.notAssessed!.inventory.broadUnits = 0; }, /broad inventory must be non-empty/],
+      ["negative broad population", (producer) => { producer.notAssessed!.inventory.broadUnits = -1; }, /broad inventory must be a non-negative integer/],
+      ["fractional broad population", (producer) => { producer.notAssessed!.inventory.broadUnits = 0.5; }, /broad inventory must be a non-negative integer/],
+      ["empty broad population with a nonempty digest", (producer) => { producer.notAssessed!.inventory.broadUnits = 0; }, /canonical empty path-set digest/],
+      ["positive broad population with an empty digest", (producer) => { producer.notAssessed!.inventory.pathSetDigest = createHash("sha256").update("[]").digest("hex"); }, /positive not-assessed inventory cannot carry the canonical empty path-set digest/],
       ["selected work claimed", (producer) => { (producer.notAssessed!.inventory as { selectedUnits: number }).selectedUnits = 1; }, /selected inventory must equal examined units/],
       ["local path instead of digest", (producer) => { producer.notAssessed!.inventory.pathSetDigest = "/private/tmp/checkout"; }, /path-set digest is malformed/],
     ];

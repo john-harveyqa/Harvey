@@ -7,6 +7,7 @@
 // reimplement any scanner — a probe shells out to the same `pnpm <script>` an operator runs by hand
 // and reports what happened.
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
@@ -26,6 +27,8 @@ import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deploy
 import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQualityFromArtifact } from "./mutation-scan.js";
 import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
+import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
+import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 
 const impl = (
   file: string,
@@ -590,14 +593,29 @@ const populationGap = (receipt: SourcePopulationReceipt): string | undefined => 
     : undefined;
 };
 
-// quick-scan's free report prints the #1044 codebase-size line to stdout — "4,778 lines of
-// application code across 400 file(s)". #1109 MEASURED 2026-07-26 (`pnpm quick-scan --dir
-// targets/calibration`): that line IS the M1 probe's unit count, so the recorded blocker "quick-scan
-// prints no unit count this probe can read" was false. The probe passes --findings-out, never --out,
-// so the report body always lands on the stdout ctx.exec returns.
-const applicationFilesMeasured = (output: string): number | undefined => {
-  const m = output.match(/lines of application code across ([\d,]+) file\(s\)/);
-  return m ? Number(m[1]!.replace(/,/g, "")) : undefined;
+// Pricing discovery precedes Git membership; M1 reads its own mechanical context receipt.
+const m1SourceAssessment = (output: string): { population: MechanicalSourcePopulation; gap?: string } | undefined => {
+  try {
+    const report = JSON.parse(output) as { m1SourcePopulation?: MechanicalSourcePopulation; m1AssessmentGap?: unknown };
+    const population = report.m1SourcePopulation;
+    const emptyDigest = createHash("sha256").update("[]").digest("hex");
+    const keysAre = (value: object, keys: string[]) => Object.keys(value).sort().join("\0") === keys.sort().join("\0");
+    const validCount = (row: MechanicalSourcePopulation["admitted"] | undefined) => row
+      && typeof row === "object" && keysAre(row, ["files", "pathsSha256"])
+      && Number.isSafeInteger(row.files) && row.files >= 0
+      && typeof row.pathsSha256 === "string" && /^[a-f0-9]{64}$/.test(row.pathsSha256)
+      && (row.files === 0 ? row.pathsSha256 === emptyDigest : row.pathsSha256 !== emptyDigest);
+    if (!population || population.schema !== 1 || population.namespace !== "mechanical-context/target-relative-posix-paths/v1"
+      || !keysAre(population, ["schema", "namespace", "admitted", "productJsTs", "provenance", "falsifier"])
+      || !validCount(population.admitted) || !validCount(population.productJsTs)
+      || population.productJsTs.files > population.admitted.files
+      || ((population.productJsTs.files === population.admitted.files) !== (population.productJsTs.pathsSha256 === population.admitted.pathsSha256))
+      || typeof population.provenance !== "string" || !population.provenance.trim()
+      || typeof population.falsifier !== "string" || !population.falsifier.trim()) return undefined;
+    return { population, ...(typeof report.m1AssessmentGap === "string" && report.m1AssessmentGap.trim() ? { gap: report.m1AssessmentGap } : {}) };
+  } catch {
+    return undefined;
+  }
 };
 
 // pii-classify prints "Scanned N columns. PII-bearing columns: H across T tables." to stdout on both
@@ -687,28 +705,35 @@ const m1: ModuleRunner = {
   producers: [...M1_AUDIT_PRODUCERS, typedNotAssessed("M1", "m1")],
   run: async (ctx): Promise<ProbeResult> => {
     const outPath = captureOut(ctx, "M1");
-    const command = `pnpm quick-scan --dir ${ctx.targetDir}`;
-    const { ok, output } = await ctx.exec("pnpm", ["quick-scan", "--dir", ctx.targetDir, ...(outPath ? ["--findings-out", outPath] : [])]);
-    if (!ok) return { kind: "not-assessed", reason: `pnpm quick-scan exited non-zero: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command };
-    // #1109: the file count is the evidence a scan happened, the same rule M9 applies to
-    // detect-static's product-source count. quick-scan exits 0 over a directory with no application
-    // code, and without this a 0-file mechanical tier reported the same reassuring partial as a
-    // 400-file one.
-    const filesMeasured = applicationFilesMeasured(output);
-    if (!filesMeasured) {
-      return {
-        kind: "not-assessed",
-        reason: `quick-scan measured ${filesMeasured === 0 ? "0 application source files" : "no application source files (the codebase-size line was absent from its report)"} under ${ctx.targetDir} — the mechanical tier had nothing to scan (#1065/#1109): ${trimOut(output)}`,
-        provenance: "MEASURED",
-        falsifier: `${command} — a non-zero "lines of application code across N file(s)" count on that report makes this reason false`,
-      };
+    if (ctx.semgrepRegistry) {
+      if (ctx.semgrepRegistry.source.kind !== "restored-directory") throw new Error("M1 requires a restored Semgrep registry directory for its child invocation");
+      bindSemgrepRegistryInput(ctx.semgrepRegistry, undefined);
     }
-    // #1556: which of M1's out-of-orchestrator tiers this target's ARCHITECTURE can run at all.
-    const tierScope = m1TierScope((ctx.detectOrm ?? detectOrm)(ctx.targetDir));
+    const registryArgs = ctx.semgrepRegistry
+      ? ["--semgrep-registry-dir", ctx.semgrepRegistry.directory, "--semgrep-registry-identity", ctx.semgrepRegistry.identity]
+      : [];
+    const command = `pnpm --silent quick-scan --dir ${ctx.targetDir} --json${registryArgs.length ? " " + registryArgs.map((value) => JSON.stringify(value)).join(" ") : ""}`;
+    const { ok, output } = await ctx.exec("pnpm", ["--silent", "quick-scan", "--dir", ctx.targetDir, "--json", ...registryArgs, ...(outPath ? ["--findings-out", outPath] : [])]);
+    if (!ok) return { kind: "not-assessed", reason: `pnpm quick-scan exited non-zero: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command };
     const mechanical = [
       ...briefProvenanceFinding(ctx.targetDir),
       ...readCaptured(ctx, outPath).filter((f) => !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix)) && f.id !== "M1-SFC-00"),
     ];
+    const assessment = m1SourceAssessment(output);
+    const filesMeasured = assessment?.population.productJsTs.files;
+    if (!filesMeasured || assessment?.gap) {
+      return {
+        kind: "not-assessed",
+        reason: assessment?.gap ?? (assessment
+          ? `quick-scan admitted 0 application source files for M1 under ${ctx.targetDir}. Independently assessed mechanical findings are retained, but do not establish product-source coverage. Provenance: ${assessment.population.provenance} Namespace: ${assessment.population.namespace}; admitted ${assessment.population.admitted.files} file(s), paths SHA-256 ${assessment.population.admitted.pathsSha256}; product JS/TS ${assessment.population.productJsTs.files} file(s), paths SHA-256 ${assessment.population.productJsTs.pathsSha256}.`
+          : `quick-scan supplied no valid mechanical source-population receipt under ${ctx.targetDir}. A pricing file count or legacy grade does not prove that M1 admitted source; independently captured mechanical findings are retained.`),
+        provenance: "MEASURED",
+        falsifier: assessment?.population.falsifier ?? `${command} — a valid mechanical source-population receipt with nonzero admitted product JS/TS files makes this reason false`,
+        findings: mechanical,
+      };
+    }
+    // #1556: which of M1's out-of-orchestrator tiers this target's ARCHITECTURE can run at all.
+    const tierScope = m1TierScope((ctx.detectOrm ?? detectOrm)(ctx.targetDir));
     // #416: a fresh semantic/live pass artifact is the evidence #311 said `ran` needs. With it, the
     // flagship LLM/live work is proven (and its triage findings flow into the deliverable); without
     // it, M1 stays honestly partial on the mechanical tier alone.

@@ -156,10 +156,15 @@ for (const [name, confirmed, pending, inventory, historical, total] of [["ATC", 
     const controlDir = join(targetDir, "population-controls", control);
     mkdirSync(controlDir, { recursive: true });
     const source = control === "restored" ? rendererSource : rendererSource.replace(before, after);
-    // Only the disposable renderer copy changes; imports keep the real production
-    // dependencies and the same native export path without another dependency tree.
-    const executable = source.replaceAll('from "playwright"', `from ${JSON.stringify(import.meta.resolve("playwright"))}`)
-      .replace(/from "(\.\/[^"]+)"/g, (_match, specifier) => `from ${JSON.stringify(pathToFileURL(join(root, "report-template", specifier)).href)}`);
+    // Resolve copied imports against the production renderer, keeping its dependency identities.
+    // The copy's own module URL stays intact so its real CLI guard still runs.
+    const executable = source.replace(/(^import [^\n]*? from )"([^"]+)";/gm, (match, prefix, specifier) => {
+      if (specifier.startsWith("node:")) return match;
+      const dependency = specifier.startsWith(".")
+        ? pathToFileURL(resolve(root, "report-template", specifier)).href : import.meta.resolve(specifier);
+      return `${prefix}${JSON.stringify(dependency)};`;
+    }).replace(/tsImport\("(\.\.?\/[^"]+)", import\.meta\.url\)/g,
+      (_match, specifier) => `tsImport(${JSON.stringify(pathToFileURL(resolve(root, "report-template", specifier)).href)}, import.meta.url)`);
     const rendererPath = join(controlDir, "render.mjs");
     writeFileSync(rendererPath, executable);
     const exported = await run(process.execPath, [rendererPath, inputPath, controlDir]);

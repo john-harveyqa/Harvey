@@ -350,7 +350,9 @@
         "src/source-inventory.ts",
         "src/source-copy.ts",
         "report-template/",
-        "src/secret-redact.ts"
+        "src/secret-redact.ts",
+        "src/guard-mutation-process.ts",
+        "src/readiness-conservation.ts"
       ]
     },
     {
@@ -437,7 +439,9 @@
         "src/source-inventory.ts",
         "src/source-copy.ts",
         "report-template/",
-        "src/secret-redact.ts"
+        "src/secret-redact.ts",
+        "src/guard-mutation-process.ts",
+        "src/readiness-conservation.ts"
       ]
     },
     {

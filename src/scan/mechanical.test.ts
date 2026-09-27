@@ -277,6 +277,7 @@ describe("runMechanicalScan skipNetworkChecks", () => {
   });
 
   it("fails the real forced-cold scanner path when an empty cache provides nothing to compare", async () => {
+    writeFileSync(join(dir, "source.ts"), "export const phaseIdentityControl = true;\n");
     const cacheDir = mkdtempSync(join(tmpdir(), "harvey-mechanical-verify-empty-"));
     const phases = ["secrets-history", "dependency-advisory", "semgrep", "configuration", "structural-ast", "normalization"] as const;
     try {

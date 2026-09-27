@@ -1,5 +1,8 @@
+import { validateReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import { readinessConservationLedger } from "./readiness-conservation.js";
 import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { replayAuditBundle, type AuditEvidenceReconciliation } from "./audit-replay.js";
 import { assertAuditComplete } from "./audit-coverage.js";
@@ -7,8 +10,9 @@ import { baselineLedger, conservationLedger, formatLedger } from "./conservation
 import { applyBaseline } from "./audit-diff.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
 import { validateFindings, type AuditContext, type FindingsDocument, type ReportMeta } from "./findings.js";
-import { toSarif } from "./sarif.js";
-import { renderReport } from "../report-template/render.mjs";
+import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
+import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
+import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { statSafe } from "./fs-walk.js";
 import { auditContextDigest } from "./audit-context.js";
 
@@ -30,9 +34,10 @@ function verifiedFreshContext(context: AuditContext | undefined, evidence: Audit
 export async function deliverAuditReplay(options: {
   target: string; bundle: string; findingsOut?: string; coverageOut?: string; sarifOut?: string;
   sbomOut?: string; htmlOut?: string; pdfOut?: string; conservationOut?: string; metaPath?: string;
-  configPath?: string; baselinePath?: string;
+  configPath?: string; baselinePath?: string; manifestSha256?: string;
 }): Promise<void> {
   const replay = await replayAuditBundle(options.bundle, options.target, {
+    ...(options.manifestSha256 ? { expectedManifestSha256: options.manifestSha256 } : {}),
     ...(options.configPath ? { effectiveConfig: JSON.parse(readFileSync(options.configPath, "utf8")) as Record<string, unknown> } : {}),
   });
   const { result, evidence } = replay;
@@ -66,9 +71,10 @@ export async function deliverAuditReplay(options: {
     scopeComplete: !unverifiedFresh && evidence.missing.length === 0 && evidence.current.every((receipt) => !receipt.legacyReason) && result.recorded.every((row) => row.status === "ran"),
     ...(unverifiedFresh ? { limitations: ["The retained fresh engagement context is not bound to every verified owning-run artifact; original engagement identity remains unproved."] } : {}),
   };
-  let doc: FindingsDocument & { auditEvidence: AuditEvidenceReconciliation; conservation: ReturnType<typeof conservationLedger> } = {
-    ...assembleEngagementDocument(result.recorded, env, result.findings, meta, result.hotspots, result.dataMap, result.testQuality),
-    auditEvidence: evidence,
+  const validationContext = { expectedBuiltBundle: replay.builtBundle };
+  let doc: FindingsDocument & { auditEvidence: AuditEvidenceReconciliation & { retentionIntegrity: typeof replay.retentionIntegrity; builtBundleRetention?: typeof replay.builtBundleRetention }; conservation: ReturnType<typeof conservationLedger> } = {
+    ...assembleEngagementDocument(result.recorded, env, result.findings, meta, result.hotspots, result.dataMap, result.testQuality, undefined, replay.readiness, replay.builtBundle),
+    auditEvidence: { ...evidence, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) },
     conservation: conservationLedger([], []),
     auditContext,
   };
@@ -83,11 +89,14 @@ export async function deliverAuditReplay(options: {
     doc = { ...doc, ...applyBaseline(doc, prior, [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ "), { root: options.target }) };
     if (!baselineLedger(before, doc.findings, result.findingsByModule).ok) throw new Error("Baseline comparison changed the current occurrence population");
   }
-  const valid = validateFindings(doc);
+  const carriedReadiness = validateReadinessDeliveryV1(doc.readiness, replay.readiness.state === "available" ? replay.readiness.bindings : undefined);
+  if (replay.readiness.state === "available" && carriedReadiness.state === "available" && !readinessConservationLedger(replay.readiness.populations, carriedReadiness.populations).ok) throw new Error("Replay readiness conservation failed");
+  if (JSON.stringify(carriedReadiness) !== JSON.stringify(replay.readiness)) throw new Error("Replay readiness changed during delivery");
+  const valid = validateFindings(doc, validationContext);
   if (!valid.ok) throw new Error(`Replayed document is invalid: ${valid.errors.join("; ")}`);
   const outputs: [string | undefined, unknown][] = [
     [options.findingsOut, doc], [options.coverageOut, result.recorded],
-    [options.sarifOut, toSarif(doc.findings, { coverage: doc.coverage ?? [] }, { baseUri: options.target, auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation })],
+    [options.sarifOut, toSarif(doc.findings, { coverage: doc.coverage ?? [] }, { baseUri: options.target, auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation, readiness: doc.readiness, builtBundle: doc.builtBundle, validationContext, readinessDiff: doc.readinessDiff })],
     [options.sbomOut, replay.sbom],
     [options.conservationOut, { ...doc.conservation, findingOwners: evidence.findingOwners, currentReceipts: evidence.current.map((receipt) => receipt.id), history: evidence.history.map((row) => ({ receipt: row.receipt.id, supersededBy: row.supersededBy, reason: row.reason })) }],
   ];
@@ -102,10 +111,26 @@ export async function deliverAuditReplay(options: {
   // Stale files from a prior attempt cannot satisfy the delivery gate for this invocation.
   for (const path of requested) rmSync(path, { force: true });
   for (const [path, data] of outputs) if (path) writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`);
-  await renderReport(doc, { htmlPath: options.htmlOut, pdfPath: options.pdfOut });
+  await renderReport(doc, { htmlPath: options.htmlOut, pdfPath: options.pdfOut, validationContext });
   for (const path of requested) {
     const stat = statSafe(path);
     if (!stat?.isFile() || stat.size === 0) throw new Error(`Requested replay export was not written: ${path}`);
+  }
+  if (options.findingsOut) {
+    const actual = JSON.parse(readFileSync(options.findingsOut, "utf8")) as FindingsDocument;
+    const check = validateFindings(actual, validationContext);
+    if (!check.ok || !isDeepStrictEqual(actual, JSON.parse(JSON.stringify(doc)))) throw new Error(`Written replay JSON differs from the original delivery: ${check.errors.join("; ")}`);
+  }
+  if (options.sarifOut) {
+    const check = reconcileBuiltBundleSarif(replay.builtBundle, replay.readiness, doc.findings, JSON.parse(readFileSync(options.sarifOut, "utf8")), { baseUri: options.target });
+    if (!check.ok) throw new Error(`Written replay SARIF failed reconciliation: ${check.errors.join("; ")}`);
+  }
+  if (options.htmlOut) {
+    const html = readFileSync(options.htmlOut, "utf8");
+    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html),
+      reconcileReadinessHtml(replay.readiness, html), reconcileReadinessDiffHtml(doc.readinessDiff, replay.readiness, html)];
+    const errors = checks.flatMap((check) => check.errors);
+    if (checks.some((check) => !check.ok)) throw new Error(`Written replay HTML failed reconciliation: ${errors.join("; ")}`);
   }
   console.log(formatLedger(doc.conservation));
   console.log(`ASSEMBLY PASS — ${doc.findings.length} findings; ${requested.length} exports written from bound local evidence. No scanner, target command, network or model execution.`);

@@ -1,12 +1,35 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { copyFilteredSourceTree } from "./source-copy.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified } from "./source-copy.js";
+
+const hooks = vi.hoisted(() => ({
+  beforeOpen: undefined as ((path: string, flags: string | number) => void) | undefined,
+  afterRead: undefined as (() => void) | undefined,
+}));
+vi.mock("node:fs", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs")>();
+  const openSync: typeof original.openSync = (path, flags, mode) => {
+    hooks.beforeOpen?.(String(path), flags);
+    return original.openSync(path, flags, mode);
+  };
+  const readSync: typeof original.readSync = (...args: unknown[]) => {
+    const count = Reflect.apply(original.readSync, original, args) as number;
+    hooks.afterRead?.();
+    return count;
+  };
+  return { ...original, openSync, readSync };
+});
 
 const dirs: string[] = [];
-const temp = () => { const dir = mkdtempSync(join(tmpdir(), "harvey-source-copy-")); dirs.push(dir); return dir; };
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const temp = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-source-copy-"))); dirs.push(dir); return dir; };
+afterEach(() => {
+  hooks.beforeOpen = undefined; hooks.afterRead = undefined;
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("filtered source copies", () => {
   it.each([false, true])("rebases internal directory and file aliases without exposing excluded files (absolute %s)", (absolute) => {
@@ -70,5 +93,265 @@ describe("filtered source copies", () => {
     copyFilteredSourceTree(root, dest, () => true, ["live.ts", "alias.ts"]);
     expect(readFileSync(join(dest, "live.ts"), "utf8")).toBe("tracked");
     expect(existsSync(join(dest, "alias.ts"))).toBe(false);
+  });
+});
+
+describe("verified source projections", () => {
+  it("binds every physical entry and byte in a frozen, content-free, independently verifiable receipt", () => {
+    const root = temp(), dest = temp();
+    mkdirSync(join(root, "empty"));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/live.ts"), "source-byte-canary");
+    writeFileSync(join(root, "notes.txt"), "outside-typed-context-canary");
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    expect(receipt).toMatchObject({ schemaVersion: 1, digestDomain: "harvey-source-projection-tree-v1", fileCount: 2, byteCount: 46 });
+    expect(receipt.sourceRoot.realPath).toBe(realpathSync(root));
+    expect(receipt.destinationRoot.realPath).toBe(realpathSync(dest));
+    expect(receipt.directories).toEqual(["", "empty", "src"]);
+    expect(receipt.files.find((file) => file.path === "src/live.ts")).toEqual({
+      path: "src/live.ts", originPath: "src/live.ts", materializedFrom: null, bytes: 18,
+      sha256: createHash("sha256").update("source-byte-canary").digest("hex"),
+    });
+    expect(Object.isFrozen(receipt)).toBe(true);
+    expect(receipt.limits).toEqual({ maxEntries: 200_000, maxDepth: 128, maxFileBytes: 64 * 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 * 1024 });
+    expect(Object.isFrozen(receipt.limits)).toBe(true);
+    expect(Object.isFrozen(receipt.files[0])).toBe(true);
+    expect(Object.isFrozen(receipt.selection.decisions)).toBe(true);
+    expect(JSON.stringify(receipt)).not.toContain("source-byte-canary");
+    expect(JSON.stringify(receipt)).not.toContain("outside-typed-context-canary");
+    expect(lstatSync(join(dest, "src/live.ts")).ino).not.toBe(lstatSync(join(root, "src/live.ts")).ino);
+    expect(lstatSync(join(dest, "src/live.ts")).nlink).toBe(1);
+    assertVerifiedSourceProjection(receipt);
+    writeFileSync(join(dest, "notes.txt"), "outside-typed-context-CANARY");
+    expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/population or content changed/);
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("outside-typed-context-canary");
+  });
+
+  it.each([false, true])("preserves confined file/directory aliases and exact tracked population (absolute %s)", (absolute) => {
+    const root = temp(), dest = temp();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/live.ts"), "live");
+    writeFileSync(join(root, "src/untracked.ts"), "not selected");
+    symlinkSync(absolute ? join(root, "src") : "src", join(root, "alias"));
+    symlinkSync(absolute ? join(root, "src/live.ts") : "src/live.ts", join(root, "file.ts"));
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true, ["src/live.ts", "alias", "file.ts"]);
+    expect(receipt.files.map((file) => file.path)).toEqual(["src/live.ts"]);
+    expect(receipt.aliases).toEqual([
+      { path: "alias", originPath: "src", kind: "directory", disposition: "rebased", linkTarget: "src" },
+      { path: "file.ts", originPath: "src/live.ts", kind: "file", disposition: "rebased", linkTarget: "src/live.ts" },
+    ]);
+    expect(lstatSync(join(dest, "alias")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(dest, "alias/untracked.ts"))).toBe(false);
+    expect(realpathSync(join(dest, "file.ts"))).toBe(realpathSync(join(dest, "src/live.ts")));
+    assertVerifiedSourceProjection(receipt);
+  });
+
+  it("materializes alias-specific exclusions using only admitted tracked origins", () => {
+    const root = temp(), dest = temp();
+    mkdirSync(join(root, "src"));
+    for (const path of ["live.ts", "hidden.ts", "untracked.ts"]) writeFileSync(join(root, "src", path), path);
+    symlinkSync("src", join(root, "alias"));
+    const receipt = copyFilteredSourceTreeVerified(root, dest, (path) => path !== "alias/hidden.ts", ["src/live.ts", "src/hidden.ts", "alias"]);
+    expect(lstatSync(join(dest, "alias")).isDirectory()).toBe(true);
+    expect(receipt.aliases).toEqual([{ path: "alias", originPath: "src", kind: "directory", disposition: "materialized", linkTarget: null }]);
+    expect(receipt.files.find((file) => file.path === "alias/live.ts")).toMatchObject({ originPath: "src/live.ts", materializedFrom: "alias" });
+    expect(receipt.selection.excludedPaths).toContainEqual({ path: "alias/hidden.ts", excludedBy: "alias/hidden.ts" });
+    expect(existsSync(join(dest, "alias/hidden.ts"))).toBe(false);
+    expect(existsSync(join(dest, "alias/untracked.ts"))).toBe(false);
+    expect(readFileSync(join(dest, "src/hidden.ts"), "utf8")).toBe("hidden.ts");
+    assertVerifiedSourceProjection(receipt);
+  });
+
+  it.each([false, true])("resolves symlinks before parent components with the actual admitted target (tracked %s)", (tracked) => {
+    const root = temp(), dest = temp();
+    mkdirSync(join(root, "real/deep"), { recursive: true });
+    writeFileSync(join(root, "live.txt"), "WRONG");
+    writeFileSync(join(root, "real/live.txt"), "RIGHT");
+    writeFileSync(join(root, "real/deep/member.txt"), "tracked directory member");
+    symlinkSync("real/deep", join(root, "hop"));
+    symlinkSync("hop/../live.txt", join(root, "alias.txt"));
+    expect(realpathSync.native(join(root, "alias.txt"))).toBe(join(root, "real/live.txt"));
+    expect(readFileSync(join(root, "alias.txt"), "utf8")).toBe("RIGHT");
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true,
+      tracked ? ["alias.txt", "hop", "live.txt", "real/live.txt", "real/deep/member.txt"] : undefined);
+    expect(readFileSync(join(dest, "alias.txt"), "utf8")).toBe("RIGHT");
+    expect(receipt.aliases.find((alias) => alias.path === "alias.txt")).toMatchObject({ originPath: "real/live.txt", linkTarget: "real/live.txt" });
+    expect(receipt.sourceAliases).toContainEqual({ path: "alias.txt", linkTarget: "hop/../live.txt", originPath: "real/live.txt" });
+    assertVerifiedSourceProjection(receipt);
+  });
+
+  it.each(["untracked-hop", "excluded-hop", "untracked-target", "excluded-target", "untracked-directory", "excluded-directory"])(
+    "refuses a parent-component alias whose traversed population is %s", (kind) => {
+      const root = temp(), dest = temp();
+      mkdirSync(join(root, "real/deep"), { recursive: true });
+      writeFileSync(join(root, "live.txt"), "WRONG"); writeFileSync(join(root, "real/live.txt"), "RIGHT");
+      writeFileSync(join(root, "real/deep/member.txt"), "directory member");
+      symlinkSync("real/deep", join(root, "hop")); symlinkSync("hop/../live.txt", join(root, "alias.txt"));
+      const tracked = ["alias.txt", "hop", "live.txt", "real/live.txt", "real/deep/member.txt"].filter((path) =>
+        !(kind === "untracked-hop" && path === "hop") && !(kind === "untracked-target" && path === "real/live.txt")
+        && !(kind === "untracked-directory" && path === "real/deep/member.txt"));
+      const excluded = kind === "excluded-hop" ? "hop" : kind === "excluded-target" ? "real/live.txt" : kind === "excluded-directory" ? "real/deep" : null;
+      expect(() => copyFilteredSourceTreeVerified(root, dest, (path) => path !== excluded, tracked)).toThrow(/excluded|untracked|not admitted/);
+    },
+  );
+
+  it.each(["missing/../live.txt", "regular.txt/../live.txt", "hop/../live.txt"])("does not heal broken filesystem traversal in %s", (target) => {
+    const root = temp(), dest = temp();
+    writeFileSync(join(root, "live.txt"), "must not substitute"); writeFileSync(join(root, "regular.txt"), "not a directory");
+    symlinkSync("regular.txt", join(root, "hop")); symlinkSync(target, join(root, "alias.txt"));
+    expect(() => realpathSync(join(root, "alias.txt"))).toThrow();
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/ENOENT|non-directory ancestor/);
+  });
+
+  it.each(["missing", "file-cycle", "directory-cycle", "external", "untracked", "excluded", "untracked-hop"])("refuses a %s alias without a complete receipt", (kind) => {
+    const root = temp(), dest = temp(), external = temp();
+    writeFileSync(join(root, "real.ts"), "real");
+    writeFileSync(join(external, "outside.ts"), "external");
+    if (kind === "file-cycle") { symlinkSync("alias", join(root, "other")); symlinkSync("other", join(root, "alias")); }
+    else if (kind === "untracked-hop") { symlinkSync("real.ts", join(root, "hop")); symlinkSync("hop", join(root, "alias")); }
+    else symlinkSync(kind === "missing" ? "missing.ts" : kind === "directory-cycle" ? "." : kind === "external" ? join(external, "outside.ts") : "real.ts", join(root, "alias"));
+    const tracked = kind === "untracked" ? ["alias"] : kind === "untracked-hop" ? ["alias", "real.ts"] : undefined;
+    const reason = kind === "missing" ? /ENOENT/ : kind === "file-cycle" ? /cyclic source alias/
+      : kind === "directory-cycle" ? /cyclic source directory alias/ : kind === "external" ? /outside/
+        : kind === "untracked-hop" ? /untracked alias/ : /excluded, untracked or not admitted/;
+    expect(() => copyFilteredSourceTreeVerified(root, dest, (path) => kind !== "excluded" || path !== "real.ts", tracked)).toThrow(reason);
+    expect(readFileSync(join(external, "outside.ts"), "utf8")).toBe("external");
+  });
+
+  it.each(["../escape.ts", "./live.ts", "src//live.ts", "/absolute", "src\\live.ts"])("rejects noncanonical tracked path %s", (path) => {
+    expect(() => copyFilteredSourceTreeVerified(temp(), temp(), () => true, [path])).toThrow(/selected source path/);
+  });
+
+  it("refuses missing selected entries, special files, duplicate membership and explicit finite bounds", () => {
+    const root = temp();
+    writeFileSync(join(root, "live.ts"), "12345");
+    expect(() => copyFilteredSourceTreeVerified(root, temp(), () => true, ["missing.ts"])).toThrow();
+    expect(() => copyFilteredSourceTreeVerified(root, temp(), () => true, ["live.ts", "live.ts"])).toThrow(/membership/);
+    expect(() => copyFilteredSourceTreeVerified(root, temp(), () => true, undefined, { maxFileBytes: 4 })).toThrow(/byte limit/);
+    expect(() => copyFilteredSourceTreeVerified(root, temp(), () => true, undefined, { maxTotalBytes: 4 })).toThrow(/byte limit/);
+    expect(() => copyFilteredSourceTreeVerified(root, temp(), () => true, undefined, { maxEntries: 1 })).toThrow(/limit/);
+    expect(() => copyFilteredSourceTreeVerified(root, temp(), () => true, undefined, { maxDepth: Number.NaN })).toThrow(/limit/);
+    execFileSync("mkfifo", [join(root, "pipe")]);
+    expect(() => copyFilteredSourceTreeVerified(root, temp(), () => true)).toThrow(/special-file/);
+  });
+
+  it("records excluded population while rejecting a changing selector", () => {
+    const root = temp(), dest = temp();
+    writeFileSync(join(root, "live.ts"), "live");
+    writeFileSync(join(root, "ignored.log"), "excluded");
+    const receipt = copyFilteredSourceTreeVerified(root, dest, (path) => path !== "ignored.log");
+    expect(receipt.selection.excludedPaths).toEqual([{ path: "ignored.log", excludedBy: "ignored.log" }]);
+    let observations = 0;
+    expect(() => copyFilteredSourceTreeVerified(root, temp(), (path) => path !== "ignored.log" || ++observations > 1)).toThrow(/membership, exclusions or alias graph changed/);
+  });
+
+  it("opens source descriptors without following a leaf replacement and never reads the foreign bytes", () => {
+    const root = temp(), dest = temp(), external = temp();
+    const file = join(root, "live.ts"), outside = join(external, "outside.ts");
+    writeFileSync(file, "source"); writeFileSync(outside, "foreign");
+    let flagsSeen: string | number | undefined, read = false;
+    hooks.beforeOpen = (path, flags) => {
+      if (path !== file) return;
+      hooks.beforeOpen = undefined; flagsSeen = flags;
+      unlinkSync(file); symlinkSync(outside, file);
+    };
+    hooks.afterRead = () => { read = true; };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow();
+    expect(Number(flagsSeen) & constants.O_NOFOLLOW).toBe(constants.O_NOFOLLOW);
+    expect(read).toBe(false);
+    expect(readFileSync(outside, "utf8")).toBe("foreign");
+  });
+
+  it("does not silently omit an unreadable selected file", () => {
+    const root = temp(), dest = temp();
+    writeFileSync(join(root, "live.ts"), "selected");
+    hooks.beforeOpen = (path) => {
+      if (path === join(root, "live.ts")) throw Object.assign(new Error("EACCES selected file unreadable"), { code: "EACCES" });
+    };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/EACCES/);
+    expect(existsSync(join(dest, "live.ts"))).toBe(false);
+  });
+
+  it("detects an ancestor replacement even when the file descriptor opens the original inode", () => {
+    const root = temp(), dest = temp(), external = temp();
+    mkdirSync(join(root, "src"));
+    const file = join(root, "src/live.ts");
+    writeFileSync(file, "same inode"); linkSync(file, join(external, "live.ts"));
+    let read = false;
+    hooks.beforeOpen = (path) => {
+      if (path !== file) return;
+      hooks.beforeOpen = undefined;
+      renameSync(join(root, "src"), join(root, "saved-src")); symlinkSync(external, join(root, "src"));
+    };
+    hooks.afterRead = () => { read = true; };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/ancestor changed/);
+    expect(read).toBe(false);
+  });
+
+  it.each(["membership", "prior-file", "alias"])("refuses a changing %s after earlier source bytes have been copied", (kind) => {
+    const root = temp(), dest = temp();
+    writeFileSync(join(root, "a.ts"), "old"); writeFileSync(join(root, "z.ts"), "last");
+    if (kind === "alias") symlinkSync("a.ts", join(root, "link"));
+    hooks.beforeOpen = (path) => {
+      if (path !== join(root, "z.ts")) return;
+      hooks.beforeOpen = undefined;
+      if (kind === "membership") writeFileSync(join(root, "new.ts"), "added");
+      else if (kind === "prior-file") writeFileSync(join(root, "a.ts"), "new");
+      else { unlinkSync(join(root, "link")); symlinkSync("z.ts", join(root, "link")); }
+    };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/changed/);
+  });
+
+  it("uses exclusive destination creation and preserves a planted foreign alias", () => {
+    const root = temp(), dest = temp(), external = temp();
+    writeFileSync(join(root, "live.ts"), "source"); writeFileSync(join(external, "foreign.ts"), "foreign");
+    let flagsSeen: string | number | undefined;
+    hooks.beforeOpen = (path, flags) => {
+      if (path !== join(dest, "live.ts")) return;
+      hooks.beforeOpen = undefined; flagsSeen = flags;
+      symlinkSync(join(external, "foreign.ts"), path);
+    };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow();
+    expect(Number(flagsSeen) & (constants.O_EXCL | constants.O_NOFOLLOW)).toBe(constants.O_EXCL | constants.O_NOFOLLOW);
+    expect(readFileSync(join(external, "foreign.ts"), "utf8")).toBe("foreign");
+  });
+
+  it("refuses a destination root swapped at open before writing source bytes into it", () => {
+    const root = temp(), dest = temp();
+    writeFileSync(join(root, "live.ts"), "source-byte-canary");
+    hooks.beforeOpen = (path) => {
+      if (path !== join(dest, "live.ts")) return;
+      hooks.beforeOpen = undefined;
+      renameSync(dest, `${dest}-owned`); dirs.push(`${dest}-owned`); mkdirSync(dest);
+      writeFileSync(join(dest, "foreign.txt"), "preserve");
+    };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/root identity changed/);
+    expect(readFileSync(join(dest, "foreign.txt"), "utf8")).toBe("preserve");
+    expect(readFileSync(join(dest, "live.ts"), "utf8")).toBe("");
+  });
+
+  it.each(["extra", "missing", "link", "hardlink", "root"])("invalidates a projection after a %s population change", (kind) => {
+    const root = temp(), dest = temp();
+    writeFileSync(join(root, "a.ts"), "source"); writeFileSync(join(root, "z.ts"), "source");
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    if (kind === "extra") writeFileSync(join(dest, "new.txt"), "new");
+    else if (kind === "root") { renameSync(dest, `${dest}-old`); dirs.push(`${dest}-old`); mkdirSync(dest); }
+    else {
+      unlinkSync(join(dest, "a.ts"));
+      if (kind === "link") symlinkSync(join(root, "a.ts"), join(dest, "a.ts"));
+      if (kind === "hardlink") linkSync(join(dest, "z.ts"), join(dest, "a.ts"));
+    }
+    expect(() => assertVerifiedSourceProjection(receipt)).toThrow();
+  });
+
+  it("detects modification of an already checked file during whole-projection validation", () => {
+    const root = temp(), dest = temp();
+    writeFileSync(join(root, "a.ts"), "old"); writeFileSync(join(root, "z.ts"), "last");
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    hooks.beforeOpen = (path) => {
+      if (path !== join(dest, "z.ts")) return;
+      hooks.beforeOpen = undefined; writeFileSync(join(dest, "a.ts"), "new");
+    };
+    expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/changed during validation/);
   });
 });

@@ -134,6 +134,7 @@ describe("engagement bootstrap: freshness banner and catalog provenance (#678)",
 // child process, not a ten-module audit.
 describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wiring)", () => {
   const AUDIT_CAP_MS = 4_000;
+  const STARTUP_CAP_MS = 15_000;
   const GROUP_GRACE_MS = 1_000;
 
   function targetShippingCatalog(extra: string): string {
@@ -226,16 +227,24 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
       });
       let stdout = "";
       let stderr = "";
+      let firstByte = false;
+      const observeFirstByte = (): void => {
+        if (firstByte || timedOut) return;
+        firstByte = true;
+        clearTimeout(timeout);
+        timeout = setTimeout(capAudit, AUDIT_CAP_MS);
+      };
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => (stdout += chunk));
-      child.stderr.on("data", (chunk: string) => (stderr += chunk));
+      child.stdout.on("data", (chunk: string) => { observeFirstByte(); stdout += chunk; });
+      child.stderr.on("data", (chunk: string) => { observeFirstByte(); stderr += chunk; });
       let timedOut = false;
       let cleanup: Promise<{ pgid: number | undefined; termSent: boolean; killSent: boolean; settled: boolean }> | null = null;
-      const timeout = setTimeout(() => {
+      const capAudit = (): void => {
         timedOut = true;
         cleanup = terminateAndReapOwnedGroup(child.pid);
-      }, AUDIT_CAP_MS);
+      };
+      let timeout = setTimeout(capAudit, STARTUP_CAP_MS);
       child.once("error", (error) => {
         clearTimeout(timeout);
         rejectRun(error);

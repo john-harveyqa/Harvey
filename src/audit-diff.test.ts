@@ -1,9 +1,17 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyBaseline, diffAgainstBaseline as rawDiff, findingIdentity, normalizeLocation } from "./audit-diff.js";
+import { applyBaseline, diffAgainstBaseline as rawDiff, diffReadiness, validateReadinessDiffV1, findingIdentity, normalizeLocation } from "./audit-diff.js";
 import { type AuditContext, type Finding, type FindingsDocument, type ReportMeta, validateFindings } from "./findings.js";
+import { discoverReadinessPlan } from "./audit-readiness.js";
+import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
+import { captureSourceSentinel } from "./disposable-target.js";
+import { createReadinessArtifactsV1, type ReadinessValidationDescriptorV1 } from "./audit-readiness-artifacts.js";
+import { closeReadinessExecutionV1, createReadinessFailureReceipt, createReadinessNotAssessedReceipt, createReadinessReceiptContext, type ReadinessExecutionV1 } from "./audit-readiness-receipts.js";
+import { assembleReadinessDelivery, createReadinessDisclosureV1, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
+import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: "F-01", title: "t", severity: "Low", confidence: "Confirmed", category: "Security",
@@ -16,6 +24,198 @@ const comparison = { priorContext: context("prior"), currentContext: context("cu
 const diffAgainstBaseline: typeof rawDiff = (a, b, options = {}) => rawDiff(a, b, { ...comparison, ...options });
 
 const statuses = (findings: Finding[]) => findings.map((f) => f.baselineStatus);
+
+describe("built-client baseline comparability", () => {
+  it("keeps unmatched historical candidates unresolved when companion coverage is missing", () => {
+    const candidate = finding({ taxonomy: "Client-inlined secret — pattern candidate", location: "[built-client-assets] dist/client.js:1" });
+    const result = diffAgainstBaseline([candidate], []);
+    expect(result.counts).toEqual({ resolved: 0, persistent: 0, new: 0 });
+    expect(result.unresolved).toMatchObject([{ baselineStatus: "unresolved", baselineReason: expect.stringContaining("absence is not remediation") }]);
+    expect(result.comparison.denominators.comparablePrior).toBe(0);
+    const added = diffAgainstBaseline([], [candidate]);
+    expect(added.counts.new).toBe(0);
+    expect(added.comparison.denominators.comparableCurrent).toBe(0);
+    const ordinary = finding();
+    expect(diffAgainstBaseline([ordinary], []).counts.resolved).toBe(1);
+  });
+
+  it("preserves explicit source-only bundle evidence through a baseline transformation", () => {
+    const builtBundle = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "source-only" });
+    const meta = { client: "c", subtitle: "s", date: "d", commit: "c", auditor: "a", confidential: true, overallHealth: 5, tenantIsolation: "u", authModel: "u", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
+    const document: FindingsDocument = { meta, findings: [finding()], auditContext: context("current"), builtBundle };
+    const result = applyBaseline(document, { meta, findings: [finding()], auditContext: context("prior") });
+    expect(result.builtBundle).toEqual(builtBundle);
+    expect(validateFindings(result, { expectedBuiltBundle: builtBundle }).ok).toBe(true);
+  });
+});
+
+async function readinessDiffFixture(members = ["a", "b"], failed = false): Promise<ReadinessEvidenceDeliveryV1> {
+  const root = mkdtempSync(join(tmpdir(), "harvey-readiness-diff-"));
+  try {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "diff-fixture", packageManager: "npm@10.9.2", workspaces: members.map((name) => `apps/${name}`) }));
+    writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3,"packages":{}}');
+    for (const name of members) {
+      mkdirSync(join(root, "apps", name), { recursive: true });
+      writeFileSync(join(root, "apps", name, "package.json"), JSON.stringify({ name, scripts: { test: "node test.cjs" } }));
+    }
+    const plan = discoverReadinessPlan(root);
+    const binding = bindReadinessPlanV1(plan, await captureSourceSentinel(root));
+    const context = createReadinessReceiptContext(plan, { approvedEnvNames: [], environment: {} });
+    const receipts = plan.stages.map((stage) => {
+      const diagnostic = { reasonCode: "schema-diff-fixture", reason: `Evidence for ${stage.id}`, provenance: ["schema-only diff fixture; no target process"], falsifier: `Retain an authorized observation for ${stage.id}`, assessedAt: "2026-09-26T00:00:00.000Z" };
+      return failed && stage.kind === "test" && stage.workspaceId === "workspace:apps/a"
+        ? createReadinessFailureReceipt(context, stage.id, diagnostic)
+        : createReadinessNotAssessedReceipt(context, stage.id, { ...diagnostic, blockedByStageIds: stage.prerequisiteStageIds });
+    });
+    const execution = closeReadinessExecutionV1(context, { binding, receipts, cleanup: { status: "not-required", root: null, reason: "No target process in schema diff fixture" } });
+    const pair = createReadinessArtifactsV1(context, { binding, execution });
+    return assembleReadinessDelivery({ artifacts: { descriptorJson: pair.descriptorJson, executionJson: pair.executionJson }, bindings: { descriptorSha256: pair.descriptorSha256, executionSha256: pair.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256 } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+/** Synthetic declared artifacts: paired validation confers no execution authenticity. */
+function readinessProjectionVariant(input: ReadinessEvidenceDeliveryV1, edit: (descriptor: ReadinessValidationDescriptorV1, execution: ReadinessExecutionV1) => void): ReadinessEvidenceDeliveryV1 {
+  const descriptor = structuredClone(input.descriptor);
+  const execution = structuredClone(input.execution);
+  edit(descriptor, execution);
+  const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+  const executionJson = JSON.stringify(execution);
+  descriptor.execution = { ...descriptor.execution, sha256: sha(executionJson), bytes: Buffer.byteLength(executionJson) };
+  const descriptorJson = JSON.stringify(descriptor);
+  return assembleReadinessDelivery({ artifacts: { descriptorJson, executionJson }, bindings: { ...input.bindings, descriptorSha256: sha(descriptorJson), executionSha256: sha(executionJson) }, rawPlanExport: input.rawPlanExport });
+}
+
+describe("readiness evidence comparison (#1898)", () => {
+  it("uses stable upstream identities after workspace declaration reordering", async () => {
+    const previous = await readinessDiffFixture(["a", "b"]);
+    const current = await readinessDiffFixture(["b", "a"]);
+    const result = diffReadiness(previous, current);
+    expect(result.status).toBe("compared");
+    expect(result.entries).toHaveLength(previous.descriptor.workspaces.length + previous.descriptor.stages.length);
+    expect(result.entries.every((entry) => entry.status === "unchanged")).toBe(true);
+    expect(result.entries.filter((entry) => entry.id === "stage:workspace:root:install")).toHaveLength(1);
+  });
+
+  it("ignores display names and command presentation prose without accepting reordered malformed carriers", async () => {
+    const previous = await readinessDiffFixture();
+    const current = readinessProjectionVariant(previous, (descriptor, execution) => {
+      descriptor.workspaces[0]!.name = "A cosmetic workspace label";
+      for (const stage of descriptor.stages) {
+        for (const provenance of stage.provenance) provenance.detail = "Cosmetic command formatting: npm   run   test";
+        const receipt = execution.stages.find((row) => row.stageId === stage.id)!;
+        receipt.provenance = structuredClone(stage.provenance);
+      }
+    });
+    expect(diffReadiness(previous, current).entries.every((entry) => entry.status === "unchanged")).toBe(true);
+    const malformed = structuredClone(current);
+    malformed.descriptor.workspaces.reverse();
+    expect(() => diffReadiness(previous, malformed)).toThrow(/readiness/);
+  });
+
+  it("reports argv-only drift as configuration change with the same identity and outcome", async () => {
+    const previous = await readinessDiffFixture();
+    const id = "stage:workspace:apps/a:test";
+    const current = readinessProjectionVariant(previous, (descriptor, execution) => {
+      const stage = descriptor.stages.find((row) => row.id === id)!;
+      const receipt = execution.stages.find((row) => row.stageId === id)!;
+      if (stage.assessment !== "planned" || !receipt.command) throw new Error("expected planned test");
+      stage.command.args.push("--", "--reporter=dot");
+      stage.configurationSha256 = createHash("sha256").update(JSON.stringify(stage.command.args)).digest("hex");
+      receipt.command.args = [...stage.command.args];
+    });
+    const result = diffReadiness(previous, current);
+    expect(result.entries.find((entry) => entry.id === id)).toMatchObject({ status: "changed", configurationDrift: "changed", outcomeDrift: "unchanged", qualityChange: "not-inferred", previousStatus: "not-assessed", currentStatus: "not-assessed" });
+    expect(result.entries.some((entry) => entry.status === "resolved" || entry.status === "new")).toBe(false);
+    expect(result.entries.every((entry) => entry.qualityChange === "not-inferred")).toBe(true);
+  });
+
+  it("separates outcome drift from unchanged configuration", async () => {
+    const previous = await readinessDiffFixture();
+    const current = await readinessDiffFixture(["a", "b"], true);
+    expect(diffReadiness(previous, current).entries.find((entry) => entry.id === "stage:workspace:apps/a:test")).toMatchObject({ status: "changed", configurationDrift: "unchanged", outcomeDrift: "changed", previousStatus: "not-assessed", currentStatus: "failed", qualityChange: "not-inferred" });
+  });
+
+  it("exposes cleanup outcome drift even when every stage receipt stays the same", async () => {
+    const previous = await readinessDiffFixture();
+    const current = readinessProjectionVariant(previous, (_descriptor, execution) => {
+      execution.cleanup = { status: "failed", root: null, reasonCode: "unrecognized-target", reason: "Synthetic cleanup identity was not recognized", falsifier: "Retain the recognized disposable target identity" };
+      execution.status = "failed";
+    });
+    const result = diffReadiness(previous, current);
+    expect(result.entries.every((entry) => entry.status === "unchanged")).toBe(true);
+    expect(result.executionOutcomeDrift).toBe("changed");
+    expect(result.current).toMatchObject({ state: "available", status: "failed", cleanupStatus: "failed" });
+  });
+
+  it("new and resolved mean presence in complete evidence populations, including workspace removal", async () => {
+    const previous = await readinessDiffFixture(["a", "b"]);
+    const current = await readinessDiffFixture(["a", "c"]);
+    const result = diffReadiness(previous, current);
+    expect(result.entries.find((entry) => entry.id === "workspace:apps/b")).toMatchObject({ status: "resolved", presence: { previous: true, current: false }, outcomeDrift: "not-comparable", qualityChange: "not-inferred" });
+    expect(result.entries.find((entry) => entry.id === "workspace:apps/c")).toMatchObject({ status: "new", presence: { previous: false, current: true }, outcomeDrift: "not-comparable" });
+    expect(result.entries.find((entry) => entry.id === "stage:workspace:root:install")?.status).toBe("unchanged");
+    expect(result.interpretation.resolved).toBe("evidence-no-longer-in-current-plan");
+  });
+
+  it("historical absence and fresh not-requested evidence remain unknown, never resolution", async () => {
+    const available = await readinessDiffFixture();
+    for (const unavailable of [undefined, createReadinessDisclosureV1("not-requested"), createReadinessDisclosureV1("execution-evidence-unavailable")]) {
+      for (const [before, after] of [[available, unavailable], [unavailable, available]] as const) {
+        const result = diffReadiness(before, after);
+        expect(result.status).toBe("unknown");
+        expect(result.entries).not.toHaveLength(0);
+        expect(result.entries.every((entry) => entry.status === "unknown" && entry.outcomeDrift === "unknown" && entry.configurationDrift === "unknown")).toBe(true);
+      }
+    }
+    expect(diffReadiness(undefined, undefined)).toMatchObject({ status: "unknown", entries: [], previous: { reasonCode: "legacy-evidence-unavailable" } });
+  });
+
+  it("recomputes serialized comparison from the full retained prior and current evidence", async () => {
+    const previous = await readinessDiffFixture(["a", "b"]);
+    const current = await readinessDiffFixture(["a", "c"], true);
+    const diff = diffReadiness(previous, current);
+    expect(validateReadinessDiffV1(JSON.parse(JSON.stringify(diff)), current)).toEqual(diff);
+    const mutants = [
+      { ...diff, schemaVersion: 999 },
+      { ...diff, unexpected: "undeclared claim" },
+      { ...diff, entries: diff.entries.slice(1) },
+      { ...diff, entries: [...diff.entries, diff.entries[0]] },
+      { ...diff, current: { ...diff.current, executionSha256: "f".repeat(64) } },
+      { ...diff, entries: diff.entries.map((row) => ({ ...row, configurationDrift: "unchanged" })) },
+      { ...diff, interpretation: { ...diff.interpretation, qualityChange: "improved" } },
+    ];
+    for (const value of mutants) expect(() => validateReadinessDiffV1(value, current)).toThrow(/readiness diff|Readiness diff/);
+    const malformed = structuredClone(diff); malformed.previousDelivery = structuredClone(previous); malformed.previousDelivery.execution.stages.pop();
+    expect(() => validateReadinessDiffV1(malformed, current)).toThrow(/readiness/);
+    expect(() => validateReadinessDiffV1(diff, previous)).toThrow(/Readiness diff/);
+  });
+
+  it("preserves both complete populations when target continuity is unproved", async () => {
+    const previous = await readinessDiffFixture(["a", "b"]);
+    const current = await readinessDiffFixture(["a", "c"], true);
+    const diff = diffReadiness(previous, current, { status: "not-established", reason: "The two audit contexts name different targets.", provenance: ["baseline context"] });
+    expect(diff.previousDelivery).toEqual(previous);
+    expect(diff.previous.state).toBe("available");
+    expect(diff.current.state).toBe("available");
+    expect(diff.status).toBe("unknown");
+    expect(diff.executionOutcomeDrift).toBe("unknown");
+    expect(diff.entries.every((row) => row.status === "unknown" && row.configurationDrift === "unknown" && row.outcomeDrift === "unknown" && row.receiptChanged === null)).toBe(true);
+    expect(diff.entries.some((row) => row.id === "workspace:apps/b" && row.presence.previous === true)).toBe(true);
+    expect(validateReadinessDiffV1(diff, current)).toEqual(diff);
+  });
+
+  it("refuses lost, duplicated or changed original evidence instead of treating it as resolved", async () => {
+    const original = await readinessDiffFixture();
+    for (const mutate of [
+      (value: ReadinessEvidenceDeliveryV1) => { value.execution.stages.pop(); },
+      (value: ReadinessEvidenceDeliveryV1) => { value.execution.stages.push(value.execution.stages[0]!); },
+      (value: ReadinessEvidenceDeliveryV1) => { value.artifacts.executionJson += " "; },
+    ]) {
+      const altered = structuredClone(original); mutate(altered);
+      expect(() => diffReadiness(original, altered)).toThrow(/readiness/);
+    }
+  });
+});
 
 describe("finding identity (#457)", () => {
   it("discloses legacy scope assignments and rejects ambiguous multiversion mappings", () => {
@@ -166,6 +366,22 @@ describe("applyBaseline into the deliverable (#457)", () => {
     methodology: "m", outOfScope: "none",
   };
   const doc: FindingsDocument = { meta, findings: [finding({ id: "F-01", taxonomy: "Missing index", location: "db.ts" })] };
+
+  it("keeps prior readiness evidence and unknown drift for incompatible actual baseline contexts", async () => {
+    const priorReadiness = await readinessDiffFixture(["a", "b"]);
+    const currentReadiness = await readinessDiffFixture(["a", "c"], true);
+    const current: FindingsDocument = { ...doc, readiness: currentReadiness, auditContext: context("current") };
+    const prior: FindingsDocument = { ...doc, readiness: priorReadiness, auditContext: { ...context("prior"), target: { id: "other-target", revision: "prior" } } };
+    const output = applyBaseline(current, prior, "prior.json");
+    expect(output.baseline?.comparison?.kind).toBe("incompatible");
+    expect(output.readinessDiff?.previousDelivery).toEqual(priorReadiness);
+    expect(output.readinessDiff?.previous.state).toBe("available");
+    expect(output.readinessDiff?.interpretation.targetContinuity).toBe("not-established");
+    expect(output.readinessDiff?.entries.every((row) => row.status === "unknown")).toBe(true);
+    expect(validateFindings(output).ok).toBe(true);
+    const altered = structuredClone(output); altered.readinessDiff!.entries.pop();
+    expect(validateFindings(altered).errors.some((error) => error.startsWith("readinessDiff:"))).toBe(true);
+  });
 
   it("tags findings and attaches the summary", () => {
     const prior = [finding({ id: "B-1", taxonomy: "Dead code", location: "old.ts" })];

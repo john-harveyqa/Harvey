@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildHealthScorecard, densityScore, duplicationScore, riskBandOf, rollupExamples, EXAMPLES_SHOWN, type PiiTableBand, type ScorecardInput } from "./health-scorecard.js";
 import type { Finding } from "./findings.js";
@@ -202,15 +203,28 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
     expect(scorecard.composition).toContain("there is no health grade");
   });
 
-  it("retains an M1 grade when a config-only defect was actually assessed", () => {
+  it.each([
+    "Every discovered source file was configured output.",
+    "No JS/TS product source was available in the selected target.",
+  ])("retains independently assessed M1 findings without grading missing source: %s", (sourcePopulationGap) => {
+    const finding = f("Sensitive file in public/ directory", "public/backup.sql");
     const scorecard = buildHealthScorecard(input({
-      m1: { grade: "B", score: 80, gradedCount: 1, indicatorCount: 0 },
+      m1: { grade: "B", score: 80, gradedCount: 1, indicatorCount: 0, findings: [finding] },
       sources: [],
       kloc: 0,
-      sourcePopulationGap: "Every discovered source file was configured output.",
+      sourcePopulationGap,
     }));
-    expect(scorecard.dimensions.find((row) => row.module === "M1")).toMatchObject({ status: "graded", grade: "B", score: 80 });
-    expect(scorecard.grade).toBe("B");
+    const m1 = scorecard.dimensions.find((row) => row.module === "M1")!;
+    expect(m1).toMatchObject({ status: "not-assessed", count: 1, reason: sourcePopulationGap });
+    expect(m1.grade).toBeUndefined();
+    expect(m1.score).toBeUndefined();
+    expect(m1.needs).toContain("Supply product source");
+    expect(m1.evidence?.examples).toEqual(expect.arrayContaining([
+      expect.objectContaining({ location: "public/backup.sql", shape: "Sensitive file in public/ directory" }),
+    ]));
+    expect(scorecard.gradedModules).not.toContain("M1");
+    expect(scorecard.grade).toBeUndefined();
+    expect(scorecard.score).toBeUndefined();
   });
 
   it("keeps a producer-backed M5 assessment when configured boundaries excluded only JS/TS", () => {
@@ -234,6 +248,54 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
       scope: expect.stringContaining(reason),
     });
     expect(scorecard.dimensions.find((row) => row.module === "M4")).toMatchObject({ status: "not-assessed", reason });
+  });
+
+  it("keeps independent module assessments when only M1's tracked population is empty", () => {
+    const assessed = input({
+      duplication: { percentage: 0, duplicatedLines: 0, totalLines: 120 },
+      pii: { tables: 1, columns: 1, tableBands: [{ table: "profiles", severity: "High", categories: ["PII"], columns: 1 }] },
+    });
+    const baseline = buildHealthScorecard(assessed);
+    const limited = buildHealthScorecard({
+      ...assessed,
+      m1: { gradedCount: 0, indicatorCount: 0 },
+      m1AssessmentGap: "Git-tracked membership admitted zero M1 product files; independent discovery found one authored source file.",
+    });
+    expect(limited.dimensions.find((row) => row.module === "M1")).toMatchObject({
+      status: "not-assessed", reason: expect.stringContaining("Git-tracked membership"),
+    });
+    expect(limited.gradedModules).not.toContain("M1");
+    expect(limited.dimensions.filter((row) => row.module !== "M1")).toEqual(baseline.dimensions.filter((row) => row.module !== "M1"));
+    expect(limited.dimensions.find((row) => row.module === "M10")).toMatchObject({ status: "risk-band", count: 1, band: "High" });
+  });
+
+  it.each([0, 1])("uses the actual M1 population instead of a conflicting pricing gap: %s product file(s)", (files) => {
+    const pathsSha256 = createHash("sha256").update(JSON.stringify(files ? ["database.types.ts"] : [])).digest("hex");
+    const pricingGap = "The pricing inventory excludes database.types.ts.";
+    const scorecard = buildHealthScorecard(input({
+      sourcePopulationGap: pricingGap,
+      m1SourcePopulation: {
+        schema: 1, namespace: "mechanical-context/target-relative-posix-paths/v1",
+        admitted: { files, pathsSha256 }, productJsTs: { files, pathsSha256 },
+        provenance: "Measured owned mechanical source population", falsifier: "Admit authored source and rerun.",
+      },
+    }));
+    const m1 = scorecard.dimensions.find((row) => row.module === "M1")!;
+    if (files) {
+      expect(m1).toMatchObject({ status: "graded", grade: "B", score: 80 });
+      expect(scorecard.gradedModules).toContain("M1");
+      expect(m1.reason).toBeUndefined();
+    } else {
+      expect(m1).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("mechanical context admitted no JS/TS product source") });
+      expect(m1.grade).toBeUndefined();
+      expect(m1.score).toBeUndefined();
+      expect(scorecard.gradedModules).not.toContain("M1");
+      expect(m1.reason).toContain("Measured owned mechanical source population");
+      expect(m1.reason).toContain("Falsifier: Admit authored source and rerun.");
+    }
+    for (const module of ["M4", "M7", "M8"]) {
+      expect(scorecard.dimensions.find((row) => row.module === module)).toMatchObject({ status: "not-assessed", reason: pricingGap });
+    }
   });
 
   it("represents a producer-backed zero-finding M5 assessment as examined", () => {

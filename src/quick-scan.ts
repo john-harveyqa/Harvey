@@ -18,6 +18,7 @@
 
 import { MODULES, moduleOfFinding } from "./audit-coverage.js";
 import type { CodebaseSize } from "./scan/codebase-size.js";
+import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { DependencyReachability, Finding, Severity } from "./findings.js";
 import { SEVERITIES } from "./findings.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
@@ -60,8 +61,11 @@ export interface QuickScanReport {
   // scan". Optional because the pure-transform entry point takes a Finding[] and cannot walk a
   // tree; the CLI measures the target and passes it in, so every real free scan carries it.
   size?: CodebaseSize;
-  grade: Grade;
-  score: number;
+  /** Present on CLI reports; a legacy finding-only transform proves no source population. */
+  m1SourcePopulation?: MechanicalSourcePopulation;
+  m1AssessmentGap?: string;
+  grade?: Grade;
+  score?: number;
   gradeScope: string; // the grade annotated with what it does and does not cover (#227)
   riskDisclosure: string; // what this tier could NOT assess — always shown, never softened
   total: number; // GRADED findings only — the count the grade actually reflects
@@ -382,7 +386,12 @@ function toDiagnosis(f: Finding, includeFix: boolean): DiagnosisFinding {
 // Build the quick-scan report. `unlocked` models the paid boundary as a flag: locked (free)
 // withholds every fix except the teaser's; unlocked reveals all fixes. The precision filter
 // and the always-shown location apply in both modes.
-export function buildQuickScanReport(findings: Finding[], opts: { unlocked?: boolean; size?: CodebaseSize } = {}): QuickScanReport {
+export function buildQuickScanReport(findings: Finding[], opts: {
+  unlocked?: boolean;
+  size?: CodebaseSize;
+  m1SourcePopulation?: MechanicalSourcePopulation;
+  m1AssessmentGap?: string;
+} = {}): QuickScanReport {
   const unlocked = opts.unlocked ?? false;
   const free = selectFreeFindings(findings);
   const graded = free.filter((f) => !isNonGrading(f));
@@ -393,13 +402,18 @@ export function buildQuickScanReport(findings: Finding[], opts: { unlocked?: boo
   const handrolled = rollupHandrolled(findings);
   const handrolledCount = handrolled.reduce((sum, c) => sum + c.total, 0);
   const { grade, score } = computeGrade(graded);
+  const m1AssessmentGap = opts.m1AssessmentGap || (opts.m1SourcePopulation?.productJsTs.files === 0
+    ? `No JS/TS product source was inspected by the mechanical scan. ${opts.m1SourcePopulation.provenance} ${opts.m1SourcePopulation.falsifier}`
+    : undefined);
   const sample = pickSample(graded);
   return {
     ...(opts.size ? { size: opts.size } : {}),
-    grade,
-    score,
-    gradeScope: gradeScopeLine(grade, indicators.length),
-    riskDisclosure: indicators.length > 0 ? RISK_DISCLOSURE + INDICATOR_DISCLOSURE : RISK_DISCLOSURE,
+    ...(opts.m1SourcePopulation ? { m1SourcePopulation: opts.m1SourcePopulation } : {}),
+    ...(m1AssessmentGap ? { m1AssessmentGap } : { grade, score }),
+    gradeScope: m1AssessmentGap ? `NOT ASSESSED — ${m1AssessmentGap}` : gradeScopeLine(grade, indicators.length),
+    riskDisclosure: m1AssessmentGap
+      ? "No M1 hygiene grade was assigned because no JS/TS product source was inspected. Mechanical findings and independently assessed module results remain visible; they do not establish that the missing product source is clean."
+      : indicators.length > 0 ? RISK_DISCLOSURE + INDICATOR_DISCLOSURE : RISK_DISCLOSURE,
     total: graded.length,
     countsBySeverity: countBySeverity(graded),
     categories: categorize(graded),

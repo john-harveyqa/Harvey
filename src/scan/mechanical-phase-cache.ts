@@ -23,6 +23,7 @@ export type MechanicalCacheStatus = "hit" | "miss" | "recomputed" | "non-cacheab
 export interface MechanicalPhaseScope {
   unitsExamined: number;
   description: string;
+  notAssessed?: Pick<MechanicalProducerNotAssessed, "reason" | "provenance" | "falsifier">;
 }
 
 export interface MechanicalExaminedUnitIdentity {
@@ -242,7 +243,14 @@ function producerRecordProblems(producer: unknown, expectedPhase: MechanicalPhas
       if (!receipt.inventory || typeof receipt.inventory !== "object") {
         problems.push("not-assessed inventory is missing");
       } else {
-        if (!Number.isInteger(receipt.inventory.broadUnits) || receipt.inventory.broadUnits <= 0) problems.push("not-assessed broad inventory must be non-empty");
+        if (!Number.isInteger(receipt.inventory.broadUnits) || receipt.inventory.broadUnits < 0) problems.push("not-assessed broad inventory must be a non-negative integer");
+        if (receipt.inventory.broadUnits === 0) {
+          // An excluded target can leave an unresolved producer with no admitted paths.
+          // Preserve that disclosure without inventing a target or an examined unit.
+          if (row.status !== "not-assessed" || row.unitsExamined !== 0 || receipt.inventory.selectedUnits !== 0) problems.push("empty not-assessed inventory must retain zero selected and examined units");
+          if (receipt.inventory.pathSetDigest !== createHash("sha256").update("[]").digest("hex")) problems.push("empty not-assessed inventory must retain the canonical empty path-set digest");
+        }
+        if (receipt.inventory.broadUnits > 0 && receipt.inventory.pathSetDigest === createHash("sha256").update("[]").digest("hex")) problems.push("positive not-assessed inventory cannot carry the canonical empty path-set digest");
         if (!Number.isInteger(receipt.inventory.selectedUnits) || receipt.inventory.selectedUnits !== row.unitsExamined) problems.push(`${row.status} selected inventory must equal examined units`);
         if (!/^[a-f0-9]{64}$/.test(receipt.inventory.pathSetDigest ?? "")) problems.push("not-assessed path-set digest is malformed");
         if (typeof receipt.inventory.scope !== "string" || receipt.inventory.scope.trim().length < 20) problems.push("not-assessed scope is incomplete");
@@ -256,6 +264,27 @@ function producerRecordProblems(producer: unknown, expectedPhase: MechanicalPhas
 
 function phaseValueProblems(phase: MechanicalPhase, value: MechanicalPhaseValue, requireDigest: boolean = false): string[] {
   const problems: string[] = [];
+  const scope = value.scope;
+  if (!scope || !Number.isInteger(scope.unitsExamined) || scope.unitsExamined < 0
+    || typeof scope.description !== "string" || scope.description.trim().length === 0) {
+    problems.push("phase examined scope must be a non-negative integer with a description");
+  }
+  if (scope?.unitsExamined === 0) {
+    const receipt = scope.notAssessed;
+    const fields = ["reason", "provenance", "falsifier"] as const;
+    if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)
+      || Object.keys(receipt).some((key) => !fields.some((field) => field === key))
+      || fields.some((field) => typeof receipt[field] !== "string" || receipt[field].trim().length < 20)) {
+      problems.push("zero phase scope requires a complete typed not-assessed reason, provenance, and falsifier");
+    }
+    if (!Array.isArray(value.producers) || value.producers.length === 0 || value.producers.some((producer) =>
+      producer?.unitsExamined !== 0 || producer.examinedUnitIdentities?.length !== 0
+      || (producer.status !== "not-assessed" && producer.status !== "not-applicable"))) {
+      problems.push("zero phase scope requires zero examined identities from every not-assessed or not-applicable producer");
+    }
+  } else if (scope?.notAssessed !== undefined) {
+    problems.push("typed not-assessed phase scope is only valid for zero examined units");
+  }
   if (value.evidence !== undefined) {
     const diagnostic = value.evidence.semgrepDiagnostics;
     if (phase !== "semgrep") problems.push("Semgrep diagnostic evidence is attached to a non-Semgrep phase");
@@ -477,16 +506,27 @@ export async function executeMechanicalPhase(
   phase: MechanicalPhase,
   cache: MechanicalPhaseCacheOptions | undefined,
   execute: () => MechanicalPhaseValue | Promise<MechanicalPhaseValue>,
+  admission?: { inputUnits: number },
 ): Promise<MechanicalPhaseRecord> {
+  if (admission && (!Number.isInteger(admission.inputUnits) || admission.inputUnits < 0)) throw new Error(`${phase}: input population must be a non-negative integer`);
   const policy = CACHEABILITY[phase];
   const reproducible = cache?.reproducible?.[phase];
   const cacheable = policy.cacheable || reproducible !== undefined;
   const started = Date.now();
   const disabled = cache?.disabled?.[phase];
-  if (!cache || cache.mode === "off" || !cacheable || disabled) {
+  if (!cache || cache.mode === "off" || !cacheable || disabled || admission?.inputUnits === 0) {
     const value = withProducerDigests(await execute());
     assertPhaseValue(phase, value, true);
-    const reason = disabled ?? (!cache || cache.mode === "off" ? "phase cache disabled" : policy.reason);
+    if (admission?.inputUnits === 0) {
+      const selected = value.producers?.flatMap((producer) => producer.examinedUnitIdentities) ?? [];
+      const exactUnits = new Set(selected.map(({ kind, identity }) => JSON.stringify([kind, identity]))).size;
+      if (value.scope.unitsExamined !== exactUnits) throw new Error(`${phase}: empty input scope must equal the exact producer-selected unit population`);
+    }
+    const reason = value.scope.unitsExamined === 0
+      ? "zero examined phase scope is not assessed and is nonreusable"
+      : admission?.inputUnits === 0
+      ? "empty phase input population; actual producer-selected units are recorded separately and are nonreusable"
+      : disabled ?? (!cache || cache.mode === "off" ? "phase cache disabled" : policy.reason);
     cache?.onEvent?.(`CACHE BYPASS ${phase}: ${reason}`);
     return { phase, ...value, durationMs: Date.now() - started, cache: "non-cacheable", reason };
   }
@@ -507,6 +547,11 @@ export async function executeMechanicalPhase(
   }
   const value = withProducerDigests(await execute());
   assertPhaseValue(phase, value, true);
+  if (value.scope.unitsExamined === 0) {
+    const reason = "zero examined phase scope is not assessed and is nonreusable";
+    cache.onEvent?.(`CACHE BYPASS ${phase}: ${reason}`);
+    return { phase, ...value, durationMs: Date.now() - started, cache: "non-cacheable", reason, key };
+  }
   if (requireSemgrepExecution && value.evidence?.semgrepExecution === undefined) throw new Error("semgrep: cacheable current-readiness phase cannot publish without an actual semantic execution outcome receipt");
   if (!Number.isInteger(value.scope.unitsExamined) || value.scope.unitsExamined <= 0) throw new Error(`${phase}: examined scope must be a positive integer`);
   if (phase === "semgrep" && value.evidence?.semgrepExecution?.status === "partial") {

@@ -21,11 +21,18 @@
 // real, clonable repo) must keep operating on the ORIGINAL directory — callers pass both.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
-import { copyFilteredSourceTree } from "../source-copy.js";
-import { productSourceInventoryForTarget } from "../source-inventory.js";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runGuardCommand, type GuardCommandResult } from "../guard-mutation-process.js";
+import {
+  assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
+  type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
+} from "../source-copy.js";
+import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
 const WORKTREE_DIR = /worktrees?$/i;
@@ -64,6 +71,308 @@ export function resolveScanScope(dir: string): ScanScope {
     throw error;
   }
   return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }) };
+}
+
+export interface VerifiedScanScopePolicy {
+  readonly revision: "product-source-inventory/tracked-or-fallback/v1";
+  readonly mode: "tracked" | "tree";
+  readonly trackedPaths: readonly string[] | null;
+  readonly exclusions: readonly Readonly<SourceExclusion>[];
+  readonly unresolvedConfigurations: readonly Readonly<SourceInventoryGap>[];
+  readonly compilerInputs: readonly string[];
+  readonly selectionSha256: string;
+  readonly inheritedConfiguration: {
+    readonly observation: "effective-policy-output-before-and-after";
+    readonly coveredByOriginalTargetSentinel: false;
+    readonly limitations: readonly string[];
+  };
+  readonly sha256: string;
+}
+
+export interface VerifiedScanScope {
+  readonly scanDir: string;
+  readonly receipt: VerifiedSourceProjectionReceipt;
+  readonly policy: VerifiedScanScopePolicy;
+  /** Recheck the full projection and effective selector. The owner separately checks original-source sentinels. */
+  readonly assertStable: () => Promise<void>;
+  readonly cleanup: () => void;
+}
+
+export interface VerifiedScanScopeOptions extends Partial<VerifiedSourceCopyLimits> {
+  readonly policyTimeoutMs?: number;
+  readonly policyMaxOutputBytes?: number;
+}
+
+type PolicyObservation = { policy: VerifiedScanScopePolicy; selection: VerifiedSourceProjectionReceipt["selection"] };
+
+function sameDirectory(left: BigIntStats, right: BigIntStats): boolean {
+  return right.isDirectory() && !right.isSymbolicLink() && left.dev === right.dev && left.ino === right.ino
+    && left.birthtimeNs === right.birthtimeNs && left.mode === right.mode;
+}
+
+function observeDirectoryIdentity(root: string, label: string) {
+  const chain: Array<{ path: string; info: BigIntStats }> = [];
+  for (let path = root;; path = dirname(path)) {
+    const info = lstatSync(path, { bigint: true });
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new SourceCopyError(`${label} has an unsafe directory ancestor`);
+    chain.push({ path, info });
+    if (dirname(path) === path) break;
+  }
+  const assertIdentity = (): void => {
+    for (const entry of chain) {
+      const reason = `${label} ${entry.path === root ? "root" : "ancestor"} identity changed`;
+      try {
+        if (!sameDirectory(entry.info, lstatSync(entry.path, { bigint: true }))) throw new SourceCopyError(reason);
+      } catch (cause) {
+        if (cause instanceof SourceCopyError) throw cause;
+        throw new SourceCopyError(reason, { cause });
+      }
+    }
+    if (realpathSync(root) !== root) throw new SourceCopyError(`${label} root identity changed`);
+  };
+  assertIdentity();
+  return { root, info: chain[0]!.info, assertIdentity };
+}
+
+function removeOwnedDirectory(owned: ReturnType<typeof observeDirectoryIdentity>, label: string, prefix: string): void {
+  owned.assertIdentity();
+  // A replacement at the original pathname is moved into quarantine and checked before
+  // deletion; a foreign replacement is retained there instead of recursively removed.
+  const quarantine = realpathSync(mkdtempSync(join(dirname(owned.root), prefix)));
+  const parent = observeDirectoryIdentity(quarantine, `${label} cleanup parent`);
+  const moved = join(quarantine, "source");
+  renameSync(owned.root, moved);
+  parent.assertIdentity();
+  if (!sameDirectory(owned.info, lstatSync(moved, { bigint: true })) || realpathSync(moved) !== moved) {
+    throw new SourceCopyError(`${label} cleanup encountered a replacement; preserved at ${quarantine}`);
+  }
+  rmSync(moved, { recursive: true });
+  parent.assertIdentity();
+  rmdirSync(quarantine);
+}
+
+function samePolicyFile(left: BigIntStats, right: BigIntStats): boolean {
+  return right.isFile() && right.nlink === 1n && left.dev === right.dev && left.ino === right.ino
+    && left.mode === right.mode && left.birthtimeNs === right.birthtimeNs && left.size === right.size
+    && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
+
+function readPolicyOutput(transport: ReturnType<typeof observeDirectoryIdentity>, name: "stdout" | "stderr",
+  observed: GuardCommandResult["stdout"], maxOutputBytes: number) {
+  if (observed.path !== `policy.${name}.log` || !Number.isSafeInteger(observed.retainedBytes)
+    || observed.retainedBytes < 0 || observed.retainedBytes > maxOutputBytes) throw new SourceCopyError("Invalid verified source policy transport bounds");
+  const path = join(transport.root, observed.path);
+  let descriptor: number | undefined, bytes: Buffer | undefined;
+  try {
+    transport.assertIdentity();
+    const expected = lstatSync(path, { bigint: true });
+    if (!expected.isFile() || expected.nlink !== 1n || expected.size !== BigInt(observed.retainedBytes)
+      || expected.size > BigInt(maxOutputBytes)) throw new SourceCopyError("Verified source policy transport is not an admitted bounded regular file");
+    if (typeof constants.O_NOFOLLOW !== "number" || typeof constants.O_NONBLOCK !== "number") {
+      throw new SourceCopyError("Verified source policy transport requires no-follow nonblocking descriptors");
+    }
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!samePolicyFile(expected, fstatSync(descriptor, { bigint: true }))) throw new SourceCopyError("Verified source policy transport changed at open");
+    transport.assertIdentity();
+    // Admission precedes allocation and read, including when an ordinary leaf becomes a FIFO.
+    bytes = Buffer.alloc(observed.retainedBytes);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(descriptor, bytes, offset, bytes.length - offset, offset);
+      if (count === 0) throw new SourceCopyError("Verified source policy transport truncated during read");
+      offset += count;
+    }
+    const extra = Buffer.alloc(1);
+    try {
+      if (readSync(descriptor, extra, 0, 1, bytes.length) !== 0) throw new SourceCopyError("Verified source policy transport grew during read");
+    } finally { extra.fill(0); }
+    if (!samePolicyFile(expected, fstatSync(descriptor, { bigint: true })) || !samePolicyFile(expected, lstatSync(path, { bigint: true }))) {
+      throw new SourceCopyError("Verified source policy transport changed during read");
+    }
+    transport.assertIdentity();
+    if (createHash("sha256").update(bytes).digest("hex") !== observed.sha256) throw new SourceCopyError("Verified source policy transport bytes changed");
+    return { path, bytes, info: expected };
+  } catch (cause) {
+    bytes?.fill(0);
+    if (cause instanceof SourceCopyError) throw cause;
+    throw new SourceCopyError("Verified source policy transport could not be read safely", { cause });
+  } finally { if (descriptor !== undefined) closeSync(descriptor); }
+}
+
+function policyRecord(value: unknown, keys: string[]): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).sort().join(",") !== [...keys].sort().join(",")) throw new SourceCopyError("Invalid verified source policy response shape");
+  return value as Record<string, unknown>;
+}
+
+function policyString(value: unknown): string {
+  if (typeof value !== "string" || value.length > 32_768 || value.includes("\0")) throw new SourceCopyError("Invalid verified source policy string");
+  return value;
+}
+
+function policyArray<T>(value: unknown, parse: (entry: unknown) => T): readonly T[] {
+  if (!Array.isArray(value) || value.length > 200_000) throw new SourceCopyError("Invalid verified source policy population");
+  return Object.freeze(value.map(parse));
+}
+
+function parsePolicyObservation(text: string, root: string): PolicyObservation {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { throw new SourceCopyError("Verified source policy returned invalid JSON"); }
+  const row = policyRecord(parsed, ["schemaVersion", "status", "sourceRoot", "selection", "exclusions", "unresolvedConfigurations", "compilerInputs"]);
+  if (row.schemaVersion !== 1 || row.status !== "observed" || row.sourceRoot !== root) throw new SourceCopyError("Verified source policy root or protocol changed");
+  const raw = policyRecord(row.selection, ["mode", "trackedPaths", "selectedSourcePaths", "decisions", "excludedPaths", "sha256"]);
+  if (raw.mode !== "tracked" && raw.mode !== "tree") throw new SourceCopyError("Invalid verified source selector mode");
+  const relativePath = (value: unknown): string => {
+    const path = policyString(value);
+    if (path !== "" && (isAbsolute(path) || path.includes("\\") || path.split("/").some((part) => !part || part === "." || part === ".."))) throw new SourceCopyError("Invalid verified source selection path");
+    return path;
+  };
+  const ordered = <T>(rows: readonly T[], path: (entry: T) => string): readonly T[] => {
+    for (let index = 1; index < rows.length; index++) if (path(rows[index - 1]!) >= path(rows[index]!)) throw new SourceCopyError("Duplicate or unsorted verified selector population");
+    return rows;
+  };
+  const trackedPaths = raw.mode === "tracked" ? ordered(policyArray(raw.trackedPaths, relativePath), (path) => path) : null;
+  if (raw.mode === "tree" && raw.trackedPaths !== null) throw new SourceCopyError("Unexpected tracked membership in a tree selector");
+  const selectedSourcePaths = ordered(policyArray(raw.selectedSourcePaths, relativePath), (path) => path);
+  const decisions = ordered(policyArray(raw.decisions, (entry) => {
+    const decision = policyRecord(entry, ["path", "included"]);
+    if (typeof decision.included !== "boolean") throw new SourceCopyError("Invalid verified selector decision");
+    return Object.freeze({ path: relativePath(decision.path), included: decision.included });
+  }), (entry) => entry.path);
+  const excludedPaths = ordered(policyArray(raw.excludedPaths, (entry) => {
+    const exclusion = policyRecord(entry, ["path", "excludedBy"]);
+    return Object.freeze({ path: relativePath(exclusion.path), excludedBy: relativePath(exclusion.excludedBy) });
+  }), (entry) => entry.path);
+  const selectionValue: Omit<VerifiedSourceProjectionReceipt["selection"], "sha256"> = {
+    mode: raw.mode, trackedPaths, selectedSourcePaths, decisions, excludedPaths,
+  };
+  const selectionSha256 = createHash("sha256").update("harvey-source-projection-selection-v1\0").update(JSON.stringify(selectionValue)).digest("hex");
+  if (raw.sha256 !== selectionSha256) throw new SourceCopyError("Verified source selector digest mismatch");
+  const selection = Object.freeze({ ...selectionValue, sha256: selectionSha256 });
+  const exclusions = policyArray(row.exclusions, (entry): Readonly<SourceExclusion> => {
+    const exclusion = policyRecord(entry, ["path", "reason", "match"]);
+    if (!["anchored", "any-depth", "exact"].includes(String(exclusion.match))) throw new SourceCopyError("Invalid verified source exclusion mode");
+    return Object.freeze({ path: policyString(exclusion.path), reason: policyString(exclusion.reason), match: exclusion.match as SourceExclusion["match"] });
+  });
+  const unresolvedConfigurations = policyArray(row.unresolvedConfigurations, (entry): Readonly<SourceInventoryGap> => {
+    const gap = policyRecord(entry, ["path", "reason"]);
+    return Object.freeze({ path: policyString(gap.path), reason: policyString(gap.reason) });
+  });
+  const value = {
+    revision: "product-source-inventory/tracked-or-fallback/v1" as const,
+    mode: selection.mode, trackedPaths: selection.trackedPaths, selectionSha256,
+    exclusions, unresolvedConfigurations, compilerInputs: ordered(policyArray(row.compilerInputs, policyString), (path) => path),
+    inheritedConfiguration: Object.freeze({
+      observation: "effective-policy-output-before-and-after" as const,
+      coveredByOriginalTargetSentinel: false as const,
+      limitations: Object.freeze([
+        "The inventory can inherit parent workspace configuration and external compiler inputs. Their complete byte dependency graph is not exposed by the inventory API.",
+        "This receipt binds the separately observed effective selector and its retained configuration gaps. It does not claim parent configuration bytes are covered by an original-target sentinel.",
+      ]),
+    }),
+  };
+  const sha256 = createHash("sha256").update("harvey-source-scope-policy-v1\0").update(JSON.stringify(value)).digest("hex");
+  return { policy: Object.freeze({ ...value, sha256 }), selection };
+}
+
+async function policyObservation(root: string, limits: Partial<VerifiedSourceCopyLimits>, timeoutMs: number, maxOutputBytes: number): Promise<PolicyObservation> {
+  const transport = realpathSync(mkdtempSync(join(tmpdir(), "harvey-source-policy-")));
+  const owned = observeDirectoryIdentity(transport, "Verified source policy transport");
+  const outputs: ReturnType<typeof readPolicyOutput>[] = [];
+  let acknowledged = true;
+  try {
+    const result = await runGuardCommand({
+      command: [process.execPath, "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, fileURLToPath(new URL("../cli/verified-source-policy.ts", import.meta.url))],
+      cwd: fileURLToPath(new URL("../../", import.meta.url)), bundleDir: transport, outputPrefix: "policy",
+      timeoutMs, killGraceMs: 250, maxOutputBytes, stdin: JSON.stringify({ schemaVersion: 1, sourceRoot: root, limits }),
+      env: { PATH: "/usr/bin:/bin:/usr/local/bin", TSX_DISABLE_CACHE: "1", LC_ALL: "C" },
+    });
+    acknowledged = result.terminationAcknowledged;
+    if (!acknowledged) throw new SourceCopyError(`Verified source policy process termination was not acknowledged; transport retained at ${transport}`);
+    if (result.state !== "exited" || result.error || !result.stdout.complete || !result.stderr.complete) {
+      throw new SourceCopyError(`Verified source policy observation failed: ${result.state}`, { cause: {
+        state: result.state, terminationAcknowledged: result.terminationAcknowledged,
+        firstByteAt: result.firstByteAt, fromFirstByteMs: result.fromFirstByteMs,
+      } });
+    }
+    if (result.stdout.retainedBytes + result.stderr.retainedBytes > maxOutputBytes) throw new SourceCopyError("Verified source policy combined transport limit exceeded");
+    outputs.push(readPolicyOutput(owned, "stdout", result.stdout, maxOutputBytes));
+    outputs.push(readPolicyOutput(owned, "stderr", result.stderr, maxOutputBytes));
+    for (const output of outputs) {
+      if (!samePolicyFile(output.info, lstatSync(output.path, { bigint: true }))) throw new SourceCopyError("Verified source policy transport changed after read");
+    }
+    owned.assertIdentity();
+    const text = outputs[0]!.bytes.toString("utf8"), diagnostics = outputs[1]!.bytes.toString("utf8");
+    if (result.exitCode !== 0) {
+      let refusal: unknown;
+      try { refusal = JSON.parse(text); } catch { throw new SourceCopyError("Verified source policy observer failed without a complete refusal"); }
+      const row = policyRecord(refusal, ["schemaVersion", "status", "reason"]);
+      const reasons = ["source-alias-incomplete", "source-alias-cycle", "alias-target-not-admitted", "source-special-file", "selected-source-missing", "policy-resource-limit", "policy-observation-unavailable"];
+      if (row.schemaVersion !== 1 || row.status !== "refused" || !reasons.includes(String(row.reason))) throw new SourceCopyError("Invalid verified source policy refusal");
+      throw new SourceCopyError(`Verified source policy refused: ${row.reason}`);
+    }
+    if (diagnostics !== "verified-source-policy-ready\n") throw new SourceCopyError("Verified source policy emitted unexpected diagnostics");
+    return parsePolicyObservation(text, root);
+  } finally {
+    for (const output of outputs) output.bytes.fill(0);
+    if (acknowledged) removeOwnedDirectory(owned, "Verified source policy transport", "harvey-source-policy-cleanup-");
+  }
+}
+
+/** An owned verified projection is opt-in; existing scanner entry points keep their legacy scope. */
+export async function resolveVerifiedScanScope(dir: string, options: VerifiedScanScopeOptions = {}): Promise<VerifiedScanScope> {
+  const { policyTimeoutMs = 10_000, policyMaxOutputBytes = 16 * 1024 * 1024, ...limits } = options;
+  if (!Number.isSafeInteger(policyTimeoutMs) || policyTimeoutMs <= 0 || policyTimeoutMs > 10_000
+    || !Number.isSafeInteger(policyMaxOutputBytes) || policyMaxOutputBytes <= 0 || policyMaxOutputBytes > 64 * 1024 * 1024) throw new SourceCopyError("Invalid verified source policy process bounds");
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) if (process.env[name]) throw new SourceCopyError(`Cannot verify source membership with ambient ${name}`);
+  const originalRoot = realpathSync(dir);
+  const original = observeDirectoryIdentity(originalRoot, "Original source");
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "harvey-scan-scope-")));
+  const owned = observeDirectoryIdentity(scratch, "Verified scope scratch");
+  let closed = false;
+  const cleanup = (): void => {
+    if (closed) return;
+    closed = true;
+    removeOwnedDirectory(owned, "Verified scope", "harvey-scan-scope-cleanup-");
+  };
+  try {
+    const relation = relative(originalRoot, scratch);
+    if (relation === "" || (!isAbsolute(relation) && relation !== ".." && !relation.startsWith(`..${sep}`))) throw new SourceCopyError("Verified source scratch must be outside the source tree");
+    const before = await policyObservation(originalRoot, limits, policyTimeoutMs, policyMaxOutputBytes);
+    original.assertIdentity();
+    owned.assertIdentity();
+    const decisions = new Map(before.selection.decisions.map((entry) => [entry.path, entry.included]));
+    const include = (path: string): boolean => {
+      const decision = decisions.get(path);
+      if (decision === undefined) throw new SourceCopyError("Source membership changed beyond the observed selector decisions");
+      return decision;
+    };
+    const receipt = copyFilteredSourceTreeVerified(originalRoot, scratch, include, before.selection.trackedPaths ?? undefined, limits);
+    original.assertIdentity();
+    if (receipt.selection.sha256 !== before.selection.sha256) throw new SourceCopyError("Source selection changed after bounded policy observation");
+    const assertStable = async (): Promise<void> => {
+      if (closed) throw new SourceCopyError("Verified source scope is closed");
+      original.assertIdentity();
+      owned.assertIdentity();
+      const current = await policyObservation(originalRoot, limits, policyTimeoutMs, policyMaxOutputBytes);
+      if (closed) throw new SourceCopyError("Verified source scope closed during policy observation");
+      original.assertIdentity();
+      owned.assertIdentity();
+      if (before.policy.sha256 !== current.policy.sha256) throw new SourceCopyError("Effective source policy or tracked membership changed");
+      if (current.selection.sha256 !== receipt.selection.sha256) throw new SourceCopyError("Effective source selector decision changed");
+      assertVerifiedSourceProjection(receipt);
+      original.assertIdentity();
+      owned.assertIdentity();
+    };
+    await assertStable();
+    original.assertIdentity();
+    owned.assertIdentity();
+    return Object.freeze({ scanDir: scratch, receipt, policy: before.policy, assertStable, cleanup });
+  } catch (error) {
+    try { cleanup(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], "Verified source scope failed and safe cleanup was refused"); }
+    throw error;
+  }
 }
 
 // The scratch root is a fresh mkdtemp dir on every run, so any finding location that names it

@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { bundleAuditEvidenceRecipe, importLegacyAuditEvidence } from "./audit-evidence-import.js";
-import { createAuditReplayBinding, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput } from "./audit-replay.js";
+import { createAuditReplayBinding, readAuditReplayBundle, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope } from "./audit-replay.js";
 import { deliverAuditReplay } from "./audit-replay-delivery.js";
 import { probeExec } from "./probe-exec.js";
 import type { FindingsDocument } from "./findings.js";
+import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+import { assembleReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
+import type { ProbeReport } from "./audit-runner.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -131,4 +134,95 @@ it("retains nested historical execution receipts without claiming current execut
   const html = join(f.root, "historical-mutation.html");
   await deliverAuditReplay({ target: imported.target, bundle: f.options.out, htmlOut: html });
   expect(readFileSync(html, "utf8")).toContain("not a new run or current target state");
+});
+
+function sourceOnlyImports() {
+  const root = mkdtempSync(join(tmpdir(), "harvey-associated-import-")); roots.push(root);
+  const target = join(root, "target"); mkdirSync(target); writeFileSync(join(target, "source.ts"), "export const unchanged = true;\n");
+  const binding = createAuditReplayBinding(target, {});
+  const start = Date.now() - 5000;
+  const scope: AuditEvidenceScope = { module: "M1", workspace: ".", tier: "orchestrated", surface: "module", wholeModule: false };
+  function make(name: string, reasonCode: "source-only" | "companion-withheld", corrected = false) {
+    const original = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode });
+    const report: ProbeReport = { kind: "not-assessed", reason: `Original ${name} source scope`, provenance: "TRIED", falsifier: "Retain an assessed source input population.", findings: [] };
+    const m1Raw = join(root, `${name}-M1.json`);
+    writeFileSync(m1Raw, JSON.stringify({ module: "M1", reports: [report], commandExecution: { kind: "in-process", reason: "Source-only declaration" }, commandExecutionReceipts: [],
+      builtBundleEvidence: assembleReadinessBuiltBundleCatalogV1({ module: "M1", original, reports: [report] }) }));
+    const first: AuditEvidenceInput = { scope, generatedAt: new Date(start).toISOString(), producer: { name: "audit-runner:M1", version: name }, result: report, rawArtifacts: [m1Raw] };
+    const m2Scope: AuditEvidenceScope = { module: "M2", workspace: ".", tier: "orchestrated", surface: "module", wholeModule: false };
+    const m2: ProbeReport = { kind: "not-assessed", reason: `Original ${name} M2 scope`, provenance: "TRIED", falsifier: "Run the declared M2 pass.", findings: [] };
+    const m2Raw = join(root, `${name}-M2.json`); writeFileSync(m2Raw, JSON.stringify({ module: "M2", reports: [m2], commandExecution: { kind: "in-process", reason: "Schema-only declaration" }, commandExecutionReceipts: [] }));
+    const passes: AuditEvidenceInput[] = [first, { scope: m2Scope, generatedAt: new Date(start).toISOString(), producer: { name: "audit-runner:M2", version: name }, result: m2, rawArtifacts: [m2Raw] }];
+    if (corrected) {
+      const latest: ProbeReport = { ...report, reason: "Newer source-only report with no relation to the original companion" };
+      const raw = join(root, `${name}-latest.json`); writeFileSync(raw, JSON.stringify({ module: "M1", reports: [latest], commandExecution: { kind: "in-process", reason: "Later independent observation" }, commandExecutionReceipts: [] }));
+      passes.push({ ...first, generatedAt: new Date(start + 1000).toISOString(), producer: { name: "audit-runner:M1", version: `${name}-later` }, result: latest, rawArtifacts: [raw] });
+    }
+    const bundle = join(root, name);
+    writeAuditReplayBundle(bundle, { binding, scopes: [scope, m2Scope], passes, builtBundle: { original, carrierJson: JSON.stringify(original.delivery) } });
+    return { bundle, original, loaded: readAuditReplayBundle(bundle, target) };
+  }
+  const writeRecipe = (name: string, passes: { bundle: string; receiptId: string; expectedManifestSha256?: string }[], scopes: AuditEvidenceScope[]) => {
+    const recipe = join(root, `${name}.json`);
+    writeFileSync(recipe, JSON.stringify({ target, expectedRevision: binding.target.revision, effectiveConfig: binding.effectiveConfig, scopes, passes }));
+    return recipe;
+  };
+  return { root, target, binding, make, writeRecipe };
+}
+
+it("selects the historical original owner without adopting a newer unrelated report or freshening its time", async () => {
+  const f = sourceOnlyImports(); const source = f.make("original", "source-only", true);
+  const first = source.loaded.receipts[0]!;
+  await expect(replayAuditBundle(source.bundle, f.target)).rejects.toThrow(/does not select every retained built-bundle owner/);
+  const pin = source.loaded.retentionIntegrity.manifestSha256;
+  const recipe = f.writeRecipe("historical-selection", [{ bundle: source.bundle, receiptId: first.id, expectedManifestSha256: pin }], [first.scope]);
+  const out = join(f.root, "selected-original");
+  await bundleAuditEvidenceRecipe(recipe, out);
+  const selected = readAuditReplayBundle(out, f.target);
+  expect(selected.builtBundle).toEqual(source.original);
+  expect(selected.receipts).toHaveLength(1);
+  expect(selected.receipts[0]!.generatedAt).toBe(first.generatedAt);
+  expect(selected.receipts[0]!.producer).toEqual(first.producer);
+  expect(selected.retainedBuiltBundle?.imports?.[0]).toMatchObject({ manifestSha256: pin, callerPinned: true, manifestGeneratedAt: source.loaded.manifest.generatedAt, bindingSha256: first.bindingSha256,
+    ownerReceipts: [{ id: first.id, generatedAt: first.generatedAt, producer: first.producer }], executionAuthenticity: "not-established" });
+  expect(selected.retainedBuiltBundle?.imports?.[0]).not.toHaveProperty("companionSha256");
+  expect((await replayAuditBundle(out, f.target)).builtBundle).toEqual(source.original);
+});
+
+it("does not adopt the newest unrelated bundle sideband and records an unpinned source honestly", async () => {
+  const f = sourceOnlyImports(); const older = f.make("older", "source-only"), newer = f.make("newer", "companion-withheld");
+  const m1 = older.loaded.receipts[0]!, m2 = newer.loaded.receipts[1]!;
+  const out = join(f.root, "associated-only");
+  await bundleAuditEvidenceRecipe(f.writeRecipe("associated", [{ bundle: older.bundle, receiptId: m1.id }, { bundle: newer.bundle, receiptId: m2.id }], [m1.scope, m2.scope]), out);
+  const copied = readAuditReplayBundle(out, f.target);
+  expect(copied.builtBundle.source).toEqual(older.original.source);
+  expect(copied.retainedBuiltBundle?.imports).toHaveLength(1);
+  expect(copied.retainedBuiltBundle?.imports?.[0]).toMatchObject({ manifestSha256: older.loaded.retentionIntegrity.manifestSha256, callerPinned: false });
+  const unrelated = join(f.root, "unrelated-only");
+  await bundleAuditEvidenceRecipe(f.writeRecipe("only-m2", [{ bundle: newer.bundle, receiptId: m2.id }], [m2.scope]), unrelated);
+  const absence = readAuditReplayBundle(unrelated, f.target);
+  expect(absence.manifest.schemaVersion).toBe(1);
+  expect(absence.builtBundle.source).toMatchObject({ availability: "not-assessed", reasonCode: "companion-absent" });
+  expect(absence.retainedBuiltBundle).toBeUndefined();
+});
+
+it("refuses mixed source companions and an incorrect caller-supplied original manifest pin", async () => {
+  const f = sourceOnlyImports(); const first = f.make("one", "source-only"), second = f.make("two", "companion-withheld");
+  const owner = first.loaded.receipts[0]!, other = second.loaded.receipts[0]!;
+  await expect(bundleAuditEvidenceRecipe(f.writeRecipe("mixed", [{ bundle: first.bundle, receiptId: owner.id }, { bundle: second.bundle, receiptId: other.id }], [owner.scope]), join(f.root, "mixed-out"))).rejects.toThrow(/incompatible original/);
+  await expect(bundleAuditEvidenceRecipe(f.writeRecipe("wrong-pin", [{ bundle: first.bundle, receiptId: owner.id, expectedManifestSha256: "f".repeat(64) }], [owner.scope]), join(f.root, "wrong-pin-out"))).rejects.toThrow(/independently retained byte pin/);
+});
+
+it("preserves older import lineage across a second rebundle without upgrading pin status", async () => {
+  const f = sourceOnlyImports(); const first = f.make("original", "source-only");
+  const owner = first.loaded.receipts[0]!;
+  const secondPath = join(f.root, "second");
+  await bundleAuditEvidenceRecipe(f.writeRecipe("to-second", [{ bundle: first.bundle, receiptId: owner.id }], [owner.scope]), secondPath);
+  const second = readAuditReplayBundle(secondPath, f.target);
+  const thirdPath = join(f.root, "third");
+  await bundleAuditEvidenceRecipe(f.writeRecipe("to-third", [{ bundle: secondPath, receiptId: second.receipts[0]!.id, expectedManifestSha256: second.retentionIntegrity.manifestSha256 }], [owner.scope]), thirdPath);
+  const third = readAuditReplayBundle(thirdPath, f.target);
+  expect(third.retainedBuiltBundle?.imports?.map((row) => [row.manifestSha256, row.callerPinned])).toEqual([[first.loaded.retentionIntegrity.manifestSha256, false], [second.retentionIntegrity.manifestSha256, true]]);
+  expect(third.receipts[0]!.generatedAt).toBe(owner.generatedAt);
+  expect(third.retentionIntegrity.executionAuthenticity).toBe("not-established");
 });

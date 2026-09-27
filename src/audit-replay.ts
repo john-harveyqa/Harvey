@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { isDeepStrictEqual, TextDecoder } from "node:util";
+import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryBindingsV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv } from "./audit-coverage.js";
@@ -8,6 +10,8 @@ import { runAudit, toOutcome, type ModuleRunner, type ProbeReport, type ProbeRes
 import type { ReportMeta, TestQuality } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, parseReadinessBuiltBundleRetainedSourceV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleRetainedSourceV1 } from "./audit-built-bundle-evidence.js";
+import { validateReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
 
 /** Scope identity is independent of a pass's display name. One surface never replaces another. */
 export interface AuditEvidenceScope {
@@ -48,13 +52,52 @@ interface AuditEvidenceReceipt extends Omit<AuditEvidenceInput, "rawArtifacts"> 
   rawArtifacts: FileReceipt[];
 }
 
-interface AuditReplayManifest {
+interface RetainedByteReference { path: string; sha256: string; bytes: number }
+export interface AuditReplayReadinessInput {
+  carrierJson: string;
+  bindings?: ReadinessDeliveryBindingsV1;
+}
+
+/** Declared original lineage; neither an embedded digest nor a caller pin authenticates execution. */
+export interface OriginalBundleProvenanceV1 {
   schemaVersion: 1;
+  kind: "harvey-replay-built-bundle-import";
+  manifestSha256: string;
+  callerPinned: boolean;
+  manifestGeneratedAt: string;
+  bindingSha256: string;
+  carrierSha256: string;
+  companionSha256?: string;
+  ownerReceipts: { id: string; generatedAt: string; producer: { name: string; version: string } }[];
+  executionAuthenticity: "not-established";
+}
+
+export interface AuditReplayBuiltBundleInputV1 {
+  /** Independent producer/retention record, never recovered from carrierJson. */
+  original: ReadinessBuiltBundleDocumentV1;
+  carrierJson: string;
+  imports?: OriginalBundleProvenanceV1[];
+}
+
+interface RetainedBuiltBundleV1 {
+  schemaVersion: 1;
+  kind: "harvey-replay-built-bundle";
+  carrier: RetainedByteReference;
+  source: { availability: "available"; companion: RetainedByteReference; expected: Extract<ReadinessBuiltBundleRetainedSourceV1, { availability: "available" }>["expected"] }
+    | Pick<Extract<ReadinessBuiltBundleRetainedSourceV1, { availability: "not-assessed" }>, "availability" | "reasonCode">;
+  ownership: { module: "M1"; surface: "built-client-assets"; wholeModule: false; ownerReceiptIds: string[] };
+  imports?: OriginalBundleProvenanceV1[];
+}
+
+interface AuditReplayManifest {
+  schemaVersion: 1 | 2;
   binding: AuditReplayBinding;
   generatedAt: string;
   scopes: AuditEvidenceScope[];
   receipts: FileReceipt[];
   sbom?: FileReceipt;
+  readiness?: { artifact: RetainedByteReference; bindings?: ReadinessDeliveryBindingsV1 };
+  builtBundle?: RetainedBuiltBundleV1;
   meta?: ReportMeta;
   sha256: string;
 }
@@ -173,6 +216,7 @@ interface CommandReceiptCatalog {
   reports: ProbeReport[];
   commandExecution: { kind: "command" } | { kind: "in-process"; reason: string };
   receipts: CommandExecutionReceipt[];
+  builtBundleEvidence?: unknown;
 }
 
 function commandReceiptsInArtifact(bytes: Buffer): CommandReceiptCatalog | undefined {
@@ -195,7 +239,8 @@ function commandReceiptsInArtifact(bytes: Buffer): CommandReceiptCatalog | undef
     assertCommandExecutionReceipt(receipt);
     return receipt;
   });
-  return { module: catalog.module as AuditModule, reports: catalog.reports as ProbeReport[], commandExecution: commandExecution ?? { kind: "command" }, receipts: validated };
+  return { module: catalog.module as AuditModule, reports: catalog.reports as ProbeReport[], commandExecution: commandExecution ?? { kind: "command" }, receipts: validated,
+    ...(Object.hasOwn(catalog, "builtBundleEvidence") ? { builtBundleEvidence: catalog.builtBundleEvidence } : {}) };
 }
 
 function nestedCommandReceipts(bytes: Buffer): CommandExecutionReceipt[] {
@@ -254,13 +299,198 @@ function assertCommandReceiptBindings(pass: Pick<AuditEvidenceInput, "scope" | "
   for (const artifact of raw) if (artifact !== owner.artifact && !artifactOwners.has(artifact.ref.sourcePath ?? "")) throw new Error("Accepted command pass contains an artifact without an owning invocation");
 }
 
+const MAX_TYPED_ARTIFACT_BYTES = 64 * 1024 ** 2;
+const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+function closed(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Malformed retained bundle object");
+  const row = value as Record<string, unknown>;
+  if (required.some((key) => !Object.hasOwn(row, key)) || Object.keys(row).some((key) => !required.includes(key) && !optional.includes(key))) throw new Error("Malformed retained bundle fields");
+  return row;
+}
+function sameFile(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.nlink === b.nlink && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+function typedReference(value: unknown): RetainedByteReference {
+  const row = closed(value, ["path", "sha256", "bytes"]);
+  if (!sha(row.sha256) || row.path !== `raw/${row.sha256}` || !Number.isSafeInteger(row.bytes) || (row.bytes as number) <= 0 || (row.bytes as number) > MAX_TYPED_ARTIFACT_BYTES) throw new Error("Malformed or oversized retained typed byte reference");
+  return row as unknown as RetainedByteReference;
+}
+
+/** New typed sidebands use bounded descriptor reads; generic historical raw files retain their older reader. */
+function readTypedText(dir: string, value: unknown): string {
+  const ref = typedReference(value);
+  const root = realpathSync(dir);
+  const parent = join(root, "raw");
+  const parentBefore = lstatSync(parent);
+  if (!parentBefore.isDirectory() || parentBefore.isSymbolicLink() || realpathSync(parent) !== parent) throw new Error("Escaping retained typed artifact directory");
+  const path = join(root, ref.path);
+  const before = lstatSync(path);
+  if (!before.isFile() || before.nlink !== 1 || before.size !== ref.bytes || before.size > MAX_TYPED_ARTIFACT_BYTES) throw new Error("Retained typed artifact is not a bounded single-link regular file");
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1 || opened.size !== ref.bytes || opened.size > MAX_TYPED_ARTIFACT_BYTES || !sameFile(before, opened) || !sameFile(parentBefore, lstatSync(parent))) throw new Error("Retained typed artifact identity changed before reading");
+    const bytes = Buffer.alloc(opened.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (!count) throw new Error("Retained typed artifact ended before its declared length");
+      offset += count;
+    }
+    if (readSync(fd, Buffer.alloc(1), 0, 1, bytes.length) !== 0 || !sameFile(opened, fstatSync(fd)) || !sameFile(opened, lstatSync(path)) || !sameFile(parentBefore, lstatSync(parent))) throw new Error("Retained typed artifact length or identity changed while reading");
+    if (digest(bytes) !== ref.sha256) throw new Error("Tampered retained typed artifact");
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } finally { closeSync(fd); }
+}
+
+function writeTypedText(dir: string, text: string): RetainedByteReference {
+  if (typeof text !== "string" || Buffer.byteLength(text, "utf8") === 0 || Buffer.byteLength(text, "utf8") > MAX_TYPED_ARTIFACT_BYTES) throw new Error("Retained typed artifact needs bounded exact UTF-8 text");
+  const bytes = Buffer.from(text, "utf8");
+  if (new TextDecoder("utf-8", { fatal: true }).decode(bytes) !== text) throw new Error("Retained typed artifact is not exact UTF-8");
+  const sha256 = digest(bytes);
+  const ref = { path: `raw/${sha256}`, sha256, bytes: bytes.length };
+  const root = realpathSync(dir);
+  const parent = join(root, "raw");
+  mkdirSync(parent, { recursive: true });
+  if (!lstatSync(parent).isDirectory() || realpathSync(parent) !== parent) throw new Error("Escaping retained typed artifact directory");
+  if (!existsSync(join(root, ref.path))) {
+    const fd = openSync(join(root, ref.path), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
+  }
+  if (readTypedText(root, ref) !== text) throw new Error("Retained typed artifact changed during write");
+  return ref;
+}
+
+type RetainedPass = { receipt: AuditEvidenceReceipt; raw: RawArtifactBytes[] };
+
+/** The existing genuine-command/in-process guard remains the authority for every owning raw catalog. */
+function assertBuiltBundleOwnership(original: ReadinessBuiltBundleDocumentV1 | undefined, readiness: ReadinessDeliveryV1, passes: readonly RetainedPass[]): string[] {
+  const owners: string[] = [];
+  const candidateOwners = new Map<string, string[]>();
+  for (const { receipt, raw } of passes) for (const artifact of raw) {
+    let value: unknown;
+    try { value = JSON.parse(artifact.bytes.toString("utf8")); } catch { continue; }
+    if (!value || typeof value !== "object" || !Object.hasOwn(value, "builtBundleEvidence")) continue;
+    const catalog = commandReceiptsInArtifact(artifact.bytes);
+    if (!original || !catalog || catalog.module !== "M1" || receipt.scope.module !== "M1") throw new Error("Built-bundle evidence needs its original source and actual M1 owning-run catalog");
+    // A historical label cannot exempt this new typed ownership claim from the command guard.
+    assertCommandReceiptBindings({ ...receipt, legacyReason: undefined }, raw);
+    const reference = validateReadinessBuiltBundleCatalogV1(catalog.builtBundleEvidence, { module: catalog.module, original, readiness, reports: catalog.reports });
+    const reportIndices = catalog.reports.flatMap((report, index) => (report.instance ?? ".") === receipt.scope.workspace && objectDigest(report) === objectDigest(receipt.result) ? [index] : []);
+    if (reportIndices.length !== 1 || owners.includes(receipt.id)) throw new Error("Ambiguous built-bundle owning report or receipt");
+    owners.push(receipt.id);
+    for (const candidate of reference.candidates.filter((row) => row.reportIndex === reportIndices[0])) {
+      const key = canonical([candidate.captureId, candidate.occurrence, candidate.candidateId]);
+      const prior = candidateOwners.get(key) ?? [];
+      prior.push(receipt.id); candidateOwners.set(key, prior);
+    }
+  }
+  if (original) {
+    if (!owners.length) throw new Error("Built-bundle sideband has no retained M1 owning-run reference");
+    for (const candidate of original.delivery.populations.candidateOccurrences) {
+      const key = canonical([candidate.captureId, candidate.occurrence, candidate.candidateId]);
+      if (candidateOwners.get(key)?.length !== 1) throw new Error("Built-bundle candidate must belong to exactly one retained owning report");
+    }
+  }
+  return owners;
+}
+
+function validateImports(value: unknown, binding: AuditReplayBinding, generatedAt: string, member: ReadinessBuiltBundleDocumentV1, carrierSha256: string): OriginalBundleProvenanceV1[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 1024) throw new Error("Malformed built-bundle import lineage");
+  const identities = new Set<string>();
+  for (const item of value) {
+    const row = closed(item, ["schemaVersion", "kind", "manifestSha256", "callerPinned", "manifestGeneratedAt", "bindingSha256", "carrierSha256", "ownerReceipts", "executionAuthenticity"], ["companionSha256"]);
+    if (row.schemaVersion !== 1 || row.kind !== "harvey-replay-built-bundle-import" || !sha(row.manifestSha256) || typeof row.callerPinned !== "boolean" || typeof row.manifestGeneratedAt !== "string" || !Number.isFinite(Date.parse(row.manifestGeneratedAt)) || Date.parse(row.manifestGeneratedAt) > Date.parse(generatedAt)
+      || row.bindingSha256 !== objectDigest(binding) || row.carrierSha256 !== carrierSha256 || row.executionAuthenticity !== "not-established") throw new Error("Misbound built-bundle original lineage");
+    if (member.source.availability === "available" ? row.companionSha256 !== member.source.expected.companionSha256 : Object.hasOwn(row, "companionSha256")) throw new Error("Built-bundle import lineage belongs to another companion");
+    if (!Array.isArray(row.ownerReceipts) || !row.ownerReceipts.length) throw new Error("Built-bundle import lineage needs original owning receipts");
+    const ids = new Set<string>();
+    for (const owner of row.ownerReceipts) {
+      const receipt = closed(owner, ["id", "generatedAt", "producer"]);
+      const producer = closed(receipt.producer, ["name", "version"]);
+      if (!sha(receipt.id) || ids.has(receipt.id) || typeof receipt.generatedAt !== "string" || !Number.isFinite(Date.parse(receipt.generatedAt)) || Date.parse(receipt.generatedAt) > Date.parse(row.manifestGeneratedAt)
+        || [producer.name, producer.version].some((part) => typeof part !== "string" || !part.trim())) throw new Error("Malformed built-bundle original receipt lineage");
+      ids.add(receipt.id);
+    }
+    const identity = canonical(row);
+    if (identities.has(identity)) throw new Error("Duplicate built-bundle import lineage");
+    identities.add(identity);
+  }
+  return structuredClone(value) as OriginalBundleProvenanceV1[];
+}
+
 /** Create a portable bundle only after execution has stopped; raw owning-run outputs stay intact. */
+function parseRetainedReadiness(carrierJson: string, bindings?: ReadinessDeliveryBindingsV1): ReadinessDeliveryV1 {
+  const value = JSON.parse(carrierJson) as { state?: unknown };
+  if (value?.state === "available" && bindings === undefined) throw new Error("Retained readiness needs independent producer bindings");
+  const delivery = validateReadinessDeliveryV1(value, bindings);
+  if (delivery.state === "not-assessed" && delivery.reasonCode === "integrity-refused") throw new Error("Integrity-refused readiness cannot become reusable evidence");
+  return delivery;
+}
+
+function writeReadiness(dir: string, input: AuditReplayReadinessInput): NonNullable<AuditReplayManifest["readiness"]> {
+  if (typeof input.carrierJson !== "string") throw new Error("Retained readiness needs exact UTF-8 carrier text");
+  parseRetainedReadiness(input.carrierJson, input.bindings);
+  return { artifact: writeTypedText(dir, input.carrierJson), ...(Object.hasOwn(input, "bindings") ? { bindings: structuredClone(input.bindings) } : {}) };
+}
+
+function readReadiness(dir: string, input: AuditReplayManifest["readiness"]): { delivery: ReadinessDeliveryV1; retained?: AuditReplayReadinessInput } {
+  if (input === undefined) return { delivery: createReadinessDisclosureV1("legacy-evidence-unavailable") };
+  if (!input || typeof input !== "object" || Array.isArray(input) || !Object.hasOwn(input, "artifact") || Object.keys(input).some((key) => !["artifact", "bindings"].includes(key))) throw new Error("Malformed retained readiness member");
+  const carrierJson = readTypedText(dir, input.artifact);
+  return { delivery: parseRetainedReadiness(carrierJson, input.bindings), retained: { carrierJson, ...(Object.hasOwn(input, "bindings") ? { bindings: structuredClone(input.bindings) } : {}) } };
+}
+
+function writeBuiltBundle(dir: string, input: AuditReplayBuiltBundleInputV1, readiness: ReadinessDeliveryV1, passes: readonly RetainedPass[], binding: AuditReplayBinding, generatedAt: string): RetainedBuiltBundleV1 {
+  closed(input, ["original", "carrierJson"], ["imports"]);
+  const original = validateReadinessBuiltBundleDocumentV1(input.original, readiness);
+  if (typeof input.carrierJson !== "string") throw new Error("Built-bundle retention needs exact carrier text");
+  assertReadinessBuiltBundlePreservedV1(original, { delivery: JSON.parse(input.carrierJson), source: original.source }, readiness);
+  const ownerReceiptIds = assertBuiltBundleOwnership(original, readiness, passes);
+  const carrier = writeTypedText(dir, input.carrierJson);
+  const source: RetainedBuiltBundleV1["source"] = original.source.availability === "available"
+    ? { availability: "available", companion: writeTypedText(dir, original.source.companionJson), expected: structuredClone(original.source.expected) }
+    : { availability: "not-assessed", reasonCode: original.source.reasonCode };
+  return { schemaVersion: 1, kind: "harvey-replay-built-bundle", carrier, source,
+    ownership: { module: "M1", surface: "built-client-assets", wholeModule: false, ownerReceiptIds },
+    ...(Object.hasOwn(input, "imports") ? { imports: validateImports(input.imports, binding, generatedAt, original, carrier.sha256) } : {}) };
+}
+
+function readBuiltBundle(dir: string, input: RetainedBuiltBundleV1 | undefined, readiness: ReadinessDeliveryV1, passes: readonly RetainedPass[], binding: AuditReplayBinding, generatedAt: string) {
+  if (input === undefined) {
+    assertBuiltBundleOwnership(undefined, readiness, passes);
+    return { original: assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "companion-absent" }) };
+  }
+  closed(input, ["schemaVersion", "kind", "carrier", "source", "ownership"], ["imports"]);
+  if (input.schemaVersion !== 1 || input.kind !== "harvey-replay-built-bundle") throw new Error("Unsupported retained built-bundle member");
+  const row = closed(input.source, ["availability"], ["companion", "expected", "reasonCode"]);
+  let source: ReadinessBuiltBundleRetainedSourceV1;
+  const common = { schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source" } as const;
+  if (row.availability === "available") {
+    closed(row, ["availability", "companion", "expected"]);
+    source = parseReadinessBuiltBundleRetainedSourceV1({ ...common, availability: "available", companionJson: readTypedText(dir, row.companion), expected: row.expected });
+  } else {
+    closed(row, ["availability", "reasonCode"]);
+    source = parseReadinessBuiltBundleRetainedSourceV1({ ...common, availability: row.availability, reasonCode: row.reasonCode });
+  }
+  const carrierJson = readTypedText(dir, input.carrier);
+  const original = validateReadinessBuiltBundleDocumentV1({ delivery: JSON.parse(carrierJson), source }, readiness);
+  const ownership = closed(input.ownership, ["module", "surface", "wholeModule", "ownerReceiptIds"]);
+  const ownerReceiptIds = assertBuiltBundleOwnership(original, readiness, passes);
+  if (ownership.module !== "M1" || ownership.surface !== "built-client-assets" || ownership.wholeModule !== false || !isDeepStrictEqual(ownership.ownerReceiptIds, ownerReceiptIds)) throw new Error("Retained built-bundle ownership differs from its original M1 reports");
+  const retained: AuditReplayBuiltBundleInputV1 = { original, carrierJson, ...(Object.hasOwn(input, "imports") ? { imports: validateImports(input.imports, binding, generatedAt, original, input.carrier.sha256) } : {}) };
+  return { original, retained, ownership: { module: "M1" as const, surface: "built-client-assets" as const, wholeModule: false as const, ownerReceiptIds } };
+}
+
 export function writeAuditReplayBundle(dir: string, input: {
   binding: AuditReplayBinding;
   scopes: AuditEvidenceScope[];
   passes: AuditEvidenceInput[];
   meta?: ReportMeta;
   sbomPath?: string;
+  readiness?: AuditReplayReadinessInput;
+  /** Absent keeps the known v1 transport. Fresh callers supply an explicit available/NA member. */
+  builtBundle?: AuditReplayBuiltBundleInputV1;
   now?: number;
 }): string {
   const now = input.now ?? Date.now();
@@ -270,6 +500,7 @@ export function writeAuditReplayBundle(dir: string, input: {
   input.scopes.forEach(assertScope);
   if (new Set(input.scopes.map(scopeKey)).size !== input.scopes.length) throw new Error("Replay plan repeats a scope identity");
   mkdirSync(output, { recursive: true });
+  const retainedPasses: RetainedPass[] = [];
   const receipts = input.passes.map((pass): FileReceipt => {
     assertScope(pass.scope);
     assertFresh(pass.generatedAt, now);
@@ -294,18 +525,28 @@ export function writeAuditReplayBundle(dir: string, input: {
     const body = { ...pass, rawArtifacts, bindingSha256: objectDigest(input.binding) };
     const id = objectDigest(body);
     const receipt: AuditEvidenceReceipt = { ...body, id };
+    retainedPasses.push({ receipt, raw: rawInputs });
     const bytes = `${JSON.stringify(receipt, null, 2)}\n`;
     const path = `${pass.scope.module}-${id}.receipt.json`;
     writeFileSync(join(output, path), bytes);
     return { path, sha256: digest(bytes) };
   });
+  const readinessRef = Object.hasOwn(input, "readiness") ? writeReadiness(output, input.readiness!) : undefined;
+  const readiness = readReadiness(output, readinessRef).delivery;
+  const generatedAt = new Date(now).toISOString();
+  const builtBundle = Object.hasOwn(input, "builtBundle") ? writeBuiltBundle(output, input.builtBundle!, readiness, retainedPasses, input.binding, generatedAt) : undefined;
+  if (builtBundle === undefined) assertBuiltBundleOwnership(undefined, readiness, retainedPasses);
   const manifest = sealManifest({
-    schemaVersion: 1, binding: input.binding, generatedAt: new Date(now).toISOString(), scopes: input.scopes, receipts,
+    schemaVersion: builtBundle === undefined ? 1 : 2, binding: input.binding, generatedAt, scopes: input.scopes, receipts,
     ...(input.meta ? { meta: input.meta } : {}),
     ...(input.sbomPath ? { sbom: writeRaw(output, input.sbomPath) } : {}),
+    ...(readinessRef === undefined ? {} : { readiness: readinessRef }),
+    ...(builtBundle === undefined ? {} : { builtBundle }),
   });
   const path = join(output, "audit-replay.json");
-  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+  const manifestBytes = `${JSON.stringify(manifest, null, 2)}\n`;
+  if (builtBundle?.imports?.some((lineage) => lineage.manifestSha256 === digest(manifestBytes))) throw new Error("Built-bundle import lineage cannot reference its new manifest");
+  writeFileSync(path, manifestBytes);
   return path;
 }
 
@@ -318,20 +559,28 @@ function readRaw(dir: string, ref: FileReceipt): Buffer {
   return bytes;
 }
 
-/** Replay has no execution capability in its API: its only inputs are a target and retained bytes. */
-export async function replayAuditBundle(dir: string, target: string, options: { now?: number; effectiveConfig?: Record<string, unknown> } = {}) {
+interface AuditReplayReadOptions { now?: number; effectiveConfig?: Record<string, unknown>; expectedManifestSha256?: string }
+
+/** Validate the original transport before selecting current or historical receipts. No re-signing or execution. */
+export function readAuditReplayBundle(dir: string, target: string, options: AuditReplayReadOptions = {}) {
   dir = realpathSync(dir);
-  const manifest = JSON.parse(readFileSync(join(dir, "audit-replay.json"), "utf8")) as AuditReplayManifest;
+  const manifestBytes = readFileSync(join(dir, "audit-replay.json"));
+  if (options.expectedManifestSha256 !== undefined && (!/^[a-f0-9]{64}$/.test(options.expectedManifestSha256) || digest(manifestBytes) !== options.expectedManifestSha256)) throw new Error("Replay manifest differs from independently retained byte pin");
+  const manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)) as AuditReplayManifest;
+  closed(manifest, ["schemaVersion", "binding", "generatedAt", "scopes", "receipts", "sha256", ...(manifest?.schemaVersion === 2 ? ["builtBundle"] : [])], ["sbom", "readiness", "meta"]);
   const { sha256, ...body } = manifest;
-  if (manifest.schemaVersion !== 1 || objectDigest(body) !== sha256) throw new Error("Tampered or unsupported replay manifest");
+  if (![1, 2].includes(manifest.schemaVersion) || objectDigest(body) !== sha256 || !Array.isArray(manifest.scopes) || !Array.isArray(manifest.receipts)) throw new Error("Tampered or unsupported replay manifest");
+  if (Object.hasOwn(manifest, "meta") && (!manifest.meta || typeof manifest.meta !== "object" || Array.isArray(manifest.meta))) throw new Error("Malformed retained engagement metadata");
   const now = options.now ?? Date.now();
   assertFresh(manifest.generatedAt, now);
   const actual = createAuditReplayBinding(target, options.effectiveConfig ?? manifest.binding.effectiveConfig);
   if (objectDigest(actual.target) !== objectDigest(manifest.binding.target)) throw new Error("Replay target revision/tree mismatch; retain a new run for this exact source snapshot");
   if (actual.engine.sha256 !== manifest.binding.engine.sha256) throw new Error("Replay engine/producer version mismatch; use the producing engine or explicitly rebind verified raw evidence");
   if (actual.configSha256 !== manifest.binding.configSha256 || objectDigest(manifest.binding.effectiveConfig) !== manifest.binding.configSha256) throw new Error("Replay effective configuration mismatch");
+  const { delivery: readiness, retained: retainedReadiness } = readReadiness(dir, manifest.readiness);
   manifest.scopes.forEach(assertScope);
   if (new Set(manifest.scopes.map(scopeKey)).size !== manifest.scopes.length) throw new Error("Replay plan repeats a scope identity");
+  const retainedPasses: RetainedPass[] = [];
   const receipts = manifest.receipts.map((ref) => {
     const receipt = JSON.parse(readRaw(dir, ref).toString("utf8")) as AuditEvidenceReceipt;
     const { id, ...payload } = receipt;
@@ -344,9 +593,19 @@ export async function replayAuditBundle(dir: string, target: string, options: { 
     if (!manifest.scopes.some((scope) => scopeKey(scope) === scopeKey(receipt.scope) && scope.wholeModule === receipt.scope.wholeModule)) throw new Error("Unexpected pass scope");
     const raw = receipt.rawArtifacts.map((artifact) => ({ ref: artifact, bytes: readRaw(dir, artifact) }));
     assertCommandReceiptBindings(receipt, raw);
+    retainedPasses.push({ receipt, raw });
     return receipt;
   });
   if (new Set(receipts.map((receipt) => receipt.id)).size !== receipts.length) throw new Error("Replay repeats an owning-run receipt");
+  const { original: builtBundle, retained: retainedBuiltBundle, ownership: builtBundleOwnership } = readBuiltBundle(dir, manifest.builtBundle, readiness, retainedPasses, manifest.binding, manifest.generatedAt);
+  const manifestSha256 = digest(manifestBytes);
+  if (retainedBuiltBundle?.imports?.some((lineage) => lineage.manifestSha256 === manifestSha256)) throw new Error("Built-bundle import lineage cannot reference its own manifest");
+  const sbom = Object.hasOwn(manifest, "sbom") ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readRaw(dir, manifest.sbom!))) as unknown : undefined;
+  return { dir, manifest, receipts, selection: selectReceipts(manifest, receipts), readiness, retainedReadiness, builtBundle, retainedBuiltBundle, builtBundleOwnership,
+    retentionIntegrity: { manifestSha256, callerPinned: options.expectedManifestSha256 !== undefined, executionAuthenticity: "not-established" as const }, sbom };
+}
+
+function selectReceipts(manifest: AuditReplayManifest, receipts: readonly AuditEvidenceReceipt[]) {
   const current: AuditEvidenceReceipt[] = [];
   const history: AuditEvidenceReconciliation["history"] = [];
   const missing: AuditEvidenceScope[] = [];
@@ -369,6 +628,13 @@ export async function replayAuditBundle(dir: string, target: string, options: { 
   for (const module of AUDIT_MODULES) {
     if (!manifest.scopes.some((scope) => scope.module === module)) missing.push({ module, workspace: ".", tier: "unrecorded", surface: "module", wholeModule: false });
   }
+  return { current, history, missing };
+}
+
+/** Replay has no execution capability in its API: its only inputs are a target and retained bytes. */
+export async function replayAuditBundle(dir: string, target: string, options: AuditReplayReadOptions = {}) {
+  const original = readAuditReplayBundle(dir, target, options);
+  const { manifest, readiness, builtBundle, selection: { current, history, missing } } = original;
   const testQualityByScope: AuditEvidenceReconciliation["testQualityByScope"] = [];
   const findingSources: AuditEvidenceReceipt[] = [];
   const runners: ModuleRunner[] = AUDIT_MODULES.map((module) => ({
@@ -412,6 +678,8 @@ export async function replayAuditBundle(dir: string, target: string, options: { 
   }));
   const env: EngagementEnv = { connected: false, dynamic: false, llm: false };
   const result = await runAudit(runners, { targetDir: target, env, exists: existsSync, exec: async () => { throw new Error("Replay cannot execute commands"); } });
+  if (original.builtBundleOwnership && original.builtBundleOwnership.ownerReceiptIds.some((id) => !current.some((receipt) => receipt.id === id))) throw new Error("Current replay does not select every retained built-bundle owner; select compatible original receipts in a recipe");
+  reconcileReadinessBuiltBundleFindingsV1(builtBundle, result.findings, readiness);
   // runAudit preserves production order while namespacing and disambiguating IDs. Associate
   // receipts with that final sequence, so colliding bodies retain their own raw evidence.
   if (result.findings.length !== findingSources.length) throw new Error("Replay finding ownership diverged from the produced union");
@@ -424,5 +692,7 @@ export async function replayAuditBundle(dir: string, target: string, options: { 
     findingOwners.set(finding.id, owner);
   });
   const evidence: AuditEvidenceReconciliation = { binding: manifest.binding, current, history, missing, findingOwners: [...findingOwners.values()], testQualityByScope };
-  return { result, evidence, meta: manifest.meta, sbom: manifest.sbom ? JSON.parse(readRaw(dir, manifest.sbom).toString("utf8")) as unknown : undefined };
+  return { result, evidence, readiness, builtBundle,
+    builtBundleRetention: original.builtBundleOwnership ? { ownership: original.builtBundleOwnership, imports: original.retainedBuiltBundle?.imports ?? [] } : undefined,
+    retentionIntegrity: original.retentionIntegrity, meta: manifest.meta, sbom: original.sbom };
 }

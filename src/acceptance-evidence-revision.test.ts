@@ -319,7 +319,11 @@ describe("selected Git tree reaches the real close validator and its actions (#2
   async function validate(revision: string, options: { manual?: boolean; missing?: boolean; duplicate?: boolean; foreign?: boolean } = {}) {
     const dir = join(fixture, `run-${runNumber++}`);
     mkdirSync(dir);
-    execFileSync("tar", ["-x", "-C", dir], { input: execFileSync("git", ["archive", revision], { cwd: history }) });
+    // A tar reader may finish at its end marker before a pipe writer sends Git's padding.
+    // Use an owned archive file instead of a synchronous stdin write.
+    const archive = join(fixture, `checkout-${runNumber}.tar`);
+    writeFileSync(archive, execFileSync("git", ["archive", revision], { cwd: history }));
+    execFileSync("tar", ["-x", "-f", archive, "-C", dir]);
     symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"), "dir");
     const body = options.missing ? DISPOSITION.replace("landed-evidence.ts", "never-landed.ts") : DISPOSITION;
     const issue = {

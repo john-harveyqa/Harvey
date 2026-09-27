@@ -21,6 +21,7 @@ import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
+import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 
 // What a probe reports about its OWN execution. It is deliberately not ModuleCoverage: a probe may
 // only describe what it did, and cannot claim a status for a module it isn't registered under.
@@ -161,6 +162,8 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
 export interface RunContext {
   targetDir: string;
   env: EngagementEnv;
+  /** An explicitly admitted registry snapshot for the M1 mechanical child. */
+  semgrepRegistry?: ValidatedSemgrepRegistryInput;
   // Runs a module's CLI. `ok` requires exit 0 and all declared artifacts; the engine never parses `output` — a module's
   // own runner decides what its output means. `opts.env` (#520) overlays extra variables onto the
   // child's inherited environment, so the M10 live tier can point pii-classify at a different

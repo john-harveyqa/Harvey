@@ -1,11 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runGuardCommand } from "./guard-mutation-process.js";
 
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function fixture(source: string) {
   const dir = mkdtempSync(join(tmpdir(), "harvey-guard-process-")); dirs.push(dir);
   const script = join(dir, "child.cjs"); writeFileSync(script, source);
@@ -58,5 +59,43 @@ fs.writeFileSync('descendant.pid',String(child.pid)); process.on('SIGTERM',()=>{
     expect(result.state).toBe("aborted"); expect(result.terminationAcknowledged).toBe(true);
     const missing = await runGuardCommand({ ...p.options, command: [join(p.dir, "absent")], outputPrefix: "absent" });
     expect(missing.state).toBe("spawn-error"); expect(missing.error).toContain("ENOENT");
+  });
+
+  it("fully replaces the environment when supplied and preserves inheritance when omitted", async () => {
+    vi.stubEnv("HARVEY_GUARD_PARENT_CANARY", "parent-only");
+    const p = fixture("process.stdout.write(JSON.stringify({parent:process.env.HARVEY_GUARD_PARENT_CANARY??null,only:process.env.HARVEY_GUARD_ONLY??null}));");
+    const isolated = await runGuardCommand({ ...p.options, env: { HARVEY_GUARD_ONLY: "child" } });
+    expect(isolated.state).toBe("exited"); expect(isolated.stdout.complete).toBe(true);
+    expect(JSON.parse(isolated.stdout.tail)).toEqual({ parent: null, only: "child" });
+    const inherited = await runGuardCommand({ ...p.options, outputPrefix: "inherited" });
+    expect(JSON.parse(inherited.stdout.tail)).toEqual({ parent: "parent-only", only: null });
+  });
+
+  it("caps the combined raw prefix, reports observed versus retained bytes, and kills the overflowing group", async () => {
+    const p = fixture(`const {spawn}=require('node:child_process'),fs=require('node:fs');
+const child=spawn(process.execPath,['-e',"setInterval(()=>{},1000)"],{stdio:'ignore'});
+fs.writeFileSync('descendant.pid',String(child.pid)); process.on('SIGTERM',()=>{});
+process.stdout.write('FIRST:'+ 'x'.repeat(10000)); process.stderr.write('SECOND:'+ 'y'.repeat(10000)); setInterval(()=>{},1000);`);
+    const result = await runGuardCommand({ ...p.options, maxOutputBytes: 2048 });
+    expect(result.state).toBe("output-limited"); expect(result.terminationAcknowledged).toBe(true);
+    expect(result.error).toMatch(/2048-byte limit.*retained prefix/);
+    expect(result.signal).toBe("SIGKILL");
+    expect(result.stdout.complete).toBe(false); expect(result.stderr.complete).toBe(false);
+    expect(result.stdout.retainedBytes + result.stderr.retainedBytes).toBe(2048);
+    expect(result.stdout.truncatedBytes + result.stderr.truncatedBytes).toBeGreaterThan(0);
+    for (const [name, complete] of [["stdout", `FIRST:${"x".repeat(10000)}`], ["stderr", `SECOND:${"y".repeat(10000)}`]] as const) {
+      const output = result[name], retained = readFileSync(join(p.dir, output.path));
+      expect(retained.length).toBe(output.retainedBytes);
+      expect(output.bytes).toBe(output.retainedBytes + output.truncatedBytes);
+      expect(retained.toString()).toBe(complete.slice(0, retained.length));
+      expect(output.sha256).toBe(createHash("sha256").update(retained).digest("hex"));
+    }
+    expect(() => process.kill(Number(readFileSync(join(p.dir, "descendant.pid"), "utf8")), 0)).toThrow();
+  });
+
+  it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])("rejects invalid output cap %s before spawning", async (maxOutputBytes) => {
+    const p = fixture("require('node:fs').writeFileSync('ran','unexpected');");
+    await expect(runGuardCommand({ ...p.options, maxOutputBytes })).rejects.toThrow(/positive safe integer/);
+    expect(existsSync(join(p.dir, "ran"))).toBe(false);
   });
 });

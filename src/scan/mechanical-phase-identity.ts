@@ -170,12 +170,17 @@ export function discoverMechanicalPhaseImplementationFiles(
     if (ts.isCallExpression(node)
       && ts.isIdentifier(node.expression)
       && node.expression.text === "runPhase"
-      && node.arguments.length >= 2
       && ts.isStringLiteral(node.arguments[0]!)) {
       const phase = node.arguments[0]!.text as MechanicalPhase;
       if (phases.includes(phase)) {
+        const callback = node.arguments[2];
+        if (node.arguments.length !== 3 || !callback
+          || checker.getTypeAtLocation(callback).getCallSignatures().length === 0) {
+          throw new Error(`${phase}: runPhase requires phase, inputUnits, and an execution callback`);
+        }
+        if (rootsByPhase.has(phase)) throw new Error(`${phase}: multiple runPhase callbacks cannot define one implementation identity`);
         const roots = new Set<string>();
-        collect(node.arguments[1]!, roots, new Set<ts.Symbol>());
+        collect(callback, roots, new Set<ts.Symbol>());
         rootsByPhase.set(phase, roots);
       }
     }

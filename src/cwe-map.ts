@@ -264,6 +264,7 @@ const SECURITY: Record<string, [string, string | null]> = {
 // First matching rule wins; a taxonomy that matches none is unclassified and fails the enumeration
 // test (fail loud — someone added a detector without a CWE decision).
 const NO_CWE: { match: (t: string) => boolean; reason: string }[] = [
+  { match: (t) => t === "Client-inlined secret — pattern candidate", reason: "Pattern-only candidate in captured client output; credential validity, intended visibility and deployment need review before assigning a common weakness" },
   { match: (t) => t === "RLS-disabled table inventory", reason: "RLS metadata inventory; effective caller grants and intended data visibility are separate evidence, so disabled RLS alone has no common weakness verdict" },
   { match: (t) => t === "Column-level privilege inventory", reason: "Column grants inventory; supported row policies still apply and an intentional grant is not an authorization bypass" },
   { match: (t) => t === "Effective database authorization", reason: "Mixed denied, conditional and unrestricted access inventory; the actual state and intended visibility require per-row review, so the taxonomy does not establish one shared weakness" },

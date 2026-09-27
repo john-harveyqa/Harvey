@@ -1,7 +1,16 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { AUDIT_RUNNERS } from "../audit-runners.js";
+import { runAudit } from "../audit-runner.js";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { conservationLedger } from "../conservation-ledger.js";
+import { type Finding, type FindingsDocument, validateFindings } from "../findings.js";
+import { toSarif } from "../sarif.js";
+import { renderReport } from "../../report-template/render.mjs";
 import { CLI, MECHANICAL_BINARIES_PRESENT, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
@@ -30,13 +39,21 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     }
 
     const out = join(app, "quick.json");
-    await run([CLI, "--dir", app, "--json", "--out", out]);
+    const sarifOut = join(root, "quick.sarif");
+    await run([CLI, "--dir", app, "--json", "--out", out, "--sarif-out", sarifOut]);
     const report = JSON.parse(readFileSync(out, "utf8")) as {
       size: { files: number; excludedFiles: number };
+      m1SourcePopulation: { productJsTs: { files: number; pathsSha256: string } };
       scorecard: { dimensions: Array<{ module: string; measure?: string }> };
     };
     expect(report.size).toMatchObject({ files: 4, excludedFiles: 3 });
+    expect(report.m1SourcePopulation.productJsTs.files).toBe(4);
     expect(report.scorecard.dimensions.find((row) => row.module === "M8")?.measure).toContain("across 5 source file(s)");
+    const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("Mechanical input availability:");
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain(report.m1SourcePopulation.productJsTs.pathsSha256);
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("Provenance:");
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("Falsifier:");
   }, 120000);
 
   it.each(["json", "text"])("keeps the full authored population but does not grade M4 through an unresolved Vite output (%s)", async (format) => {
@@ -83,6 +100,10 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(rendered).toContain("M4   Duplication — NOT ASSESSED by this scan");
       expect(rendered).toContain("Product-source configuration is unresolved");
       expect(rendered).toContain("Vite build.outDir is not a static string");
+      expect(rendered).toContain("Mechanical input availability:");
+      expect(rendered).toContain("mechanical-context/target-relative-posix-paths/v1");
+      expect(rendered).toContain("Provenance:");
+      expect(rendered).toContain("Falsifier:");
     }
   }, 120000);
 
@@ -122,6 +143,10 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(report.riskDisclosure).not.toContain("This grade covers");
       expect(report.scorecard.grade).toBeUndefined();
       expect(report.scorecard.score).toBeUndefined();
+      expect(report.scorecard.dimensions.find((row) => row.module === "M1")).toMatchObject({
+        status: "not-assessed",
+        reason: expect.stringContaining("No JS/TS product source was inspected"),
+      });
       expect(report.scorecard.dimensions.find((row) => row.module === "M4")).toMatchObject({
         status: "not-assessed",
         reason: expect.stringMatching(/All 4 discovered JS\/TS source file.*\. \(TypeScript compiler output declared by tsconfig\.json\)/),
@@ -141,6 +166,192 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(rendered).not.toContain("M4   Duplication — A");
       expect(rendered).not.toContain("M1 security & multi-tenant isolation — Hygiene Grade A");
     }
+  }, 120000);
+
+  it.each(["json", "text"])("does not grade a genuinely empty target and explains the missing source (%s)", async (format) => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-empty-target-"));
+    dirs.push(repo);
+    if (format === "json") {
+      const out = join(repo, "quick.json");
+      const sarifOut = join(repo, "quick.sarif");
+      await run([CLI, "--dir", repo, "--json", "--out", out, "--sarif-out", sarifOut]);
+      const report = JSON.parse(readFileSync(out, "utf8")) as {
+        grade?: string; score?: number; gradeScope: string; riskDisclosure: string;
+        size: { files: number; excludedFiles: number };
+        scorecard: { grade?: string; score?: number; dimensions: Array<{ module: string; status: string; reason?: string }> };
+      };
+      expect(report.size).toMatchObject({ files: 0, excludedFiles: 0 });
+      expect(report.grade).toBeUndefined();
+      expect(report.score).toBeUndefined();
+      expect(report.scorecard.grade).toBeUndefined();
+      expect(report.scorecard.score).toBeUndefined();
+      expect(report.gradeScope).toContain("No JS/TS product source was available");
+      expect(report.riskDisclosure).toContain("No M1 hygiene grade was assigned");
+      expect(report.riskDisclosure).not.toContain("excluded every discovered");
+      const m1 = report.scorecard.dimensions.find((row) => row.module === "M1")!;
+      expect(m1.status).toBe("not-assessed");
+      expect(m1.reason).toContain("product-source inventory admitted zero application files");
+      expect(m1.reason).toContain("Supply authored JS/TS source");
+      const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
+      expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("M1 product-source hygiene was not assessed");
+      expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("No JS/TS product source was available");
+    } else {
+      const out = join(repo, "quick.txt");
+      await run([CLI, "--dir", repo, "--out", out]);
+      const rendered = readFileSync(out, "utf8");
+      expect(rendered).toContain("Codebase Health NOT ASSESSED");
+      expect(rendered).toContain("No JS/TS product source was available");
+      expect(rendered).toContain("Supply authored JS/TS source");
+      expect(rendered).not.toContain("Hygiene Grade");
+      expect(rendered).not.toContain("excluded every discovered");
+    }
+  }, 120000);
+
+  it.each(["json", "text"])("retains independently assessed findings without a zero-source hygiene grade (%s)", async (format) => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-empty-source-finding-"));
+    dirs.push(repo);
+    mkdirSync(join(repo, "public"));
+    writeFileSync(join(repo, "public/backup.sql"), "create table archived (id integer);\n");
+    if (format === "json") {
+      const out = join(repo, "quick.json");
+      const sarifOut = join(repo, "quick.sarif");
+      await run([CLI, "--dir", repo, "--json", "--out", out, "--sarif-out", sarifOut]);
+      const report = JSON.parse(readFileSync(out, "utf8")) as {
+        grade?: string; score?: number; total: number;
+        findings: Array<{ title: string; severity: string }>;
+        scorecard: { dimensions: Array<{ module: string; status: string; count?: number }> };
+      };
+      expect(report.grade).toBeUndefined();
+      expect(report.score).toBeUndefined();
+      expect(report.total).toBeGreaterThan(0);
+      expect(report.findings).toEqual(expect.arrayContaining([
+        expect.objectContaining({ title: "Sensitive file served from public/: public/backup.sql", severity: "High" }),
+      ]));
+      expect(report.scorecard.dimensions.find((row) => row.module === "M1")).toMatchObject({ status: "not-assessed", count: report.total });
+      const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ results: Array<{ ruleId: string }> }> };
+      expect(sarif.runs[0]?.results.some((result) => result.ruleId === "Sensitive file in public/ directory")).toBe(true);
+    } else {
+      const out = join(repo, "quick.txt");
+      await run([CLI, "--dir", repo, "--out", out]);
+      const rendered = readFileSync(out, "utf8");
+      expect(rendered).not.toContain("Hygiene Grade");
+      const fullDiagnosis = rendered.split("  What's wrong and where:\n")[1]?.split("  ──")[0];
+      expect(fullDiagnosis).toContain("[High] Sensitive file served from public/: public/backup.sql");
+      expect(fullDiagnosis).toContain("Why it matters:");
+    }
+  }, 120000);
+
+  it.each([false, true])("carries a real zero-source quick-scan capture through the M1 runner and client exports, public backup=%s", async (backup) => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-m1-zero-source-delivery-"));
+    dirs.push(root);
+    const target = join(root, "target");
+    const capture = join(root, "capture");
+    mkdirSync(target);
+    mkdirSync(capture);
+    if (backup) {
+      mkdirSync(join(target, "public"));
+      writeFileSync(join(target, "public", "backup.sql"), "CREATE TABLE archived (id integer);\n");
+    }
+    const env = { connected: false, dynamic: false, llm: false };
+    const result = await runAudit(AUDIT_RUNNERS, {
+      targetDir: target, env, captureDir: capture, exists: existsSync,
+      readFindings: (path) => JSON.parse(readFileSync(path, "utf8")) as Finding[],
+      exec: async (_command, argv) => {
+        const quickScan = argv.indexOf("quick-scan");
+        if (quickScan < 0) return { ok: false, output: "This control executes the actual M1 quick-scan seam only; other module commands were not executed." };
+        const { stdout } = await run([CLI, ...argv.slice(quickScan + 1)]);
+        const quick = JSON.parse(stdout) as { grade?: string; m1SourcePopulation: { productJsTs: { files: number } } };
+        expect(quick.grade).toBeUndefined();
+        expect(quick.m1SourcePopulation.productJsTs.files).toBe(0);
+        return { ok: true, output: stdout };
+      },
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.recorded.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({
+      status: "requires-live-run", reason: expect.stringContaining("No JS/TS product source was available"),
+    })]);
+    const captured = JSON.parse(readFileSync(join(capture, "M1.json"), "utf8")) as Finding[];
+    const m1Captured = captured.filter((finding) => !["M5 — ", "M6 — ", "M8 — "].some((prefix) => finding.taxonomy.startsWith(prefix)) && finding.id !== "M1-SFC-00");
+    expect(result.findingsByModule.M1).toEqual([expect.objectContaining({ id: "M1-BRIEF-00" }), ...m1Captured]);
+    expect(m1Captured.some((finding) => finding.taxonomy === "Sensitive file in public/ directory")).toBe(backup);
+    const document = assembleEngagementDocument(result.recorded, env, result.findings, {
+      client: "Zero-source control", subtitle: "M1 capture", date: "2026-09-26", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 0, tenantIsolation: "NOT ASSESSED", authModel: "not assessed", headline: "Source population unavailable",
+      scope: "Actual M1 quick-scan against the fixture", methodology: "Source-only", outOfScope: "Other module commands are not executed by this control.",
+    });
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+    expect(conservationLedger(result.findings, document.findings, result.findingsByModule)).toMatchObject({ ok: true, unaccounted: 0 });
+    const json = JSON.stringify(document);
+    const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }));
+    const htmlPath = join(root, "report.html");
+    await renderReport(document, { htmlPath });
+    for (const artifact of [json, sarif, readFileSync(htmlPath, "utf8")]) {
+      expect(artifact).toContain("No JS/TS product source was available");
+      expect(artifact.includes("Sensitive file served from public/: public/backup.sql")).toBe(backup);
+    }
+  }, 120000);
+
+  function zeroSourceAuditTarget(backup: boolean) {
+    const root = mkdtempSync(join(tmpdir(), "harvey-zero-source-whole-audit-"));
+    dirs.push(root);
+    const target = join(root, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "README.md"), "Zero JS/TS audit control.\n");
+    if (backup) {
+      mkdirSync(join(target, "public"));
+      writeFileSync(join(target, "public", "backup.sql"), "CREATE TABLE archived (id integer);\n");
+    }
+    execFileSync("git", ["init", "--quiet", target]);
+    execFileSync("git", ["-C", target, "add", "."]);
+    execFileSync("git", ["-C", target, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Harvey fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "Record zero-source fixture"]);
+    return { root, target, auditCli: join(dirname(CLI), "run-audit.ts") };
+  }
+
+  it.each([false, true])("retains and replays the real whole zero-source audit into client artifacts, public backup=%s", async (backup) => {
+    const { root, target, auditCli } = zeroSourceAuditTarget(backup);
+    const before = execFileSync("git", ["-C", target, "rev-parse", "HEAD"], { encoding: "utf8" });
+    const freshJson = join(root, "fresh.json");
+    const freshSarif = join(root, "fresh.sarif");
+    const retained = join(root, "retained");
+    await run([auditCli, target, "--findings-out", freshJson, "--sarif-out", freshSarif, "--retain-artifacts", retained]);
+    const fresh = JSON.parse(readFileSync(freshJson, "utf8")) as FindingsDocument;
+    expect(validateFindings(fresh)).toEqual({ ok: true, errors: [] });
+    expect(fresh.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(fresh.coverage?.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({ status: "requires-live-run", reason: expect.stringContaining("No JS/TS product source was available") })]);
+    expect(new Set(fresh.coverage?.map((row) => row.module))).toEqual(new Set(Array.from({ length: 10 }, (_, index) => `M${index + 1}`)));
+    const hasBackup = (findings: Finding[]) => findings.some((finding) => finding.severity === "High" && finding.title === "Sensitive file served from public/: public/backup.sql");
+    expect(hasBackup(fresh.findings)).toBe(backup);
+    const replayJson = join(root, "replay.json");
+    const replaySarif = join(root, "replay.sarif");
+    const replayHtml = join(root, "replay.html");
+    const replayLedger = join(root, "replay-conservation.json");
+    await run([auditCli, target, "--assemble", retained, "--findings-out", replayJson, "--sarif-out", replaySarif, "--html-out", replayHtml, "--conservation-out", replayLedger]);
+    const replay = JSON.parse(readFileSync(replayJson, "utf8")) as FindingsDocument;
+    expect(validateFindings(replay)).toEqual({ ok: true, errors: [] });
+    expect(replay.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(hasBackup(replay.findings)).toBe(backup);
+    expect(new Set(replay.coverage?.map((row) => row.module))).toEqual(new Set(Array.from({ length: 10 }, (_, index) => `M${index + 1}`)));
+    expect(replay.coverage?.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({ status: "requires-live-run", reason: expect.stringContaining("No JS/TS product source was available") })]);
+    for (const artifact of [freshSarif, replaySarif, replayHtml]) {
+      const content = readFileSync(artifact, "utf8");
+      expect(content).toContain("No JS/TS product source was available");
+      expect(content.includes("Sensitive file served from public/: public/backup.sql")).toBe(backup);
+    }
+    expect(JSON.parse(readFileSync(replayLedger, "utf8"))).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(execFileSync("git", ["-C", target, "rev-parse", "HEAD"], { encoding: "utf8" })).toBe(before);
+    expect(execFileSync("git", ["-C", target, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
+  }, 120000);
+
+  it("exports the High zero-source configuration finding from a real SARIF-only whole audit", async () => {
+    const { root, target, auditCli } = zeroSourceAuditTarget(true);
+    const sarifOut = join(root, "only.sarif");
+    await run([auditCli, target, "--sarif-out", sarifOut]);
+    const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ results: Array<{ message: { text: string }; properties: { severity: string } }>; properties: { harveyCoverage: Array<{ module: string; status: string; reason?: string }> } }> };
+    const exported = sarif.runs[0]!;
+    expect(exported.results.filter((result) => result.properties.severity === "High" && result.message.text.includes("Sensitive file served from public/: public/backup.sql"))).toHaveLength(1);
+    expect(exported.properties.harveyCoverage.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({ status: "requires-live-run", reason: expect.stringContaining("No JS/TS product source was available") })]);
+    expect(new Set(exported.properties.harveyCoverage.map((row) => row.module))).toEqual(new Set(Array.from({ length: 10 }, (_, index) => `M${index + 1}`)));
+    expect(execFileSync("git", ["-C", target, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
   }, 120000);
 
   it.each(["json", "text"])("reports a producer-backed Python M5 assessment beside an excluded JS/TS population (%s)", async (format) => {
@@ -241,5 +452,114 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(exported.results.some((result) => /^M10 —/.test(result.ruleId))).toBe(false);
     expect(exported.properties.harveyCoverageAbsent).toContain("data-exposure rating for M10; those dimensions are scorecard-only because this SARIF contains no matching module finding");
     expect(exported.properties.harveyCoverageAbsent).not.toContain("M1 mechanical results only");
+  }, 120000);
+
+  it.each(["json", "text"])("does not replace an empty tracked M1 scope with untracked pricing discovery (%s)", async (format) => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-quick-untracked-population-"));
+    dirs.push(root);
+    execFileSync("git", ["init", "--quiet", root]);
+    const app = join(root, "untracked-app");
+    mkdirSync(join(app, "src"), { recursive: true });
+    writeFileSync(join(app, "package.json"), JSON.stringify({ name: "untracked-app", private: true }));
+    writeFileSync(join(app, "src", "authored.ts"), "export function total(value: number) { return value + 1; }\n");
+    expect(execFileSync("git", ["-C", app, "ls-files", "-z"], { encoding: "utf8" })).toBe("");
+    const out = join(root, `quick.${format === "json" ? "json" : "txt"}`);
+    const sarifOut = join(root, "quick.sarif");
+    await run([CLI, "--dir", app, ...(format === "json" ? ["--json"] : []), "--out", out, "--sarif-out", sarifOut]);
+    const output = readFileSync(out, "utf8");
+    if (format === "json") {
+      const report = JSON.parse(output) as {
+        grade?: string; score?: number; size: { files: number };
+        m1SourcePopulation: { namespace: string; admitted: { files: number; pathsSha256: string }; productJsTs: { files: number; pathsSha256: string } };
+        scorecard: { gradedModules: string[]; dimensions: Array<{ module: string; status: string; reason?: string }> };
+      };
+      const emptyDigest = createHash("sha256").update("[]").digest("hex");
+      expect(report.size.files).toBe(1);
+      expect(report.m1SourcePopulation).toMatchObject({
+        namespace: "mechanical-context/target-relative-posix-paths/v1",
+        admitted: { files: 0, pathsSha256: emptyDigest },
+        productJsTs: { files: 0, pathsSha256: emptyDigest },
+      });
+      expect(report.grade).toBeUndefined();
+      expect(report.score).toBeUndefined();
+      expect(report.scorecard.gradedModules).not.toContain("M1");
+      expect(report.scorecard.dimensions.find((row) => row.module === "M1")).toMatchObject({
+        status: "not-assessed", reason: expect.stringContaining("Discovery measured 1 JS/TS file(s) for pricing"),
+      });
+      for (const module of ["M4", "M5", "M7", "M8"]) {
+        expect(report.scorecard.dimensions.find((row) => row.module === module)?.status).toBe("graded");
+      }
+    } else {
+      expect(output).toContain("lines of application code across 1 file(s)");
+      expect(output).toContain("M1 security & multi-tenant isolation — NOT ASSESSED");
+      expect(output).toContain("Mechanical input availability: 0 admitted file(s), 0 product JS/TS file(s)");
+      expect(output).toContain("Git-tracked membership");
+      expect(output).toContain("Falsifier:");
+      expect(output).not.toContain("Hygiene Grade");
+      expect(output).not.toContain("No hygiene issues found");
+    }
+    const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("M1 product-source hygiene was not assessed");
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("Git-tracked membership");
+  }, 120000);
+
+  it.each(["json", "text"])("keeps mechanically admitted product source despite zero pricing files (%s)", async (format) => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-pricing-zero-"));
+    dirs.push(repo);
+    writeFileSync(join(repo, "database.types.ts"), "export function total(value: number) { return value + 1; }\n");
+    const out = join(repo, `quick.${format === "json" ? "json" : "txt"}`);
+    const sarifOut = join(repo, "quick.sarif");
+    await run([CLI, "--dir", repo, ...(format === "json" ? ["--json"] : []), "--out", out, "--sarif-out", sarifOut]);
+    const output = readFileSync(out, "utf8");
+    if (format === "json") {
+      const report = JSON.parse(output) as {
+        grade?: string; score?: number; size: { files: number; excludedFiles: number };
+        m1SourcePopulation: { admitted: { files: number }; productJsTs: { files: number; pathsSha256: string } };
+        scorecard: { gradedModules: string[]; dimensions: Array<{ module: string; status: string; grade?: string; score?: number }> };
+      };
+      expect(report.size).toMatchObject({ files: 0, excludedFiles: 1 });
+      expect(report.m1SourcePopulation).toMatchObject({ admitted: { files: 1 }, productJsTs: { files: 1, pathsSha256: createHash("sha256").update(JSON.stringify(["database.types.ts"])).digest("hex") } });
+      expect(report.grade).toBeDefined();
+      expect(report.score).toBeDefined();
+      expect(report.scorecard.dimensions.find((row) => row.module === "M1")).toMatchObject({ status: "graded", grade: report.grade, score: report.score });
+      expect(report.scorecard.gradedModules).toContain("M1");
+      for (const module of ["M4", "M7", "M8"]) expect(report.scorecard.dimensions.find((row) => row.module === module)?.status).toBe("not-assessed");
+    } else {
+      expect(output).toContain("across 0 file(s)");
+      expect(output).toContain("Mechanical input availability: 1 admitted file(s), 1 product JS/TS file(s)");
+      expect(output).toMatch(/M1\s+Security & multi-tenant isolation — [A-F] \([0-9]+\/100\)/);
+      expect(output).not.toContain("M1 security & multi-tenant isolation — NOT ASSESSED");
+    }
+    const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).not.toContain("M1 product-source hygiene was not assessed");
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("raw M1 mechanical results");
+  }, 120000);
+
+  it("classifies actual PII columns in a SQL-only target without an M1 source grade", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-sql-only-"));
+    dirs.push(repo);
+    mkdirSync(join(repo, "supabase", "migrations"), { recursive: true });
+    writeFileSync(join(repo, "supabase", "migrations", "0001_profiles.sql"), [
+      "CREATE TABLE public.profiles (", "  id uuid PRIMARY KEY,", "  email text NOT NULL", ");", "",
+    ].join("\n"));
+    const out = join(repo, "quick.json");
+    const sarifOut = join(repo, "quick.sarif");
+    await run([CLI, "--dir", repo, "--json", "--out", out, "--sarif-out", sarifOut]);
+    const report = JSON.parse(readFileSync(out, "utf8")) as {
+      grade?: string; score?: number; size: { files: number }; m1SourcePopulation: { productJsTs: { files: number } };
+      scorecard: { dimensions: Array<{ module: string; status: string; count?: number; measure?: string; evidence?: { totalFindings: number; examples: Array<{ table?: string; location: string }> } }> };
+    };
+    expect(report.size.files).toBe(0);
+    expect(report.m1SourcePopulation.productJsTs.files).toBe(0);
+    expect(report.grade).toBeUndefined();
+    expect(report.score).toBeUndefined();
+    expect(report.scorecard.dimensions.find((row) => row.module === "M1")?.status).toBe("not-assessed");
+    const m10 = report.scorecard.dimensions.find((row) => row.module === "M10")!;
+    expect(m10).toMatchObject({ status: "risk-band", count: 1, measure: "1 table(s) holding 1 classified PII/PHI/PCI column(s)" });
+    expect(m10.evidence?.totalFindings).toBe(1);
+    expect(JSON.stringify(m10.evidence)).toContain("profiles");
+    const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("data-exposure rating for M10");
+    expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("M1 product-source hygiene was not assessed");
   }, 120000);
 });

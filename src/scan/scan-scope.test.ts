@@ -1,17 +1,45 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { relativizeScanScope, resolveScanScope } from "./scan-scope.js";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { relativizeScanScope, resolveScanScope, resolveVerifiedScanScope } from "./scan-scope.js";
+import { SourceCopyError } from "../source-copy.js";
+import { runGuardCommand } from "../guard-mutation-process.js";
+
+const hooks = vi.hoisted(() => ({
+  beforeOpen: undefined as ((path: string) => void) | undefined,
+  beforeLstat: undefined as ((path: string) => void) | undefined,
+  beforeRename: undefined as ((source: string, destination: string) => void) | undefined,
+}));
+vi.mock("node:fs", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs")>();
+  const openSync: typeof original.openSync = (path, flags, mode) => {
+    hooks.beforeOpen?.(String(path));
+    return original.openSync(path, flags, mode);
+  };
+  const renameSync: typeof original.renameSync = (source, destination) => {
+    hooks.beforeRename?.(String(source), String(destination));
+    return original.renameSync(source, destination);
+  };
+  const lstatSync = ((...args: Parameters<typeof original.lstatSync>) => {
+    hooks.beforeLstat?.(String(args[0]));
+    return original.lstatSync(...args);
+  }) as typeof original.lstatSync;
+  return { ...original, openSync, renameSync, lstatSync };
+});
 
 const scratches: string[] = [];
 afterEach(() => {
+  hooks.beforeOpen = undefined; hooks.beforeRename = undefined; hooks.beforeLstat = undefined;
+  vi.unstubAllEnvs();
   for (const s of scratches.splice(0)) rmSync(s, { recursive: true, force: true });
 });
 
 function tmp(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   scratches.push(dir);
   return dir;
 }
@@ -94,6 +122,310 @@ describe("resolveScanScope — git repo target", () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+describe("verified scope policy and owned scratch lifecycle", () => {
+  it("binds exact tracked membership while keeping force-added fixtures and excluding untracked files", async () => {
+    const root = tmp("harvey-verified-scope-git-");
+    execFileSync("git", ["init", "-q", root]);
+    writeFileSync(join(root, ".gitignore"), ".env.local\n");
+    writeFileSync(join(root, ".env.local"), "committed-fixture");
+    writeFileSync(join(root, "untracked.ts"), "not committed");
+    execFileSync("git", ["-C", root, "add", ".gitignore"]);
+    execFileSync("git", ["-C", root, "add", "-f", ".env.local"]);
+    const scope = await resolveVerifiedScanScope(root);
+    try {
+      expect(scope.policy.mode).toBe("tracked");
+      expect(scope.policy.trackedPaths).toEqual([".env.local", ".gitignore"]);
+      expect(scope.receipt.selection.trackedPaths).toEqual(scope.policy.trackedPaths);
+      expect(scope.receipt.files.map((file) => file.path)).toEqual([".env.local", ".gitignore"]);
+      expect(scope.policy.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(Object.isFrozen(scope.policy.exclusions)).toBe(true);
+      await scope.assertStable();
+      expect(readFileSync(join(scope.scanDir, ".env.local"), "utf8")).toBe("committed-fixture");
+    } finally { scope.cleanup(); }
+    scope.cleanup();
+    expect(existsSync(scope.scanDir)).toBe(false);
+    await expect(scope.assertStable()).rejects.toThrow(/closed/);
+  });
+
+  it("uses the existing non-Git selector and records each observed excluded boundary", async () => {
+    const root = tmp("harvey-verified-scope-tree-");
+    writeFileSync(join(root, "package.json"), JSON.stringify({ devDependencies: { vite: "1" } }));
+    writeFileSync(join(root, ".env.local"), "source fixture");
+    writeFileSync(join(root, "debug.log"), "debug");
+    for (const name of ["dist", "node_modules", "worktrees", "authored"]) {
+      mkdirSync(join(root, name)); writeFileSync(join(root, name, "code.ts"), name);
+    }
+    const scope = await resolveVerifiedScanScope(root);
+    try {
+      expect(scope.policy.mode).toBe("tree");
+      expect(scope.policy.trackedPaths).toBeNull();
+      expect(scope.receipt.files.map((file) => file.path)).toEqual([".env.local", "authored/code.ts", "package.json"]);
+      expect(scope.receipt.selection.excludedPaths.map((entry) => entry.path)).toEqual(["debug.log", "dist", "node_modules", "worktrees"]);
+      await scope.assertStable();
+    } finally { scope.cleanup(); }
+  });
+
+  it("retains parent effective configuration as separate provenance, including whole-workspace exclusion", async () => {
+    const root = tmp("harvey-verified-parent-policy-");
+    mkdirSync(join(root, "apps/web/src"), { recursive: true });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ private: true, workspaces: ["apps/*"] }));
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "apps" } }));
+    writeFileSync(join(root, "apps/web/package.json"), JSON.stringify({ name: "web", private: true }));
+    writeFileSync(join(root, "apps/web/src/generated.ts"), "export const generated = true;");
+    const scope = await resolveVerifiedScanScope(join(root, "apps/web"));
+    try {
+      expect(scope.receipt.fileCount).toBe(0);
+      expect(scope.policy.exclusions).toContainEqual(expect.objectContaining({ path: ".", match: "anchored" }));
+      expect(scope.policy.inheritedConfiguration).toMatchObject({
+        observation: "effective-policy-output-before-and-after", coveredByOriginalTargetSentinel: false,
+      });
+      expect(scope.policy.inheritedConfiguration.limitations.join(" ")).toContain("complete byte dependency graph is not exposed");
+      await scope.assertStable();
+      writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "different" } }));
+      await expect(scope.assertStable()).rejects.toThrow(/policy or tracked membership changed/);
+    } finally { scope.cleanup(); }
+  });
+
+  it("retains unresolved static configuration limitations with the conservatively retained source population", async () => {
+    const root = tmp("harvey-verified-unresolved-policy-");
+    writeFileSync(join(root, "vite.config.ts"), "export default () => ({build: {outDir: process.env.OUTPUT}});");
+    mkdirSync(join(root, "dist")); writeFileSync(join(root, "dist/authored.ts"), "retained candidate");
+    const scope = await resolveVerifiedScanScope(root);
+    try {
+      expect(scope.policy.unresolvedConfigurations).toContainEqual(expect.objectContaining({ path: "vite.config.ts" }));
+      expect(existsSync(join(scope.scanDir, "dist/authored.ts"))).toBe(true);
+    } finally { scope.cleanup(); }
+  });
+
+  it("refuses external aliases even when the legacy inventory turns them into exclusions", async () => {
+    const root = tmp("harvey-verified-alias-policy-"), external = tmp("harvey-verified-alias-external-");
+    writeFileSync(join(external, "file.ts"), "foreign"); symlinkSync(external, join(root, "external"));
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow(/source-alias-incomplete/);
+    expect(readFileSync(join(external, "file.ts"), "utf8")).toBe("foreign");
+  });
+
+  it("refuses deleted tracked source and untracked alias targets instead of returning an incomplete receipt", async () => {
+    const root = tmp("harvey-verified-deleted-tracked-");
+    execFileSync("git", ["init", "-q", root]);
+    writeFileSync(join(root, "source.ts"), "source"); execFileSync("git", ["-C", root, "add", "source.ts"]);
+    unlinkSync(join(root, "source.ts"));
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow();
+    writeFileSync(join(root, "source.ts"), "restored"); writeFileSync(join(root, "untracked.ts"), "untracked");
+    symlinkSync("untracked.ts", join(root, "alias.ts")); execFileSync("git", ["-C", root, "add", "alias.ts"]);
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow(/alias-target-not-admitted/);
+  });
+
+  it("refuses tracked membership changed while copying even when source bytes are unchanged", async () => {
+    const root = tmp("harvey-verified-membership-race-");
+    execFileSync("git", ["init", "-q", root]);
+    writeFileSync(join(root, "source.ts"), "source"); writeFileSync(join(root, "new.ts"), "already present");
+    execFileSync("git", ["-C", root, "add", "source.ts"]);
+    hooks.beforeOpen = (path) => {
+      if (path !== join(root, "source.ts")) return;
+      hooks.beforeOpen = undefined; execFileSync("git", ["-C", root, "add", "new.ts"]);
+    };
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow(/policy or tracked membership changed/);
+  });
+
+  it("refuses an effective exclusion changed while copying", async () => {
+    const root = tmp("harvey-verified-selector-race-");
+    writeFileSync(join(root, "package.json"), JSON.stringify({ devDependencies: { vite: "1" } }));
+    writeFileSync(join(root, "source.ts"), "source");
+    hooks.beforeOpen = (path) => {
+      if (path !== join(root, "source.ts")) return;
+      hooks.beforeOpen = undefined; writeFileSync(join(root, "package.json"), JSON.stringify({ devDependencies: {} }));
+    };
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow(/changed/);
+  });
+
+  it("refuses redirected Git membership instead of treating a failed lookup as a non-Git export", async () => {
+    const root = tmp("harvey-verified-git-env-");
+    writeFileSync(join(root, "source.ts"), "source");
+    vi.stubEnv("GIT_INDEX_FILE", join(root, "different-index"));
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow(/ambient GIT_INDEX_FILE/);
+  });
+
+  it("invalidates mutated scratch content and deletes only its owned root", async () => {
+    const root = tmp("harvey-verified-content-");
+    writeFileSync(join(root, "notes.txt"), "original");
+    const scope = await resolveVerifiedScanScope(root);
+    writeFileSync(join(scope.scanDir, "notes.txt"), "modified");
+    await expect(scope.assertStable()).rejects.toThrow(/population or content changed/);
+    scope.cleanup();
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("original");
+  });
+
+  it("never deletes a foreign scratch root substituted before cleanup", async () => {
+    const root = tmp("harvey-verified-root-replacement-");
+    writeFileSync(join(root, "source.ts"), "source");
+    const scope = await resolveVerifiedScanScope(root);
+    const saved = `${scope.scanDir}-saved`; scratches.push(saved, scope.scanDir);
+    renameSync(scope.scanDir, saved); mkdirSync(scope.scanDir);
+    writeFileSync(join(scope.scanDir, "foreign.txt"), "preserve");
+    await expect(scope.assertStable()).rejects.toThrow(/root identity changed/);
+    expect(() => scope.cleanup()).toThrow(/root identity changed/);
+    expect(readFileSync(join(scope.scanDir, "foreign.txt"), "utf8")).toBe("preserve");
+    expect(readFileSync(join(saved, "source.ts"), "utf8")).toBe("source");
+  });
+
+  it("preserves a root substituted between the cleanup identity check and rename", async () => {
+    const root = tmp("harvey-verified-cleanup-race-");
+    writeFileSync(join(root, "source.ts"), "source");
+    const scope = await resolveVerifiedScanScope(root);
+    let preserved = "";
+    hooks.beforeRename = (source, destination) => {
+      if (source !== scope.scanDir) return;
+      hooks.beforeRename = undefined;
+      const saved = `${source}-saved`; scratches.push(saved);
+      renameSync(source, saved); mkdirSync(source); writeFileSync(join(source, "foreign.txt"), "preserve");
+      preserved = destination; scratches.push(destination.slice(0, destination.lastIndexOf("/")));
+    };
+    expect(() => scope.cleanup()).toThrow(/replacement; preserved/);
+    expect(readFileSync(join(preserved, "foreign.txt"), "utf8")).toBe("preserve");
+  });
+
+  it.each(["initial", "admission", "assertStable"])("refuses an identical source root substituted during %s policy observation", async (phase) => {
+    const root = tmp("harvey-verified-original-root-race-");
+    writeFileSync(join(root, "source.ts"), "identical source and selector");
+    const scope = phase === "assertStable" ? await resolveVerifiedScanScope(root) : undefined;
+    let observations = 0, replaced = false;
+    hooks.beforeOpen = (path) => {
+      if (!path.endsWith("/policy.stdout.log") || ++observations !== (phase === "admission" ? 2 : 1)) return;
+      hooks.beforeOpen = undefined;
+      const saved = `${root}-saved`; scratches.push(saved);
+      renameSync(root, saved); mkdirSync(root); writeFileSync(join(root, "source.ts"), "identical source and selector");
+      replaced = true;
+    };
+    try {
+      await expect(scope ? scope.assertStable() : resolveVerifiedScanScope(root)).rejects.toThrow(/Original source root identity changed/);
+      expect(replaced).toBe(true);
+      expect(readFileSync(join(root, "source.ts"), "utf8")).toBe("identical source and selector");
+    } finally { scope?.cleanup(); }
+  });
+
+  it("preserves a foreign policy transport root substituted at cleanup rename", async () => {
+    const root = tmp("harvey-verified-transport-cleanup-race-");
+    writeFileSync(join(root, "source.ts"), "source");
+    let preserved = "";
+    hooks.beforeRename = (source, destination) => {
+      if (!source.includes("/harvey-source-policy-") || source.includes("/harvey-source-policy-cleanup-")) return;
+      hooks.beforeRename = undefined;
+      const saved = `${source}-saved`; scratches.push(saved);
+      renameSync(source, saved); mkdirSync(source); writeFileSync(join(source, "foreign.txt"), "preserve");
+      preserved = destination; scratches.push(dirname(destination));
+    };
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow(/transport cleanup encountered a replacement; preserved/);
+    expect(readFileSync(join(preserved, "foreign.txt"), "utf8")).toBe("preserve");
+  });
+
+  it.each(["stdout", "stderr"])("rejects oversized %s transport before opening or allocating its contents", async (stream) => {
+    const root = tmp("harvey-verified-transport-size-");
+    writeFileSync(join(root, "source.ts"), "source");
+    let replaced = false, opened = false;
+    hooks.beforeLstat = (path) => {
+      if (!path.endsWith(`/policy.${stream}.log`)) return;
+      hooks.beforeLstat = undefined; truncateSync(path, 64 * 1024 * 1024 + 1); replaced = true;
+    };
+    hooks.beforeOpen = (path) => { if (path.endsWith(`/policy.${stream}.log`)) opened = true; };
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow(/transport is not an admitted bounded regular file/);
+    expect(replaced).toBe(true); expect(opened).toBe(false);
+  });
+
+  it.each(["stdout", "stderr"])("rejects same-length changed %s transport using the retained byte digest", async (stream) => {
+    const root = tmp("harvey-verified-transport-digest-");
+    writeFileSync(join(root, "source.ts"), "source");
+    let replaced = false;
+    hooks.beforeLstat = (path) => {
+      if (!path.endsWith(`/policy.${stream}.log`)) return;
+      hooks.beforeLstat = undefined;
+      const bytes = readFileSync(path); bytes[0] = bytes[0]! ^ 1; writeFileSync(path, bytes); replaced = true;
+    };
+    await expect(resolveVerifiedScanScope(root)).rejects.toThrow(/transport bytes changed/);
+    expect(replaced).toBe(true);
+  });
+
+  it.each(["before-stat", "at-open"])("bounds actual transport FIFO replacement %s in an owned outer process", async (phase) => {
+    const root = tmp("harvey-verified-transport-fifo-"), driver = tmp("harvey-verified-transport-driver-");
+    writeFileSync(join(root, "source.ts"), "source");
+    const script = join(driver, "transport-race.mjs");
+    writeFileSync(script, `import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+const original = {open: fs.openSync, lstat: fs.lstatSync, read: fs.readFileSync};
+let attacked = false, flags = null;
+const attack = path => {
+  if (attacked || !String(path).endsWith('/policy.stdout.log')) return;
+  attacked = true; fs.unlinkSync(path); execFileSync('mkfifo', [path]); process.stderr.write('TRANSPORT_FIFO_READY\\n');
+};
+fs.lstatSync = function(...args) { if (${JSON.stringify(phase)} === 'before-stat') attack(args[0]); return original.lstat.apply(this, args); };
+fs.openSync = function(...args) { if (String(args[0]).endsWith('/policy.stdout.log')) { flags = args[1]; if (${JSON.stringify(phase)} === 'at-open') attack(args[0]); } return original.open.apply(this, args); };
+// Retain a failing direction if an unsafe pathname read is reintroduced.
+fs.readFileSync = function(...args) { attack(args[0]); return original.read.apply(this, args); };
+syncBuiltinESMExports();
+const {resolveVerifiedScanScope} = await import(${JSON.stringify(new URL("./scan-scope.ts", import.meta.url).href)});
+let admitted = false, reason = null, kind = null;
+try { const scope = await resolveVerifiedScanScope(${JSON.stringify(root)}); admitted = true; scope.cleanup(); }
+catch (error) { reason = error.message; kind = error.constructor.name; }
+process.stdout.write(JSON.stringify({pid: process.pid, attacked, admitted, reason, kind, flags, nofollow: fs.constants.O_NOFOLLOW, nonblock: fs.constants.O_NONBLOCK}));
+`);
+    let ticks = 0;
+    const heartbeat = setInterval(() => { ticks++; }, 20);
+    try {
+      const result = await runGuardCommand({
+        command: [process.execPath, "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, script],
+        cwd: fileURLToPath(new URL("../../", import.meta.url)), bundleDir: driver, outputPrefix: "transport-race",
+        timeoutMs: 5_000, killGraceMs: 150, maxOutputBytes: 16 * 1024,
+        env: { PATH: "/usr/bin:/bin:/usr/local/bin", TSX_DISABLE_CACHE: "1", LC_ALL: "C" },
+      });
+      expect(result.state).toBe("exited"); expect(result.exitCode).toBe(0);
+      expect(result.terminationAcknowledged).toBe(true); expect(result.stdout.complete).toBe(true);
+      expect(result.stderr.tail).toContain("TRANSPORT_FIFO_READY");
+      const observation = JSON.parse(result.stdout.tail) as { pid: number; attacked: boolean; admitted: boolean; kind: string; reason: string; flags: number | null; nofollow: number; nonblock: number };
+      expect(observation).toMatchObject({ attacked: true, admitted: false, kind: "SourceCopyError" });
+      expect(observation.reason).toMatch(/transport.*(?:bounded regular file|changed at open)/);
+      if (phase === "at-open") {
+        expect(Number(observation.flags) & observation.nofollow).toBe(observation.nofollow);
+        expect(Number(observation.flags) & observation.nonblock).toBe(observation.nonblock);
+      }
+      expect(() => process.kill(observation.pid, 0)).toThrow();
+      expect(ticks).toBeGreaterThan(0); expect(result.maxParentBlockMs).toBeLessThan(500);
+    } finally { clearInterval(heartbeat); }
+  });
+
+  it("bounds an actual FIFO configuration read in the worker and keeps the parent responsive", async () => {
+    const root = tmp("harvey-verified-policy-fifo-");
+    execFileSync("mkfifo", [join(root, ".npmrc")]);
+    let ticks = 0;
+    const heartbeat = setInterval(() => { ticks++; }, 20);
+    let failure: unknown;
+    try { await resolveVerifiedScanScope(root, { policyTimeoutMs: 5_000 }); }
+    catch (error) { failure = error; }
+    finally { clearInterval(heartbeat); }
+    expect(failure).toBeInstanceOf(SourceCopyError);
+    expect((failure as Error).message).toContain("timed-out");
+    expect((failure as Error).cause).toMatchObject({ state: "timed-out", terminationAcknowledged: true, firstByteAt: expect.any(String) });
+    expect(ticks).toBeGreaterThan(20);
+  });
+
+  it("refuses overflowing policy output and never falls back to a widened selector", async () => {
+    const root = tmp("harvey-verified-policy-overflow-");
+    writeFileSync(join(root, "source.ts"), "source");
+    await expect(resolveVerifiedScanScope(root, { policyMaxOutputBytes: 128 })).rejects.toThrow(/output-limited/);
+  });
+
+  it("does not evaluate executable target configuration or inherit Node loader injection", async () => {
+    const root = tmp("harvey-verified-policy-injection-");
+    const marker = join(root, "executed");
+    writeFileSync(join(root, "vite.config.js"), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'target code ran'); export default {build: {outDir: 'dist'}};`);
+    const preload = join(root, "preload.cjs");
+    writeFileSync(preload, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'loader ran');`);
+    vi.stubEnv("NODE_OPTIONS", `--require=${preload}`);
+    const scope = await resolveVerifiedScanScope(root);
+    try { expect(existsSync(marker)).toBe(false); }
+    finally { scope.cleanup(); }
   });
 });
 

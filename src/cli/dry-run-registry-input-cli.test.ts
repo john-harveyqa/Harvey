@@ -1,17 +1,28 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { REGISTRY_PACKS, registryPackIdentity } from "../scan/semgrep.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const ARTIFACTS = ["findings.json", "pii-data-map.json", "scorecard.json", "findings-report.json", "artifact-family.json"] as const;
 const temporary: string[] = [];
+const invocations = new Map<() => void, Promise<ChildResult>>();
+let cleanupFailure: Error | undefined;
+const READY = "harvey-dry-run-child-ready\n";
 
-afterEach(() => temporary.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true })));
+async function cleanupChildren(): Promise<void> {
+  const pending = [...invocations];
+  for (const [abort] of pending) abort();
+  const results = await Promise.allSettled(pending.map(([, result]) => result));
+  if (cleanupFailure || results.some((result) => result.status === "rejected")) throw new Error("dry-run child cleanup did not settle; fixtures retained");
+  temporary.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true }));
+}
+
+afterEach(cleanupChildren);
 
 function temp(name: string): string {
   const path = mkdtempSync(join(tmpdir(), name));
@@ -78,29 +89,201 @@ const fs = require("node:fs"); const args = process.argv.slice(2); fs.appendFile
   return { bin, log };
 }
 
-interface ChildResult { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; heartbeats: number; }
+interface ChildResult {
+  pid: number | undefined; code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; heartbeats: number;
+  readyAfterMs: number | null; elapsedMs: number; timeoutPhase: "startup" | "work" | "cleanup" | null;
+}
 
-function runCli(repo: string, targetDir: string, registryDir: string | undefined, outDir: string, bin: string, log: string, curlMode = "serve-b"): Promise<ChildResult> {
-  return new Promise((resolveResult, reject) => {
-    const canonicalRepo = realpathSync(repo);
-    const args = ["--import", "tsx", join(canonicalRepo, "src", "cli", "dry-run.ts"), "--target", targetDir, ...(registryDir ? ["--semgrep-registry-dir", registryDir] : []), "--out", outDir];
-    const child = spawn(process.execPath, args, {
-      cwd: canonicalRepo,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_TOOL_LOG: log, FAKE_CURL_MODE: curlMode, FAKE_CURL_BODY: "rules:\n  - id: endpoint-b\n    message: b\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n" },
-      stdio: ["ignore", "pipe", "pipe"],
+function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds = { startupMs: 15_000, workMs: 8_000 }): Promise<ChildResult> {
+  if (process.platform === "win32") throw new Error("dry-run fixture process groups require Linux or macOS");
+  const child = spawn(process.execPath, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const started = performance.now();
+  let stdout = "", stderr = "", heartbeats = 0;
+  let firstStdoutAt: number | null = null;
+  let readyAt: number | null = null;
+  let timeoutPhase: ChildResult["timeoutPhase"] = null;
+  let force: NodeJS.Timeout | undefined, acknowledgement: NodeJS.Timeout | undefined;
+  const signalGroup = (signal: NodeJS.Signals): void => {
+    if (!child.pid) return;
+    try { process.kill(-child.pid, signal); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  };
+  let rejectRun!: (error: Error) => void;
+  const terminate = (phase: NonNullable<ChildResult["timeoutPhase"]>): void => {
+    if (timeoutPhase !== null) return;
+    timeoutPhase = phase;
+    signalGroup("SIGTERM");
+    force = setTimeout(() => signalGroup("SIGKILL"), 500);
+    acknowledgement = setTimeout(() => {
+      cleanupFailure = new Error(`dry-run ${phase} termination did not acknowledge close; fixtures retained`);
+      child.stdout.destroy(); child.stderr.destroy(); child.unref();
+      finish(); rejectRun(cleanupFailure);
+    }, 1_500);
+  };
+  let deadline = setTimeout(() => terminate("startup"), bounds.startupMs);
+  const heartbeat = setInterval(() => { heartbeats += 1; }, 25);
+  const abort = (): void => terminate("cleanup");
+  const finish = (): void => {
+    clearInterval(heartbeat); clearTimeout(deadline); clearTimeout(force); clearTimeout(acknowledgement);
+    signalGroup("SIGKILL");
+    invocations.delete(abort);
+  };
+  const result = new Promise<ChildResult>((resolveRun, reject) => {
+    rejectRun = reject;
+    child.stdout.on("data", (chunk: Buffer) => {
+      firstStdoutAt ??= performance.now();
+      stdout += chunk;
+      if (readyAt === null && timeoutPhase === null && stdout.startsWith(READY)) {
+        readyAt = firstStdoutAt;
+        clearTimeout(deadline);
+        deadline = setTimeout(() => terminate("work"), Math.max(0, bounds.workMs - (performance.now() - readyAt)));
+      }
     });
-    let stdout = "", stderr = "", heartbeats = 0;
-    child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; });
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
-    const heartbeat = setInterval(() => { heartbeats += 1; }, 25);
-    const deadline = setTimeout(() => child.kill("SIGTERM"), 8_000);
-    child.once("error", reject);
+    child.once("error", (error) => { finish(); reject(error); });
     child.once("close", (code, signal) => {
-      clearInterval(heartbeat); clearTimeout(deadline);
-      resolveResult({ code, signal, stdout, stderr, heartbeats });
+      finish();
+      const receipt = { pid: child.pid, code, signal, heartbeats, readyAfterMs: readyAt === null ? null : readyAt - started, elapsedMs: performance.now() - started, timeoutPhase };
+      console.info(`dry-run child ${JSON.stringify(receipt)}`);
+      resolveRun({ ...receipt, stdout: stdout.startsWith(READY) ? stdout.slice(READY.length) : stdout, stderr });
     });
   });
+  invocations.set(abort, result);
+  return result;
 }
+
+async function runCli(repo: string, targetDir: string, registryDir: string | undefined, outDir: string, bin: string, log: string, curlMode = "serve-b"): Promise<ChildResult> {
+  const canonicalRepo = realpathSync(repo);
+  const cli = join(canonicalRepo, "src", "cli", "dry-run.ts");
+  const bootstrap = join(temp("harvey-dry-run-bootstrap-"), "bootstrap.mjs");
+  // The flushed marker precedes every shipping import and all main work, including quiet scans.
+  writeFileSync(bootstrap, `import { pathToFileURL } from "node:url";\nawait new Promise((done) => process.stdout.write(${JSON.stringify(READY)}, done));\nprocess.argv[1] = ${JSON.stringify(cli)};\ntry { await import(pathToFileURL(process.argv[1]).href); } catch (error) { console.error(error); process.exitCode = 98; }\n`);
+  const args = ["--import", "tsx", bootstrap, "--target", targetDir, ...(registryDir ? ["--semgrep-registry-dir", registryDir] : []), "--out", outDir];
+  const result = await runChild(args, canonicalRepo, { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_TOOL_LOG: log, FAKE_CURL_MODE: curlMode, FAKE_CURL_BODY: "rules:\n  - id: endpoint-b\n    message: b\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n" });
+  if (result.readyAfterMs === null || result.timeoutPhase !== null || result.signal !== null || (result.code !== 0 && result.code !== 1)) {
+    throw new Error(`dry-run CLI did not complete its shipping bootstrap: ${JSON.stringify(result)}`);
+  }
+  return result;
+}
+
+
+interface DescendantRecord { pid: number; ppid: number; pgid: number }
+
+function resistantTree(record: string): string {
+  const descendant = `process.on("SIGTERM", () => {}); const fs = require("node:fs"); const cp = require("node:child_process"); fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ pid: process.pid, ppid: process.ppid, pgid: Number(cp.execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8", timeout: 1000 }).trim()) })); process.send("ready"); setInterval(() => {}, 1000);`;
+  return `process.on("SIGTERM", () => {}); const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], { stdio: ["ignore", "inherit", "inherit", "ipc"] }); child.once("message", () => process.stdout.write(${JSON.stringify(READY)})); setInterval(() => {}, 1000);`;
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    return !execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 1_000 }).trim().startsWith("Z");
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return false;
+    throw error;
+  }
+}
+
+async function descendantRecord(path: string): Promise<DescendantRecord> {
+  const deadline = performance.now() + 3_000;
+  while (!existsSync(path) && performance.now() < deadline) await new Promise((done) => setTimeout(done, 20));
+  return JSON.parse(readFileSync(path, "utf8")) as DescendantRecord;
+}
+
+async function expectStopped(pid: number): Promise<void> {
+  const deadline = performance.now() + 1_000;
+  while (isRunning(pid) && performance.now() < deadline) await new Promise((done) => setTimeout(done, 20));
+  expect(isRunning(pid), `owned descendant ${pid} is still running`).toBe(false);
+}
+
+function stopOwned(record: string): void {
+  if (!existsSync(record)) return;
+  const { pid } = JSON.parse(readFileSync(record, "utf8")) as DescendantRecord;
+  stopOwnedPid(pid);
+}
+
+function stopOwnedPid(pid: number): void {
+  try { process.kill(pid, "SIGKILL"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+}
+
+describe("dry-run child startup and work boundaries", () => {
+  it("keeps delayed startup outside the unchanged work budget", async () => {
+    const result = await runChild(["-e", `setTimeout(() => { process.stdout.write(${JSON.stringify(READY)}); setTimeout(() => process.exit(0), 20); }, 400);`], ROOT, process.env, { startupMs: 3_000, workMs: 300 });
+    expect(result).toMatchObject({ code: 0, signal: null, timeoutPhase: null });
+    expect(result.readyAfterMs).toBeGreaterThan(300);
+  });
+
+  it("bounds a silent startup even when loader stderr arrives", async () => {
+    const result = await runChild(["-e", 'process.stderr.write("loader diagnostic\\n"); setInterval(() => {}, 1000);'], ROOT, process.env, { startupMs: 300, workMs: 100 });
+    expect(result).toMatchObject({ code: null, readyAfterMs: null, timeoutPhase: "startup" });
+    expect(result.signal).not.toBeNull();
+  });
+
+  it("terminates quiet work after its first readiness byte", async () => {
+    const result = await runChild(["-e", `process.stdout.write(${JSON.stringify(READY)}); setInterval(() => {}, 1000);`], ROOT, process.env, { startupMs: 3_000, workMs: 100 });
+    expect(result).toMatchObject({ code: null, timeoutPhase: "work" });
+    expect(result.readyAfterMs).not.toBeNull();
+    expect(result.signal).not.toBeNull();
+  });
+  it("kills the TERM-resistant leader and its stdio-holding descendant", async () => {
+    const root = temp("harvey-dry-run-owned-tree-"); const record = join(root, "descendant.json");
+    try {
+      const result = await runChild(["-e", resistantTree(record)], ROOT, process.env, { startupMs: 3_000, workMs: 100 });
+      const descendant = await descendantRecord(record);
+      expect(result).toMatchObject({ code: null, signal: "SIGKILL", timeoutPhase: "work" });
+      expect(descendant.ppid).toBe(result.pid);
+      expect(descendant.pgid).toBe(result.pid);
+      await expectStopped(descendant.pid);
+    } finally { stopOwned(record); }
+  });
+
+  it("settles active owned children before removing their fixture", async () => {
+    const root = temp("harvey-dry-run-owned-cleanup-"); const record = join(root, "descendant.json");
+    let descendant: DescendantRecord | undefined;
+    try {
+      const pending = runChild(["-e", resistantTree(record)], ROOT, process.env, { startupMs: 3_000, workMs: 5_000 });
+      descendant = await descendantRecord(record);
+      await cleanupChildren();
+      const result = await pending;
+      expect(result).toMatchObject({ code: null, signal: "SIGKILL", timeoutPhase: "cleanup" });
+      expect(descendant.ppid).toBe(result.pid);
+      expect(descendant.pgid).toBe(result.pid);
+      await expectStopped(descendant.pid);
+      expect(existsSync(root)).toBe(false);
+      expect(invocations.size).toBe(0);
+    } finally {
+      if (descendant) stopOwnedPid(descendant.pid);
+      else stopOwned(record);
+    }
+  });
+
+  it("rejects an actual Node loader failure before a semantic CLI refusal", async () => {
+    const root = temp("harvey-dry-run-loader-failure-"); const loader = join(root, "reject-loader.mjs");
+    writeFileSync(loader, 'throw new Error("fixture rejects Node startup");\n');
+    const previous = process.env.NODE_OPTIONS;
+    const f = binaries(root); const input = target(root);
+    try {
+      process.env.NODE_OPTIONS = `${previous ?? ""} --import ${pathToFileURL(loader).href}`;
+      await expect(runCli(ROOT, input, undefined, join(root, "out"), f.bin, f.log)).rejects.toThrow("did not complete its shipping bootstrap");
+      expect(readFileSync(f.log, "utf8")).toBe("");
+    } finally {
+      if (previous === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = previous;
+    }
+  });
+
+  it("distinguishes a shipping module import failure from semantic refusal", async () => {
+    const root = temp("harvey-dry-run-import-failure-"); const repo = join(root, "repo");
+    mkdirSync(join(repo, "src", "cli"), { recursive: true });
+    symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
+    writeFileSync(join(repo, "package.json"), '{"type":"module"}');
+    writeFileSync(join(repo, "src", "cli", "dry-run.ts"), 'throw new Error("fixture rejects shipping import");\n');
+    const f = binaries(root); const input = target(root);
+    await expect(runCli(repo, input, undefined, join(root, "out"), f.bin, f.log)).rejects.toThrow('"code":98');
+    expect(readFileSync(f.log, "utf8")).toBe("");
+  });
+
+});
 
 function hashes(out: string): Record<string, string> {
   return Object.fromEntries(ARTIFACTS.map((name) => [name, createHash("sha256").update(readFileSync(join(out, name))).digest("hex")]));

@@ -1,4 +1,8 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync,
+  readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
+} from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 
@@ -105,4 +109,504 @@ export function copyFilteredSourceTree(
     mkdirSync(dirname(join(dest, link.path)), { recursive: true });
     symlinkSync(relative(dirname(join(dest, link.path)), target), join(dest, link.path), link.directory ? "dir" : "file");
   }
+}
+
+export interface VerifiedSourceCopyLimits {
+  readonly maxEntries: number;
+  readonly maxDepth: number;
+  readonly maxFileBytes: number;
+  readonly maxTotalBytes: number;
+}
+
+export interface VerifiedSourceRootIdentity {
+  readonly realPath: string;
+  readonly device: string;
+  readonly inode: string;
+  readonly birthtimeNs: string;
+}
+
+export interface VerifiedSourceProjectionFile {
+  readonly path: string;
+  readonly originPath: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly materializedFrom: string | null;
+}
+
+export interface VerifiedSourceProjectionAlias {
+  readonly path: string;
+  readonly originPath: string;
+  readonly kind: "file" | "directory";
+  readonly disposition: "rebased" | "materialized";
+  readonly linkTarget: string | null;
+}
+
+/** Internal provenance, not a live-session capability or a public source-content artifact. */
+export interface VerifiedSourceProjectionReceipt {
+  readonly schemaVersion: 1;
+  readonly digestDomain: "harvey-source-projection-tree-v1";
+  readonly sourceRoot: VerifiedSourceRootIdentity;
+  readonly destinationRoot: VerifiedSourceRootIdentity;
+  readonly limits: VerifiedSourceCopyLimits;
+  readonly selection: {
+    readonly mode: "tracked" | "tree";
+    readonly trackedPaths: readonly string[] | null;
+    readonly selectedSourcePaths: readonly string[];
+    readonly decisions: readonly { readonly path: string; readonly included: boolean }[];
+    readonly excludedPaths: readonly { readonly path: string; readonly excludedBy: string }[];
+    readonly sha256: string;
+  };
+  readonly directories: readonly string[];
+  readonly files: readonly VerifiedSourceProjectionFile[];
+  readonly aliases: readonly VerifiedSourceProjectionAlias[];
+  readonly sourceAliases: readonly { readonly path: string; readonly linkTarget: string; readonly originPath: string }[];
+  readonly fileCount: number;
+  readonly byteCount: number;
+  readonly treeSha256: string;
+}
+
+const comparePath = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
+const digest = (domain: string, value: unknown): string => createHash("sha256").update(domain).update("\0").update(JSON.stringify(value)).digest("hex");
+const identity = (path: string, info: BigIntStats): VerifiedSourceRootIdentity => Object.freeze({
+  realPath: path, device: String(info.dev), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs),
+});
+const sameObject = (left: BigIntStats, right: BigIntStats): boolean => left.dev === right.dev && left.ino === right.ino
+  && left.mode === right.mode && left.birthtimeNs === right.birthtimeNs;
+const sameEntry = (left: BigIntStats, right: BigIntStats): boolean => sameObject(left, right)
+  && left.nlink === right.nlink && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+
+function verifiedLimits(overrides: Partial<VerifiedSourceCopyLimits>): VerifiedSourceCopyLimits {
+  const limits = {
+    maxEntries: 200_000, maxDepth: 128, maxFileBytes: 64 * 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 * 1024,
+    ...overrides,
+  };
+  for (const [name, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value <= 0) throw new SourceCopyError(`Invalid verified source limit: ${name}`);
+  }
+  return Object.freeze(limits);
+}
+
+function sourcePath(path: string, limits: VerifiedSourceCopyLimits, allowRoot = false): void {
+  if (allowRoot && path === "") return;
+  if (path.length > 4096 || path.includes("\\") || path.includes("\0") || isAbsolute(path)
+    || path.split("/").some((part) => !part || part === "." || part === "..")
+    || path.split("/").length > limits.maxDepth) throw new SourceCopyError(`Invalid or over-depth selected source path: ${path}`);
+}
+
+function directoryChain(path: string): Array<{ path: string; info: BigIntStats }> {
+  const chain: Array<{ path: string; info: BigIntStats }> = [];
+  for (let current = path;; current = dirname(current)) {
+    const info = lstatSync(current, { bigint: true });
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new SourceCopyError(`Source projection directory is not a regular directory: ${current}`);
+    chain.push({ path: current, info });
+    if (dirname(current) === current) return chain;
+  }
+}
+
+function assertChain(chain: ReturnType<typeof directoryChain>): void {
+  for (const entry of chain) {
+    const info = lstatSync(entry.path, { bigint: true });
+    if (!info.isDirectory() || !sameObject(entry.info, info)) throw new SourceCopyError(`Source projection ancestor changed: ${entry.path}`);
+  }
+}
+
+function assertRoot(root: VerifiedSourceRootIdentity): void {
+  const info = lstatSync(root.realPath, { bigint: true });
+  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(root.realPath) !== root.realPath
+    || String(info.dev) !== root.device || String(info.ino) !== root.inode || String(info.birthtimeNs) !== root.birthtimeNs) {
+    throw new SourceCopyError("Verified source projection root identity changed");
+  }
+}
+
+function readVerifiedFile(path: string, expected: BigIntStats, limits: VerifiedSourceCopyLimits, singleLink: boolean): Buffer {
+  if (!expected.isFile() || (singleLink && expected.nlink !== 1n) || expected.size > BigInt(limits.maxFileBytes)) {
+    throw new SourceCopyError(`Selected source is not a bounded regular file: ${path}`);
+  }
+  if (typeof constants.O_NOFOLLOW !== "number") throw new SourceCopyError("Verified source projection requires no-follow file descriptors");
+  const chain = directoryChain(dirname(path));
+  const bytes = Buffer.alloc(Number(expected.size));
+  let descriptor: number | undefined;
+  try {
+    if (!sameEntry(expected, lstatSync(path, { bigint: true }))) throw new SourceCopyError(`Selected source changed before open: ${path}`);
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const opened = fstatSync(descriptor, { bigint: true });
+    if (!opened.isFile() || !sameEntry(expected, opened)) throw new SourceCopyError(`Selected source changed at open: ${path}`);
+    assertChain(chain);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(descriptor, bytes, offset, bytes.length - offset, offset);
+      if (count === 0) throw new SourceCopyError(`Selected source truncated during read: ${path}`);
+      offset += count;
+    }
+    const extra = Buffer.alloc(1);
+    try {
+      if (readSync(descriptor, extra, 0, 1, bytes.length) !== 0) throw new SourceCopyError(`Selected source grew during read: ${path}`);
+    } finally { extra.fill(0); }
+    if (!sameEntry(expected, fstatSync(descriptor, { bigint: true })) || !sameEntry(expected, lstatSync(path, { bigint: true }))) {
+      throw new SourceCopyError(`Selected source changed during read: ${path}`);
+    }
+    assertChain(chain);
+    return bytes;
+  } catch (error) { bytes.fill(0); throw error; }
+  finally { if (descriptor !== undefined) closeSync(descriptor); }
+}
+
+type SourceNode = { path: string; info: BigIntStats; kind: "file" | "directory" | "alias"; target?: string };
+type PlannedFile = { path: string; originPath: string; materializedFrom: string | null };
+interface SourceProjectionPlan {
+  files: PlannedFile[];
+  directories: string[];
+  aliases: VerifiedSourceProjectionAlias[];
+  sourceAliases: VerifiedSourceProjectionReceipt["sourceAliases"];
+  observations: Map<string, BigIntStats>;
+  state: string;
+  selection: VerifiedSourceProjectionReceipt["selection"];
+}
+
+/** Freeze both positive and negative selector decisions and the complete admitted alias graph. */
+function sourceProjectionPlan(root: string, include: (path: string) => boolean, tracked: readonly string[] | undefined,
+  limits: VerifiedSourceCopyLimits): SourceProjectionPlan {
+  const observations = new Map<string, BigIntStats>();
+  const linkTargets = new Map<string, string>();
+  const decisions = new Map<string, boolean>();
+  const excludedPaths = new Map<string, string>();
+  const aliasTraversals = new Set<string>();
+  const nodes = new Map<string, SourceNode>();
+  const selected = tracked === undefined ? undefined : new Set(tracked);
+  const rootChain = directoryChain(root);
+  let work = 0;
+  const budget = (): void => {
+    if (++work > limits.maxEntries) throw new SourceCopyError("Verified source projection exceeds its entry/alias expansion limit");
+  };
+  const included = (path: string): boolean => {
+    sourcePath(path, limits, true);
+    const parts = path === "" ? [] : path.split("/");
+    for (let index = 0; index <= parts.length; index++) {
+      const prefix = parts.slice(0, index).join("/");
+      if (!decisions.has(prefix)) { budget(); decisions.set(prefix, include(prefix)); }
+      if (!decisions.get(prefix)) { excludedPaths.set(path, prefix); return false; }
+    }
+    return true;
+  };
+  const observe = (path: string): BigIntStats => {
+    sourcePath(path, limits, true);
+    assertChain(rootChain);
+    const chain = directoryChain(dirname(join(root, path)));
+    const info = lstatSync(join(root, path), { bigint: true });
+    assertChain(chain);
+    const previous = observations.get(path);
+    if (previous && !sameEntry(previous, info)) throw new SourceCopyError(`Selected source graph changed: ${path}`);
+    if (!previous) { budget(); observations.set(path, info); }
+    return info;
+  };
+  const targetOf = (path: string): string => {
+    let pending = path.split("/");
+    let resolved: string[] = [];
+    const visited = new Set<string>();
+    while (pending.length) {
+      budget();
+      const part = pending.shift()!;
+      if (part === "" || part === ".") continue;
+      if (part === "..") {
+        if (!resolved.length) throw new SourceCopyError(`Cannot verify source alias ${path}: its target is outside the selected source tree`);
+        resolved.pop();
+        continue;
+      }
+      const prefix = [...resolved, part].join("/");
+      const info = observe(prefix);
+      if (info.isSymbolicLink()) {
+        const state = JSON.stringify([prefix, pending]);
+        if (visited.has(state)) throw new SourceCopyError(`Cannot verify cyclic source alias: ${path}`);
+        visited.add(state);
+        if (visited.size > limits.maxDepth) throw new SourceCopyError(`Source alias graph exceeds depth limit: ${path}`);
+        if (!included(prefix) || (selected && !selected.has(prefix))) throw new SourceCopyError(`Source alias traverses an excluded or untracked alias: ${prefix}`);
+        const raw = readlinkSync(join(root, prefix));
+        if (!sameEntry(info, observe(prefix))) throw new SourceCopyError(`Source alias changed: ${prefix}`);
+        if (raw.length > 4096 || raw.includes("\\") || raw.includes("\0")) throw new SourceCopyError(`Invalid source alias target: ${prefix}`);
+        linkTargets.set(prefix, raw);
+        let components = raw.split("/");
+        if (isAbsolute(raw)) {
+          if (raw !== root && !raw.startsWith(root === "/" ? root : `${root}/`)) {
+            throw new SourceCopyError(`Cannot verify source alias ${path}: its target is outside the selected source tree`);
+          }
+          resolved = [];
+          components = raw.slice(root.length).split("/");
+        }
+        // Expand links before consuming '..'. Lexical resolve() would erase a link or a
+        // missing/non-directory component and could silently select different source bytes.
+        pending = [...components, ...pending];
+      } else {
+        if (!included(prefix)) throw new SourceCopyError(`Source alias target is excluded, untracked or not admitted: ${path} -> ${prefix}`);
+        aliasTraversals.add(prefix);
+        if (pending.length && !info.isDirectory()) throw new SourceCopyError(`Source alias has a non-directory ancestor: ${path}`);
+        resolved.push(part);
+      }
+    }
+    return resolved.join("/");
+  };
+  const addParents = (path: string): void => {
+    for (let parent = posix(dirname(path)); parent !== "."; parent = posix(dirname(parent))) {
+      const info = observe(parent);
+      if (!info.isDirectory()) throw new SourceCopyError(`Tracked source ancestor is not a directory: ${parent}`);
+      nodes.set(parent, { path: parent, info, kind: "directory" });
+    }
+  };
+  const visit = (path: string): void => {
+    budget();
+    if (!included(path)) return;
+    const info = observe(path);
+    if (info.isFile()) {
+      if (info.size > BigInt(limits.maxFileBytes)) throw new SourceCopyError(`Selected source exceeds the file byte limit: ${path}`);
+      nodes.set(path, { path, info, kind: "file" });
+    } else if (info.isSymbolicLink()) {
+      nodes.set(path, { path, info, kind: "alias", target: targetOf(path) });
+    } else if (info.isDirectory()) {
+      if (selected && path !== "") throw new SourceCopyError(`Tracked directory has no exact regular-file membership: ${path}`);
+      nodes.set(path, { path, info, kind: "directory" });
+      for (const entry of readEntriesLstatSafe(join(root, path)).sort((a, b) => comparePath(a.name, b.name))) {
+        visit(path ? `${path}/${entry.name}` : entry.name);
+      }
+      observe(path);
+    } else throw new SourceCopyError(`Selected source has an unsupported special-file type: ${path}`);
+    if (selected) addParents(path);
+  };
+  const rootInfo = observe("");
+  nodes.set("", { path: "", info: rootInfo, kind: "directory" });
+  if (tracked === undefined) visit("");
+  else for (const path of tracked) visit(path);
+
+  for (const path of aliasTraversals) if (!nodes.has(path)) {
+    throw new SourceCopyError(`Source alias target is excluded, untracked or not admitted: ${path}`);
+  }
+  for (const node of nodes.values()) {
+    if (node.kind !== "alias") continue;
+    const target = node.target!;
+    if (!included(target) || !nodes.has(target) || nodes.get(target)!.kind === "alias") {
+      throw new SourceCopyError(`Source alias target is excluded, untracked or not admitted: ${node.path} -> ${target}`);
+    }
+    if (nodes.get(target)!.kind === "file" && selected && !selected.has(target)) {
+      throw new SourceCopyError(`Source alias file target is untracked: ${node.path} -> ${target}`);
+    }
+  }
+
+  type LogicalEntry = { path: string; originPath: string; kind: "file" | "directory" };
+  const children = new Map<string, SourceNode[]>();
+  for (const node of nodes.values()) {
+    if (node.path === "") continue;
+    const parent = posix(dirname(node.path)) === "." ? "" : posix(dirname(node.path));
+    const list = children.get(parent) ?? [];
+    list.push(node); children.set(parent, list);
+  }
+  const logical = (origin: string, output: string, ancestors: ReadonlySet<string>): LogicalEntry[] => {
+    budget();
+    if (!included(output)) return [];
+    const node = nodes.get(origin)!;
+    if (node.kind === "file") return [{ path: output, originPath: origin, kind: "file" }];
+    if (node.kind === "alias") return logical(node.target!, output, ancestors);
+    if (ancestors.has(origin)) throw new SourceCopyError(`Cannot verify cyclic source directory alias: ${output}`);
+    const next = new Set([...ancestors, origin]);
+    return [{ path: output, originPath: origin, kind: "directory" }, ...(children.get(origin) ?? []).flatMap((child) => {
+      const name = child.path.slice(origin ? origin.length + 1 : 0);
+      return logical(child.path, output ? `${output}/${name}` : name, next);
+    })];
+  };
+  const files: PlannedFile[] = [...nodes.values()].filter((node) => node.kind === "file")
+    .map(({ path }) => ({ path, originPath: path, materializedFrom: null }));
+  const directories = new Set([...nodes.values()].filter((node) => node.kind === "directory").map((node) => node.path));
+  const aliases: VerifiedSourceProjectionAlias[] = [];
+  for (const node of [...nodes.values()].filter((node) => node.kind === "alias").sort((a, b) => comparePath(a.path, b.path))) {
+    const target = node.target!;
+    const population = logical(target, target, new Set());
+    const remapped = population.map((entry) => ({ ...entry, path: entry.path === target ? node.path : `${node.path}/${entry.path.slice(target ? target.length + 1 : 0)}` }));
+    const materialized = remapped.some((entry) => !included(entry.path));
+    const directory = nodes.get(target)!.kind === "directory";
+    if (materialized) {
+      for (const entry of remapped) {
+        if (!included(entry.path)) continue;
+        if (entry.kind === "directory") directories.add(entry.path);
+        else files.push({ path: entry.path, originPath: entry.originPath, materializedFrom: node.path });
+      }
+    }
+    aliases.push(Object.freeze({ path: node.path, originPath: target, kind: directory ? "directory" : "file",
+      disposition: materialized ? "materialized" : "rebased",
+      linkTarget: materialized ? null : posix(relative(dirname(join(root, node.path)), join(root, target))),
+    }));
+  }
+  // Walk the root as well: a directory cycle is invalid even when the alias's exclusions hide it.
+  logical("", "", new Set());
+  assertChain(rootChain);
+  for (const [path, before] of observations) if (!sameEntry(before, lstatSync(join(root, path), { bigint: true }))) {
+    throw new SourceCopyError(`Selected source graph changed during observation: ${path}`);
+  }
+  const selectionValue = {
+    mode: tracked === undefined ? "tree" as const : "tracked" as const,
+    trackedPaths: tracked === undefined ? null : Object.freeze([...tracked]),
+    selectedSourcePaths: Object.freeze([...nodes.keys()].filter(Boolean).sort(comparePath)),
+    decisions: Object.freeze([...decisions].sort(([a], [b]) => comparePath(a, b)).map(([path, value]) => Object.freeze({ path, included: value }))),
+    excludedPaths: Object.freeze([...excludedPaths].sort(([a], [b]) => comparePath(a, b)).map(([path, excludedBy]) => Object.freeze({ path, excludedBy }))),
+  };
+  const selection = Object.freeze({ ...selectionValue, sha256: digest("harvey-source-projection-selection-v1", selectionValue) });
+  const observationState = [...observations].sort(([a], [b]) => comparePath(a, b)).map(([path, info]) => ({
+    path, device: String(info.dev), inode: String(info.ino), mode: String(info.mode), size: String(info.size),
+    links: String(info.nlink), mtime: String(info.mtimeNs), ctime: String(info.ctimeNs), birthtime: String(info.birthtimeNs),
+    linkTarget: linkTargets.get(path) ?? null,
+  }));
+  const sourceAliases = Object.freeze([...linkTargets].sort(([a], [b]) => comparePath(a, b))
+    .map(([path, linkTarget]) => Object.freeze({ path, linkTarget, originPath: nodes.get(path)!.target! })));
+  return { files: files.sort((a, b) => comparePath(a.path, b.path)), directories: [...directories].sort(comparePath), aliases, sourceAliases,
+    observations, selection, state: JSON.stringify({ selection, observations: observationState, aliases }) };
+}
+
+function projectionTreeDigest(directories: readonly string[], files: readonly VerifiedSourceProjectionFile[],
+  aliases: readonly VerifiedSourceProjectionAlias[]): string {
+  return digest("harvey-source-projection-tree-v1", [
+    ...directories.map((path) => ({ path, kind: "directory" })),
+    ...files.map(({ path, bytes, sha256 }) => ({ path, kind: "file", bytes, sha256 })),
+    ...aliases.filter((alias) => alias.disposition === "rebased").map(({ path, linkTarget }) => ({ path, kind: "alias", linkTarget })),
+  ].sort((a, b) => comparePath(a.path, b.path)));
+}
+
+/** Used by the bounded policy worker to expose the actual selector's complete decision set. */
+export function observeFilteredSourceSelection(source: string, include: (path: string) => boolean,
+  tracked?: readonly string[], overrides: Partial<VerifiedSourceCopyLimits> = {}): VerifiedSourceProjectionReceipt["selection"] {
+  const limits = verifiedLimits(overrides);
+  const selected = tracked === undefined ? undefined : [...tracked].sort(comparePath);
+  if (selected) {
+    if (selected.length > limits.maxEntries || new Set(selected).size !== selected.length) throw new SourceCopyError("Invalid tracked source membership");
+    for (const path of selected) sourcePath(path, limits);
+  }
+  return sourceProjectionPlan(realpathSync(source), include, selected, limits).selection;
+}
+
+/** Validate the entire projection, including entries absent from a typed scanner's content digest. */
+export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjectionReceipt): void {
+  assertRoot(receipt.destinationRoot);
+  const root = receipt.destinationRoot.realPath;
+  const chain = directoryChain(root);
+  const actualDirectories: string[] = [];
+  const actualFiles: VerifiedSourceProjectionFile[] = [];
+  const actualAliases: VerifiedSourceProjectionAlias[] = [];
+  const expectedFiles = new Map(receipt.files.map((file) => [file.path, file]));
+  const expectedAliases = new Map(receipt.aliases.filter((alias) => alias.disposition === "rebased").map((alias) => [alias.path, alias]));
+  const observations = new Map<string, BigIntStats>();
+  let entries = 0, totalBytes = 0;
+  const visit = (path: string): void => {
+    if (++entries > receipt.limits.maxEntries) throw new SourceCopyError("Verified projection entry limit exceeded");
+    sourcePath(path, receipt.limits, true);
+    assertChain(chain);
+    const absolute = join(root, path);
+    const info = lstatSync(absolute, { bigint: true });
+    observations.set(path, info);
+    if (info.isDirectory()) {
+      actualDirectories.push(path);
+      for (const entry of readEntriesLstatSafe(absolute).sort((a, b) => comparePath(a.name, b.name))) visit(path ? `${path}/${entry.name}` : entry.name);
+      if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection directory changed: ${path}`);
+    } else if (info.isSymbolicLink()) {
+      const expected = expectedAliases.get(path);
+      if (!expected || readlinkSync(absolute) !== expected.linkTarget || !inside(root, realpathSync(absolute))) {
+        throw new SourceCopyError(`Verified projection alias changed: ${path}`);
+      }
+      if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection alias changed: ${path}`);
+      actualAliases.push(expected);
+    } else {
+      const expected = expectedFiles.get(path);
+      if (!expected || !info.isFile() || info.nlink !== 1n) throw new SourceCopyError(`Verified projection file population changed: ${path}`);
+      totalBytes += Number(info.size);
+      if (totalBytes > receipt.limits.maxTotalBytes) throw new SourceCopyError("Verified projection byte limit exceeded");
+      const bytes = readVerifiedFile(absolute, info, receipt.limits, true);
+      try {
+        actualFiles.push({ ...expected, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+      } finally { bytes.fill(0); }
+    }
+  };
+  visit("");
+  for (const [path, info] of observations) {
+    assertChain(directoryChain(dirname(join(root, path))));
+    if (!sameEntry(info, lstatSync(join(root, path), { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
+  }
+  assertChain(chain);
+  assertRoot(receipt.destinationRoot);
+  if (actualFiles.length !== receipt.fileCount || totalBytes !== receipt.byteCount
+    || projectionTreeDigest(actualDirectories, actualFiles, actualAliases) !== receipt.treeSha256) {
+    throw new SourceCopyError("Verified source projection population or content changed");
+  }
+}
+
+/** Opt-in copy: failure refuses a complete receipt; legacy best-effort callers keep their behavior. */
+export function copyFilteredSourceTreeVerified(source: string, destination: string, include: (path: string) => boolean,
+  tracked?: readonly string[], overrides: Partial<VerifiedSourceCopyLimits> = {}): VerifiedSourceProjectionReceipt {
+  const limits = verifiedLimits(overrides);
+  const root = realpathSync(source), dest = realpathSync(destination);
+  if (inside(root, dest) || inside(dest, root)) throw new SourceCopyError("Source scratch destination must be outside and disjoint from the target tree");
+  const sourceChain = directoryChain(root), destChain = directoryChain(dest);
+  const sourceRoot = identity(root, lstatSync(root, { bigint: true }));
+  const destinationRoot = identity(dest, lstatSync(dest, { bigint: true }));
+  if (readEntriesLstatSafe(dest).length !== 0) throw new SourceCopyError("Verified source destination must be an empty owned directory");
+  const selected = tracked === undefined ? undefined : [...tracked].sort(comparePath);
+  if (selected) {
+    if (selected.length > limits.maxEntries || new Set(selected).size !== selected.length) throw new SourceCopyError("Invalid tracked source membership");
+    for (const path of selected) sourcePath(path, limits);
+  }
+  const plan = sourceProjectionPlan(root, include, selected, limits);
+  const destinationDirectories = new Map<string, BigIntStats>([["", lstatSync(dest, { bigint: true })]]);
+  const assertDestination = (path: string): void => {
+    assertRoot(destinationRoot); assertChain(destChain);
+    for (let parent = posix(dirname(path));; parent = posix(dirname(parent))) {
+      if (parent === ".") parent = "";
+      const expected = destinationDirectories.get(parent);
+      const current = lstatSync(join(dest, parent), { bigint: true });
+      if (!expected || !current.isDirectory() || !sameObject(expected, current)) throw new SourceCopyError("Verified source destination ancestor changed");
+      if (parent === "") break;
+    }
+  };
+  for (const path of plan.directories.filter(Boolean).sort((a, b) => a.split("/").length - b.split("/").length || comparePath(a, b))) {
+    assertDestination(path);
+    mkdirSync(join(dest, path), { mode: 0o700 });
+    destinationDirectories.set(path, lstatSync(join(dest, path), { bigint: true }));
+    assertDestination(path);
+  }
+  const files: VerifiedSourceProjectionFile[] = [];
+  let totalBytes = 0;
+  for (const file of plan.files) {
+    const expected = plan.observations.get(file.originPath)!;
+    totalBytes += Number(expected.size);
+    if (totalBytes > limits.maxTotalBytes) throw new SourceCopyError("Verified source projection exceeds its total byte limit");
+    assertChain(sourceChain);
+    const bytes = readVerifiedFile(join(root, file.originPath), expected, limits, false);
+    let descriptor: number | undefined;
+    try {
+      assertDestination(file.path);
+      descriptor = openSync(join(dest, file.path), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      const created = fstatSync(descriptor, { bigint: true });
+      if (!created.isFile() || created.nlink !== 1n) throw new SourceCopyError("Verified source destination is not an exclusive regular file");
+      assertDestination(file.path);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const written = writeSync(descriptor, bytes, offset, bytes.length - offset, offset);
+        if (written === 0) throw new SourceCopyError("Verified source destination made no write progress");
+        offset += written;
+      }
+      const written = fstatSync(descriptor, { bigint: true });
+      if (!sameObject(created, written) || written.nlink !== 1n || written.size !== BigInt(bytes.length)
+        || !sameEntry(written, lstatSync(join(dest, file.path), { bigint: true }))) throw new SourceCopyError("Verified source destination changed during write");
+      assertDestination(file.path);
+      files.push(Object.freeze({ ...file, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }));
+    } finally { bytes.fill(0); if (descriptor !== undefined) closeSync(descriptor); }
+  }
+  for (const alias of plan.aliases) {
+    if (alias.disposition !== "rebased") continue;
+    assertDestination(alias.path);
+    symlinkSync(alias.linkTarget!, join(dest, alias.path), alias.kind === "directory" ? "dir" : "file");
+    assertDestination(alias.path);
+  }
+  const after = sourceProjectionPlan(root, include, selected, limits);
+  if (plan.state !== after.state) throw new SourceCopyError("Selected source membership, exclusions or alias graph changed during copy");
+  assertChain(sourceChain); assertChain(destChain); assertRoot(sourceRoot); assertRoot(destinationRoot);
+  const receipt: VerifiedSourceProjectionReceipt = Object.freeze({
+    schemaVersion: 1, digestDomain: "harvey-source-projection-tree-v1", sourceRoot, destinationRoot, limits,
+    selection: plan.selection, directories: Object.freeze(plan.directories), files: Object.freeze(files), aliases: Object.freeze(plan.aliases), sourceAliases: plan.sourceAliases,
+    fileCount: files.length, byteCount: totalBytes, treeSha256: projectionTreeDigest(plan.directories, files, plan.aliases),
+  });
+  assertVerifiedSourceProjection(receipt);
+  return receipt;
 }

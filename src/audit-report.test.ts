@@ -1,4 +1,7 @@
-import { basename } from "node:path";
+import { createHash } from "node:crypto";
+import { basename, join } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument, coverageLedger, dedupeFindings } from "./audit-report.js";
@@ -6,6 +9,12 @@ import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { applyVerifyResults } from "./pentest/verify.js";
 import { type Finding, type ReportMeta, validateFindings } from "./findings.js";
+import { assembleReadinessDelivery, createReadinessDisclosureV1, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
+import { discoverReadinessPlan } from "./audit-readiness.js";
+import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
+import { discloseReadinessSetupFailure } from "./audit-readiness-run.js";
+import { captureSourceSentinel } from "./disposable-target.js";
+import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 const meta: ReportMeta = {
   client: "C", subtitle: "s", date: "2026-07-16", commit: "x", auditor: "a", confidential: true,
@@ -40,6 +49,66 @@ describe("assembleEngagementDocument (#312)", () => {
     expect(doc.coverage).toHaveLength(AUDIT_MODULES.length);
     expect(validateFindings(doc).ok).toBe(true);
     expect(doc.coverage?.find((r) => r.module === "M5")?.reason).toMatch(/no node_modules/);
+  });
+
+  it("carries explicit source-only bundle scope without changing M1–M10 findings or coverage", () => {
+    const builtBundle = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "source-only" });
+    const ordinary = assembleEngagementDocument(recorded, env, [finding("F-1")], meta);
+    const document = assembleEngagementDocument(recorded, env, [finding("F-1")], meta, undefined, undefined, undefined, undefined, undefined, builtBundle);
+    expect(document.builtBundle).toEqual(builtBundle);
+    expect(document.findings).toEqual(ordinary.findings);
+    expect(document.coverage).toEqual(ordinary.coverage);
+    expect(document.conservation).toEqual(ordinary.conservation);
+    expect(document.populations).toEqual(ordinary.populations);
+    expect(validateFindings(JSON.parse(JSON.stringify(document)), { expectedBuiltBundle: builtBundle })).toEqual({ ok: true, errors: [] });
+    const broken = { ...builtBundle, source: { ...builtBundle.source, schemaVersion: 99 } };
+    expect(() => assembleEngagementDocument(recorded, env, [], meta, undefined, undefined, undefined, undefined, undefined, broken as unknown as typeof builtBundle)).toThrow(/version/);
+  });
+
+  it("attaches readiness without changing any M1–M10 finding or coverage population", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-readiness-engagement-"));
+    try {
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "owned-engagement-fixture", private: true }));
+      const plan = discoverReadinessPlan(root);
+      const binding = bindReadinessPlanV1(plan, await captureSourceSentinel(root));
+      const pair = discloseReadinessSetupFailure(plan, binding);
+      const readiness = assembleReadinessDelivery({
+        artifacts: { descriptorJson: pair.descriptorJson, executionJson: pair.json },
+        bindings: { descriptorSha256: pair.descriptorSha256, executionSha256: pair.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256 },
+      });
+      const without = assembleEngagementDocument(recorded, env, [finding("F-1")], meta);
+      const doc = assembleEngagementDocument(recorded, env, [finding("F-1")], meta, undefined, undefined, undefined, undefined, readiness);
+      expect(doc.readiness).toEqual(readiness);
+      expect({ ...doc, readiness: undefined }).toEqual({ ...without, readiness: undefined });
+      const serialized = JSON.parse(JSON.stringify(doc)) as typeof doc;
+      expect(validateFindings(serialized).ok).toBe(true);
+      const mutations: ((row: ReadinessEvidenceDeliveryV1) => void)[] = [
+        (row) => { (row as unknown as { schemaVersion: number }).schemaVersion = 999; },
+        (row) => { row.execution.stages.pop(); },
+        (row) => { row.execution.stages.push({ ...row.execution.stages[0]!, stageId: "stage:workspace:invented:build" }); },
+        (row) => { row.execution.stages.push(row.execution.stages[0]!); },
+        (row) => { const receipt = row.execution.stages[0]!; if (receipt.status === "not-assessed") receipt.diagnostic.reason = "Unrelated generic reason"; },
+        (row) => { row.bindings.sourceContentSha256 = "f".repeat(64); },
+        (row) => { row.artifacts.executionJson += "\n"; },
+      ];
+      for (const mutate of mutations) {
+        const changed = structuredClone(doc);
+        if (changed.readiness?.state !== "available") throw new Error("Missing readiness attachment");
+        mutate(changed.readiness);
+        expect(validateFindings(changed)).toMatchObject({ ok: false, errors: [expect.stringContaining("readiness")] });
+        expect(() => assembleEngagementDocument(recorded, env, [], meta, undefined, undefined, undefined, undefined, changed.readiness)).toThrow(/readiness/);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("rejects unknown readiness versions while retaining honest legacy absence", () => {
+    const legacy = assembleEngagementDocument(recorded, env, [finding("F-1")], meta);
+    expect(legacy).not.toHaveProperty("readiness");
+    expect(validateFindings(legacy).ok).toBe(true);
+    expect(validateFindings({ ...legacy, readiness: { schemaVersion: 999 } })).toMatchObject({ ok: false, errors: [expect.stringContaining("version/kind")] });
+    const fresh = assembleEngagementDocument(recorded, env, [finding("F-1")], meta, undefined, undefined, undefined, undefined, createReadinessDisclosureV1("not-requested"));
+    expect(fresh.readiness).toMatchObject({ state: "not-assessed", reasonCode: "not-requested" });
+    expect(validateFindings(fresh).ok).toBe(true);
   });
 
   // #1312 — the produced→delivered half this seam has never had. applyVerifyResults attaching a
@@ -173,13 +242,23 @@ describe("dedupeFindings", () => {
 // capturing run must feed it (an exit-0 with empty output now reads as requires-live-run, #350).
 // mutation-scan (M8) is the exception: --out diverts its verdict off stdout into the object
 // artifact (#420), so its stdout is empty and the probe reads the verdict from readArtifact instead.
+const mechanicalFixtureOutput = JSON.stringify({
+  m1SourcePopulation: {
+    schema: 1, namespace: "mechanical-context/target-relative-posix-paths/v1",
+    admitted: { files: 400, pathsSha256: createHash("sha256").update(JSON.stringify(Array.from({ length: 400 }, (_, i) => `src/${i}.ts`))).digest("hex") },
+    productJsTs: { files: 400, pathsSha256: createHash("sha256").update(JSON.stringify(Array.from({ length: 400 }, (_, i) => `src/${i}.ts`))).digest("hex") },
+    provenance: "Explicit fixture receipt for admitted product source; command execution is doubled.",
+    falsifier: "Run quick-scan on the fixture target and compare its admitted product population.",
+  },
+});
+
 const toolOutput = (argv: string[]): string => {
   const cmd = argv.join(" ");
   if (cmd.includes("quality-scan")) return "[]";
   if (cmd.includes("detect-static")) return "loaded 42 source files (30 product source, 2 config, 10 test/story) from /target";
   if (cmd.includes("hotspot-scan.ts")) return "M3 hotspot table — /target (5 rows, worst first)";
   // #1109: the unit counts M1 and M10 now read off a clean run's stdout.
-  if (cmd.includes("quick-scan")) return "  4,778 lines of application code across 400 file(s)";
+  if (cmd.includes("quick-scan")) return mechanicalFixtureOutput;
   if (cmd.includes("pii-classify")) return "Scanned 120 columns. PII-bearing columns: 9 across 4 tables.";
   return "";
 };
@@ -255,8 +334,11 @@ describe("runAudit findings capture (#312/#420)", () => {
     expect(m6?.reason).toMatch(/free indicator layer ran/i);
   });
 
-  it("captures nothing when the context is not capturing — coverage-only runs are unchanged", async () => {
-    expect((await runAudit(AUDIT_RUNNERS, ctx())).findings).toEqual([]);
+  it("retains brief provenance without inventing captured tool findings when no artifact capture is configured", async () => {
+    const result = await runAudit(AUDIT_RUNNERS, ctx());
+    expect(result.findings.map((row) => row.id)).toEqual(["M1-BRIEF-00"]);
+    expect(result.recorded.find((row) => row.module === "M1")?.status).toBe("requires-live-run");
+    expect(result.recorded.find((row) => row.module === "M1")?.reason).toContain("no valid mechanical source-population receipt");
   });
 });
 

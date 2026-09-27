@@ -21,6 +21,11 @@ import {
   type StageReceiptV1,
 } from "./audit-readiness-receipts.js";
 import { createReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
+import {
+  createReadinessBuiltBundleSession, type ReadinessBuiltBundleExport, type ReadinessBuiltBundleSelectionV1,
+} from "./audit-readiness-bundles.js";
+import { scanBuiltBundleSecrets } from "./scan/built-bundle-secrets.js";
+import type { MechanicalScanContext } from "./scan/mechanical-context.js";
 import type { BoundedProcessResult } from "./bounded-process.js";
 import { createReadinessContainedProcessRunner, type ReadinessContainmentConfig } from "./readiness-process-containment.js";
 import { cleanupDisposableTarget, createDisposableTarget, retainDisposableTarget, type DisposableCleanupReceipt } from "./disposable-target.js";
@@ -45,6 +50,7 @@ interface BoundReadinessOptions {
   containment?: ReadinessContainmentConfig;
   disposableTempParent?: string;
   limits?: Partial<ReadinessProcessLimitsV1>;
+  builtBundles?: { selection: ReadinessBuiltBundleSelectionV1; context: MechanicalScanContext };
 }
 
 interface BoundReadinessResult {
@@ -54,18 +60,21 @@ interface BoundReadinessResult {
   descriptorSha256: string;
   executionSha256: string;
   planExport: ReturnType<typeof prepareReadinessPlanExportV1>;
+  builtBundles?: ReadinessBuiltBundleExport;
 }
 
 function finalizeReadinessArtifacts(
   evidence: ReturnType<typeof createReadinessReceiptContext>,
   binding: ReadinessPlanBindingV1,
   execution: ReadinessExecutionV1,
+  bundles?: Awaited<ReturnType<typeof createReadinessBuiltBundleSession>>,
 ): BoundReadinessResult {
   const artifacts = createReadinessArtifactsV1(evidence, { binding, execution });
   return {
     execution: artifacts.execution, json: artifacts.executionJson,
     descriptorJson: artifacts.descriptorJson, descriptorSha256: artifacts.descriptorSha256,
     executionSha256: artifacts.executionSha256, planExport: prepareReadinessPlanExportV1(evidence),
+    ...(bundles ? { builtBundles: bundles.finish({ descriptorJson: artifacts.descriptorJson, executionJson: artifacts.executionJson }) } : {}),
   };
 }
 
@@ -138,11 +147,22 @@ export function discloseReadinessSetupFailure(plan: ReadinessPlanV1, binding: Re
 export async function executeBoundReadinessPlan(options: BoundReadinessOptions): Promise<BoundReadinessResult> {
   const limits = { ...DEFAULT_LIMITS, ...options.limits };
   try { validateReadinessEnvironmentNames(options.approvedEnvNames); }
-  catch { return discloseReadinessSetupFailure(options.plan, options.binding); }
+  catch {
+    const disclosed = discloseReadinessSetupFailure(options.plan, options.binding);
+    if (!options.builtBundles) return disclosed;
+    const evidence = createReadinessReceiptContext(options.plan, { approvedEnvNames: [], environment: {} });
+    const bundles = await createReadinessBuiltBundleSession({
+      ...options.builtBundles, plan: options.plan, binding: options.binding, evidence, scan: scanBuiltBundleSecrets,
+    });
+    return { ...disclosed, builtBundles: bundles.finish({ descriptorJson: disclosed.descriptorJson, executionJson: disclosed.json }) };
+  }
   const evidence = createReadinessReceiptContext(options.plan, {
     approvedEnvNames: options.approvedEnvNames,
     environment: options.environment,
   });
+  const bundles = options.builtBundles ? await createReadinessBuiltBundleSession({
+    ...options.builtBundles, plan: options.plan, binding: options.binding, evidence, scan: scanBuiltBundleSecrets,
+  }) : undefined;
   const create = await createDisposableTarget(options.sourceRoot, { tempParent: options.disposableTempParent });
   let receipts: StageReceiptV1[];
   let cleanup: DisposableCleanupReceipt;
@@ -191,6 +211,7 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
           runStage: async (_stage, admitted) => {
             const request = prepareReadinessSpawn(evidence, admitted);
             admittedRequests.set(request, admitted);
+            await bundles?.beforeBuild(target, admitted.stageId);
             // A transport exception is not evidence that no target work began. Keep the
             // copy and its output lease until the exact owned namespace is observed terminal.
             cleanupAllowed = false;
@@ -203,7 +224,8 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
               output: { headBytes: limits.headBytes, tailBytes: limits.tailBytes },
               redact: evidence.redact,
             });
-            if (ownedWorkSettled(result)) { cleanupAllowed = true; stopReason = null; }
+            const settled = ownedWorkSettled(result);
+            if (settled) { cleanupAllowed = true; stopReason = null; }
             if (result.containment.kind === "unavailable") {
               const receipt = createReadinessNotAssessedReceipt(evidence, admitted.stageId, {
                 reasonCode: result.containment.reasonCode,
@@ -216,6 +238,9 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
               return { status: "not-assessed", receipt, ...receipt.diagnostic };
             }
             const receipt = createReadinessProcessReceipt(evidence, admitted, result, limits);
+            // This callback still owns the output lease. Later stages cannot change
+            // the captured bytes, and a scanner failure cannot erase this build receipt.
+            await bundles?.afterBuild(target, receipt, settled);
             return receipt.status === "passed"
               ? { status: "passed", receipt }
               : { status: "failed", receipt, ...receipt.diagnostic };
@@ -244,7 +269,7 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
     }
   }
   const execution = closeReadinessExecutionV1(evidence, { binding: options.binding, receipts, cleanup });
-  return finalizeReadinessArtifacts(evidence, options.binding, execution);
+  return finalizeReadinessArtifacts(evidence, options.binding, execution, bundles);
 }
 
 function unresolvedOwnership() {

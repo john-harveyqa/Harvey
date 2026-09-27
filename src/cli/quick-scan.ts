@@ -7,6 +7,7 @@
 //   pnpm quick-scan --dir <path> [--bundle <path>] [--tenant-key <column>]
 //                    [--tenant-mode per-tenant|per-user] [--json] [--out <file>]
 //                    [--findings-out <file>] [--sarif-out <file>] [--sbom-out <file>]
+//                    [--semgrep-registry-dir <restored-snapshot>]
 //
 // --sbom-out (#887): a CycloneDX 1.5 SBOM of the target's dependencies — the procurement artifact
 // buyers ask for contractually. Built from the target's lockfile (src/sbom.ts); when the tree
@@ -43,7 +44,7 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
-import { runMechanicalScan } from "../scan/mechanical.js";
+import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
 import { buildSbom } from "../sbom.js";
@@ -53,6 +54,7 @@ import { productSourceInventoryForTarget } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
 import { toSarif } from "../sarif.js";
+import { loadValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import type { Finding } from "../findings.js";
 
 // What a quick-scan SARIF export does and does not cover. Stated in the export itself because a
@@ -79,7 +81,13 @@ function scorecardDescription(dimension: HealthDimension): string {
   return `produced a ${dimension.band} data-exposure rating for ${dimension.module}`;
 }
 
-function quickScanSarifScope(scorecard: HealthScorecard, findings: readonly Finding[]): string {
+function mechanicalInputAvailability(population: MechanicalSourcePopulation): string {
+  return `Mechanical input availability: ${population.admitted.files} admitted file(s), ${population.productJsTs.files} product JS/TS file(s). `
+    + `Namespace: ${population.namespace}; admitted paths SHA-256: ${population.admitted.pathsSha256}; product JS/TS paths SHA-256: ${population.productJsTs.pathsSha256}. `
+    + `Provenance: ${population.provenance} Falsifier: ${population.falsifier}`;
+}
+
+function quickScanSarifScope(scorecard: HealthScorecard, findings: readonly Finding[], population: MechanicalSourcePopulation): string {
   const m1 = scorecard.dimensions.find((dimension) => dimension.module === "M1");
   const modulesWithResults = new Set(findings.map(emittedModule).filter((module): module is string => module !== undefined));
   const additionalModulesWithResults = [...modulesWithResults].filter((module) => module !== "M1");
@@ -90,8 +98,8 @@ function quickScanSarifScope(scorecard: HealthScorecard, findings: readonly Find
     .filter((dimension) => dimension.status === "not-assessed")
     .map((dimension) => `${dimension.module}${dimension.reason ? `: ${dimension.reason}` : ""}`);
   const m1Scope = m1?.status === "not-assessed"
-    ? `This export carries any configuration-only M1 mechanical results, but M1 product-source hygiene was not assessed: ${m1.reason} `
-    : "This export carries raw M1 mechanical results (dependency, secret and dangerous-config hygiene plus static indicators). ";
+    ? `This export carries any independently produced M1 mechanical results, but M1 product-source hygiene was not assessed: ${m1.reason} `
+    : `This export carries raw M1 mechanical results (dependency, secret and dangerous-config hygiene plus static indicators). ${mechanicalInputAvailability(population)} `;
   const includedScope = additionalModulesWithResults.length
     ? `It also includes raw mechanical findings for ${additionalModulesWithResults.join(", ")}, including any partial or not-assessed coverage disclosures emitted with those findings. `
     : "No raw mechanical findings for an additional module were serialized in this run. ";
@@ -121,6 +129,8 @@ const FLAGS = [
   "--out",
   "--sarif-out",
   "--sbom-out",
+  "--semgrep-registry-dir",
+  "--semgrep-registry-identity",
   "--tenant-key",
   "--tenant-mode",
 ] as const;
@@ -317,10 +327,6 @@ export function renderScorecard(s: HealthScorecard): string[] {
   return lines;
 }
 
-const M1_NOT_ASSESSED_DISCLOSURE =
-  "No M1 hygiene grade was assigned because configured boundaries excluded every discovered " +
-  "product source file. Configuration-only informational results remain visible below and do not establish that product source is clean.";
-
 function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string): string {
   const lines: string[] = [];
   lines.push("");
@@ -333,8 +339,9 @@ function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap
     ? "  ── M1 security & multi-tenant isolation — NOT ASSESSED ─────────────"
     : `  ── M1 security & multi-tenant isolation — Hygiene Grade ${r.grade}  (${r.score}/100) ─────────────`);
   lines.push(`  Scope: ${m1AssessmentGap ?? r.gradeScope}`);
+  if (r.m1SourcePopulation && !m1AssessmentGap) lines.push(...wrap(mechanicalInputAvailability(r.m1SourcePopulation), "  "));
   lines.push("");
-  lines.push(...wrap(m1AssessmentGap ? M1_NOT_ASSESSED_DISCLOSURE : r.riskDisclosure, "  "));
+  lines.push(...wrap(r.riskDisclosure, "  "));
   lines.push("");
 
   // #1044: the size and its band, printed with the definition that produced them. The pricing page
@@ -350,8 +357,9 @@ function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap
 
   if (m1AssessmentGap) {
     lines.push(`  M1 hygiene was not assessed: ${m1AssessmentGap}`);
-  } else if (r.total === 0) {
-    lines.push("  No hygiene issues found — nothing mechanically verifiable to fix.");
+  }
+  if (r.total === 0) {
+    if (!m1AssessmentGap) lines.push("  No hygiene issues found — nothing mechanically verifiable to fix.");
   } else {
     const counts = SEVERITY_ORDER.filter((s) => r.countsBySeverity[s] > 0)
       .map((s) => `${r.countsBySeverity[s]} ${s}`)
@@ -480,6 +488,20 @@ function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap
 
 async function main(): Promise<void> {
   assertKnownFlags(FLAGS);
+  const registryRequested = process.argv.includes("--semgrep-registry-dir");
+  const registryDir = arg("--semgrep-registry-dir");
+  if (registryRequested && (!registryDir || registryDir.startsWith("--") || process.argv.filter((value) => value === "--semgrep-registry-dir").length !== 1)) {
+    throw new Error("--semgrep-registry-dir requires one explicit snapshot directory");
+  }
+  const registryIdentityRequested = process.argv.includes("--semgrep-registry-identity");
+  const registryIdentity = arg("--semgrep-registry-identity");
+  if (registryIdentityRequested && (!registryRequested || !/^[a-f0-9]{64}$/.test(registryIdentity ?? "") || process.argv.filter((value) => value === "--semgrep-registry-identity").length !== 1)) {
+    throw new Error("--semgrep-registry-identity requires one SHA-256 identity and --semgrep-registry-dir");
+  }
+  const semgrepRegistry = registryRequested ? loadValidatedSemgrepRegistryInput(registryDir!) : undefined;
+  if (registryIdentityRequested && semgrepRegistry?.identity !== registryIdentity) {
+    throw new Error("Semgrep registry snapshot differs from the identity admitted by the caller");
+  }
   const dir = targetDir();
   const bundle = arg("--bundle");
   const tenantKey = arg("--tenant-key");
@@ -490,7 +512,8 @@ async function main(): Promise<void> {
   // HERE, before any consumer below (the free report, --findings-out, the handrolled grouping,
   // SARIF) — quick-scan is the client-facing free report; a per-run/per-machine scratch path in
   // front of every finding location is unreadable and looks like a leaked internal path.
-  const rawFindings = (await runMechanicalScan({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true })).map((f) => ({
+  const mechanical = await runMechanicalScanDetailed({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
+  const rawFindings = mechanical.findings.map((f) => ({
     ...f,
     location: relativizeScanScope(f.location),
   }));
@@ -498,15 +521,23 @@ async function main(): Promise<void> {
   const sourceInventory = productSourceInventoryForTarget(absDir);
   const size = measureCodebaseSize(absDir, sourceInventory);
   const configuredExclusions = sourceInventory.excludedDirectories.filter((entry) => ![".git", "node_modules"].includes(entry.path));
-  const sourcePopulationGap = size.files === 0 && size.excludedFiles > 0
-    ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
+  const sourcePopulationGap = size.files === 0
+    ? size.excludedFiles > 0
+      ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
         (configuredExclusions.length ? configuredExclusions : sourceInventory.excludedDirectories)
           .map((entry) => `${entry.path} (${entry.reason})`)
           .join("; ")
       }. No JS/TS product source was inspected.`
+      : "No JS/TS product source was available for this scan. The product-source inventory admitted zero application files in the selected target. Supply authored JS/TS source, or correct the target and configured source boundaries, then rerun."
     : undefined;
-  const report = buildQuickScanReport(rawFindings, { size });
-  const m1AssessmentGap = sourcePopulationGap && report.total === 0 ? sourcePopulationGap : undefined;
+  const m1SourcePopulation = mechanical.sourcePopulation;
+  const m1AssessmentGap = m1SourcePopulation.productJsTs.files === 0
+    ? [
+        sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
+        mechanicalInputAvailability(m1SourcePopulation),
+      ].join(" ")
+    : undefined;
+  const report = buildQuickScanReport(rawFindings, { size, m1SourcePopulation, m1AssessmentGap });
   const inventoryGap = sourceInventory.unresolvedConfigurations.length > 0
     ? sourceInventory.unresolvedConfigurations
       .map((gap) => `${gap.path}: ${gap.reason}`)
@@ -560,6 +591,8 @@ async function main(): Promise<void> {
     handrolledTotal: report.handrolled.reduce((sum, c) => sum + c.total, 0),
     testRunnerDeclared: declaresTestScript(absDir),
     ...(sourcePopulationGap ? { sourcePopulationGap } : {}),
+    m1SourcePopulation,
+    ...(m1AssessmentGap ? { m1AssessmentGap } : {}),
     ...(m5SourceAssessment ? { m5SourceAssessment } : {}),
     ...("gap" in pii ? { piiGap: pii.gap } : { pii }),
   });
@@ -569,7 +602,7 @@ async function main(): Promise<void> {
 
   const sarifOut = arg("--sarif-out");
   if (sarifOut) {
-    const sarif = toSarif(rawFindings, { coverageAbsent: quickScanSarifScope(scorecard, rawFindings) }, { baseUri: dir });
+    const sarif = toSarif(rawFindings, { coverageAbsent: quickScanSarifScope(scorecard, rawFindings, m1SourcePopulation) }, { baseUri: dir });
     writeFileSync(sarifOut, `${JSON.stringify(sarif, null, 2)}\n`);
     console.error(`SARIF 2.1.0 (${rawFindings.length} result(s)) → ${sarifOut}`);
   }
@@ -583,17 +616,8 @@ async function main(): Promise<void> {
   }
 
   const out = arg("--out");
-  const serializableReport = m1AssessmentGap
-    ? {
-        ...report,
-        grade: undefined,
-        score: undefined,
-        gradeScope: `NOT ASSESSED — ${m1AssessmentGap}`,
-        riskDisclosure: M1_NOT_ASSESSED_DISCLOSURE,
-      }
-    : report;
   const body = process.argv.includes("--json")
-    ? JSON.stringify({ ...serializableReport, scorecard }, null, 2)
+    ? JSON.stringify({ ...report, scorecard }, null, 2)
     : render(report, scorecard, m1AssessmentGap);
   if (out) writeFileSync(out, body);
   else console.log(body);

@@ -1,0 +1,6 @@
+{
+  "shape": "failure-continuation",
+  "packages": [
+    { "dir": ".", "name": "e2e-failure-continuation", "stages": ["codegen", "build", "typecheck", "lint", "test"], "failureStage": "codegen" }
+  ]
+}

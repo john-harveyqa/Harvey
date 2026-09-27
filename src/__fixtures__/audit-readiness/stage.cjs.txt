@@ -1,0 +1,31 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const config = JSON.parse(fs.readFileSync('fixture.json', 'utf8'));
+const kind = process.argv[2];
+const label = `fixture ${config.shape}/${config.workspace} ${kind}`;
+process.stdout.write(`${label} started\n`);
+process.stdout.write(`approved canary: ${process.env.READINESS_TOKEN || 'absent'}\n`);
+if (kind === config.failureStage && process.env.READINESS_TRIGGER) {
+  process.stderr.write(`${label} intentional failure\n`);
+  process.exit(7);
+}
+const generated = path.join(process.cwd(), 'generated-readiness.json');
+if (kind === 'codegen') {
+  if (fs.existsSync(generated)) {
+    process.stderr.write(`${label} generator ran more than once\n`);
+    process.exit(8);
+  }
+  fs.writeFileSync(generated, JSON.stringify({ workspace: config.workspace, generations: 1 }));
+  process.stdout.write(`${label} generated exactly once\n`);
+}
+if (config.requiresGenerated && ['build', 'typecheck', 'test'].includes(kind)) {
+  const output = JSON.parse(fs.readFileSync(generated, 'utf8'));
+  if (output.generations !== 1 || output.workspace !== config.workspace) process.exit(9);
+  process.stdout.write(`${label} consumed generation 1\n`);
+}
+if (config.requiresEnvironment && kind === 'test') {
+  if (!process.env.READINESS_REQUIRED || process.argv[3] !== process.env.READINESS_REQUIRED) process.exit(10);
+  process.stdout.write(`${label} environment delivered: ${process.env.READINESS_REQUIRED}\n`);
+}
+fs.writeFileSync(`${kind}.marker`, JSON.stringify({ cwd: process.cwd(), kind }));
+process.stdout.write(`${label} completed\n`);

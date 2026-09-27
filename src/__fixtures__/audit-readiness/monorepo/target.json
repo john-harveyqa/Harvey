@@ -1,0 +1,8 @@
+{
+  "shape": "monorepo",
+  "packages": [
+    { "dir": ".", "name": "e2e-monorepo-root", "stages": ["codegen", "build", "typecheck", "lint", "test"], "workspaces": ["apps/*"] },
+    { "dir": "apps/api", "name": "e2e-monorepo-api", "stages": ["codegen", "build", "typecheck", "lint", "test"] },
+    { "dir": "apps/web", "name": "e2e-monorepo-web", "stages": ["codegen", "build", "typecheck", "lint", "test"], "failureStage": "build" }
+  ]
+}

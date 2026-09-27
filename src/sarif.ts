@@ -27,8 +27,14 @@
 // way to export without one is to state IN THE OUTPUT why there isn't one (`coverageAbsent`),
 // which becomes its own warning notification. There is no silent path.
 
-import { semanticFindingIdentity, type FindingIdentityOptions } from "./audit-diff.js";
-import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, Severity } from "./findings.js";
+import { isDeepStrictEqual } from "node:util";
+import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+import type { ReadinessBuiltBundleDeliveryV1 } from "./audit-built-bundle-delivery.js";
+import { parseReadinessBuiltBundleAssessmentV1 } from "./audit-readiness-bundles.js";
+import { BUILT_BUNDLE_SCAN_LIMITS } from "./scan/built-bundle-secrets.js";
+import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityOptions } from "./audit-diff.js";
+import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 import { relativizeScanScope } from "./scan/scan-scope.js";
 
@@ -139,6 +145,10 @@ interface SarifOptions extends Pick<FindingIdentityOptions, "caseSensitive"> {
   auditContext?: AuditContext;
   baseline?: BaselineSummary;
   conservation?: FindingsDocument["conservation"];
+  readiness?: ReadinessDeliveryV1;
+  builtBundle?: ReadinessBuiltBundleDocumentV1;
+  validationContext?: FindingsValidationContext;
+  readinessDiff?: FindingsDocument["readinessDiff"];
   toolVersion?: string;
   // Absolute-path prefix stripped from artifact URIs so they are repo-relative, which is what
   // GitHub code scanning needs to attach an alert to a file.
@@ -146,6 +156,12 @@ interface SarifOptions extends Pick<FindingIdentityOptions, "caseSensitive"> {
 }
 
 const NOTIFICATION_DESCRIPTORS = [
+  { id: "harvey/built-bundle/scope", shortDescription: { text: "The selected built client asset scope, exact declared bindings and evidence limits." } },
+  { id: "harvey/built-bundle/gap", shortDescription: { text: "A built client asset population was not assessed or not fully examined." } },
+  { id: "harvey/readiness/unavailable", shortDescription: { text: "Readiness evidence is unavailable; no stage success can be inferred." } },
+  { id: "harvey/readiness/workspace", shortDescription: { text: "A planned readiness workspace and every referenced stage." } },
+  { id: "harvey/readiness/stage", shortDescription: { text: "An original readiness stage receipt, with its outcome and evidence bounds." } },
+  { id: "harvey/readiness/execution", shortDescription: { text: "The original readiness execution and cleanup outcome." } },
   { id: "harvey/coverage/not-run", shortDescription: { text: "An audit module did not fully run; its findings are absent from this export by definition, not because the module was clean." } },
   { id: "harvey/coverage/absent", shortDescription: { text: "This export carries no per-module coverage ledger; the scope it covers is stated in the message." } },
   { id: "harvey/location/non-file", shortDescription: { text: "Some findings describe a non-file location (a database object, a repo-wide condition) that cannot be expressed as a SARIF file region." } },
@@ -172,7 +188,92 @@ function coverageNotifications(input: CoverageInput): SarifNotification[] {
   }));
 }
 
-export function toSarif(findings: Finding[], coverage: CoverageInput, opts: SarifOptions = {}): object {
+function readinessNotifications(delivery: ReadinessDeliveryV1): SarifNotification[] {
+  if (delivery.state === "not-assessed") return [{
+    descriptor: { id: "harvey/readiness/unavailable" }, level: "warning",
+    message: { text: `${delivery.reason} Provenance: ${delivery.provenance.join("; ")}. Falsifier: ${delivery.falsifier}` },
+    properties: { readiness: delivery },
+  }];
+  const workspaceRows: SarifNotification[] = delivery.descriptor.workspaces.map((workspace) => ({
+    descriptor: { id: "harvey/readiness/workspace" }, level: "note",
+    message: { text: `Readiness workspace ${workspace.id} references ${workspace.stageIds.length} stage(s): ${workspace.stageIds.join(", ")}. Outcomes are stated in the original stage receipts.` },
+    properties: { workspace, stageIds: workspace.stageIds },
+  }));
+  const stageRows: SarifNotification[] = delivery.execution.stages.map((receipt) => {
+    const planned = delivery.descriptor.stages.find((stage) => stage.id === receipt.stageId)!;
+    const explanation = "diagnostic" in receipt ? receipt.diagnostic.reason
+      : receipt.execution.kind === "process" ? `Recorded exit code ${receipt.execution.process.exit?.code}; close code ${receipt.execution.process.close?.code}.`
+        : "reason" in planned ? planned.reason : `Install lifecycle fulfilled by ${receipt.execution.fulfilledByStageId}.`;
+    return {
+      descriptor: { id: "harvey/readiness/stage" }, level: receipt.status === "passed" ? "note" : "warning",
+      message: { text: `Readiness stage ${receipt.stageId}: ${receipt.status}. ${explanation}` },
+      properties: { planned, receipt, workspaceIds: delivery.descriptor.workspaces.filter((workspace) => workspace.stageIds.includes(receipt.stageId)).map((workspace) => workspace.id), artifactReferences: delivery.artifactReferences, interpretation: delivery.interpretation },
+    };
+  });
+  return [...workspaceRows, ...stageRows, {
+    descriptor: { id: "harvey/readiness/execution" }, level: delivery.status === "passed" ? "note" : "warning",
+    message: { text: `Readiness execution: ${delivery.status}; cleanup: ${delivery.execution.cleanup.status}. Process success does not establish target test assertions or a quality score.` },
+    properties: { cleanup: delivery.execution.cleanup, bindings: delivery.bindings, unitsExamined: delivery.unitsExamined, rawPlanExport: delivery.rawPlanExport, interpretation: delivery.interpretation },
+  }];
+}
+
+function builtBundleNotifications(delivery: ReadinessBuiltBundleDeliveryV1): SarifNotification[] {
+  const limits = "Exact retained bytes establish schema and declared bindings only. Execution authenticity, execution authority, provider verification and deployment equivalence are not established; no assertion, quality or whole-M1 coverage upgrade is granted.";
+  const reason = delivery.availability === "available"
+    ? `Built client assets: ${delivery.coverage.status}; ${delivery.coverage.unitsExamined} file(s) examined within the selected scope.` : delivery.reason;
+  const provenance = delivery.availability === "available"
+    ? delivery.populations.artifactReferences.map((reference) => `${reference.role} SHA-256 ${reference.sha256}`) : delivery.provenance;
+  const falsifier = delivery.availability === "available"
+    ? "Repeat the authorized build/capture and pinned scan for every selected asset; retain exact artifact strings, independent pins and complete per-file receipts." : delivery.falsifier;
+  const scope: SarifNotification = {
+    descriptor: { id: "harvey/built-bundle/scope" },
+    level: delivery.availability === "available" && delivery.coverage.status === "assessed" ? "note" : "warning",
+    message: { text: `${reason} Provenance: ${provenance.join("; ")}. Falsifier: ${falsifier} ${limits}` },
+    properties: { availability: delivery.availability, ...(delivery.availability === "available" ? { coverage: delivery.coverage, bindings: delivery.bindings } : { reasonCode: delivery.reasonCode }), ledger: delivery.ledger, proof: delivery.proof, reason, provenance, falsifier },
+  };
+  const gaps = delivery.availability === "available" ? delivery.populations.unsupportedOrUnassessed : [delivery];
+  const gapRows: SarifNotification[] = gaps.map((gap) => ({
+    descriptor: { id: "harvey/built-bundle/gap" }, level: "warning",
+    message: { text: `${gap.reason} Provenance: ${gap.provenance.join("; ")}. Falsifier: ${gap.falsifier}` },
+    properties: { gap },
+  }));
+  const attempts: SarifNotification[] = delivery.populations.fileAttempts.filter((attempt) => attempt.status !== "succeeded").map((attempt) => ({
+    descriptor: { id: "harvey/built-bundle/gap" }, level: "warning",
+    message: { text: `Client asset ${attempt.path}: ${attempt.status} (${attempt.reasonCode}). Provenance: capture ${attempt.captureId}, input SHA-256 ${attempt.inputSha256}; ${attempt.examinedBytes}/${attempt.inputBytes} bytes examined. Falsifier: repeat the pinned per-file scan with a complete input, report and cleanup receipt.` },
+    properties: { attempt },
+  }));
+  return [scope, ...gapRows, ...attempts];
+}
+
+function sarifBuiltBundle(opts: SarifOptions): ReadinessBuiltBundleDocumentV1 {
+  if (opts.validationContext?.expectedBuiltBundle !== undefined) return assertReadinessBuiltBundlePreservedV1(opts.validationContext.expectedBuiltBundle, opts.builtBundle, opts.readiness);
+  if (Object.hasOwn(opts, "builtBundle")) return validateReadinessBuiltBundleDocumentV1(opts.builtBundle, opts.readiness);
+  return assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "companion-absent" });
+}
+
+function configuredBundleBounds(member: ReadinessBuiltBundleDocumentV1, readiness?: ReadinessDeliveryV1) {
+  const source = resolveReadinessBuiltBundleSourceV1(member.source, readiness);
+  if (source.availability === "not-assessed") {
+    if (member.delivery.availability !== "not-assessed") throw new Error("Invalid built-bundle bounds source");
+    return { availability: "not-assessed", reason: member.delivery.reason, provenance: member.delivery.provenance, falsifier: member.delivery.falsifier };
+  }
+  const assessment = parseReadinessBuiltBundleAssessmentV1(source.artifacts, source.expected);
+  const receipts = assessment.captures.flatMap((capture) => capture.scan === null ? [] : [{ captureId: capture.binding.captureId, optionsSha256: capture.scan.scanner.optionsSha256 }]);
+  return {
+    availability: "available", interpretation: "Configured bounds describe policy, not observed or examined counts, execution success or quality.",
+    capture: { outputPolicy: assessment.selection.outputPolicy, limits: assessment.selection.limits },
+    scanner: receipts.length ? {
+      availability: "available", interpretation: "The owning parser validated each recorded options digest against these exact scanner bounds; this does not prove the scanner ran.",
+      receipts, limits: BUILT_BUNDLE_SCAN_LIMITS,
+    } : {
+      availability: "not-assessed", reason: "No retained scanner options receipt establishes configured scanner bounds.",
+      provenance: [`Companion SHA-256 ${source.expected.companionSha256}`],
+      falsifier: "Retain a scanner receipt whose options digest passes the owning scanner contract.",
+    },
+  };
+}
+
+function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" | "caseSensitive">) {
   const rules = new Map<string, SarifRule>();
   const nonFileLocations: string[] = [];
   const occurrences = new Map<string, number>();
@@ -265,7 +366,75 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
     };
   });
 
-  const notifications = coverageNotifications(coverage);
+  return { rules: [...rules.values()], nonFileLocations, results };
+}
+
+const jsonValue = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+/** Reconcile the actual serialized artifact with the original held by its producer/importer. */
+export function reconcileBuiltBundleSarif(
+  original: ReadinessBuiltBundleDocumentV1,
+  readiness: ReadinessDeliveryV1 | undefined,
+  findings: Finding[],
+  serializedLog: unknown,
+  opts: Pick<SarifOptions, "baseUri" | "caseSensitive"> = {},
+): { ok: boolean; errors: string[] } {
+  const member = validateReadinessBuiltBundleDocumentV1(original, readiness);
+  const expectedReadiness = validateReadinessDeliveryV1(readiness ?? createReadinessDisclosureV1("legacy-evidence-unavailable"));
+  const associations = reconcileReadinessBuiltBundleFindingsV1(member, findings, readiness);
+  const errors: string[] = [];
+  const runs = record(serializedLog).runs;
+  const run = record(Array.isArray(runs) ? runs[0] : undefined);
+  if (!Array.isArray(runs) || runs.length !== 1) errors.push("built bundle: missing or duplicated SARIF run");
+  const properties = record(run.properties);
+  try {
+    assertReadinessBuiltBundlePreservedV1(member, { delivery: properties.harveyBuiltBundle, source: properties.harveyBuiltBundleSource }, properties.harveyReadiness as ReadinessDeliveryV1);
+    if (!isDeepStrictEqual(properties.harveyReadiness, jsonValue(expectedReadiness))) throw new Error("paired readiness changed");
+  } catch { errors.push("built bundle: emitted delivery, retained source or paired readiness differs from the original"); }
+  if (!isDeepStrictEqual(properties.harveyBuiltBundleConfiguredBounds, jsonValue(configuredBundleBounds(member, readiness)))) errors.push("built bundle: emitted configured bounds differ from the original resolved source");
+  const invocations = run.invocations;
+  const invocation = record(Array.isArray(invocations) ? invocations[0] : undefined);
+  const notifications = invocation.toolExecutionNotifications;
+  const bundleNotifications = Array.isArray(notifications) ? notifications.filter((item) => String(record(record(item).descriptor).id).startsWith("harvey/built-bundle/")) : [];
+  if (!Array.isArray(invocations) || invocations.length !== 1 || !isDeepStrictEqual(bundleNotifications, jsonValue(builtBundleNotifications(member.delivery)))) errors.push("built bundle: emitted scope/gap notifications changed or missing");
+  const expected = findingResults(findings, opts);
+  const results: object[] = expected.results;
+  for (const { findingIndex, ...association } of associations) {
+    const result = expected.results[findingIndex]!;
+    results[findingIndex] = { ...result, properties: { ...result.properties, harveyBuiltBundleCandidate: association } };
+  }
+  if (!isDeepStrictEqual(run.results, jsonValue(results))) errors.push("built bundle: actual normal finding results changed, missing or duplicated");
+  const prepared = prepareFindings(findings);
+  for (const { findingIndex } of associations) {
+    const finding = prepared[findingIndex]!;
+    const result = record(Array.isArray(run.results) ? run.results[findingIndex] : undefined);
+    const actual = record(result.properties);
+    const paragraphs = record(result.message).text;
+    const expectedParagraphs = [`${finding.title} — ${finding.location}`, finding.evidence,
+      ...(finding.note ? [`Note: ${finding.note}`] : []), `Disposition: ${finding.assessment.disposition}. ${finding.assessment.reason}`];
+    // Original observation checks stay separate from the result-rendering helper.
+    if (typeof paragraphs !== "string" || !isDeepStrictEqual(paragraphs.split("\n\n"), expectedParagraphs)
+      || ["severity", "confidence", "location", "impact", "fix"].some((key) => actual[key] !== finding[key as keyof Finding])
+      || actual.harveyId !== finding.id) errors.push(`${finding.id}: original candidate observation is missing from the normal SARIF result`);
+  }
+  if (!isDeepStrictEqual(record(record(run.tool).driver).rules, jsonValue(expected.rules))) errors.push("built bundle: normal finding rule metadata changed");
+  return { ok: errors.length === 0, errors };
+}
+
+export function toSarif(findings: Finding[], coverage: CoverageInput, opts: SarifOptions = {}): object {
+  const builtBundle = sarifBuiltBundle(opts);
+  const associations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, findings, opts.readiness);
+  const mapped = findingResults(findings, opts);
+  const { rules, nonFileLocations } = mapped;
+  const results: object[] = mapped.results;
+  for (const { findingIndex, ...association } of associations) {
+    const result = mapped.results[findingIndex]!;
+    results[findingIndex] = { ...result, properties: { ...result.properties, harveyBuiltBundleCandidate: association } };
+  }
+
+  const readiness = validateReadinessDeliveryV1(opts.readiness === undefined ? createReadinessDisclosureV1("legacy-evidence-unavailable") : opts.readiness);
+  const notifications = [...coverageNotifications(coverage), ...readinessNotifications(readiness), ...builtBundleNotifications(builtBundle.delivery)];
   if (nonFileLocations.length > 0) {
     notifications.push({
       descriptor: { id: "harvey/location/non-file" },
@@ -278,7 +447,7 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
     });
   }
 
-  return {
+  const log = {
     $schema: SCHEMA,
     version: SARIF_VERSION,
     runs: [{
@@ -287,7 +456,7 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
           name: "Harvey",
           informationUri: "https://github.com/jharvieux/Harvey",
           ...(opts.toolVersion ? { version: opts.toolVersion } : {}),
-          rules: [...rules.values()],
+          rules,
           notifications: NOTIFICATION_DESCRIPTORS,
         },
       },
@@ -300,6 +469,11 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
       properties: {
         ...("coverage" in coverage ? { harveyCoverage: coverage.coverage } : { harveyCoverageAbsent: coverage.coverageAbsent }),
         harveyPopulations: populationSummary(findings),
+        harveyReadiness: readiness,
+        harveyBuiltBundle: builtBundle.delivery,
+        harveyBuiltBundleSource: builtBundle.source,
+        harveyBuiltBundleConfiguredBounds: configuredBundleBounds(builtBundle, readiness),
+        ...(opts.readinessDiff !== undefined ? { harveyReadinessDiff: validateReadinessDiffV1(opts.readinessDiff, readiness) } : {}),
         harveyIdentitySchema: "semantic-occurrence/v2",
         harveyIdentityMigration: "Legacy taxonomy/location fingerprints require explicit reviewed mapping; identity changes are not source regressions or resolutions.",
         ...(opts.auditContext ? { harveyAuditContext: opts.auditContext } : {}),
@@ -308,4 +482,7 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
       },
     }],
   };
+  const check = reconcileBuiltBundleSarif(builtBundle, readiness, findings, jsonValue(log), opts);
+  if (!check.ok) throw new Error(`Invalid emitted built-bundle SARIF: ${check.errors.join("; ")}`);
+  return log;
 }

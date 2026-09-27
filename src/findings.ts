@@ -4,6 +4,9 @@
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
 import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInventory } from "./residual-scope.js";
+import { validateReadinessDiffV1 } from "./audit-diff.js";
+import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import { assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 export const SEVERITIES = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"] as const;
 export const CONFIDENCES = ["Confirmed", "Likely", "Review", "N/A"] as const;
@@ -459,6 +462,11 @@ export interface LegalTerms {
 export interface FindingsDocument {
   meta: ReportMeta;
   findings: Finding[];
+  // Separate from M1–M10 findings and scores. Historical absence does not imply not requested.
+  readiness?: ReadinessDeliveryV1;
+  /** Atomic companion source and public projection; its candidates already occur in findings. */
+  builtBundle?: ReadinessBuiltBundleDocumentV1;
+  readinessDiff?: import("./audit-diff.js").ReadinessDiff;
   auditContext?: AuditContext;
   identityMigrations?: IdentityMigration[];
   populations?: { total: number; counts: Record<FindingDisposition, number> };
@@ -727,7 +735,12 @@ function validateTestQuality(tq: unknown, errors: string[]): void {
   });
 }
 
-export function validateFindings(data: unknown): ValidationResult {
+export interface FindingsValidationContext {
+  /** Held independently by a fresh/replay caller; never defaulted from the document being read. */
+  expectedBuiltBundle?: ReadinessBuiltBundleDocumentV1;
+}
+
+export function validateFindings(data: unknown, context: FindingsValidationContext = {}): ValidationResult {
   const errors: string[] = [];
 
   if (!isRecord(data)) return { ok: false, errors: ["document is not an object"] };
@@ -748,6 +761,22 @@ export function validateFindings(data: unknown): ValidationResult {
   if (isRecord(data.meta) && data.meta.auditContext !== undefined) validateAuditContext(data.meta.auditContext, "meta.auditContext", errors);
   if (data.baseline !== undefined) validateBaseline(data.baseline, errors, data.findings);
   if (data.testQuality !== undefined) validateTestQuality(data.testQuality, errors);
+  if (data.readiness !== undefined) {
+    try { validateReadinessDeliveryV1(data.readiness); }
+    catch (error) { errors.push(`readiness: ${error instanceof Error ? error.message : "invalid delivery"}`); }
+  }
+  let builtBundle: ReadinessBuiltBundleDocumentV1 | undefined;
+  if (Object.hasOwn(data, "builtBundle") || context.expectedBuiltBundle !== undefined) {
+    try {
+      builtBundle = context.expectedBuiltBundle === undefined
+        ? validateReadinessBuiltBundleDocumentV1(data.builtBundle, data.readiness as ReadinessDeliveryV1 | undefined)
+        : assertReadinessBuiltBundlePreservedV1(context.expectedBuiltBundle, data.builtBundle, data.readiness as ReadinessDeliveryV1 | undefined);
+    } catch (error) { errors.push(`builtBundle: ${error instanceof Error ? error.message : "invalid companion source/delivery"}`); }
+  }
+  if (data.readinessDiff !== undefined) {
+    try { validateReadinessDiffV1(data.readinessDiff, data.readiness as ReadinessDeliveryV1 | undefined); }
+    catch (error) { errors.push(`readinessDiff: ${error instanceof Error ? error.message : "invalid comparison"}`); }
+  }
   if (data.residualScope !== undefined) {
     errors.push(...residualScopeErrors(data.residualScope));
     if (isRecord(data.residualScope) && isRecord(data.residualScope.target) && isRecord(data.meta) && data.residualScope.target.revision !== data.meta.commit) errors.push("residualScope.target.revision: must match meta.commit");
@@ -777,6 +806,11 @@ export function validateFindings(data: unknown): ValidationResult {
   if (!Array.isArray(data.findings)) {
     errors.push("findings: missing or not an array");
     return { ok: false, errors };
+  }
+
+  if (builtBundle !== undefined) {
+    try { reconcileReadinessBuiltBundleFindingsV1(builtBundle, data.findings as Finding[], data.readiness as ReadinessDeliveryV1 | undefined); }
+    catch (error) { errors.push(`builtBundle.findings: ${error instanceof Error ? error.message : "invalid candidate association"}`); }
   }
 
   const seenIds = new Set<string>();

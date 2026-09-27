@@ -5,9 +5,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Ajv } from "ajv";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { CoverageRow, Finding } from "./findings.js";
-import { parseLocation, toSarif } from "./sarif.js";
+import { parseLocation, reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
+import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+import { discoverReadinessPlan } from "./audit-readiness.js";
+import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
+import { captureSourceSentinel } from "./disposable-target.js";
+import { createReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
+import { closeReadinessExecutionV1, createReadinessNotAssessedReceipt, createReadinessReceiptContext, prepareReadinessPlanExportV1 } from "./audit-readiness-receipts.js";
+import { assembleReadinessDelivery, createReadinessDisclosureV1 } from "./audit-readiness-delivery.js";
+import { diffReadiness } from "./audit-diff.js";
 
 const sarifSchemaPath = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "schemas", "sarif-2.1.0", "sarif-schema-2.1.0.json");
 const sarifAjv = new Ajv({ allErrors: true, strict: false, unicodeRegExp: false, validateFormats: false });
@@ -40,6 +48,43 @@ const RAN: CoverageRow[] = [{ module: "M1", name: "Multi-tenant security", statu
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is emitted as plain JSON; the tests read it the way a consumer would.
 const run = (log: object): any => (log as any).runs[0];
+
+describe("built-bundle SARIF disclosure contract (#2140)", () => {
+  it.each(["source-only", "companion-absent", "companion-withheld"] as const)("preserves %s as an explicit separate sideband with twelve zero populations", (reasonCode) => {
+    const builtBundle = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode });
+    const log = JSON.parse(JSON.stringify(toSarif([finding()], { coverage: RAN }, { builtBundle, validationContext: { expectedBuiltBundle: builtBundle } })));
+    const result = run(log);
+    expect(validateSarif210(log)).toEqual({ valid: true, errors: [] });
+    expect(result.properties.harveyBuiltBundle).toEqual(builtBundle.delivery);
+    expect(result.properties.harveyBuiltBundleSource).toEqual(builtBundle.source);
+    expect(result.properties.harveyBuiltBundleConfiguredBounds.availability).toBe("not-assessed");
+    expect(result.properties.harveyBuiltBundleConfiguredBounds).not.toHaveProperty("capture");
+    expect(result.properties.harveyBuiltBundleConfiguredBounds).not.toHaveProperty("scanner");
+    expect(result.properties.harveyBuiltBundle.ledger).toHaveLength(12);
+    expect(result.properties.harveyBuiltBundle.ledger.every((row: { produced: number; delivered: number }) => row.produced === 0 && row.delivered === 0)).toBe(true);
+    expect(result.results).toHaveLength(1);
+    expect(result.properties.harveyCoverage).toEqual(RAN);
+    expect(reconcileBuiltBundleSarif(builtBundle, undefined, [finding()], log)).toEqual({ ok: true, errors: [] });
+    const notes = result.invocations[0].toolExecutionNotifications.filter((note: { descriptor: { id: string } }) => note.descriptor.id.startsWith("harvey/built-bundle/"));
+    expect(notes.map((note: { descriptor: { id: string } }) => note.descriptor.id)).toEqual(["harvey/built-bundle/scope", "harvey/built-bundle/gap"]);
+    for (const note of notes) {
+      expect(note.message.text).toContain("Provenance:");
+      expect(note.message.text).toContain("Falsifier:");
+    }
+    delete result.properties.harveyBuiltBundleSource;
+    expect(reconcileBuiltBundleSarif(builtBundle, undefined, [finding()], log).ok).toBe(false);
+  });
+
+  it("distinguishes historical absence from an incomplete or disappeared expected member", () => {
+    const legacy = run(toSarif([], { coverage: RAN }));
+    expect(legacy.properties.harveyBuiltBundle.reasonCode).toBe("companion-absent");
+    const original = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "source-only" });
+    expect(() => toSarif([], { coverage: RAN }, { validationContext: { expectedBuiltBundle: original } })).toThrow();
+    for (const builtBundle of [undefined, null, {}, { delivery: original.delivery }, { source: original.source }]) {
+      expect(() => toSarif([], { coverage: RAN }, { builtBundle: builtBundle as unknown as ReadinessBuiltBundleDocumentV1 })).toThrow();
+    }
+  });
+});
 
 describe("result mapping", () => {
   it("exports pending, inventory, false-positive and superseded populations without asserting defects", () => {
@@ -214,8 +259,10 @@ describe("coverage ledger — a module that did not run cannot vanish", () => {
     expect(run(toSarif([], { coverage: ledger })).properties.harveyCoverage).toEqual(ledger);
   });
 
-  it("stays quiet only when every module actually ran", () => {
-    expect(run(toSarif([], { coverage: RAN })).invocations[0].toolExecutionNotifications).toEqual([]);
+  it("keeps complete module coverage quiet while disclosing unknown legacy readiness", () => {
+    const notes = run(toSarif([], { coverage: RAN })).invocations[0].toolExecutionNotifications;
+    expect(notes.filter((note: { descriptor: { id: string } }) => note.descriptor.id.startsWith("harvey/coverage/"))).toEqual([]);
+    expect(notes.find((note: { descriptor: { id: string } }) => note.descriptor.id === "harvey/readiness/unavailable").message.text).toContain("Whether readiness was requested or executed is unknown");
   });
 
   it("a ledgerless export must state its scope — there is no silent path", () => {
@@ -392,5 +439,71 @@ describe("SARIF independent export contract (#2100)", () => {
     }
     const require = createRequire(import.meta.url);
     expect((require("ajv/package.json") as { version: string }).version).toBe("8.18.0");
+  });
+});
+
+const readinessScratch: string[] = [];
+afterEach(() => { for (const root of readinessScratch.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+async function sarifReadinessFixture() {
+  const root = mkdtempSync(join(tmpdir(), "harvey-readiness-sarif-")); readinessScratch.push(root);
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "sarif-readiness", packageManager: "npm@10.9.2", workspaces: ["apps/*"] }));
+  writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3,"packages":{}}');
+  for (const name of ["a", "b"]) {
+    mkdirSync(join(root, "apps", name), { recursive: true });
+    writeFileSync(join(root, "apps", name, "package.json"), JSON.stringify({ name, scripts: { test: "node test.cjs" } }));
+  }
+  const plan = discoverReadinessPlan(root);
+  const binding = bindReadinessPlanV1(plan, await captureSourceSentinel(root));
+  const ctx = createReadinessReceiptContext(plan, { approvedEnvNames: ["READINESS_TOKEN"], environment: { READINESS_TOKEN: "sarif-known-value-1898" } });
+  const receipts = plan.stages.map((stage) => createReadinessNotAssessedReceipt(ctx, stage.id, { reasonCode: "sarif-source-fixture", reason: `Original reason for ${stage.id}; sarif-known-value-1898`, provenance: [`original ${stage.id} provenance`], falsifier: `Authorize and retain ${stage.id}`, assessedAt: "2026-09-26T00:00:00.000Z", blockedByStageIds: stage.prerequisiteStageIds }));
+  const execution = closeReadinessExecutionV1(ctx, { binding, receipts, cleanup: { status: "not-required", root: null, reason: "Schema fixture created no target processes" } });
+  const pair = createReadinessArtifactsV1(ctx, { binding, execution });
+  const exported = prepareReadinessPlanExportV1(ctx);
+  return assembleReadinessDelivery({ artifacts: { descriptorJson: pair.descriptorJson, executionJson: pair.executionJson }, bindings: { descriptorSha256: pair.descriptorSha256, executionSha256: pair.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256 }, rawPlanExport: exported.status === "ready" ? { status: "ready" } : exported });
+}
+
+describe("readiness SARIF client delivery (#1898)", () => {
+  it("preserves every original workspace edge, receipt, reason and full carrier without manufacturing findings", async () => {
+    const readiness = await sarifReadinessFixture();
+    const log = toSarif([], { coverage: RAN }, { readiness });
+    expect(validateSarif210(log).valid).toBe(true);
+    const result = run(log);
+    expect(result.results).toEqual([]);
+    expect(result.properties.harveyReadiness).toEqual(readiness);
+    const notices = result.invocations[0].toolExecutionNotifications;
+    const workspaces = notices.filter((row: { descriptor: { id: string } }) => row.descriptor.id === "harvey/readiness/workspace");
+    const stages = notices.filter((row: { descriptor: { id: string } }) => row.descriptor.id === "harvey/readiness/stage");
+    expect(workspaces.map((row: { properties: { workspace: { id: string } } }) => row.properties.workspace.id)).toEqual(readiness.descriptor.workspaces.map((row) => row.id));
+    expect(stages.map((row: { properties: { receipt: { stageId: string } } }) => row.properties.receipt.stageId)).toEqual(readiness.execution.stages.map((row) => row.stageId));
+    for (const [index, receipt] of readiness.execution.stages.entries()) {
+      expect(stages[index].properties.receipt).toEqual(receipt);
+      if (receipt.status !== "passed") expect(stages[index].message.text).toContain(receipt.diagnostic.reason);
+      expect(stages[index].properties.workspaceIds).toEqual(readiness.descriptor.workspaces.filter((row) => row.stageIds.includes(receipt.stageId)).map((row) => row.id));
+      expect(stages[index].properties.artifactReferences).toEqual(readiness.artifactReferences);
+    }
+    expect(JSON.stringify(log)).not.toContain("sarif-known-value-1898");
+    expect(result.properties.harveyReadiness.interpretation).toEqual({ executionAuthenticity: "not-established", executionAuthority: "none", qualityScore: "not-defined", targetTestAssertions: "not-measured" });
+  });
+
+  it("exports fresh not-requested and historical absence as distinct warning disclosures", () => {
+    const legacy = run(toSarif([], { coverage: RAN }));
+    const fresh = run(toSarif([], { coverage: RAN }, { readiness: createReadinessDisclosureV1("not-requested") }));
+    expect(legacy.properties.harveyReadiness.reasonCode).toBe("legacy-evidence-unavailable");
+    expect(fresh.properties.harveyReadiness.reasonCode).toBe("not-requested");
+    for (const result of [legacy, fresh]) expect(result.invocations[0].toolExecutionNotifications[0].level).toBe("warning");
+  });
+
+  it("refuses receipt loss, unknown delivery versions and malformed declared comparison", async () => {
+    const readiness = await sarifReadinessFixture();
+    const lost = structuredClone(readiness); lost.execution.stages.pop();
+    expect(() => toSarif([], { coverage: RAN }, { readiness: lost })).toThrow(/readiness/);
+    expect(() => toSarif([], { coverage: RAN }, { readiness: { ...readiness, schemaVersion: 999 } as unknown as typeof readiness })).toThrow(/readiness/);
+    const diff = diffReadiness(readiness, readiness);
+    const log = toSarif([], { coverage: RAN }, { readiness, readinessDiff: diff });
+    expect(run(log).properties.harveyReadinessDiff).toEqual(diff);
+    expect(validateSarif210(log).valid).toBe(true);
+    const changed = structuredClone(diff); changed.entries.pop();
+    expect(() => toSarif([], { coverage: RAN }, { readiness, readinessDiff: changed })).toThrow(/Readiness diff/);
   });
 });

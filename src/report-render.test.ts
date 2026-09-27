@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { buildHtml, completenessBanner, coverageSection, healthGauge, limitationsSection, severityDonut } from "../report-template/render.mjs";
 import type { CoverageRow, Finding, ReportMeta } from "./findings.js";
 import { applyVerifyResults } from "./pentest/verify.js";
+import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 const meta = (over: Partial<ReportMeta> = {}): ReportMeta => ({
   client: "Acme", subtitle: "Q3 audit", date: "2026-07-25", commit: "abc1234", auditor: "Harvey",
@@ -28,6 +29,24 @@ const reportFinding = (id: string, severity: Finding["severity"]): Finding => ({
 });
 
 const emptySeverityCases: Record<string, number>[] = [{}, { Critical: 0, High: 0 }];
+
+describe("atomic built-bundle report context (#2140)", () => {
+  it("renders source-only after JSON reload without changing scores or ordinary findings", () => {
+    const builtBundle = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "source-only" });
+    const data = JSON.parse(JSON.stringify({ meta: meta(), findings: [reportFinding("kept-normal", "High")], builtBundle }));
+    const html = buildHtml(data, { expectedBuiltBundle: builtBundle });
+    expect(html).toContain("source-only");
+    expect(html).toContain("kept-normal");
+    expect(html).toContain('font-size="34" font-weight="800" fill="#0f172a">7</text>');
+    expect(() => buildHtml({ meta: meta(), findings: [] }, { expectedBuiltBundle: builtBundle })).toThrow();
+  });
+  it("rejects a present malformed or half-atomic companion instead of silently defaulting", () => {
+    for (const builtBundle of [undefined, null, {}, { delivery: {} }, { source: {} }]) {
+      expect(() => buildHtml({ meta: meta(), findings: [], builtBundle: builtBundle as unknown as ReadinessBuiltBundleDocumentV1 })).toThrow();
+    }
+    expect(buildHtml({ meta: meta(), findings: [] })).toContain("companion-absent");
+  });
+});
 
 describe("replay annotation delivery (#2115)", () => {
   it.each(["proven", "unproven"] as const)("renders the %s annotation with escaped route notes", (verdict) => {

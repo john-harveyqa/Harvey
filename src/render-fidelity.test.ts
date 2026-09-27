@@ -12,13 +12,14 @@
 // including the exact defect that shipped, reconstructed verbatim — and asserts this gate goes red.
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { esc } from "../report-template/sections.mjs";
+import { esc, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -40,6 +41,13 @@ import { renderFidelityBreaches } from "./render-fidelity.js";
 import type { RunContext } from "./audit-runner.js";
 import type { EngagementEnv, ModuleCoverage } from "./audit-coverage.js";
 import { validateFindings, type CoverageRow, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { discoverReadinessPlan } from "./audit-readiness.js";
+import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
+import { captureSourceSentinel } from "./disposable-target.js";
+import { createReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
+import { closeReadinessExecutionV1, createReadinessNotAssessedReceipt, createReadinessReceiptContext } from "./audit-readiness-receipts.js";
+import { assembleReadinessDelivery, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
+import { applyBaseline } from "./audit-diff.js";
 
 const META: ReportMeta = {
   client: "Acme", subtitle: "Full audit", date: "2026-07-28", commit: "abc1234", auditor: "Harvey",
@@ -50,18 +58,158 @@ const META: ReportMeta = {
 
 const ENV: EngagementEnv = { connected: false, dynamic: false, llm: false };
 
+async function privateReadinessPdfFixture(testCommand?: string): Promise<ReadinessEvidenceDeliveryV1> {
+  const root = mkdtempSync(join(tmpdir(), "harvey-readiness-pdf-source-"));
+  try {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "private-pdf-fixture", packageManager: "npm@10.9.2", ...(testCommand ? { scripts: { test: testCommand } } : {}) }));
+    writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3,"packages":{}}');
+    const plan = discoverReadinessPlan(root);
+    const binding = bindReadinessPlanV1(plan, await captureSourceSentinel(root));
+    const context = createReadinessReceiptContext(plan, { approvedEnvNames: [], environment: {} });
+    const receipts = plan.stages.map((stage) => createReadinessNotAssessedReceipt(context, stage.id, {
+      reasonCode: "private-pdf-fixture", reason: `PRIVATE_PDF_REASON_${stage.kind}: ${stage.id} was deliberately not executed.`,
+      provenance: [`PRIVATE_PDF_PROVENANCE_${stage.kind}`], falsifier: `PRIVATE_PDF_FALSIFIER_${stage.kind}: supply the authorized receipt.`,
+      assessedAt: "2026-09-26T00:00:00.000Z", blockedByStageIds: stage.prerequisiteStageIds,
+    }));
+    const execution = closeReadinessExecutionV1(context, { binding, receipts, cleanup: { status: "not-required", root: null, reason: "PRIVATE_PDF_CLEANUP: no target process was started by this synthetic fixture." } });
+    const pair = createReadinessArtifactsV1(context, { binding, execution });
+    return assembleReadinessDelivery({ artifacts: { descriptorJson: pair.descriptorJson, executionJson: pair.executionJson }, bindings: { descriptorSha256: pair.descriptorSha256, executionSha256: pair.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256 } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+describe("readiness reaches the shipping HTML/PDF consumer (#1898)", () => {
+  it("checks a reason in its own workspace edge and catches generic replacement and missing rows", async () => {
+    const readiness = await privateReadinessPdfFixture();
+    const html = buildHtml({ meta: META, findings: [], readiness });
+    const edge = [...html.matchAll(/<article data-readiness-population="workspaceStageEdges"[^>]*>[\s\S]*?<\/article>/g)].map((match) => match[0]).find((row) => row.includes("PRIVATE_PDF_REASON_test"))!;
+    expect(edge).toContain("workspace:root / test: Not assessed");
+    expect(edge).toContain("PRIVATE_PDF_FALSIFIER_test");
+    expect(edge).toContain("PRIVATE_PDF_PROVENANCE_test");
+    expect(reconcileReadinessHtml(readiness, html).ok).toBe(true);
+    const dropped = html.replace(edge, "");
+    expect(dropped).toContain("PRIVATE_PDF_REASON_test");
+    expect(reconcileReadinessHtml(readiness, dropped).ok).toBe(false);
+    const generic = html.replace(edge, edge.replace(/PRIVATE_PDF_REASON_test[^<]*/, "Not applicable in context."));
+    expect(generic).not.toBe(html);
+    expect(reconcileReadinessHtml(readiness, generic).ok).toBe(false);
+  });
+
+  it.skipIf(process.env.HARVEY_READINESS_RENDER_PDF_TESTS !== "1")("plain Node writes the exact HTML and PDF with readiness comparison, real reasons and visible regions", async () => {
+    const previous = await privateReadinessPdfFixture();
+    const readiness = await privateReadinessPdfFixture("node private-current-test.cjs");
+    const evidenceRoot = process.env.HARVEY_READINESS_RENDER_EVIDENCE_DIR;
+    const out = mkdtempSync(join(evidenceRoot ?? tmpdir(), "readiness-native-render-"));
+    try {
+      const context = (revision: string) => ({ engagementId: revision, kind: "client-audit" as const, target: { id: "private-pdf-target", revision }, producerVersions: { scanner: "1" }, schemaVersion: "1", assessedScope: ["source"], scopeComplete: true });
+      const input = applyBaseline({ meta: { ...META, client: "PRIVATE SYNTHETIC READINESS FIXTURE" }, findings: [], readiness, auditContext: context("current") }, { meta: META, findings: [], readiness: previous, auditContext: context("prior") }, "PRIVATE_PDF_PRIOR.json");
+      const inputPath = join(out, "findings.json");
+      writeFileSync(inputPath, JSON.stringify(input, null, 2) + "\n");
+      const argv = [fileURLToPath(new URL("../report-template/render.mjs", import.meta.url)), inputPath, out];
+      const result = spawnSync(process.execPath, argv, { encoding: "utf8", timeout: 15_000 });
+      writeFileSync(join(out, "renderer.stdout.log"), result.stdout ?? "");
+      writeFileSync(join(out, "renderer.stderr.log"), result.stderr ?? "");
+      writeFileSync(join(out, "renderer.invocation.json"), JSON.stringify({ argv: [process.execPath, ...argv], status: result.status, signal: result.signal, error: result.error?.message }, null, 2) + "\n");
+      expect(result.status, result.stderr || result.error?.message).toBe(0);
+      const html = readFileSync(join(out, "report.html"), "utf8");
+      expect(html).toBe(buildHtml(input));
+      expect(reconcileReadinessHtml(readiness, html).ok).toBe(true);
+      expect(JSON.parse(readFileSync(join(out, "findings.report.json"), "utf8")).readiness).toEqual(readiness);
+      expect(JSON.parse(readFileSync(join(out, "findings.report.json"), "utf8")).readinessDiff).toEqual(input.readinessDiff);
+      expect(reconcileReadinessDiffHtml(input.readinessDiff, readiness, html).ok).toBe(true);
+      const extracted = spawnSync("pdftotext", ["-layout", join(out, "report.pdf"), join(out, "report.txt")], { encoding: "utf8", timeout: 5_000 });
+      expect(extracted.status, extracted.stderr || extracted.error?.message).toBe(0);
+      const pdfText = readFileSync(join(out, "report.txt"), "utf8");
+      const compact = (value: string) => value.replace(/\s+/g, "");
+      for (const receipt of readiness.execution.stages) {
+        if (receipt.status === "passed") throw new Error("synthetic fixture did not execute target work");
+        for (const text of [receipt.diagnostic.reason, receipt.diagnostic.falsifier, ...receipt.diagnostic.provenance]) expect(compact(pdfText)).toContain(compact(text));
+      }
+      expect(pdfText).toContain("PRIVATE_PDF_CLEANUP");
+      expect(pdfText).toContain("Audit Readiness comparison");
+      expect(pdfText).toContain("PRIVATE_PDF_PRIOR.json");
+      expect(compact(pdfText)).toContain(compact(input.readinessDiff!.continuity.reason));
+      expect(compact(pdfText)).toContain(compact("not quality gain or remediation"));
+      for (const carrier of [previous, readiness]) for (const pin of Object.values(carrier.bindings)) expect(compact(pdfText)).toContain(pin);
+      for (const row of input.readinessDiff!.entries) {
+        const heading = `${row.population === "workspaces" ? "Workspace" : "Stage"}: ${row.id} — ${row.status}`;
+        expect(compact(pdfText)).toContain(compact(heading));
+        expect(compact(pdfText)).toContain(compact(row.reason));
+        for (const pin of [row.previousConfigurationSha256, row.currentConfigurationSha256]) if (pin) expect(compact(pdfText)).toContain(pin);
+      }
+      const pages = pdfText.split("\f");
+      const pageNumber = pages.findIndex((page) => page.includes("PRIVATE_PDF_REASON_test") && page.includes("workspace:root / test: Not assessed")) + 1;
+      expect(pageNumber).toBeGreaterThan(0);
+      const rendered = spawnSync("pdftoppm", ["-f", String(pageNumber), "-l", String(pageNumber), "-singlefile", "-scale-to", "1400", "-png", join(out, "report.pdf"), join(out, "readiness-pdf-region")], { encoding: "utf8", timeout: 5_000 });
+      expect(rendered.status, rendered.stderr || rendered.error?.message).toBe(0);
+      expect(readFileSync(join(out, "readiness-pdf-region.png")).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      const comparisonPage = pages.findIndex((page) => page.includes("Stage: stage:workspace:root:test — changed")) + 1;
+      expect(comparisonPage).toBeGreaterThan(0);
+      const comparisonImage = spawnSync("pdftoppm", ["-f", String(comparisonPage), "-l", String(comparisonPage), "-singlefile", "-scale-to", "1400", "-png", join(out, "report.pdf"), join(out, "readiness-diff-pdf-region")], { encoding: "utf8", timeout: 5_000 });
+      expect(comparisonImage.status, comparisonImage.stderr || comparisonImage.error?.message).toBe(0);
+      expect(readFileSync(join(out, "readiness-diff-pdf-region.png")).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+
+      const { chromium } = await import("playwright");
+      const browser = await chromium.launch();
+      try {
+        const context = await browser.newContext({ javaScriptEnabled: false, offline: true, serviceWorkers: "block", viewport: { width: 880, height: 1100 } });
+        await context.route("**/*", (route) => route.abort());
+        const page = await context.newPage();
+        await page.setContent(html, { waitUntil: "load" });
+        const region = page.locator('[data-readiness-population="workspaceStageEdges"]').filter({ hasText: "PRIVATE_PDF_REASON_test" });
+        expect(await region.count()).toBe(1);
+        expect(await region.isVisible()).toBe(true);
+        const bounds = await region.boundingBox();
+        expect(bounds).not.toBeNull();
+        expect(bounds!.x).toBeGreaterThanOrEqual(0);
+        expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(880);
+        const text = await region.innerText();
+        expect(text).toContain("workspace:root / test: Not assessed");
+        expect(text).toContain("PRIVATE_PDF_REASON_test");
+        expect(text).toContain("PRIVATE_PDF_FALSIFIER_test");
+        await region.screenshot({ path: join(out, "readiness-html-region.png") });
+        const comparisonRegion = page.locator('[data-readiness-diff-id="stage:workspace:root:test"]');
+        expect(await comparisonRegion.count()).toBe(1);
+        expect(await comparisonRegion.isVisible()).toBe(true);
+        const comparisonBounds = await comparisonRegion.boundingBox();
+        expect(comparisonBounds).not.toBeNull();
+        expect(comparisonBounds!.x).toBeGreaterThanOrEqual(0);
+        expect(comparisonBounds!.x + comparisonBounds!.width).toBeLessThanOrEqual(880);
+        const comparisonText = await comparisonRegion.innerText();
+        expect(comparisonText).toContain("Stage: stage:workspace:root:test — changed");
+        expect(comparisonText).toContain("configuration Drift");
+        expect(comparisonText).toContain("outcome Drift");
+        const comparisonRow = input.readinessDiff!.entries.find((row) => row.id === "stage:workspace:root:test")!;
+        expect(comparisonText).toContain(comparisonRow.reason);
+        expect(comparisonText).toContain(comparisonRow.previousConfigurationSha256);
+        expect(comparisonText).toContain(comparisonRow.currentConfigurationSha256);
+        await comparisonRegion.screenshot({ path: join(out, "readiness-diff-html-region.png") });
+      } finally { await browser.close(); }
+    } finally { if (!evidenceRoot) rmSync(out, { recursive: true, force: true }); }
+  });
+});
+
 // #1555 — the ledger is produced by the REAL ten-module orchestrator, not hand-written, for the same
 // reason the N/A rows below are: a hand-typed `detail` proves the renderer copies a string I chose,
 // while the thing that actually went missing was a string M1's own probe writes. The context drives
 // M1 down its semantic-pass branch with no hotspot focus recorded, which is the shape #1553 made
 // ordinary — `partial`, carrying BOTH the #502 warning in `detail` and the un-run tiers in `reason`.
+const mechanicalFixtureOutput = JSON.stringify({
+  m1SourcePopulation: {
+    schema: 1, namespace: "mechanical-context/target-relative-posix-paths/v1",
+    admitted: { files: 400, pathsSha256: createHash("sha256").update(JSON.stringify(Array.from({ length: 400 }, (_, i) => `src/${i}.ts`))).digest("hex") },
+    productJsTs: { files: 400, pathsSha256: createHash("sha256").update(JSON.stringify(Array.from({ length: 400 }, (_, i) => `src/${i}.ts`))).digest("hex") },
+    provenance: "Explicit fixture receipt for admitted product source; command execution is doubled.",
+    falsifier: "Run quick-scan on the fixture target and compare its admitted product population.",
+  },
+});
+
 const NOW = Date.parse("2026-07-30T12:00:00Z");
 const LEDGER_CTX: RunContext = {
   targetDir: "/target",
   env: { connected: false, dynamic: false, llm: false },
   exec: async (_command, argv) => ({
     ok: true,
-    output: argv.join(" ").includes("quick-scan") ? "  4,778 lines of application code across 400 file(s)\n  Band: Small" : "",
+    output: argv.join(" ").includes("quick-scan") ? mechanicalFixtureOutput : "",
     stderr: "",
   }),
   exists: () => true,

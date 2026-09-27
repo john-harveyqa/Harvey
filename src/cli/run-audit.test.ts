@@ -15,21 +15,26 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { AUDIT_MODULES } from "../audit-coverage.js";
 import { discoverReadinessPlan, type ReadinessPlanV1 } from "../audit-readiness.js";
 import { bindReadinessPlanV1 } from "../audit-readiness-authority.js";
 import { parseReadinessArtifactsV1 } from "../audit-readiness-artifacts.js";
+import { validateReadinessDeliveryV1 } from "../audit-readiness-delivery.js";
 import { captureSourceSentinel } from "../disposable-target.js";
 import { createReadinessReceiptContext, validateReadinessExecutionV1, type ReadinessExecutionV1 } from "../audit-readiness-receipts.js";
 import { createAuditReplayBinding, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
 import type { ReadinessContainmentConfig } from "../readiness-process-containment.js";
+import { loadValidatedSemgrepRegistryInput, loadValidatedSemgrepRegistryReceipt } from "../semgrep-registry-input.js";
+import { semgrepPackReceipt } from "../corpus-mechanical-readiness.js";
+import { REGISTRY_PACKS, registryPackIdentity } from "../scan/semgrep.js";
 
 const readinessContainment: ReadinessContainmentConfig | undefined = process.env.HARVEY_READINESS_DOCKER_SOCKET && process.env.HARVEY_READINESS_DOCKER_IMAGE ? {
   kind: "docker-local", socketPath: process.env.HARVEY_READINESS_DOCKER_SOCKET, imageId: process.env.HARVEY_READINESS_DOCKER_IMAGE,
@@ -44,6 +49,36 @@ const m1470Meta: ReportMeta = {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "run-audit.ts");
+
+const REGISTRY_CANARY = "Frozen audit CLI registry canary";
+let registryRoot: string;
+let frozenRegistryDir: string;
+let frozenRegistryIdentity: string;
+
+function restoreRegistryFixture(directory: string, canary = REGISTRY_CANARY): string {
+  const original = loadValidatedSemgrepRegistryReceipt(join(REPO_ROOT, "src", "scan", "__fixtures__", "dry-run-semgrep-registry-receipt.json"));
+  const bodies = original.receipt.files.map((file, ordinal) => {
+    let body = Buffer.from(file.bodyBase64, "base64").toString("utf8");
+    if (ordinal === 0) {
+      const config = parseYaml(body) as { rules: unknown[] };
+      config.rules.push({ id: "harvey-test-frozen-audit-cli", languages: ["typescript"], message: canary, severity: "WARNING", pattern: "<img ... />" });
+      body = stringifyYaml(config);
+    }
+    return { pack: REGISTRY_PACKS[ordinal]!, body };
+  });
+  const identity = registryPackIdentity(bodies);
+  const packDir = join(directory, "registry-packs", identity);
+  mkdirSync(packDir, { recursive: true });
+  const files = bodies.map(({ body }, ordinal) => {
+    const file = join(packDir, original.receipt.files[ordinal]!.name);
+    writeFileSync(file, body, { flag: "wx" });
+    return file;
+  });
+  writeFileSync(join(directory, "registry-packs", "current.json"), JSON.stringify({ schema: 1, identity }));
+  writeFileSync(join(directory, "receipt.json"), JSON.stringify(semgrepPackReceipt(files, identity)));
+  expect(loadValidatedSemgrepRegistryInput(directory).identity).toBe(identity);
+  return identity;
+}
 
 let scratch: string;
 let sarifOnly: { runs: { results: unknown[]; properties: { harveyAuditContext?: FindingsDocument["auditContext"] } }[] };
@@ -73,6 +108,15 @@ function buildMonorepo(root: string): void {
 const CHILD_TIMEOUT_MS = 120_000;
 const CASE_TIMEOUT_MS = CHILD_TIMEOUT_MS + 30_000;
 const OUTPUT_TAIL_LENGTH = 128 * 1024;
+
+// Compare real audit behavior against one complete input. A real-engine canary proves the pin
+// reached M1 rather than merely making two unbound live downloads happen to agree.
+beforeAll(() => {
+  registryRoot = mkdtempSync(join(tmpdir(), "harvey-audit-registry-test-"));
+  frozenRegistryDir = join(registryRoot, "snapshot-a");
+  frozenRegistryIdentity = restoreRegistryFixture(frozenRegistryDir);
+}, CASE_TIMEOUT_MS);
+afterAll(() => { if (registryRoot) rmSync(registryRoot, { recursive: true, force: true }); });
 
 type ChildResult = { code: number; out: string };
 
@@ -122,7 +166,8 @@ function startChild(command: string, args: string[], env: Record<string, string>
 
 async function runCapturing(args: string[], env: Record<string, string> = {}): Promise<ChildResult> {
   const started = performance.now();
-  const result = await startChild("node_modules/.bin/tsx", [CLI, ...args], env).completion;
+  const pinnedArgs = args.includes("--assemble") ? args : [...args, "--semgrep-registry-dir", frozenRegistryDir];
+  const result = await startChild("node_modules/.bin/tsx", [CLI, ...pinnedArgs], env).completion;
   console.info(`run-audit ${args.filter((arg) => arg.startsWith("--")).join(" ")}: exit ${result.code} in ${Math.round(performance.now() - started)}ms`);
   return result;
 }
@@ -171,6 +216,41 @@ describe("run-audit child lifecycle", () => {
   });
 });
 
+describe("frozen Semgrep registry CLI admission", () => {
+  it.each(["run-audit", "quick-scan"] as const)("%s rejects missing, nonexistent and corrupt requested snapshots before exporting", async (entry) => {
+    const target = join(registryRoot, "admission-target");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "package.json"), '{"name":"admission","private":true}\n');
+    const corrupt = join(registryRoot, `corrupt-${entry}`);
+    cpSync(frozenRegistryDir, corrupt, { recursive: true });
+    writeFileSync(join(corrupt, "receipt.json"), "not a receipt\n");
+    for (const value of [undefined, join(registryRoot, "missing"), corrupt]) {
+      const out = join(registryRoot, `refused-${entry}-${value === undefined ? "empty" : value === corrupt ? "corrupt" : "missing"}.json`);
+      const targetArgs = entry === "run-audit" ? [target] : ["--dir", target];
+      const option = value === undefined ? ["--semgrep-registry-dir"] : ["--semgrep-registry-dir", value];
+      const result = await startChild("node_modules/.bin/tsx", [join(REPO_ROOT, "src", "cli", `${entry}.ts`), ...targetArgs, "--findings-out", out, ...option]).completion;
+      expect(result.code).not.toBe(0);
+      expect(result.out).toMatch(/semgrep|registry|snapshot/i);
+      expect(existsSync(out)).toBe(false);
+    }
+  }, CASE_TIMEOUT_MS);
+
+  it("quick-scan rejects an independently valid A-to-B substitution and an identity without its directory", async () => {
+    const directoryB = join(registryRoot, "snapshot-b");
+    const identityB = restoreRegistryFixture(directoryB, "Different frozen audit CLI registry canary");
+    expect(identityB).not.toBe(frozenRegistryIdentity);
+    const target = join(registryRoot, "identity-target");
+    mkdirSync(target); writeFileSync(join(target, "application.ts"), "export const value = 1;\n");
+    for (const directory of [undefined, directoryB]) {
+      const out = join(registryRoot, directory ? "substituted.json" : "unbound.json");
+      const result = await startChild("node_modules/.bin/tsx", [join(REPO_ROOT, "src", "cli", "quick-scan.ts"), "--dir", target, "--findings-out", out, ...(directory ? ["--semgrep-registry-dir", directory] : []), "--semgrep-registry-identity", frozenRegistryIdentity]).completion;
+      expect(result.code).not.toBe(0);
+      expect(result.out).toMatch(/identity|semgrep-registry-dir/i);
+      expect(existsSync(out)).toBe(false);
+    }
+  }, CASE_TIMEOUT_MS);
+});
+
 describe("run-audit CLI export capture", () => {
   beforeAll(() => {
     scratch = mkdtempSync(join(tmpdir(), "harvey-run-audit-test-"));
@@ -188,6 +268,11 @@ describe("run-audit CLI export capture", () => {
   }, CASE_TIMEOUT_MS);
 
   afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+  it("executes the supplied complete registry through M1 in both export paths", () => {
+    expect(engagement.findings.some((finding) => finding.evidence === REGISTRY_CANARY)).toBe(true);
+    expect(sarifOnly.runs[0]!.results.some((result) => (result as { message: { text: string } }).message.text.includes(REGISTRY_CANARY))).toBe(true);
+  });
 
   it("--sarif-out alone exports the same result count as a --findings-out run (#1061)", () => {
     expect(engagement.findings.length).toBeGreaterThan(0); // sanity: the fixture DOES produce findings
@@ -353,6 +438,14 @@ describe("run-audit CLI export capture", () => {
     expect(auditedApps).toEqual(readinessPlan.workspaceInventory.applicationWorkspaceIds);
     expect(readinessEngagement.coverage).toEqual(engagement.coverage);
     expect(readinessEngagement.findings).toEqual(engagement.findings);
+    const delivered = validateReadinessDeliveryV1(readinessEngagement.readiness);
+    expect(delivered.state).toBe("available");
+    if (delivered.state !== "available") throw new Error("Missing plan-only readiness delivery");
+    expect(delivered.unitsExamined).toMatchObject({ workspaces: 3, uniqueStages: 16, workspaceStageEdges: 18, receiptOccurrences: 16, processReceipts: 0, notRunReceipts: 16 });
+    expect(delivered.execution.stages.every((stage) => stage.status === "not-assessed" && stage.diagnostic.reasonCode === "execution-not-requested")).toBe(true);
+    expect(delivered.execution.cleanup).toMatchObject({ status: "not-required", root: null });
+    expect(delivered.descriptor.workspaces.map((row) => row.id).sort()).toEqual(readinessPlan.workspaces.map((row) => row.id).sort());
+    expect(delivered.conservation.ok).toBe(true);
   }, CASE_TIMEOUT_MS);
 });
 
@@ -418,7 +511,55 @@ else {
     expect(new Set(baseline.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
     expect(baseline.findings.length).toBeGreaterThan(0);
     expect(baseline.conservation?.ok).toBe(true);
+    expect(validateReadinessDeliveryV1(baseline.readiness)).toMatchObject({ state: "not-assessed", reasonCode: "not-requested" });
+    expect(baseline.readiness).not.toHaveProperty("execution");
+    expect(baseline.readiness).not.toHaveProperty("unitsExamined");
     expect(await captureSourceSentinel(target)).toEqual(source);
+  }, CASE_TIMEOUT_MS);
+
+  it.skipIf(!readinessContainment)("readiness-only installation stays contained and never grants M8 source installation", async () => {
+    const out = join(root, "readiness-only-install.json");
+    const bundle = join(root, "readiness-only-retained");
+    const receiptPath = join(root, "readiness-only-execution.json");
+    const argv = [target, "--readiness-allow-target-install", "--findings-out", out,
+      "--retain-artifacts", bundle, "--readiness-execute-out", receiptPath,
+      "--readiness-authorizations", authority];
+    const result = await runCapturing(argv, environment("success"));
+    const evidenceRoot = process.env.HARVEY_READINESS_INSTALL_SCOPE_EVIDENCE_DIR;
+    if (evidenceRoot) {
+      // Preserve original carrier, paired artifacts and M8 command receipts before
+      // fixture cleanup, including refusals in physical failing-direction runs.
+      const evidence = mkdtempSync(join(evidenceRoot, "install-scope-"));
+      cpSync(root, join(evidence, "fixture"), { recursive: true });
+      writeFileSync(join(evidence, "producer.json"), JSON.stringify({
+        argv, code: result.code, output: result.out, sourceBefore: source,
+        sourceAfter: await captureSourceSentinel(target),
+      }, null, 2));
+    }
+    expect(result.code, result.out).toBe(0);
+    const document = JSON.parse(readFileSync(out, "utf8")) as FindingsDocument;
+    const delivery = validateReadinessDeliveryV1(document.readiness);
+    if (delivery.state !== "available") throw new Error("Missing actual readiness carrier");
+    const install = delivery.execution.stages.find((row) => row.kind === "install");
+    expect(install).toMatchObject({ status: "passed", execution: { kind: "process", process: { succeeded: true, containment: { kind: "docker-pid-namespace", namespace: "terminated", targetWork: "begun", cleanup: "removed" } } } });
+    const manifest = JSON.parse(readFileSync(join(bundle, "audit-replay.json"), "utf8"));
+    expect(manifest.binding.effectiveConfig).toMatchObject({ allowTargetInstall: false, readinessAllowTargetInstall: true });
+    const commands: { command: { argv: string[] } }[] = [];
+    for (const ref of manifest.receipts as { path: string }[]) {
+      const retained = JSON.parse(readFileSync(join(bundle, ref.path), "utf8"));
+      if (retained.scope.module !== "M8") continue;
+      for (const raw of retained.rawArtifacts as { path: string }[]) {
+        const owning = JSON.parse(readFileSync(join(bundle, raw.path), "utf8"));
+        if (Array.isArray(owning.commandExecutionReceipts)) commands.push(...owning.commandExecutionReceipts);
+      }
+    }
+    const mutationInvocations = commands.filter((row) => row.command.argv.includes("mutation-scan"));
+    expect(mutationInvocations.length).toBeGreaterThan(0);
+    expect(mutationInvocations.every((row) => !row.command.argv.includes("--install"))).toBe(true);
+    expect(document.conservation?.ok).toBe(true);
+    expect(new Set(document.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
+    expect(await captureSourceSentinel(target)).toEqual(source);
+    expect(existsSync(join(target, "install.marker"))).toBe(false);
   }, CASE_TIMEOUT_MS);
 
   it.skipIf(!readinessContainment).each(["success", "failed"])("preserves every module after %s readiness and delivers bounded independent receipts", async (mode) => {
@@ -443,6 +584,13 @@ else {
     expect(engagement.findings).toEqual(baseline.findings);
     expect(engagement.conservation).toEqual(baseline.conservation);
     expect(engagement.auditContext?.provenance?.moduleObservations).toEqual(baseline.auditContext?.provenance?.moduleObservations);
+    const delivered = validateReadinessDeliveryV1(engagement.readiness);
+    expect(delivered.state).toBe("available");
+    if (delivered.state !== "available") throw new Error("Missing executed readiness delivery");
+    expect(delivered.artifacts.executionJson).toBe(bytes);
+    expect(delivered.execution).toEqual(execution);
+    expect(delivered.unitsExamined.receiptOccurrences).toBe(plan.stages.length);
+    expect(result.out).toContain("READINESS LEDGER PASS");
     expect(execution.stages.map((stage) => stage.stageId).sort()).toEqual(plan.stages.map((stage) => stage.id).sort());
     expect(execution.cleanup).toMatchObject({ status: "passed", removal: { status: "removed" }, source: { status: "passed" } });
     expect(bytes).not.toContain(environment(mode).READINESS_TOKEN);
@@ -495,6 +643,15 @@ else {
       const engagement = JSON.parse(readFileSync(findingsPath, "utf8")) as FindingsDocument;
       expect(new Set(engagement.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
       expect(engagement.conservation?.ok).toBe(true);
+      const delivered = validateReadinessDeliveryV1(engagement.readiness);
+      expect(delivered.state).toBe("available");
+      if (delivered.state !== "available") throw new Error("Missing safely redacted readiness delivery");
+      expect(delivered.artifacts).toEqual({ descriptorJson, executionJson });
+      expect(delivered.execution).toEqual(artifacts.execution);
+      expect(delivered.bindings).toMatchObject({ originalPlanSha256: binding.planSha256, sourceContentSha256: before.contentSha256 });
+      expect(delivered.rawPlanExport).toMatchObject({ status: "withheld", reasonCode: "approved-value-in-plan", falsifier: expect.any(String) });
+      expect(JSON.stringify(delivered)).not.toContain(canary);
+      expect(result.out).toContain("READINESS LEDGER PASS");
       expect(await captureSourceSentinel(target)).toEqual(before);
     } finally {
       writeFileSync(manifestPath, originalManifest);
@@ -533,6 +690,12 @@ else {
     const engagement = JSON.parse(readFileSync(findingsPath, "utf8")) as FindingsDocument;
     expect(new Set(engagement.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
     expect(engagement.conservation?.ok).toBe(true);
+    const delivered = validateReadinessDeliveryV1(engagement.readiness);
+    expect(delivered.state).toBe("available");
+    if (delivered.state !== "available") throw new Error("Missing setup-failure readiness delivery");
+    expect(delivered.artifacts).toEqual({ descriptorJson, executionJson });
+    expect(delivered.execution).toEqual(artifacts.execution);
+    expect(delivered.execution.stages.every((row) => row.status === "not-assessed" && row.diagnostic.reasonCode === "execution-configuration-invalid")).toBe(true);
   }, CASE_TIMEOUT_MS);
 
   it("redacts an approved value from a readiness export write failure", async () => {
@@ -558,6 +721,7 @@ else {
     const engagement = JSON.parse(readFileSync(findingsPath, "utf8")) as FindingsDocument;
     expect(new Set(engagement.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
     expect(engagement.conservation?.ok).toBe(true);
+    expect(engagement.readiness?.state).toBe("available");
   }, CASE_TIMEOUT_MS);
 
   it("reads the authorization file once before discovery", async () => {
@@ -604,6 +768,7 @@ else {
     const engagement = JSON.parse(readFileSync(findingsPath, "utf8")) as FindingsDocument;
     expect(new Set(engagement.coverage?.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
     expect(engagement.conservation?.ok).toBe(true);
+    expect(validateReadinessDeliveryV1(engagement.readiness)).toMatchObject({ state: "not-assessed", reasonCode: "execution-evidence-unavailable" });
     expect(await captureSourceSentinel(isolated)).toEqual(before);
   }, CASE_TIMEOUT_MS);
 

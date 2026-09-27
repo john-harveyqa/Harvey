@@ -4,6 +4,212 @@ import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { assessmentFor, contentIdentity } from "../report-template/dispositions.mjs";
 import type { AuditContext, BaselineSummary, Finding, FindingsDocument, IdentityMigration } from "./findings.js";
+import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryV1, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
+import type { StageReceiptV1 } from "./audit-readiness-receipts.js";
+import { assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+
+type ReadinessDrift = "changed" | "unchanged" | "not-comparable" | "unknown";
+export interface ReadinessDiffEntry {
+  population: "workspaces" | "stages";
+  /** The upstream workspace/stage identity, never an array offset or displayed command. */
+  id: string;
+  status: "new" | "unchanged" | "changed" | "resolved" | "unknown";
+  presence: { previous: boolean | null; current: boolean | null };
+  configurationDrift: ReadinessDrift;
+  outcomeDrift: ReadinessDrift;
+  /** A fresh timestamp/log/receipt may change without changing configuration or outcome. */
+  receiptChanged: boolean | null;
+  previousStatus: StageReceiptV1["status"] | null;
+  currentStatus: StageReceiptV1["status"] | null;
+  previousConfigurationSha256: string | null;
+  currentConfigurationSha256: string | null;
+  qualityChange: "not-inferred";
+  reason: string;
+}
+
+export interface ReadinessDiff {
+  schemaVersion: 1;
+  kind: "harvey-audit-readiness-diff";
+  status: "compared" | "unknown";
+  previous: ReadinessDiffEvidence;
+  current: ReadinessDiffEvidence;
+  /** Retained prior population permits downstream recomputation; it grants no authority. */
+  previousDelivery: ReadinessDeliveryV1;
+  continuity: ReadinessTargetContinuity;
+  executionOutcomeDrift: ReadinessDrift;
+  entries: ReadinessDiffEntry[];
+  interpretation: {
+    identityScope: "upstream-workspace-and-stage-ids";
+    targetContinuity: ReadinessTargetContinuity["status"];
+    qualityChange: "not-inferred";
+    resolved: "evidence-no-longer-in-current-plan";
+    unknown: "evidence-unavailable-or-target-continuity-not-established";
+  };
+}
+
+export interface ReadinessTargetContinuity {
+  status: "caller-supplied" | "not-established";
+  reason: string;
+  provenance: string[];
+}
+
+function validateReadinessContinuity(value: unknown): ReadinessTargetContinuity {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid readiness diff continuity");
+  const row = value as Record<string, unknown>;
+  if (Object.keys(row).length !== 3 || !["status", "reason", "provenance"].every((key) => Object.hasOwn(row, key))
+    || !["caller-supplied", "not-established"].includes(String(row.status))
+    || typeof row.reason !== "string" || !row.reason.trim()
+    || !Array.isArray(row.provenance) || row.provenance.length === 0 || row.provenance.some((item) => typeof item !== "string" || !item.trim())) throw new Error("Invalid readiness diff continuity");
+  return { status: row.status as ReadinessTargetContinuity["status"], reason: row.reason, provenance: [...row.provenance] as string[] };
+}
+
+type ReadinessDiffEvidence =
+  | { state: "available"; status: ReadinessEvidenceDeliveryV1["status"]; cleanupStatus: ReadinessEvidenceDeliveryV1["execution"]["cleanup"]["status"]; sourceContentSha256: string; originalPlanSha256: string; descriptorSha256: string; executionSha256: string }
+  | Pick<Extract<ReadinessDeliveryV1, { state: "not-assessed" }>, "state" | "reasonCode" | "reason" | "provenance" | "falsifier">;
+
+function readinessEvidence(delivery: ReadinessDeliveryV1): ReadinessDiffEvidence {
+  if (delivery.state === "available") return {
+    state: "available", status: delivery.status, cleanupStatus: delivery.execution.cleanup.status, sourceContentSha256: delivery.bindings.sourceContentSha256,
+    originalPlanSha256: delivery.bindings.originalPlanSha256,
+    descriptorSha256: delivery.bindings.descriptorSha256, executionSha256: delivery.bindings.executionSha256,
+  };
+  return { state: delivery.state, reasonCode: delivery.reasonCode, reason: delivery.reason, provenance: [...delivery.provenance], falsifier: delivery.falsifier };
+}
+
+function readinessComparable(value: unknown): string {
+  function canonical(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b, "en")).map(([key, nested]) => [key, canonical(nested)]));
+    return value;
+  }
+  return JSON.stringify(canonical(value));
+}
+
+function readinessOutcome(receipt: StageReceiptV1): unknown {
+  const execution = receipt.execution;
+  return {
+    status: receipt.status, executionKind: execution.kind,
+    environment: receipt.environment,
+    diagnostic: receipt.status === "passed" ? null : receipt.diagnostic,
+    blockedByStageIds: receipt.status === "not-assessed" ? [...receipt.blockedByStageIds].sort() : [],
+    ...(execution.kind === "install-lifecycle" ? { fulfilledByStageId: execution.fulfilledByStageId } : {}),
+    ...(execution.kind === "process" ? {
+      processState: execution.process.state, succeeded: execution.process.succeeded,
+      exit: execution.process.exit && { code: execution.process.exit.code, signal: execution.process.exit.signal },
+      close: execution.process.close && { code: execution.process.close.code, signal: execution.process.close.signal },
+      errors: execution.process.errors,
+      termination: { reason: execution.process.termination.reason, tree: execution.process.termination.tree, stdioForcedClosed: execution.process.termination.stdioForcedClosed },
+      streams: [execution.process.stdout, execution.process.stderr].map(({ complete, truncated, redactionTruncated }) => ({ complete, truncated, redactionTruncated })),
+    } : {}),
+  };
+}
+
+function readinessExecutionOutcome(delivery: ReadinessEvidenceDeliveryV1): unknown {
+  const cleanup = delivery.execution.cleanup;
+  return {
+    status: delivery.status,
+    cleanup: "removal" in cleanup ? {
+      status: cleanup.status, removal: cleanup.removal,
+      source: cleanup.source.status === "passed" ? { status: "passed" } : { status: cleanup.source.status, reasonCode: cleanup.source.reasonCode, reason: cleanup.source.reason, falsifier: cleanup.source.falsifier },
+    } : cleanup.status === "not-required" ? { status: cleanup.status, reason: cleanup.reason }
+      : { status: cleanup.status, reasonCode: cleanup.reasonCode, reason: cleanup.reason, falsifier: cleanup.falsifier },
+  };
+}
+
+interface ReadinessComparisonUnit {
+  configuration: unknown;
+  outcome: unknown;
+  receipt: unknown;
+  status: StageReceiptV1["status"] | null;
+  configurationSha256: string | null;
+}
+
+function readinessComparisonUnits(delivery: ReadinessEvidenceDeliveryV1): Record<ReadinessDiffEntry["population"], Map<string, ReadinessComparisonUnit>> {
+  const receipts = new Map(delivery.execution.stages.map((row) => [row.stageId, row]));
+  const stages = new Map<string, ReadinessComparisonUnit>();
+  for (const stage of delivery.descriptor.stages) {
+    const receipt = receipts.get(stage.id)!;
+    const toolchain = receipt.toolchain;
+    stages.set(stage.id, {
+      configuration: {
+        configurationSha256: stage.configurationSha256,
+        assessment: stage.assessment, safety: stage.safety,
+        command: stage.assessment === "planned" ? stage.command : null,
+        prerequisiteStageIds: [...stage.prerequisiteStageIds].sort(), requiredEnvNames: [...stage.requiredEnvNames].sort(),
+        toolchain: toolchain && { controller: toolchain.controller, requestedVersion: toolchain.requestedVersion, observedVersion: toolchain.observedVersion },
+      },
+      outcome: readinessOutcome(receipt), receipt,
+      status: receipt.status, configurationSha256: stage.configurationSha256,
+    });
+  }
+  const workspaces = new Map<string, ReadinessComparisonUnit>();
+  for (const workspace of delivery.descriptor.workspaces) {
+    const stageIds = [...workspace.stageIds].sort();
+    workspaces.set(workspace.id, {
+      configuration: { dir: workspace.dir, manifestPath: workspace.manifestPath, installStageId: workspace.installStageId, stageIds, stages: stageIds.map((id) => [id, stages.get(id)!.configuration]) },
+      outcome: stageIds.map((id) => [id, stages.get(id)!.outcome]),
+      receipt: stageIds.map((id) => [id, stages.get(id)!.receipt]),
+      // Upstream has stage outcomes; it does not issue an aggregate workspace pass.
+      status: null, configurationSha256: null,
+    });
+  }
+  return { workspaces, stages };
+}
+
+/** Compare complete upstream populations. A disappearance is evidence removal, never remediation. */
+export function diffReadiness(previousInput: ReadinessDeliveryV1 | undefined, currentInput: ReadinessDeliveryV1 | undefined, continuityInput: ReadinessTargetContinuity = { status: "caller-supplied", reason: "The caller requested comparison of these retained evidence populations. Target continuity is a caller declaration, not authenticated execution.", provenance: ["diffReadiness inputs"] }): ReadinessDiff {
+  const continuity = validateReadinessContinuity(continuityInput);
+  const read = (input: ReadinessDeliveryV1 | undefined) => input === undefined ? createReadinessDisclosureV1("legacy-evidence-unavailable") : validateReadinessDeliveryV1(input);
+  const previous = read(previousInput);
+  const current = read(currentInput);
+  const available = previous.state === "available" && current.state === "available" && continuity.status === "caller-supplied";
+  const empty = () => ({ workspaces: new Map<string, ReadinessComparisonUnit>(), stages: new Map<string, ReadinessComparisonUnit>() });
+  const before = previous.state === "available" ? readinessComparisonUnits(previous) : empty();
+  const after = current.state === "available" ? readinessComparisonUnits(current) : empty();
+  const entries: ReadinessDiffEntry[] = [];
+  for (const population of ["workspaces", "stages"] as const) {
+    const ids = [...new Set([...before[population].keys(), ...after[population].keys()])].sort((a, b) => a.localeCompare(b, "en"));
+    for (const id of ids) {
+      const prior = before[population].get(id);
+      const present = after[population].get(id);
+      const drift = (field: "configuration" | "outcome"): ReadinessDrift => !available ? "unknown" : !prior || !present ? "not-comparable" : readinessComparable(prior[field]) === readinessComparable(present[field]) ? "unchanged" : "changed";
+      const configurationDrift = drift("configuration");
+      const outcomeDrift = drift("outcome");
+      const status: ReadinessDiffEntry["status"] = !available ? "unknown" : !prior ? "new" : !present ? "resolved" : configurationDrift === "changed" || outcomeDrift === "changed" ? "changed" : "unchanged";
+      entries.push({
+        population, id, status,
+        presence: { previous: previous.state === "available" ? Boolean(prior) : null, current: current.state === "available" ? Boolean(present) : null },
+        configurationDrift, outcomeDrift,
+        receiptChanged: available && prior && present ? readinessComparable(prior.receipt) !== readinessComparable(present.receipt) : null,
+        previousStatus: prior?.status ?? null, currentStatus: present?.status ?? null,
+        previousConfigurationSha256: prior?.configurationSha256 ?? null, currentConfigurationSha256: present?.configurationSha256 ?? null,
+        qualityChange: "not-inferred",
+        reason: status === "unknown" ? continuity.status === "not-established" ? `Target continuity is not established: ${continuity.reason} Retained populations remain visible; cross-target drift is unknown.` : "A complete readiness population is unavailable on at least one side. Presence, disappearance and outcome change cannot be established."
+          : status === "new" ? "This upstream identity is present only in the current complete readiness population. No quality improvement is inferred."
+            : status === "resolved" ? "This upstream identity is no longer present in the current complete readiness plan. Resolved describes evidence presence only; remediation is not established."
+              : status === "changed" ? `The same upstream identity has ${configurationDrift === "changed" ? "configuration drift" : "unchanged configuration"} and ${outcomeDrift === "changed" ? "outcome drift" : "unchanged outcome"}. No quality improvement is inferred.`
+                : "The upstream identity, configuration and outcome are unchanged. Receipt timing and output evidence remain separately identified.",
+      });
+    }
+  }
+  return {
+    schemaVersion: 1, kind: "harvey-audit-readiness-diff", status: available ? "compared" : "unknown",
+    previous: readinessEvidence(previous), current: readinessEvidence(current), previousDelivery: previous, continuity, entries,
+    executionOutcomeDrift: !available ? "unknown" : readinessComparable(readinessExecutionOutcome(previous)) === readinessComparable(readinessExecutionOutcome(current)) ? "unchanged" : "changed",
+    interpretation: { identityScope: "upstream-workspace-and-stage-ids", targetContinuity: continuity.status, qualityChange: "not-inferred", resolved: "evidence-no-longer-in-current-plan", unknown: "evidence-unavailable-or-target-continuity-not-established" },
+  };
+}
+
+/** Recompute every declaration from the retained prior and the delivered current carrier. */
+export function validateReadinessDiffV1(value: unknown, currentInput: ReadinessDeliveryV1 | undefined): ReadinessDiff {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid readiness diff");
+  const row = value as Record<string, unknown>;
+  if (row.schemaVersion !== 1 || row.kind !== "harvey-audit-readiness-diff" || !Object.hasOwn(row, "previousDelivery")) throw new Error("Unknown or incomplete readiness diff schema");
+  const previous = validateReadinessDeliveryV1(row.previousDelivery);
+  const expected = diffReadiness(previous, currentInput, validateReadinessContinuity(row.continuity));
+  if (readinessComparable(value) !== readinessComparable(expected)) throw new Error("Readiness diff does not match retained prior and delivered current evidence");
+  return expected;
+}
 
 export interface FindingIdentityOptions {
   /** Authoritative root that file locations are relative to. */
@@ -226,6 +432,12 @@ export function semanticFindingIdentity(f: Finding, options: FindingIdentityOpti
 
 export function diffAgainstBaseline(baseline: Finding[], current: Finding[], options: FindingIdentityOptions = {}): BaselineDiff {
   const compatibility = comparisonContext(options);
+  // This is a conservative surface classification, not a candidate identity join. Legacy rows
+  // without a companion also cannot prove that a later source-only audit examined their output.
+  const builtClient = (finding: Finding): boolean => finding.taxonomy === "Client-inlined secret — pattern candidate"
+    || finding.location.startsWith("[built-client-assets] ");
+  const bundleLimitation = "Built-client source, selection and scanner coverage comparability has not been established; unmatched candidates remain unresolved and absence is not remediation.";
+  if ([...baseline, ...current].some(builtClient)) compatibility.limitations.push(bundleLimitation);
   if (options.priorContext && options.currentContext && !options.priorContext.producerAssignments && !options.currentContext.producerAssignments) compatibility.limitations.push("Legacy audit contexts do not bind producer versions to individual assessed scopes; that assignment was not verified.");
   const matched = new Set<number>();
   const indexKeys = (keys: string[]): Map<string, number[]> => {
@@ -260,7 +472,7 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], opt
       return { ...f, baselineStatus: compatibility.kind === "same-run-checkpoint" ? "checkpoint" : "persistent", baselineReason: migration ? `Reviewed identity migration: ${migration.reason} (${migration.reviewedBy}).` : "Matching semantic evidence and normalized location; producer display IDs are not identity." };
     }
     const candidates = priorTaxonomy.get(normalizeTaxonomy(f)) ?? [];
-    const sourceNew = canClaim && eligible(f) && candidates.length === 0;
+    const sourceNew = canClaim && !builtClient(f) && eligible(f) && candidates.length === 0;
     const status = sourceNew ? "new" : compatibility.kind === "same-run-checkpoint" ? "checkpoint" : compatibility.kind === "tool-change" || compatibility.kind === "scope-change" || compatibility.kind === "incompatible" ? compatibility.kind : "unresolved";
     return { ...f, baselineStatus: status, baselineReason: sourceNew ? "Current actionable observation absent from the comparable prior scope." : candidates.length ? "Possible prior identity has changed evidence or location; explicit reviewed migration is required." : compatibility.limitations.join(" "), ...(candidates.length ? { lowConfidenceMatch: baseline[candidates[0]!]!.id } : {}) };
   });
@@ -270,13 +482,13 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], opt
   baseline.forEach((f, i) => {
     if (matched.has(i)) return;
     const ambiguous = currentTaxonomy.has(normalizeTaxonomy(f));
-    if (canClaim && eligible(f) && !ambiguous) resolved.push({ ...f, baselineStatus: "resolved", baselineReason: "Absent from the same complete scope with unchanged producer/schema versions at a later target revision." });
-    else unresolved.push({ ...f, baselineStatus: "unresolved", baselineReason: ambiguous ? "Possible changed identity remains unresolved; absence is not a resolution." : compatibility.limitations.join(" ") });
+    if (canClaim && !builtClient(f) && eligible(f) && !ambiguous) resolved.push({ ...f, baselineStatus: "resolved", baselineReason: "Absent from the same complete scope with unchanged producer/schema versions at a later target revision." });
+    else unresolved.push({ ...f, baselineStatus: "unresolved", baselineReason: builtClient(f) ? bundleLimitation : ambiguous ? "Possible changed identity remains unresolved; absence is not a resolution." : compatibility.limitations.join(" ") });
   });
   const comparison: BaselineDiff["comparison"] = { ...compatibility,
     ...(options.priorContext ? { prior: options.priorContext } : {}), ...(options.currentContext ? { current: options.currentContext } : {}), migrations: validMigrations,
     denominators: { prior: baseline.length, current: current.length, matched: matchCount,
-      comparablePrior: canClaim ? baseline.filter(eligible).length : 0, comparableCurrent: canClaim ? current.filter(eligible).length : 0,
+      comparablePrior: canClaim ? baseline.filter((finding) => eligible(finding) && !builtClient(finding)).length : 0, comparableCurrent: canClaim ? current.filter((finding) => eligible(finding) && !builtClient(finding)).length : 0,
       unresolvedPrior: unresolved.length, unresolvedCurrent: findings.length - matchCount - findings.filter((f) => f.baselineStatus === "new").length },
   };
   if (validMigrations.length !== migrationRows.length) comparison.limitations.push("Invalid or ambiguous migration mappings were not applied; mappings must bind one prior occurrence to one current occurrence with a reviewer and reason.");
@@ -284,9 +496,21 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], opt
 }
 
 export function applyBaseline(doc: FindingsDocument, prior: Finding[] | FindingsDocument, priorLabel?: string, options: FindingIdentityOptions = {}): FindingsDocument {
+  const member = doc.builtBundle === undefined ? undefined : validateReadinessBuiltBundleDocumentV1(doc.builtBundle, doc.readiness);
+  if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, doc.findings, doc.readiness);
+  if (!Array.isArray(prior) && prior.builtBundle !== undefined) reconcileReadinessBuiltBundleFindingsV1(prior.builtBundle, prior.findings, prior.readiness);
   const baselineFindings = Array.isArray(prior) ? prior : prior.findings;
   const diff = diffAgainstBaseline(baselineFindings, doc.findings, { ...options,
     priorContext: options.priorContext ?? (Array.isArray(prior) ? undefined : prior.auditContext), currentContext: options.currentContext ?? doc.auditContext,
     migrations: options.migrations ?? doc.identityMigrations });
-  return { ...doc, findings: diff.findings, baseline: { ...(priorLabel ? { priorLabel } : {}), resolved: diff.resolved, unresolved: diff.unresolved, comparison: diff.comparison, counts: diff.counts } };
+  const readinessDiff = diffReadiness(Array.isArray(prior) ? undefined : prior.readiness, doc.readiness,
+    diff.comparison.kind === "incompatible"
+      ? { status: "not-established", reason: diff.comparison.limitations.join(" "), provenance: ["Baseline auditContext compatibility", ...(priorLabel ? [priorLabel] : [])] }
+      : { status: "caller-supplied", reason: `The baseline auditContext comparison is ${diff.comparison.kind}; readiness drift records configuration and outcomes without quality attribution.`, provenance: ["Baseline auditContext compatibility", ...(priorLabel ? [priorLabel] : [])] });
+  const result: FindingsDocument = { ...doc, findings: diff.findings, readinessDiff, baseline: { ...(priorLabel ? { priorLabel } : {}), resolved: diff.resolved, unresolved: diff.unresolved, comparison: diff.comparison, counts: diff.counts } };
+  if (member !== undefined) {
+    assertReadinessBuiltBundlePreservedV1(member, result.builtBundle, result.readiness);
+    reconcileReadinessBuiltBundleFindingsV1(member, result.findings, result.readiness);
+  }
+  return result;
 }

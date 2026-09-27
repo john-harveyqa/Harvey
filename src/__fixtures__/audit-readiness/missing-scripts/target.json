@@ -1,0 +1,6 @@
+{
+  "shape": "missing-scripts",
+  "packages": [
+    { "dir": ".", "name": "e2e-missing-scripts", "stages": [] }
+  ]
+}

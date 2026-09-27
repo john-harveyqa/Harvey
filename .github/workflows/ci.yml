@@ -119,7 +119,7 @@ jobs:
           --event '${{ github.event_name }}'
           --base '${{ github.event.pull_request.base.sha }}'
           --head HEAD
-          --max-shards 3
+          --max-shards 4
           --github-output "$GITHUB_OUTPUT"
       - name: Summarize the heavy workload plan
         run: |
@@ -199,7 +199,8 @@ jobs:
     # The matrix is DERIVED from src/heavy-test-workloads.json by src/heavy-test-plan.mjs, never
     # restated here. The same registry feeds Vitest's heavy exclusion, and executable tests assert
     # selection, fallback and partition conservation. A module-local PR can therefore launch one
-    # or two runners, while a full plan retains the measured three-runner LPT partition.
+    # or two runners; larger inventory selections and full plans can use four runners
+    # to isolate both long suites. Historical scheduling samples are not upper bounds.
     name: heavy CLI tests (shard ${{ matrix.shard }}/${{ matrix.total }}, real binaries)
     needs: changes
     if: needs.changes.outputs.heavy_run == 'true'
@@ -271,7 +272,7 @@ jobs:
           mapfile -t files < <(jq -r '.[]' <<< "$HARVEY_HEAVY_FILES_JSON")
           test "${#files[@]}" -gt 0
           printf 'This shard runs: %s\n' "${files[@]}"
-          pnpm exec vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-shard.json"
+          pnpm exec vitest run "${files[@]}" --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-shard.json"
 
       # #1509: `always()` because a shard whose tests RAN AND FAILED reached its measuring phase and a
       # shard that died before vitest did not — the job is red either way, and only one of them means
@@ -351,7 +352,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm exec vitest run src/scan/rules/semgrep/shared-sources.test.ts \
-            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-shared-sources.json"
+            --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-shared-sources.json"
           ran=$(jq '(.numPassedTests // 0) + (.numFailedTests // 0)' "$RUNNER_TEMP/vitest-shared-sources.json")
           echo "ran=$ran" >> "$GITHUB_OUTPUT"
       - name: Record the shared-source match gate's executed-probe count

@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, retainDisposableTarget, type DisposableTarget, verifyRunRoot } from "./disposable-target.js";
+import { runGuardCommand } from "./guard-mutation-process.js";
 
 const exec = promisify(execFile);
 const owned: string[] = [];
@@ -35,6 +38,50 @@ async function ready(source: string, scratch: string): Promise<DisposableTarget>
 
 async function git(source: string, args: string[]): Promise<void> {
   await exec("git", ["-C", source, ...args], { timeout: 10_000 });
+}
+
+/** Unsafe inverses run in a terminable child, never in the Vitest process. */
+async function guardedMutation(root: string, name: string, body: string): Promise<Record<string, unknown>> {
+  const script = join(root, `${name}.mjs`);
+  await writeFile(script, `import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import cp from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+import {promisify} from 'node:util';
+const native = {open: fsp.open, lstat: fsp.lstat, realpath: fsp.realpath, readdir: fsp.readdir, rename: fsp.rename, execFile: cp.execFile};
+const load = async () => { syncBuiltinESMExports(); return import(${JSON.stringify(new URL("./disposable-target.ts", import.meta.url).href)}); };
+process.stderr.write('SENTINEL_PROBE_READY ' + process.pid + '\\n');
+${body}
+`);
+  let ticks = 0;
+  const heartbeat = setInterval(() => { ticks++; }, 20);
+  try {
+    const result = await runGuardCommand({
+      command: [process.execPath, "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, script],
+      cwd: process.cwd(), bundleDir: root, outputPrefix: name,
+      timeoutMs: 5_000, killGraceMs: 150, maxOutputBytes: 16 * 1024,
+      env: { PATH: "/usr/bin:/bin:/usr/local/bin", TSX_DISABLE_CACHE: "1", LC_ALL: "C" },
+    });
+    const receiptRoot = process.env.HARVEY_DISPOSABLE_TEST_RECEIPTS;
+    if (receiptRoot) {
+      await mkdir(receiptRoot, { recursive: true });
+      const retained = await mkdtemp(join(receiptRoot, `${name}-`));
+      await copyFile(join(root, result.stdout.path), join(retained, "stdout.log"));
+      await copyFile(join(root, result.stderr.path), join(retained, "stderr.log"));
+      await writeFile(join(retained, "guard-result.json"), `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
+    }
+    const pid = Number(/SENTINEL_PROBE_READY (\d+)/.exec(result.stderr.tail)?.[1]);
+    expect(result.terminationAcknowledged).toBe(true);
+    if (Number.isSafeInteger(pid) && pid > 0) expect(() => process.kill(pid, 0)).toThrow();
+    expect(result.state, result.stderr.tail).toBe("exited");
+    expect(result.exitCode, result.stderr.tail).toBe(0);
+    expect(result.stdout.complete).toBe(true);
+    expect(result.stderr.complete).toBe(true);
+    expect(pid).toBeGreaterThan(0);
+    expect(ticks).toBeGreaterThan(0);
+    expect(result.maxParentBlockMs).toBeLessThan(500);
+    return JSON.parse(result.stdout.tail) as Record<string, unknown>;
+  } finally { clearInterval(heartbeat); }
 }
 
 describe("disposable source copy", () => {
@@ -247,7 +294,8 @@ require('node:module').syncBuiltinESMExports();
     });
     expect(JSON.parse(result.stdout)).toMatchObject({ status: "present", head: null });
     const observations = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; filterOverrides: [string, string][] });
-    expect(observations).toHaveLength(4);
+    expect(observations.some((observation) => observation.args.includes("config"))).toBe(true);
+    expect(observations.filter((observation) => observation.args.includes("status"))).toHaveLength(1);
     expect(observations.flatMap((observation) => observation.args).join("\n")).not.toContain(driverName);
     const status = observations.find((observation) => observation.args.includes("status"));
     expect(status?.filterOverrides).toEqual(expect.arrayContaining([
@@ -318,7 +366,420 @@ require('node:module').syncBuiltinESMExports();
     await chmod(blocked, 0o500);
     try {
       expect(await cleanupDisposableTarget(target)).toMatchObject({ status: "failed", removal: { status: "failed" }, source: { status: "passed" } });
-      expect(await readFile(join(blocked, "child"), "utf8")).toBe("physical cleanup canary");
-    } finally { await chmod(blocked, 0o700); }
+      const quarantines = (await readdir(scratch)).filter((name) => name.startsWith("harvey-readiness-quarantine-"));
+      expect(quarantines).toHaveLength(1);
+      const retained = join(scratch, quarantines[0]!, "retained", "target", "cannot-remove");
+      expect(await readFile(join(retained, "child"), "utf8")).toBe("physical cleanup canary");
+      await chmod(retained, 0o700);
+    } finally {
+      for (const entry of await readdir(scratch)) {
+        const retained = join(scratch, entry, "retained", "target", "cannot-remove");
+        await chmod(retained, 0o700).catch(() => undefined);
+      }
+      await chmod(blocked, 0o700).catch(() => undefined);
+    }
+  });
+});
+
+describe("held source and disposable boundaries", () => {
+  it.each(["sentinel", "copy"] as const)("refuses an actual FIFO replacement at the %s input open inside a guarded process", async (phase) => {
+    const { root, source, scratch } = await fixture();
+    const file = join(source, "source.txt");
+    const observation = await guardedMutation(root, `fifo-${phase}`, `
+let reads = 0, attacked = false, flags = null, admitted = false, reason = null;
+fsp.open = async function(path, mode, ...rest) {
+  if (path === ${JSON.stringify(file)} && typeof mode === 'number' && !(mode & fs.constants.O_WRONLY)) {
+    reads++;
+    if (reads === ${phase === "sentinel" ? 1 : 2}) {
+      attacked = true; flags = mode;
+      fs.unlinkSync(path); cp.execFileSync('mkfifo', [path], {timeout: 1000});
+      process.stderr.write('SOURCE_FIFO_READY\\n');
+    }
+  }
+  return native.open.call(this, path, mode, ...rest);
+};
+const subject = await load();
+try {
+  ${phase === "sentinel"
+    ? `await subject.captureSourceSentinel(${JSON.stringify(source)}); admitted = true;`
+    : `const result = await subject.createDisposableTarget(${JSON.stringify(source)}, {tempParent: ${JSON.stringify(scratch)}}); admitted = result.status === 'ready'; reason = result.reasonCode;`}
+} catch (error) { reason = error.code || error.message; }
+process.stdout.write(JSON.stringify({attacked, admitted, reason, flags, nofollow: fs.constants.O_NOFOLLOW, nonblock: fs.constants.O_NONBLOCK}));
+`);
+    expect(observation).toMatchObject({ attacked: true, admitted: false, reason: "source-changed" });
+    expect(Number(observation.flags) & Number(observation.nofollow)).toBe(observation.nofollow);
+    expect(Number(observation.flags) & Number(observation.nonblock)).toBe(observation.nonblock);
+    expect((await lstat(file)).isFIFO()).toBe(true);
+  });
+
+  it("prevents a new Git filter inserted immediately before actual status from executing", async () => {
+    const { root, source } = await fixture();
+    const driver = "HARVEY_SYNTHETIC_LATE_FILTER_381e";
+    await git(source, ["init", "-q"]);
+    await writeFile(join(source, ".gitattributes"), `source.txt filter=${driver}\n`);
+    await git(source, ["add", "."]);
+    await writeFile(join(source, "source.txt"), "modified contents\n");
+    const filter = join(root, "filter.cjs");
+    const marker = join(root, "filter-ran");
+    await writeFile(filter, `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(marker)},'unsafe');process.stdout.write(fs.readFileSync(0));`);
+    const config = join(source, ".git", "config");
+    const appended = `\n[filter "${driver}"]\nclean = ${process.execPath} ${filter}\nrequired = true\n`;
+    const observation = await guardedMutation(root, "late-filter", `
+let attacked = false, admitted = false, reason = null, usedPrivateControl = false, argvLeak = false;
+cp.execFile = function(file, args, options) {
+  if (file === 'git') {
+    argvLeak ||= args.some(arg => arg.includes(${JSON.stringify(driver)}) || arg.includes(${JSON.stringify(source)}));
+    if (args.includes('status')) {
+      usedPrivateControl = options.env.GIT_DIR !== ${JSON.stringify(join(source, ".git"))} && !!options.env.GIT_DIR;
+      attacked = true; fs.appendFileSync(${JSON.stringify(config)}, ${JSON.stringify(appended)});
+    }
+  }
+  return native.execFile.apply(this, arguments);
+};
+cp.execFile[promisify.custom] = (...args) => new Promise((resolve, reject) => {
+  cp.execFile(...args, (error, stdout, stderr) => error ? reject(Object.assign(error, {stdout, stderr})) : resolve({stdout, stderr}));
+});
+const subject = await load();
+try { await subject.captureSourceSentinel(${JSON.stringify(source)}); admitted = true; }
+catch (error) { reason = error.code || error.message; }
+process.stdout.write(JSON.stringify({attacked, admitted, reason, usedPrivateControl, argvLeak, executed: fs.existsSync(${JSON.stringify(marker)})}));
+`);
+    expect(observation).toEqual({ attacked: true, admitted: false, reason: "source-changed", usedPrivateControl: true, argvLeak: false, executed: false });
+    await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["growth", "truncation"] as const)("bounds actual read bytes after file %s without admitting a sentinel", async (change) => {
+    const { root, source } = await fixture();
+    const file = join(source, "source.txt");
+    const admittedBytes = 128 * 1024;
+    await writeFile(file, Buffer.alloc(admittedBytes, 97));
+    const observation = await guardedMutation(root, `read-${change}`, `
+let attacked = false, admitted = false, reason = null, observedBytes = 0, highestOffset = 0;
+fsp.open = async function(path, ...args) {
+  const file = await native.open.call(this, path, ...args);
+  if (path === ${JSON.stringify(file)}) {
+    const read = file.read.bind(file);
+    file.read = async function(buffer, offset, length, position) {
+      if (!attacked) {
+        attacked = true;
+        ${change === "growth" ? `fs.appendFileSync(path, Buffer.alloc(512 * 1024, 98));` : "fs.truncateSync(path, 0);"}
+      }
+      const result = await read(buffer, offset, length, position);
+      observedBytes += result.bytesRead; highestOffset = Math.max(highestOffset, position + result.bytesRead);
+      return result;
+    };
+  }
+  return file;
+};
+const subject = await load();
+try { await subject.captureSourceSentinel(${JSON.stringify(source)}); admitted = true; }
+catch (error) { reason = error.code || error.message; }
+process.stdout.write(JSON.stringify({attacked, admitted, reason, observedBytes, highestOffset}));
+`);
+    expect(observation).toMatchObject({ attacked: true, admitted: false, reason: "source-changed" });
+    expect(observation.observedBytes).toBe(change === "growth" ? admittedBytes + 1 : 0);
+    expect(Number(observation.highestOffset)).toBeLessThanOrEqual(admittedBytes + 1);
+  });
+
+  it("rechecks an earlier file after a later source read awaits", async () => {
+    const { root, source } = await fixture();
+    await writeFile(join(source, "z-last.txt"), "last contents\n");
+    const observation = await guardedMutation(root, "earlier-file", `
+let attacked = false, admitted = false, reason = null;
+fsp.open = async function(path, ...args) {
+  if (!attacked && path === ${JSON.stringify(join(source, "z-last.txt"))}) {
+    attacked = true; fs.writeFileSync(${JSON.stringify(join(source, "source.txt"))}, 'replaced contents\\n');
+  }
+  return native.open.call(this, path, ...args);
+};
+const subject = await load();
+try { await subject.captureSourceSentinel(${JSON.stringify(source)}); admitted = true; }
+catch (error) { reason = error.code || error.message; }
+process.stdout.write(JSON.stringify({attacked, admitted, reason}));
+`);
+    expect(observation).toEqual({ attacked: true, admitted: false, reason: "source-changed" });
+  });
+
+  it.each(["root", "ancestor"] as const)("holds the original source %s identity through the final file-close await", async (changed) => {
+    const { root, source: initial } = await fixture();
+    const holder = join(root, "holder");
+    await mkdir(holder);
+    const source = join(holder, "source");
+    await rename(initial, source);
+    const file = join(source, "source.txt");
+    const observation = await guardedMutation(root, `source-${changed}`, `
+let attacked = false, admitted = false, reason = null;
+fsp.open = async function(path, ...args) {
+  const file = await native.open.call(this, path, ...args);
+  if (path === ${JSON.stringify(file)}) {
+    const close = file.close.bind(file);
+    file.close = async function() {
+      await close();
+      if (!attacked) {
+        attacked = true;
+        ${changed === "root" ? `fs.renameSync(${JSON.stringify(source)}, ${JSON.stringify(join(holder, "moved"))}); fs.cpSync(${JSON.stringify(join(holder, "moved"))}, ${JSON.stringify(source)}, {recursive: true});`
+          : `fs.renameSync(${JSON.stringify(holder)}, ${JSON.stringify(join(root, "moved-holder"))}); fs.mkdirSync(${JSON.stringify(holder)}); fs.renameSync(${JSON.stringify(join(root, "moved-holder", "source"))}, ${JSON.stringify(source)});`}
+      }
+    };
+  }
+  return file;
+};
+const subject = await load();
+try { await subject.captureSourceSentinel(${JSON.stringify(source)}); admitted = true; }
+catch (error) { reason = error.code || error.message; }
+process.stdout.write(JSON.stringify({attacked, admitted, reason}));
+`);
+    expect(observation).toEqual({ attacked: true, admitted: false, reason: "directory-escape" });
+  });
+
+  it("rechecks source contents after the actual Git status child settles", async () => {
+    const { root, source } = await fixture();
+    await git(source, ["init", "-q"]);
+    const observation = await guardedMutation(root, "post-git-source", `
+let attacked = false, admitted = false, reason = null;
+cp.execFile = function(file, args, options, callback) {
+  return native.execFile.call(this, file, args, options, (error, stdout, stderr) => {
+    if (file === 'git' && args.includes('status') && !error) {
+      attacked = true; fs.writeFileSync(${JSON.stringify(join(source, "source.txt"))}, 'changed after Git\\n');
+    }
+    callback(error, stdout, stderr);
+  });
+};
+cp.execFile[promisify.custom] = (...args) => new Promise((resolve, reject) => {
+  cp.execFile(...args, (error, stdout, stderr) => error ? reject(Object.assign(error, {stdout, stderr})) : resolve({stdout, stderr}));
+});
+const subject = await load();
+try { await subject.captureSourceSentinel(${JSON.stringify(source)}); admitted = true; }
+catch (error) { reason = error.code || error.message; }
+process.stdout.write(JSON.stringify({attacked, admitted, reason}));
+`);
+    expect(observation).toEqual({ attacked: true, admitted: false, reason: "source-changed" });
+  });
+
+  it.each(["config", "index"] as const)("refuses a real FIFO substituted for held Git %s metadata at open", async (name) => {
+    const { root, source } = await fixture();
+    await git(source, ["init", "-q"]);
+    await git(source, ["add", "."]);
+    const file = join(source, ".git", name);
+    const observation = await guardedMutation(root, `git-fifo-${name}`, `
+let attacked = false, admitted = false, reason = null;
+fsp.open = async function(path, flags, ...args) {
+  if (!attacked && path === ${JSON.stringify(file)} && typeof flags === 'number' && !(flags & fs.constants.O_WRONLY)) {
+    attacked = true; fs.unlinkSync(path); cp.execFileSync('mkfifo', [path], {timeout: 1000});
+  }
+  return native.open.call(this, path, flags, ...args);
+};
+const subject = await load();
+try { await subject.captureSourceSentinel(${JSON.stringify(source)}); admitted = true; }
+catch (error) { reason = error.code || error.message; }
+process.stdout.write(JSON.stringify({attacked, admitted, reason}));
+`);
+    expect(observation).toEqual({ attacked: true, admitted: false, reason: "source-changed" });
+    expect((await lstat(file)).isFIFO()).toBe(true);
+  });
+
+  it("checks destination ancestors after actual output open and before writing source bytes", async () => {
+    const { root, source, scratch } = await fixture();
+    const foreign = join(root, "foreign");
+    await mkdir(foreign);
+    await writeFile(join(foreign, "marker"), "foreign contents");
+    const observation = await guardedMutation(root, "destination-open", `
+let attacked = false;
+fsp.open = async function(path, flags, ...args) {
+  if (!attacked && String(path).endsWith('/target/source.txt') && typeof flags === 'number' && (flags & fs.constants.O_WRONLY)) {
+    attacked = true;
+    const parent = String(path).slice(0, -'/source.txt'.length);
+    fs.renameSync(parent, parent + '-moved'); fs.symlinkSync(${JSON.stringify(foreign)}, parent);
+  }
+  return native.open.call(this, path, flags, ...args);
+};
+const subject = await load();
+const result = await subject.createDisposableTarget(${JSON.stringify(source)}, {tempParent: ${JSON.stringify(scratch)}});
+const foreignFile = ${JSON.stringify(join(foreign, "source.txt"))};
+process.stdout.write(JSON.stringify({attacked, status: result.status, reason: result.reasonCode, foreignBytes: fs.existsSync(foreignFile) ? fs.statSync(foreignFile).size : 0, marker: fs.readFileSync(${JSON.stringify(join(foreign, "marker"))}, 'utf8')}));
+`);
+    expect(observation).toEqual({ attacked: true, status: "not-assessed", reason: "directory-escape", foreignBytes: 0, marker: "foreign contents" });
+    expect(await readFile(join(source, "source.txt"), "utf8")).toBe("original contents\n");
+  });
+
+  it.each(["root", "ancestor", "entry"] as const)("rechecks the run %s after the last cwd await", async (changed) => {
+    const { root, source, scratch } = await fixture();
+    const observation = await guardedMutation(root, `run-${changed}`, `
+let target, active = false, attacked = false, cwdReads = 0;
+fsp.realpath = async function(path, ...args) {
+  const result = await native.realpath.call(this, path, ...args);
+  if (active && !attacked && path === target.targetRoot && ++cwdReads === 3) {
+    attacked = true;
+    ${changed === "root" ? `fs.renameSync(target.targetRoot, target.targetRoot + '-moved'); fs.cpSync(target.targetRoot + '-moved', target.targetRoot, {recursive: true});`
+      : changed === "ancestor" ? `fs.renameSync(${JSON.stringify(scratch)}, ${JSON.stringify(`${scratch}-moved`)}); fs.mkdirSync(${JSON.stringify(scratch)}); fs.renameSync(${JSON.stringify(`${scratch}-moved`)} + '/' + target.root.split('/').at(-1), target.root);`
+        : `fs.writeFileSync(target.targetRoot + '/source.txt', 'changed disposable contents');`}
+  }
+  return result;
+};
+const subject = await load();
+const created = await subject.createDisposableTarget(${JSON.stringify(source)}, {tempParent: ${JSON.stringify(scratch)}});
+if (created.status !== 'ready') throw new Error(JSON.stringify(created));
+target = created.target; active = true;
+const result = await subject.verifyRunRoot(target);
+process.stdout.write(JSON.stringify({attacked, status: result.status, reason: result.reasonCode}));
+`);
+    expect(observation).toMatchObject({ attacked: true, status: "not-assessed" });
+    expect(["source-changed", "directory-escape"]).toContain(observation.reason);
+  });
+
+  it("preserves a foreign root swapped immediately before the actual quarantine move", async () => {
+    const { root, source, scratch } = await fixture();
+    const foreign = join(root, "foreign-cleanup");
+    await mkdir(foreign);
+    await writeFile(join(foreign, "marker"), "must survive cleanup");
+    const observation = await guardedMutation(root, "cleanup-swap", `
+let target, active = false, attacked = false, destination = null;
+fsp.rename = async function(from, to) {
+  if (active && !attacked && from === target.root) {
+    attacked = true; destination = to;
+    fs.renameSync(from, from + '-owned'); fs.renameSync(${JSON.stringify(foreign)}, from);
+  }
+  return native.rename.call(this, from, to);
+};
+const subject = await load();
+const created = await subject.createDisposableTarget(${JSON.stringify(source)}, {tempParent: ${JSON.stringify(scratch)}});
+if (created.status !== 'ready') throw new Error(JSON.stringify(created));
+target = created.target; active = true;
+const result = await subject.cleanupDisposableTarget(target);
+process.stdout.write(JSON.stringify({attacked, status: result.status, removal: result.removal, source: result.source.status, marker: fs.readFileSync(destination + '/marker', 'utf8'), ownedSurvives: fs.existsSync(target.root + '-owned/target/source.txt')}));
+`);
+    expect(observation).toMatchObject({ attacked: true, status: "failed", removal: { status: "failed", reasonCode: "cleanup-root-replaced" }, source: "passed", marker: "must survive cleanup", ownedSurvives: true });
+  });
+
+  it.each(["true", "yes", "on", "1", "false", "no", "off", "0", ""])("retains the independently observed porcelain digest for ordinary and linked worktrees with worktreeConfig=%j", async (value) => {
+    const { root, source } = await fixture();
+    await git(source, ["init", "-q"]);
+    await git(source, ["config", "core.filemode", "true"]);
+    await writeFile(join(source, "mode-only.txt"), "unchanged contents\n", { mode: 0o644 });
+    await git(source, ["add", "."]);
+    await git(source, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-qm", "fixture"]);
+    const linked = join(root, "linked");
+    await git(source, ["worktree", "add", "--detach", linked]);
+    await git(source, ["config", "extensions.worktreeConfig", "true"]);
+    await git(linked, ["config", "--worktree", "core.filemode", "false"]);
+    await git(source, ["config", "extensions.worktreeConfig", value]);
+    await chmod(join(linked, "mode-only.txt"), 0o755);
+    for (const worktree of [source, linked]) {
+      await writeFile(join(worktree, "source.txt"), "dirty contents\n");
+      await writeFile(join(worktree, "untracked.txt"), "untracked contents\n");
+      const expected = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", "."], {
+        cwd: worktree, timeout: 10_000, env: { PATH: "/usr/bin:/bin:/usr/local/bin", GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+      });
+      expect(expected.stdout.includes("mode-only.txt")).toBe(worktree === linked && /^(?:false|no|off|0|)$/.test(value));
+      expect((await captureSourceSentinel(worktree)).git).toMatchObject({ status: "present", statusSha256: createHash("sha256").update(expected.stdout).digest("hex") });
+    }
+  });
+
+  it("preserves original Git refusal of invalid extensions.worktreeConfig instead of observing status", async () => {
+    const { source } = await fixture();
+    await git(source, ["init", "-q"]);
+    await git(source, ["config", "extensions.worktreeConfig", "garbage"]);
+    await expect(exec("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", "."], {
+      cwd: source, timeout: 10_000, env: { PATH: "/usr/bin:/bin:/usr/local/bin", GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+    })).rejects.toMatchObject({ code: 128, stderr: expect.stringMatching(/bad boolean.*garbage.*extensions\.worktreeconfig/i) });
+    await expect(captureSourceSentinel(source)).rejects.toMatchObject({ code: "git-control-unsupported", message: expect.stringContaining("extensions.worktreeconfig") });
+  });
+
+  it.each(["core.bare", "core.sparseCheckout", "index.sparse"])("explicitly refuses invalid Git boolean %s", async (key) => {
+    const { source } = await fixture();
+    await git(source, ["init", "-q"]);
+    await git(source, ["config", key, "garbage"]);
+    await expect(captureSourceSentinel(source)).rejects.toMatchObject({ code: "git-control-unsupported", message: expect.stringContaining(key.toLowerCase()) });
+  });
+
+  it.each(["common", "include"])("validates every earlier worktreeConfig occurrence in %s configuration", async (location) => {
+    const { source } = await fixture();
+    await git(source, ["init", "-q"]);
+    const config = join(source, ".git", "config");
+    const original = await readFile(config, "utf8");
+    const invalid = "\n[extensions]\nworktreeConfig = garbage\n";
+    if (location === "include") {
+      await writeFile(join(source, ".git", "included-config"), invalid);
+      await writeFile(config, original + "\n[include]\npath = included-config\n[extensions]\nworktreeConfig = false\n");
+    } else await writeFile(config, original + invalid + "worktreeConfig = false\n");
+    const originalStatus = exec("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", "."], {
+      cwd: source, timeout: 10_000, env: { PATH: "/usr/bin:/bin:/usr/local/bin", GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+    });
+    if (location === "common") await expect(originalStatus).rejects.toMatchObject({ code: 128, stderr: expect.stringMatching(/bad boolean.*garbage.*extensions\.worktreeconfig/i) });
+    // Git setup ignores included extension settings. The frozen view conservatively
+    // refuses unsupported governing values rather than promoting them to observation.
+    else await expect(originalStatus).resolves.toMatchObject({ stdout: expect.stringContaining("?? source.txt\0") });
+    await expect(captureSourceSentinel(source)).rejects.toMatchObject({ code: "git-control-unsupported", message: expect.stringContaining("extensions.worktreeconfig") });
+  });
+
+  it("does not turn a racy tracked change into a clean status by copying the index", async () => {
+    const { source } = await fixture();
+    const file = join(source, "source.txt");
+    const timestamp = new Date(1_700_000_000_000);
+    await utimes(file, timestamp, timestamp);
+    await git(source, ["init", "-q"]);
+    await git(source, ["config", "core.trustctime", "false"]);
+    await git(source, ["add", "."]);
+    await utimes(join(source, ".git", "index"), timestamp, timestamp);
+    await writeFile(file, "replaced contents\n");
+    await utimes(file, timestamp, timestamp);
+    const expected = await exec("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", "."], { cwd: source, timeout: 10_000 });
+    expect(expected.stdout).toContain("AM source.txt\0");
+    expect((await captureSourceSentinel(source)).git).toMatchObject({ status: "present", statusSha256: createHash("sha256").update(expected.stdout).digest("hex") });
+  });
+
+  it.each(["replacement", "wrong-time"] as const)("refuses a private index %s during the authorized timestamp transition", async (change) => {
+    const { root, source } = await fixture();
+    await git(source, ["init", "-q"]);
+    await git(source, ["add", "."]);
+    const observation = await guardedMutation(root, `index-time-${change}`, `
+let attacked = false, admitted = false, reason = null;
+fsp.open = async function(path, flags, ...args) {
+  const file = await native.open.call(this, path, flags, ...args);
+  if (String(path).includes('/harvey-git-observation-') && String(path).endsWith('/index') && (flags & fs.constants.O_WRONLY)) {
+    const utimes = file.utimes.bind(file);
+    file.utimes = async function(atime, mtime) {
+      await utimes(atime, mtime);
+      if (!attacked) {
+        attacked = true;
+        ${change === "replacement" ? "fs.renameSync(path, path + '-moved'); fs.writeFileSync(path, 'foreign index bytes');"
+          : "const wrong = new Date(mtime.getTime() - 1000); await utimes(wrong, wrong);"}
+      }
+    };
+  }
+  return file;
+};
+const subject = await load();
+try { await subject.captureSourceSentinel(${JSON.stringify(source)}); admitted = true; }
+catch (error) { reason = error.code || error.message; }
+process.stdout.write(JSON.stringify({attacked, admitted, reason}));
+`);
+    expect(observation).toEqual({ attacked: true, admitted: false, reason: "destination-changed" });
+  });
+
+  it("preserves actual status with flattened includes, packed refs, and shared-index metadata", async () => {
+    const { source } = await fixture();
+    await git(source, ["init", "-q"]);
+    await git(source, ["add", "."]);
+    await git(source, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-gpg-sign", "-qm", "fixture"]);
+    await git(source, ["pack-refs", "--all"]);
+    await git(source, ["update-index", "--split-index"]);
+    await writeFile(join(source, ".git", "included.cfg"), "[core]\nfilemode=false\n");
+    await git(source, ["config", "include.path", "included.cfg"]);
+    await writeFile(join(source, "source.txt"), "changed contents\n");
+    const expected = await exec("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all", "--", "."], { cwd: source, timeout: 10_000 });
+    expect(expected.stdout).toContain(" M source.txt\0");
+    expect((await captureSourceSentinel(source)).git).toMatchObject({ status: "present", statusSha256: createHash("sha256").update(expected.stdout).digest("hex") });
+  });
+
+  it.each([
+    ["includeIf.gitdir:/**.path", "missing.cfg"],
+    ["core.sparseCheckout", "true"],
+    ["extensions.refStorage", "reftable"],
+  ])("explicitly refuses unsupported Git control setting %s", async (key, value) => {
+    const { source } = await fixture();
+    await git(source, ["init", "-q"]);
+    await git(source, ["config", key!, value!]);
+    await expect(captureSourceSentinel(source)).rejects.toMatchObject({ code: "git-control-unsupported" });
   });
 });

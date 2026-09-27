@@ -3,6 +3,10 @@
 // Same pattern, and the same reason, as rollup.d.mts.
 
 import type { CoverageRow, Finding, FindingsDocument, TestQuality, TestQualityRow } from "../src/findings.js";
+import type { ReadinessDeliveryV1 } from "../src/audit-readiness-delivery.js";
+import type { ReadinessConservationLedger } from "../src/readiness-conservation.js";
+import type { ReadinessBuiltBundleDocumentV1 } from "../src/audit-built-bundle-evidence.js";
+import type { BuiltBundlePopulationNameV1 } from "../src/audit-built-bundle-delivery.js";
 
 export declare const DRAFT_NOTICE: string;
 export declare const DRAFT_TERMS: [string, string][];
@@ -16,3 +20,22 @@ export declare function derivedScopeLimits(coverage: CoverageRow[] | undefined):
 export declare function legalTermsSection(data: FindingsDocument): string;
 export declare function draftTermsBadge(data: FindingsDocument): string;
 export declare function notApplicableSection(na: Finding[]): string;
+export declare function readinessSection(readiness?: ReadinessDeliveryV1): string;
+export declare function builtBundleSection(member?: ReadinessBuiltBundleDocumentV1, readiness?: ReadinessDeliveryV1): string;
+export declare function reconcileBuiltBundleHtml(original: ReadinessBuiltBundleDocumentV1 | undefined, readiness: ReadinessDeliveryV1 | undefined, html: string): {
+  ok: boolean;
+  ledger: { population: BuiltBundlePopulationNameV1; produced: number; delivered: number; unaccounted: number }[];
+  errors: string[];
+};
+export declare function reconcileReadinessHtml(readiness: ReadinessDeliveryV1 | undefined, html: string): {
+  ok: boolean;
+  ledger: ReadinessConservationLedger | null;
+  errors: string[];
+};
+
+export declare function readinessDiffSection(diff: FindingsDocument["readinessDiff"], current?: ReadinessDeliveryV1): string;
+export declare function reconcileReadinessDiffHtml(diff: FindingsDocument["readinessDiff"], current: ReadinessDeliveryV1 | undefined, html: string): {
+  ok: boolean;
+  counts: Record<"workspaces" | "stages", { produced: number; delivered: number }> | null;
+  errors: string[];
+};

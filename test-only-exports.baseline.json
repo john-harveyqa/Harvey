@@ -5,8 +5,13 @@
     "src/vitest-event-loop-probe.ts"
   ],
   "exports": [
+    "src/audit-built-bundle-delivery.ts:builtBundleCandidateFindings",
+    "src/audit-built-bundle-delivery.ts:builtBundlePopulations",
     "src/migration-sql-parse.ts:parseCheckInConstraints",
-    "src/migration-sql-parse.ts:parseColumns"
+    "src/migration-sql-parse.ts:parseColumns",
+    "src/scan/mechanical-session.ts:assertMechanicalSourceBinding",
+    "src/scan/mechanical-session.ts:withOwnedMechanicalScanSession",
+    "src/scan/mechanical-session.ts:withOwnedMechanicalSourceScan"
   ],
   "types": []
 }

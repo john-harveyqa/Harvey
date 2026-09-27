@@ -1,0 +1,7 @@
+{
+  "shape": "unsupported-tooling",
+  "packageManager": "bun@1.2.0",
+  "packages": [
+    { "dir": ".", "name": "e2e-unsupported-tooling", "stages": ["codegen", "build", "typecheck", "lint", "test"] }
+  ]
+}

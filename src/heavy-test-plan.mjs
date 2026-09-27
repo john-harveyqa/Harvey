@@ -139,13 +139,18 @@ export function shardSelectedWorkloads(registry, selectedIds, maxShards = 3) {
   const count = Math.min(maxShards, selected.length);
   const bins = Array.from({ length: count }, (_, index) => ({ shard: index + 1, weight: 0, workloads: [] }));
   const ordered = [...selected].sort((a, b) => b.weightSeconds - a.weightSeconds || a.testFile.localeCompare(b.testFile));
-  const reserved = count >= 3 ? ordered.find((workload) => workload.id === "run-audit") : undefined;
-  if (reserved) {
-    bins[0].workloads.push(reserved);
-    bins[0].weight = Number.POSITIVE_INFINITY;
-  }
+  // The inventory suite expanded beyond the population behind its historical scheduling sample.
+  // Give it its own lane without displacing run-audit or treating that sample as an upper bound.
+  const reserved = [
+    ...(count >= 3 ? ordered.filter((workload) => workload.id === "run-audit") : []),
+    ...(count >= 4 ? ordered.filter((workload) => workload.id === "quick-scan-inventory") : []),
+  ];
+  reserved.forEach((workload, index) => {
+    bins[index].workloads.push(workload);
+    bins[index].weight = Number.POSITIVE_INFINITY;
+  });
   for (const workload of ordered) {
-    if (workload === reserved) continue;
+    if (reserved.includes(workload)) continue;
     let lightest = 0;
     for (let index = 1; index < bins.length; index += 1) {
       if (bins[index].weight < bins[lightest].weight) lightest = index;
@@ -154,16 +159,18 @@ export function shardSelectedWorkloads(registry, selectedIds, maxShards = 3) {
     bins[lightest].weight += workload.weightSeconds;
   }
 
-  // Reserving run-audit excludes other test files, not independent scored gates. Reset its
-  // sentinel to the real estimate before assigning gates: a fixed shard ordinal used to append
-  // source-recall to quick-scan's 1729s suite while another runner finished in seven minutes.
+  // With both long suites isolated, put independent scored gates on the other populated lanes.
+  // For smaller plans retain the original weighted gate assignment, including reserved run-audit.
   const scheduled = bins.map((bin) => ({
     ...bin,
     weight: bin.workloads.reduce((sum, workload) => sum + workload.weightSeconds, 0),
     gates: [],
   }));
+  const gateLanes = reserved.some((workload) => workload.id === "quick-scan-inventory")
+    ? scheduled.filter((bin) => !bin.workloads.some((workload) => reserved.includes(workload)))
+    : scheduled;
   for (const gate of [...registry.gates].sort((a, b) => b.weightSeconds - a.weightSeconds || a.id.localeCompare(b.id))) {
-    const lightest = scheduled.reduce((candidate, bin) => bin.weight < candidate.weight ? bin : candidate);
+    const lightest = gateLanes.reduce((candidate, bin) => bin.weight < candidate.weight ? bin : candidate);
     lightest.gates.push(gate.id);
     lightest.weight += gate.weightSeconds;
   }
@@ -189,9 +196,11 @@ export function buildHeavyPlan(registry, changedPaths, options = {}) {
     return { ...selection, matrix, digest };
   }
   // A scoped population pays one runner per useful parallel lane, not one runner per test file.
-  // Four or fewer workloads fit in two serialized lanes without recreating the three-runner setup
-  // cost this router exists to remove. Full plans retain the established three-way partition.
-  const plannedShards = selection.mode === "full" ? maxShards : Math.min(maxShards, selection.selected.length === 1 ? 1 : selection.selected.length <= 4 ? 2 : 3);
+  // Four or fewer workloads still fit in two lanes. Larger inventory selections need a fourth
+  // lane to preserve both long-suite isolations while distributing the remaining files and gates.
+  const scopedLimit = selection.selected.length === 1 ? 1 : selection.selected.length <= 4 ? 2
+    : selection.selected.includes("quick-scan-inventory") ? 4 : 3;
+  const plannedShards = selection.mode === "full" ? maxShards : Math.min(maxShards, scopedLimit);
   const matrix = shardSelectedWorkloads(registry, selection.selected, plannedShards);
   const digest = createHash("sha256").update(JSON.stringify({ selection, matrix })).digest("hex");
   return { ...selection, matrix, digest };

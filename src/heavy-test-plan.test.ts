@@ -254,6 +254,38 @@ describe("heavy PR impact planner", () => {
     expect(plan.matrix.include.find((group) => group.workloadIds.includes("run-audit"))?.workloadIds).toEqual(["run-audit"]);
   });
 
+  it.each(["scoped", "full"])("isolates both long suites and conserves the four-lane %s population", (mode) => {
+    const plan = buildHeavyPlan(registry, ["src/health-scorecard.ts", "src/corpus-cache-preflight.test.ts"], {
+      maxShards: 4, ...(mode === "full" ? { forceFull: true } : {}),
+    });
+    expect(plan.mode).toBe(mode);
+    expect(plan.matrix.include).toHaveLength(4);
+    for (const id of ["run-audit", "quick-scan-inventory"]) {
+      const lane = plan.matrix.include.find((group) => group.workloadIds.includes(id));
+      expect(lane?.workloadIds).toEqual([id]);
+      expect(lane?.gates).toEqual([]);
+    }
+    const ids = plan.matrix.include.flatMap((group) => group.workloadIds);
+    expect(ids.sort()).toEqual([...plan.selected].sort());
+    expect(new Set(ids).size).toBe(plan.selected.length);
+    expect(plan.matrix.include.every((group) => group.files.length > 0)).toBe(true);
+    expect(plan.matrix.include.flatMap((group) => group.gates).sort()).toEqual(registry.gates.map((gate) => gate.id).sort());
+    assertRunnerBudget(plan.matrix);
+    expect(buildHeavyPlan(registry, ["src/health-scorecard.ts", "src/corpus-cache-preflight.test.ts"], {
+      maxShards: 4, ...(mode === "full" ? { forceFull: true } : {}),
+    }).matrix).toEqual(plan.matrix);
+    if (mode === "full") expect(plan.matrix.include.map((group) => group.files)).toEqual(shardHeavyTests(4));
+  });
+
+  it("keeps small scoped plans unchanged when four runners are available", () => {
+    expect(buildHeavyPlan(registry, ["src/mutation-scan.test.ts"], { maxShards: 4 }).matrix)
+      .toEqual(buildHeavyPlan(registry, ["src/mutation-scan.test.ts"], { maxShards: 3 }).matrix);
+    const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+    expect(workflow).toContain("--max-shards 4");
+    expect(workflow).toContain("timeout-minutes: 30");
+    expect(workflow).toContain("--reporter=verbose --reporter=json");
+  });
+
   it("discovers every quick-scan heavy file and routes all shared inputs to every owner", () => {
     expect(quickScanFiles).toHaveLength(5);
     assertQuickScanCoverage(registry);

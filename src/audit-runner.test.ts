@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ import { renderReport } from "../report-template/render.mjs";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { toSarif } from "./sarif.js";
 
 // #1137: placeholder meta so a probe outcome can be assembled into a deliverable and its delivery
 // asserted end to end.
@@ -58,6 +60,19 @@ describe("specialist rejection disclosure through the client artifact", () => {
   });
 });
 
+const quickScanOutput = (files = 400): string => {
+  const paths = Array.from({ length: files }, (_, index) => `src/file-${index}.ts`).sort();
+  const population = { files, pathsSha256: createHash("sha256").update(JSON.stringify(paths)).digest("hex") };
+  return JSON.stringify({
+    size: { files: 406, loc: 4778 },
+    m1SourcePopulation: {
+      schema: 1, namespace: "mechanical-context/target-relative-posix-paths/v1",
+      admitted: population, productJsTs: population,
+      provenance: "Measured mechanical context input fixture", falsifier: "Admit authored product source and rerun quick-scan.",
+    },
+  });
+};
+
 // A tool run that produced real, positive evidence for whichever CLI the probe shelled out to.
 // #350: exit 0 is no longer enough — a probe reads the tool's OUTPUT, so the "everything ran
 // cleanly" baseline must emit the evidence a clean run actually prints (a knip-clean Finding[], a
@@ -83,10 +98,8 @@ const cleanOutput = (argv: string[]): string => {
   }
   if (cmd.includes("hotspot-scan.ts")) return "M3 hotspot table — /target (5 rows, worst first)";
   if (cmd.includes("pentest.ts")) return JSON.stringify({ findings: [] });
-  // #1109: the unit counts a clean run prints — quick-scan's codebase-size line and pii-classify's
-  // column tally. A probe that cannot read them now says it examined nothing, so a double that
-  // withheld them would be modelling a BROKEN tool, not a clean one.
-  if (cmd.includes("quick-scan")) return "  4,778 lines of application code across 400 file(s)\n  Band: Small";
+  // Pricing discovery deliberately differs from M1's admitted population (#2241).
+  if (cmd.includes("quick-scan")) return quickScanOutput();
   if (cmd.includes("pii-classify")) return "Scanned 120 columns. PII-bearing columns: 9 across 4 tables.";
   return "";
 };
@@ -1110,7 +1123,7 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
   });
 
   it("M1 — quick-scan measuring 0 application files is not a mechanical-tier partial", async () => {
-    const noCode = withTool("quick-scan", "  0 lines of application code across 0 file(s)");
+    const noCode = withTool("quick-scan", quickScanOutput(0));
     const m1 = await status(AUDIT_RUNNERS, noCode, "M1");
     expect(m1?.status).toBe("requires-live-run");
     expect(m1?.reason).toMatch(/0 application source files/);
@@ -1120,6 +1133,38 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     const m1 = await status(AUDIT_RUNNERS, {}, "M1");
     expect(m1?.status).toBe("partial");
     expect(m1?.detail).toContain("examined 400 application source files");
+    expect(m1?.detail).not.toContain("406");
+  });
+
+  const invalidM1Reports: Array<[string, () => string]> = [
+    ["legacy text", () => "4,778 lines of application code across 400 file(s)"],
+    ["legacy JSON grade", () => JSON.stringify({ size: { files: 400 }, grade: "A", score: 100 })],
+    ...([
+      ["negative count", { productJsTs: { files: -1, pathsSha256: "a".repeat(64) } }],
+      ["fractional count", { productJsTs: { files: 0.5, pathsSha256: "a".repeat(64) } }],
+      ["unknown namespace", { namespace: "pricing/files" }],
+      ["unknown schema", { schema: 2 }],
+      ["unknown field", { examined: 1 }],
+      ["unknown population field", { productJsTs: { files: 400, pathsSha256: "a".repeat(64), examined: true } }],
+      ["product larger than admitted", { productJsTs: { files: 401, pathsSha256: "a".repeat(64) } }],
+      ["equal counts with different identities", { productJsTs: { files: 400, pathsSha256: "a".repeat(64) } }],
+      ["different counts with equal identities", { productJsTs: { files: 1, pathsSha256: JSON.parse(quickScanOutput()).m1SourcePopulation.admitted.pathsSha256 } }],
+      ["false empty identity", { productJsTs: { files: 0, pathsSha256: "a".repeat(64) } }],
+      ["false positive identity", { productJsTs: { files: 1, pathsSha256: createHash("sha256").update("[]").digest("hex") } }],
+      ["malformed identity", { productJsTs: { files: 1, pathsSha256: "bad" } }],
+      ["missing provenance", { provenance: "" }],
+      ["missing falsifier", { falsifier: "" }],
+    ] satisfies Array<[string, Record<string, unknown>]>).map(([name, change]): [string, () => string] => [name, () => {
+      const report = JSON.parse(quickScanOutput()) as { m1SourcePopulation: Record<string, unknown> };
+      Object.assign(report.m1SourcePopulation, change);
+      return JSON.stringify(report);
+    }]),
+  ];
+  it.each(invalidM1Reports)("M1 — %s cannot substitute for admitted source", async (_name, report) => {
+    const m1 = await status(AUDIT_RUNNERS, withTool("quick-scan", report()), "M1");
+    expect(m1?.status).toBe("requires-live-run");
+    expect(m1?.reason).toContain("no valid mechanical source-population receipt");
+    expect(m1?.detail).toBeUndefined();
   });
 
   it("M3 — a hotspot table over 0 ranked files is not an M3 pass", async () => {
@@ -1891,6 +1936,62 @@ describe("M1 collects the mechanical tier's findings into the deliverable (#1040
   it("a coverage-only run says so instead of implying the mechanical tier was collected", async () => {
     const m1 = (await runAudit(AUDIT_RUNNERS, ctx())).recorded.find((r) => r.module === "M1");
     expect(m1?.reason).toMatch(/coverage-only, no --findings-out/);
+  });
+});
+
+describe("zero-source M1 capture survives the not-assessed boundary (#2242)", () => {
+  const backup: Finding = {
+    id: "M1-PUBLIC-BACKUP", title: "Sensitive file served from public/: public/backup.sql", severity: "High", confidence: "Confirmed",
+    category: "Dangerous configuration", taxonomy: "Sensitive file in public/ directory", location: "public/backup.sql",
+    status: "observed", evidence: "A SQL backup is served publicly.", impact: "Anyone can download the database backup.",
+    fix: "Remove the backup from public/.", value: 1, ease: 1, safety: 1, precisionTier: "high",
+  };
+  const disclosure: Finding = {
+    ...backup, id: "M1-INFRA-NOT-ASSESSED", title: "Infrastructure coverage not assessed", severity: "Info", confidence: "N/A",
+    taxonomy: "M1 — Infrastructure not-assessed", location: "infra/main.tf", impact: "Infrastructure policy remains unassessed.",
+    fix: "Run the applicable infrastructure assessment.",
+  };
+
+  it.each(["zero", "missing", "benign"])("retains findings, one M1 row and client disclosures with %s population evidence", async (mode) => {
+    const expected = mode === "benign" ? [] : [backup, disclosure];
+    const sibling = ["M5", "M6", "M8"].map((module) => ({ ...backup, id: `${module}-OWNED`, taxonomy: `${module} — owned elsewhere` }));
+    const captured = [...expected, ...sibling, { ...backup, id: "M1-SFC-00" }];
+    const context = ctx({
+      captureDir: "/cap", readFindings: (path) => path.endsWith("M1.json") ? captured : [],
+      exec: async (_command, argv) => {
+        if (!argv.includes("quick-scan")) return cleanRun(argv);
+        expect(argv).toEqual(expect.arrayContaining(["--json", "--findings-out", "/cap/M1.json"]));
+        return { ok: true, output: mode === "missing" ? JSON.stringify({ grade: "A", size: { files: 400 } }) : quickScanOutput(0) };
+      },
+      retainModuleResult: (module, reports) => {
+        if (module === "M1") expect(reports).toEqual([expect.objectContaining({
+          kind: "not-assessed", findings: [expect.objectContaining({ id: "M1-BRIEF-00" }), ...expected],
+        })]);
+      },
+    });
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    expect(result.failures).toEqual([]);
+    expect(result.findingsByModule.M1).toEqual([expect.objectContaining({ id: "M1-BRIEF-00" }), ...expected]);
+    expect(result.recorded.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({ status: "requires-live-run" })]);
+    expect(new Set(result.recorded.map((row) => row.module))).toEqual(new Set(AUDIT_MODULES));
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+    expect(conservationLedger(result.findings, document.findings, result.findingsByModule)).toMatchObject({
+      ok: true, produced: expected.length + 1, deliveredFromProduced: expected.length + 1, unaccounted: 0,
+    });
+    const json = JSON.stringify(document);
+    const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }));
+    const directory = mkdtempSync(join(tmpdir(), "harvey-zero-source-capture-"));
+    try {
+      const htmlPath = join(directory, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      for (const artifact of [json, sarif, html]) {
+        expect(artifact).toContain(mode === "missing" ? "no valid mechanical source-population receipt" : "0 application source files");
+        for (const finding of expected) expect(artifact).toContain(finding.title);
+        if (mode === "benign") expect(artifact).not.toContain(backup.title);
+      }
+    } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 });
 

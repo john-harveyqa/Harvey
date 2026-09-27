@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { AUDIT_MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
-import { createAuditReplayBinding, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope } from "./audit-replay.js";
+import { createAuditReplayBinding, readAuditReplayBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope, type AuditReplayBuiltBundleInputV1, type AuditReplayReadinessInput, type OriginalBundleProvenanceV1 } from "./audit-replay.js";
 import { type Examined } from "./audit-runner.js";
 import type { FindingsDocument } from "./findings.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
@@ -14,21 +15,47 @@ const sha256 = (path: string): string => createHash("sha256").update(readFileSyn
 export async function bundleAuditEvidenceRecipe(recipePath: string, out: string): Promise<string> {
   const recipe = json(recipePath) as {
     target: string; effectiveConfig: Record<string, unknown>; scopes: AuditEvidenceScope[];
-    passes: { bundle: string; receiptId: string }[];
+    passes: { bundle: string; receiptId: string; expectedManifestSha256?: string }[];
     metaFile?: string; sbomBundle?: string; expectedRevision: string;
   };
   const from = (path: string): string => resolve(dirname(recipePath), path);
   const binding = createAuditReplayBinding(from(recipe.target), recipe.effectiveConfig);
   if (recipe.expectedRevision !== binding.target.revision) throw new Error("Evidence recipe target revision mismatch");
   const passes: AuditEvidenceInput[] = [];
+  let builtBundle: AuditReplayBuiltBundleInputV1 | undefined;
+  let readiness: AuditReplayReadinessInput | undefined;
+  const imports: OriginalBundleProvenanceV1[] = [];
+  const origins = new Map<string, OriginalBundleProvenanceV1>();
   for (const selection of recipe.passes) {
     if (!selection.bundle || !selection.receiptId) throw new Error("Evidence recipes require an original bound bundle and receiptId for every pass; raw result files cannot establish original execution provenance. Use explicit legacy import for unbound historical evidence.");
     const source = from(selection.bundle);
     // This validates the ORIGINAL tree, engine, configuration, timestamp, scope and raw hashes
     // before any receipt can be selected. A current snapshot must never re-sign older output.
-    const replay = await replayAuditBundle(source, from(recipe.target), { effectiveConfig: recipe.effectiveConfig });
-    const receipt = [...replay.evidence.current, ...replay.evidence.history.map((row) => row.receipt)].find((row) => row.id === selection.receiptId);
+    const replay = readAuditReplayBundle(source, from(recipe.target), { effectiveConfig: recipe.effectiveConfig,
+      ...(selection.expectedManifestSha256 === undefined ? {} : { expectedManifestSha256: selection.expectedManifestSha256 }) });
+    const receipt = replay.receipts.find((row) => row.id === selection.receiptId);
     if (!receipt) throw new Error(`Original bound receipt not found: ${selection.receiptId}`);
+    if (replay.builtBundleOwnership?.ownerReceiptIds.includes(receipt.id)) {
+      const retained = replay.retainedBuiltBundle;
+      const member = replay.manifest.builtBundle;
+      if (!retained || !member) throw new Error("Selected M1 ownership is missing its original built-bundle member");
+      if (builtBundle && (builtBundle.carrierJson !== retained.carrierJson || !isDeepStrictEqual(builtBundle.original.source, retained.original.source)
+        || !isDeepStrictEqual(readiness, replay.retainedReadiness))) throw new Error("Selected receipts have incompatible original built-bundle/readiness sources");
+      builtBundle ??= { original: retained.original, carrierJson: retained.carrierJson };
+      readiness = replay.retainedReadiness;
+      imports.push(...(retained.imports ?? []));
+      const key = JSON.stringify([replay.retentionIntegrity.manifestSha256, replay.retentionIntegrity.callerPinned]);
+      let lineage = origins.get(key);
+      if (!lineage) {
+        lineage = { schemaVersion: 1, kind: "harvey-replay-built-bundle-import", manifestSha256: replay.retentionIntegrity.manifestSha256,
+          callerPinned: replay.retentionIntegrity.callerPinned, manifestGeneratedAt: replay.manifest.generatedAt,
+          bindingSha256: receipt.bindingSha256, carrierSha256: member.carrier.sha256,
+          ...(retained.original.source.availability === "available" ? { companionSha256: retained.original.source.expected.companionSha256 } : {}),
+          ownerReceipts: [], executionAuthenticity: "not-established" };
+        origins.set(key, lineage);
+      }
+      lineage.ownerReceipts.push({ id: receipt.id, generatedAt: receipt.generatedAt, producer: structuredClone(receipt.producer) });
+    }
     passes.push({
       scope: receipt.scope, generatedAt: receipt.generatedAt, producer: receipt.producer, result: receipt.result,
       rawArtifacts: receipt.rawArtifacts.map((raw) => ({ path: join(source, raw.path), sourcePath: raw.sourcePath, sha256: raw.sha256 })),
@@ -40,12 +67,13 @@ export async function bundleAuditEvidenceRecipe(recipePath: string, out: string)
   let sbomPath: string | undefined;
   if (recipe.sbomBundle) {
     const source = from(recipe.sbomBundle);
-    const replay = await replayAuditBundle(source, from(recipe.target), { effectiveConfig: recipe.effectiveConfig });
+    const replay = readAuditReplayBundle(source, from(recipe.target), { effectiveConfig: recipe.effectiveConfig });
     if (!replay.sbom) throw new Error("Original bound SBOM is missing from the selected bundle");
-    const manifest = json(join(source, "audit-replay.json")) as { sbom: { path: string } };
-    sbomPath = join(source, manifest.sbom.path);
+    sbomPath = join(source, replay.manifest.sbom!.path);
   }
-  return writeAuditReplayBundle(out, { binding, scopes: recipe.scopes, passes, ...(recipe.metaFile ? { meta: json(from(recipe.metaFile)) as FindingsDocument["meta"] } : {}), ...(sbomPath ? { sbomPath } : {}) });
+  if (builtBundle) builtBundle.imports = [...new Map([...imports, ...origins.values()].map((row) => [JSON.stringify(row), row])).values()];
+  return writeAuditReplayBundle(out, { binding, scopes: recipe.scopes, passes, ...(recipe.metaFile ? { meta: json(from(recipe.metaFile)) as FindingsDocument["meta"] } : {}), ...(sbomPath ? { sbomPath } : {}),
+    ...(builtBundle === undefined ? {} : { builtBundle }), ...(readiness === undefined ? {} : { readiness }) });
 }
 
 interface LegacyReconciliation {

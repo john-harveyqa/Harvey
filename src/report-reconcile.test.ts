@@ -14,13 +14,398 @@
 // present in the HTML is present in the deliverable. The real end-to-end PDF render was exercised
 // manually against a 22-finding synthetic fixture during #1158; this pins the invariant in CI.
 
-import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { dedupeFindings } from "./audit-report.js";
 import { validateFindings } from "./findings.js";
 import type { Finding, FindingsDocument } from "./findings.js";
-import { buildHtml } from "../report-template/render.mjs";
+import { buildHtml, reconcileBuiltBundleFindingsHtml } from "../report-template/render.mjs";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
+import { builtBundleSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, esc } from "../report-template/sections.mjs";
+import { discoverReadinessPlan } from "./audit-readiness.js";
+import { admitReadinessStage, bindReadinessPlanV1, createReadinessAdmission } from "./audit-readiness-authority.js";
+import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, type DisposableTarget } from "./disposable-target.js";
+import { createReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
+import { closeReadinessExecutionV1, createReadinessFailureReceipt, createReadinessImplicitReceipt, createReadinessNotAssessedReceipt, createReadinessProcessReceipt, createReadinessReceiptContext, prepareReadinessSpawn, readinessStageConfigurationSha256, type ReadinessProcessEvidenceV1, type ReadinessProcessLimitsV1, type StageReceiptV1 } from "./audit-readiness-receipts.js";
+import { assembleReadinessDelivery, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
+import { READINESS_POPULATIONS } from "./readiness-conservation.js";
+import { applyBaseline, type ReadinessDiff } from "./audit-diff.js";
+import { createReadinessBuiltBundleSession, READINESS_BUNDLE_LIMITS, readinessBuiltBundleSelectionSha256, type ReadinessBuiltBundleExpectationsV1, type ReadinessBuiltBundleSelectionV1 } from "./audit-readiness-bundles.js";
+import { BUILT_BUNDLE_POPULATION_NAMES } from "./audit-built-bundle-delivery.js";
+import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleRetainedSourceV1 } from "./audit-built-bundle-evidence.js";
+import { MechanicalScanContext } from "./scan/mechanical-context.js";
+import { BUILT_BUNDLE_SCAN_LIMITS, type BuiltBundleScanInput, type BuiltBundleScanResult } from "./scan/built-bundle-secrets.js";
+import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
+import { prepareFindings } from "../report-template/dispositions.mjs";
+
+// Schema-only companion fixture: no target command, scanner binary or container runs.
+const hash = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
+const roots: string[] = [];
+const contexts: MechanicalScanContext[] = [];
+const targets: DisposableTarget[] = [];
+const limits: ReadinessProcessLimitsV1 = {
+  timeoutMs: 3_000,
+  killGraceMs: 100,
+  closeGraceMs: 100,
+  headBytes: 256,
+  tailBytes: 256,
+};
+
+afterAll(async () => {
+  for (const context of contexts.splice(0)) context.dispose();
+  for (const target of targets.splice(0)) await cleanupDisposableTarget(target);
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+function schemaOnlyContainedProcess(): ReadinessProcessEvidenceV1 {
+  const at = new Date().toISOString();
+  const stream = (head: string) => ({
+    bytes: Buffer.byteLength(head),
+    sha256: hash(head),
+    head,
+    tail: "",
+    headBytes: Buffer.byteLength(head),
+    tailBytes: 0,
+    omittedBytes: 0,
+    truncated: false,
+    redactionTruncated: false,
+    complete: true,
+  });
+  return {
+    state: "exited",
+    succeeded: true,
+    pid: 2,
+    queuedAt: at,
+    startedAt: at,
+    spawnedAt: at,
+    firstByteAt: at,
+    endedAt: at,
+    queueDurationMs: 0,
+    durationMs: 0,
+    fromFirstByteMs: 0,
+    exit: { at, code: 0, signal: null },
+    close: { at, code: 0, signal: null },
+    errors: [],
+    termination: { reason: null, attempts: [], tree: "absent", stdioForcedClosed: false },
+    stdout: stream("schema-only output"),
+    stderr: stream("schema-only stderr"),
+    containment: {
+      kind: "docker-pid-namespace",
+      imageId: `sha256:${"a".repeat(64)}`,
+      containerId: "b".repeat(64),
+      leaseName: `harvey-readiness-${"c".repeat(32)}`,
+      runtimeVersion: "28.5.1",
+      apiVersion: "1.51",
+      namespace: "terminated",
+      targetWork: "begun",
+      terminalObservation: { at, running: false, pid: 0 },
+      metadata: "verified",
+      cleanup: "removed",
+      isolationVerified: true,
+      isolation: {
+        privatePidNamespace: true,
+        network: "none",
+        noNewPrivileges: true,
+        capDrop: "ALL",
+        observerCapabilities: ["SETUID", "SETGID"],
+        targetUid: 1000,
+        targetGid: 1000,
+        mountScope: "disposable-root-only",
+        rootfs: "private-writable-overlay",
+      },
+      targetIdentity: { uid: 1000, gid: 1000, capEff: "0000000000000000", noNewPrivileges: true },
+      observerNodeVersion: "v24.13.0",
+    },
+  };
+}
+
+function candidateFinding(id: string, path: string, line: number, ruleId: string) {
+  return {
+    id,
+    title: `Client asset contains a secret candidate (${ruleId})`,
+    severity: "High" as const,
+    confidence: "Review" as const,
+    category: "Secret exposure",
+    taxonomy: "Client-inlined secret — pattern candidate",
+    location: `[built-client-assets] ${path}:${line}`,
+    status: "Open" as const,
+    evidence: `Pinned Gitleaks rule "${ruleId}" matched the exact captured client asset. Match values and snippets are withheld. No provider verification was performed.`,
+    impact: "The selected client output may expose a credential to browsers. A pattern match does not establish that the credential is active or that this output was deployed.",
+    fix: "Review the candidate privately. If it is a real credential, rotate it, move its use to server-only code, and rebuild the selected client output.",
+    value: 4,
+    ease: 3,
+    safety: 4,
+    mechanical: true,
+    precisionTier: "review" as const,
+  };
+}
+
+function partialScan(input: BuiltBundleScanInput): Promise<BuiltBundleScanResult> {
+  const supported = input.manifest.filter((file) => file.assessment === "supported");
+  const first = supported[0]!;
+  const second = supported[1]!;
+  const report = "[]\n";
+  const ruleId = "fixture-bundle-rule";
+  const candidate = { path: first.path, line: 1, ruleId };
+  const id = `SEC-BUILT-${hash(JSON.stringify([input.binding.captureId, candidate.path, candidate.line, candidate.ruleId, 0])).slice(0, 24)}`;
+  const attempts = [
+    {
+      path: first.path,
+      inputSha256: first.sha256,
+      inputBytes: first.bytes,
+      submittedBytes: first.bytes,
+      examinedBytes: first.bytes,
+      status: "succeeded" as const,
+      reasonCode: null,
+      exitCode: 0,
+      signal: null,
+      durationMs: 1,
+      stdoutBytes: Buffer.byteLength(report),
+      stderrBytes: 1,
+      reportBytes: Buffer.byteLength(report),
+      reportSha256: hash(report),
+      reportComplete: true,
+      candidateCount: 1,
+      correlationMarkerCount: 0,
+    },
+    {
+      path: second.path,
+      inputSha256: second.sha256,
+      inputBytes: second.bytes,
+      submittedBytes: 0,
+      examinedBytes: 0,
+      status: "failed" as const,
+      reasonCode: "scanner-timeout" as const,
+      exitCode: null,
+      signal: "SIGKILL",
+      durationMs: 1,
+      stdoutBytes: 0,
+      stderrBytes: 0,
+      reportBytes: 0,
+      reportSha256: null,
+      reportComplete: false,
+      candidateCount: 0,
+      correlationMarkerCount: 0,
+    },
+  ];
+  const scannerOptions = {
+    mode: "stdin",
+    rules: "repository-gitleaks-supabase",
+    ignore: "private-empty-file",
+    ignoreGitleaksAllow: true,
+    maxDecodeDepth: 2,
+    maxArchiveDepth: 0,
+    maxTargetMegabytes: 0,
+    exitCode: 0,
+    reportFormat: "json",
+    reportPath: "stdout",
+    verbose: false,
+    limits: BUILT_BUNDLE_SCAN_LIMITS,
+  };
+  return Promise.resolve({
+    schemaVersion: 1,
+    kind: "harvey-built-bundle-secret-scan",
+    binding: input.binding,
+    scanner: {
+      name: "gitleaks",
+      requiredVersion: "8.30.1",
+      binaryVersion: "8.30.1",
+      binarySha256: hash("fixture-binary"),
+      rulesSha256: hash("fixture-rules"),
+      optionsSha256: hash(JSON.stringify(scannerOptions)),
+      execution: "per-file-stdin",
+      cwd: "private-empty-directory",
+      environment: "scrubbed",
+      cleanup: "removed",
+    },
+    counts: {
+      selected: input.manifest.length,
+      supported: supported.length,
+      unsupported: input.manifest.length - supported.length,
+      attempted: 2,
+      succeeded: 1,
+      failed: 1,
+      notAttempted: 0,
+    },
+    attempts,
+    candidates: [{ id, ...candidate }],
+    findings: [candidateFinding(id, candidate.path, candidate.line, candidate.ruleId)],
+    assessment: {
+      kind: "not-assessed",
+      unitsExamined: 1,
+      scope: "built-client-assets",
+      reasonCode: "scanner-timeout",
+      reason: "Built-client-asset coverage is incomplete (scanner-timeout); completed file results remain separately accounted for.",
+      provenance: `Captured manifest SHA-256 ${input.binding.manifestSha256}; exact per-file input identities and process/report completion are retained. Build authority and deployment equivalence are not established by this scanner.`,
+      falsifier: "Repeat the authorized build/capture and pinned scanner with every selected asset supported and every input/report fully completed; retain the exact manifest and per-file receipts.",
+    },
+    proof: {
+      executionAuthority: "none",
+      executionAuthenticity: "not-established",
+      passedBuildAuthority: "none",
+      providerVerification: "not-performed",
+      cache: "disabled",
+    },
+  } satisfies BuiltBundleScanResult);
+}
+
+async function passedReceipts(state: {
+  plan: ReturnType<typeof discoverReadinessPlan>;
+  context: ReturnType<typeof createReadinessReceiptContext>;
+  admission: ReturnType<typeof createReadinessAdmission>;
+  target: DisposableTarget;
+}): Promise<StageReceiptV1[]> {
+  const receipts: StageReceiptV1[] = [];
+  for (const stage of state.plan.stages.filter((candidate) => candidate.assessment === "planned")) {
+    const admission = await admitReadinessStage(state.admission, stage.id, state.target);
+    if (admission.status !== "admitted") throw new Error("Schema fixture admission missing.");
+    prepareReadinessSpawn(state.context, admission);
+    receipts.push(createReadinessProcessReceipt(state.context, admission, schemaOnlyContainedProcess(), limits));
+  }
+  for (const stage of state.plan.stages.filter((candidate) => candidate.assessment !== "planned")) {
+    if (stage.assessment === "implicit") {
+      const parent = receipts.find((receipt) => receipt.stageId === stage.fulfilledByStageId);
+      if (parent === undefined) throw new Error("Schema fixture implicit parent missing.");
+      receipts.push(createReadinessImplicitReceipt(state.context, stage.id, parent));
+    } else {
+      receipts.push(createReadinessNotAssessedReceipt(state.context, stage.id, {
+        reasonCode: "fixture-not-configured",
+        reason: "The schema fixture does not configure this stage.",
+        provenance: ["bundle delivery schema fixture"],
+        falsifier: "Configure and authorize the stage in the fixture.",
+      }));
+    }
+  }
+  return receipts;
+}
+
+async function fixture(options: { allGap?: boolean; failedCleanup?: boolean } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "harvey-bundle-delivery-")));
+  roots.push(root);
+  const source = join(root, "source");
+  const scratch = join(root, "scratch");
+  await Promise.all([
+    mkdir(join(source, "apps", "one"), { recursive: true }),
+    mkdir(join(source, "apps", "two"), { recursive: true }),
+    mkdir(scratch),
+  ]);
+  const pkg = {
+    name: "delivery-fixture",
+    version: "1.0.0",
+    private: true,
+    packageManager: "npm@10.9.2",
+    workspaces: ["apps/*"],
+    scripts: { build: "node builder.cjs" },
+  };
+  await writeFile(join(source, "package.json"), JSON.stringify(pkg));
+  await writeFile(join(source, "apps", "one", "package.json"), JSON.stringify({ name: "bundle-one", private: true }));
+  await writeFile(join(source, "apps", "two", "package.json"), JSON.stringify({ name: "bundle-two", private: true }));
+  await writeFile(join(source, "builder.cjs"), "throw new Error('schema-only fixture must not execute');\n");
+  await writeFile(join(source, "package-lock.json"), JSON.stringify({
+    name: pkg.name,
+    version: pkg.version,
+    lockfileVersion: 3,
+    packages: {
+      "": pkg,
+      "apps/one": { name: "bundle-one" },
+      "apps/two": { name: "bundle-two" },
+      "node_modules/bundle-one": { resolved: "apps/one", link: true },
+      "node_modules/bundle-two": { resolved: "apps/two", link: true },
+    },
+  }));
+
+  const sentinel = await captureSourceSentinel(source);
+  const plan = discoverReadinessPlan(source);
+  const binding = bindReadinessPlanV1(plan, sentinel);
+  const context = new MechanicalScanContext(source);
+  contexts.push(context);
+  const evidence = createReadinessReceiptContext(plan, { approvedEnvNames: [], environment: {} });
+  const build = plan.stages.find((stage) => stage.kind === "build" && stage.workspaceId === "workspace:root")!;
+  const requestedWorkspaceIds = ["workspace:apps/one", "workspace:apps/two"];
+  const selection: ReadinessBuiltBundleSelectionV1 = {
+    schemaVersion: 1,
+    kind: "harvey-readiness-built-bundle-selection",
+    originalPlanSha256: binding.planSha256,
+    requestedWorkspaceIds,
+    outputPolicy: { sourceMaps: "include", archives: "not-assessed", freshness: "absent-before-build" },
+    limits: { ...READINESS_BUNDLE_LIMITS, maxFiles: 16, maxDepth: 6, maxFileBytes: 4096, maxTotalBytes: 8192 },
+    entries: requestedWorkspaceIds.map((workspaceId) => ({
+      status: "selected",
+      workspaceId,
+      buildStageId: build.id,
+      stageConfigurationSha256: readinessStageConfigurationSha256(plan, build),
+      outputRoots: ["dist"],
+      productionMode: "operator-declared-production-build",
+    })),
+  };
+  const contextSha256 = context.identity.contentDigest;
+  const selectionSha256 = readinessBuiltBundleSelectionSha256(selection);
+  const session = await createReadinessBuiltBundleSession({ selection, plan, binding, context, evidence, scan: partialScan });
+  const created = await createDisposableTarget(source, { tempParent: scratch });
+  if (created.status !== "ready") throw new Error("Schema fixture target unavailable.");
+  targets.push(created.target);
+  await session.beforeBuild(created.target, build.id);
+  await mkdir(join(created.target.targetRoot, "dist"));
+  await writeFile(join(created.target.targetRoot, "dist", "client<&>.js"), "globalThis.fixture='public';\n");
+  await writeFile(join(created.target.targetRoot, "dist", "client.wasm"), Buffer.from([0, 97, 115, 109]));
+  await writeFile(join(created.target.targetRoot, "dist", "style.css"), "body{color:black}\n");
+
+  const admission = createReadinessAdmission(plan, binding, {
+    allowTargetInstall: true,
+    stageAuthorizations: plan.stages.filter((stage) => stage.assessment === "planned").map((stage) => ({
+      stageId: stage.id,
+      effect: stage.kind === "install" ? "target-install" as const : "disposable-local" as const,
+      source: "bundle delivery schema fixture",
+      reason: "The schema fixture writes only inside its owned disposable target.",
+      falsifier: "The fixture touches an external service or original source.",
+    })),
+    approvedEnvNames: [],
+    environment: {},
+    registerSecret: evidence.registerSecret,
+  });
+  const receipts = await passedReceipts({ plan, context: evidence, admission, target: created.target });
+  const buildReceipt = receipts.find((receipt) => receipt.stageId === build.id)!;
+  if (!options.allGap) await session.afterBuild(created.target, buildReceipt, true);
+  const cleanup = await cleanupDisposableTarget(created.target);
+  // Cleanup was performed above; this explicitly synthetic receipt tests declared failure retention.
+  const reportedCleanup = options.failedCleanup && "removal" in cleanup ? {
+    ...cleanup, status: "failed" as const,
+    removal: { status: "failed" as const, reasonCode: "schema-cleanup-failure", reason: "Synthetic failure receipt.", falsifier: "Retain verified cleanup." },
+  } : cleanup;
+  const execution = closeReadinessExecutionV1(evidence, { binding, receipts, cleanup: reportedCleanup });
+  const readiness = createReadinessArtifactsV1(evidence, { binding, execution });
+  const companion = session.finish({ descriptorJson: readiness.descriptorJson, executionJson: readiness.executionJson });
+  if (companion.status !== "ready") throw new Error("Expected a ready schema fixture companion.");
+  const expected: ReadinessBuiltBundleExpectationsV1 = {
+    companionSha256: companion.sha256,
+    descriptorSha256: readiness.descriptorSha256,
+    executionSha256: readiness.executionSha256,
+    originalPlanSha256: binding.planSha256,
+    sourceContentSha256: binding.source.contentSha256,
+    sourceGitHead: binding.source.git.status === "present" ? binding.source.git.head : null,
+    mechanicalContextSha256: contextSha256,
+    selectionSha256,
+    requestedWorkspaceIds: [...requestedWorkspaceIds],
+  };
+  const retainedSource: ReadinessBuiltBundleRetainedSourceV1 = {
+    schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "available",
+    companionJson: companion.json, expected,
+  };
+  const paired = assembleReadinessDelivery({
+    artifacts: { descriptorJson: readiness.descriptorJson, executionJson: readiness.executionJson },
+    bindings: { descriptorSha256: readiness.descriptorSha256, executionSha256: readiness.executionSha256,
+      originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256,
+      ...(binding.source.git.status === "present" ? { sourceGitHead: binding.source.git.head } : {}) },
+  });
+  const member = assembleReadinessBuiltBundleDocumentV1(retainedSource, paired);
+  return { source: retainedSource, readiness: paired, member, findings: structuredClone(member.delivery.populations.candidateOccurrences.map((candidate) => candidate.finding)) };
+}
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: "F-1", title: "A finding", severity: "High", confidence: "Confirmed",
@@ -46,6 +431,481 @@ function reconcileRender(document: FindingsDocument, html: string): string[] {
     .filter((f) => !html.includes(f.reviewFlagOnly ? f.location : f.id))
     .map((f) => f.id);
 }
+
+/** Schema fixture only. It performs no target command or installation. */
+async function readinessRenderFixture(members = ["a", "b"], failed = true, testCommand = "node test.cjs"): Promise<ReadinessEvidenceDeliveryV1> {
+  const root = mkdtempSync(join(tmpdir(), "harvey-readiness-render-"));
+  try {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "Private <readiness> & fixture", packageManager: "npm@10.9.2", workspaces: ["apps/*"], scripts: { postinstall: "prisma generate", build: "node build.cjs", test: "node test.cjs" } }));
+    writeFileSync(join(root, "package-lock.json"), '{"lockfileVersion":3,"packages":{}}');
+    for (const name of members) {
+      mkdirSync(join(root, "apps", name), { recursive: true });
+      writeFileSync(join(root, "apps", name, "package.json"), JSON.stringify({ name, scripts: { build: "node build.cjs", test: name === "a" ? testCommand : "node test.cjs" } }));
+    }
+    const plan = discoverReadinessPlan(root);
+    const binding = bindReadinessPlanV1(plan, await captureSourceSentinel(root));
+    const context = createReadinessReceiptContext(plan, { approvedEnvNames: [], environment: {} });
+    const receipts = plan.stages.map((stage) => {
+      const diagnostic = { reasonCode: "private-render-fixture", reason: `PRIVATE_REASON<${stage.id}>& held at the producer.`, provenance: [`PRIVATE_PROVENANCE ${stage.id}`], falsifier: `PRIVATE_FALSIFIER ${stage.id}: retain the authorized observation.`, assessedAt: "2026-09-26T00:00:00.000Z" };
+      return failed && stage.kind === "test" && stage.workspaceId === "workspace:apps/a"
+        ? createReadinessFailureReceipt(context, stage.id, diagnostic)
+        : createReadinessNotAssessedReceipt(context, stage.id, { ...diagnostic, blockedByStageIds: stage.prerequisiteStageIds });
+    });
+    const execution = closeReadinessExecutionV1(context, { binding, receipts, cleanup: { status: "not-required", root: null, reason: "PRIVATE_CLEANUP: this schema fixture executed no target command." } });
+    const pair = createReadinessArtifactsV1(context, { binding, execution });
+    return assembleReadinessDelivery({
+      artifacts: { descriptorJson: pair.descriptorJson, executionJson: pair.executionJson },
+      bindings: { descriptorSha256: pair.descriptorSha256, executionSha256: pair.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256 },
+      rawPlanExport: { status: "not-assessed", reasonCode: "private-declared-decision", reason: "PRIVATE_RAW_PLAN: declared by the fixture caller, not attested by the paired artifacts.", provenance: ["private fixture producer declaration"], falsifier: "Retain a complete producer decision with an independently pinned carrier." },
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+describe("readiness JSON to actual rendered populations (#1898)", () => {
+  let readiness: ReadinessEvidenceDeliveryV1;
+  let html: string;
+  beforeAll(async () => {
+    readiness = await readinessRenderFixture();
+    html = buildHtml({ ...doc([finding()]), readiness });
+  });
+
+  it("conserves all five populations and shows each shared-stage reference without multiplying receipts", () => {
+    const reconciled = reconcileReadinessHtml(readiness, html);
+    expect(reconciled.ok, reconciled.errors.join("\n")).toBe(true);
+    expect(readiness.unitsExamined).toMatchObject({ workspaces: 3, uniqueStages: 16, workspaceStageEdges: 18, receiptOccurrences: 16, artifactReferences: 2 });
+    for (const name of READINESS_POPULATIONS) {
+      expect(reconciled.ledger?.populations[name]).toEqual({ produced: readiness.populations[name].length, delivered: readiness.populations[name].length, accountedFor: 0 });
+    }
+    expect(html.match(/data-readiness-id="receipt:stage:workspace:root:install:1"/g)).toHaveLength(1);
+    expect(html).toContain("workspace:apps/a / test: Failed");
+    expect(html).toContain("workspace:apps/b / install: Not assessed");
+    for (const receipt of readiness.execution.stages) {
+      if (receipt.status === "passed") throw new Error("fixture does not claim target execution");
+      expect(html).toContain(esc(receipt.diagnostic.reason));
+      expect(html).toContain(esc(receipt.diagnostic.falsifier));
+      expect(html).toContain(esc(receipt.diagnostic.provenance[0]));
+    }
+    expect(html).toContain("PRIVATE_CLEANUP");
+    expect(html).toContain("PRIVATE_RAW_PLAN");
+    expect(html).not.toContain("<readiness>");
+    expect(reconcileRender(doc([finding()]), html)).toEqual([]);
+  });
+
+  for (const population of READINESS_POPULATIONS) {
+    it(`${population}: rejects loss, duplication, gain and content replacement in emitted rows`, () => {
+      const pattern = new RegExp(`<article data-readiness-population="${population}"[^>]*>[\\s\\S]*?<\\/article>`);
+      const original = pattern.exec(html)?.[0];
+      expect(original).toBeDefined();
+      const changed = original!.replace(/(data-readiness-type="string">)[^<]*/, "$1PRIVATE_SWAPPED_CONTENT");
+      expect(changed).not.toBe(original);
+      for (const broken of [
+        html.replace(original!, ""),
+        html.replace(original!, original! + original!),
+        html.replace(original!, original! + original!.replace(/data-readiness-id="[^"]*"/, 'data-readiness-id="invented-private-unit"')),
+        html.replace(original!, changed),
+      ]) {
+        const result = reconcileReadinessHtml(readiness, broken);
+        expect(result.ok).toBe(false);
+        expect(result.errors.some((error) => error.includes(population))).toBe(true);
+      }
+    });
+  }
+
+  it("detects reason replacement in one edge even while its original reason survives elsewhere", () => {
+    const row = readiness.execution.stages.find((receipt) => receipt.workspaceId === "workspace:apps/a" && receipt.kind === "test")!;
+    if (row.status === "passed") throw new Error("expected fixture failure");
+    const reason = esc(row.diagnostic.reason);
+    const broken = html.replace(reason, "Not applicable in context.");
+    expect(broken).not.toBe(html);
+    expect(broken).toContain(reason);
+    const result = reconcileReadinessHtml(readiness, broken);
+    expect(result.errors).toContainEqual(expect.stringContaining("workspaceStageEdges"));
+    expect(result.ok).toBe(false);
+  });
+
+  it("rejects a false passed heading even when the detailed failed receipt remains intact", () => {
+    const broken = html.replace("workspace:apps/a / test: Failed", "workspace:apps/a / test: Passed");
+    expect(broken).not.toBe(html);
+    expect(reconcileReadinessHtml(readiness, broken).errors).toContainEqual(expect.stringContaining("status heading changed"));
+  });
+
+  it("rejects original reason swaps even when counts and whole-document text remain unchanged", () => {
+    const rows = readiness.execution.stages.filter((receipt) => receipt.status !== "passed").slice(0, 2);
+    const [a, b] = rows.map((receipt) => esc(receipt.diagnostic.reason));
+    const broken = html.replace(a!, "PRIVATE_SWAP_HOLDER").replace(b!, a!).replace("PRIVATE_SWAP_HOLDER", b!);
+    expect(broken).not.toBe(html);
+    expect(broken).toContain(a);
+    expect(broken).toContain(b);
+    expect(reconcileReadinessHtml(readiness, broken).ok).toBe(false);
+  });
+
+  it("checks rendered cleanup, original source, bounds and declared accounting independently", () => {
+    for (const attribute of ["data-readiness-metadata", "data-readiness-accounting"]) {
+      const pattern = new RegExp(`<article ${attribute}>[\\s\\S]*?<\\/article>`);
+      const original = pattern.exec(html)?.[0];
+      expect(original).toBeDefined();
+      const broken = html.replace(original!, "");
+      expect(reconcileReadinessHtml(readiness, broken).ok).toBe(false);
+    }
+    const broken = html.replace("PRIVATE_CLEANUP: this schema fixture executed no target command.", "Cleanup passed");
+    expect(reconcileReadinessHtml(readiness, broken).ok).toBe(false);
+  });
+
+  it("the shipping consumer refuses incomplete, replaced and unknown carrier content before producing HTML", () => {
+    const mutations: ((value: ReadinessEvidenceDeliveryV1) => void)[] = [
+      (value) => { (value as unknown as { schemaVersion: number }).schemaVersion = 999; },
+      (value) => { value.descriptor.workspaces.pop(); },
+      (value) => { value.descriptor.stages.pop(); },
+      (value) => { value.execution.stages.pop(); },
+      (value) => { value.execution.stages.push(value.execution.stages[0]!); },
+      (value) => { value.artifactReferences.pop(); },
+      (value) => { const row = value.execution.stages[0]!; if (row.status !== "passed") row.diagnostic.reason = "Not applicable in context."; },
+    ];
+    for (const mutate of mutations) {
+      const altered = structuredClone(readiness); mutate(altered);
+      expect(() => buildHtml({ ...doc([]), readiness: altered })).toThrow(/readiness/);
+    }
+  });
+});
+
+/** Change one displayed field while leaving its row identity and all other evidence intact. */
+function replaceReadinessVisibleField(html: string, path: (string | number)[], value: string, prefix = "readiness"): string {
+  const marker = `data-${prefix}-field="${JSON.stringify(path).replace(/"/g, "&quot;")}"`;
+  const at = html.indexOf(marker);
+  if (at < 0) throw new Error(`Missing fixture field ${marker}`);
+  const start = html.indexOf(">", at) + 1;
+  const end = html.indexOf("</span>", start);
+  return html.slice(0, start) + esc(value) + html.slice(end);
+}
+
+describe("built-bundle JSON to actual client outputs (#2140)", () => {
+  let state: Awaited<ReturnType<typeof fixture>>;
+  let document: FindingsDocument;
+  let html: string;
+  let sarif: object;
+  beforeAll(async () => {
+    state = await fixture();
+    document = JSON.parse(JSON.stringify(doc([...state.findings, finding({ id: "M10-data", category: "Data classification", taxonomy: "M10 — Data classification", severity: "Info" })], { readiness: state.readiness, builtBundle: state.member })));
+    html = buildHtml(document, { expectedBuiltBundle: state.member });
+    sarif = JSON.parse(JSON.stringify(toSarif(document.findings, { coverageAbsent: "Presentation schema fixture only" }, { readiness: document.readiness, builtBundle: document.builtBundle, validationContext: { expectedBuiltBundle: state.member } })));
+  });
+
+  it("conserves all twelve populations, shared references, limits and one normal candidate", () => {
+    const check = reconcileBuiltBundleHtml(state.member, state.readiness, html);
+    expect(check.ok, check.errors.join("\n")).toBe(true);
+    expect(check.ledger).toEqual(state.member.delivery.ledger);
+    expect(check.ledger.map((row) => row.delivered)).toEqual([1, 2, 2, 1, 1, 3, 2, 2, 2, 6, 1, 3]);
+    expect(state.member.delivery).toMatchObject({ availability: "available", coverage: { status: "partial", unitsExamined: 1 } });
+    expect(html).toContain("scanner-timeout");
+    expect(html).toContain("unsupported-format");
+    expect(html).toContain("client&lt;&amp;&gt;.js");
+    expect(html).not.toContain("client<&>.js");
+    expect(html).toContain("M10-data");
+    expect(document.meta.overallHealth).toBe(6);
+    expect(html).toContain("no assertion, quality score or whole-M1 coverage upgrade");
+    expect(reconcileBuiltBundleFindingsHtml(state.member, state.readiness, document.findings, html)).toEqual({ ok: true, errors: [] });
+    expect(reconcileBuiltBundleSarif(state.member, state.readiness, document.findings, sarif)).toEqual({ ok: true, errors: [] });
+    const output = JSON.parse(JSON.stringify(sarif)).runs[0];
+    expect(output.properties.harveyBuiltBundle).toEqual(state.member.delivery);
+    expect(output.properties.harveyBuiltBundleSource).toEqual(state.member.source);
+    expect(output.properties.harveyBuiltBundleConfiguredBounds).toMatchObject({
+      availability: "available", capture: { outputPolicy: { sourceMaps: "include", archives: "not-assessed", freshness: "absent-before-build" }, limits: { maxFiles: 16, maxDepth: 6, maxFileBytes: 4096, maxTotalBytes: 8192 } },
+      scanner: { availability: "available", limits: BUILT_BUNDLE_SCAN_LIMITS },
+    });
+    expect(html).toContain("Configured bounds (not examined counts)");
+    expect(html).toContain("this does not prove the scanner ran");
+    expect(output.results).toHaveLength(2);
+    expect(output.results.filter((result: { properties: { harveyBuiltBundleCandidate?: unknown } }) => result.properties.harveyBuiltBundleCandidate)).toHaveLength(1);
+    expect(output.results[0]).toMatchObject({ kind: "review", level: "none" });
+    for (const notification of output.invocations[0].toolExecutionNotifications.filter((row: { descriptor: { id: string } }) => row.descriptor.id.startsWith("harvey/built-bundle/"))) {
+      expect(notification.message.text).toContain("Provenance:");
+      expect(notification.message.text).toContain("Falsifier:");
+    }
+  });
+
+  for (const population of BUILT_BUNDLE_POPULATION_NAMES) {
+    it(`${population}: rejects loss, duplication, content replacement and out-of-section rows`, () => {
+      const pattern = new RegExp(`<article data-built-bundle-population="${population}"[^>]*>[\\s\\S]*?<\\/article>`);
+      const row = pattern.exec(html)?.[0];
+      expect(row).toBeDefined();
+      const changed = row!.replace(/(data-built-bundle-type="string">)[^<]*/, "$1SWAPPED_VISIBLE_VALUE");
+      expect(changed).not.toBe(row);
+      // A preserved hidden carrier and all other rows must not substitute for the changed leaf.
+      const hidden = `<script type="application/json">${JSON.stringify(state.member.delivery).replace(/</g, "\\u003c")}</script>`;
+      for (const broken of [html.replace(row!, ""), html.replace(row!, row! + row!), html.replace(row!, changed) + hidden, html.replace(row!, "") + row!]) {
+        expect(reconcileBuiltBundleHtml(state.member, state.readiness, broken).ok).toBe(false);
+      }
+      const output = JSON.parse(JSON.stringify(sarif));
+      output.runs[0].properties.harveyBuiltBundle.populations[population].reverse();
+      output.runs[0].properties.harveyBuiltBundle.populations[population][0].invented = "count-preserving mutation";
+      expect(reconcileBuiltBundleSarif(state.member, state.readiness, document.findings, output).ok).toBe(false);
+    });
+  }
+
+  it("refuses changed reason, status, bounds, visible counts, unknown tags and hidden evidence", () => {
+    for (const [path, replacement] of [
+      [["coverage", "status"], "assessed"], [["proof", "qualityUpgrade"], "full"], [["reason"], "No limitation"], [["provenance", 0], "Replaced provenance"], [["falsifier"], "Nothing could falsify this"],
+    ] as [(string | number)[], string][]) {
+      const broken = replaceReadinessVisibleField(html, path, replacement, "built-bundle");
+      expect(broken).not.toBe(html);
+      expect(reconcileBuiltBundleHtml(state.member, state.readiness, broken).ok).toBe(false);
+    }
+    for (const broken of [
+      html.replace('<span data-built-bundle-count>1</span>', '<span data-built-bundle-count>2</span>'),
+      html.replace('data-built-bundle-group="files"', 'data-built-bundle-group="unknown"'),
+      html.replace("no assertion, quality score or whole-M1 coverage upgrade", "full M1 quality credit"),
+      html.replace('<dl data-built-bundle-unit>', '<dl data-built-bundle-unit hidden>'),
+      html + '<div data-built-bundle-unknown="forged">Unknown outside section</div>',
+    ]) expect(reconcileBuiltBundleHtml(state.member, state.readiness, broken).ok).toBe(false);
+  });
+
+  it("reconciles configured bounds separately against original source rather than displayed defaults", () => {
+    const bounds = /<article data-built-bundle-bounds>[\s\S]*?<\/article>/.exec(html)![0];
+    for (const broken of [html.replace(bounds, ""), html.replace(bounds, bounds + bounds), html.replace(bounds, "") + bounds,
+      replaceReadinessVisibleField(html, ["capture", "limits", "maxFiles"], "4096", "built-bundle"),
+      replaceReadinessVisibleField(html, ["capture", "outputPolicy", "sourceMaps"], "exclude", "built-bundle"),
+      replaceReadinessVisibleField(html, ["scanner", "limits", "fileTimeoutMs"], "0", "built-bundle"),
+    ]) expect(reconcileBuiltBundleHtml(state.member, state.readiness, broken).ok).toBe(false);
+    const missing = JSON.parse(JSON.stringify(sarif));
+    delete missing.runs[0].properties.harveyBuiltBundleConfiguredBounds;
+    expect(reconcileBuiltBundleSarif(state.member, state.readiness, document.findings, missing).ok).toBe(false);
+    const changed = JSON.parse(JSON.stringify(sarif));
+    changed.runs[0].properties.harveyBuiltBundleConfiguredBounds.capture.limits.maxFiles = 4096;
+    expect(reconcileBuiltBundleSarif(state.member, state.readiness, document.findings, changed).ok).toBe(false);
+  });
+
+  it("checks actual ordinary candidate rows even when complete companion evidence survives", () => {
+    const candidate = document.findings[0]!;
+    const card = [...html.matchAll(/<article class="finding"[^>]*>[\s\S]*?<\/article>/g)].find((entry) => entry[0].includes(`>${esc(candidate.id)}</span>`))![0];
+    for (const broken of [html.replace(card, ""), html.replace(card, card + card), html.replace(card, card.replace(esc(candidate.evidence), "Changed normal evidence")), html.replace(card, card.replace(esc(candidate.title), "Changed title"))]) {
+      expect(broken).toContain('data-built-bundle-population="candidateOccurrences"');
+      expect(reconcileBuiltBundleFindingsHtml(state.member, state.readiness, document.findings, broken).ok).toBe(false);
+    }
+    const mutations = [
+      (value: Record<string, unknown>) => { value.results = []; },
+      (value: Record<string, unknown>) => { const results = value.results as object[]; results.push(results[0]!); },
+      (value: Record<string, unknown>) => { const results = value.results as { message: { text: string } }[]; results[0]!.message.text = "Replaced candidate"; },
+      (value: Record<string, unknown>) => { const results = value.results as { properties: { harveyBuiltBundleCandidate?: unknown } }[]; delete results[0]!.properties.harveyBuiltBundleCandidate; },
+      (value: Record<string, unknown>) => { const invocations = value.invocations as { toolExecutionNotifications: object[] }[]; invocations[0]!.toolExecutionNotifications.pop(); },
+    ];
+    for (const mutate of mutations) {
+      const broken = JSON.parse(JSON.stringify(sarif)); mutate(broken.runs[0]);
+      expect(reconcileBuiltBundleSarif(state.member, state.readiness, document.findings, broken).ok).toBe(false);
+    }
+    for (const findings of [document.findings.slice(1), [...document.findings, document.findings[0]!], document.findings.map((finding, index) => index === 0 ? { ...finding, evidence: "Changed upstream observation" } : finding)]) {
+      expect(() => buildHtml({ ...document, findings })).toThrow();
+      expect(() => toSarif(findings, { coverageAbsent: "fixture" }, { readiness: document.readiness, builtBundle: document.builtBundle })).toThrow();
+    }
+  });
+
+  it("retains candidate details through normal large-group rollups", () => {
+    const candidate = state.findings[0]!;
+    const others = Array.from({ length: 30 }, (_, index) => ({ ...candidate, id: `other-${index}`, evidence: `Distinct ordinary observation ${index}`, location: `src/other-${index}.js:1` }));
+    const data = doc(prepareFindings([...others, candidate]).map((finding) => ({ ...finding, id: "colliding-display-id" })), { readiness: state.readiness, builtBundle: state.member });
+    const rendered = buildHtml(data);
+    expect(rendered).toContain('class="group"');
+    expect(reconcileBuiltBundleFindingsHtml(state.member, state.readiness, data.findings, rendered).ok).toBe(true);
+  });
+
+  it("rejects all nine pin mutations and exact C/D/E byte changes before emission", () => {
+    for (const key of Object.keys(state.source.expected) as (keyof ReadinessBuiltBundleExpectationsV1)[]) {
+      const member = structuredClone(state.member);
+      if (member.source.availability !== "available") throw new Error("fixture must be available");
+      const expected = member.source.expected as unknown as Record<string, unknown>;
+      expected[key] = key === "requestedWorkspaceIds" ? ["workspace:forged"] : key === "sourceGitHead" ? "f".repeat(40) : "f".repeat(64);
+      const data = { ...document, builtBundle: member };
+      expect(() => buildHtml(data)).toThrow();
+      expect(() => toSarif(data.findings, { coverageAbsent: "fixture" }, { readiness: data.readiness, builtBundle: member })).toThrow();
+    }
+    for (const part of ["companionJson", "descriptorJson", "executionJson"] as const) {
+      const data = structuredClone(document);
+      if (part === "companionJson") {
+        const source = data.builtBundle!.source;
+        if (source.availability !== "available") throw new Error("fixture must be available");
+        (source as { companionJson: string }).companionJson += "\n";
+      } else {
+        if (data.readiness?.state !== "available") throw new Error("fixture readiness must be available");
+        data.readiness.artifacts[part] += "\n";
+      }
+      expect(() => buildHtml(data)).toThrow();
+      expect(() => toSarif(data.findings, { coverageAbsent: "fixture" }, { readiness: data.readiness, builtBundle: data.builtBundle })).toThrow();
+    }
+  });
+
+  it("independently held originals refuse disappearance and a self-consistent carrier replacement", () => {
+    const source = structuredClone(state.source);
+    const companionJson = source.companionJson + "\n";
+    const replacement = assembleReadinessBuiltBundleDocumentV1({ ...source, companionJson, expected: { ...source.expected, companionSha256: hash(companionJson) } }, state.readiness);
+    expect(() => builtBundleSection(replacement, state.readiness)).not.toThrow();
+    for (const data of [{ ...document, builtBundle: replacement }, doc(document.findings, { readiness: document.readiness })]) {
+      expect(() => buildHtml(data, { expectedBuiltBundle: state.member })).toThrow();
+      expect(() => toSarif(data.findings, { coverageAbsent: "fixture" }, { readiness: data.readiness, ...(Object.hasOwn(data, "builtBundle") ? { builtBundle: data.builtBundle } : {}), validationContext: { expectedBuiltBundle: state.member } })).toThrow();
+    }
+    expect(reconcileBuiltBundleHtml(state.member, state.readiness, builtBundleSection(replacement, state.readiness)).ok).toBe(false);
+    for (const builtBundle of [null, {}, { delivery: state.member.delivery }, { source: state.source }]) {
+      expect(() => buildHtml({ ...document, builtBundle: builtBundle as unknown as ReadinessBuiltBundleDocumentV1 })).toThrow();
+    }
+    expect(() => buildHtml({ ...document, readiness: undefined })).toThrow();
+  });
+
+  it.each([{ allGap: true }, { failedCleanup: true }])("retains available evidence through %j without an all-passed gate", async (options) => {
+    const retained = await fixture(options);
+    const data = doc(retained.findings, { readiness: retained.readiness, builtBundle: retained.member });
+    const rendered = buildHtml(data);
+    expect(retained.member.delivery.availability).toBe("available");
+    expect(reconcileBuiltBundleHtml(retained.member, retained.readiness, rendered).ok).toBe(true);
+    if (options.allGap) {
+      expect(retained.member.delivery).toMatchObject({ coverage: { status: "not-assessed", unitsExamined: 0 } });
+      expect(retained.member.delivery.populations.captures).toEqual([]);
+      expect(rendered).toContain('data-built-bundle-group="captures"><summary>captures (<span data-built-bundle-count>0</span>)');
+      expect(rendered).toContain("No retained scanner options receipt establishes configured scanner bounds.");
+    } else {
+      expect(retained.readiness.execution.cleanup.status).toBe("failed");
+      expect(retained.findings).toHaveLength(1);
+    }
+    expect(() => toSarif(data.findings, { coverageAbsent: "fixture" }, { readiness: data.readiness, builtBundle: data.builtBundle })).not.toThrow();
+  });
+
+  it("ordinary Node reloads JSON and writes reconciled HTML using the installed TS owner loader", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-bundle-plain-node-"));
+    roots.push(root);
+    const input = join(root, "findings.json");
+    const output = join(root, "report.html");
+    writeFileSync(input, JSON.stringify(document));
+    execFileSync(process.execPath, ["--input-type=module", "-e", "import fs from 'node:fs'; const {renderReport}=await import(process.argv[1]); await renderReport(JSON.parse(fs.readFileSync(process.argv[2],'utf8')), {htmlPath:process.argv[3]});", new URL("../report-template/render.mjs", import.meta.url).href, input, output], { timeout: 30_000, stdio: "pipe" });
+    const actual = readFileSync(output, "utf8");
+    expect(reconcileBuiltBundleHtml(state.member, state.readiness, actual).ok).toBe(true);
+    expect(reconcileBuiltBundleFindingsHtml(state.member, state.readiness, document.findings, actual).ok).toBe(true);
+  });
+});
+
+const readinessBaselineContext = (revision: string) => ({ engagementId: revision, kind: "client-audit" as const, target: { id: "private-render-target", revision }, producerVersions: { scanner: "1" }, schemaVersion: "1", assessedScope: ["source"], scopeComplete: true });
+
+describe("actual baseline document to visible readiness comparison (#1898)", () => {
+  let previous: ReadinessEvidenceDeliveryV1;
+  let current: ReadinessEvidenceDeliveryV1;
+  let document: FindingsDocument;
+  let diff: ReadinessDiff;
+  let html: string;
+  beforeAll(async () => {
+    previous = await readinessRenderFixture();
+    current = await readinessRenderFixture(["a", "c"], false, "node changed-test.cjs");
+    document = applyBaseline(doc([], { readiness: current, auditContext: readinessBaselineContext("current") }), doc([], { readiness: previous, auditContext: readinessBaselineContext("prior") }), "PRIVATE_PRIOR_SOURCE.json");
+    diff = document.readinessDiff!;
+    html = buildHtml(document);
+  });
+
+  it("delivers the actual producer's stable identity union, all change states and both evidence bindings", () => {
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+    const result = reconcileReadinessDiffHtml(diff, current, html);
+    expect(result.ok, result.errors.join("\n")).toBe(true);
+    expect(new Set(diff.entries.map((row) => row.status))).toEqual(new Set(["new", "changed", "unchanged", "resolved"]));
+    for (const population of ["workspaces", "stages"] as const) {
+      const upstreamIds = new Set([...previous.descriptor[population], ...current.descriptor[population]].map((row) => row.id));
+      const rendered = [...html.matchAll(new RegExp(`<article data-readiness-diff-population="${population}" data-readiness-diff-id="([^"]*)">`, "g"))].map((match) => match[1]);
+      expect(new Set(rendered)).toEqual(upstreamIds);
+      expect(result.counts?.[population]).toEqual({ produced: upstreamIds.size, delivered: upstreamIds.size });
+    }
+    for (const row of diff.entries) {
+      expect(html).toContain(esc(`${row.population === "workspaces" ? "Workspace" : "Stage"}: ${row.id} — ${row.status}`));
+      expect(html).toContain(esc(row.reason));
+    }
+    const metadata = /<article data-readiness-diff-metadata>[\s\S]*?<\/article>/.exec(html)![0];
+    for (const carrier of [previous, current]) for (const pin of Object.values(carrier.bindings)) expect(metadata).toContain(pin);
+    expect(metadata).toContain("PRIVATE_PRIOR_SOURCE.json");
+    expect(metadata).toContain(esc(diff.continuity.reason));
+    expect(html).toContain("not quality gain or remediation");
+    expect(html).toContain("does not establish target test assertion counts");
+    expect(html).toContain(readinessSection(current));
+    expect(reconcileReadinessHtml(current, html).ok).toBe(true);
+  });
+
+  for (const population of ["workspaces", "stages"] as const) {
+    it(`${population}: independently rejects row loss, duplication, gain and wrong identity`, () => {
+      const original = new RegExp(`<article data-readiness-diff-population="${population}"[^>]*>[\\s\\S]*?<\\/article>`).exec(html)![0];
+      const invented = original.replace(/data-readiness-diff-id="[^"]*"/, 'data-readiness-diff-id="invented-private-identity"');
+      for (const broken of [html.replace(original, ""), html.replace(original, original + original), html.replace(original, original + invented), html.replace(original, invented), html + original]) {
+        const result = reconcileReadinessDiffHtml(diff, current, broken);
+        expect(result.ok).toBe(false);
+        expect(result.errors.some((error) => error.includes(population) || error.includes("out-of-section"))).toBe(true);
+      }
+    });
+  }
+
+  it("rejects every altered status, presence, configuration, outcome, pin and original reason in its own row", () => {
+    const original = [...html.matchAll(/<article data-readiness-diff-population="stages"[^>]*>[\s\S]*?<\/article>/g)].map((match) => match[0]).find((row) => row.includes('data-readiness-diff-id="stage:workspace:apps/a:test"'))!;
+    expect(original).toBeDefined();
+    const changes: [(string | number)[], string][] = [
+      [["status"], "unknown"], [["configurationDrift"], "unchanged"], [["outcomeDrift"], "unchanged"], [["receiptChanged"], "false"],
+      [["presence", "previous"], "false"], [["presence", "current"], "false"], [["previousStatus"], "passed"], [["currentStatus"], "passed"],
+      [["previousConfigurationSha256"], "forged-prior-pin"], [["currentConfigurationSha256"], "forged-current-pin"],
+      [["qualityChange"], "improved"], [["reason"], "Not applicable in context."],
+    ];
+    for (const [path, value] of changes) {
+      const changed = replaceReadinessVisibleField(original, path, value);
+      expect(changed, `control ${JSON.stringify(path)} must change source`).not.toBe(original);
+      const result = reconcileReadinessDiffHtml(diff, current, html.replace(original, changed));
+      expect(result.ok).toBe(false);
+      expect(result.errors).toContainEqual(expect.stringContaining("original presence, configuration, outcome, status, evidence pin or reason changed"));
+    }
+    const falseHeading = original.replace("— changed</h4>", "— resolved</h4>");
+    expect(falseHeading).not.toBe(original);
+    expect(reconcileReadinessDiffHtml(diff, current, html.replace(original, falseHeading)).errors).toContainEqual(expect.stringContaining("identity/status heading changed"));
+  });
+
+  it("reconstructs visible context, continuity provenance and limits instead of trusting a row count", () => {
+    const metadata = /<article data-readiness-diff-metadata>[\s\S]*?<\/article>/.exec(html)![0];
+    const changes: [(string | number)[], string][] = [
+      [["previous", "sourceContentSha256"], "forged-prior-source"], [["current", "executionSha256"], "forged-current-receipt"],
+      [["previous", "status"], "passed"], [["current", "cleanupStatus"], "passed"],
+      [["continuity", "status"], "authenticated"], [["continuity", "reason"], "Same target proven"],
+      [["continuity", "provenance", 1], "invented-prior.json"], [["interpretation", "qualityChange"], "improved"],
+    ];
+    for (const [path, value] of changes) {
+      const changed = replaceReadinessVisibleField(metadata, path, value);
+      expect(changed).not.toBe(metadata);
+      expect(reconcileReadinessDiffHtml(diff, current, html.replace(metadata, changed)).ok).toBe(false);
+    }
+    for (const broken of [html.replace(metadata, ""), html.replace(metadata, metadata + metadata), html.replace("not quality gain or remediation", "verified remediation")]) expect(reconcileReadinessDiffHtml(diff, current, broken).ok).toBe(false);
+    const section = /<section class="readiness readiness-diff"[^>]*>[\s\S]*?<\/section>/.exec(html)![0];
+    expect(reconcileReadinessDiffHtml(diff, current, html.replace(section, "")).ok).toBe(false);
+    expect(reconcileReadinessDiffHtml(undefined, current, html).ok).toBe(false);
+  });
+
+  it("keeps real prior populations with unknown drift when actual document target contexts are missing or incompatible", () => {
+    for (const priorContext of [undefined, { ...readinessBaselineContext("prior"), target: { id: "other-target", revision: "prior" } }]) {
+      const compared = applyBaseline(doc([], { readiness: current, auditContext: readinessBaselineContext("current") }), doc([], { readiness: previous, auditContext: priorContext }), "PRIVATE_INCOMPATIBLE_PRIOR.json");
+      const output = buildHtml(compared);
+      const comparison = compared.readinessDiff!;
+      expect(comparison.previousDelivery).toEqual(previous);
+      expect(comparison.previous.state).toBe("available");
+      expect(comparison.continuity.status).toBe("not-established");
+      expect(comparison.entries.every((row) => row.status === "unknown" && row.configurationDrift === "unknown" && row.outcomeDrift === "unknown")).toBe(true);
+      expect(output).toContain("Workspace: workspace:apps/b — unknown");
+      expect(output).toContain(esc(comparison.continuity.reason));
+      expect(output).toContain("PRIVATE_INCOMPATIBLE_PRIOR.json");
+      expect(output).not.toContain("legacy-evidence-unavailable");
+      expect(reconcileReadinessDiffHtml(comparison, current, output).ok).toBe(true);
+    }
+  });
+
+  it("refuses forged serialized comparisons and stale current evidence at the actual buildHtml entry point", () => {
+    const mutations: ((value: ReadinessDiff) => void)[] = [
+      (value) => { value.entries.pop(); },
+      (value) => { value.entries.push({ ...value.entries[0]!, id: "invented" }); },
+      (value) => { value.entries[0]!.reason = "Clean"; },
+      (value) => { value.entries[0]!.configurationDrift = "unknown"; },
+      (value) => { if (value.previous.state === "available") value.previous.executionSha256 = "0".repeat(64); },
+      (value) => { if (value.previousDelivery.state === "available") value.previousDelivery.descriptor.workspaces.pop(); },
+      (value) => { delete (value as Partial<ReadinessDiff>).previousDelivery; },
+    ];
+    for (const mutate of mutations) {
+      const changed = structuredClone(diff); mutate(changed);
+      expect(() => buildHtml({ ...document, readinessDiff: changed })).toThrow(/readiness|Readiness/);
+    }
+    expect(() => buildHtml({ ...document, readiness: previous })).toThrow(/Readiness diff/);
+  });
+});
 
 describe("dedupeFindings — collapses only byte-identical rows (#1158)", () => {
   it("keeps distinct near-duplicates: same rule/taxonomy/severity, DIFFERENT location (#935/#1081)", () => {

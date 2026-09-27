@@ -15,10 +15,16 @@ import { describe, expect, it } from "vitest";
 import {
   DRAFT_NOTICE,
   DRAFT_TERMS,
+  builtBundleSection,
   derivedScopeLimits,
   draftTermsBadge,
   legalTermsSection,
   notApplicableSection,
+  readinessDiffSection,
+  readinessSection,
+  reconcileBuiltBundleHtml,
+  reconcileReadinessDiffHtml,
+  reconcileReadinessHtml,
   tenantIsolationPill,
   testQualityAction,
   testQualityBlock,
@@ -30,6 +36,34 @@ import type { RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import type { CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { validateFindings } from "./findings.js";
+import { createReadinessDisclosureV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import { diffReadiness } from "./audit-diff.js";
+import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+import { BUILT_BUNDLE_POPULATION_NAMES } from "./audit-built-bundle-delivery.js";
+
+describe("built client asset disclosures (#2140)", () => {
+  it.each(["source-only", "companion-absent", "companion-withheld"] as const)("renders %s, provenance, falsifier and every zero population", (reasonCode) => {
+    const member = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode });
+    const html = builtBundleSection(member);
+    expect(html).toContain(reasonCode);
+    if (member.delivery.availability !== "not-assessed") throw new Error("fixture disclosure expected");
+    for (const value of [member.delivery.reason, member.delivery.falsifier, ...member.delivery.provenance]) expect(html).toContain(value);
+    expect(reconcileBuiltBundleHtml(member, undefined, html)).toMatchObject({ ok: true, errors: [], ledger: member.delivery.ledger });
+    for (const population of BUILT_BUNDLE_POPULATION_NAMES) {
+      const group = new RegExp(`<details open data-built-bundle-group="${population}">[\\s\\S]*?<\\/details>`).exec(html)![0];
+      expect(group).toContain('<span data-built-bundle-count>0</span>');
+      expect(reconcileBuiltBundleHtml(member, undefined, html.replace(group, "")).ok).toBe(false);
+    }
+  });
+
+  it("historical absence is explicit and a hidden delivery cannot replace the visible section", () => {
+    const html = builtBundleSection();
+    expect(html).toContain("companion-absent");
+    expect(reconcileBuiltBundleHtml(undefined, undefined, html).ok).toBe(true);
+    expect(reconcileBuiltBundleHtml(undefined, undefined, "<script type=application/json>{}</script>").ok).toBe(false);
+    expect(reconcileBuiltBundleHtml(undefined, undefined, html.replace("no assertion, quality score or whole-M1 coverage upgrade", "all tests passed")).ok).toBe(false);
+  });
+});
 
 const tq = (over: Partial<TestQuality> = {}): TestQuality => ({
   mutationScore: 62.5,
@@ -54,6 +88,59 @@ const meta = (over: Partial<ReportMeta> = {}): ReportMeta => ({
 });
 
 const doc = (over: Partial<FindingsDocument> = {}): FindingsDocument => ({ meta: meta(), findings: [], ...over });
+
+describe("Audit Readiness absence disclosures (#1898)", () => {
+  it("distinguishes a known fresh no-request decision from unknown historical absence", () => {
+    const fresh = createReadinessDisclosureV1("not-requested");
+    const html = readinessSection(fresh);
+    expect(html).toContain(fresh.reason);
+    expect(html).toContain(fresh.falsifier);
+    expect(reconcileReadinessHtml(fresh, html)).toEqual({ ok: true, ledger: null, errors: [] });
+    const legacy = readinessSection();
+    expect(legacy).toContain("legacy-evidence-unavailable");
+    expect(legacy).toContain("Whether readiness was requested or executed is unknown.");
+    expect(legacy).not.toContain('data-readiness-population=');
+    expect(legacy).not.toContain('data-readiness-accounting');
+    expect(reconcileReadinessHtml(undefined, legacy).ok).toBe(true);
+    expect(legacy).not.toContain(fresh.reason);
+  });
+
+  it("preserves every declared unavailability reason and refuses changed/unknown carriers", () => {
+    for (const code of ["legacy-evidence-unavailable", "execution-evidence-unavailable", "integrity-refused"] as const) {
+      const disclosure = createReadinessDisclosureV1(code);
+      const html = readinessSection(disclosure);
+      expect(html).toContain(disclosure.reason);
+      expect(html).toContain(disclosure.falsifier);
+      expect(reconcileReadinessHtml(disclosure, html.replace(disclosure.reason, "Not applicable in context.")).ok).toBe(false);
+    }
+    const disclosure = createReadinessDisclosureV1("not-requested");
+    expect(() => readinessSection({ ...disclosure, reason: "Clean" })).toThrow(/readiness delivery/);
+    expect(() => readinessSection({ ...disclosure, schemaVersion: 999 } as unknown as ReadinessDeliveryV1)).toThrow(/version/);
+    expect(reconcileReadinessHtml(disclosure, "").ok).toBe(false);
+  });
+});
+
+describe("Audit Readiness comparison absence disclosures (#1898)", () => {
+  it("does not invent a comparison when no baseline comparison was produced", () => {
+    expect(readinessDiffSection(undefined)).toBe("");
+    expect(reconcileReadinessDiffHtml(undefined, undefined, "")).toEqual({ ok: true, counts: null, errors: [] });
+  });
+
+  it("keeps missing historical evidence distinct from a fresh no-request decision, including zero known rows", () => {
+    const current = createReadinessDisclosureV1("not-requested");
+    const diff = diffReadiness(undefined, current);
+    const html = readinessDiffSection(diff, current);
+    expect(html).toContain("legacy-evidence-unavailable");
+    expect(html).toContain("Whether readiness was requested or executed is unknown.");
+    expect(html).toContain(current.reason);
+    expect(html).toContain(current.falsifier);
+    expect(html).toContain("not-inferred");
+    expect(html).not.toContain('data-readiness-diff-population=');
+    expect(reconcileReadinessDiffHtml(diff, current, html)).toEqual({ ok: true, counts: { workspaces: { produced: 0, delivered: 0 }, stages: { produced: 0, delivered: 0 } }, errors: [] });
+    expect(reconcileReadinessDiffHtml(diff, current, html.replace(current.reason, "Readiness passed")).ok).toBe(false);
+    expect(() => readinessDiffSection({ ...diff, status: "compared" }, current)).toThrow(/Readiness diff/);
+  });
+});
 
 describe("§3b Test quality — the documented per-module table (#1045)", () => {
   it("renders every column the skeleton specifies, with each module's real numbers", () => {

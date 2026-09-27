@@ -2,10 +2,13 @@
 // can import it under strict mode. Keep in sync with render.mjs — this file has no runtime effect.
 // Same pattern, and the same reason, as rollup.d.mts / sections.d.mts.
 
-import type { CoverageRow, FindingsDocument, ReportMeta } from "../src/findings.js";
+import type { CoverageRow, Finding, FindingsDocument, FindingsValidationContext, ReportMeta } from "../src/findings.js";
+import type { ReadinessBuiltBundleDocumentV1 } from "../src/audit-built-bundle-evidence.js";
+import type { ReadinessDeliveryV1 } from "../src/audit-readiness-delivery.js";
 
-export declare function buildHtml(data: FindingsDocument): string;
-export declare function renderReport(data: FindingsDocument, options: { htmlPath?: string; pdfPath?: string; screenshotPath?: string }): Promise<void>;
+export declare function buildHtml(data: FindingsDocument, validationContext?: FindingsValidationContext): string;
+export declare function renderReport(data: FindingsDocument, options?: { htmlPath?: string; pdfPath?: string; screenshotPath?: string; validationContext?: FindingsValidationContext }): Promise<void>;
+export declare function reconcileBuiltBundleFindingsHtml(original: ReadinessBuiltBundleDocumentV1, readiness: ReadinessDeliveryV1 | undefined, findings: Finding[], html: string): { ok: boolean; errors: string[] };
 export declare function healthGauge(v: number): string;
 export declare function severityDonut(counts: Record<string, number>): string;
 export declare function completenessBanner(rows: CoverageRow[] | undefined): string;

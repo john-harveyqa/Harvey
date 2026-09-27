@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
-import { createAuditReplayBinding, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope } from "./audit-replay.js";
+import { createAuditReplayBinding, readAuditReplayBundle, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope } from "./audit-replay.js";
 import { deliverAuditReplay } from "./audit-replay-delivery.js";
 import { runAudit, type Examined, type ModuleRunner } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -14,6 +14,14 @@ import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { planMutationWorkspaces } from "./mutation-workspace.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { probeExec } from "./probe-exec.js";
+import { discoverReadinessPlan } from "./audit-readiness.js";
+import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
+import { captureSourceSentinel } from "./disposable-target.js";
+import { createReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
+import { closeReadinessExecutionV1, createReadinessNotAssessedReceipt, createReadinessReceiptContext, prepareReadinessPlanExportV1 } from "./audit-readiness-receipts.js";
+import { assembleReadinessDelivery, createReadinessDisclosureV1 } from "./audit-readiness-delivery.js";
+import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+import { assembleReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
 
 const scratch: string[] = [];
 afterEach(() => { for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true }); vi.restoreAllMocks(); });
@@ -32,7 +40,7 @@ function fixture() {
   const passes: AuditEvidenceInput[] = scopes.map((scope) => ({ scope, generatedAt: new Date(now - 2000).toISOString(), producer: { name: scope.module, version: "test-v1" }, result: { kind: "examined", unitsExamined: 4, scope: "source files", detail: `original ${scope.module} command`, findings: [finding(`${scope.module}-BASE`, scope.module)], ...(scope.module === "M10" ? { dataMap: {} } : {}) }, rawArtifacts: [raw] }));
   const bundle = join(root, "bundle");
   const binding = createAuditReplayBinding(target, { consent: { model: false, network: false }, mutate: ["src/**/*.ts"] });
-  const write = () => writeAuditReplayBundle(bundle, { binding, scopes, passes, sbomPath: sbom, meta, now });
+  const write = (readiness?: Parameters<typeof writeAuditReplayBundle>[1]["readiness"]) => writeAuditReplayBundle(bundle, { binding, scopes, passes, sbomPath: sbom, meta, now, ...(readiness === undefined ? {} : { readiness }) });
   return { root, target, raw, bundle, binding, scopes, passes, now, write };
 }
 
@@ -352,5 +360,147 @@ describe("bound audit replay", () => {
     expect(doc.auditEvidence.current.find((row: { id: string }) => row.id === owner.receipts[0]).scope.tier).toBe("trend");
     expect(owner.rawArtifacts).toHaveLength(1);
     expect(doc.conservation.ok).toBe(true); expect(doc.conservation.deduped).toBe(1);
+  });
+});
+
+async function retainedReadinessFixture(f: ReturnType<typeof fixture>) {
+  writeFileSync(join(f.target, "package.json"), JSON.stringify({ name: "retained-readiness", packageManager: "npm@10.9.2", scripts: { test: "node test.cjs # replay-known-value-1898" } }));
+  writeFileSync(join(f.target, "package-lock.json"), '{"lockfileVersion":3,"packages":{}}');
+  Object.assign(f.binding, createAuditReplayBinding(f.target, f.binding.effectiveConfig));
+  const plan = discoverReadinessPlan(f.target);
+  const binding = bindReadinessPlanV1(plan, await captureSourceSentinel(f.target));
+  const ctx = createReadinessReceiptContext(plan, { approvedEnvNames: ["READINESS_TOKEN"], environment: { READINESS_TOKEN: "replay-known-value-1898" } });
+  const receipts = plan.stages.map((stage) => createReadinessNotAssessedReceipt(ctx, stage.id, { reasonCode: "retained-source-fixture", reason: `Original retained reason for ${stage.id}; replay-known-value-1898`, provenance: [`retained ${stage.id} provenance`], falsifier: `Authorize and retain ${stage.id}`, assessedAt: "2026-09-26T00:00:00.000Z", blockedByStageIds: stage.prerequisiteStageIds }));
+  const execution = closeReadinessExecutionV1(ctx, { binding, receipts, cleanup: { status: "not-required", root: null, reason: "Retained contract fixture created no target processes" } });
+  const pair = createReadinessArtifactsV1(ctx, { binding, execution });
+  const exported = prepareReadinessPlanExportV1(ctx);
+  const delivery = assembleReadinessDelivery({ artifacts: { descriptorJson: pair.descriptorJson, executionJson: pair.executionJson }, bindings: { descriptorSha256: pair.descriptorSha256, executionSha256: pair.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256 }, rawPlanExport: exported.status === "ready" ? { status: "ready" } : exported });
+  const carrierJson = `${JSON.stringify(delivery, null, 2)}\n`;
+  return { delivery, carrierJson, bindings: delivery.bindings };
+}
+
+function rewriteReadinessManifest(f: ReturnType<typeof fixture>, mutate: (manifest: Record<string, unknown>) => void) {
+  const path = join(f.bundle, "audit-replay.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  mutate(manifest); delete manifest.sha256;
+  const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.map(canonical).join(",")}]` : value && typeof value === "object" ? `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}` : JSON.stringify(value);
+  manifest.sha256 = createHash("sha256").update(canonical(manifest)).digest("hex");
+  writeFileSync(path, JSON.stringify(manifest));
+}
+
+describe("whole readiness carrier retention and shipping replay (#1898)", () => {
+  it("retains the exact whole carrier and independent producer pins through JSON, SARIF and HTML without execution", async () => {
+    const f = fixture(); const input = await retainedReadinessFixture(f); f.write(input);
+    const manifestPath = join(f.bundle, "audit-replay.json");
+    const manifestSha256 = createHash("sha256").update(readFileSync(manifestPath)).digest("hex");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expect(readFileSync(join(f.bundle, manifest.readiness.artifact.path), "utf8")).toBe(input.carrierJson);
+    expect(manifest.readiness.bindings).toEqual(input.bindings);
+    const spies = AUDIT_RUNNERS.map((runner) => vi.spyOn(runner, "run").mockImplementation(() => { throw new Error("REPLAY SCANNER TRIPWIRE"); }));
+    const network = vi.spyOn(globalThis, "fetch").mockImplementation(() => { throw new Error("REPLAY NETWORK TRIPWIRE"); });
+    const replay = await replayAuditBundle(f.bundle, f.target, { now: f.now, expectedManifestSha256: manifestSha256 });
+    expect(replay.readiness).toEqual(input.delivery);
+    expect(replay.retentionIntegrity).toEqual({ manifestSha256, callerPinned: true, executionAuthenticity: "not-established" });
+    const findingsOut = join(f.root, "delivered.json"), sarifOut = join(f.root, "delivered.sarif"), htmlOut = join(f.root, "delivered.html");
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, manifestSha256, findingsOut, sarifOut, htmlOut });
+    const doc = JSON.parse(readFileSync(findingsOut, "utf8"));
+    const sarif = JSON.parse(readFileSync(sarifOut, "utf8"));
+    const html = readFileSync(htmlOut, "utf8");
+    expect(doc.readiness).toEqual(input.delivery);
+    expect(doc.auditEvidence.retentionIntegrity).toEqual(replay.retentionIntegrity);
+    expect(sarif.runs[0].properties.harveyReadiness).toEqual(input.delivery);
+    for (const stage of input.delivery.execution.stages) {
+      expect(html).toContain(stage.stageId);
+      if (stage.status !== "passed") {
+        expect(html).toContain(stage.diagnostic.reason);
+        expect(html).toContain(stage.diagnostic.falsifier);
+        for (const provenance of stage.diagnostic.provenance) expect(html).toContain(provenance);
+      }
+    }
+    expect(html).not.toContain("replay-known-value-1898");
+    expect(spies.every((spy) => spy.mock.calls.length === 0)).toBe(true); expect(network).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes legacy absence from explicitly retained fresh not-requested evidence", async () => {
+    const legacy = fixture(); legacy.write();
+    expect((await replayAuditBundle(legacy.bundle, legacy.target, { now: legacy.now })).readiness).toMatchObject({ state: "not-assessed", reasonCode: "legacy-evidence-unavailable" });
+    const fresh = fixture(); const carrier = createReadinessDisclosureV1("not-requested"); fresh.write({ carrierJson: JSON.stringify(carrier) });
+    expect((await replayAuditBundle(fresh.bundle, fresh.target, { now: fresh.now })).readiness).toEqual(carrier);
+  });
+
+  it("refuses a declared missing, malformed or corrupted retained member instead of disguising it as legacy absence", async () => {
+    for (const defect of ["missing", "corrupt", "null", "count", "bindings"] as const) {
+      const f = fixture(); const input = await retainedReadinessFixture(f); f.write(input);
+      const manifest = JSON.parse(readFileSync(join(f.bundle, "audit-replay.json"), "utf8"));
+      if (defect === "missing") rmSync(join(f.bundle, manifest.readiness.artifact.path));
+      if (defect === "corrupt") writeFileSync(join(f.bundle, manifest.readiness.artifact.path), `${input.carrierJson} `);
+      if (defect === "null") rewriteReadinessManifest(f, (row) => { row.readiness = null; });
+      if (defect === "count") rewriteReadinessManifest(f, (row) => { (row.readiness as { artifact: { bytes: number } }).artifact.bytes += 1; });
+      if (defect === "bindings") rewriteReadinessManifest(f, (row) => { (row.readiness as { bindings: { executionSha256: string } }).bindings.executionSha256 = "f".repeat(64); });
+      await expect(replayAuditBundle(f.bundle, f.target, { now: f.now })).rejects.toThrow();
+    }
+  });
+
+  it("refuses internally rehashed whole-carrier replacement against the independent original manifest pin", async () => {
+    const f = fixture(); const input = await retainedReadinessFixture(f); f.write(input);
+    expect(input.delivery.rawPlanExport.status).toBe("withheld");
+    const originalPin = createHash("sha256").update(readFileSync(join(f.bundle, "audit-replay.json"))).digest("hex");
+    const altered = { ...input.delivery, rawPlanExport: { status: "ready" } };
+    const bytes = JSON.stringify(altered); const sha256 = createHash("sha256").update(bytes).digest("hex");
+    writeFileSync(join(f.bundle, "raw", sha256), bytes);
+    rewriteReadinessManifest(f, (row) => { (row.readiness as { artifact: unknown }).artifact = { path: `raw/${sha256}`, sha256, bytes: Buffer.byteLength(bytes) }; });
+    await expect(replayAuditBundle(f.bundle, f.target, { now: f.now, expectedManifestSha256: originalPin })).rejects.toThrow(/independently retained byte pin/);
+  });
+
+  it("requires independent producer expectations and rejects unsafe carriers before creating reusable evidence", async () => {
+    const f = fixture(); const input = await retainedReadinessFixture(f);
+    expect(() => f.write({ carrierJson: input.carrierJson })).toThrow(/independent producer bindings/);
+    const refused = fixture();
+    expect(() => refused.write({ carrierJson: JSON.stringify(createReadinessDisclosureV1("integrity-refused")) })).toThrow(/Integrity-refused/);
+    const lost = fixture(); const lostInput = await retainedReadinessFixture(lost);
+    const damagedCarrier = structuredClone(lostInput.delivery); damagedCarrier.execution.stages.pop();
+    expect(() => lost.write({ carrierJson: JSON.stringify(damagedCarrier), bindings: lostInput.bindings })).toThrow(/readiness/);
+  });
+});
+
+describe("versioned built-bundle replay compatibility", () => {
+  it("keeps known v1 absence explicit and refuses unknown/null/half versioned members", () => {
+    const legacy = fixture(); legacy.write();
+    const original = readAuditReplayBundle(legacy.bundle, legacy.target, { now: legacy.now });
+    expect(original.manifest.schemaVersion).toBe(1);
+    expect(original.builtBundle.source).toEqual({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "companion-absent" });
+    expect(original.retainedBuiltBundle).toBeUndefined();
+    for (const defect of ["unknown-key", "v1-member", "v2-missing", "v2-null", "v2-half", "unknown-version"] as const) {
+      const f = fixture(); f.write();
+      rewriteReadinessManifest(f, (row) => {
+        if (defect === "unknown-key") row.unknown = true;
+        else if (defect === "v1-member") row.builtBundle = null;
+        else if (defect === "unknown-version") row.schemaVersion = 3;
+        else { row.schemaVersion = 2; if (defect !== "v2-missing") row.builtBundle = defect === "v2-null" ? null : { schemaVersion: 1, kind: "harvey-replay-built-bundle" }; }
+      });
+      expect(() => readAuditReplayBundle(f.bundle, f.target, { now: f.now }), defect).toThrow();
+    }
+  });
+
+  it.each(["source-only", "companion-absent", "companion-withheld"] as const)("retains explicit %s with zero bundle candidates and actual M1 report ownership", async (reasonCode) => {
+    const f = fixture();
+    const original = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode });
+    const pass = f.passes[0]!;
+    pass.scope.tier = "orchestrated"; pass.producer.name = "audit-runner:M1";
+    const ownerPath = join(f.root, "M1-owning-run.json");
+    const catalog = assembleReadinessBuiltBundleCatalogV1({ module: "M1", original, reports: [pass.result] });
+    writeFileSync(ownerPath, JSON.stringify({ module: "M1", reports: [pass.result], builtBundleEvidence: catalog, commandExecution: { kind: "in-process", reason: "Original source fixture" }, commandExecutionReceipts: [] }));
+    pass.rawArtifacts = [ownerPath];
+    writeAuditReplayBundle(f.bundle, { binding: f.binding, scopes: f.scopes, passes: f.passes, now: f.now, meta, builtBundle: { original, carrierJson: JSON.stringify(original.delivery) } });
+    const retained = readAuditReplayBundle(f.bundle, f.target, { now: f.now });
+    expect(retained.manifest.schemaVersion).toBe(2);
+    expect(retained.manifest.builtBundle?.source).toEqual({ availability: "not-assessed", reasonCode });
+    expect(retained.builtBundle).toEqual(original);
+    expect(retained.builtBundleOwnership?.ownerReceiptIds).toEqual([retained.receipts[0]!.id]);
+    const replay = await replayAuditBundle(f.bundle, f.target, { now: f.now });
+    expect(replay.result.findings).toHaveLength(f.passes.length);
+    expect(replay.result.recorded.find((row) => row.module === "M1")?.status).toBe("ran");
+    expect(replay.builtBundle.delivery).toMatchObject({ availability: "not-assessed", populations: { candidateOccurrences: [] }, proof: { qualityUpgrade: "none" } });
+    expect(retained.builtBundleOwnership?.wholeModule).toBe(false);
   });
 });

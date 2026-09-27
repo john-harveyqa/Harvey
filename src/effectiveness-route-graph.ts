@@ -360,8 +360,10 @@ function invocationTarget(root: string, manifest: PackageManifest, bin: string, 
   const manager = manifest.packageManager?.split("@")[0];
   const executable = slash(bin).split("/").at(-1);
   if (manager && executable === manager) {
-    if (args[0] === "exec") return args[1] ? invocationTarget(root, manifest, args[1], args.slice(2), seen, candidates) : undefined;
-    const script = args[0] === "run" ? args[1] : args[0];
+    // Shipping M1 uses pnpm's output-only flag before its script command.
+    const commandArgs = manager === "pnpm" && args[0] === "--silent" ? args.slice(1) : args;
+    if (commandArgs[0] === "exec") return commandArgs[1] ? invocationTarget(root, manifest, commandArgs[1], commandArgs.slice(2), seen, candidates) : undefined;
+    const script = commandArgs[0] === "run" ? commandArgs[1] : commandArgs[0];
     if (!script || seen.has(script)) return undefined;
     const command = manifest.scripts?.[script];
     if (!command) return undefined;

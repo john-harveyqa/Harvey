@@ -41,7 +41,7 @@ const WEIGHT_HINT_SECONDS: Record<string, number> = Object.fromEntries(
 );
 
 /**
- * Reserve run-audit by itself when at least three shards are available, then use
+ * Reserve run-audit at three shards and the expanded inventory suite at four, then use
  * longest-processing-time bin packing for every other file. Deterministic — ties break on path —
  * so shard N holds the same files on every run and a failure is reproducible from the shard index.
  */
@@ -52,16 +52,19 @@ export function shardHeavyTests(shardCount: number): string[][] {
   const heaviestKnown = Math.max(...Object.values(WEIGHT_HINT_SECONDS));
   const weightOf = (f: string) => WEIGHT_HINT_SECONDS[f] ?? heaviestKnown;
 
-  const reserved = shardCount >= 3 ? "src/cli/run-audit.test.ts" : undefined;
-  const ordered = HEAVY_CLI_TESTS.filter((file) => file !== reserved).sort(
+  const reserved = [
+    ...(shardCount >= 3 ? ["src/cli/run-audit.test.ts"] : []),
+    ...(shardCount >= 4 ? ["src/cli/quick-scan-inventory.test.ts"] : []),
+  ];
+  const ordered = HEAVY_CLI_TESTS.filter((file) => !reserved.includes(file)).sort(
     (a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b),
   );
   const shards: string[][] = Array.from({ length: shardCount }, () => []);
   const load: number[] = new Array<number>(shardCount).fill(0);
-  if (reserved) {
-    shards[0]?.push(reserved);
-    load[0] = Number.POSITIVE_INFINITY;
-  }
+  reserved.forEach((file, index) => {
+    shards[index]?.push(file);
+    load[index] = Number.POSITIVE_INFINITY;
+  });
   for (const file of ordered) {
     let lightest = 0;
     for (let i = 1; i < shardCount; i++) if ((load[i] ?? 0) < (load[lightest] ?? 0)) lightest = i;

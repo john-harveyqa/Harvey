@@ -667,6 +667,40 @@ export function unrelatedOuter(command: string, args: string[]) {
     expect(graph.routes).toEqual([]);
   });
 
+  it.each([
+    ["implicit script", ["--silent", "launch"]],
+    ["explicit run", ["--silent", "run", "launch"]],
+    ["explicit exec", ["--silent", "exec", "node", "src/child.ts"]],
+  ] as const)("retains the actual pnpm silent %s command route", (_name, args) => {
+    const root = nodeCommandFixture([]);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", packageManager: "pnpm@11.1.3", scripts: { launch: "node src/child.ts" } }));
+    writeFileSync(join(root, "src", "venue.ts"), `import { execFileSync } from "node:child_process"; execFileSync("pnpm", ${JSON.stringify(args)});\n`);
+    const actual = spawnSync("pnpm", [...args], { cwd: root, encoding: "utf8", timeout: 10_000 });
+    expect(actual.status, actual.stderr).toBe(0);
+    expect(actual.stdout).toContain("PRODUCER_EXECUTED");
+    const graph = discoverEffectivenessRouteGraphs(root, [implementation], ["src/venue.ts"]).venues[0]!;
+    expect(graph.calls.map((call) => call.id)).toContain("command:src/venue.ts->src/child.ts");
+    expect(graph.routes).toEqual([expect.objectContaining({
+      producerId: "one",
+      callReceiptIds: ["command:src/venue.ts->src/child.ts", "call:src/child.ts->src/producer.ts#produce"],
+    })]);
+  });
+
+  it.each([
+    ["unknown global option", ["--harvey-unsupported-option", "launch"]],
+    ["unknown option after silent", ["--silent", "--harvey-unsupported-option", "launch"]],
+    ["missing script", ["--silent"]],
+  ] as const)("does not invent a pnpm route for %s", (_name, args) => {
+    const root = nodeCommandFixture([]);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", packageManager: "pnpm@11.1.3", scripts: { launch: "node src/child.ts" } }));
+    writeFileSync(join(root, "src", "venue.ts"), `import { execFileSync } from "node:child_process"; execFileSync("pnpm", ${JSON.stringify(args)});\n`);
+    const actual = spawnSync("pnpm", [...args], { cwd: root, encoding: "utf8", timeout: 10_000 });
+    expect(actual.stdout).not.toContain("PRODUCER_EXECUTED");
+    const graph = discoverEffectivenessRouteGraphs(root, [implementation], ["src/venue.ts"]).venues[0]!;
+    expect(graph.calls).toEqual([]);
+    expect(graph.routes).toEqual([]);
+  });
+
   it("keeps compiler-resolved package imports in a venue's executor scope", () => {
     const root = fixture("export {};\n");
     symlinkSync(join(process.cwd(), "node_modules"), join(root, "node_modules"), "dir");

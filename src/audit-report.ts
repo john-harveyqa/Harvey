@@ -15,6 +15,8 @@ import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, 
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 import { conservationLedger } from "./conservation-ledger.js";
+import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import { reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 // The derived coverage report's rows, projected onto the report schema's CoverageRow.
 export function coverageLedger(recorded: ModuleCoverage[], env?: EngagementEnv): CoverageRow[] {
@@ -60,7 +62,10 @@ export function dedupeFindings(findings: Finding[]): Finding[] {
 // #1045: M8's §3b test-quality table travels with the document the same way the ledger does — the
 // mutation tier's per-module measurement is a client-facing deliverable section, and an assembler
 // that dropped it left the scanner computing numbers with nowhere to go.
-export function assembleEngagementDocument(recorded: ModuleCoverage[], env: EngagementEnv, findings: Finding[], meta: ReportMeta, hotspots?: string[], dataMap?: DataClassMap, testQuality?: TestQuality, auditContext?: AuditContext): FindingsDocument {
+export function assembleEngagementDocument(recorded: ModuleCoverage[], env: EngagementEnv, findings: Finding[], meta: ReportMeta, hotspots?: string[], dataMap?: DataClassMap, testQuality?: TestQuality, auditContext?: AuditContext, readiness?: ReadinessDeliveryV1, builtBundle?: ReadinessBuiltBundleDocumentV1): FindingsDocument {
+  const member = builtBundle === undefined ? undefined : validateReadinessBuiltBundleDocumentV1(builtBundle, readiness);
+  // Check before deduplication: repeated candidate injection must not disappear as a repeat row.
+  if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, findings, readiness);
   const deduped = prepareFindings(dedupeFindings(findings));
   const enriched = hotspots?.length ? enrichFindingsWithHotspots(deduped, hotspots) : deduped;
   const weighted = dataMap
@@ -69,10 +74,11 @@ export function assembleEngagementDocument(recorded: ModuleCoverage[], env: Enga
       ? enriched
       : [...enriched, dataClassJoinNotAssessed(m10NotRunReason(recorded))];
   const prepared = prepareFindings(weighted);
+  if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, prepared, readiness);
   // Operator metadata supplies presentation, while only the execution owner supplies context.
   const presentation = { ...meta };
   delete presentation.auditContext;
-  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage: coverageLedger(recorded, env), findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}) };
+  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage: coverageLedger(recorded, env), findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
 }
 
 // The M10 rows' own words for why nothing was classified — quoted into M10-ESCALATION-00 so the

@@ -5,7 +5,11 @@
 //
 // CLI: `pnpm exec tsx src/cli/scan.ts --mechanical --dir <path> [--bundle <path>]`
 
+import { createHash } from "node:crypto";
+import { basename, join, sep } from "node:path";
+import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
+import { statSafe } from "../fs-walk.js";
 import { assertOsvExecution, type OsvAssessment, type OsvScanResult } from "./dependencies.js";
 import { resolveScanScope } from "./scan-scope.js";
 import type { TenancyOverride } from "./supabase-static.js";
@@ -87,11 +91,22 @@ interface MechanicalScanOptions {
   secretCandidateIdentity?: string;
 }
 
+/** Input availability measured on the owned, filtered context; not a producer execution count. */
+export interface MechanicalSourcePopulation {
+  schema: 1;
+  namespace: "mechanical-context/target-relative-posix-paths/v1";
+  admitted: { files: number; pathsSha256: string };
+  productJsTs: { files: number; pathsSha256: string };
+  provenance: string;
+  falsifier: string;
+}
+
 interface MechanicalScanResult {
   findings: Finding[];
   phases: MechanicalPhaseRecord[];
   detectors: DetectorExecutionRecord[];
   context: MechanicalContextMetrics;
+  sourcePopulation: MechanicalSourcePopulation;
   semgrepDiagnostics: SemgrepDiagnosticEvidence;
   /** Compatibility success-only view; absent for a partial family outcome. */
   semgrepExecution?: SemgrepExecutionPlanReceipt;
@@ -148,21 +163,54 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
   try {
     ownedContext = new MechanicalScanContext(scanDir);
     const context = ownedContext;
+    const population = (paths: readonly string[]) => {
+      const canonical = [...new Set(paths.map((path) => path.split(sep).join("/")))].sort();
+      return { files: canonical.length, pathsSha256: createHash("sha256").update(JSON.stringify(canonical)).digest("hex") };
+    };
+    const sourcePopulation: MechanicalSourcePopulation = {
+      schema: 1,
+      namespace: "mechanical-context/target-relative-posix-paths/v1",
+      // The context's path inventory includes directories; match its regular-file predicate
+      // without rewalking or restricting admission to the text/extension-specific inventories.
+      admitted: population(context.paths.filter((path) => statSafe(join(context.identity.root, path))?.isFile())),
+      productJsTs: population(context.productSourceFiles
+        .filter((file) => SOURCE_FILE.test(file.path) && !CONFIG_FILE.test(basename(file.path)))
+        .map((file) => file.path)),
+      provenance: "MechanicalScanContext after resolveScanScope applied configured product boundaries and, for Git targets, Git-tracked membership; counts and SHA-256 identities describe sorted target-relative POSIX regular-file path arrays, including admitted file aliases and files reached through admitted directory aliases. Directory entries do not supply file units. Tests, generated files, and recognized configuration files do not supply the product JS/TS population.",
+      falsifier: "Supply authored JS/TS product source admitted by configured source boundaries and Git-tracked membership when applicable, then rerun quick-scan and inspect the mechanical source-population receipt.",
+    };
     const findings: Finding[] = [];
     const phases: MechanicalPhaseRecord[] = [];
-    const allUnits = Math.max(1, context.metrics().filesPresent);
-    const sourceUnits = Math.max(1, context.sourceFiles.length);
+    const allUnits = context.metrics().filesPresent;
+    const sourceUnits = context.sourceFiles.length;
     const stablePaths = (rows: Finding[]): Finding[] => rows.map((row) => Object.fromEntries(
       Object.entries(row).map(([key, value]) => [key, typeof value === "string"
         ? value.replaceAll(`${scanDir}/`, "").replaceAll(scanDir, "(repo-wide)").replaceAll(`${dir}/`, "").replaceAll(dir, "(repo-wide)")
         : value]),
     ) as unknown as Finding);
-    const runPhase = async (phase: Parameters<typeof executeMechanicalPhase>[0], execute: () => MechanicalPhaseValue | Promise<MechanicalPhaseValue>): Promise<MechanicalPhaseValue> => {
+    const runPhase = async (phase: Parameters<typeof executeMechanicalPhase>[0], inputUnits: number, execute: () => MechanicalPhaseValue | Promise<MechanicalPhaseValue>): Promise<MechanicalPhaseValue> => {
       const phaseCache = phase === "semgrep" && semgrepRegistry ? bindSemgrepRegistryInput(semgrepRegistry, opts.phaseCache) : opts.phaseCache;
       const record = await executeMechanicalPhase(phase, phaseCache, async () => {
         const value = await execute();
-        return { ...value, findings: stablePaths(value.findings) };
-      });
+        if (inputUnits > 0) return { ...value, findings: stablePaths(value.findings) };
+        const selected = value.producers?.flatMap((producer) => producer.examinedUnitIdentities) ?? [];
+        const unitsExamined = new Set(selected.map(({ kind, identity }) => JSON.stringify([kind, identity]))).size;
+        const scope = unitsExamined > 0
+          ? {
+              unitsExamined,
+              description: `Exact producer-selected units by kind (${[...new Set(selected.map(({ kind }) => kind))].sort().join(", ")}); the phase's broad input population contained no units.`,
+            }
+          : {
+              ...value.scope,
+              unitsExamined: 0,
+              notAssessed: {
+                reason: `${phase} had no admitted input or producer-selected units to examine.`,
+                provenance: "The phase's measured input population and exact per-producer examined-unit identities for this mechanical run.",
+                falsifier: "Admit an applicable target input for this phase and rerun until a producer records actual examined-unit identities.",
+              },
+            };
+        return { ...value, findings: stablePaths(value.findings), scope };
+      }, { inputUnits });
       if (phase === "semgrep" && semgrepRegistry && record.evidence?.semgrepExecution) {
         assertSemgrepRegistryExecution(semgrepRegistry, record.evidence?.semgrepExecution as SemgrepExecutionOutcomeReceipt);
       }
@@ -171,7 +219,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     };
 
     // Secrets — source, git history, and built bundle (auto-detected .next/static or dist/, #588).
-    const secrets = await runPhase("secrets-history", () => {
+    const secrets = await runPhase("secrets-history", allUnits, () => {
       const result = runRegisteredSecretsEngines({ scanDir, originalDir: dir, bundleDir, skipBundleScan, secretCandidateIdentity, unitsExamined: allUnits, context });
       return { findings: result.findings, producers: result.records, scope: { unitsExamined: allUnits, description: secretCandidateIdentity
         ? `pinned working-tree secret candidates under identity ${secretCandidateIdentity}; provider verification belongs to the live lane`
@@ -235,7 +283,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // the withheld matches are counted in SEM-SUPPRESS-00, and anything semgrep never analysed is
     // counted in SEM-SCOPE-00. A suppression the deliverable does not mention is one the audited
     // party made on the auditor's behalf.
-    const semgrepPhase = await runPhase("semgrep", async () => {
+    const semgrepPhase = await runPhase("semgrep", allUnits, async () => {
       const result = await runRegisteredSemgrepEngines({ scanDir, context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits });
       return {
         findings: result.findings,
@@ -256,7 +304,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // #869 extends the same routing to every other recognised non-Supabase layer: it has no
     // supabase/ surface either, and Harvey has no detector for its query shapes, so it gets a
     // named not-assessed row rather than silence.
-    const configuration = await runPhase("configuration", () => {
+    const configuration = await runPhase("configuration", allUnits, () => {
       const result = runRegisteredConfigurationDetectors({ context, scanDir, tenancyOverride });
       return {
         findings: result.findings,
@@ -272,16 +320,16 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     const supplyFindings = stablePaths(supplyDependency.findings);
     dependencyFindings.push(...supplyFindings);
     findings.push(...supplyFindings);
-    await runPhase("dependency-advisory", () => ({
+    await runPhase("dependency-advisory", context.workspace.manifests.length, () => ({
       findings: dependencyFindings,
       producers: [...earlyDependency.records, ...supplyDependency.records],
-      scope: { unitsExamined: Math.max(1, context.workspace.manifests.length), description: advisorySnapshot
+      scope: { unitsExamined: context.workspace.manifests.length, description: advisorySnapshot
         ? `lockfiles/manifests against immutable OSV snapshot ${advisorySnapshot.digest} (${advisorySnapshot.osvScannerVersion}, captured ${advisorySnapshot.capturedAt}, expires ${advisorySnapshot.expiresAt}); live registry fallbacks disabled`
         : "lockfiles, resolved dependency tree, declared manifests, current OSV advisories, and live registry-backed checks" },
     }));
     phases[phases.length - 1]!.durationMs = Date.now() - dependencyStart;
 
-    const structural = await runPhase("structural-ast", () => {
+    const structural = await runPhase("structural-ast", sourceUnits, () => {
       const registered = runRegisteredMechanicalDetectors(context, { handrolledIndicators });
       return { findings: registered.findings, producers: registered.records, scope: { unitsExamined: sourceUnits, description: "registry-owned source greps, dataflow, and structural/AST detectors over one immutable scan context" } };
     });
@@ -295,12 +343,12 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // Ordering + a per-row justification only: nothing here grades, and nothing sets
     // exploitabilityVerified (#213/#227 stands).
     const directDeps = new Set(Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies }));
-    const normalized = await runPhase("normalization", () => {
+    const normalized = await runPhase("normalization", findings.length, () => {
       const result = runRegisteredNormalizationEngines({ findings, scanDir, directDeps });
       return {
         findings: result.findings,
         producers: result.records,
-        scope: { unitsExamined: Math.max(1, findings.length), description: "all phase findings composed, dependency reachability ranked, and CWE metadata enriched" },
+        scope: { unitsExamined: findings.length, description: "all phase findings composed, dependency reachability ranked, and CWE metadata enriched" },
       };
     });
     const recorded = new Set(phases.map((phase) => phase.phase));
@@ -330,6 +378,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       phases,
       detectors: detectorRecords,
       context: context.metrics(),
+      sourcePopulation,
       semgrepDiagnostics,
       ...(semgrepOutcome ? { semgrepOutcome } : {}),
       ...(semgrepOutcome?.status === "succeeded" ? { semgrepExecution: semgrepOutcome } : {}),

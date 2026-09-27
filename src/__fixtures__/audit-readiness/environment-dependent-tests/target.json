@@ -1,0 +1,6 @@
+{
+  "shape": "environment-dependent-tests",
+  "packages": [
+    { "dir": ".", "name": "e2e-environment-dependent-tests", "stages": ["codegen", "build", "typecheck", "lint", "test"], "requiresEnvironment": true }
+  ]
+}

@@ -1,0 +1,1025 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-audit-readiness-corpus-manifest",
+  "state": "preparation",
+  "population": {
+    "source": "src/scan/external-corpus.ts",
+    "sha256": "4e7868924aba491448c4b747ad534724b172b1e15358a4a68c700e59c84fc380"
+  },
+  "tool": null,
+  "targets": [
+    {
+      "slug": "boxyhq",
+      "repo": "boxyhq/saas-starter-kit",
+      "revision": "abc9b686823cbfb4973c79bc36fea37a3244be6c",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for boxyhq/saas-starter-kit@abc9b686823cbfb4973c79bc36fea37a3244be6c in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for boxyhq/saas-starter-kit@abc9b686823cbfb4973c79bc36fea37a3244be6c in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for boxyhq/saas-starter-kit@abc9b686823cbfb4973c79bc36fea37a3244be6c in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for boxyhq/saas-starter-kit@abc9b686823cbfb4973c79bc36fea37a3244be6c in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for boxyhq/saas-starter-kit@abc9b686823cbfb4973c79bc36fea37a3244be6c in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "carbon",
+      "repo": "crbnos/carbon",
+      "revision": "92e19c04417e7023a38264315d7846449fd5c4a1",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for crbnos/carbon@92e19c04417e7023a38264315d7846449fd5c4a1 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for crbnos/carbon@92e19c04417e7023a38264315d7846449fd5c4a1 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for crbnos/carbon@92e19c04417e7023a38264315d7846449fd5c4a1 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for crbnos/carbon@92e19c04417e7023a38264315d7846449fd5c4a1 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for crbnos/carbon@92e19c04417e7023a38264315d7846449fd5c4a1 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "cravab",
+      "repo": "stoimera/Cravab",
+      "revision": "f0b355fe5e082b9f67bacf3593393e763f50acea",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for stoimera/Cravab@f0b355fe5e082b9f67bacf3593393e763f50acea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for stoimera/Cravab@f0b355fe5e082b9f67bacf3593393e763f50acea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for stoimera/Cravab@f0b355fe5e082b9f67bacf3593393e763f50acea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for stoimera/Cravab@f0b355fe5e082b9f67bacf3593393e763f50acea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for stoimera/Cravab@f0b355fe5e082b9f67bacf3593393e763f50acea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "documenso",
+      "repo": "documenso/documenso",
+      "revision": "c02dfaba1a89f346db785879d39d35a04ec3450b",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for documenso/documenso@c02dfaba1a89f346db785879d39d35a04ec3450b in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for documenso/documenso@c02dfaba1a89f346db785879d39d35a04ec3450b in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for documenso/documenso@c02dfaba1a89f346db785879d39d35a04ec3450b in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for documenso/documenso@c02dfaba1a89f346db785879d39d35a04ec3450b in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for documenso/documenso@c02dfaba1a89f346db785879d39d35a04ec3450b in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "effective",
+      "repo": "jharvieux/harvey-corpus-effective",
+      "revision": "6c86752d118e262fa15e8c46d3f4d38f9b53b5ce",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "flori-web",
+      "repo": "jharvieux/harvey-corpus-flori-web",
+      "revision": "908eaff6fcf598c0fe1043faaaecb6a4083c90d5",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": {
+        "kind": "operator-selected",
+        "targetSlug": "flori-web",
+        "targetRevision": "908eaff6fcf598c0fe1043faaaecb6a4083c90d5",
+        "sourceRoot": ".",
+        "packageManager": "pnpm",
+        "packageManagerVersion": "11.1.3",
+        "lockfile": "pnpm-lock.yaml",
+        "installConfigurationSha256": "bf830351e2b7fa6817e9abf0751d3f2b152a7f1f9677145449966d1625a27df2",
+        "provenance": "#2047: operator approved pnpm 11.1.3 for this exact Flori revision and retained install inputs. package.json declares no manager; valid npm and pnpm locks conflict. Both locks remain audit inputs. Installation and quality results are never reused under this policy."
+      },
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "ghostfolio",
+      "repo": "ghostfolio/ghostfolio",
+      "revision": "7bd6ca6d48a2b88d454218dc1497536708e38c57",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for ghostfolio/ghostfolio@7bd6ca6d48a2b88d454218dc1497536708e38c57 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for ghostfolio/ghostfolio@7bd6ca6d48a2b88d454218dc1497536708e38c57 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for ghostfolio/ghostfolio@7bd6ca6d48a2b88d454218dc1497536708e38c57 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for ghostfolio/ghostfolio@7bd6ca6d48a2b88d454218dc1497536708e38c57 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for ghostfolio/ghostfolio@7bd6ca6d48a2b88d454218dc1497536708e38c57 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "inbox-zero",
+      "repo": "elie222/inbox-zero",
+      "revision": "2b78f2b38576b7e69c77e5acf76676ff75fac75a",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for elie222/inbox-zero@2b78f2b38576b7e69c77e5acf76676ff75fac75a in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for elie222/inbox-zero@2b78f2b38576b7e69c77e5acf76676ff75fac75a in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for elie222/inbox-zero@2b78f2b38576b7e69c77e5acf76676ff75fac75a in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for elie222/inbox-zero@2b78f2b38576b7e69c77e5acf76676ff75fac75a in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for elie222/inbox-zero@2b78f2b38576b7e69c77e5acf76676ff75fac75a in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "launch-mvp",
+      "repo": "ShenSeanChen/launch-mvp-stripe-nextjs-supabase",
+      "revision": "513a8f0ca6e405725dcf98eab1fc5cd6468b5f10",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for ShenSeanChen/launch-mvp-stripe-nextjs-supabase@513a8f0ca6e405725dcf98eab1fc5cd6468b5f10 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for ShenSeanChen/launch-mvp-stripe-nextjs-supabase@513a8f0ca6e405725dcf98eab1fc5cd6468b5f10 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for ShenSeanChen/launch-mvp-stripe-nextjs-supabase@513a8f0ca6e405725dcf98eab1fc5cd6468b5f10 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for ShenSeanChen/launch-mvp-stripe-nextjs-supabase@513a8f0ca6e405725dcf98eab1fc5cd6468b5f10 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for ShenSeanChen/launch-mvp-stripe-nextjs-supabase@513a8f0ca6e405725dcf98eab1fc5cd6468b5f10 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "multi-tenant-starter",
+      "repo": "Wallens11/supabase-multi-tenant-starter",
+      "revision": "dcc147c0f945737f69df79e8aa544dc09e84ccbb",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for Wallens11/supabase-multi-tenant-starter@dcc147c0f945737f69df79e8aa544dc09e84ccbb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for Wallens11/supabase-multi-tenant-starter@dcc147c0f945737f69df79e8aa544dc09e84ccbb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for Wallens11/supabase-multi-tenant-starter@dcc147c0f945737f69df79e8aa544dc09e84ccbb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for Wallens11/supabase-multi-tenant-starter@dcc147c0f945737f69df79e8aa544dc09e84ccbb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for Wallens11/supabase-multi-tenant-starter@dcc147c0f945737f69df79e8aa544dc09e84ccbb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "mvp-boilerplate",
+      "repo": "devtodollars/mvp-boilerplate",
+      "revision": "2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for devtodollars/mvp-boilerplate@2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for devtodollars/mvp-boilerplate@2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for devtodollars/mvp-boilerplate@2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for devtodollars/mvp-boilerplate@2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for devtodollars/mvp-boilerplate@2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "proposit",
+      "repo": "JakeLeoDev/proposit",
+      "revision": "82838cef3606a176c4bca0af0587c5ea6b08d3a0",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for JakeLeoDev/proposit@82838cef3606a176c4bca0af0587c5ea6b08d3a0 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for JakeLeoDev/proposit@82838cef3606a176c4bca0af0587c5ea6b08d3a0 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for JakeLeoDev/proposit@82838cef3606a176c4bca0af0587c5ea6b08d3a0 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for JakeLeoDev/proposit@82838cef3606a176c4bca0af0587c5ea6b08d3a0 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for JakeLeoDev/proposit@82838cef3606a176c4bca0af0587c5ea6b08d3a0 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "rallly",
+      "repo": "lukevella/rallly",
+      "revision": "a680798c542ec9613f68b7a05a639db8419500d9",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for lukevella/rallly@a680798c542ec9613f68b7a05a639db8419500d9 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for lukevella/rallly@a680798c542ec9613f68b7a05a639db8419500d9 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for lukevella/rallly@a680798c542ec9613f68b7a05a639db8419500d9 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for lukevella/rallly@a680798c542ec9613f68b7a05a639db8419500d9 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for lukevella/rallly@a680798c542ec9613f68b7a05a639db8419500d9 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "saas-lite",
+      "repo": "makerkit/nextjs-saas-starter-kit-lite",
+      "revision": "63892cee72ffc9885bd5bf366ed6f4be78aab1ea",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for makerkit/nextjs-saas-starter-kit-lite@63892cee72ffc9885bd5bf366ed6f4be78aab1ea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for makerkit/nextjs-saas-starter-kit-lite@63892cee72ffc9885bd5bf366ed6f4be78aab1ea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for makerkit/nextjs-saas-starter-kit-lite@63892cee72ffc9885bd5bf366ed6f4be78aab1ea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for makerkit/nextjs-saas-starter-kit-lite@63892cee72ffc9885bd5bf366ed6f4be78aab1ea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for makerkit/nextjs-saas-starter-kit-lite@63892cee72ffc9885bd5bf366ed6f4be78aab1ea in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "subscription-payments",
+      "repo": "vercel/nextjs-subscription-payments",
+      "revision": "bdd0813206e47e6b218d42f15a7976c8a0d3c3eb",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for vercel/nextjs-subscription-payments@bdd0813206e47e6b218d42f15a7976c8a0d3c3eb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for vercel/nextjs-subscription-payments@bdd0813206e47e6b218d42f15a7976c8a0d3c3eb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for vercel/nextjs-subscription-payments@bdd0813206e47e6b218d42f15a7976c8a0d3c3eb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for vercel/nextjs-subscription-payments@bdd0813206e47e6b218d42f15a7976c8a0d3c3eb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for vercel/nextjs-subscription-payments@bdd0813206e47e6b218d42f15a7976c8a0d3c3eb in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "supabase-security-labs",
+      "repo": "elamilutinovic-vibePep/supabase-security-labs",
+      "revision": "c8ac29b9c19c1064212bd296c3712909924f9b22",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for elamilutinovic-vibePep/supabase-security-labs@c8ac29b9c19c1064212bd296c3712909924f9b22 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for elamilutinovic-vibePep/supabase-security-labs@c8ac29b9c19c1064212bd296c3712909924f9b22 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for elamilutinovic-vibePep/supabase-security-labs@c8ac29b9c19c1064212bd296c3712909924f9b22 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for elamilutinovic-vibePep/supabase-security-labs@c8ac29b9c19c1064212bd296c3712909924f9b22 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for elamilutinovic-vibePep/supabase-security-labs@c8ac29b9c19c1064212bd296c3712909924f9b22 in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    },
+    {
+      "slug": "tanstack-com",
+      "repo": "TanStack/tanstack.com",
+      "revision": "6b61f4dcc19a950fe15f8b610925a4b74091313e",
+      "requestedStageKinds": [
+        "install",
+        "codegen",
+        "build",
+        "typecheck",
+        "lint",
+        "test"
+      ],
+      "priorInstallationPolicy": null,
+      "admission": {
+        "state": "unprepared",
+        "constraints": {
+          "source": {
+            "reasonCode": "source-not-observed",
+            "reason": "source constraints have not been observed for TanStack/tanstack.com@6b61f4dcc19a950fe15f8b610925a4b74091313e in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
+          },
+          "toolchain": {
+            "reasonCode": "toolchain-not-observed",
+            "reason": "toolchain constraints have not been observed for TanStack/tanstack.com@6b61f4dcc19a950fe15f8b610925a4b74091313e in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
+          },
+          "platform": {
+            "reasonCode": "platform-not-observed",
+            "reason": "platform constraints have not been observed for TanStack/tanstack.com@6b61f4dcc19a950fe15f8b610925a4b74091313e in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
+          },
+          "lockfiles": {
+            "reasonCode": "lockfiles-not-observed",
+            "reason": "lockfiles constraints have not been observed for TanStack/tanstack.com@6b61f4dcc19a950fe15f8b610925a4b74091313e in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
+          },
+          "scripts": {
+            "reasonCode": "scripts-not-observed",
+            "reason": "scripts constraints have not been observed for TanStack/tanstack.com@6b61f4dcc19a950fe15f8b610925a4b74091313e in an authorized cold preparation.",
+            "provenance": [
+              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
+            ],
+            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
+          }
+        }
+      }
+    }
+  ]
+}

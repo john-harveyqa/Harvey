@@ -9,9 +9,369 @@
 // Plain .mjs (not src/*.ts) because render.mjs consumes it directly at render time; TS callers get
 // types from sections.d.mts.
 
+import { createHash } from "node:crypto";
+import { tsImport } from "tsx/esm/api";
 import { findingAnchor, findingIdAttribute } from "./navigation.mjs";
 
+// The shipping renderer is plain Node. Load the owning TS contracts through the
+// installed public loader API instead of maintaining another readiness validator.
+const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await tsImport("../src/audit-readiness-delivery.ts", import.meta.url);
+const { READINESS_POPULATIONS, readinessConservationLedger } = await tsImport("../src/readiness-conservation.ts", import.meta.url);
+const { validateReadinessDiffV1 } = await tsImport("../src/audit-diff.ts", import.meta.url);
+const { BUILT_BUNDLE_POPULATION_NAMES, validateReadinessBuiltBundleDeliveryV1 } = await tsImport("../src/audit-built-bundle-delivery.ts", import.meta.url);
+const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1 } = await tsImport("../src/audit-built-bundle-evidence.ts", import.meta.url);
+const { parseReadinessBuiltBundleAssessmentV1 } = await tsImport("../src/audit-readiness-bundles.ts", import.meta.url);
+const { BUILT_BUNDLE_SCAN_LIMITS } = await tsImport("../src/scan/built-bundle-secrets.ts", import.meta.url);
+
 export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
+
+const readinessAttr = (value) => esc(value).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+const readinessText = (value) => value.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[entity]);
+const readinessStatus = (status) => ({ passed: "Passed", failed: "Failed", "not-assessed": "Not assessed" })[status];
+const readinessInput = (input) => input === undefined ? createReadinessDisclosureV1("legacy-evidence-unavailable") : validateReadinessDeliveryV1(input);
+
+function canonicalReadiness(value) {
+  if (Array.isArray(value)) return value.map(canonicalReadiness);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b, "en")).map(([key, nested]) => [key, canonicalReadiness(nested)]));
+  return value;
+}
+const readinessJson = (value) => JSON.stringify(canonicalReadiness(value));
+const readinessHash = (value) => createHash("sha256").update(readinessJson(value), "utf8").digest("hex");
+
+function readinessLeaves(value, path = []) {
+  if (value !== null && typeof value === "object" && Object.keys(value).length) {
+    return Object.entries(value).flatMap(([key, nested]) => readinessLeaves(nested, [...path, Array.isArray(value) ? Number(key) : key]));
+  }
+  return [{ path, value, type: value === null ? "null" : Array.isArray(value) ? "array" : typeof value }];
+}
+
+/** Each machine marker identifies the visible value beside its human-readable label. */
+function readinessFields(value, prefix = "readiness") {
+  return readinessLeaves(value).map(({ path, value: leaf, type }) => {
+    const label = path.map((part) => typeof part === "number" ? `[${part + 1}]` : part.replace(/([a-z])([A-Z])/g, "$1 $2")).join(" / ");
+    const text = type === "string" ? leaf : JSON.stringify(leaf);
+    return `<div class="readiness-field"><dt>${esc(label || "Value")}</dt><dd><span data-${prefix}-field="${readinessAttr(JSON.stringify(path))}" data-${prefix}-type="${type}">${esc(text)}</span></dd></div>`;
+  }).join("");
+}
+
+function readinessMetadata(delivery) {
+  if (delivery.state !== "available") return delivery;
+  const metadata = { ...delivery, descriptor: { ...delivery.descriptor }, execution: { ...delivery.execution } };
+  for (const key of ["artifacts", "artifactReferences", "populations", "conservation"]) delete metadata[key];
+  delete metadata.descriptor.workspaces;
+  delete metadata.descriptor.stages;
+  delete metadata.execution.stages;
+  return metadata;
+}
+
+function readinessEdgeSummary(stage, receipt) {
+  const execution = receipt.execution;
+  const reason = receipt.status !== "passed" ? receipt.diagnostic.reason
+    : execution.kind === "install-lifecycle" ? stage.reason
+      : `Recorded process state ${execution.process.state}; exit code ${execution.process.exit.code}, close code ${execution.process.close.code}. This is a process outcome; target test assertions were not measured.`;
+  return {
+    status: receipt.status, reason,
+    ...(receipt.status !== "passed" ? { reasonCode: receipt.diagnostic.reasonCode, provenance: receipt.diagnostic.provenance, falsifier: receipt.diagnostic.falsifier } : {}),
+    ...(receipt.status === "not-assessed" ? { blockedByStageIds: receipt.blockedByStageIds } : {}),
+    ...(execution.kind === "install-lifecycle" ? { fulfilledByStageId: execution.fulfilledByStageId, falsifier: stage.falsifier } : {}),
+    receiptReference: `receipt:${receipt.stageId}:1`,
+  };
+}
+
+function readinessUnitRow(population, id, title, value, summary) {
+  return `<article data-readiness-population="${population}" data-readiness-id="${readinessAttr(id)}"><h4>${esc(title)}</h4>${summary ? `<dl data-readiness-summary>${readinessFields(summary)}</dl>` : ""}<dl data-readiness-unit>${readinessFields(value)}</dl></article>`;
+}
+
+/** Preserve every unique unit and every workspace edge; shared install is one receipt. */
+export function readinessSection(input) {
+  const delivery = readinessInput(input);
+  const metadata = `<article data-readiness-metadata><h3>${delivery.state === "available" ? "Source, execution bounds and declared export decisions" : "Not assessed"}</h3><dl data-readiness-unit>${readinessFields(readinessMetadata(delivery))}</dl></article>`;
+  const intro = `<h2>Audit Readiness</h2><p>Stage evidence is separate from the ten audit modules. A passed process does not establish target test assertion counts. Imported artifacts establish schema and declared bindings; execution authenticity and execution authority are not established by this report. Raw plan export is the producer's declared decision.</p>`;
+  if (delivery.state !== "available") return `<section class="readiness" data-readiness-version="1">${intro}${metadata}</section>`;
+  const stages = new Map(delivery.descriptor.stages.map((stage) => [stage.id, stage]));
+  const receipts = new Map(delivery.execution.stages.map((receipt) => [receipt.stageId, receipt]));
+  const workspaces = delivery.descriptor.workspaces.map((workspace) => {
+    const workspaceRow = readinessUnitRow("workspaces", workspace.id, `Workspace: ${workspace.name ?? workspace.dir}`, workspace);
+    const edges = workspace.stageIds.map((stageId) => {
+      const receipt = receipts.get(stageId);
+      const stage = stages.get(stageId);
+      return readinessUnitRow("workspaceStageEdges", JSON.stringify([workspace.id, stageId]), `${workspace.id} / ${stage.kind}: ${readinessStatus(receipt.status)}`, { workspaceId: workspace.id, stageId }, readinessEdgeSummary(stage, receipt));
+    }).join("");
+    return `<div class="readiness-workspace">${workspaceRow}${edges}</div>`;
+  }).join("");
+  const stageRows = delivery.descriptor.stages.map((stage) => readinessUnitRow("stages", stage.id, `Stage plan: ${stage.id}`, stage)).join("");
+  const receiptRows = delivery.execution.stages.map((receipt) => readinessUnitRow("receiptOccurrences", `receipt:${receipt.stageId}:1`, `Receipt: ${receipt.stageId} - ${readinessStatus(receipt.status)}`, receipt)).join("");
+  const artifacts = delivery.artifactReferences.map((reference) => readinessUnitRow("artifactReferences", reference.id, `Artifact reference: ${reference.id}`, reference)).join("");
+  // This declared accounting is checked against actual rendered rows by buildHtml.
+  const accounting = readinessConservationLedger(delivery.populations, delivery.populations);
+  return `<section class="readiness" data-readiness-version="1">${intro}
+    <p>Workspace references to shared installation are listed individually. The installation plan and its receipt are each counted once. Every evidence detail below is included in the PDF.</p>
+    ${workspaces}
+    <details open class="readiness-details"><summary>Unique stage plans and receipts</summary>${stageRows}${receiptRows}</details>
+    <details open class="readiness-details"><summary>Provenance, cleanup and evidence bounds</summary>${metadata}${artifacts}</details>
+    <article data-readiness-accounting><h3>Readiness delivery accounting</h3><p>Produced units equal delivered units plus explicitly accounted-for units in each separate population.</p><dl data-readiness-unit>${readinessFields(accounting)}</dl></article>
+  </section>`;
+}
+
+/** Reconstruct only displayed leaf values. No embedded source JSON or declared row digest is trusted. */
+function readReadinessFields(region, errors, label, prefix = "readiness") {
+  const root = { children: new Map() };
+  let matched = 0;
+  const tokens = new RegExp(`<span data-${prefix}-field="([^"]*)" data-${prefix}-type="(string|number|boolean|null|array|object)">([^<]*)<\\/span>`, "g");
+  for (const match of region.matchAll(tokens)) {
+    matched++;
+    try {
+      const path = JSON.parse(readinessText(match[1]));
+      if (!Array.isArray(path) || path.some((key) => typeof key !== "string" && !(Number.isSafeInteger(key) && key >= 0))) throw new Error("invalid field path");
+      const text = readinessText(match[3]);
+      const value = match[2] === "string" ? text : JSON.parse(text);
+      const type = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+      if (type !== match[2] || (value !== null && typeof value === "object" && Object.keys(value).length)) throw new Error("invalid field value");
+      let node = root;
+      for (const key of path) {
+        if (Object.hasOwn(node, "value")) throw new Error("overlapping field path");
+        const identity = JSON.stringify(key);
+        if (!node.children.has(identity)) node.children.set(identity, { key, children: new Map() });
+        node = node.children.get(identity);
+      }
+      if (Object.hasOwn(node, "value") || node.children.size) throw new Error("duplicate or overlapping field");
+      node.value = value;
+    } catch { errors.push(`${label}: malformed or duplicated visible field`); }
+  }
+  if (!matched || matched !== (region.match(new RegExp(`<span\\b[^>]*\\bdata-${prefix}-field=`, "g")) ?? []).length) errors.push(`${label}: missing or malformed visible fields`);
+  function materialize(node) {
+    if (Object.hasOwn(node, "value")) return node.value;
+    const children = [...node.children.values()];
+    if (children.every((child) => typeof child.key === "string")) return Object.fromEntries(children.map((child) => [child.key, materialize(child)]));
+    if (children.some((child) => typeof child.key !== "number")) throw new Error("mixed container");
+    children.sort((a, b) => a.key - b.key);
+    if (children.some((child, index) => child.key !== index)) throw new Error("missing array value");
+    return children.map(materialize);
+  }
+  try { return materialize(root); } catch { errors.push(`${label}: incomplete visible structure`); return null; }
+}
+
+function readinessRegion(region, attribute, errors, label, prefix = "readiness") {
+  const blocks = [...region.matchAll(new RegExp(`<dl ${attribute}>([\\s\\S]*?)<\\/dl>`, "g"))];
+  if (blocks.length !== 1) { errors.push(`${label}: missing or duplicated ${attribute}`); return null; }
+  return readReadinessFields(blocks[0][1], errors, label, prefix);
+}
+
+/** Independent last-seam comparison of the emitted HTML with validated produced evidence. */
+export function reconcileReadinessHtml(input, html) {
+  const delivery = readinessInput(input);
+  const errors = [];
+  const sections = [...html.matchAll(/<section class="readiness" data-readiness-version="1">([\s\S]*?)<\/section>/g)];
+  if (sections.length !== 1) errors.push("readiness: missing or duplicated section");
+  const body = sections[0]?.[1] ?? "";
+  const metadata = [...body.matchAll(/<article data-readiness-metadata>([\s\S]*?)<\/article>/g)];
+  if (metadata.length !== 1 || (html.match(/<article data-readiness-metadata>/g) ?? []).length !== 1) errors.push("readiness metadata: missing or duplicated region");
+  const actualMetadata = readinessRegion(metadata[0]?.[1] ?? "", "data-readiness-unit", errors, "readiness metadata");
+  const actual = Object.fromEntries(READINESS_POPULATIONS.map((population) => [population, []]));
+  const values = Object.fromEntries(READINESS_POPULATIONS.map((population) => [population, []]));
+  const stages = new Map(delivery.state === "available" ? delivery.descriptor.stages.map((stage) => [stage.id, stage]) : []);
+  const receipts = new Map(delivery.state === "available" ? delivery.execution.stages.map((receipt) => [receipt.stageId, receipt]) : []);
+  let matched = 0;
+  for (const row of body.matchAll(/<article data-readiness-population="([^"]*)" data-readiness-id="([^"]*)">([\s\S]*?)<\/article>/g)) {
+    matched++;
+    const population = row[1];
+    const id = readinessText(row[2]);
+    const label = `${population} ${id}`;
+    if (!READINESS_POPULATIONS.includes(population)) { errors.push(`${label}: unknown population`); continue; }
+    const value = readinessRegion(row[3], "data-readiness-unit", errors, label);
+    actual[population].push({ id, sha256: readinessHash(value) });
+    values[population].push(value);
+    if (population === "workspaceStageEdges") {
+      const stage = stages.get(value?.stageId);
+      const receipt = receipts.get(value?.stageId);
+      const summary = readinessRegion(row[3], "data-readiness-summary", errors, label);
+      if (!stage || !receipt || readinessJson(summary) !== readinessJson(readinessEdgeSummary(stage, receipt))) errors.push(`${label}: status, original reason, blocker, falsifier or receipt reference changed`);
+      if (receipt?.status !== "passed" && receipt && (summary?.reason !== receipt.diagnostic.reason || summary?.falsifier !== receipt.diagnostic.falsifier || readinessJson(summary?.provenance) !== readinessJson(receipt.diagnostic.provenance))) errors.push(`${label}: original diagnostic did not reach the workspace edge`);
+      if (receipt?.execution.kind === "install-lifecycle" && (summary?.reason !== stage?.reason || summary?.falsifier !== stage?.falsifier)) errors.push(`${label}: original lifecycle explanation did not reach the workspace edge`);
+      const statusLabel = receipt?.status === "passed" ? "Passed" : receipt?.status === "failed" ? "Failed" : "Not assessed";
+      if (stage && receipt && !row[3].startsWith(`<h4>${esc(value.workspaceId)} / ${esc(stage.kind)}: ${statusLabel}</h4>`)) errors.push(`${label}: visible workspace/stage status heading changed`);
+    }
+  }
+  // Feed the displayed objects back to the owning validator. Reusing the rendering
+  // projection as its own expectation could otherwise hide a dropped metadata field.
+  try {
+    const reconstructed = delivery.state === "available" ? {
+      ...actualMetadata,
+      descriptor: { ...actualMetadata?.descriptor, workspaces: values.workspaces, stages: values.stages },
+      execution: { ...actualMetadata?.execution, stages: values.receiptOccurrences },
+      artifactReferences: values.artifactReferences,
+      artifacts: delivery.artifacts, populations: delivery.populations, conservation: delivery.conservation,
+    } : actualMetadata;
+    const validated = validateReadinessDeliveryV1(reconstructed, delivery.state === "available" ? delivery.bindings : undefined);
+    if (readinessJson(validated) !== readinessJson(delivery)) throw new Error("producer declaration changed");
+  } catch { errors.push("readiness metadata or unit content: original source, reason, cleanup, units or interpretation changed"); }
+  if (matched !== (html.match(/<article\b[^>]*\bdata-readiness-population=/g) ?? []).length) errors.push("readiness: malformed or out-of-section population row");
+  const empty = Object.fromEntries(READINESS_POPULATIONS.map((population) => [population, []]));
+  const ledger = readinessConservationLedger(delivery.state === "available" ? delivery.populations : empty, actual);
+  errors.push(...ledger.errors);
+  const accounting = [...body.matchAll(/<article data-readiness-accounting>([\s\S]*?)<\/article>/g)];
+  if (delivery.state === "available") {
+    if (accounting.length !== 1 || (html.match(/<article data-readiness-accounting>/g) ?? []).length !== 1 || readinessJson(readinessRegion(accounting[0]?.[1] ?? "", "data-readiness-unit", errors, "readiness accounting")) !== readinessJson(ledger)) errors.push("readiness accounting: declared totals differ from the actual rendered populations");
+  } else if ((html.match(/<article data-readiness-accounting>/g) ?? []).length) errors.push("readiness: unavailable evidence cannot claim examined populations");
+  return { ok: errors.length === 0, ledger: delivery.state === "available" ? ledger : null, errors };
+}
+
+const BUILT_BUNDLE_LIMITS = "This companion describes only the selected built client assets and their recorded file attempts. Candidate observations appear once in the normal findings. Exact retained bytes establish schema and declared bindings only; execution authenticity, execution authority, provider verification and deployment equivalence are not established. This evidence grants no assertion, quality score or whole-M1 coverage upgrade.";
+const bundleLabel = (name) => name.replace(/([a-z])([A-Z])/g, "$1 $2");
+const bundleInput = (input, readiness) => input === undefined
+  ? assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "companion-absent" })
+  : validateReadinessBuiltBundleDocumentV1(input, readiness);
+
+function configuredBundleBounds(member, readiness) {
+  const source = resolveReadinessBuiltBundleSourceV1(member.source, readiness);
+  if (source.availability === "not-assessed") return { availability: "not-assessed", reason: member.delivery.reason, provenance: member.delivery.provenance, falsifier: member.delivery.falsifier };
+  const assessment = parseReadinessBuiltBundleAssessmentV1(source.artifacts, source.expected);
+  const receipts = assessment.captures.flatMap((capture) => capture.scan === null ? [] : [{ captureId: capture.binding.captureId, optionsSha256: capture.scan.scanner.optionsSha256 }]);
+  return {
+    availability: "available", interpretation: "Configured bounds describe policy, not observed or examined counts, execution success or quality.",
+    capture: { outputPolicy: assessment.selection.outputPolicy, limits: assessment.selection.limits },
+    scanner: receipts.length ? {
+      availability: "available", interpretation: "The owning parser validated each recorded options digest against these exact scanner bounds; this does not prove the scanner ran.",
+      receipts, limits: BUILT_BUNDLE_SCAN_LIMITS,
+    } : {
+      availability: "not-assessed", reason: "No retained scanner options receipt establishes configured scanner bounds.",
+      provenance: [`Companion SHA-256 ${source.expected.companionSha256}`],
+      falsifier: "Retain a scanner receipt whose options digest passes the owning scanner contract.",
+    },
+  };
+}
+
+/** All public values are visible; retained companion/readiness JSON is never embedded here. */
+export function builtBundleSection(input, readiness) {
+  const member = bundleInput(input, readiness);
+  const { delivery } = member;
+  const { populations, ledger, ...metadata } = delivery;
+  const rows = BUILT_BUNDLE_POPULATION_NAMES.map((population) => `<details open data-built-bundle-group="${population}"><summary>${esc(bundleLabel(population))} (<span data-built-bundle-count>${populations[population].length}</span>)</summary>${populations[population].map((value, index) => `<article data-built-bundle-population="${population}" data-built-bundle-index="${index}"><h4>${esc(bundleLabel(population))} ${index + 1}</h4><dl data-built-bundle-unit>${readinessFields(value, "built-bundle")}</dl></article>`).join("")}</details>`).join("");
+  const bounds = `<article data-built-bundle-bounds><h3>Configured bounds (not examined counts)</h3><dl data-built-bundle-unit>${readinessFields(configuredBundleBounds(member, readiness), "built-bundle")}</dl></article>`;
+  return `<section class="readiness built-bundle" data-built-bundle-version="1"><h2>Built client assets</h2><p data-built-bundle-limits>${esc(BUILT_BUNDLE_LIMITS)}</p><article data-built-bundle-metadata><h3>Scope, declared bindings and evidence limits</h3><dl data-built-bundle-unit>${readinessFields(metadata, "built-bundle")}</dl></article>${bounds}${rows}<article data-built-bundle-accounting><h3>Built client asset delivery accounting</h3><dl data-built-bundle-unit>${readinessFields(ledger, "built-bundle")}</dl></article></section>`;
+}
+
+/** Validate displayed leaves against the original resolved source, never display-carried pins. */
+export function reconcileBuiltBundleHtml(original, readiness, html) {
+  const member = bundleInput(original, readiness);
+  const source = resolveReadinessBuiltBundleSourceV1(member.source, readiness);
+  const errors = [];
+  const sections = [...html.matchAll(/<section class="readiness built-bundle" data-built-bundle-version="1">([\s\S]*?)<\/section>/g)];
+  if (sections.length !== 1) errors.push("built bundle: missing or duplicated section");
+  const section = sections[0]?.[0] ?? "";
+  const body = sections[0]?.[1] ?? "";
+  if (/<[^>]*\bdata-built-bundle-/.test(html.replace(section, ""))) errors.push("built bundle: malformed or out-of-section evidence");
+  const metadata = [...body.matchAll(/<article data-built-bundle-metadata>([\s\S]*?)<\/article>/g)];
+  if (metadata.length !== 1) errors.push("built bundle: missing or duplicated metadata");
+  const actualMetadata = readinessRegion(metadata[0]?.[1] ?? "", "data-built-bundle-unit", errors, "built bundle metadata", "built-bundle");
+  const bounds = [...body.matchAll(/<article data-built-bundle-bounds>([\s\S]*?)<\/article>/g)];
+  if (bounds.length !== 1 || readinessJson(readinessRegion(bounds[0]?.[1] ?? "", "data-built-bundle-unit", errors, "built bundle configured bounds", "built-bundle")) !== readinessJson(configuredBundleBounds(member, readiness))) errors.push("built bundle: visible configured bounds differ from the original resolved source");
+  const populations = Object.fromEntries(BUILT_BUNDLE_POPULATION_NAMES.map((population) => [population, []]));
+  const groups = [...body.matchAll(/<details open data-built-bundle-group="([^"]*)">([\s\S]*?)<\/details>/g)];
+  for (const population of BUILT_BUNDLE_POPULATION_NAMES) {
+    const group = groups.filter((entry) => entry[1] === population);
+    if (group.length !== 1) errors.push(`${population}: missing or duplicated population including empty populations`);
+    const rows = [...(group[0]?.[2] ?? "").matchAll(/<article data-built-bundle-population="([^"]*)" data-built-bundle-index="([^"]*)">([\s\S]*?)<\/article>/g)];
+    for (const [index, row] of rows.entries()) {
+      if (row[1] !== population || row[2] !== String(index)) errors.push(`${population}: changed identity, order or duplicated row`);
+      populations[population].push(readinessRegion(row[3], "data-built-bundle-unit", errors, `${population} ${index}`, "built-bundle"));
+    }
+    const counts = [...(group[0]?.[2] ?? "").matchAll(/<span data-built-bundle-count>([^<]*)<\/span>/g)];
+    if (counts.length !== 1 || counts[0]?.[1] !== String(rows.length)) errors.push(`${population}: visible count differs from actual rows`);
+  }
+  if (groups.length !== BUILT_BUNDLE_POPULATION_NAMES.length) errors.push("built bundle: unknown or duplicated population");
+  const accounting = [...body.matchAll(/<article data-built-bundle-accounting>([\s\S]*?)<\/article>/g)];
+  if (accounting.length !== 1) errors.push("built bundle: missing or duplicated accounting");
+  const actualLedger = readinessRegion(accounting[0]?.[1] ?? "", "data-built-bundle-unit", errors, "built bundle accounting", "built-bundle");
+  const ledger = BUILT_BUNDLE_POPULATION_NAMES.map((population) => ({
+    population, produced: member.delivery.populations[population].length, delivered: populations[population].length,
+    unaccounted: member.delivery.populations[population].length - populations[population].length,
+  }));
+  if (readinessJson(actualLedger) !== readinessJson(ledger)) errors.push("built bundle: displayed ledger differs from actual populations");
+  try {
+    const reconstructed = { ...actualMetadata, populations, ledger: actualLedger };
+    validateReadinessBuiltBundleDeliveryV1(reconstructed, source);
+    // Round-trip markup also rejects hidden leaves, forged headings/limits and unknown tags.
+    // The preceding owner validation independently checks that this renderer omitted no field.
+    if (section !== builtBundleSection({ delivery: reconstructed, source: member.source }, readiness)) errors.push("built bundle: visible structure, headings, interpretation limits or field placement changed");
+  } catch { errors.push("built bundle: visible content differs from the original source, bindings, populations or limits"); }
+  return { ok: errors.length === 0, ledger, errors };
+}
+
+const READINESS_DIFF_LIMITS = "Configuration drift and execution outcome drift are separate observations. New and resolved describe evidence presence, not quality gain or remediation. Target continuity is a caller declaration, not authenticated execution. This comparison grants no execution authority and does not establish target test assertion counts.";
+const readinessDiffHeading = (row) => `${row.population === "workspaces" ? "Workspace" : "Stage"}: ${row.id} — ${row.status}`;
+
+/** The complete retained prior carrier is used for validation, not a trusted summary. */
+export function readinessDiffSection(input, current) {
+  if (input === undefined) return "";
+  const diff = validateReadinessDiffV1(input, current);
+  const metadata = { ...diff };
+  delete metadata.previousDelivery;
+  delete metadata.entries;
+  const rows = ["workspaces", "stages"].map((population) => {
+    const entries = diff.entries.filter((row) => row.population === population);
+    return `<h3>${population === "workspaces" ? "Workspace comparisons" : "Stage comparisons"}</h3>${entries.map((row) => `<article data-readiness-diff-population="${population}" data-readiness-diff-id="${readinessAttr(row.id)}"><h4>${esc(readinessDiffHeading(row))}</h4><dl data-readiness-unit>${readinessFields(row)}</dl></article>`).join("")}`;
+  }).join("");
+  return `<section class="readiness readiness-diff" data-readiness-diff-version="1"><h2>Audit Readiness comparison</h2>
+    <p data-readiness-diff-limits>${esc(READINESS_DIFF_LIMITS)}</p>
+    <article data-readiness-diff-metadata><h3>Comparison context, continuity and evidence pins</h3><dl data-readiness-unit>${readinessFields(metadata)}</dl></article>
+    ${rows}
+  </section>`;
+}
+
+/** Recompute from both carriers and compare with displayed values, never declared hashes. */
+export function reconcileReadinessDiffHtml(input, current, html) {
+  const errors = [];
+  const sections = [...html.matchAll(/<section class="readiness readiness-diff" data-readiness-diff-version="1">([\s\S]*?)<\/section>/g)];
+  const markers = (html.match(/<(?:section|article|p)\b[^>]*\bdata-readiness-diff-(?:version|population|id|metadata|limits)\b/g) ?? []).length;
+  if (input === undefined) {
+    if (markers) errors.push("readiness comparison: rendered evidence has no produced comparison");
+    return { ok: errors.length === 0, counts: null, errors };
+  }
+  const diff = validateReadinessDiffV1(input, current);
+  if (sections.length !== 1 || (html.match(/<(?:section|article|p)\b[^>]*\bdata-readiness-diff-version=/g) ?? []).length !== 1) errors.push("readiness comparison: missing, malformed or duplicated section");
+  const body = sections[0]?.[1] ?? "";
+  const limits = [...body.matchAll(/<p data-readiness-diff-limits>([\s\S]*?)<\/p>/g)];
+  if (limits.length !== 1 || (html.match(/<(?:section|article|p)\b[^>]*\bdata-readiness-diff-limits\b/g) ?? []).length !== 1 || limits[0]?.[1] !== esc(READINESS_DIFF_LIMITS)) errors.push("readiness comparison: interpretation limits changed or missing");
+  const metadata = [...body.matchAll(/<article data-readiness-diff-metadata>([\s\S]*?)<\/article>/g)];
+  if (metadata.length !== 1 || (html.match(/<(?:section|article|p)\b[^>]*\bdata-readiness-diff-metadata\b/g) ?? []).length !== 1) errors.push("readiness comparison: missing or duplicated context");
+  const actualMetadata = readinessRegion(metadata[0]?.[1] ?? "", "data-readiness-unit", errors, "readiness comparison context");
+  const expectedMetadata = { ...diff };
+  delete expectedMetadata.previousDelivery;
+  delete expectedMetadata.entries;
+  // The caller supplied continuity declaration must survive visibly unchanged.
+  // Recomputing with substituted declarations would validate a different claim.
+  if (readinessJson(actualMetadata) !== readinessJson(expectedMetadata)) errors.push("readiness comparison: original context, continuity declaration, evidence pins or interpretation changed");
+  const expected = new Map(diff.entries.map((row) => [JSON.stringify([row.population, row.id]), row]));
+  const seen = new Set();
+  const actual = [];
+  const counts = Object.fromEntries(["workspaces", "stages"].map((population) => [population, { produced: diff.entries.filter((row) => row.population === population).length, delivered: 0 }]));
+  let matched = 0;
+  for (const row of body.matchAll(/<article data-readiness-diff-population="([^"]*)" data-readiness-diff-id="([^"]*)">([\s\S]*?)<\/article>/g)) {
+    matched++;
+    const population = row[1];
+    const id = readinessText(row[2]);
+    const identity = JSON.stringify([population, id]);
+    const label = `readiness comparison ${population} ${id}`;
+    const wanted = expected.get(identity);
+    if (!wanted) errors.push(`${label}: unproduced row`);
+    if (seen.has(identity)) errors.push(`${label}: duplicated row`);
+    seen.add(identity);
+    if (Object.hasOwn(counts, population)) counts[population].delivered++;
+    const value = readinessRegion(row[3], "data-readiness-unit", errors, label);
+    actual.push(value);
+    if (!wanted || readinessJson(value) !== readinessJson(wanted)) errors.push(`${label}: original presence, configuration, outcome, status, evidence pin or reason changed`);
+    if (wanted && !row[3].startsWith(`<h4>${esc(readinessDiffHeading(wanted))}</h4>`)) errors.push(`${label}: visible identity/status heading changed`);
+  }
+  for (const [identity, row] of expected) if (!seen.has(identity)) errors.push(`readiness comparison ${row.population} ${row.id}: produced row missing`);
+  if (matched !== (html.match(/<(?:section|article|p)\b[^>]*\bdata-readiness-diff-population=/g) ?? []).length || matched !== (html.match(/<(?:section|article|p)\b[^>]*\bdata-readiness-diff-id=/g) ?? []).length) errors.push("readiness comparison: malformed or out-of-section row");
+  // Reconstruct the comparison from visible metadata and entries. The owning
+  // validator independently recomputes it from full prior/current evidence.
+  try {
+    validateReadinessDiffV1({ ...actualMetadata, entries: actual, previousDelivery: diff.previousDelivery }, current);
+  } catch { errors.push("readiness comparison: displayed declarations do not match retained prior and delivered current evidence"); }
+  return { ok: errors.length === 0, counts, errors };
+}
 
 // ---------------------------------------------------------------------------
 // The cover's tenant-isolation pill — #1067
