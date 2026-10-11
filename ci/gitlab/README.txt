@@ -1,0 +1,81 @@
+HARVEY GITLAB CI MIGRATION
+==========================
+
+Source authority
+----------------
+
+This translation is bound to Harvey commit c432bb45a230b668d9ab0238eea61daead6704eb.
+The 20-workflow inventory was recovered from:
+
+  migration-handoff/2026-10-11-cicd-recovery/Harvey/INVENTORY.json
+
+The source bundle and recovery packet, rather than a later working tree, were the input.
+ci/gitlab/migration-map.json accounts for every source workflow exactly once and records a
+replacement or a concrete blocked reason and falsifier. ci/gitlab/validate-migration.mjs checks
+that conservation rule, parses .gitlab-ci.yml, verifies replacement job names, and keeps scheduled
+pipelines disabled.
+
+Execution posture
+-----------------
+
+Merge requests and default-branch pushes automatically run the migration-contract check, the full
+light suite, shipping HTML/PDF acceptance, disclosure/conditional-scan gates with negative controls,
+and the site build when relevant paths change. Git history is complete (GIT_DEPTH=0), Node and pnpm
+match the committed pins, and all automatic Linux jobs require the owned-linux, linux, and docker
+runner tags. Scanner installation selects pinned x86_64 or ARM64 assets from the runner architecture.
+
+Heavy CLI shards, calibration/recall, conservation, and dry-run drift are real manual jobs. They
+install and prove the same pinned scanner identities used by the recovered workflows. They are
+absent from ordinary pipelines while controlled compute is unavailable. Start a Web/API pipeline
+with HARVEY_RUN_JOB set to the documented selector in .gitlab-ci.yml to run exactly one workload;
+that selected job is required and fail-closed. Changing one to automatic requires runner capacity
+plus an exact-head acceptance run. Corpus campaigns remain blocked because their private
+mirror, artifact graph, and cache provenance have not been rebound. A pending or blocked row never
+reports success.
+
+The recovered hosted-provider controls were not observable. Two concrete controlled jobs avoid
+replacing them with checkboxes: security:semgrep-ast runs pinned Semgrep over the product source and
+fails on findings or engine/config errors; dependency:renovate runs pinned Renovate against only
+this project, with onboarding and automerge disabled, and refuses to start without RENOVATE_TOKEN.
+They remain partial until planted-failure and merge-request-creation acceptance runs close the
+provider-equivalence gaps recorded in migration-map.json.
+
+No GitLab schedules are installed. workflow:rules rejects schedule pipelines. Provider-specific
+GitHub issue gates and alerts remain blocked until GitLab adapters preserve complete pagination,
+identity binding, mutation behavior, and negative controls.
+
+Runner and project setup
+------------------------
+
+1. Register the owned Docker Linux runner with all three tags: owned-linux, linux, and docker. Do
+   not allow untagged jobs. The
+   runner needs outbound HTTPS, Bash, Git, curl, jq, Python 3 with venv, and enough disk for browser
+   and scanner artifacts.
+2. Register a protected macOS ARM64 runner tagged harvey-macos-arm64 before using the capability
+   preflight. The partial preflight checks ARM64, xcrun Python, Seatbelt network denial, and process
+   census; it does not claim the GitHub identity-envelope publisher was ported.
+3. Register a protected deployment runner tagged harvey-production and protect the production
+   environment. Limit Allowed to deploy to release operators. The job is manual, default-branch
+   only, protected-ref only, serialized by resource_group, and asks for confirmation.
+4. Recover the deployment provider binding, then set HARVEY_DEPLOY_COMMAND as a protected,
+   production-scoped variable. Until then deploy:production fails closed with a concrete message.
+5. Use GitLab's CI Lint against the created private project before enabling merge checks. The local
+   validator proves YAML syntax and migration invariants; only GitLab's linter proves server-version
+   semantics. Bind successful pipeline status to merge policy after a disposable merge request has
+   demonstrated the green and planted-red directions.
+
+The event, manual-job, protected-environment, and protected-runner choices follow GitLab's current
+documentation:
+
+  https://docs.gitlab.com/ci/yaml/workflow/
+  https://docs.gitlab.com/ci/jobs/job_rules/
+  https://docs.gitlab.com/ci/jobs/job_control/
+  https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/
+
+Known gaps
+----------
+
+The migration map is the authoritative gap register. The most consequential gaps are the
+acceptance/issue-close gates, alert-path and reasons-drift issue adapters, corpus-drift and corpus-m8
+artifact graphs, external recall campaigns, and GitLab-native failure-to-issue alerting. Their rows
+state the evidence required to close each gap; none can be closed merely because a command exits 0.

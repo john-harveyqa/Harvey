@@ -246,5 +246,21 @@ describe("committed environment population and existing owner seams (#1906)", ()
     expect(inventory.rows.some((r) => r.venue === ".github/workflows/issue-1799-hosted-preflight.yml" && r.dependencyClass === "locale" && r.declaredIdentity === "UTC" && r.observedIdentity === null)).toBe(true);
     expect(inventory.rows.filter((r) => r.venue === "docs/tier1-runbook.md" && r.decision?.reference.includes("#1367")).every((r) => r.state === "wholly-unbound" && r.decision?.disposition === "unverified")).toBe(true);
     expect(inventory.rows.some((r) => r.venue === "reports/atc/captures/m8-mutation-broad.json" && r.dependency === "historical-audit-environment")).toBe(true);
+    const gitLabVenues = inventory.venues.filter((venue) => venue.path === ".gitlab-ci.yml" || venue.path.startsWith("ci/gitlab/")).map((venue) => venue.path);
+    expect(gitLabVenues).toEqual([
+      ".gitlab-ci.yml",
+      "ci/gitlab/README.txt",
+      "ci/gitlab/deploy-production.sh",
+      "ci/gitlab/expect-failure.sh",
+      "ci/gitlab/install-mechanical-binaries.sh",
+      "ci/gitlab/install-vitals.sh",
+      "ci/gitlab/macos-arm64-preflight.sh",
+      "ci/gitlab/migration-map.json",
+      "ci/gitlab/semantic-freshness-negative-control.sh",
+      "ci/gitlab/validate-migration.mjs",
+    ]);
+    expect(inventory.rows.filter((row) => row.venue === ".gitlab-ci.yml").map((row) => row.dependencyClass).sort()).toEqual([
+      "clock", "package-manager", "runtime", "shell", "tool", "unresolved",
+    ]);
   });
 });
