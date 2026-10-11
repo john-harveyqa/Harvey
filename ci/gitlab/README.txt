@@ -24,8 +24,11 @@ and the site build when relevant paths change. Git history is complete (GIT_DEPT
 match the committed pins, and all automatic Linux jobs require the owned-linux, linux, and docker
 runner tags. Scanner installation selects pinned x86_64 or ARM64 assets from the runner architecture.
 
-Heavy CLI shards, calibration/recall, conservation, and dry-run drift are real manual jobs. They
-install and prove the same pinned scanner identities used by the recovered workflows. They are
+Heavy CLI shards, calibration/recall, conservation, and dry-run drift are real controlled jobs.
+The three heavy shards feed the registry-derived file lists to Vitest, retain JSON counts bound to
+the tested Git commit and tree, and reject zero executed tests. The calibration/recall job also runs
+M2 coverage and the real-Semgrep shared request-source probes, then requires all four liveness
+receipts. These jobs install and prove the same pinned scanner identities used by the recovered workflows. They are
 absent from ordinary pipelines while controlled compute is unavailable. Start a Web/API pipeline
 with HARVEY_RUN_JOB set to the documented selector in .gitlab-ci.yml to run exactly one workload;
 that selected job is required and fail-closed. Changing one to automatic requires runner capacity
@@ -59,8 +62,12 @@ Runner and project setup
    only, protected-ref only, serialized by resource_group, and asks for confirmation.
 4. Recover the deployment provider binding, then set HARVEY_DEPLOY_COMMAND as a protected,
    production-scoped variable. Until then deploy:production fails closed with a concrete message.
+   The helper also compares the actual checkout HEAD to CI_COMMIT_SHA before the provider command.
+   Deployment needs every automatic blocking acceptance job; the path-filtered site build is an
+   optional need only when GitLab omits that job, and remains blocking whenever it is present.
 5. Use GitLab's CI Lint against the created private project before enabling merge checks. The local
-   validator proves YAML syntax and migration invariants; only GitLab's linter proves server-version
+   validator proves exact executable scripts, ordered rules, the acceptance dependency graph, and
+   functional fail directions for heavy execution, liveness, and checkout identity. Only GitLab's linter proves server-version
    semantics. Bind successful pipeline status to merge policy after a disposable merge request has
    demonstrated the green and planted-red directions.
 

@@ -41,8 +41,8 @@
       "source": ".github/workflows/ci.yml",
       "status": "translated",
       "replacementJobs": ["ci:migration-contract", "light:verify", "light:delivery", "heavy:cli", "heavy:calibration-and-recall"],
-      "reason": "Light verification and delivery acceptance run automatically for merge requests and the default branch. Heavy registered tests and scored mechanical gates are real manual jobs on controlled Linux runners until capacity is provisioned.",
-      "falsifier": "GitLab CI lint rejects the configuration, any automatic job can pass after disabling its production check, a heavy shard executes zero registered tests, or a required scanner binary is absent."
+      "reason": "Light verification and delivery acceptance run automatically for merge requests and the default branch. Controlled heavy shards execute their discovered files through Vitest, retain exact-head test-count receipts, and reject zero executed tests. The scored mechanical job runs calibration, source recall, M2 coverage, and the real-Semgrep shared-source probe with four required liveness receipts.",
+      "falsifier": "GitLab CI lint rejects the configuration, any automatic job can pass after disabling its production check, a heavy shard executes zero registered tests or swallows a failing test, any scored-source receipt is absent, the real shared-source probe skips without Semgrep, or a required scanner binary is absent."
     },
     {
       "source": ".github/workflows/conservation.yml",

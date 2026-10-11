@@ -134,7 +134,7 @@ dependency:renovate:
   cache: []
   script:
     - test -n "$RENOVATE_TOKEN"
-    - renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=optional --onboarding=false --autodiscover=false --dependency-dashboard=true
+    - renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=optional --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "renovate"'
 
@@ -147,12 +147,15 @@ heavy:cli:
       - SHARD: ["1", "2", "3"]
   script:
     - source ci/gitlab/install-mechanical-binaries.sh
-    - HARVEY_HEAVY_CLI_TESTS=1 pnpm exec tsx src/cli/heavy-shard.ts --shard "$SHARD" --of 3
+    - HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 3
   artifacts:
     when: always
     expire_in: 14 days
     paths:
       - test-results/
+      - .vitest-heavy-shard-*.json
+      - .liveness-heavy-shard-*.receipt
+      - .heavy-shard-*.provenance.json
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "heavy-cli"'
 
@@ -162,9 +165,14 @@ heavy:calibration-and-recall:
   timeout: 30m
   script:
     - source ci/gitlab/install-mechanical-binaries.sh
-    - pnpm validate:calibration
-    - pnpm validate:source-recall
-    - pnpm exec tsx src/cli/pentest.ts --mode=coverage --repo targets/vuln-seam-app --tested app:root
+    - ci/gitlab/run-scored-source-gates.sh
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - .vitest-shared-sources.json
+      - .liveness-scored-source-gates.receipt
+      - .scored-source-gates.provenance.json
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "calibration-recall"'
 
@@ -238,6 +246,7 @@ manual:supervised-declines-selftest:
 
 macos:arm64-capability-preflight:
   stage: campaign
+  interruptible: false
   inherit:
     default: false
   tags:
@@ -265,9 +274,12 @@ deploy:production:
   script:
     - ci/gitlab/deploy-production.sh
   needs:
-    - ci:migration-contract
-    - light:verify
-    - light:delivery
+    - job: ci:migration-contract
+    - job: light:verify
+    - job: light:delivery
+    - job: policy:disclosure-and-conditional-scans
+    - job: light:site-build
+      optional: true
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_DEPLOY == "true"'
       when: manual
