@@ -311,6 +311,53 @@ describe("verified source projections", () => {
     expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/changed/);
   });
 
+  it.each([false, true])("refuses earlier source content changed with equal timestamps (tracked %s)", (tracked) => {
+    const root = temp(), unchanged = temp(), dest = temp();
+    writeFileSync(join(root, "a.ts"), "old"); writeFileSync(join(root, "z.ts"), "last");
+    hooks.coarseFileTimestamps = true;
+    const selected = tracked ? ["a.ts", "z.ts"] : undefined;
+    const receipt = copyFilteredSourceTreeVerified(root, unchanged, () => true, selected);
+    expect(receipt.files.map(({ path, sha256 }) => [path, sha256])).toEqual([
+      ["a.ts", createHash("sha256").update("old").digest("hex")],
+      ["z.ts", createHash("sha256").update("last").digest("hex")],
+    ]);
+    const before = lstatSync(join(root, "a.ts"), { bigint: true });
+    hooks.beforeOpen = (path) => {
+      if (path !== join(root, "z.ts")) return;
+      hooks.beforeOpen = undefined; writeFileSync(join(root, "a.ts"), "new");
+    };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true, selected)).toThrow(/source content changed during copy/);
+    expect(readFileSync(join(root, "a.ts"), "utf8")).toBe("new");
+    expect(readFileSync(join(dest, "a.ts"), "utf8")).toBe("old");
+    const after = lstatSync(join(root, "a.ts"), { bigint: true });
+    expect([after.ino, after.size, after.mtimeNs, after.ctimeNs]).toEqual([before.ino, before.size, before.mtimeNs, before.ctimeNs]);
+  });
+
+  it("compares every materialized copy when one source origin changes with equal timestamps", () => {
+    const root = temp(), unchanged = temp(), dest = temp();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/live.ts"), "old"); writeFileSync(join(root, "src/other.ts"), "other");
+    symlinkSync("src", join(root, "alias"));
+    hooks.coarseFileTimestamps = true;
+    const include = (path: string) => path !== "alias/other.ts";
+    const receipt = copyFilteredSourceTreeVerified(root, unchanged, include);
+    expect(receipt.files.filter(({ originPath }) => originPath === "src/live.ts").map(({ path, sha256 }) => [path, sha256])).toEqual([
+      ["alias/live.ts", createHash("sha256").update("old").digest("hex")],
+      ["src/live.ts", createHash("sha256").update("old").digest("hex")],
+    ]);
+    const before = lstatSync(join(root, "src/live.ts"), { bigint: true });
+    let opens = 0;
+    hooks.beforeOpen = (path) => {
+      if (path !== join(root, "src/live.ts") || ++opens !== 2) return;
+      hooks.beforeOpen = undefined; writeFileSync(path, "new");
+    };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, include)).toThrow(/source content changed during copy: alias\/live.ts/);
+    expect(readFileSync(join(dest, "alias/live.ts"), "utf8")).toBe("old");
+    expect(readFileSync(join(dest, "src/live.ts"), "utf8")).toBe("new");
+    const after = lstatSync(join(root, "src/live.ts"), { bigint: true });
+    expect([after.ino, after.size, after.mtimeNs, after.ctimeNs]).toEqual([before.ino, before.size, before.mtimeNs, before.ctimeNs]);
+  });
+
   it("uses exclusive destination creation and preserves a planted foreign alias", () => {
     const root = temp(), dest = temp(), external = temp();
     writeFileSync(join(root, "live.ts"), "source"); writeFileSync(join(external, "foreign.ts"), "foreign");

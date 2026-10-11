@@ -545,7 +545,11 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
   }
 }
 
-/** Opt-in copy: failure refuses a complete receipt; legacy best-effort callers keep their behavior. */
+/**
+ * Opt-in copy: failure refuses a complete receipt; legacy best-effort callers keep their behavior.
+ * The caller must keep the source and owned destination quiescent: these bounded checks do not
+ * provide an atomic filesystem snapshot against concurrent writers.
+ */
 export function copyFilteredSourceTreeVerified(source: string, destination: string, include: (path: string) => boolean,
   tracked?: readonly string[], overrides: Partial<VerifiedSourceCopyLimits> = {}): VerifiedSourceProjectionReceipt {
   const limits = verifiedLimits(overrides);
@@ -611,6 +615,17 @@ export function copyFilteredSourceTreeVerified(source: string, destination: stri
     assertDestination(alias.path);
     symlinkSync(alias.linkTarget!, join(dest, alias.path), alias.kind === "directory" ? "dir" : "file");
     assertDestination(alias.path);
+  }
+  for (const file of files) {
+    assertChain(sourceChain);
+    const bytes = readVerifiedFile(join(root, file.originPath), plan.observations.get(file.originPath)!, limits, false);
+    try {
+      // Timestamps can hide same-size rewrites. Compare every copy, including materialized aliases
+      // of an origin copied more than once; a last-digest-per-origin map would lose earlier bytes.
+      if (bytes.length !== file.bytes || createHash("sha256").update(bytes).digest("hex") !== file.sha256) {
+        throw new SourceCopyError(`Selected source content changed during copy: ${file.path}`);
+      }
+    } finally { bytes.fill(0); }
   }
   const after = sourceProjectionPlan(root, include, selected, limits);
   if (plan.state !== after.state) throw new SourceCopyError("Selected source membership, exclusions or alias graph changed during copy");
