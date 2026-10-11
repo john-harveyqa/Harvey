@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSou
 const hooks = vi.hoisted(() => ({
   beforeOpen: undefined as ((path: string, flags: string | number) => void) | undefined,
   afterRead: undefined as (() => void) | undefined,
+  coarseFileTimestamps: false,
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
@@ -21,13 +22,21 @@ vi.mock("node:fs", async (importOriginal) => {
     hooks.afterRead?.();
     return count;
   };
-  return { ...original, openSync, readSync };
+  const coarsen = <T extends Stats | BigIntStats>(info: T): T => {
+    if (hooks.coarseFileTimestamps && info.isFile() && "mtimeNs" in info) {
+      info.mtimeNs = 0n; info.ctimeNs = 0n;
+    }
+    return info;
+  };
+  const lstatSync: typeof original.lstatSync = (...args: unknown[]) => coarsen(Reflect.apply(original.lstatSync, original, args));
+  const fstatSync: typeof original.fstatSync = (...args: unknown[]) => coarsen(Reflect.apply(original.fstatSync, original, args));
+  return { ...original, openSync, readSync, lstatSync, fstatSync };
 });
 
 const dirs: string[] = [];
 const temp = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-source-copy-"))); dirs.push(dir); return dir; };
 afterEach(() => {
-  hooks.beforeOpen = undefined; hooks.afterRead = undefined;
+  hooks.beforeOpen = undefined; hooks.afterRead = undefined; hooks.coarseFileTimestamps = false;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -344,14 +353,22 @@ describe("verified source projections", () => {
     expect(() => assertVerifiedSourceProjection(receipt)).toThrow();
   });
 
-  it("detects modification of an already checked file during whole-projection validation", () => {
+  it.each([false, true])("detects modification of an already checked file during whole-projection validation (coarse timestamps %s)", (coarse) => {
     const root = temp(), dest = temp();
     writeFileSync(join(root, "a.ts"), "old"); writeFileSync(join(root, "z.ts"), "last");
+    hooks.coarseFileTimestamps = coarse;
     const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    expect(() => assertVerifiedSourceProjection(receipt)).not.toThrow();
+    const before = lstatSync(join(dest, "a.ts"), { bigint: true });
     hooks.beforeOpen = (path) => {
       if (path !== join(dest, "z.ts")) return;
       hooks.beforeOpen = undefined; writeFileSync(join(dest, "a.ts"), "new");
     };
     expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/changed during validation/);
+    expect(readFileSync(join(dest, "a.ts"), "utf8")).toBe("new");
+    if (coarse) {
+      const after = lstatSync(join(dest, "a.ts"), { bigint: true });
+      expect([after.size, after.mtimeNs, after.ctimeNs]).toEqual([before.size, before.mtimeNs, before.ctimeNs]);
+    }
   });
 });

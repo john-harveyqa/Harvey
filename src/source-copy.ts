@@ -520,9 +520,22 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
     }
   };
   visit("");
+  const observedFiles = new Map(actualFiles.map((file) => [file.path, file]));
   for (const [path, info] of observations) {
-    assertChain(directoryChain(dirname(join(root, path))));
-    if (!sameEntry(info, lstatSync(join(root, path), { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
+    const absolute = join(root, path);
+    assertChain(directoryChain(dirname(absolute)));
+    if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
+    const observed = observedFiles.get(path);
+    if (observed) {
+      // Same-size rewrites can share timestamps. Recheck content after later entries were read;
+      // the caller must still own a quiescent projection rather than assume an atomic snapshot.
+      const bytes = readVerifiedFile(absolute, info, receipt.limits, true);
+      try {
+        if (bytes.length !== observed.bytes || createHash("sha256").update(bytes).digest("hex") !== observed.sha256) {
+          throw new SourceCopyError(`Verified projection content changed during validation: ${path}`);
+        }
+      } finally { bytes.fill(0); }
+    }
   }
   assertChain(chain);
   assertRoot(receipt.destinationRoot);

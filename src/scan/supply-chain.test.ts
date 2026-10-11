@@ -7,6 +7,18 @@ import type { DependencyMetadataEvidence } from "../findings.js";
 import { licenseCandidateIdentity, parsePackageLock, parsePnpmLock, parseYarnLock, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { checkDependencyInstallScripts, checkInstallScripts, checkKnownIoc, checkLicenseCompliance, checkLockfilePresence, checkNonRegistryDependencies, checkSlopsquat, checkTyposquat, checkUnpinnedDependencies, classifyLicense, licenseCoverageFinding, NETWORK_SKIPPED_REASON, slopsquatCoverageFinding, supplyChainScopeFinding } from "./supply-chain.js";
 
+const metadataCacheRead = vi.hoisted(() => ({ pause: undefined as Promise<void> | undefined }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:fs/promises")>();
+  const readFile: typeof original.readFile = (...args: unknown[]) => {
+    const pause = metadataCacheRead.pause;
+    metadataCacheRead.pause = undefined;
+    const read = () => Reflect.apply(original.readFile, original, args);
+    return pause ? pause.then(read) : read();
+  };
+  return { ...original, readFile };
+});
+
 describe("checkTyposquat", () => {
   it("flags a name one edit from a popular package", () => {
     const findings = checkTyposquat(["expres", "react"]);
@@ -536,15 +548,30 @@ describe("checkLicenseCompliance", () => {
 
   it("finishes a population larger than 300 in bounded batches and resumes entirely from cache", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "harvey-metadata-cache-"));
-    const fetchImpl = packument({ license: "MIT" });
+    let releaseFirstCacheRead!: () => void;
+    const firstCacheRead = new Promise<void>((resolve) => { releaseFirstCacheRead = resolve; });
+    metadataCacheRead.pause = firstCacheRead;
+    let active = 0, peak = 0;
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes("/transitive-")) releaseFirstCacheRead();
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return new Response(JSON.stringify({ license: "MIT" }));
+      } finally { active--; }
+    });
     const candidates: LicenseCandidate[] = [
       ...Array.from({ length: 400 }, (_, i) => ({ name: `transitive-${i}`, version: "1.0.0", direct: false })),
       { name: "declared-lib", version: "1.0.0", direct: true },
     ];
     try {
-      const findings = await checkLicenseCompliance(scope(candidates), { fetchImpl, cacheDir, batchSize: 17, emitAssessment: true });
+      const findings = await checkLicenseCompliance(scope(candidates), { fetchImpl: fetchImpl as unknown as typeof fetch, cacheDir, batchSize: 17, emitAssessment: true });
       expect(fetchImpl).toHaveBeenCalledTimes(401);
-      expect(fetchImpl).toHaveBeenNthCalledWith(1, "https://registry.npmjs.org/declared-lib/1.0.0");
+      const requests = fetchImpl.mock.calls.map(([url]) => url);
+      expect([...requests].sort()).toEqual(candidates.map(({ name }) => `https://registry.npmjs.org/${name}/1.0.0`).sort());
+      expect(requests[0]).not.toBe("https://registry.npmjs.org/declared-lib/1.0.0");
+      expect(requests.slice(0, 17)).toContain("https://registry.npmjs.org/declared-lib/1.0.0");
+      expect(peak).toBeLessThanOrEqual(17);
       const receipt = findings.find((finding) => finding.id === "SUP-METADATA-00")!;
       expect(receipt.dependencyMetadataEvidence).toMatchObject({ population: 401, processed: 401, cacheHits: 0, registryRequests: 401, complete: true });
       expect(receipt.dependencyMetadataEvidence?.outcomes).toHaveLength(401);
@@ -552,7 +579,7 @@ describe("checkLicenseCompliance", () => {
       const resumed = await checkLicenseCompliance(scope(candidates), { fetchImpl: resumedFetch, cacheDir, emitAssessment: true });
       expect(resumedFetch).not.toHaveBeenCalled();
       expect(resumed.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence).toMatchObject({ population: 401, processed: 401, cacheHits: 401, registryRequests: 0, complete: true });
-    } finally { rmSync(cacheDir, { recursive: true, force: true }); }
+    } finally { releaseFirstCacheRead(); metadataCacheRead.pause = undefined; rmSync(cacheDir, { recursive: true, force: true }); }
   });
 
   it("refreshes stale metadata cache receipts and retains the registry source and observation time", async () => {
