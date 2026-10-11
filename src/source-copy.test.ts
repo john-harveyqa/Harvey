@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
+import { constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ const hooks = vi.hoisted(() => ({
   beforeOpen: undefined as ((path: string, flags: string | number) => void) | undefined,
   afterRead: undefined as (() => void) | undefined,
   coarseFileTimestamps: false,
+  unchangedMetadata: new Map<string, BigIntStats>(),
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
@@ -28,7 +29,10 @@ vi.mock("node:fs", async (importOriginal) => {
     }
     return info;
   };
-  const lstatSync: typeof original.lstatSync = (...args: unknown[]) => coarsen(Reflect.apply(original.lstatSync, original, args));
+  const lstatSync: typeof original.lstatSync = (...args: unknown[]) => {
+    const info = coarsen(Reflect.apply(original.lstatSync, original, args));
+    return "mtimeNs" in info ? hooks.unchangedMetadata.get(String(args[0])) ?? info : info;
+  };
   const fstatSync: typeof original.fstatSync = (...args: unknown[]) => coarsen(Reflect.apply(original.fstatSync, original, args));
   return { ...original, openSync, readSync, lstatSync, fstatSync };
 });
@@ -37,6 +41,7 @@ const dirs: string[] = [];
 const temp = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-source-copy-"))); dirs.push(dir); return dir; };
 afterEach(() => {
   hooks.beforeOpen = undefined; hooks.afterRead = undefined; hooks.coarseFileTimestamps = false;
+  hooks.unchangedMetadata.clear();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -417,5 +422,50 @@ describe("verified source projections", () => {
       const after = lstatSync(join(dest, "a.ts"), { bigint: true });
       expect([after.size, after.mtimeNs, after.ctimeNs]).toEqual([before.size, before.mtimeNs, before.ctimeNs]);
     }
+  });
+
+  it.each(["added", "renamed"])("rechecks directory child names after a %s entry with modeled unchanged metadata", (kind) => {
+    const root = temp(), dest = temp();
+    mkdirSync(join(root, "a-dir"));
+    writeFileSync(join(root, "a-dir/member.ts"), "member"); writeFileSync(join(root, "z.ts"), "last");
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    const directory = join(dest, "a-dir");
+    const before = lstatSync(directory, { bigint: true });
+    // This models equal size/link counts/timestamps, not an OS claim; child names remain real.
+    hooks.unchangedMetadata.set(directory, before);
+    expect(() => assertVerifiedSourceProjection(receipt)).not.toThrow();
+    hooks.beforeOpen = (path) => {
+      if (path !== join(dest, "z.ts")) return;
+      hooks.beforeOpen = undefined;
+      if (kind === "added") writeFileSync(join(directory, "extra.ts"), "extra");
+      else renameSync(join(directory, "member.ts"), join(directory, "renamed.ts"));
+    };
+    expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/directory population changed during validation: a-dir/);
+    expect(readFileSync(join(directory, kind === "added" ? "extra.ts" : "renamed.ts"), "utf8")).toBe(kind === "added" ? "extra" : "member");
+    expect(lstatSync(directory, { bigint: true })).toBe(before);
+  });
+
+  it.each(["retargeted", "resolved-outside"])("rechecks a %s alias after its first visit with modeled unchanged metadata", (kind) => {
+    const root = temp(), dest = temp(), external = temp();
+    writeFileSync(join(root, "b.ts"), "one"); writeFileSync(join(root, "c.ts"), "two"); writeFileSync(join(root, "z.ts"), "last");
+    writeFileSync(join(external, "foreign.ts"), "foreign"); symlinkSync("b.ts", join(root, "a-link"));
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    // Replacement normally changes identity. Freeze only stat observations to test link semantics
+    // independently; the actual symlink contents and realpath resolution are never mocked.
+    for (const path of [dest, join(dest, "a-link"), join(dest, "b.ts")]) {
+      hooks.unchangedMetadata.set(path, lstatSync(path, { bigint: true }));
+    }
+    expect(() => assertVerifiedSourceProjection(receipt)).not.toThrow();
+    hooks.beforeOpen = (path) => {
+      if (path !== join(dest, "z.ts")) return;
+      hooks.beforeOpen = undefined;
+      const replaced = join(dest, kind === "retargeted" ? "a-link" : "b.ts");
+      unlinkSync(replaced);
+      symlinkSync(kind === "retargeted" ? "c.ts" : join(external, "foreign.ts"), replaced);
+    };
+    expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/alias changed during validation: a-link/);
+    expect(readlinkSync(join(dest, "a-link"))).toBe(kind === "retargeted" ? "c.ts" : "b.ts");
+    expect(realpathSync(join(dest, "a-link"))).toBe(kind === "retargeted" ? join(dest, "c.ts") : join(external, "foreign.ts"));
+    expect(readFileSync(join(external, "foreign.ts"), "utf8")).toBe("foreign");
   });
 });

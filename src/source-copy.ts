@@ -489,6 +489,7 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
   const expectedFiles = new Map(receipt.files.map((file) => [file.path, file]));
   const expectedAliases = new Map(receipt.aliases.filter((alias) => alias.disposition === "rebased").map((alias) => [alias.path, alias]));
   const observations = new Map<string, BigIntStats>();
+  const observedChildren = new Map<string, string[]>();
   let entries = 0, totalBytes = 0;
   const visit = (path: string): void => {
     if (++entries > receipt.limits.maxEntries) throw new SourceCopyError("Verified projection entry limit exceeded");
@@ -499,7 +500,9 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
     observations.set(path, info);
     if (info.isDirectory()) {
       actualDirectories.push(path);
-      for (const entry of readEntriesLstatSafe(absolute).sort((a, b) => comparePath(a.name, b.name))) visit(path ? `${path}/${entry.name}` : entry.name);
+      const children = readEntriesLstatSafe(absolute).sort((a, b) => comparePath(a.name, b.name));
+      observedChildren.set(path, children.map((entry) => entry.name));
+      for (const entry of children) visit(path ? `${path}/${entry.name}` : entry.name);
       if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection directory changed: ${path}`);
     } else if (info.isSymbolicLink()) {
       const expected = expectedAliases.get(path);
@@ -523,8 +526,21 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
   const observedFiles = new Map(actualFiles.map((file) => [file.path, file]));
   for (const [path, info] of observations) {
     const absolute = join(root, path);
-    assertChain(directoryChain(dirname(absolute)));
+    const parentChain = directoryChain(dirname(absolute));
+    assertChain(parentChain);
     if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
+    if (info.isDirectory()) {
+      const children = readEntriesLstatSafe(absolute).map((entry) => entry.name).sort(comparePath);
+      const observed = observedChildren.get(path)!;
+      if (children.length !== observed.length || children.some((name, index) => name !== observed[index])) {
+        throw new SourceCopyError(`Verified projection directory population changed during validation: ${path}`);
+      }
+    } else if (info.isSymbolicLink()) {
+      const expected = expectedAliases.get(path)!;
+      if (readlinkSync(absolute) !== expected.linkTarget || !inside(root, realpathSync(absolute))) {
+        throw new SourceCopyError(`Verified projection alias changed during validation: ${path}`);
+      }
+    }
     const observed = observedFiles.get(path);
     if (observed) {
       // Same-size rewrites can share timestamps. Recheck content after later entries were read;
@@ -536,6 +552,8 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
         }
       } finally { bytes.fill(0); }
     }
+    if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
+    assertChain(parentChain);
   }
   assertChain(chain);
   assertRoot(receipt.destinationRoot);
