@@ -48,7 +48,7 @@
     "authoritativeRecords": 2277,
     "authoritativeUnresolved": 1554,
     "authoritativeVenues": 108,
-    "candidateVenues": 2757,
+    "candidateVenues": 2759,
     "classes": [
       {
         "accepted": 0,
@@ -66,15 +66,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 260,
-        "candidateRows": 971,
+        "candidateRows": 973,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1231,
-        "unresolved": 1225,
-        "whollyUnbound": 1226
+        "rows": 1233,
+        "unresolved": 1227,
+        "whollyUnbound": 1228
       },
       {
         "accepted": 0,
@@ -118,15 +118,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 163,
-        "candidateRows": 168,
+        "candidateRows": 170,
         "dependencyClass": "shell",
         "dynamic": 163,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 13,
-        "rows": 331,
-        "unresolved": 168,
-        "whollyUnbound": 318
+        "rows": 333,
+        "unresolved": 170,
+        "whollyUnbound": 320
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1128,
-        "candidateRows": 2868,
+        "candidateRows": 2870,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 3996,
-        "unresolved": 3996,
-        "whollyUnbound": 3996
+        "rows": 3998,
+        "unresolved": 3998,
+        "whollyUnbound": 3998
       }
     ],
     "environmentAssertions": 1131,
     "integrityAssertions": 21,
-    "noAssertions": 8062,
+    "noAssertions": 8068,
     "opaqueVenues": 3,
-    "residualRows": 2868,
-    "rows": 9224,
+    "residualRows": 2870,
+    "rows": 9230,
     "schemaAssertions": 10,
-    "venues": 2868,
-    "vocabularyCandidates": 4079
+    "venues": 2870,
+    "vocabularyCandidates": 4083
   },
   "reconciliations": [
     {
@@ -42490,7 +42490,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 214,
+        "line": 255,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -42601,7 +42601,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 227,
+        "line": 59,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -42638,7 +42638,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 117,
+        "line": 143,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -51604,6 +51604,117 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 7,
+        "path": "ci/gitlab/prepare-unprivileged.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/prepare-unprivileged.sh#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/prepare-unprivileged.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "shell",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "ci/gitlab/prepare-unprivileged.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/prepare-unprivileged.sh#content-hint:shell:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/prepare-unprivileged.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "ci/gitlab/prepare-unprivileged.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/prepare-unprivileged.sh#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/prepare-unprivileged.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "package-manager",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -51887,6 +51998,117 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "ci/gitlab/run-scored-source-gates.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 5,
+        "path": "ci/gitlab/run-unprivileged.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/run-unprivileged.sh#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/run-unprivileged.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "shell",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "ci/gitlab/run-unprivileged.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/run-unprivileged.sh#content-hint:shell:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/run-unprivileged.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "ci/gitlab/run-unprivileged.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/run-unprivileged.sh#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/run-unprivileged.sh"
     },
     {
       "assertionVenue": null,
@@ -52348,7 +52570,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 127,
+        "line": 131,
         "path": "ci/gitlab/validate-migration.test.mjs"
       },
       "freshness": {
@@ -391225,8 +391447,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "cdbeadeb2fb04dd9132abc7989f41ca9d2614c94",
-    "commitPayload": "dHJlZSBlNTdjMDVlNGM0NzY2N2U3ZmMwYWZhYjdjZWY4ZDU4MGZmNTY1ZDY1CnBhcmVudCBlYzc3NDE3MjNhMjQ4NzFhOGRiYmRlNjA1MmUxMDcyYTNhMGQ5N2U5CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxNzA0MDA3IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxNzA0MDA3IC0wNDAwCgpCb290c3RyYXAgR2l0TGFiIGpvYiB0b29scyBhbmQgaXNvbGF0ZSB0aGUgcGFja2FnZSBjYWNoZQo=",
+    "commit": "79e31a483dc1823a940b9048557fe19cbfaf80a9",
+    "commitPayload": "dHJlZSA5ZTE5NzFmMDM2NDg3ZGI0ODk3YTIyMTI2ZThlM2Y5Yjk1YTE3MjZlCnBhcmVudCBkZjk0ZmUxZDEyMTUwYzUzNDFiZTJlZGFjN2E3YWFkNDkyZTMzMTdhCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxNzA3NjY4IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxNzA3ODQwIC0wNDAwCgpSdW4gR2l0TGFiIE5vZGUgam9iIGNoZWNrcyB3aXRob3V0IHJvb3QgcHJpdmlsZWdlcwo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -391235,13 +391457,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "45713da8d97d8bebb1c14b9ccb43fe158f7d3837",
+        "gitOid": "bc540a5acb420863ae6ce1cb7f8fcd719c0b92a0",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "c83b850b613d838e7e6c776ad2fe935186865678c99e740103c92a1dd6080dbb",
-    "tree": "e57c05e4c47667e7fc0afab7cef8d580ff565d65"
+    "populationSha256": "fe64cb9b37526a3a12c61f9eb58611dbefc14f118d69e46b613641c29efce159",
+    "tree": "9e1971f036487db4897a22126e8e3f9b95a1726e"
   },
   "venues": [
     {
@@ -391905,11 +392127,11 @@
       "sha256": "502815aaaac2aa197528059f4f14e00e80c4b2fca497f8d329f27dfa21bcda35"
     },
     {
-      "bytes": 9121,
+      "bytes": 11175,
       "disposition": "conservative-candidate",
       "format": "yaml",
       "gitMode": "100644",
-      "gitOid": "5be9d18c84ba017d46018efc1e4b4359f580a31e",
+      "gitOid": "a549b3e2b4be408f0a8bc82423b7c8e8165a4286",
       "id": ".gitlab-ci.yml",
       "kind": "structured-data",
       "literalCount": 0,
@@ -391917,7 +392139,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".gitlab-ci.yml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "40d9241ee14fadd8cca557fae3a5ea7ea85da18657bcba648cea727658c14674"
+      "sha256": "40f24a055a8b9dbec3d96756f76ca3c981ea52b55685aefd40318ab509b2494d"
     },
     {
       "bytes": 105,
@@ -392460,11 +392682,11 @@
       "sha256": "a64bf8819c79db5c305988154e19ccd33b869d956f0bad7a343c1f01f33498fe"
     },
     {
-      "bytes": 1582,
+      "bytes": 1608,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100755",
-      "gitOid": "61e20e4b62f0ad47ff1027e91f034f959eb398b4",
+      "gitOid": "d9b110b1a3ea998dca1df243589afebc71f12a0d",
       "id": "ci/gitlab/bootstrap-runtime.sh",
       "kind": "document",
       "literalCount": 0,
@@ -392472,7 +392694,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/bootstrap-runtime.sh",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e6fb3060a49771b78412742347a55dff810d0a89a6540783ca60b65400ca9c22"
+      "sha256": "ec93fcecf0096b8b46a8ee682a469da105d030a57d9e0aeffc8adc23d309eb0d"
     },
     {
       "bytes": 822,
@@ -392565,19 +392787,34 @@
       "sha256": "cc9c08fe8d4210c7eee0cc7cd6671fc1cab130647c6302896f376de8b81f9995"
     },
     {
-      "bytes": 15992,
+      "bytes": 16207,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "12e1633ef0f6ecff096140f744304d356e6f24e0",
+      "gitOid": "9d2b11535d279bfd618a1249e11fecbb736892c1",
       "id": "ci/gitlab/pipeline-semantics.mjs",
       "kind": "source",
-      "literalCount": 272,
-      "literalSha256": "838f14f7a347ae97157a20aece091a6af23cc5860237cd0cd33a330e3eb36e19",
+      "literalCount": 275,
+      "literalSha256": "2e86eb7504bcb3544cb7bbe8fa0725fd4cdf62640f3862ba8be6bad4d7f21a77",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/pipeline-semantics.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "018af9f8fc314a9a08d16dc1f41ccfad2c2a1e8e302f28632c5c2238f5fdf9c1"
+      "sha256": "cd71611661b8be284b51b815bc27e069385667a1d6881a6ec3da1563ef352bca"
+    },
+    {
+      "bytes": 576,
+      "disposition": "conservative-candidate",
+      "format": "text",
+      "gitMode": "100755",
+      "gitOid": "aa2e1d0ecef82a01479ce8bfeb0da82650864af6",
+      "id": "ci/gitlab/prepare-unprivileged.sh",
+      "kind": "document",
+      "literalCount": 0,
+      "literalSha256": null,
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "ci/gitlab/prepare-unprivileged.sh",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "d8bbe6afa32c90de02c00c157ead713359544f799954b1e3045dd31f2c611a0d"
     },
     {
       "bytes": 2200,
@@ -392610,6 +392847,21 @@
       "sha256": "fea025fee9462b4855bec2b362e4bcb5637affab2720307d2fb9a93abacf1b55"
     },
     {
+      "bytes": 534,
+      "disposition": "conservative-candidate",
+      "format": "text",
+      "gitMode": "100755",
+      "gitOid": "ebedee55bbde116e4a61cde806f0ec381da3fca1",
+      "id": "ci/gitlab/run-unprivileged.sh",
+      "kind": "document",
+      "literalCount": 0,
+      "literalSha256": null,
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "ci/gitlab/run-unprivileged.sh",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "a5a758f670be052266baec43dba94f65f9db8ccd44764e28c461108676c01e6d"
+    },
+    {
       "bytes": 339,
       "disposition": "conservative-candidate",
       "format": "text",
@@ -392625,34 +392877,34 @@
       "sha256": "f903f2070a65a02602698e60eb27298261b14d6b07c5d6dd74b5fc557723c80d"
     },
     {
-      "bytes": 13167,
+      "bytes": 13621,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "2901a796e35ee8b7ba46ba76bf2c7f74dde09c34",
+      "gitOid": "1b789a9b841e99fd5b99f71b9330c404c368dd95",
       "id": "ci/gitlab/validate-migration.mjs",
       "kind": "source",
-      "literalCount": 199,
-      "literalSha256": "cb4b183391723e96e72d53ff971fa4897a5870ad266c1ea9f5edd458b913e3a1",
+      "literalCount": 205,
+      "literalSha256": "b84424f149be15a8c7eaa7bf0f81d7fa45c0980bedb2d060e4ee7794a38b40a8",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/validate-migration.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "c86aa7d8076d010001ab7cc62e465f588d0a77f64d6b2b8a166fbaa11170d3ad"
+      "sha256": "38c49a589a686649df9d3580e31abf1af1694928619f412c255f5b7c3b81faf2"
     },
     {
-      "bytes": 13129,
+      "bytes": 14104,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "8677425d663ad36028a05f5899449a32b5ee16ee",
+      "gitOid": "5379cd3a4a72150fdf92006979b07b7c9c68488a",
       "id": "ci/gitlab/validate-migration.test.mjs",
       "kind": "source",
-      "literalCount": 269,
-      "literalSha256": "1e51254722953c67ab90027215346ee3ba75bf44801e9ef8ae30949f9810a88d",
+      "literalCount": 290,
+      "literalSha256": "7c5673a7298b15de95af4ab46f8a1b0b82d4d8cfffded3a6f30ccd698e589d2f",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/validate-migration.test.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "ee11bba3f0efc7ff93846305e868915e4453885514694fd83dd0dfebe54125c3"
+      "sha256": "21b30088f389961a9174ebcfe9cba0411048b4db4238d7c6ecac796d908f222a"
     },
     {
       "bytes": 10365,
@@ -411255,19 +411507,19 @@
       "sha256": "df7cb5588106a16e1f2361b9f91347578cc6842b0fe1a16cbf7024d7b33c32d0"
     },
     {
-      "bytes": 21317,
+      "bytes": 21399,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "e010a9bcc0d913c68ddc7e2c775ff83cbc7f80c7",
+      "gitOid": "2173aeb7791b51dd214593da8b5caa009a5d533a",
       "id": "src/environment-dependency-census.test.ts",
       "kind": "source",
-      "literalCount": 341,
-      "literalSha256": "8123517e4d492894e1fd3aef7bd828390ceab1a2c5395af4045aa90c026f7ceb",
+      "literalCount": 343,
+      "literalSha256": "464bfeafd38dee2d82fdc63b7bb98d4338a61ac87e1df5a96943af70f089c0b5",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/environment-dependency-census.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "21a43ba611febc1d2abc171557de8b1ec05fe3ad8eb253ae958e64fdfde25556"
+      "sha256": "168432d1120b27a2564b87a7a4a5282bfc0b5fbda90205d23afdaad4f042ce68"
     },
     {
       "bytes": 8011,
