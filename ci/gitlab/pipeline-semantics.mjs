@@ -20,7 +20,7 @@ const selectors = {
 };
 const automatic = new Set(["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"]);
 const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
-const setup = ["ci/gitlab/bootstrap-runtime.sh", "corepack enable", "corepack prepare pnpm@11.1.3 --activate", 'pnpm config set store-dir "$PNPM_STORE_DIR"', "pnpm install --frozen-lockfile"];
+const setup = ["ci/gitlab/bootstrap-runtime.sh", "export COREPACK_HOME=/opt/harvey-corepack", "corepack enable", "corepack prepare pnpm@11.1.3 --activate", "ci/gitlab/prepare-unprivileged.sh", 'ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"', "ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile"];
 const cache = { key: { files: ["pnpm-lock.yaml"] }, paths: ["node_modules/.cache/pnpm/"], policy: "pull-push" };
 const deployNeeds = [
   { job: "ci:migration-contract" }, { job: "light:verify" }, { job: "light:delivery" },
@@ -28,7 +28,7 @@ const deployNeeds = [
 ];
 const artifact = (expire_in, paths) => ({ when: "always", expire_in, paths });
 const extras = {
-  "light:delivery": { artifacts: artifact("7 days", [".report-pdf-acceptance/"]) },
+  "light:delivery": { before_script: [...setup, "pnpm exec playwright install-deps chromium"], artifacts: artifact("7 days", [".report-pdf-acceptance/"]) },
   "security:semgrep-ast": { artifacts: artifact("30 days", ["semgrep.sarif"]) },
   "heavy:cli": {
     timeout: "30m", parallel: { matrix: [{ SHARD: ["1", "2", "3"] }] },

@@ -29,10 +29,12 @@ default:
   interruptible: true
   before_script:
     - ci/gitlab/bootstrap-runtime.sh
+    - export COREPACK_HOME=/opt/harvey-corepack
     - corepack enable
     - corepack prepare pnpm@11.1.3 --activate
-    - pnpm config set store-dir "$PNPM_STORE_DIR"
-    - pnpm install --frozen-lockfile
+    - ci/gitlab/prepare-unprivileged.sh
+    - ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"
+    - ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
   cache:
     key:
       files:
@@ -53,36 +55,57 @@ ci:migration-contract:
   extends: .automatic
   stage: validate
   script:
-    - node ci/gitlab/validate-migration.mjs
-    - node --test ci/gitlab/validate-migration.test.mjs
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      node ci/gitlab/validate-migration.mjs
+      node --test ci/gitlab/validate-migration.test.mjs
+      HARVEY_CI_SCRIPT
 
 light:verify:
   extends: .automatic
   stage: test
   script:
-    - pnpm verify
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      pnpm verify
+      HARVEY_CI_SCRIPT
 
 light:delivery:
   extends: .automatic
   stage: test
   script:
-    - pnpm exec playwright install --with-deps chromium
-    - pnpm test:site-forms
-    - python3 -m venv "$CI_PROJECT_DIR/.report-pdf-venv"
-    - '"$CI_PROJECT_DIR/.report-pdf-venv/bin/pip" install pypdf==6.10.0'
-    - HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      pnpm exec playwright install chromium
+      pnpm test:site-forms
+      python3 -m venv "$CI_PROJECT_DIR/.report-pdf-venv"
+      "$CI_PROJECT_DIR/.report-pdf-venv/bin/pip" install pypdf==6.10.0
+      HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"
+      HARVEY_CI_SCRIPT
   artifacts:
     when: always
     expire_in: 7 days
     paths:
       - .report-pdf-acceptance/
+  before_script:
+    - ci/gitlab/bootstrap-runtime.sh
+    - export COREPACK_HOME=/opt/harvey-corepack
+    - corepack enable
+    - corepack prepare pnpm@11.1.3 --activate
+    - ci/gitlab/prepare-unprivileged.sh
+    - ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"
+    - ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
+    - pnpm exec playwright install-deps chromium
 
 light:site-build:
   extends: .automatic
   stage: test
   script:
-    - cd site
-    - pnpm run build
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      cd site
+      pnpm run build
+      HARVEY_CI_SCRIPT
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
@@ -109,17 +132,23 @@ policy:disclosure-and-conditional-scans:
   extends: .automatic
   stage: test
   script:
-    - pnpm exec tsx src/cli/validate-disclosure-venue.ts --list
-    - ci/gitlab/expect-failure.sh "disclosure venue seeded violation" pnpm exec tsx src/cli/validate-disclosure-venue.ts --seed-violation
-    - pnpm exec tsx src/cli/validate-conditional-scan.ts --list
-    - ci/gitlab/expect-failure.sh "conditional scan seeded omission" pnpm exec tsx src/cli/validate-conditional-scan.ts --seed-omission
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      pnpm exec tsx src/cli/validate-disclosure-venue.ts --list
+      ci/gitlab/expect-failure.sh "disclosure venue seeded violation" pnpm exec tsx src/cli/validate-disclosure-venue.ts --seed-violation
+      pnpm exec tsx src/cli/validate-conditional-scan.ts --list
+      ci/gitlab/expect-failure.sh "conditional scan seeded omission" pnpm exec tsx src/cli/validate-conditional-scan.ts --seed-omission
+      HARVEY_CI_SCRIPT
 
 security:semgrep-ast:
   extends: .manual-controlled-compute
   stage: heavy
   script:
-    - source ci/gitlab/install-mechanical-binaries.sh
-    - semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools
+      HARVEY_CI_SCRIPT
   artifacts:
     when: always
     expire_in: 30 days
@@ -149,10 +178,13 @@ heavy:cli:
   timeout: 30m
   parallel:
     matrix:
-      - SHARD: ["1", "2", "3"]
+      - SHARD: [ "1", "2", "3" ]
   script:
-    - source ci/gitlab/install-mechanical-binaries.sh
-    - HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 3
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 3
+      HARVEY_CI_SCRIPT
   artifacts:
     when: always
     expire_in: 14 days
@@ -169,8 +201,11 @@ heavy:calibration-and-recall:
   stage: heavy
   timeout: 30m
   script:
-    - source ci/gitlab/install-mechanical-binaries.sh
-    - ci/gitlab/run-scored-source-gates.sh
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      ci/gitlab/run-scored-source-gates.sh
+      HARVEY_CI_SCRIPT
   artifacts:
     when: always
     expire_in: 14 days
@@ -186,12 +221,15 @@ heavy:conservation:
   stage: heavy
   timeout: 30m
   script:
-    - source ci/gitlab/install-mechanical-binaries.sh
-    - source ci/gitlab/install-vitals.sh
-    - pnpm exec tsx src/cli/validate-conservation.ts
-    - HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts
-    - ci/gitlab/expect-failure.sh "M7 seeded producer loss" pnpm exec tsx src/cli/validate-conservation.ts --seed-loss M7
-    - ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" pnpm exec tsx src/cli/validate-conservation.ts --seed-unaccounted
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      source ci/gitlab/install-vitals.sh
+      pnpm exec tsx src/cli/validate-conservation.ts
+      HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts
+      ci/gitlab/expect-failure.sh "M7 seeded producer loss" pnpm exec tsx src/cli/validate-conservation.ts --seed-loss M7
+      ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" pnpm exec tsx src/cli/validate-conservation.ts --seed-unaccounted
+      HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "conservation"'
 
@@ -200,9 +238,12 @@ heavy:dry-run-drift:
   stage: heavy
   timeout: 20m
   script:
-    - source ci/gitlab/install-mechanical-binaries.sh
-    - pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"
-    - pnpm exec tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"
+      pnpm exec tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"
+      HARVEY_CI_SCRIPT
   artifacts:
     when: always
     expire_in: 14 days
@@ -215,8 +256,11 @@ manual:semantic-freshness:
   extends: .manual-controlled-compute
   stage: campaign
   script:
-    - pnpm validate:semantic-freshness
-    - ci/gitlab/semantic-freshness-negative-control.sh
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      pnpm validate:semantic-freshness
+      ci/gitlab/semantic-freshness-negative-control.sh
+      HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "semantic-freshness"'
 
@@ -224,7 +268,10 @@ manual:osv-staleness:
   extends: .manual-controlled-compute
   stage: campaign
   script:
-    - set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log
+      HARVEY_CI_SCRIPT
   artifacts:
     when: always
     expire_in: 14 days
@@ -237,7 +284,10 @@ manual:site-smoke:
   extends: .manual-controlled-compute
   stage: campaign
   script:
-    - pnpm site-smoke
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      pnpm site-smoke
+      HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "site-smoke"'
 
@@ -245,7 +295,10 @@ manual:supervised-declines-selftest:
   extends: .manual-controlled-compute
   stage: campaign
   script:
-    - pnpm exec tsx src/cli/validate-supervised-declines.ts --selftest
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      pnpm exec tsx src/cli/validate-supervised-declines.ts --selftest
+      HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "supervised-declines-selftest"'
 

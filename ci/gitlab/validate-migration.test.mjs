@@ -72,6 +72,10 @@ mutation("job-level allow_failure scalar exit code", (c) => { c["light:verify"].
 mutation("inherited controlled allowed failure", (c) => { c[".manual-controlled-compute"].allow_failure = true; }, /must block every failure/);
 mutation("multilevel inherited allowed failure", (c) => { c[".middle"] = { extends: ".automatic", allow_failure: { exit_codes: [1, 2] } }; c["light:verify"].extends = ".middle"; }, /light:verify must block every failure/);
 mutation("multiple-parent inherited early success", (c) => { c[".early-exit"] = { before_script: ["exit 0"] }; c["light:verify"].extends = [".automatic", ".early-exit"]; }, /light:verify.before_script/);
+mutation("gate wrapper removed", (c) => { c["light:verify"].script = ["pnpm verify"]; }, /light:verify.script/);
+mutation("nonroot setup removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("prepare-unprivileged")); }, /before_script/);
+mutation("dependency install restored to root", (c) => { c.default.before_script[c.default.before_script.length - 1] = "pnpm install --frozen-lockfile"; }, /before_script/);
+mutation("delivery checks restored to root", (c) => { c["light:delivery"].script[0] = c["light:delivery"].script[0].replace("ci/gitlab/run-unprivileged.sh ", ""); }, /light:delivery.script/);
 mutation("runtime bootstrap removed", (c) => { c.default.before_script.shift(); }, /before_script/);
 mutation("package cache reenters the source tree", (c) => { c.variables.PNPM_STORE_DIR = "$CI_PROJECT_DIR/.pnpm-store"; }, /global variables/);
 mutation("default early success before every gate", (c) => { c.default.before_script.unshift("exit 0"); }, /before_script/);
@@ -125,6 +129,10 @@ test("actual shell proves early success suppresses a failing production command"
     const bootstrap = join(bootstrapDir, "bootstrap-runtime.sh");
     // This fixture isolates shell sequencing; the real bootstrap is exercised in the ARM job image.
     writeFileSync(bootstrap, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(bootstrap, 0o755);
+    const prepare = join(bootstrapDir, "prepare-unprivileged.sh");
+    writeFileSync(prepare, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(prepare, 0o755);
+    const unprivileged = join(bootstrapDir, "run-unprivileged.sh");
+    writeFileSync(unprivileged, '#!/usr/bin/env bash\nexec "$@"\n'); chmodSync(unprivileged, 0o755);
     const pnpm = join(bin, "pnpm");
     writeFileSync(pnpm, '#!/usr/bin/env bash\nif [[ "$*" == "verify" ]]; then touch "$GATE_MARKER"; exit 37; fi\n'); chmodSync(pnpm, 0o755);
     const corepack = join(bin, "corepack"); writeFileSync(corepack, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(corepack, 0o755);

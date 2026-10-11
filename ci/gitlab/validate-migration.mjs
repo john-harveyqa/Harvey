@@ -10,7 +10,7 @@ const exactScripts = new Map([
   ["ci:migration-contract", ["node ci/gitlab/validate-migration.mjs", "node --test ci/gitlab/validate-migration.test.mjs"]],
   ["light:verify", ["pnpm verify"]],
   ["light:delivery", [
-    "pnpm exec playwright install --with-deps chromium", "pnpm test:site-forms",
+    "pnpm exec playwright install chromium", "pnpm test:site-forms",
     'python3 -m venv "$CI_PROJECT_DIR/.report-pdf-venv"',
     '"$CI_PROJECT_DIR/.report-pdf-venv/bin/pip" install pypdf==6.10.0',
     'HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"',
@@ -47,6 +47,12 @@ const exactScripts = new Map([
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],
   ["deploy:production", ["ci/gitlab/deploy-production.sh"]],
 ]);
+// Node-image jobs keep package setup privileged but execute their entire body
+// in one nonroot shell, including inherited shell state and failure status.
+for (const [name, commands] of exactScripts) {
+  if (["dependency:renovate", "macos:arm64-capability-preflight", "deploy:production"].includes(name)) continue;
+  exactScripts.set(name, ["ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n" + commands.join("\n") + "\nHARVEY_CI_SCRIPT"]);
+}
 
 function fail(message) { throw new Error(message); }
 const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);

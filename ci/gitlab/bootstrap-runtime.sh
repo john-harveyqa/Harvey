@@ -10,7 +10,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --yes \
   "jq=$jq_version" "python3-venv=$python_venv_version"
 
 # Fail in setup if the reviewed image loses a capability used downstream.
-for binary in bash corepack curl date find git grep gzip jq make g++ node npm ps \
+for binary in chown id realpath runuser bash corepack curl date find git grep gzip jq make g++ node npm ps \
   python3 sed sha256sum tar tee timeout tr unzip xargs xz; do
   command -v "$binary" >/dev/null || { printf 'Required GitLab runtime tool is missing: %s\n' "$binary" >&2; exit 1; }
 done
