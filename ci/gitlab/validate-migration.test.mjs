@@ -77,6 +77,10 @@ mutation("nonroot setup removed", (c) => { c.default.before_script = c.default.b
 mutation("dependency install restored to root", (c) => { c.default.before_script[c.default.before_script.length - 1] = "pnpm install --frozen-lockfile"; }, /before_script/);
 mutation("delivery checks restored to root", (c) => { c["light:delivery"].script[0] = c["light:delivery"].script[0].replace("ci/gitlab/run-unprivileged.sh ", ""); }, /light:delivery.script/);
 mutation("runtime bootstrap removed", (c) => { c.default.before_script.shift(); }, /before_script/);
+mutation("Corepack shadows native classic Yarn", (c) => { c.default.before_script[c.default.before_script.indexOf("corepack enable pnpm")] = "corepack enable"; }, /before_script/);
+mutation("native Yarn path assertion removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("/opt/yarn-v1.22.22")); }, /before_script/);
+mutation("Yarn version pin removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("yarn --version")); }, /before_script/);
+mutation("delivery retains its separate unseeded Yarn shim", (c) => { c["light:delivery"].before_script[c["light:delivery"].before_script.indexOf("corepack enable pnpm")] = "corepack enable"; }, /before_script/);
 mutation("package cache reenters the source tree", (c) => { c.variables.PNPM_STORE_DIR = "$CI_PROJECT_DIR/.pnpm-store"; }, /global variables/);
 mutation("default early success before every gate", (c) => { c.default.before_script.unshift("exit 0"); }, /before_script/);
 mutation("inherited shell function replacing the gate", (c) => { c[".automatic"].before_script = ["pnpm() { return 0; }"]; }, /before_script/);
@@ -136,6 +140,8 @@ test("actual shell proves early success suppresses a failing production command"
     const pnpm = join(bin, "pnpm");
     writeFileSync(pnpm, '#!/usr/bin/env bash\nif [[ "$*" == "verify" ]]; then touch "$GATE_MARKER"; exit 37; fi\n'); chmodSync(pnpm, 0o755);
     const corepack = join(bin, "corepack"); writeFileSync(corepack, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(corepack, 0o755);
+    const yarn = join(bin, "yarn"); writeFileSync(yarn, "#!/usr/bin/env bash\nprintf '1.22.22\\n'\n"); chmodSync(yarn, 0o755);
+    const realpath = join(bin, "realpath"); writeFileSync(realpath, "#!/usr/bin/env bash\nprintf '/opt/yarn-v1.22.22/bin/yarn\\n'\n"); chmodSync(realpath, 0o755);
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GATE_MARKER: marker };
     const normal = [...original.default.before_script, ...original["light:verify"].script].join("\n");
     const good = spawnSync("bash", ["-e", "-c", normal], { cwd: temporary, env, encoding: "utf8" });

@@ -39,6 +39,14 @@ consumer starts. The pnpm cache lives under node_modules/.cache/pnpm so existing
 boundaries exclude third-party cache contents from source checks. Scanner installation selects
 pinned x86_64 or ARM64 assets from the runner architecture.
 
+Corepack enables only pnpm. Yarn stays on the official Node image's native classic 1.22.22
+installation, whose executable path and version are asserted in every Node job's setup, including
+the separate delivery setup. Legacy Yarn-lock targets without a packageManager declaration must
+not trigger Corepack's latest-version lookup, cache provisioning, or manifest auto-pinning. The
+unprivileged dependency-preparation consumer uses the same native Yarn for cold and offline installs;
+the root-owned Corepack cache does not need broader permissions. Native Yarn is supplied by the
+official image build: https://github.com/nodejs/docker-node/blob/main/24/bookworm/Dockerfile
+
 Heavy CLI shards, calibration/recall, conservation, and dry-run drift are real controlled jobs.
 The three heavy shards feed the registry-derived file lists to Vitest, retain JSON counts bound to
 the tested Git commit and tree, and reject zero executed tests. The calibration/recall job also runs
