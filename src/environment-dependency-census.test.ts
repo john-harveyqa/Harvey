@@ -250,6 +250,7 @@ describe("committed environment population and existing owner seams (#1906)", ()
     expect(gitLabVenues).toEqual([
       ".gitlab-ci.yml",
       "ci/gitlab/README.txt",
+      "ci/gitlab/bootstrap-runtime.sh",
       "ci/gitlab/deploy-production.sh",
       "ci/gitlab/expect-failure.sh",
       "ci/gitlab/install-mechanical-binaries.sh",

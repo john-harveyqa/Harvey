@@ -19,9 +19,9 @@ const selectors = {
   "macos:arm64-capability-preflight": "macos-arm64-preflight",
 };
 const automatic = new Set(["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"]);
-const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/.pnpm-store" };
-const setup = ["corepack enable", "corepack prepare pnpm@11.1.3 --activate", 'pnpm config set store-dir "$PNPM_STORE_DIR"', "pnpm install --frozen-lockfile"];
-const cache = { key: { files: ["pnpm-lock.yaml"] }, paths: [".pnpm-store/"], policy: "pull-push" };
+const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
+const setup = ["ci/gitlab/bootstrap-runtime.sh", "corepack enable", "corepack prepare pnpm@11.1.3 --activate", 'pnpm config set store-dir "$PNPM_STORE_DIR"', "pnpm install --frozen-lockfile"];
+const cache = { key: { files: ["pnpm-lock.yaml"] }, paths: ["node_modules/.cache/pnpm/"], policy: "pull-push" };
 const deployNeeds = [
   { job: "ci:migration-contract" }, { job: "light:verify" }, { job: "light:delivery" },
   { job: "policy:disclosure-and-conditional-scans" }, { job: "light:site-build", optional: true },

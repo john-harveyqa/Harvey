@@ -32,7 +32,12 @@ Merge requests and default-branch pushes automatically run the migration-contrac
 light suite, shipping HTML/PDF acceptance, disclosure/conditional-scan gates with negative controls,
 and the site build when relevant paths change. Git history is complete (GIT_DEPTH=0), Node and pnpm
 match the committed pins, and all automatic Linux jobs require the owned-linux, linux, and docker
-runner tags. Scanner installation selects pinned x86_64 or ARM64 assets from the runner architecture.
+runner tags. Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
+and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
+checks the remaining image-provided shell, Git, archive, compiler, and process tools before any
+consumer starts. The pnpm cache lives under node_modules/.cache/pnpm so existing dependency
+boundaries exclude third-party cache contents from source checks. Scanner installation selects
+pinned x86_64 or ARM64 assets from the runner architecture.
 
 Heavy CLI shards, calibration/recall, conservation, and dry-run drift are real controlled jobs.
 The three heavy shards feed the registry-derived file lists to Vitest, retain JSON counts bound to

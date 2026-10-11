@@ -41,7 +41,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
 test("real validator CLI resolves multilevel and ordered multiple inheritance", () => {
   const candidate = globalThis.structuredClone(original);
   // A later parent replaces the earlier parent's array, while maps deep-merge.
-  candidate[".earlier"] = { script: ["exit 0"], variables: { PNPM_STORE_DIR: "$CI_PROJECT_DIR/.pnpm-store" } };
+  candidate[".earlier"] = { script: ["exit 0"], variables: { PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" } };
   candidate[".reviewed-verify"] = { extends: ".automatic", script: candidate["light:verify"].script };
   candidate[".middle"] = { extends: [".earlier", ".reviewed-verify"] };
   delete candidate["light:verify"].script;
@@ -72,6 +72,8 @@ mutation("job-level allow_failure scalar exit code", (c) => { c["light:verify"].
 mutation("inherited controlled allowed failure", (c) => { c[".manual-controlled-compute"].allow_failure = true; }, /must block every failure/);
 mutation("multilevel inherited allowed failure", (c) => { c[".middle"] = { extends: ".automatic", allow_failure: { exit_codes: [1, 2] } }; c["light:verify"].extends = ".middle"; }, /light:verify must block every failure/);
 mutation("multiple-parent inherited early success", (c) => { c[".early-exit"] = { before_script: ["exit 0"] }; c["light:verify"].extends = [".automatic", ".early-exit"]; }, /light:verify.before_script/);
+mutation("runtime bootstrap removed", (c) => { c.default.before_script.shift(); }, /before_script/);
+mutation("package cache reenters the source tree", (c) => { c.variables.PNPM_STORE_DIR = "$CI_PROJECT_DIR/.pnpm-store"; }, /global variables/);
 mutation("default early success before every gate", (c) => { c.default.before_script.unshift("exit 0"); }, /before_script/);
 mutation("inherited shell function replacing the gate", (c) => { c[".automatic"].before_script = ["pnpm() { return 0; }"]; }, /before_script/);
 mutation("after-script destruction of retained evidence", (c) => { c["heavy:cli"].after_script = ["rm -f .heavy-shard-*.provenance.json"]; }, /after_script/);
@@ -119,16 +121,20 @@ test("actual shell proves early success suppresses a failing production command"
   try {
     const bin = join(temporary, "bin"); mkdirSync(bin);
     const marker = join(temporary, "verify-ran");
+    const bootstrapDir = join(temporary, "ci/gitlab"); mkdirSync(bootstrapDir, { recursive: true });
+    const bootstrap = join(bootstrapDir, "bootstrap-runtime.sh");
+    // This fixture isolates shell sequencing; the real bootstrap is exercised in the ARM job image.
+    writeFileSync(bootstrap, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(bootstrap, 0o755);
     const pnpm = join(bin, "pnpm");
     writeFileSync(pnpm, '#!/usr/bin/env bash\nif [[ "$*" == "verify" ]]; then touch "$GATE_MARKER"; exit 37; fi\n'); chmodSync(pnpm, 0o755);
     const corepack = join(bin, "corepack"); writeFileSync(corepack, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(corepack, 0o755);
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GATE_MARKER: marker };
     const normal = [...original.default.before_script, ...original["light:verify"].script].join("\n");
-    const good = spawnSync("bash", ["-e", "-c", normal], { cwd: root, env, encoding: "utf8" });
+    const good = spawnSync("bash", ["-e", "-c", normal], { cwd: temporary, env, encoding: "utf8" });
     assert.equal(good.status, 37, good.stderr); assert.equal(existsSync(marker), true);
     rmSync(marker);
     const bypass = ["exit 0", ...original["light:verify"].script].join("\n");
-    const bad = spawnSync("bash", ["-e", "-c", bypass], { cwd: root, env, encoding: "utf8" });
+    const bad = spawnSync("bash", ["-e", "-c", bypass], { cwd: temporary, env, encoding: "utf8" });
     assert.equal(bad.status, 0, bad.stderr); assert.equal(existsSync(marker), false);
     const candidate = globalThis.structuredClone(original); candidate["light:verify"].before_script = ["exit 0"];
     assert.equal(check(candidate).status, 1);
