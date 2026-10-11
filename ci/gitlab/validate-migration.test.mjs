@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { parse, stringify } from "yaml";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const original = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8"));
+const validator = join(root, "ci/gitlab/validate-migration.mjs");
+function check(config) {
+  const temporary = mkdtempSync(join(tmpdir(), "harvey-gitlab-cli-test-"));
+  try {
+    const path = join(temporary, "candidate.yml");
+    writeFileSync(path, stringify(config));
+    const result = spawnSync(process.execPath, [validator, "--config", path], { cwd: root, encoding: "utf8", timeout: 60_000 });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    return result;
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+}
+function mutation(label, mutate, diagnostic) {
+  test(`real validator CLI rejects ${label}`, () => {
+    const candidate = globalThis.structuredClone(original); mutate(candidate);
+    const result = check(candidate);
+    assert.equal(result.status, 1, `candidate was not rejected: ${result.stdout}\n${result.stderr}`);
+    assert.match(result.stderr, diagnostic);
+  });
+}
+
+test("real validator CLI accepts the reviewed pipeline and runs its existing controls", () => {
+  const result = check(original);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
+  assert.match(result.stdout, /13 configuration and 8 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
+});
+
+test("real validator CLI resolves multilevel and ordered multiple inheritance", () => {
+  const candidate = globalThis.structuredClone(original);
+  // A later parent replaces the earlier parent's array, while maps deep-merge.
+  candidate[".earlier"] = { script: ["exit 0"], variables: { PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" } };
+  candidate[".reviewed-verify"] = { extends: ".automatic", script: candidate["light:verify"].script };
+  candidate[".middle"] = { extends: [".earlier", ".reviewed-verify"] };
+  delete candidate["light:verify"].script;
+  candidate["light:verify"].extends = ".middle";
+  candidate["light:verify"].inherit = { default: ["image", "tags", "interruptible", "before_script", "cache"], variables: ["GIT_DEPTH", "PNPM_STORE_DIR"] };
+  const result = check(candidate);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("real validator CLI accepts equivalent first-match expressions and irrelevant absent site jobs", () => {
+  const candidate = globalThis.structuredClone(original);
+  candidate["light:site-build"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" });
+  candidate["light:site-build"].rules[1].changes.reverse();
+  const first = candidate[".automatic"].rules[0].if;
+  const second = candidate[".automatic"].rules[1].if;
+  candidate[".automatic"].rules = [{ if: `(${first}) || (${second})`, when: "on_success", allow_failure: false }];
+  const result = check(candidate);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+mutation("site rules disabled by their matching when", (c) => { for (const rule of c["light:site-build"].rules) rule.when = "never"; }, /light:site-build first-match/);
+mutation("site allowed failure", (c) => { c["light:site-build"].allow_failure = true; }, /light:site-build must block every failure/);
+mutation("both site path domains silently replaced", (c) => { for (const rule of c["light:site-build"].rules) rule.changes = ["nonexistent/**/*"]; }, /change domains/);
+mutation("inherited automatic allowed failure", (c) => { c[".automatic"].allow_failure = true; }, /must block every failure/);
+mutation("verification exits before its required command", (c) => { c["light:verify"].before_script = ["exit 0"]; }, /light:verify.before_script/);
+mutation("job-level allow_failure exit-code array", (c) => { c["light:verify"].allow_failure = { exit_codes: [1] }; }, /light:verify must block every failure/);
+mutation("job-level allow_failure scalar exit code", (c) => { c["light:verify"].allow_failure = { exit_codes: 1 }; }, /light:verify must block every failure/);
+mutation("inherited controlled allowed failure", (c) => { c[".manual-controlled-compute"].allow_failure = true; }, /must block every failure/);
+mutation("multilevel inherited allowed failure", (c) => { c[".middle"] = { extends: ".automatic", allow_failure: { exit_codes: [1, 2] } }; c["light:verify"].extends = ".middle"; }, /light:verify must block every failure/);
+mutation("multiple-parent inherited early success", (c) => { c[".early-exit"] = { before_script: ["exit 0"] }; c["light:verify"].extends = [".automatic", ".early-exit"]; }, /light:verify.before_script/);
+mutation("gate wrapper removed", (c) => { c["light:verify"].script = ["pnpm verify"]; }, /light:verify.script/);
+mutation("nonroot setup removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("prepare-unprivileged")); }, /before_script/);
+mutation("dependency install restored to root", (c) => { c.default.before_script[c.default.before_script.length - 1] = "pnpm install --frozen-lockfile"; }, /before_script/);
+mutation("delivery checks restored to root", (c) => { c["light:delivery"].script[0] = c["light:delivery"].script[0].replace("ci/gitlab/run-unprivileged.sh ", ""); }, /light:delivery.script/);
+mutation("runtime bootstrap removed", (c) => { c.default.before_script.shift(); }, /before_script/);
+mutation("Corepack shadows native classic Yarn", (c) => { c.default.before_script[c.default.before_script.indexOf("corepack enable pnpm")] = "corepack enable"; }, /before_script/);
+mutation("native Yarn path assertion removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("/opt/yarn-v1.22.22")); }, /before_script/);
+mutation("Yarn version pin removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("yarn --version")); }, /before_script/);
+mutation("delivery retains its separate unseeded Yarn shim", (c) => { c["light:delivery"].before_script[c["light:delivery"].before_script.indexOf("corepack enable pnpm")] = "corepack enable"; }, /before_script/);
+mutation("package cache reenters the source tree", (c) => { c.variables.PNPM_STORE_DIR = "$CI_PROJECT_DIR/.pnpm-store"; }, /global variables/);
+mutation("default early success before every gate", (c) => { c.default.before_script.unshift("exit 0"); }, /before_script/);
+mutation("inherited shell function replacing the gate", (c) => { c[".automatic"].before_script = ["pnpm() { return 0; }"]; }, /before_script/);
+mutation("after-script destruction of retained evidence", (c) => { c["heavy:cli"].after_script = ["rm -f .heavy-shard-*.provenance.json"]; }, /after_script/);
+mutation("default after-script destruction", (c) => { c.default.after_script = ["rm -rf test-results"]; }, /after_script/);
+mutation("inherited script replacing the required gate", (c) => { delete c["light:verify"].script; c[".automatic"].script = ["exit 0"]; }, /light:verify.script/);
+mutation("site becomes manual", (c) => { c["light:site-build"].rules[0].when = "manual"; }, /light:site-build first-match/);
+mutation("first matching site rule shadows later valid ones", (c) => { c["light:site-build"].rules.unshift({ when: "never" }); }, /light:site-build first-match/);
+mutation("default-branch-only site omission", (c) => { c["light:site-build"].rules.pop(); }, /light:site-build first-match/);
+mutation("site path domain removed from one branch", (c) => { c["light:site-build"].rules[1].changes.pop(); }, /change domains/);
+mutation("site runs for irrelevant paths", (c) => { delete c["light:site-build"].rules[0].changes; }, /light:site-build first-match/);
+mutation("site rule allowed failure", (c) => { c["light:site-build"].rules[0].allow_failure = true; }, /rule must block every failure/);
+mutation("rule-level allow_failure object", (c) => { c["light:site-build"].rules[0].allow_failure = { exit_codes: [1] }; }, /rule must block every failure/);
+mutation("job-level when suppresses inherited automatic rules", (c) => { c["light:verify"].when = "never"; }, /light:verify first-match/);
+mutation("controlled selector omitted", (c) => { c["heavy:cli"].rules = [{ if: '$CI_PIPELINE_SOURCE == "web"' }]; }, /heavy:cli first-match/);
+mutation("controlled job weakened only on the API path", (c) => { c["heavy:cli"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "api"', when: "never" }); }, /heavy:cli first-match/);
+mutation("selector bypass through unsupported expression", (c) => { c["heavy:cli"].rules[0].if = '$UNREVIEWED_VARIABLE == "true"'; }, /finite event contract/);
+mutation("unmodeled selector literal shadowing a valid release", (c) => { c["heavy:cli"].rules.unshift({ if: '$HARVEY_RUN_JOB == "release"', when: "never" }); }, /finite event contract/);
+mutation("unmodeled branch literal", (c) => { c[".automatic"].rules.unshift({ if: '$CI_COMMIT_BRANCH == "release"', when: "never" }); }, /finite event contract/);
+mutation("unmodeled event literal", (c) => { c[".automatic"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "release"', when: "never" }); }, /finite event contract/);
+mutation("unmodeled variable equality", (c) => { c[".automatic"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == $HARVEY_RUN_JOB', when: "never" }); }, /finite event contract/);
+mutation("unexamined conditional needs", (c) => { c["light:site-build"].rules[0].needs = []; }, /unsupported key needs/);
+mutation("unexamined exists condition", (c) => { c["light:site-build"].rules[0].exists = ["nonexistent"]; }, /unsupported key exists/);
+mutation("unexamined compare_to changes condition", (c) => { c["light:site-build"].rules[0].changes = { paths: ["site/**/*"], compare_to: "$CI_COMMIT_SHA" }; }, /unreviewed change paths/);
+mutation("dependency stages reversed", (c) => { c.stages.reverse(); }, /stage order/);
+mutation("acceptance gate placed after deployment", (c) => { c["light:verify"].stage = "deploy"; }, /light:verify.stage/);
+mutation("deployment drops prerequisite needs", (c) => { c["deploy:production"].needs = []; }, /deploy:production.needs/);
+mutation("unconditional prerequisite optionalized", (c) => { c["deploy:production"].needs[0].optional = true; }, /deploy:production.needs/);
+mutation("site dependency dropped", (c) => { c["deploy:production"].needs.pop(); }, /deploy:production.needs/);
+mutation("matrix silently loses a heavy shard", (c) => { c["heavy:cli"].parallel.matrix[0].SHARD.pop(); }, /heavy:cli.parallel/);
+mutation("unreviewed runtime environment", (c) => { c.default.image = { name: c.default.image, entrypoint: ["sh", "-c", "exit 0"] }; }, /image/);
+mutation("global environment disables execution", (c) => { c.variables.NODE_OPTIONS = "--import=./skip.mjs"; }, /global variables/);
+mutation("inherited job variable bypass", (c) => { c[".automatic"].variables = { HARVEY_SKIP_CHECKS: "1" }; }, /variables/);
+mutation("unreviewed runner hook", (c) => { c.default.hooks = { pre_get_sources_script: ["exit 0"] }; }, /unsupported key hooks/);
+mutation("external include can rewrite effective jobs", (c) => { c.include = [{ local: "other.yml" }]; }, /include must be a mapping/);
+mutation("unreviewed destination job", (c) => { c["alternate:deploy"] = { script: ["true"], rules: [{ when: "manual" }] }; }, /destination job population/);
+mutation("default inheritance omitted", (c) => { c["light:verify"].inherit = { default: false }; }, /light:verify.image/);
+mutation("circular inheritance", (c) => { c[".automatic"].extends = ".loop"; c[".loop"] = { extends: ".automatic" }; }, /invalid extends chain/);
+mutation("unknown inheritance target", (c) => { c["light:verify"].extends = ".missing"; }, /unknown extends target/);
+mutation("outside-rules manual deployment implicitly allows failure", (c) => { c["deploy:production"].when = "manual"; delete c["deploy:production"].rules[0].when; delete c["deploy:production"].rules[0].allow_failure; }, /deploy:production first-match/);
+mutation("Renovate loses the scoped maintenance environment", (c) => { delete c["dependency:renovate"].environment; }, /dependency:renovate.environment/);
+mutation("Renovate becomes a deployment action", (c) => { c["dependency:renovate"].environment.action = "start"; }, /dependency:renovate.environment/);
+
+test("actual shell proves early success suppresses a failing production command", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "harvey-gitlab-shell-test-"));
+  try {
+    const bin = join(temporary, "bin"); mkdirSync(bin);
+    const marker = join(temporary, "verify-ran");
+    const bootstrapDir = join(temporary, "ci/gitlab"); mkdirSync(bootstrapDir, { recursive: true });
+    const bootstrap = join(bootstrapDir, "bootstrap-runtime.sh");
+    // This fixture isolates shell sequencing; the real bootstrap is exercised in the ARM job image.
+    writeFileSync(bootstrap, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(bootstrap, 0o755);
+    const prepare = join(bootstrapDir, "prepare-unprivileged.sh");
+    writeFileSync(prepare, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(prepare, 0o755);
+    const unprivileged = join(bootstrapDir, "run-unprivileged.sh");
+    writeFileSync(unprivileged, '#!/usr/bin/env bash\nexec "$@"\n'); chmodSync(unprivileged, 0o755);
+    const pnpm = join(bin, "pnpm");
+    writeFileSync(pnpm, '#!/usr/bin/env bash\nif [[ "$*" == "verify" ]]; then touch "$GATE_MARKER"; exit 37; fi\n'); chmodSync(pnpm, 0o755);
+    const corepack = join(bin, "corepack"); writeFileSync(corepack, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(corepack, 0o755);
+    const yarn = join(bin, "yarn"); writeFileSync(yarn, "#!/usr/bin/env bash\nprintf '1.22.22\\n'\n"); chmodSync(yarn, 0o755);
+    const realpath = join(bin, "realpath"); writeFileSync(realpath, "#!/usr/bin/env bash\nprintf '/opt/yarn-v1.22.22/bin/yarn\\n'\n"); chmodSync(realpath, 0o755);
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GATE_MARKER: marker };
+    const normal = [...original.default.before_script, ...original["light:verify"].script].join("\n");
+    const good = spawnSync("bash", ["-e", "-c", normal], { cwd: temporary, env, encoding: "utf8" });
+    assert.equal(good.status, 37, good.stderr); assert.equal(existsSync(marker), true);
+    rmSync(marker);
+    const bypass = ["exit 0", ...original["light:verify"].script].join("\n");
+    const bad = spawnSync("bash", ["-e", "-c", bypass], { cwd: temporary, env, encoding: "utf8" });
+    assert.equal(bad.status, 0, bad.stderr); assert.equal(existsSync(marker), false);
+    const candidate = globalThis.structuredClone(original); candidate["light:verify"].before_script = ["exit 0"];
+    assert.equal(check(candidate).status, 1);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+});

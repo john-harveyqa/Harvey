@@ -1,0 +1,183 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "repository": "Harvey",
+    "commit": "c432bb45a230b668d9ab0238eea61daead6704eb",
+    "workflowInventory": "migration-handoff/2026-10-11-cicd-recovery/Harvey/INVENTORY.json",
+    "capturedAt": "2026-10-11T05:23:37.740Z",
+    "workflowCount": 20
+  },
+  "destination": {
+    "provider": "GitLab",
+    "projectPath": "harvieux-enterprises-group/Harvey",
+    "projectId": 87481294,
+    "automaticEvents": ["merge_request_event", "default_branch_push"],
+    "manualEvents": ["web", "api"],
+    "schedulesInstalled": false
+  },
+  "workflows": [
+    {
+      "source": ".github/workflows/acceptance-close.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "GitLab has no issues-closed pipeline source equivalent; the command also needs a complete GitLab issue-to-merge-request evidence adapter before it may mutate issue state.",
+      "falsifier": "A tested system hook or webhook creates a pipeline bound to the closed issue IID, and validate-acceptance consumes GitLab API evidence with pagination, exact default-branch SHA binding, and seeded negative controls."
+    },
+    {
+      "source": ".github/workflows/acceptance.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "validate-acceptance currently consumes GitHub pull-request and issue APIs; substituting CI_MERGE_REQUEST_IID alone would silently omit linked-issue evidence.",
+      "falsifier": "The validator gains a GitLab adapter that proves complete paginated closing-issue and acceptance evidence, and a merge-request fixture demonstrates both pass and planted-failure directions."
+    },
+    {
+      "source": ".github/workflows/alert-paths.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "The registry and alert action are GitHub-issue specific. Marker-label existence and issue mutation cannot be claimed on GitLab without an API adapter.",
+      "falsifier": "A GitLab issue adapter can list all labels and find-or-update one marker issue with pagination; the schedule-only, missing-label, and closed-tracker negative controls all fail."
+    },
+    {
+      "source": ".github/workflows/ci.yml",
+      "status": "translated",
+      "replacementJobs": ["ci:migration-contract", "light:verify", "light:delivery", "heavy:cli", "heavy:calibration-and-recall"],
+      "reason": "Light verification and delivery acceptance run automatically for merge requests and the default branch. Controlled heavy shards execute their discovered files through Vitest, retain exact-head test-count receipts, and reject zero executed tests. The scored mechanical job runs calibration, source recall, M2 coverage, and the real-Semgrep shared-source probe with four required liveness receipts.",
+      "falsifier": "GitLab CI lint rejects the configuration, any automatic job can pass after disabling its production check, a heavy shard executes zero registered tests or swallows a failing test, any scored-source receipt is absent, the real shared-source probe skips without Semgrep, or a required scanner binary is absent."
+    },
+    {
+      "source": ".github/workflows/conservation.yml",
+      "status": "translated",
+      "replacementJobs": ["heavy:conservation"],
+      "reason": "The real orchestrator, isolated E2E wiring test, and both negative controls run together on a manual controlled-compute job with pinned mechanical tools and vitals revision.",
+      "falsifier": "The positive gate fails, either seeded loss exits zero, the vitals revision cannot be resolved, or a scanner identity differs from the pinned contract."
+    },
+    {
+      "source": ".github/workflows/corpus-drift.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "The workflow's four-stage artifact/cache provenance graph and private corpus mirror authentication have not been rebound to GitLab; collapsing it into one command would lose exact-head replay and shard conservation.",
+      "falsifier": "CORPUS_MIRROR_DEPLOY_KEY is restored as a protected variable, GitLab artifact/cache transport preserves producer identity, and prepare, every shard, current replay, aggregation, and negative controls pass on immutable pins."
+    },
+    {
+      "source": ".github/workflows/corpus-m8.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "Mutation target planning and per-target artifact aggregation require the private corpus mirror and a GitLab matrix/aggregation port that preserves non-mutation reasons.",
+      "falsifier": "Every configured target is reconciled as mutated or carries a counted reason, all mutation artifacts are downloaded by the aggregate job, and the planted aggregate failure is red."
+    },
+    {
+      "source": ".github/workflows/disclosure-venue.yml",
+      "status": "translated",
+      "replacementJobs": ["policy:disclosure-and-conditional-scans"],
+      "reason": "Both production validators and both seeded failure controls run automatically on merge requests and default-branch pipelines.",
+      "falsifier": "Either production validator fails or either seeded violation exits zero."
+    },
+    {
+      "source": ".github/workflows/dry-run-drift.yml",
+      "status": "translated",
+      "replacementJobs": ["heavy:dry-run-drift"],
+      "reason": "The complete deterministic family is regenerated with pinned scanners and compared by the owning comparator; it remains manual until controlled compute is available.",
+      "falsifier": "Fresh output fails family validation, a deterministic member differs, a requested member is absent, or any pinned scanner cannot execute."
+    },
+    {
+      "source": ".github/workflows/free-recall.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "The five external answer-keyed targets and their immutable fetch/cache provenance are not yet restored on GitLab runners.",
+      "falsifier": "All target pins are fetched and hash-bound, the real mechanical scan runs with all four binaries, recall floors gate red, and a nonempty report artifact is retained."
+    },
+    {
+      "source": ".github/workflows/genai-census.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "The census depends on authenticated private corpus clones and exact pin ownership not yet configured in GitLab.",
+      "falsifier": "Protected mirror credentials fetch every configured pin, the census reconciles the complete population, and a nonempty provenance-bound artifact is retained."
+    },
+    {
+      "source": ".github/workflows/issue-1799-hosted-preflight.yml",
+      "status": "partial",
+      "replacementJobs": ["macos:arm64-capability-preflight"],
+      "reason": "The GitLab job verifies ARM64, xcrun Python, Seatbelt network denial, and process census. The original GitHub identity-envelope publisher is provider-specific and is not claimed as ported.",
+      "falsifier": "A tagged macOS ARM64 runner executes the job on a manual default-branch pipeline and any removed capability turns it red; a full identity-envelope port is separately reviewed before status becomes translated."
+    },
+    {
+      "source": ".github/workflows/osv-staleness.yml",
+      "status": "partial",
+      "replacementJobs": ["manual:osv-staleness"],
+      "reason": "The real OSV comparison and pipefail-preserved log artifact are available manually. Automatic cadence and failure-to-issue alerting are intentionally absent.",
+      "falsifier": "A controlled manual job reaches OSV, a planted mismatch fails through tee, and a separately authorized GitLab alert adapter creates exactly one tracking issue."
+    },
+    {
+      "source": ".github/workflows/owasp-ack-watch.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "The watcher reads and mutates GitHub issues with gh and was schedule-only; no unattended monitor or cross-provider issue token is authorized in this migration.",
+      "falsifier": "A protected least-privilege GitHub read identity plus GitLab issue writer are configured, receipt idempotence is ported, and failure-to-read produces a distinct durable alarm."
+    },
+    {
+      "source": ".github/workflows/reasons-drift.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "Repository reasons can run locally, but complete open-issue reasons and the no-credential negative control are GitHub API specific; running only repository rows would silently narrow scope.",
+      "falsifier": "validate-reasons has a paginated GitLab issue adapter and all four negative controls pass, including an unusable-token fetch failing instead of reporting zero issues."
+    },
+    {
+      "source": ".github/workflows/secbench.yml",
+      "status": "blocked",
+      "replacementJobs": [],
+      "reason": "The external SecBench pin, package-registry expansion, scanner artifact chain, and recall report require controlled network compute and have not been rebound as one provenance graph.",
+      "falsifier": "The pinned source is hash-bound, tree completeness stays within its floor, real scanners run, SCA recall gates red below threshold, and the report artifact is retained."
+    },
+    {
+      "source": ".github/workflows/semantic-freshness.yml",
+      "status": "partial",
+      "replacementJobs": ["manual:semantic-freshness"],
+      "reason": "The real freshness gate and a future-clock negative control are available manually. Automatic cadence and issue alerting are intentionally absent.",
+      "falsifier": "The current measurement passes, a clock 400 days ahead fails with SEMANTIC RECALL GONE DARK, and any later alert adapter is proven separately."
+    },
+    {
+      "source": ".github/workflows/site-ci.yml",
+      "status": "translated",
+      "replacementJobs": ["light:site-build"],
+      "reason": "The site build, including Next.js typechecking, linting, and static generation, runs automatically on relevant merge-request and default-branch changes.",
+      "falsifier": "A relevant site/source/config change does not create the job, or a planted build/type/lint failure leaves it green."
+    },
+    {
+      "source": ".github/workflows/site-smoke.yml",
+      "status": "partial",
+      "replacementJobs": ["manual:site-smoke"],
+      "reason": "The real production smoke command is available manually with network evidence in the job log. Automatic cadence and issue alerting are intentionally absent.",
+      "falsifier": "The controlled runner can reach https://harvey-qa.com, a planted route failure is red, and any future alert adapter is proven separately."
+    },
+    {
+      "source": ".github/workflows/supervised-declines.yml",
+      "status": "partial",
+      "replacementJobs": ["manual:supervised-declines-selftest"],
+      "reason": "The local planted self-test is executable. Scanning merged pull-request bodies needs a paginated GitLab merge-request adapter before it can claim production coverage.",
+      "falsifier": "A GitLab adapter scans the complete since-window with pagination, the relayed fixture stays silent, the unrelayed fixture fails, and failure alerting is independently proven."
+    }
+  ],
+  "additionalControls": [
+    {
+      "job": "deploy:production",
+      "purpose": "Fail-closed protected manual deployment seam; no deployment existed in the source workflow set.",
+      "activation": "Protect the production environment and harvey-production runner, then configure HARVEY_DEPLOY_COMMAND as a protected production-scoped variable."
+    }
+  ],
+  "providerControls": [
+    {
+      "source": "GitHub CodeQL/default code-scanning control plane",
+      "status": "partial",
+      "replacementJobs": ["security:semgrep-ast"],
+      "reason": "A real pinned Semgrep AST scan over src, site, and tools is available on controlled compute and fails on findings or engine/config errors. The recovery packet could not export hosted CodeQL settings, so language/query equivalence and prior required-status binding remain unknown.",
+      "falsifier": "Run security:semgrep-ast on a protected exact head, plant a supported vulnerability and prove it blocks, then export the GitHub code-scanning configuration and close every language/query or merge-enforcement difference before making the job automatic."
+    },
+    {
+      "source": "GitHub Dependabot/dependency update control plane",
+      "status": "partial",
+      "replacementJobs": ["dependency:renovate"],
+      "reason": "A pinned Renovate job can create GitLab merge requests only from a protected default-branch manual pipeline with RENOVATE_TOKEN. It disables onboarding and automerge and targets only this project. Hosted Dependabot schedules, credentials, history, and update policy were unavailable.",
+      "falsifier": "Configure a least-privilege protected RENOVATE_TOKEN, prove a planted stale direct dependency opens one private merge request without unrelated lockfile changes or automerge, and bind the ordinary light gates to that merge request before adding any cadence."
+    }
+  ]
+}

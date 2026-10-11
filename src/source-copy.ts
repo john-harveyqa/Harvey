@@ -489,6 +489,7 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
   const expectedFiles = new Map(receipt.files.map((file) => [file.path, file]));
   const expectedAliases = new Map(receipt.aliases.filter((alias) => alias.disposition === "rebased").map((alias) => [alias.path, alias]));
   const observations = new Map<string, BigIntStats>();
+  const observedChildren = new Map<string, string[]>();
   let entries = 0, totalBytes = 0;
   const visit = (path: string): void => {
     if (++entries > receipt.limits.maxEntries) throw new SourceCopyError("Verified projection entry limit exceeded");
@@ -499,7 +500,9 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
     observations.set(path, info);
     if (info.isDirectory()) {
       actualDirectories.push(path);
-      for (const entry of readEntriesLstatSafe(absolute).sort((a, b) => comparePath(a.name, b.name))) visit(path ? `${path}/${entry.name}` : entry.name);
+      const children = readEntriesLstatSafe(absolute).sort((a, b) => comparePath(a.name, b.name));
+      observedChildren.set(path, children.map((entry) => entry.name));
+      for (const entry of children) visit(path ? `${path}/${entry.name}` : entry.name);
       if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection directory changed: ${path}`);
     } else if (info.isSymbolicLink()) {
       const expected = expectedAliases.get(path);
@@ -520,9 +523,37 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
     }
   };
   visit("");
+  const observedFiles = new Map(actualFiles.map((file) => [file.path, file]));
   for (const [path, info] of observations) {
-    assertChain(directoryChain(dirname(join(root, path))));
-    if (!sameEntry(info, lstatSync(join(root, path), { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
+    const absolute = join(root, path);
+    const parentChain = directoryChain(dirname(absolute));
+    assertChain(parentChain);
+    if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
+    if (info.isDirectory()) {
+      const children = readEntriesLstatSafe(absolute).map((entry) => entry.name).sort(comparePath);
+      const observed = observedChildren.get(path)!;
+      if (children.length !== observed.length || children.some((name, index) => name !== observed[index])) {
+        throw new SourceCopyError(`Verified projection directory population changed during validation: ${path}`);
+      }
+    } else if (info.isSymbolicLink()) {
+      const expected = expectedAliases.get(path)!;
+      if (readlinkSync(absolute) !== expected.linkTarget || !inside(root, realpathSync(absolute))) {
+        throw new SourceCopyError(`Verified projection alias changed during validation: ${path}`);
+      }
+    }
+    const observed = observedFiles.get(path);
+    if (observed) {
+      // Same-size rewrites can share timestamps. Recheck content after later entries were read;
+      // the caller must still own a quiescent projection rather than assume an atomic snapshot.
+      const bytes = readVerifiedFile(absolute, info, receipt.limits, true);
+      try {
+        if (bytes.length !== observed.bytes || createHash("sha256").update(bytes).digest("hex") !== observed.sha256) {
+          throw new SourceCopyError(`Verified projection content changed during validation: ${path}`);
+        }
+      } finally { bytes.fill(0); }
+    }
+    if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
+    assertChain(parentChain);
   }
   assertChain(chain);
   assertRoot(receipt.destinationRoot);
@@ -532,7 +563,11 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
   }
 }
 
-/** Opt-in copy: failure refuses a complete receipt; legacy best-effort callers keep their behavior. */
+/**
+ * Opt-in copy: failure refuses a complete receipt; legacy best-effort callers keep their behavior.
+ * The caller must keep the source and owned destination quiescent: these bounded checks do not
+ * provide an atomic filesystem snapshot against concurrent writers.
+ */
 export function copyFilteredSourceTreeVerified(source: string, destination: string, include: (path: string) => boolean,
   tracked?: readonly string[], overrides: Partial<VerifiedSourceCopyLimits> = {}): VerifiedSourceProjectionReceipt {
   const limits = verifiedLimits(overrides);
@@ -598,6 +633,17 @@ export function copyFilteredSourceTreeVerified(source: string, destination: stri
     assertDestination(alias.path);
     symlinkSync(alias.linkTarget!, join(dest, alias.path), alias.kind === "directory" ? "dir" : "file");
     assertDestination(alias.path);
+  }
+  for (const file of files) {
+    assertChain(sourceChain);
+    const bytes = readVerifiedFile(join(root, file.originPath), plan.observations.get(file.originPath)!, limits, false);
+    try {
+      // Timestamps can hide same-size rewrites. Compare every copy, including materialized aliases
+      // of an origin copied more than once; a last-digest-per-origin map would lose earlier bytes.
+      if (bytes.length !== file.bytes || createHash("sha256").update(bytes).digest("hex") !== file.sha256) {
+        throw new SourceCopyError(`Selected source content changed during copy: ${file.path}`);
+      }
+    } finally { bytes.fill(0); }
   }
   const after = sourceProjectionPlan(root, include, selected, limits);
   if (plan.state !== after.state) throw new SourceCopyError("Selected source membership, exclusions or alias graph changed during copy");

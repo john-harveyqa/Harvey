@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,8 @@ import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSou
 const hooks = vi.hoisted(() => ({
   beforeOpen: undefined as ((path: string, flags: string | number) => void) | undefined,
   afterRead: undefined as (() => void) | undefined,
+  coarseFileTimestamps: false,
+  unchangedMetadata: new Map<string, BigIntStats>(),
 }));
 vi.mock("node:fs", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs")>();
@@ -21,13 +23,25 @@ vi.mock("node:fs", async (importOriginal) => {
     hooks.afterRead?.();
     return count;
   };
-  return { ...original, openSync, readSync };
+  const coarsen = <T extends Stats | BigIntStats>(info: T): T => {
+    if (hooks.coarseFileTimestamps && info.isFile() && "mtimeNs" in info) {
+      info.mtimeNs = 0n; info.ctimeNs = 0n;
+    }
+    return info;
+  };
+  const lstatSync: typeof original.lstatSync = (...args: unknown[]) => {
+    const info = coarsen(Reflect.apply(original.lstatSync, original, args));
+    return "mtimeNs" in info ? hooks.unchangedMetadata.get(String(args[0])) ?? info : info;
+  };
+  const fstatSync: typeof original.fstatSync = (...args: unknown[]) => coarsen(Reflect.apply(original.fstatSync, original, args));
+  return { ...original, openSync, readSync, lstatSync, fstatSync };
 });
 
 const dirs: string[] = [];
 const temp = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-source-copy-"))); dirs.push(dir); return dir; };
 afterEach(() => {
-  hooks.beforeOpen = undefined; hooks.afterRead = undefined;
+  hooks.beforeOpen = undefined; hooks.afterRead = undefined; hooks.coarseFileTimestamps = false;
+  hooks.unchangedMetadata.clear();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -302,6 +316,53 @@ describe("verified source projections", () => {
     expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/changed/);
   });
 
+  it.each([false, true])("refuses earlier source content changed with equal timestamps (tracked %s)", (tracked) => {
+    const root = temp(), unchanged = temp(), dest = temp();
+    writeFileSync(join(root, "a.ts"), "old"); writeFileSync(join(root, "z.ts"), "last");
+    hooks.coarseFileTimestamps = true;
+    const selected = tracked ? ["a.ts", "z.ts"] : undefined;
+    const receipt = copyFilteredSourceTreeVerified(root, unchanged, () => true, selected);
+    expect(receipt.files.map(({ path, sha256 }) => [path, sha256])).toEqual([
+      ["a.ts", createHash("sha256").update("old").digest("hex")],
+      ["z.ts", createHash("sha256").update("last").digest("hex")],
+    ]);
+    const before = lstatSync(join(root, "a.ts"), { bigint: true });
+    hooks.beforeOpen = (path) => {
+      if (path !== join(root, "z.ts")) return;
+      hooks.beforeOpen = undefined; writeFileSync(join(root, "a.ts"), "new");
+    };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true, selected)).toThrow(/source content changed during copy/);
+    expect(readFileSync(join(root, "a.ts"), "utf8")).toBe("new");
+    expect(readFileSync(join(dest, "a.ts"), "utf8")).toBe("old");
+    const after = lstatSync(join(root, "a.ts"), { bigint: true });
+    expect([after.ino, after.size, after.mtimeNs, after.ctimeNs]).toEqual([before.ino, before.size, before.mtimeNs, before.ctimeNs]);
+  });
+
+  it("compares every materialized copy when one source origin changes with equal timestamps", () => {
+    const root = temp(), unchanged = temp(), dest = temp();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/live.ts"), "old"); writeFileSync(join(root, "src/other.ts"), "other");
+    symlinkSync("src", join(root, "alias"));
+    hooks.coarseFileTimestamps = true;
+    const include = (path: string) => path !== "alias/other.ts";
+    const receipt = copyFilteredSourceTreeVerified(root, unchanged, include);
+    expect(receipt.files.filter(({ originPath }) => originPath === "src/live.ts").map(({ path, sha256 }) => [path, sha256])).toEqual([
+      ["alias/live.ts", createHash("sha256").update("old").digest("hex")],
+      ["src/live.ts", createHash("sha256").update("old").digest("hex")],
+    ]);
+    const before = lstatSync(join(root, "src/live.ts"), { bigint: true });
+    let opens = 0;
+    hooks.beforeOpen = (path) => {
+      if (path !== join(root, "src/live.ts") || ++opens !== 2) return;
+      hooks.beforeOpen = undefined; writeFileSync(path, "new");
+    };
+    expect(() => copyFilteredSourceTreeVerified(root, dest, include)).toThrow(/source content changed during copy: alias\/live.ts/);
+    expect(readFileSync(join(dest, "alias/live.ts"), "utf8")).toBe("old");
+    expect(readFileSync(join(dest, "src/live.ts"), "utf8")).toBe("new");
+    const after = lstatSync(join(root, "src/live.ts"), { bigint: true });
+    expect([after.ino, after.size, after.mtimeNs, after.ctimeNs]).toEqual([before.ino, before.size, before.mtimeNs, before.ctimeNs]);
+  });
+
   it("uses exclusive destination creation and preserves a planted foreign alias", () => {
     const root = temp(), dest = temp(), external = temp();
     writeFileSync(join(root, "live.ts"), "source"); writeFileSync(join(external, "foreign.ts"), "foreign");
@@ -344,14 +405,67 @@ describe("verified source projections", () => {
     expect(() => assertVerifiedSourceProjection(receipt)).toThrow();
   });
 
-  it("detects modification of an already checked file during whole-projection validation", () => {
+  it.each([false, true])("detects modification of an already checked file during whole-projection validation (coarse timestamps %s)", (coarse) => {
     const root = temp(), dest = temp();
     writeFileSync(join(root, "a.ts"), "old"); writeFileSync(join(root, "z.ts"), "last");
+    hooks.coarseFileTimestamps = coarse;
     const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    expect(() => assertVerifiedSourceProjection(receipt)).not.toThrow();
+    const before = lstatSync(join(dest, "a.ts"), { bigint: true });
     hooks.beforeOpen = (path) => {
       if (path !== join(dest, "z.ts")) return;
       hooks.beforeOpen = undefined; writeFileSync(join(dest, "a.ts"), "new");
     };
     expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/changed during validation/);
+    expect(readFileSync(join(dest, "a.ts"), "utf8")).toBe("new");
+    if (coarse) {
+      const after = lstatSync(join(dest, "a.ts"), { bigint: true });
+      expect([after.size, after.mtimeNs, after.ctimeNs]).toEqual([before.size, before.mtimeNs, before.ctimeNs]);
+    }
+  });
+
+  it.each(["added", "renamed"])("rechecks directory child names after a %s entry with modeled unchanged metadata", (kind) => {
+    const root = temp(), dest = temp();
+    mkdirSync(join(root, "a-dir"));
+    writeFileSync(join(root, "a-dir/member.ts"), "member"); writeFileSync(join(root, "z.ts"), "last");
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    const directory = join(dest, "a-dir");
+    const before = lstatSync(directory, { bigint: true });
+    // This models equal size/link counts/timestamps, not an OS claim; child names remain real.
+    hooks.unchangedMetadata.set(directory, before);
+    expect(() => assertVerifiedSourceProjection(receipt)).not.toThrow();
+    hooks.beforeOpen = (path) => {
+      if (path !== join(dest, "z.ts")) return;
+      hooks.beforeOpen = undefined;
+      if (kind === "added") writeFileSync(join(directory, "extra.ts"), "extra");
+      else renameSync(join(directory, "member.ts"), join(directory, "renamed.ts"));
+    };
+    expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/directory population changed during validation: a-dir/);
+    expect(readFileSync(join(directory, kind === "added" ? "extra.ts" : "renamed.ts"), "utf8")).toBe(kind === "added" ? "extra" : "member");
+    expect(lstatSync(directory, { bigint: true })).toBe(before);
+  });
+
+  it.each(["retargeted", "resolved-outside"])("rechecks a %s alias after its first visit with modeled unchanged metadata", (kind) => {
+    const root = temp(), dest = temp(), external = temp();
+    writeFileSync(join(root, "b.ts"), "one"); writeFileSync(join(root, "c.ts"), "two"); writeFileSync(join(root, "z.ts"), "last");
+    writeFileSync(join(external, "foreign.ts"), "foreign"); symlinkSync("b.ts", join(root, "a-link"));
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    // Replacement normally changes identity. Freeze only stat observations to test link semantics
+    // independently; the actual symlink contents and realpath resolution are never mocked.
+    for (const path of [dest, join(dest, "a-link"), join(dest, "b.ts")]) {
+      hooks.unchangedMetadata.set(path, lstatSync(path, { bigint: true }));
+    }
+    expect(() => assertVerifiedSourceProjection(receipt)).not.toThrow();
+    hooks.beforeOpen = (path) => {
+      if (path !== join(dest, "z.ts")) return;
+      hooks.beforeOpen = undefined;
+      const replaced = join(dest, kind === "retargeted" ? "a-link" : "b.ts");
+      unlinkSync(replaced);
+      symlinkSync(kind === "retargeted" ? "c.ts" : join(external, "foreign.ts"), replaced);
+    };
+    expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/alias changed during validation: a-link/);
+    expect(readlinkSync(join(dest, "a-link"))).toBe(kind === "retargeted" ? "c.ts" : "b.ts");
+    expect(realpathSync(join(dest, "a-link"))).toBe(kind === "retargeted" ? join(dest, "c.ts") : join(external, "foreign.ts"));
+    expect(readFileSync(join(external, "foreign.ts"), "utf8")).toBe("foreign");
   });
 });
