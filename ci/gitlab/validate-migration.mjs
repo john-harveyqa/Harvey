@@ -3,28 +3,11 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
+import { validateEffectivePipeline } from "./pipeline-semantics.mjs";
 
 const frozenCommit = "c432bb45a230b668d9ab0238eea61daead6704eb";
-const automaticJobs = ["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"];
-const automaticRules = [
-  { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
-  { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' },
-];
-const selectorRules = new Map([
-  ["heavy:cli", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "heavy-cli"'],
-  ["heavy:calibration-and-recall", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "calibration-recall"'],
-  ["heavy:conservation", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "conservation"'],
-  ["heavy:dry-run-drift", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "dry-run-drift"'],
-  ["manual:semantic-freshness", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "semantic-freshness"'],
-  ["manual:osv-staleness", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "osv-staleness"'],
-  ["manual:site-smoke", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "site-smoke"'],
-  ["manual:supervised-declines-selftest", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "supervised-declines-selftest"'],
-  ["security:semgrep-ast", '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "semgrep-ast"'],
-  ["dependency:renovate", '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "renovate"'],
-  ["macos:arm64-capability-preflight", '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "macos-arm64-preflight"'],
-]);
 const exactScripts = new Map([
-  ["ci:migration-contract", ["node ci/gitlab/validate-migration.mjs"]],
+  ["ci:migration-contract", ["node ci/gitlab/validate-migration.mjs", "node --test ci/gitlab/validate-migration.test.mjs"]],
   ["light:verify", ["pnpm verify"]],
   ["light:delivery", [
     "pnpm exec playwright install --with-deps chromium", "pnpm test:site-forms",
@@ -67,14 +50,6 @@ const exactScripts = new Map([
 
 function fail(message) { throw new Error(message); }
 const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
-function rulesFor(config, jobName) {
-  const job = config[jobName];
-  if (!job) fail(`missing GitLab job ${jobName}`);
-  if (Array.isArray(job.rules)) return job.rules;
-  const parent = typeof job.extends === "string" ? config[job.extends] : undefined;
-  if (Array.isArray(parent?.rules)) return parent.rules;
-  fail(`${jobName} has no effective rules`);
-}
 function validate(config, map, sourceWorkflows) {
   if (map.source.commit !== frozenCommit) fail("migration map is not bound to the frozen source commit");
   const rows = map.workflows;
@@ -99,32 +74,7 @@ function validate(config, map, sourceWorkflows) {
     { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' }, { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' }, { when: "never" },
   ];
   if (!same(config.workflow?.rules, expectedWorkflowRules)) fail("workflow rules must exactly preserve the ordered migration event boundary");
-  if (!same(config[".automatic"]?.rules, automaticRules)) fail("automatic rules must exactly require merge-request and default-branch jobs");
-  for (const jobName of automaticJobs) {
-    const job = config[jobName];
-    if (job.allow_failure === true || !same(rulesFor(config, jobName), automaticRules)) fail(`${jobName} is not a blocking automatic MR/default-branch job`);
-  }
-  const siteRules = rulesFor(config, "light:site-build");
-  if (siteRules.length !== 2 || siteRules[0]?.if !== automaticRules[0].if || siteRules[1]?.if !== automaticRules[1].if
-    || !Array.isArray(siteRules[0].changes) || !same(siteRules[0].changes, siteRules[1].changes)) fail("site build must use symmetric MR/default path rules");
-
-  for (const [jobName, expectedRule] of selectorRules) {
-    const job = config[jobName];
-    const inheritedInterruptible = typeof job.extends === "string" ? config[job.extends]?.interruptible : undefined;
-    if (job.allow_failure === true || (job.interruptible !== false && inheritedInterruptible !== false)) fail(`${jobName} must be fail-closed and non-interruptible`);
-    if (!same(rulesFor(config, jobName), [{ if: expectedRule }])) fail(`${jobName} must have its one exact controlled selector rule`);
-  }
-  for (const [jobName, expected] of exactScripts) if (!same(config[jobName]?.script, expected)) fail(`${jobName} executable script differs from the reviewed fail-closed contract`);
-
-  const deploy = config["deploy:production"];
-  const expectedDeployRule = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_DEPLOY == "true"';
-  if (deploy?.stage !== "deploy" || !same(deploy?.rules, [{ if: expectedDeployRule, when: "manual", allow_failure: false }])) fail("production deployment must be an exact blocking manual protected-default rule in the deploy stage");
-  if (deploy.environment?.name !== "production" || deploy.interruptible !== false || deploy.resource_group !== "harvey-production") fail("production deployment must be protected, serialized, and non-interruptible");
-  const expectedNeeds = [
-    { job: "ci:migration-contract" }, { job: "light:verify" }, { job: "light:delivery" },
-    { job: "policy:disclosure-and-conditional-scans" }, { job: "light:site-build", optional: true },
-  ];
-  if (!same(deploy.needs, expectedNeeds)) fail("production deployment must need every blocking automatic acceptance gate; conditional site build is optional only when absent");
+  return validateEffectivePipeline(config, exactScripts);
 }
 function expectRejected(label, config, map, sourceWorkflows, mutate) {
   const candidateConfig = JSON.parse(JSON.stringify(config));
@@ -184,12 +134,14 @@ fi
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-const document = parseDocument(readFileSync(".gitlab-ci.yml", "utf8"), { prettyErrors: true, uniqueKeys: true });
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 2 || args[0] !== "--config" || !args[1])) fail("usage: validate-migration.mjs [--config <path>]");
+const document = parseDocument(readFileSync(args[1] ?? ".gitlab-ci.yml", "utf8"), { prettyErrors: true, uniqueKeys: true });
 if (document.errors.length) fail(document.errors.map((error) => error.message).join("\n"));
 const config = document.toJS();
 const map = JSON.parse(readFileSync("ci/gitlab/migration-map.json", "utf8"));
 const sourceWorkflows = readdirSync(".github/workflows").filter((name) => name.endsWith(".yml")).map((name) => `.github/workflows/${name}`).sort();
-validate(config, map, sourceWorkflows);
+const scenarios = validate(config, map, sourceWorkflows);
 expectRejected("comment-only command", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["# pnpm verify"]; });
 expectRejected("echoed command", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["true", "echo pnpm verify"]; });
 expectRejected("failure swallowed", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["pnpm verify || true"]; });
@@ -205,4 +157,4 @@ expectRejected("deploy bypasses acceptance", config, map, sourceWorkflows, (c) =
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 13 configuration and 8 functional negative/positive controls passed`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 13 configuration and 8 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);

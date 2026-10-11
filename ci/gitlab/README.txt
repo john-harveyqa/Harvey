@@ -13,7 +13,17 @@ The source bundle and recovery packet, rather than a later working tree, were th
 ci/gitlab/migration-map.json accounts for every source workflow exactly once and records a
 replacement or a concrete blocked reason and falsifier. ci/gitlab/validate-migration.mjs checks
 that conservation rule, parses .gitlab-ci.yml, verifies replacement job names, and keeps scheduled
-pipelines disabled.
+pipelines disabled. The effective-job consumer resolves local multi-level/multiple extends and
+default inheritance before checking every ordered before/script/after command, execution
+environment, stage, artifact, matrix, and deployment need. Its deliberately finite rule grammar
+evaluates first-match behavior across event, branch, protection, selector, deployment, and path
+domains; unsupported GitLab execution features require an explicit contract review. Every selected
+gate must block every failure, including inherited allow_failure and exit_codes variants.
+
+The migration-contract job also runs ci/gitlab/validate-migration.test.mjs through Node's test runner.
+These tests call the actual validator CLI against mutated YAML, exercise valid inherited equivalents,
+and demonstrate an early shell exit suppressing a failing production command. The original
+configuration controls and heavy/liveness/checkout functional controls continue to run in the CLI.
 
 Execution posture
 -----------------
@@ -40,7 +50,8 @@ The recovered hosted-provider controls were not observable. Two concrete control
 replacing them with checkboxes: security:semgrep-ast runs pinned Semgrep over the product source and
 fails on findings or engine/config errors; dependency:renovate runs pinned Renovate against only
 this project, with onboarding and automerge disabled, and refuses to start without RENOVATE_TOKEN.
-They remain partial until planted-failure and merge-request-creation acceptance runs close the
+Renovate uses the dependency-maintenance environment with action verify so its protected token can
+be scoped to that job without opening a production deployment. They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
 No GitLab schedules are installed. workflow:rules rejects schedule pipelines. Provider-specific
@@ -66,8 +77,8 @@ Runner and project setup
    Deployment needs every automatic blocking acceptance job; the path-filtered site build is an
    optional need only when GitLab omits that job, and remains blocking whenever it is present.
 5. Use GitLab's CI Lint against the created private project before enabling merge checks. The local
-   validator proves exact executable scripts, ordered rules, the acceptance dependency graph, and
-   functional fail directions for heavy execution, liveness, and checkout identity. Only GitLab's linter proves server-version
+   validator checks resolved executable scripts, first-match rules, the acceptance dependency graph,
+   and functional fail directions for heavy execution, liveness, and checkout identity. Only GitLab's linter proves server-version
    semantics. Bind successful pipeline status to merge policy after a disposable merge request has
    demonstrated the green and planted-red directions.
 

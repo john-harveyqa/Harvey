@@ -256,10 +256,12 @@ describe("committed environment population and existing owner seams (#1906)", ()
       "ci/gitlab/install-vitals.sh",
       "ci/gitlab/macos-arm64-preflight.sh",
       "ci/gitlab/migration-map.json",
+      "ci/gitlab/pipeline-semantics.mjs",
       "ci/gitlab/run-heavy-shard.sh",
       "ci/gitlab/run-scored-source-gates.sh",
       "ci/gitlab/semantic-freshness-negative-control.sh",
       "ci/gitlab/validate-migration.mjs",
+      "ci/gitlab/validate-migration.test.mjs",
     ]);
     expect(inventory.rows.filter((row) => row.venue === ".gitlab-ci.yml").map((row) => row.dependencyClass).sort()).toEqual([
       "clock", "package-manager", "runtime", "shell", "tool", "unresolved",

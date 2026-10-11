@@ -53,6 +53,7 @@ ci:migration-contract:
   stage: validate
   script:
     - node ci/gitlab/validate-migration.mjs
+    - node --test ci/gitlab/validate-migration.test.mjs
 
 light:verify:
   extends: .automatic
@@ -130,6 +131,9 @@ dependency:renovate:
   extends: .manual-controlled-compute
   stage: campaign
   image: renovate/renovate:41.159.1
+  environment:
+    name: dependency-maintenance
+    action: verify
   before_script: []
   cache: []
   script:

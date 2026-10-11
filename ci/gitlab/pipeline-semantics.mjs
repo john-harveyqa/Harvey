@@ -1,0 +1,267 @@
+// Deliberately finite GitLab semantics: unreviewed execution features fail closed.
+// See https://docs.gitlab.com/ci/yaml/ and https://docs.gitlab.com/ci/jobs/job_rules/.
+import { isDeepStrictEqual } from "node:util";
+
+const stages = ["validate", "test", "heavy", "campaign", "deploy"];
+const sitePaths = ["site/**/*", "src/**/*", ".nvmrc", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".gitlab-ci.yml", "ci/gitlab/**/*"];
+const sources = ["merge_request_event", "push", "web", "api", "schedule", "parent_pipeline", "trigger", "pipeline", "external", "unknown"];
+const selectors = {
+  "heavy:cli": "heavy-cli",
+  "heavy:calibration-and-recall": "calibration-recall",
+  "heavy:conservation": "conservation",
+  "heavy:dry-run-drift": "dry-run-drift",
+  "manual:semantic-freshness": "semantic-freshness",
+  "manual:osv-staleness": "osv-staleness",
+  "manual:site-smoke": "site-smoke",
+  "manual:supervised-declines-selftest": "supervised-declines-selftest",
+  "security:semgrep-ast": "semgrep-ast",
+  "dependency:renovate": "renovate",
+  "macos:arm64-capability-preflight": "macos-arm64-preflight",
+};
+const automatic = new Set(["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"]);
+const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/.pnpm-store" };
+const setup = ["corepack enable", "corepack prepare pnpm@11.1.3 --activate", 'pnpm config set store-dir "$PNPM_STORE_DIR"', "pnpm install --frozen-lockfile"];
+const cache = { key: { files: ["pnpm-lock.yaml"] }, paths: [".pnpm-store/"], policy: "pull-push" };
+const deployNeeds = [
+  { job: "ci:migration-contract" }, { job: "light:verify" }, { job: "light:delivery" },
+  { job: "policy:disclosure-and-conditional-scans" }, { job: "light:site-build", optional: true },
+];
+const artifact = (expire_in, paths) => ({ when: "always", expire_in, paths });
+const extras = {
+  "light:delivery": { artifacts: artifact("7 days", [".report-pdf-acceptance/"]) },
+  "security:semgrep-ast": { artifacts: artifact("30 days", ["semgrep.sarif"]) },
+  "heavy:cli": {
+    timeout: "30m", parallel: { matrix: [{ SHARD: ["1", "2", "3"] }] },
+    artifacts: artifact("14 days", ["test-results/", ".vitest-heavy-shard-*.json", ".liveness-heavy-shard-*.receipt", ".heavy-shard-*.provenance.json"]),
+  },
+  "heavy:calibration-and-recall": {
+    timeout: "30m", artifacts: artifact("14 days", [".vitest-shared-sources.json", ".liveness-scored-source-gates.receipt", ".scored-source-gates.provenance.json"]),
+  },
+  "heavy:conservation": { timeout: "30m" },
+  "heavy:dry-run-drift": { timeout: "20m", artifacts: artifact("14 days", [".dry-run-regen/"]) },
+  "manual:osv-staleness": { artifacts: artifact("14 days", ["osv-staleness.log"]) },
+  "dependency:renovate": { image: "renovate/renovate:41.159.1", before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
+  "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
+  "deploy:production": {
+    image: undefined, tags: ["harvey-production"], before_script: [], cache: [], resource_group: "harvey-production",
+    environment: { name: "production", url: "https://harvey-qa.com" }, needs: deployNeeds,
+    manual_confirmation: "Deploy this exact default-branch commit to Harvey production?",
+  },
+};
+const executionKeys = ["stage", "image", "tags", "interruptible", "before_script", "script", "after_script", "cache", "variables", "timeout", "parallel", "artifacts", "resource_group", "environment", "needs", "manual_confirmation"];
+const rawJobKeys = new Set([...executionKeys, "extends", "inherit", "rules", "when", "allow_failure"]);
+const defaultKeys = new Set(["image", "tags", "interruptible", "before_script", "after_script", "cache", "artifacts"]);
+const globalKeys = new Set(["workflow", "stages", "variables", "default"]);
+const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function fail(message) { throw new Error(message); }
+function keys(value, allowed, label) {
+  if (!object(value)) fail(`${label} must be a mapping`);
+  for (const key of Object.keys(value)) if (!allowed.has(key)) fail(`${label} uses unsupported key ${key}`);
+}
+function equal(actual, expected, label) {
+  if (!isDeepStrictEqual(actual, expected)) fail(`${label} differs from the reviewed effective execution contract`);
+}
+function merge(base, override) {
+  if (!object(base) || !object(override)) return structuredClone(override);
+  const result = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    if (["__proto__", "constructor", "prototype"].includes(key)) fail(`unsupported mapping key ${key}`);
+    result[key] = merge(result[key], value);
+  }
+  return result;
+}
+function inherited(selection, available, label) {
+  if (selection === undefined || selection === true) return available;
+  if (selection === false) return {};
+  if (!Array.isArray(selection) || selection.some((key) => typeof key !== "string" || !Object.hasOwn(available, key))) fail(`${label} has an unsupported inheritance selection`);
+  return Object.fromEntries(selection.map((key) => [key, available[key]]));
+}
+
+// Extends reverse-deep-merges maps; arrays replace. Defaults copy only missing
+// keywords after the complete parent chain has resolved, never into each parent.
+export function resolveJobs(config) {
+  if (!object(config)) fail("GitLab configuration must be a mapping");
+  keys(config.default ?? {}, defaultKeys, "default");
+  const names = Object.keys(config).filter((name) => !globalKeys.has(name));
+  for (const name of names) keys(config[name], rawJobKeys, name);
+  const resolved = new Map();
+  const depths = new Map();
+  function resolve(name, ancestry = []) {
+    if (!names.includes(name)) fail(`unknown extends target ${name}`);
+    if (ancestry.includes(name) || ancestry.length > 11) fail(`invalid extends chain ${[...ancestry, name].join(" -> ")}`);
+    if (resolved.has(name)) return resolved.get(name);
+    const raw = config[name];
+    const parents = raw.extends === undefined ? [] : Array.isArray(raw.extends) ? raw.extends : [raw.extends];
+    let job = {};
+    let depth = 0;
+    for (const parent of parents) {
+      if (typeof parent !== "string") fail(`${name} extends must name local jobs`);
+      job = merge(job, resolve(parent, [...ancestry, name]));
+      depth = Math.max(depth, 1 + depths.get(parent));
+    }
+    if (depth > 11) fail(`invalid extends chain: ${name} exceeds 11 levels`);
+    const own = { ...raw }; delete own.extends;
+    job = merge(job, own);
+    resolved.set(name, job);
+    depths.set(name, depth);
+    return job;
+  }
+  // Validate even unused templates rather than accepting dead, unexamined syntax.
+  for (const name of names) resolve(name);
+  const jobs = new Map();
+  for (const name of names.filter((entry) => !entry.startsWith("."))) {
+    const job = structuredClone(resolved.get(name));
+    keys(job.inherit ?? {}, new Set(["default", "variables"]), `${name}.inherit`);
+    for (const [key, value] of Object.entries(inherited(job.inherit?.default, config.default ?? {}, name))) {
+      if (!Object.hasOwn(job, key)) job[key] = structuredClone(value);
+    }
+    job.variables = merge(inherited(job.inherit?.variables, config.variables ?? {}, name), job.variables ?? {});
+    delete job.inherit;
+    job.stage ??= "test";
+    job.before_script ??= [];
+    job.after_script ??= [];
+    jobs.set(name, job);
+  }
+  return jobs;
+}
+
+const atomDomains = {
+  CI_PIPELINE_SOURCE: sources,
+  CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
+  HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
+  HARVEY_DEPLOY: ["", "true", "false"],
+};
+function compileCondition(expression) {
+  if (typeof expression !== "string") fail("rule condition must be a string");
+  const tokens = []; const token = /\s*(\$[A-Z_]+|"[^"\\]*"|==|&&|\|\||\(|\))/y;
+  let offset = 0;
+  while (offset < expression.trimEnd().length) {
+    token.lastIndex = offset;
+    const match = token.exec(expression);
+    if (!match) fail(`unsupported rule expression: ${expression}`);
+    tokens.push(match[1]); offset = token.lastIndex;
+  }
+  let index = 0;
+  function primary() {
+    if (tokens[index] === "(") {
+      index++; const inside = or();
+      if (tokens[index++] !== ")") fail(`unbalanced rule expression: ${expression}`);
+      return inside;
+    }
+    const left = tokens[index++]; const operator = tokens[index++]; const right = tokens[index++];
+    if (operator !== "==" || !left?.startsWith("$") || !right) fail(`unsupported comparison: ${expression}`);
+    if (left === "$CI_COMMIT_BRANCH" && right === "$CI_DEFAULT_BRANCH") return (vars) => vars.CI_COMMIT_BRANCH === vars.CI_DEFAULT_BRANCH;
+    const name = left.slice(1);
+    if (!right.startsWith('"') || !atomDomains[name]?.includes(JSON.parse(right))) fail(`comparison lies outside the finite event contract: ${expression}`);
+    const literal = JSON.parse(right);
+    return (vars) => vars[name] === literal;
+  }
+  function and() {
+    let value = primary();
+    while (tokens[index] === "&&") { index++; const left = value; const right = primary(); value = (vars) => left(vars) && right(vars); }
+    return value;
+  }
+  function or() {
+    let value = and();
+    while (tokens[index] === "||") { index++; const left = value; const right = and(); value = (vars) => left(vars) || right(vars); }
+    return value;
+  }
+  const condition = or();
+  if (index !== tokens.length) fail(`unconsumed rule expression: ${expression}`);
+  return condition;
+}
+function blocking(value, label) {
+  // GitLab supports exit_codes objects, but every permitted exit code would open
+  // a success path through a required gate. No allow-failure variant is allowed.
+  if (value !== undefined && value !== false) fail(`${label} must block every failure`);
+}
+function when(value, label) {
+  if (value !== undefined && !["on_success", "manual", "never"].includes(value)) fail(`${label} uses unsupported when ${String(value)}`);
+}
+function compileRules(rules, job, name) {
+  if (!Array.isArray(rules) || !rules.length) fail(`${name} must have effective rules`);
+  blocking(job.allow_failure, name); when(job.when, name);
+  const compiled = rules.map((rule) => {
+    keys(rule, new Set(["if", "changes", "when", "allow_failure"]), `${name}.rule`);
+    blocking(rule.allow_failure, `${name}.rule`); when(rule.when, `${name}.rule`);
+    if (rule.changes !== undefined) {
+      if (name !== "light:site-build" || !Array.isArray(rule.changes)) fail(`${name} has unreviewed change paths`);
+      equal([...rule.changes].sort(), [...sitePaths].sort(), `${name} change domains`);
+    }
+    return { ...rule, condition: rule.if === undefined ? () => true : compileCondition(rule.if) };
+  });
+  return (vars, path) => {
+    for (const rule of compiled) {
+      if (!rule.condition(vars)) continue;
+      if (rule.changes && ["push", "merge_request_event"].includes(vars.CI_PIPELINE_SOURCE) && !siteChanged(path)) continue;
+      const defaultFailure = rule.when === "manual" ? false : job.when === "manual";
+      return { when: rule.when ?? job.when ?? "on_success", allowFailure: rule.allow_failure ?? job.allow_failure ?? defaultFailure };
+    }
+    return { when: "never", allowFailure: false };
+  };
+}
+function siteChanged(path) {
+  return path !== null && (path.startsWith("site/") || path.startsWith("src/") || path.startsWith("ci/gitlab/") || sitePaths.includes(path));
+}
+function stageFor(name) {
+  if (name === "ci:migration-contract") return "validate";
+  if (automatic.has(name) || name === "light:site-build") return "test";
+  if (name.startsWith("heavy:") || name === "security:semgrep-ast") return "heavy";
+  return name === "deploy:production" ? "deploy" : "campaign";
+}
+export function validateEffectivePipeline(config, scripts) {
+  equal(config.stages, stages, "stage order");
+  equal(config.variables, globalVariables, "global variables");
+  keys(config.workflow, new Set(["rules"]), "workflow");
+  const jobs = resolveJobs(config);
+  equal([...jobs.keys()].sort(), [...scripts.keys()].sort(), "destination job population");
+  const evaluators = new Map();
+  for (const [name, job] of jobs) {
+    const expected = {
+      stage: stageFor(name), image: "node:24.19.0-bookworm", tags: ["owned-linux", "linux", "docker"],
+      interruptible: automatic.has(name) || name === "light:site-build", before_script: setup,
+      script: scripts.get(name), after_script: [], cache, variables: globalVariables, ...extras[name],
+    };
+    for (const key of executionKeys) equal(job[key], expected[key], `${name}.${key}`);
+    evaluators.set(name, compileRules(job.rules, job, name));
+  }
+  const workflow = compileRules(config.workflow.rules, {}, "workflow");
+  const pathCases = [null, "site/index.ts", "site/components/button.tsx", "src/index.ts", "src/nested/check.ts", "ci/gitlab/check.mjs", ...sitePaths.filter((path) => !path.includes("*")), "docs/unrelated.md", "site-other/file.ts"];
+  let scenarios = 0;
+  for (const defaultBranch of ["main", "trunk"]) for (const source of sources) for (const branch of [defaultBranch, "topic", ""]) {
+    for (const protectedRef of atomDomains.CI_COMMIT_REF_PROTECTED) for (const selector of atomDomains.HARVEY_RUN_JOB) for (const deploy of atomDomains.HARVEY_DEPLOY) for (const path of pathCases) {
+      const vars = { CI_DEFAULT_BRANCH: defaultBranch, CI_PIPELINE_SOURCE: source, CI_COMMIT_BRANCH: source === "merge_request_event" ? "" : branch, CI_COMMIT_REF_PROTECTED: protectedRef, HARVEY_RUN_JOB: selector, HARVEY_DEPLOY: deploy };
+      const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
+      const selected = ["web", "api"].includes(source);
+      const admitted = source !== "schedule" && (source === "merge_request_event" || defaultRef || selected);
+      const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${path}`;
+      const actualWorkflow = workflow(vars, path);
+      if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
+      scenarios++;
+      if (!admitted) continue;
+      const automaticEvent = source === "merge_request_event" || defaultRef;
+      const outcomes = new Map();
+      for (const [name, evaluate] of evaluators) {
+        let expected = "never";
+        if (automatic.has(name) && automaticEvent) expected = "on_success";
+        if (name === "light:site-build" && automaticEvent && (!["push", "merge_request_event"].includes(source) || siteChanged(path))) expected = "on_success";
+        if (selectors[name] === selector && selected) {
+          if (name !== "dependency:renovate" && name !== "macos:arm64-capability-preflight") expected = "on_success";
+          if (name === "macos:arm64-capability-preflight" && defaultRef) expected = "on_success";
+          if (name === "dependency:renovate" && defaultRef && protectedRef === "true") expected = "on_success";
+        }
+        if (name === "deploy:production" && selected && defaultRef && protectedRef === "true" && deploy === "true") expected = "manual";
+        const actual = evaluate(vars, path); outcomes.set(name, actual);
+        if (actual.when !== expected || actual.allowFailure) fail(`${name} first-match mismatch: expected blocking ${expected} for ${label}`);
+      }
+      if (outcomes.get("deploy:production").when !== "never") {
+        for (const need of deployNeeds) {
+          const gate = outcomes.get(need.job);
+          const siteRequired = need.job !== "light:site-build" || !["push", "merge_request_event"].includes(source) || siteChanged(path);
+          if ((siteRequired && gate.when !== "on_success") || gate.allowFailure || stages.indexOf(jobs.get(need.job).stage) >= stages.indexOf(jobs.get("deploy:production").stage)) fail(`deployment can bypass ${need.job}: ${label}`);
+        }
+      }
+    }
+  }
+  return scenarios;
+}
