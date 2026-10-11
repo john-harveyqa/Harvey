@@ -23,7 +23,7 @@ function check(config) {
 }
 function mutation(label, mutate, diagnostic) {
   test(`real validator CLI rejects ${label}`, () => {
-    const candidate = structuredClone(original); mutate(candidate);
+    const candidate = globalThis.structuredClone(original); mutate(candidate);
     const result = check(candidate);
     assert.equal(result.status, 1, `candidate was not rejected: ${result.stdout}\n${result.stderr}`);
     assert.match(result.stderr, diagnostic);
@@ -39,7 +39,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
 });
 
 test("real validator CLI resolves multilevel and ordered multiple inheritance", () => {
-  const candidate = structuredClone(original);
+  const candidate = globalThis.structuredClone(original);
   // A later parent replaces the earlier parent's array, while maps deep-merge.
   candidate[".earlier"] = { script: ["exit 0"], variables: { PNPM_STORE_DIR: "$CI_PROJECT_DIR/.pnpm-store" } };
   candidate[".reviewed-verify"] = { extends: ".automatic", script: candidate["light:verify"].script };
@@ -52,7 +52,7 @@ test("real validator CLI resolves multilevel and ordered multiple inheritance", 
 });
 
 test("real validator CLI accepts equivalent first-match expressions and irrelevant absent site jobs", () => {
-  const candidate = structuredClone(original);
+  const candidate = globalThis.structuredClone(original);
   candidate["light:site-build"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" });
   candidate["light:site-build"].rules[1].changes.reverse();
   const first = candidate[".automatic"].rules[0].if;
@@ -130,7 +130,7 @@ test("actual shell proves early success suppresses a failing production command"
     const bypass = ["exit 0", ...original["light:verify"].script].join("\n");
     const bad = spawnSync("bash", ["-e", "-c", bypass], { cwd: root, env, encoding: "utf8" });
     assert.equal(bad.status, 0, bad.stderr); assert.equal(existsSync(marker), false);
-    const candidate = structuredClone(original); candidate["light:verify"].before_script = ["exit 0"];
+    const candidate = globalThis.structuredClone(original); candidate["light:verify"].before_script = ["exit 0"];
     assert.equal(check(candidate).status, 1);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });

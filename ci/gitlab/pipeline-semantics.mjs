@@ -62,7 +62,7 @@ function equal(actual, expected, label) {
   if (!isDeepStrictEqual(actual, expected)) fail(`${label} differs from the reviewed effective execution contract`);
 }
 function merge(base, override) {
-  if (!object(base) || !object(override)) return structuredClone(override);
+  if (!object(base) || !object(override)) return globalThis.structuredClone(override);
   const result = { ...base };
   for (const [key, value] of Object.entries(override)) {
     if (["__proto__", "constructor", "prototype"].includes(key)) fail(`unsupported mapping key ${key}`);
@@ -110,10 +110,10 @@ export function resolveJobs(config) {
   for (const name of names) resolve(name);
   const jobs = new Map();
   for (const name of names.filter((entry) => !entry.startsWith("."))) {
-    const job = structuredClone(resolved.get(name));
+    const job = globalThis.structuredClone(resolved.get(name));
     keys(job.inherit ?? {}, new Set(["default", "variables"]), `${name}.inherit`);
     for (const [key, value] of Object.entries(inherited(job.inherit?.default, config.default ?? {}, name))) {
-      if (!Object.hasOwn(job, key)) job[key] = structuredClone(value);
+      if (!Object.hasOwn(job, key)) job[key] = globalThis.structuredClone(value);
     }
     job.variables = merge(inherited(job.inherit?.variables, config.variables ?? {}, name), job.variables ?? {});
     delete job.inherit;
