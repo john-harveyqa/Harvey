@@ -24,3 +24,5 @@ These runbooks describe Harvey's own engagement and repository operations:
   over-counts, and the unaudited remainder.
 - [acceptance-check-recovery.md](acceptance-check-recovery.md) — bounded recovery for an acceptance
   required check whose raw GitHub rollup remains failed after a valid current-head evaluation (#2204).
+- `github-migration-handoff.md` — hosting migration handoff: what was preserved from GitHub, issue-import rules, CI port requirements, and the migration sequence.
+- `agent-doctrine.md` — rationale behind the always-on agent rules and the claims/verification discipline.
