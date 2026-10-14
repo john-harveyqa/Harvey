@@ -30,6 +30,7 @@ pnpm epic resume csv-export          # resume by slug
 pnpm epic list                       # list workspaces + their states
 pnpm epic publish csv-export         # publish (or re-run publish) explicitly
 pnpm epic publish csv-export --dry-run
+pnpm epic publish csv-export --tracker gitlab   # GITLAB_TOKEN + GITLAB_PROJECT_ID (+ GITLAB_BASE_URL if self-managed); default is github
 ```
 
 `new` derives a slug from the prompt (`csv-export`), creates the workspace dir, and enters the interactive session. The session is a single readline-style REPL; no TUI framework in phase 1 — numbered prompts and plain-text answers only. This keeps the tool debuggable and pipe-friendly, and matches the operator profile (fluent, terminal-comfortable, not reviewing code).

@@ -31,8 +31,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateFindings, type FindingsDocument } from "../findings.js";
 import { runGate, type GateReport } from "../fix/gate.js";
-import { GitHubTracker } from "../trackers/github.js";
-import { GitLabTracker } from "../trackers/gitlab.js";
+import { trackerFromEnv } from "../trackers/from-env.js";
 import { JiraTracker } from "../trackers/jira.js";
 import { LinearTracker } from "../trackers/linear.js";
 import { AzureDevOpsTracker } from "../trackers/azure-devops.js";
@@ -49,9 +48,8 @@ function requireEnv(name: string): string {
 function makeWriteback(kind: string): TicketWriteback {
   switch (kind) {
     case "github":
-      return new GitHubTracker({ token: requireEnv("GITHUB_TOKEN"), owner: requireEnv("GITHUB_OWNER"), repo: requireEnv("GITHUB_REPO") });
     case "gitlab":
-      return new GitLabTracker({ token: requireEnv("GITLAB_TOKEN"), projectId: requireEnv("GITLAB_PROJECT_ID") });
+      return trackerFromEnv(kind, requireEnv);
     case "jira":
       return new JiraTracker({
         baseUrl: requireEnv("JIRA_BASE_URL"), email: requireEnv("JIRA_EMAIL"),
