@@ -1,0 +1,24 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["npm"],
+  "minimumReleaseAge": "7 days",
+  "dependencyDashboard": true,
+  "configMigration": false,
+  "automerge": false,
+  "prConcurrentLimit": 4,
+  "branchConcurrentLimit": 4,
+  "packageRules": [
+    {
+      "description": "Group non-major npm updates after the seven-day cooldown",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "groupName": "npm minor and patch updates"
+    },
+    {
+      "description": "Require explicit review for all major updates",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

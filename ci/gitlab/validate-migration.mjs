@@ -42,7 +42,7 @@ const exactScripts = new Map([
   ["security:semgrep-ast", ["source ci/gitlab/install-mechanical-binaries.sh", "semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools"]],
   ["dependency:renovate", [
     'test -n "$RENOVATE_TOKEN"',
-    'renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=optional --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true',
+    'renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true',
   ]],
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],
   ["deploy:production", ["ci/gitlab/deploy-production.sh"]],
@@ -76,6 +76,7 @@ function validate(config, map, sourceWorkflows) {
   }
 
   const expectedWorkflowRules = [
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
     { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' }, { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' }, { when: "never" },
   ];
@@ -160,7 +161,10 @@ expectRejected("controlled job allowed to fail", config, map, sourceWorkflows, (
 expectRejected("heavy job stops executing tests", config, map, sourceWorkflows, (c) => { c["heavy:cli"].script[1] = 'pnpm exec tsx src/cli/heavy-shard.ts --shard "$SHARD" --of 3'; });
 expectRejected("source-match consumer removed", config, map, sourceWorkflows, (c) => { c["heavy:calibration-and-recall"].script.pop(); });
 expectRejected("deploy bypasses acceptance", config, map, sourceWorkflows, (c) => { c["deploy:production"].needs = []; });
+expectRejected("any schedule admitted", config, map, sourceWorkflows, (c) => { c.workflow.rules[0].if = '$CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("scheduled pipeline runs the required gates", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.shift(); });
+expectRejected("scheduled Renovate leaves the protected default branch", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'; });
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 13 configuration and 8 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 16 configuration and 8 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);

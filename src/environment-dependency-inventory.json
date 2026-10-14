@@ -48,7 +48,7 @@
     "authoritativeRecords": 2277,
     "authoritativeUnresolved": 1554,
     "authoritativeVenues": 108,
-    "candidateVenues": 2759,
+    "candidateVenues": 2760,
     "classes": [
       {
         "accepted": 0,
@@ -79,15 +79,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 69,
-        "candidateRows": 622,
+        "candidateRows": 623,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 691,
-        "unresolved": 680,
-        "whollyUnbound": 688
+        "rows": 692,
+        "unresolved": 681,
+        "whollyUnbound": 689
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1128,
-        "candidateRows": 2871,
+        "candidateRows": 2872,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 3999,
-        "unresolved": 3999,
-        "whollyUnbound": 3999
+        "rows": 4000,
+        "unresolved": 4000,
+        "whollyUnbound": 4000
       }
     ],
     "environmentAssertions": 1131,
     "integrityAssertions": 21,
-    "noAssertions": 8072,
+    "noAssertions": 8074,
     "opaqueVenues": 4,
-    "residualRows": 2871,
-    "rows": 9234,
+    "residualRows": 2872,
+    "rows": 9236,
     "schemaAssertions": 10,
-    "venues": 2871,
-    "vocabularyCandidates": 4086
+    "venues": 2872,
+    "vocabularyCandidates": 4087
   },
   "reconciliations": [
     {
@@ -42379,7 +42379,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 259,
+        "line": 266,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -42416,7 +42416,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 21,
+        "line": 23,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -42453,7 +42453,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 21,
+        "line": 23,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -42490,7 +42490,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 61,
+        "line": 65,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -42527,7 +42527,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 147,
+        "line": 153,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -42584,6 +42584,80 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": ".gitlab-ci.yml"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 4,
+        "path": ".gitlab/renovate.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": ".gitlab/renovate.json#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": ".gitlab/renovate.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": ".gitlab/renovate.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": ".gitlab/renovate.json#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": ".gitlab/renovate.json"
     },
     {
       "assertionVenue": null,
@@ -50017,7 +50091,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 82,
+        "line": 87,
         "path": "ci/gitlab/README.txt"
       },
       "freshness": {
@@ -52348,7 +52422,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 135,
+        "line": 134,
         "path": "ci/gitlab/validate-migration.test.mjs"
       },
       "freshness": {
@@ -391595,8 +391669,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "6132ead9737003b378b2a23636c0a7f3ea86a80f",
-    "commitPayload": "dHJlZSAyNDE2MmQ2MTEyN2QwYjg2ZjhhYTZiZGQ3ZjgzOTlmZDI5YzJiMjdhCnBhcmVudCAyNmM0ODFkOTUzMzM5NTQwM2U5NzU4ODhmYmJjZjE2MmM4MjJhMzU2CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTUwNzEyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTUwNzEyIC0wNDAwCgpSZWZyZXNoIHJ1bmJvb2tzIFJFQURNRSBmb3IgR2l0TGFiICgjMTM4NCkKCkludHJvIHByZWRhdGVkIHRoZSBtaWdyYXRpb247IGxpc3QgdGhlIHR3byBydW5ib29rcyBpdCBvbWl0dGVkIGFuZCBmbGFnCkdpdEh1Yi1lcmEgb25lcy4gUmVtb3ZhbCBvZiAuZ2l0aHViLyByZW1haW5zIHBlbmRpbmcgb3BlcmF0b3IgYXBwcm92YWwuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIEZhYmxlIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUhFenRYRndtc0ZQRko2NDJRdnV2ekgK",
+    "commit": "fca42d66e17f2bb0de111ab23770bdca20728175",
+    "commitPayload": "dHJlZSAyZGQ4MmI1MjJlOTY0MjdiMGJiZTdmNDcwNTllM2Q4MjFkZTdiNmZjCnBhcmVudCAyNzdkYzAzMzUzNGEyNzgzYjUxYTA5MGZlYTMzZDJmZTI3ZjIwNTdmCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTU3NjI5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTU3NjI5IC0wNDAwCgpGaXggc3RhbGUgc2NoZWR1bGUgd29yZGluZyBpbiB0aGUgbWlncmF0aW9uIFJFQURNRSAoIzEzODIpCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIEZhYmxlIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUhFenRYRndtc0ZQRko2NDJRdnV2ekgK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -391605,13 +391679,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "725de775cab5a1f787da4c46c25e120eab51861d",
+        "gitOid": "f9a2baded6e76b30dbc33530282cc15a1f4ff9c1",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "abcca6a5b3cb71446aa283aa7b4e76e6f059ae8dee52c51981bbf17126bda472",
-    "tree": "24162d61127d0b86f8aa6bdd7f8399fd29c2b27a"
+    "populationSha256": "9a1810aee04c4d196edce8a9993f310f5cb9e529297191a971e76323812886ea",
+    "tree": "2dd82b522e96427b0bbe7f47059e3d821de7b6fc"
   },
   "venues": [
     {
@@ -392275,11 +392349,11 @@
       "sha256": "502815aaaac2aa197528059f4f14e00e80c4b2fca497f8d329f27dfa21bcda35"
     },
     {
-      "bytes": 11419,
+      "bytes": 11912,
       "disposition": "conservative-candidate",
       "format": "yaml",
       "gitMode": "100644",
-      "gitOid": "3502af726324c35159d951e12b73f1bd1b0376dd",
+      "gitOid": "7fbd40ca944dae5f1d524d9213641ed6a016e42e",
       "id": ".gitlab-ci.yml",
       "kind": "structured-data",
       "literalCount": 0,
@@ -392287,7 +392361,22 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".gitlab-ci.yml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "7806c8a1711604f004e6c8758a10b83743f889c91644318a308f03383a9b07f2"
+      "sha256": "f28ef6d40e397fd37498120fc57635dcde85d2d9e3a64df9dc762d0bba0956f7"
+    },
+    {
+      "bytes": 730,
+      "disposition": "conservative-candidate",
+      "format": "json",
+      "gitMode": "100644",
+      "gitOid": "20678b308a7a74df3370851122f13025dbc2b029",
+      "id": ".gitlab/renovate.json",
+      "kind": "structured-data",
+      "literalCount": 0,
+      "literalSha256": null,
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": ".gitlab/renovate.json",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "1e4397300873c7c255e8b06fc365496130d1066b2c876c5b3fb34d2ea05ffe44"
     },
     {
       "bytes": 105,
@@ -392815,11 +392904,11 @@
       "sha256": "23db8d9a2608a4862dabbfa5a5b4b5fe5d14011fbfdf546b58f3ba7e44a49a4e"
     },
     {
-      "bytes": 7800,
+      "bytes": 8263,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "2f954e9108d863aaa859b4fe73fb919d7995a5b7",
+      "gitOid": "ce837a9b0e5fe01f4f2c0e7fc37951882f87564b",
       "id": "ci/gitlab/README.txt",
       "kind": "document",
       "literalCount": 0,
@@ -392827,7 +392916,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/README.txt",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "c316279a2e05fe1648c8a397b4631961265de49a42ad6d010feef23dc4668698"
+      "sha256": "2d91a524a80e26a307ed1e92fb5149bc1179aa9f238f079759e1cd291443b1b0"
     },
     {
       "bytes": 1608,
@@ -392920,11 +393009,11 @@
       "sha256": "15753995f958332ae06a4e29c0eee290f35a10b9f21a57587773922100c7a0c5"
     },
     {
-      "bytes": 12979,
+      "bytes": 13330,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "1ff6e0aeb25d351c37e815800af3280cf088f70d",
+      "gitOid": "9ff8be24b7aeea3eb48c61cebbf5759b4a152634",
       "id": "ci/gitlab/migration-map.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -392932,22 +393021,22 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/migration-map.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "cc9c08fe8d4210c7eee0cc7cd6671fc1cab130647c6302896f376de8b81f9995"
+      "sha256": "d65f23f66383d1e70738f413e92daac62ba03ddf74d08e284e7d5fbd00f565fb"
     },
     {
-      "bytes": 16323,
+      "bytes": 16801,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "adde09066f61a7856e651e7136cc9c3d3f5fc2fa",
+      "gitOid": "9b3abd489e50b863632acd7372e0dd87ef729b81",
       "id": "ci/gitlab/pipeline-semantics.mjs",
       "kind": "source",
-      "literalCount": 277,
-      "literalSha256": "38c6142011ec4a84a95d983a9f284998cf0dfad8e7652c1793a4b4a9e08214fe",
+      "literalCount": 284,
+      "literalSha256": "62bbef61a1a761347870f294fb62b8560c7ee6cb9e45c03364801f7607bb0070",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/pipeline-semantics.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "3ddfb14313d0aa53ffd7f6b371154dc633f5cde8ae972950f2437a14c7444c20"
+      "sha256": "f9c3c352afd60633b8a1effbce54675f2518c5a76b82b42f45716b973da105fa"
     },
     {
       "bytes": 576,
@@ -393025,34 +393114,34 @@
       "sha256": "f903f2070a65a02602698e60eb27298261b14d6b07c5d6dd74b5fc557723c80d"
     },
     {
-      "bytes": 13621,
+      "bytes": 14228,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "1b789a9b841e99fd5b99f71b9330c404c368dd95",
+      "gitOid": "b6d9380b077389a0fc8f734efc196b09d95abfeb",
       "id": "ci/gitlab/validate-migration.mjs",
       "kind": "source",
-      "literalCount": 205,
-      "literalSha256": "b84424f149be15a8c7eaa7bf0f81d7fa45c0980bedb2d060e4ee7794a38b40a8",
+      "literalCount": 215,
+      "literalSha256": "0d97031df60c18a8dd3efc9955449591acb709be47a675756d6f25f9a2073180",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/validate-migration.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "38c49a589a686649df9d3580e31abf1af1694928619f412c255f5b7c3b81faf2"
+      "sha256": "36b377ae95ce6ebfa33ea2a3f5dd1e21cdc98591feaa9455fe52bfb4cdb6fdb1"
     },
     {
-      "bytes": 15140,
+      "bytes": 15067,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "3ac6e63eff2ea2093539643bdb61829619333ca6",
+      "gitOid": "d196d522366ab26c534abe9235873dc2558e8ca2",
       "id": "ci/gitlab/validate-migration.test.mjs",
       "kind": "source",
-      "literalCount": 308,
-      "literalSha256": "c99140d2e69c25265b0d043160b79e30a78e6028a89196c0d97f08e04d35e3c9",
+      "literalCount": 307,
+      "literalSha256": "48bb610b93dfc757790f75c752baef184b640c473c136bd5f88412dc3dcc318a",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/validate-migration.test.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "80f19f62bfba662e0ca56349fe4dfbe5a8c30dc634b6ce269f633992c47484ea"
+      "sha256": "70e7b4a0791b71d13c43d481106495c924f494348bdd02b786ba330cd4ec042e"
     },
     {
       "bytes": 10365,
