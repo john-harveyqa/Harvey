@@ -176,8 +176,8 @@
       "source": "GitHub Dependabot/dependency update control plane",
       "status": "partial",
       "replacementJobs": ["dependency:renovate"],
-      "reason": "A pinned Renovate job can create GitLab merge requests only from a protected default-branch manual pipeline with RENOVATE_TOKEN. It disables onboarding and automerge and targets only this project. Hosted Dependabot schedules, credentials, history, and update policy were unavailable.",
-      "falsifier": "Configure a least-privilege protected RENOVATE_TOKEN, prove a planted stale direct dependency opens one private merge request without unrelated lockfile changes or automerge, and bind the ordinary light gates to that merge request before adding any cadence."
+      "reason": "A pinned Renovate job creates grouped GitLab merge requests from a protected default-branch manual pipeline or from a pipeline schedule carrying HARVEY_SCHEDULE_KIND=dependencies, using RENOVATE_TOKEN and the repository policy in .gitlab/renovate.json (seven-day release cooldown, grouped minor/patch updates, majors gated on the dependency dashboard). It disables onboarding and automerge and targets only this project. No other schedule is admitted. Hosted Dependabot history and update policy were unavailable, and the bot token and schedule are operator-created.",
+      "falsifier": "Configure a least-privilege protected RENOVATE_TOKEN and a pipeline schedule on the default branch with HARVEY_SCHEDULE_KIND=dependencies, then prove a planted stale direct dependency opens one grouped merge request without unrelated lockfile changes or automerge, and that the ordinary light gates run on that merge request."
     }
   ]
 }

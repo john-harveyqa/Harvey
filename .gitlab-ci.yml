@@ -1,7 +1,9 @@
 workflow:
   rules:
-    # The migration does not install unattended schedules. A schedule created later is inert
-    # until this rule is deliberately changed and the corresponding migration-map row is closed.
+    # The migration does not install unattended schedules. The one reviewed exception is the
+    # dependency-update cadence (#1382): a schedule carrying HARVEY_SCHEDULE_KIND=dependencies is
+    # admitted and, by every job's own rules, runs only dependency:renovate. Any other schedule is inert.
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -47,6 +49,8 @@ default:
 
 .automatic:
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
@@ -111,6 +115,8 @@ light:site-build:
       pnpm run build
       HARVEY_CI_SCRIPT
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
         - site/**/*
@@ -164,7 +170,7 @@ security:semgrep-ast:
 dependency:renovate:
   extends: .manual-controlled-compute
   stage: campaign
-  image: renovate/renovate:41.159.1
+  image: renovate/renovate:44.88.0
   environment:
     name: dependency-maintenance
     action: verify
@@ -172,9 +178,10 @@ dependency:renovate:
   cache: []
   script:
     - test -n "$RENOVATE_TOKEN"
-    - renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=optional --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true
+    - renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "renovate"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
 
 heavy:cli:
   extends: .manual-controlled-compute

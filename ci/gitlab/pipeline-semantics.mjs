@@ -40,7 +40,7 @@ const extras = {
   "heavy:conservation": { timeout: "30m" },
   "heavy:dry-run-drift": { timeout: "20m", artifacts: artifact("14 days", [".dry-run-regen/"]) },
   "manual:osv-staleness": { artifacts: artifact("14 days", ["osv-staleness.log"]) },
-  "dependency:renovate": { image: "renovate/renovate:41.159.1", before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
+  "dependency:renovate": { image: "renovate/renovate:44.88.0", before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
   "deploy:production": {
     image: undefined, tags: ["harvey-production"], before_script: [], cache: [], resource_group: "harvey-production",
@@ -130,6 +130,7 @@ const atomDomains = {
   CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
   HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
   HARVEY_DEPLOY: ["", "true", "false"],
+  HARVEY_SCHEDULE_KIND: ["", "dependencies", "unknown"],
 };
 function compileCondition(expression) {
   if (typeof expression !== "string") fail("rule condition must be a string");
@@ -229,17 +230,19 @@ export function validateEffectivePipeline(config, scripts) {
   const pathCases = [null, "site/index.ts", "site/components/button.tsx", "src/index.ts", "src/nested/check.ts", "ci/gitlab/check.mjs", ...sitePaths.filter((path) => !path.includes("*")), "docs/unrelated.md", "site-other/file.ts"];
   let scenarios = 0;
   for (const defaultBranch of ["main", "trunk"]) for (const source of sources) for (const branch of [defaultBranch, "topic", ""]) {
-    for (const protectedRef of atomDomains.CI_COMMIT_REF_PROTECTED) for (const selector of atomDomains.HARVEY_RUN_JOB) for (const deploy of atomDomains.HARVEY_DEPLOY) for (const path of pathCases) {
-      const vars = { CI_DEFAULT_BRANCH: defaultBranch, CI_PIPELINE_SOURCE: source, CI_COMMIT_BRANCH: source === "merge_request_event" ? "" : branch, CI_COMMIT_REF_PROTECTED: protectedRef, HARVEY_RUN_JOB: selector, HARVEY_DEPLOY: deploy };
+    for (const protectedRef of atomDomains.CI_COMMIT_REF_PROTECTED) for (const selector of atomDomains.HARVEY_RUN_JOB) for (const deploy of atomDomains.HARVEY_DEPLOY) for (const scheduleKind of atomDomains.HARVEY_SCHEDULE_KIND) for (const path of pathCases) {
+      const vars = { CI_DEFAULT_BRANCH: defaultBranch, CI_PIPELINE_SOURCE: source, CI_COMMIT_BRANCH: source === "merge_request_event" ? "" : branch, CI_COMMIT_REF_PROTECTED: protectedRef, HARVEY_RUN_JOB: selector, HARVEY_DEPLOY: deploy, HARVEY_SCHEDULE_KIND: scheduleKind };
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
-      const admitted = source !== "schedule" && (source === "merge_request_event" || defaultRef || selected);
-      const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${path}`;
+      const scheduled = source === "schedule";
+      // Only the reviewed dependency cadence may run from a schedule; every other schedule is inert.
+      const admitted = scheduled ? scheduleKind === "dependencies" : (source === "merge_request_event" || defaultRef || selected);
+      const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
       scenarios++;
       if (!admitted) continue;
-      const automaticEvent = source === "merge_request_event" || defaultRef;
+      const automaticEvent = source === "merge_request_event" || (defaultRef && !scheduled);
       const outcomes = new Map();
       for (const [name, evaluate] of evaluators) {
         let expected = "never";
@@ -250,6 +253,7 @@ export function validateEffectivePipeline(config, scripts) {
           if (name === "macos:arm64-capability-preflight" && defaultRef) expected = "on_success";
           if (name === "dependency:renovate" && defaultRef && protectedRef === "true") expected = "on_success";
         }
+        if (name === "dependency:renovate" && scheduled && defaultRef && protectedRef === "true") expected = "on_success";
         if (name === "deploy:production" && selected && defaultRef && protectedRef === "true" && deploy === "true") expected = "manual";
         const actual = evaluate(vars, path); outcomes.set(name, actual);
         if (actual.when !== expected || actual.allowFailure) fail(`${name} first-match mismatch: expected blocking ${expected} for ${label}`);

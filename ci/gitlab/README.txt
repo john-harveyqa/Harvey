@@ -12,8 +12,8 @@ The 20-workflow inventory was recovered from:
 The source bundle and recovery packet, rather than a later working tree, were the input.
 ci/gitlab/migration-map.json accounts for every source workflow exactly once and records a
 replacement or a concrete blocked reason and falsifier. ci/gitlab/validate-migration.mjs checks
-that conservation rule, parses .gitlab-ci.yml, verifies replacement job names, and keeps scheduled
-pipelines disabled. The effective-job consumer resolves local multi-level/multiple extends and
+that conservation rule, parses .gitlab-ci.yml, verifies replacement job names, and keeps every schedule but
+the dependency cadence disabled. The effective-job consumer resolves local multi-level/multiple extends and
 default inheritance before checking every ordered before/script/after command, execution
 environment, stage, artifact, matrix, and deployment need. Its deliberately finite rule grammar
 evaluates first-match behavior across event, branch, protection, selector, deployment, and path
@@ -67,7 +67,12 @@ Renovate uses the dependency-maintenance environment with action verify so its p
 be scoped to that job without opening a production deployment. They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
-No GitLab schedules are installed. workflow:rules rejects schedule pipelines. Provider-specific
+The only admitted schedule is the dependency cadence: workflow:rules accepts a pipeline schedule
+carrying HARVEY_SCHEDULE_KIND=dependencies, every other job refuses schedule pipelines, and only
+dependency:renovate (protected default branch, RENOVATE_TOKEN) runs. The schedule itself and the
+bot token are operator-created; .gitlab/renovate.json holds the policy (npm only, seven-day release
+cooldown, grouped minor/patch updates, majors gated on the dependency dashboard, no automerge). Any
+other schedule stays inert. Provider-specific
 GitHub issue gates and alerts remain blocked until GitLab adapters preserve complete pagination,
 identity binding, mutation behavior, and negative controls.
 

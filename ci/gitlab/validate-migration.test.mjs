@@ -34,7 +34,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /13 configuration and 8 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /16 configuration and 8 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
 });
 
@@ -53,11 +53,10 @@ test("real validator CLI resolves multilevel and ordered multiple inheritance", 
 
 test("real validator CLI accepts equivalent first-match expressions and irrelevant absent site jobs", () => {
   const candidate = globalThis.structuredClone(original);
-  candidate["light:site-build"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" });
-  candidate["light:site-build"].rules[1].changes.reverse();
-  const first = candidate[".automatic"].rules[0].if;
-  const second = candidate[".automatic"].rules[1].if;
-  candidate[".automatic"].rules = [{ if: `(${first}) || (${second})`, when: "on_success", allow_failure: false }];
+  candidate["light:site-build"].rules[2].changes.reverse();
+  const first = candidate[".automatic"].rules[1].if;
+  const second = candidate[".automatic"].rules[2].if;
+  candidate[".automatic"].rules = [candidate[".automatic"].rules[0], { if: `(${first}) || (${second})`, when: "on_success", allow_failure: false }];
   const result = check(candidate);
   assert.equal(result.status, 0, result.stderr);
 });
@@ -87,13 +86,13 @@ mutation("inherited shell function replacing the gate", (c) => { c[".automatic"]
 mutation("after-script destruction of retained evidence", (c) => { c["heavy:cli"].after_script = ["rm -f .heavy-shard-*.provenance.json"]; }, /after_script/);
 mutation("default after-script destruction", (c) => { c.default.after_script = ["rm -rf test-results"]; }, /after_script/);
 mutation("inherited script replacing the required gate", (c) => { delete c["light:verify"].script; c[".automatic"].script = ["exit 0"]; }, /light:verify.script/);
-mutation("site becomes manual", (c) => { c["light:site-build"].rules[0].when = "manual"; }, /light:site-build first-match/);
+mutation("site becomes manual", (c) => { c["light:site-build"].rules[1].when = "manual"; }, /light:site-build first-match/);
 mutation("first matching site rule shadows later valid ones", (c) => { c["light:site-build"].rules.unshift({ when: "never" }); }, /light:site-build first-match/);
 mutation("default-branch-only site omission", (c) => { c["light:site-build"].rules.pop(); }, /light:site-build first-match/);
-mutation("site path domain removed from one branch", (c) => { c["light:site-build"].rules[1].changes.pop(); }, /change domains/);
-mutation("site runs for irrelevant paths", (c) => { delete c["light:site-build"].rules[0].changes; }, /light:site-build first-match/);
-mutation("site rule allowed failure", (c) => { c["light:site-build"].rules[0].allow_failure = true; }, /rule must block every failure/);
-mutation("rule-level allow_failure object", (c) => { c["light:site-build"].rules[0].allow_failure = { exit_codes: [1] }; }, /rule must block every failure/);
+mutation("site path domain removed from one branch", (c) => { c["light:site-build"].rules[2].changes.pop(); }, /change domains/);
+mutation("site runs for irrelevant paths", (c) => { delete c["light:site-build"].rules[1].changes; }, /light:site-build first-match/);
+mutation("site rule allowed failure", (c) => { c["light:site-build"].rules[1].allow_failure = true; }, /rule must block every failure/);
+mutation("rule-level allow_failure object", (c) => { c["light:site-build"].rules[1].allow_failure = { exit_codes: [1] }; }, /rule must block every failure/);
 mutation("job-level when suppresses inherited automatic rules", (c) => { c["light:verify"].when = "never"; }, /light:verify first-match/);
 mutation("controlled selector omitted", (c) => { c["heavy:cli"].rules = [{ if: '$CI_PIPELINE_SOURCE == "web"' }]; }, /heavy:cli first-match/);
 mutation("controlled job weakened only on the API path", (c) => { c["heavy:cli"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "api"', when: "never" }); }, /heavy:cli first-match/);
@@ -102,9 +101,9 @@ mutation("unmodeled selector literal shadowing a valid release", (c) => { c["hea
 mutation("unmodeled branch literal", (c) => { c[".automatic"].rules.unshift({ if: '$CI_COMMIT_BRANCH == "release"', when: "never" }); }, /finite event contract/);
 mutation("unmodeled event literal", (c) => { c[".automatic"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "release"', when: "never" }); }, /finite event contract/);
 mutation("unmodeled variable equality", (c) => { c[".automatic"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == $HARVEY_RUN_JOB', when: "never" }); }, /finite event contract/);
-mutation("unexamined conditional needs", (c) => { c["light:site-build"].rules[0].needs = []; }, /unsupported key needs/);
-mutation("unexamined exists condition", (c) => { c["light:site-build"].rules[0].exists = ["nonexistent"]; }, /unsupported key exists/);
-mutation("unexamined compare_to changes condition", (c) => { c["light:site-build"].rules[0].changes = { paths: ["site/**/*"], compare_to: "$CI_COMMIT_SHA" }; }, /unreviewed change paths/);
+mutation("unexamined conditional needs", (c) => { c["light:site-build"].rules[1].needs = []; }, /unsupported key needs/);
+mutation("unexamined exists condition", (c) => { c["light:site-build"].rules[1].exists = ["nonexistent"]; }, /unsupported key exists/);
+mutation("unexamined compare_to changes condition", (c) => { c["light:site-build"].rules[1].changes = { paths: ["site/**/*"], compare_to: "$CI_COMMIT_SHA" }; }, /unreviewed change paths/);
 mutation("dependency stages reversed", (c) => { c.stages.reverse(); }, /stage order/);
 mutation("acceptance gate placed after deployment", (c) => { c["light:verify"].stage = "deploy"; }, /light:verify.stage/);
 mutation("deployment drops prerequisite needs", (c) => { c["deploy:production"].needs = []; }, /deploy:production.needs/);
