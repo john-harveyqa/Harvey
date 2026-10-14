@@ -188,10 +188,10 @@ export default function Wizard() {
       {view && (view.state === "publish" || view.state === "summary" || view.state === "done") && (
         <section className="panel">
           <h2>Publish</h2>
-          <p className="sub">Dry run previews the GitHub issue set without creating anything. Publish creates the issues (safe to re-run).</p>
+          <p className="sub">Dry run previews the issue set without creating anything. Publish creates the issues (safe to re-run).</p>
           <div className="row">
             <button className="ghost" disabled={busy} onClick={() => publish(true)}>Dry run</button>
-            <button disabled={busy} onClick={() => publish(false)}>Publish to GitHub</button>
+            <button disabled={busy} onClick={() => publish(false)}>Publish to tracker</button>
           </div>
           {publishResult && <pre className="summary">{publishResult}</pre>}
         </section>

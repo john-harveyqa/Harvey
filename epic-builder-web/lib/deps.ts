@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
-import { GitHubTracker } from "../../src/trackers/github.js";
+import { trackerFromEnv } from "../../src/trackers/from-env.js";
 import type { Tracker } from "../../src/trackers/types.js";
 import { ScaffoldModelClient } from "../../src/epic-builder/model-scaffold.js";
 import type { ModelClient } from "../../src/epic-builder/types.js";
@@ -43,14 +43,10 @@ function selectModel(): ModelClient {
 }
 
 // The tracker factory (design §7). Real run reads the per-engagement token from server env and hands
-// it to GitHubTracker, whose private #token field keeps it out of logs/serialization. Dry run needs
-// no credentials.
+// it to the adapter chosen by EPIC_BUILDER_TRACKER (github default, or gitlab), whose private #token
+// field keeps it out of logs/serialization. Dry run needs no credentials.
 function makeTracker(dryRun: boolean): Tracker {
-  if (dryRun) return new NoopTracker();
-  const token = requireEnv("GITHUB_TOKEN");
-  const owner = requireEnv("GITHUB_OWNER");
-  const repo = requireEnv("GITHUB_REPO");
-  return new GitHubTracker({ token, owner, repo });
+  return dryRun ? new NoopTracker() : trackerFromEnv(process.env.EPIC_BUILDER_TRACKER ?? "github", requireEnv);
 }
 
 function requireEnv(name: string): string {

@@ -45,7 +45,9 @@ idempotent re-run without a live model, a live tracker, or a running server.
 | `EPIC_BUILDER_PASSWORD` | Required, nonempty operator sign-in secret for shared-secret auth (the default). No development fallback. |
 | `EPIC_BUILDER_SESSION_SECRET` | Required, nonempty HMAC key for shared-secret session cookies; use a separate random secret. No development fallback. |
 | `EPIC_BUILDER_DATA_DIR` | Where per-user workspaces are stored on the filesystem store (default `./.data`). |
-| `GITHUB_TOKEN` / `GITHUB_OWNER` / `GITHUB_REPO` | Per-engagement publish target (real publish only). |
+| `EPIC_BUILDER_TRACKER` | `github` (default) or `gitlab`: which tracker a real publish targets. |
+| `GITHUB_TOKEN` / `GITHUB_OWNER` / `GITHUB_REPO` | Per-engagement GitHub publish target (real publish only). |
+| `GITLAB_TOKEN` / `GITLAB_PROJECT_ID` / `GITLAB_BASE_URL` | Per-engagement GitLab publish target when `EPIC_BUILDER_TRACKER=gitlab`; the base URL (`https://<host>/api/v4`) is needed only for self-managed GitLab. |
 | `EPIC_BUILDER_MODEL=anthropic` + `ANTHROPIC_API_KEY` | Selects the live Anthropic model client (`lib/model-anthropic.ts`, issue #102) in place of the scaffold. Standard tier calls use Haiku 4.5, flagship tier calls use Sonnet 5 (per `docs/design/model-routing.md` §6); the key must belong to a ZDR-eligible account and is read only server-side. Falls back to the scaffold if either var is missing. |
 | `EPIC_BUILDER_STORAGE=supabase` | Switch the store from the filesystem to Supabase Postgres (below). |
 | `EPIC_BUILDER_AUTH=supabase` | Switch sign-in from the shared secret to Supabase Auth (below). |

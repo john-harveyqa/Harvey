@@ -1,7 +1,7 @@
 // Findings -> tickets CLI (#736). Reads an engagement's findings.json, maps each finding to a
 // tracker item, and either previews the plan (default) or files it to the chosen tracker.
 //
-//   pnpm exec tsx src/cli/file-findings.ts <findings.json> --tracker github|jira|azure \
+//   pnpm exec tsx src/cli/file-findings.ts <findings.json> --tracker github|gitlab|jira|azure \
 //     [--grouping flat|grouped] [--engagement <label>] [--connected] [--confirm]
 //
 // GUARDRAIL: dry-run is the default. Nothing is written without --confirm AND the tracker's token
@@ -24,7 +24,7 @@ import "./sync-stdio.js";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDirectorySafe } from "../fs-walk.js";
-import { GitHubTracker } from "../trackers/github.js";
+import { trackerFromEnv } from "../trackers/from-env.js";
 import { JiraTracker } from "../trackers/jira.js";
 import { AzureDevOpsTracker } from "../trackers/azure-devops.js";
 import type { Tracker } from "../trackers/types.js";
@@ -44,7 +44,8 @@ function requireEnv(name: string): string {
 function makeTracker(kind: string): Tracker {
   switch (kind) {
     case "github":
-      return new GitHubTracker({ token: requireEnv("GITHUB_TOKEN"), owner: requireEnv("GITHUB_OWNER"), repo: requireEnv("GITHUB_REPO") });
+    case "gitlab":
+      return trackerFromEnv(kind, requireEnv);
     case "jira":
       return new JiraTracker({
         baseUrl: requireEnv("JIRA_BASE_URL"), email: requireEnv("JIRA_EMAIL"),
@@ -53,7 +54,7 @@ function makeTracker(kind: string): Tracker {
     case "azure":
       return new AzureDevOpsTracker({ orgUrl: requireEnv("AZURE_ORG_URL"), project: requireEnv("AZURE_PROJECT"), pat: requireEnv("AZURE_PAT") });
     default:
-      throw new Error(`unknown --tracker "${kind}" (expected github|jira|azure)`);
+      throw new Error(`unknown --tracker "${kind}" (expected github|gitlab|jira|azure)`);
   }
 }
 
@@ -142,7 +143,7 @@ async function main(): Promise<void> {
   const [path] = positional;
   const targetArg = flag(args, "--target");
   if (!path || !targetArg) {
-    throw new Error("usage: file-findings <findings.json> --target <repo-root> --tracker github|jira|azure [--grouping flat|grouped] [--engagement <label>] [--category <name>] [--connected] [--update] [--interval <ms>] [--max-retries <n>] [--config <file>] [--out <result.json>] [--confirm]  |  file-findings --auth-intake <tracker>");
+    throw new Error("usage: file-findings <findings.json> --target <repo-root> --tracker github|gitlab|jira|azure [--grouping flat|grouped] [--engagement <label>] [--category <name>] [--connected] [--update] [--interval <ms>] [--max-retries <n>] [--config <file>] [--out <result.json>] [--confirm]  |  file-findings --auth-intake <tracker>");
   }
 
   const resolvedTarget = resolve(targetArg);
@@ -183,7 +184,7 @@ async function main(): Promise<void> {
   }
 
   const kind = flag(args, "--tracker") ?? cfg.tracker;
-  if (!kind) throw new Error("--tracker is required to file (github|jira|azure)");
+  if (!kind) throw new Error("--tracker is required to file (github|gitlab|jira|azure)");
   const res = await fileFindings(makeTracker(kind), findings, opts);
   const out = resolve(flag(args, "--out") ?? `${path}.tickets.json`);
   writeFileSync(out, `${JSON.stringify(res, null, 2)}\n`);

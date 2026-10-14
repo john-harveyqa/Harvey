@@ -43,7 +43,7 @@ export interface CoreDeps {
   /** Per-user workspace root; the core creates ${cwd}/.epic-builder/<slug>/ under it. */
   cwd: string;
   templates: Templates;
-  /** Real GitHubTracker for a live publish, NoopTracker for a dry run. */
+  /** Real tracker adapter (GitHub or GitLab) for a live publish, NoopTracker for a dry run. */
   makeTracker: (dryRun: boolean) => Tracker;
 }
 

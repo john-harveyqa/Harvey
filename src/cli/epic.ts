@@ -3,17 +3,18 @@
 //   pnpm epic new "<one-paragraph idea>"      start a workspace and walk the flow
 //   pnpm epic resume <slug>                    resume at the saved state
 //   pnpm epic list                             list workspaces and their states
-//   pnpm epic publish <slug> [--dry-run]       publish (or preview) to the tracker
+//   pnpm epic publish <slug> [--tracker github|gitlab] [--dry-run]   publish (or preview) to the tracker (default github)
 //
 // The "AI" steps use the offline ScaffoldModelClient by default; wire a live model by swapping it.
-// Publishing needs GITHUB_TOKEN + GITHUB_OWNER + GITHUB_REPO (skipped for --dry-run).
+// Publishing needs GITHUB_TOKEN + GITHUB_OWNER + GITHUB_REPO, or GITLAB_TOKEN + GITLAB_PROJECT_ID
+// (+ optional GITLAB_BASE_URL for self-managed) with --tracker gitlab. Skipped for --dry-run.
 
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { GitHubTracker } from "../trackers/github.js";
+import { PUBLISH_TRACKER_KINDS, trackerFromEnv } from "../trackers/from-env.js";
 import type { Tracker } from "../trackers/types.js";
 import { ScaffoldModelClient } from "../epic-builder/model-scaffold.js";
 import type { ClarifyQuestion, DraftSession, ModelClient, StoryManifestEntry } from "../epic-builder/types.js";
@@ -186,12 +187,8 @@ async function drive(rl: Prompter, cwd: string, dir: string, session: DraftSessi
   }
 }
 
-function makeTracker(dryRun: boolean): Tracker {
-  if (dryRun) return new NoopTracker();
-  const token = requireEnv("GITHUB_TOKEN");
-  const owner = requireEnv("GITHUB_OWNER");
-  const repo = requireEnv("GITHUB_REPO");
-  return new GitHubTracker({ token, owner, repo });
+function makeTracker(dryRun: boolean, kind: string): Tracker {
+  return dryRun ? new NoopTracker() : trackerFromEnv(kind, requireEnv);
 }
 
 function requireEnv(name: string): string {
@@ -200,7 +197,7 @@ function requireEnv(name: string): string {
   return v;
 }
 
-async function runPublish(cwd: string, slug: string, dryRun: boolean): Promise<void> {
+async function runPublish(cwd: string, slug: string, dryRun: boolean, trackerKind: string): Promise<void> {
   if (!workspaceExists(cwd, slug)) throw new Error(`no workspace: ${slug}`);
   const dir = workspaceDir(cwd, slug);
   const session = loadSession(dir);
@@ -212,7 +209,7 @@ async function runPublish(cwd: string, slug: string, dryRun: boolean): Promise<v
   // publish() throws (via trackerFetch) on any adapter failure, so reaching here means the whole
   // plan succeeded and the session is terminal. A partial failure leaves the state at "publish" for
   // an idempotent re-run.
-  const outcome = await publish(dir, session, makeTracker(dryRun), { dryRun });
+  const outcome = await publish(dir, session, makeTracker(dryRun, trackerKind), { dryRun });
   console.log(`\n${outcome.summary}`);
   console.log(`${dryRun ? "[dry-run] " : ""}created ${outcome.created}, skipped ${outcome.skipped}`);
   if (!dryRun) {
@@ -231,9 +228,13 @@ async function main(): Promise<void> {
     return;
   }
   if (command === "publish") {
-    const slug = rest.find((a) => !a.startsWith("--"));
-    if (!slug) throw new Error("usage: epic publish <slug> [--dry-run]");
-    await runPublish(cwd, slug, rest.includes("--dry-run"));
+    const trackerFlag = rest.indexOf("--tracker");
+    const trackerKind = trackerFlag >= 0 ? rest[trackerFlag + 1] : "github";
+    const slug = rest.find((a, i) => !a.startsWith("--") && (trackerFlag < 0 || i !== trackerFlag + 1));
+    if (!slug || !trackerKind || !(PUBLISH_TRACKER_KINDS as readonly string[]).includes(trackerKind)) {
+      throw new Error("usage: epic publish <slug> [--tracker github|gitlab] [--dry-run]");
+    }
+    await runPublish(cwd, slug, rest.includes("--dry-run"), trackerKind);
     return;
   }
 
