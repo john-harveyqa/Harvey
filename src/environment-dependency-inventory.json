@@ -48,20 +48,20 @@
     "authoritativeRecords": 2277,
     "authoritativeUnresolved": 1554,
     "authoritativeVenues": 108,
-    "candidateVenues": 2760,
+    "candidateVenues": 2759,
     "classes": [
       {
         "accepted": 0,
         "authoritativeRecords": 326,
-        "candidateRows": 631,
+        "candidateRows": 630,
         "dependencyClass": "tool",
         "dynamic": 191,
         "emptyReason": null,
         "pinned": 12,
         "recorded": 222,
-        "rows": 957,
-        "unresolved": 718,
-        "whollyUnbound": 723
+        "rows": 956,
+        "unresolved": 717,
+        "whollyUnbound": 722
       },
       {
         "accepted": 0,
@@ -79,28 +79,28 @@
       {
         "accepted": 0,
         "authoritativeRecords": 69,
-        "candidateRows": 623,
+        "candidateRows": 622,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 692,
-        "unresolved": 681,
-        "whollyUnbound": 689
+        "rows": 691,
+        "unresolved": 680,
+        "whollyUnbound": 688
       },
       {
         "accepted": 0,
         "authoritativeRecords": 31,
-        "candidateRows": 809,
+        "candidateRows": 808,
         "dependencyClass": "database",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 1,
-        "rows": 840,
-        "unresolved": 832,
-        "whollyUnbound": 839
+        "rows": 839,
+        "unresolved": 831,
+        "whollyUnbound": 838
       },
       {
         "accepted": 0,
@@ -144,28 +144,28 @@
       {
         "accepted": 0,
         "authoritativeRecords": 20,
-        "candidateRows": 241,
+        "candidateRows": 242,
         "dependencyClass": "clock",
         "dynamic": 18,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 1,
-        "rows": 261,
-        "unresolved": 242,
-        "whollyUnbound": 260
+        "rows": 262,
+        "unresolved": 243,
+        "whollyUnbound": 261
       },
       {
         "accepted": 0,
         "authoritativeRecords": 26,
-        "candidateRows": 358,
+        "candidateRows": 359,
         "dependencyClass": "mutable-data",
         "dynamic": 25,
         "emptyReason": null,
         "pinned": 17,
         "recorded": 0,
-        "rows": 384,
-        "unresolved": 359,
-        "whollyUnbound": 367
+        "rows": 385,
+        "unresolved": 360,
+        "whollyUnbound": 368
       },
       {
         "accepted": 0,
@@ -209,13 +209,13 @@
     ],
     "environmentAssertions": 1131,
     "integrityAssertions": 21,
-    "noAssertions": 8073,
-    "opaqueVenues": 3,
+    "noAssertions": 8072,
+    "opaqueVenues": 4,
     "residualRows": 2871,
-    "rows": 9235,
+    "rows": 9234,
     "schemaAssertions": 10,
     "venues": 2871,
-    "vocabularyCandidates": 4087
+    "vocabularyCandidates": 4086
   },
   "reconciliations": [
     {
@@ -17792,7 +17792,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 74,
+        "line": 72,
         "path": ".claude/agents/sweep-executor.md"
       },
       "freshness": {
@@ -17889,117 +17889,6 @@
     },
     {
       "assertionVenue": null,
-      "classification": "vocabulary-candidate",
-      "consumer": {
-        "location": null,
-        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
-        "resolution": "unresolved"
-      },
-      "decision": null,
-      "declarationSource": null,
-      "declaredIdentity": null,
-      "dependency": "unresolved-reference",
-      "dependencyClass": "database",
-      "environmentOwner": "#1909 stability evidence",
-      "evidence": {
-        "anchor": "content-hint",
-        "line": 16,
-        "path": ".claude/skills/run-audit/SKILL.md"
-      },
-      "freshness": {
-        "enforcedBy": null,
-        "expiresAt": null,
-        "observedAt": null,
-        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
-      },
-      "id": ".claude/skills/run-audit/SKILL.md#content-hint:database:unresolved-reference",
-      "identitySource": null,
-      "links": [],
-      "observedIdentity": null,
-      "owner": "#1906 discovery",
-      "pinSource": null,
-      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
-      "resolution": "unresolved",
-      "schemaOwner": null,
-      "state": "wholly-unbound",
-      "venue": ".claude/skills/run-audit/SKILL.md"
-    },
-    {
-      "assertionVenue": null,
-      "classification": "vocabulary-candidate",
-      "consumer": {
-        "location": null,
-        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
-        "resolution": "unresolved"
-      },
-      "decision": null,
-      "declarationSource": null,
-      "declaredIdentity": null,
-      "dependency": "unresolved-reference",
-      "dependencyClass": "package-manager",
-      "environmentOwner": "#1909 stability evidence",
-      "evidence": {
-        "anchor": "content-hint",
-        "line": 16,
-        "path": ".claude/skills/run-audit/SKILL.md"
-      },
-      "freshness": {
-        "enforcedBy": null,
-        "expiresAt": null,
-        "observedAt": null,
-        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
-      },
-      "id": ".claude/skills/run-audit/SKILL.md#content-hint:package-manager:unresolved-reference",
-      "identitySource": null,
-      "links": [],
-      "observedIdentity": null,
-      "owner": "#1906 discovery",
-      "pinSource": null,
-      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
-      "resolution": "unresolved",
-      "schemaOwner": null,
-      "state": "wholly-unbound",
-      "venue": ".claude/skills/run-audit/SKILL.md"
-    },
-    {
-      "assertionVenue": null,
-      "classification": "vocabulary-candidate",
-      "consumer": {
-        "location": null,
-        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
-        "resolution": "unresolved"
-      },
-      "decision": null,
-      "declarationSource": null,
-      "declaredIdentity": null,
-      "dependency": "unresolved-reference",
-      "dependencyClass": "tool",
-      "environmentOwner": "#1909 stability evidence",
-      "evidence": {
-        "anchor": "content-hint",
-        "line": 18,
-        "path": ".claude/skills/run-audit/SKILL.md"
-      },
-      "freshness": {
-        "enforcedBy": null,
-        "expiresAt": null,
-        "observedAt": null,
-        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
-      },
-      "id": ".claude/skills/run-audit/SKILL.md#content-hint:tool:unresolved-reference",
-      "identitySource": null,
-      "links": [],
-      "observedIdentity": null,
-      "owner": "#1906 discovery",
-      "pinSource": null,
-      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
-      "resolution": "unresolved",
-      "schemaOwner": null,
-      "state": "wholly-unbound",
-      "venue": ".claude/skills/run-audit/SKILL.md"
-    },
-    {
-      "assertionVenue": null,
       "classification": "residual-unresolved",
       "consumer": {
         "location": null,
@@ -18029,7 +17918,7 @@
       "observedIdentity": null,
       "owner": "#1906 discovery",
       "pinSource": null,
-      "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
+      "reason": "Committed symlink bytes are retained; host destination is not followed.",
       "resolution": "unresolved",
       "schemaOwner": null,
       "state": "wholly-unbound",
@@ -18125,7 +18014,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 75,
+        "line": 71,
         "path": ".codex/agents/sweep-executor.toml"
       },
       "freshness": {
@@ -73863,11 +73752,85 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "clock",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 32,
+        "path": "docs/runbooks/README.md"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "docs/runbooks/README.md#content-hint:clock:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "docs/runbooks/README.md"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "mutable-data",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 32,
+        "path": "docs/runbooks/README.md"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "docs/runbooks/README.md#content-hint:mutable-data:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "docs/runbooks/README.md"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "package-manager",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 3,
+        "line": 7,
         "path": "docs/runbooks/README.md"
       },
       "freshness": {
@@ -391632,8 +391595,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "b8c7b786228920ef9b61c17217f1a4aebf85410b",
-    "commitPayload": "dHJlZSA3NzhhOTVhODdlNzA1MzI3MGMzZjhmYmRmMDhkMmQzYzgxMDRhMDczCnBhcmVudCBkZjM5YTdiMDEzYmE5ZTk5NjZlYTEwNGRmZTllMDgxNDFjNjg5YmM4CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTMwODQ5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTMwODQ5IC0wNDAwCgpSZWJ1aWxkIENMQVVERS5tZCBhcyBsZWFuIEdpdExhYi1lcmEgcG9pbnRlciBmaWxlOyBsYW5kIG1pZ3JhdGlvbiBoYW5kb2ZmCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIEZhYmxlIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4K",
+    "commit": "6132ead9737003b378b2a23636c0a7f3ea86a80f",
+    "commitPayload": "dHJlZSAyNDE2MmQ2MTEyN2QwYjg2ZjhhYTZiZGQ3ZjgzOTlmZDI5YzJiMjdhCnBhcmVudCAyNmM0ODFkOTUzMzM5NTQwM2U5NzU4ODhmYmJjZjE2MmM4MjJhMzU2CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTUwNzEyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTUwNzEyIC0wNDAwCgpSZWZyZXNoIHJ1bmJvb2tzIFJFQURNRSBmb3IgR2l0TGFiICgjMTM4NCkKCkludHJvIHByZWRhdGVkIHRoZSBtaWdyYXRpb247IGxpc3QgdGhlIHR3byBydW5ib29rcyBpdCBvbWl0dGVkIGFuZCBmbGFnCkdpdEh1Yi1lcmEgb25lcy4gUmVtb3ZhbCBvZiAuZ2l0aHViLyByZW1haW5zIHBlbmRpbmcgb3BlcmF0b3IgYXBwcm92YWwuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIEZhYmxlIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUhFenRYRndtc0ZQRko2NDJRdnV2ekgK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -391642,13 +391605,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "f61de736d013d4264c4257f6fe965e4b19adb635",
+        "gitOid": "725de775cab5a1f787da4c46c25e120eab51861d",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "94bdc7411a48e5c4f50f2a0e032dad03ba1fa7ac2bf29ad6cdd2571726716bfc",
-    "tree": "778a95a87e7053270c3f8fbdf08d2d3c8104a073"
+    "populationSha256": "abcca6a5b3cb71446aa283aa7b4e76e6f059ae8dee52c51981bbf17126bda472",
+    "tree": "24162d61127d0b86f8aa6bdd7f8399fd29c2b27a"
   },
   "venues": [
     {
@@ -391682,11 +391645,11 @@
       "sha256": "46d2f43956eb6d207739c268e06fe7100e3a98aaf2ec03467f663aef8187271c"
     },
     {
-      "bytes": 4944,
+      "bytes": 4987,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "b8ab053e298f3b920f3585cf62066f543054d857",
+      "gitOid": "c855a91cea003dfe87f5b26aa623bba8cccc8229",
       "id": ".claude/agents/acceptance-verifier.md",
       "kind": "document",
       "literalCount": 0,
@@ -391694,14 +391657,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".claude/agents/acceptance-verifier.md",
       "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
-      "sha256": "6f604e53e6b695272ab87403b20087bc14ec5838ae202443e86a6d72a9b27ef9"
+      "sha256": "3da4d5db8c9218d7396394944ceb698d8fbc4fb568e0cd4553fd3c9f4f0b5e6c"
     },
     {
-      "bytes": 9863,
+      "bytes": 9648,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "93d6ab094e01299922527fd23d0681c41013d191",
+      "gitOid": "f86ff9b22fc041b80d4e0edbf8e747d415110d3f",
       "id": ".claude/agents/sweep-executor.md",
       "kind": "document",
       "literalCount": 0,
@@ -391709,29 +391672,29 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".claude/agents/sweep-executor.md",
       "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
-      "sha256": "c0d15b955aaf9900afad81bf342eb1cf270f7fe9e86d01c1e617a8c837ecf07f"
+      "sha256": "560d25ddf069d4161ba55148492e5ccee47bf73a4b81aa0b23288ad37905bade"
     },
     {
-      "bytes": 10011,
-      "disposition": "conservative-candidate",
-      "format": "text",
-      "gitMode": "100644",
-      "gitOid": "f92386cbe2e32794be86ff5748ed691592f092ae",
+      "bytes": 42,
+      "disposition": "opaque-unresolved",
+      "format": "symlink",
+      "gitMode": "120000",
+      "gitOid": "86dde8dbd330e1d41cc6a7d40dd3bc0f8e7c32de",
       "id": ".claude/skills/run-audit/SKILL.md",
-      "kind": "document",
+      "kind": "opaque",
       "literalCount": 0,
       "literalSha256": null,
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".claude/skills/run-audit/SKILL.md",
-      "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
-      "sha256": "64aa726c66d2cacaac224d236e88824f744449723096fa52a11602da0f75dde5"
+      "reason": "Committed symlink bytes are retained; host destination is not followed.",
+      "sha256": "72dbab18d337a304c7fe1758aa85620e715fd6e158b921c37c1e1eb968f1680d"
     },
     {
-      "bytes": 4917,
+      "bytes": 4952,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "a16a69558830997a9d59c3e565e70a7b3e897d2f",
+      "gitOid": "78aaac084904aafa040a61dfd8f51f8d6a5bb2cf",
       "id": ".codex/agents/acceptance-verifier.toml",
       "kind": "document",
       "literalCount": 0,
@@ -391739,14 +391702,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".codex/agents/acceptance-verifier.toml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "55487fdceab83c46fb05f4fed5b8c9e9205432faf4f9ac90db9f76d565639978"
+      "sha256": "1e430b461304b49b43322352350f01c3d090d392954e35c44e0077ff74c11b9e"
     },
     {
-      "bytes": 9982,
+      "bytes": 9802,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "2fdbeebe5651bfa6bbb197d7fb7eb949d84145d0",
+      "gitOid": "b431ddfc8a28145cb3e2192f856372275b062396",
       "id": ".codex/agents/sweep-executor.toml",
       "kind": "document",
       "literalCount": 0,
@@ -391754,7 +391717,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".codex/agents/sweep-executor.toml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "fe287796e6526c45f2a4c82c4a49cbdd00c29f0d7f99236287ff557771a8941f"
+      "sha256": "2fa1485f5582c4487187aa836bbebf17b4345e544a8e594aaef7b659b9f219c2"
     },
     {
       "bytes": 511,
@@ -395147,11 +395110,11 @@
       "sha256": "a831e710186ea37758b88dc456c490eebf350be7a90aafec15c05494aaeef7ce"
     },
     {
-      "bytes": 2261,
+      "bytes": 3053,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "b9cce0f968c80e44e39fa90deb9ca7853c2eeb3a",
+      "gitOid": "6a4dc72506d7de8f1a1b57f7dbdecafdc7de7278",
       "id": "docs/runbooks/README.md",
       "kind": "document",
       "literalCount": 0,
@@ -395159,7 +395122,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/README.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "ec05021365c44e8324c2512653821b0aba2f15cb19f6b408d30f72354bd2fae5"
+      "sha256": "1e546378512014c34caa99b8645b1de682f24b28bec474def324e8cc1771663b"
     },
     {
       "bytes": 14002,

@@ -1,6 +1,10 @@
 # Runbooks
 
-Ported verbatim from `jharvieux/atc` (`docs/runbooks/`) on 2026-07-01. They reference ATC's tooling (`pnpm check:*`, `slop-check`, agents) — those gates live in ATC, not here. In this repo they serve as **reference material for the audit modules**:
+The forge is GitLab (`gitlab.com/harvieux-enterprises-group/Harvey`): use `glab`, merge requests (MRs), and `.gitlab-ci.yml` plus `ci/gitlab/`. Issue autoclose is disabled, so issues are closed explicitly after acceptance verification. The legacy `.github/` tree is dead GitHub-era configuration pending operator-approved removal (#1384); runbooks below that still say `gh`, PR, or GitHub Actions predate the migration and should be read as the GitLab equivalents.
+
+## Ported from ATC
+
+Ported from `jharvieux/atc` (`docs/runbooks/`) on 2026-07-01. They reference ATC's tooling (`pnpm check:*`, `slop-check`, agents) — those gates live in ATC, not here. In this repo they serve as **reference material for the audit modules**:
 
 - `slop-detection.md` — the three-layer slop-detection approach. Methodology behind M5 (slop/dead code).
 - `pr-self-review.md` — self-review procedure; feeds M6 (simplification/reuse) recommendations.
@@ -24,5 +28,8 @@ These runbooks describe Harvey's own engagement and repository operations:
   over-counts, and the unaudited remainder.
 - [acceptance-check-recovery.md](acceptance-check-recovery.md) — bounded recovery for an acceptance
   required check whose raw GitHub rollup remains failed after a valid current-head evaluation (#2204).
+  GitHub-era: the `acceptance` check is not yet translated to GitLab (`ci/gitlab/migration-map.json`, status `blocked`).
+- `corpus-advisory-refresh.md` — who owns corpus advisory-snapshot freshness and how to refresh it.
+- `engagement-prerequisites.md` — generated engagement capability prerequisites contract.
 - `github-migration-handoff.md` — hosting migration handoff: what was preserved from GitHub, issue-import rules, CI port requirements, and the migration sequence.
 - `agent-doctrine.md` — rationale behind the always-on agent rules and the claims/verification discipline.
