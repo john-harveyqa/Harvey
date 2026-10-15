@@ -16907,26 +16907,26 @@
         },
         {
           "evidence": {
-            "anchor": "REASON@89",
-            "line": 89,
+            "anchor": "REASON@93",
+            "line": 93,
             "path": "vitest.config.ts"
           },
-          "key": "vitest.config.ts:89",
+          "key": "vitest.config.ts:93",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "vitest.config.ts#REASON@89:unresolved:empirical-falsifier"
+            "vitest.config.ts#REASON@93:unresolved:empirical-falsifier"
           ]
         },
         {
           "evidence": {
-            "anchor": "REASON@94",
-            "line": 94,
+            "anchor": "REASON@98",
+            "line": 98,
             "path": "vitest.config.ts"
           },
-          "key": "vitest.config.ts:94",
+          "key": "vitest.config.ts:98",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "vitest.config.ts#REASON@94:unresolved:recorded-decision"
+            "vitest.config.ts#REASON@98:unresolved:recorded-decision"
           ]
         }
       ],
@@ -391547,8 +391547,8 @@
       "dependencyClass": "unresolved",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@89",
-        "line": 89,
+        "anchor": "REASON@93",
+        "line": 93,
         "path": "vitest.config.ts"
       },
       "freshness": {
@@ -391561,7 +391561,7 @@
         "observedAt": "2026-07-26",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "vitest.config.ts#REASON@89:unresolved:empirical-falsifier",
+      "id": "vitest.config.ts#REASON@93:unresolved:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -391591,8 +391591,8 @@
       "decision": {
         "disposition": "unverified",
         "location": {
-          "anchor": "REASON@94",
-          "line": 94,
+          "anchor": "REASON@98",
+          "line": 98,
           "path": "vitest.config.ts"
         },
         "owner": "Harvey doctrine",
@@ -391604,8 +391604,8 @@
       "dependencyClass": "unresolved",
       "environmentOwner": "Harvey doctrine",
       "evidence": {
-        "anchor": "REASON@94",
-        "line": 94,
+        "anchor": "REASON@98",
+        "line": 98,
         "path": "vitest.config.ts"
       },
       "freshness": {
@@ -391614,7 +391614,7 @@
         "observedAt": "2026-07-26",
         "requirement": "Operator decision; no empirical revalidation is inferred."
       },
-      "id": "vitest.config.ts#REASON@94:unresolved:recorded-decision",
+      "id": "vitest.config.ts#REASON@98:unresolved:recorded-decision",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -391817,8 +391817,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "819211b9e69694c5e7674b844c948bd33aff21c8",
-    "commitPayload": "dHJlZSA4NTNlZTkzZjk1OTI3ZTBjMmJkYWNlMjkwMDdlYWUxZDFkZjA5NzdiCnBhcmVudCA0NzM5YmVhNzBjNjg5OWZkMDRjMmRkMWY2OWQwMjUxMjhiNDQyNjg5CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTk2NDQ5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkxOTk2OTE2IC0wNDAwCgpWYWxpZGF0ZSBlcGljIC0tdHJhY2tlciwgc2hhcmUgdGhlIEdpdExhYiBmYWN0b3J5IHdpdGggZml4LXZlcmlmeSAoIzEzODMpCgpTYWx2YWdlIHJldmlldyBmb2xsb3ctdXBzIG9uIHRvcCBvZiB0aGUgY2hlcnJ5LXBpY2tlZCB0cmFja2VyIHdpcmluZzoKLSBlcGljIHB1Ymxpc2ggcmVqZWN0cyBhbiB1bmtub3duIC0tdHJhY2tlciBiZWZvcmUgdGhlIGRyeS1ydW4gYnJhbmNoLCBzbwogIGEgcHJldmlldyBjYW4gbm8gbG9uZ2VyIHN1Y2NlZWQgZm9yIGEgdHJhY2tlciBwdWJsaXNoIGNhbm5vdCByZWFjaC4KLSBmaXgtdmVyaWZ5J3Mgd3JpdGUtYmFjayBidWlsdCBHaXRMYWJUcmFja2VyIHdpdGhvdXQgR0lUTEFCX0JBU0VfVVJMLAogIHNlbmRpbmcgYSBzZWxmLW1hbmFnZWQgZW5nYWdlbWVudCdzIHRva2VuIHRvIGdpdGxhYi5jb20uIEl0IG5vdyB1c2VzCiAgdHJhY2tlckZyb21FbnYgbGlrZSBlcGljIHB1Ymxpc2ggYW5kIGZpbGUtZmluZGluZ3MuCi0gR2l0TGFiIGF1dGggaW50YWtlIG5hbWVzIHRoZSBib3QtdXNlciBmYWxsYmFjayB3aGVyZSBwcm9qZWN0IGFjY2VzcwogIHRva2VucyBhcmUgbm90IGF2YWlsYWJsZSBvbiB0aGUgcGxhbi4KLSBUaGUgZXBpYy50cyBvcGVuRWRpdG9yIHBvbGljeSByb3cgaXMgcmVib3VuZCBhZnRlciByZS1yZXZpZXc6IHRoZQogIHJlYXNvbiBuYW1lcyB0aGUgR2l0TGFiIHRva2VuIHRvbyBhbmQgdGhlIGV2aWRlbmNlIHJlY29yZHMgdGhlICMxMzgzCiAgcmV2aWV3OyB0aGUgc3Bhd24gYXJndiBpcyBieXRlLWlkZW50aWNhbC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgRmFibGUgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxSEV6dFhGd21zRlBGSjY0MlF2dXZ6SAo=",
+    "commit": "9e852caa0bcdfdabd78174e7199d9e6392b22ea2",
+    "commitPayload": "dHJlZSAxMWRlNDlkMmUxODVlODNmYzFjMjUwMzI5M2ZiZDg3MTI3YTYzMGFiCnBhcmVudCBmNmY5NDIzZDNjODU4NGFhZGJmMDhhZjFhMmU3MDVmZTEzN2M5M2EwCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMDkyMzU5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMDkyMzU5IC0wNDAwCgojMTM4NjogZXhjbHVkZSBub2RlOnRlc3QgQ0ktbWlncmF0aW9uIHRlc3RzIGZyb20gdml0ZXN0CgpUaGUgY2kvZ2l0bGFiIHZhbGlkYXRlLW1pZ3JhdGlvbiB0ZXN0cyBhcmUgbm9kZTp0ZXN0IGZpbGVzIGFuZCBydW4gd2l0aApub2RlIC0tdGVzdCBpbiB0aGUgY2k6bWlncmF0aW9uLWNvbnRyYWN0IGpvYjsgdml0ZXN0IGNvbGxlY3RlZCB0aGVtIGFuZApmYWlsZWQgd2l0aCAnTm8gdGVzdCBzdWl0ZSBmb3VuZCcuCgpyZWZzICMxMzg2CgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNS41IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE4WndzSzN6MW9EUmRTUkZHUVVYUlZXCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -391827,13 +391827,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "4712ddc8dc6bfa17abe5e5bd51177695c30afe40",
+        "gitOid": "37ff51e68c8a7a9be00ef3781d7b8654795afe44",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "994d21371909332878a95059ddbec8141b2647375bd7ace0a44cb1ba61a01b2d",
-    "tree": "853ee93f95927e0c2bdace29007eae1d1df0977b"
+    "populationSha256": "47bdcf5b0b92af1383f8b53dab0594d41ae64c986d8b048ddefa1a45b5ebc806",
+    "tree": "11de49d2e185e83fc1c2503293fbd87127a630ab"
   },
   "venues": [
     {
@@ -434947,19 +434947,19 @@
       "sha256": "c5260b2b1487631561903a84c20dced0f381646755f0cd13af4e32e5fa3b65aa"
     },
     {
-      "bytes": 12353,
+      "bytes": 12637,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "6fd90978e9deff1b1b51f018d3fcbf3b0af890d1",
+      "gitOid": "59c9950a75ec7ecc04175f9a5f1b3081e4e4da43",
       "id": "vitest.config.ts",
       "kind": "source",
-      "literalCount": 18,
-      "literalSha256": "fd21f985411dc88b438b6e4f187a1900ce16abe812286773d2dae76f0350bc95",
+      "literalCount": 19,
+      "literalSha256": "b71eb4915ce19e96a4ddc481e88220c147f37ac34dab9eb43a1a90da103ee411",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "vitest.config.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "008335513add974a66a6cdbff348cae29e7df62d93df4683b5cebd9cb0d7ac4a"
+      "sha256": "453435f066189cc9b8d6aab7caf493a2d014351b3b6a3385b989bc0f5955abc5"
     }
   ]
 }

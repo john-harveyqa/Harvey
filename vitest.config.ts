@@ -40,6 +40,10 @@ const BASE_EXCLUDE = [
   // this the guard-mutation census's own tests get collected twice more, from stale copies whose
   // assertions are whatever they were when the run died.
   ".stryker-tmp/**",
+  // The GitLab CI migration contract's tests are written for `node:test`, not vitest; collecting
+  // them here fails with "No test suite found". They run with `node --test` in the
+  // `ci:migration-contract` job (.gitlab-ci.yml), which is their venue.
+  "ci/gitlab/**/*.test.mjs",
 ];
 
 // #1120/#1125 — the heavy tail. These files drive real child processes (the tsx CLIs,
