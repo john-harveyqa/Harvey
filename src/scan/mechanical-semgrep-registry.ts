@@ -24,6 +24,7 @@ import {
   type SemgrepExecutionOutcomeReceipt,
   semgrepApplicabilityFindings,
   semgrepErrorFinding,
+  semgrepPinnedRuleExclusionFindings,
   semgrepScopeFinding,
   semgrepSuppressionFinding,
   semgrepTaintNotAssessedFindings,
@@ -82,6 +83,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "semgrepErrorFinding" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepApplicabilityFindings" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepTaintNotAssessedFindings" },
+    { file: "src/scan/semgrep.ts", exportName: "semgrepPinnedRuleExclusionFindings" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepUnavailableFinding" },
     { file: "src/scan/semgrep.ts", exportName: "checkMissingCsp" },
     { file: "src/scan/hosting-headers.ts", exportName: "checkHostingConfigHeaders" },
@@ -172,6 +174,7 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         ...findingsFor(semgrep.result),
         ...(semgrep.executionPlan ? semgrepApplicabilityFindings(semgrep.executionPlan) : []),
         ...(semgrep.executionPlan ? semgrepTaintNotAssessedFindings(semgrep.executionPlan) : []),
+        ...semgrepPinnedRuleExclusionFindings(semgrep.pinnedExclusions ?? []),
       ];
       findings.push(...partitionedFindings);
       if (phaseCache?.semgrepFamilies?.mode === "verify") {
