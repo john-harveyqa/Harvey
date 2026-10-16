@@ -1,0 +1,58 @@
+#!/bin/sh
+# Guarded Harvey CLI launcher (GitLab #1359): `tools/harvey-tsx src/cli/<name>.ts [args...]`.
+#
+# Node reads NODE_DEBUG once at process start. With `child_process` enabled, the FIRST spawn in
+# that process prints its whole options object — inherited environment included — to stderr.
+# The tsx CLI spawns its own Node child, and tsx's loader spawns esbuild, before any Harvey module
+# runs, so a guard imported by a Harvey CLI is always too late. This file is POSIX sh: it decides
+# before any Node process exists, then execs tsx unchanged so argv, stdio and exit code pass through.
+#
+# Measured launch modes (src/launcher-diagnostics.test.ts pins each one):
+#   tools/harvey-tsx                 guarded here, before the first Node process   SUPPORTED
+#   node_modules/.bin/tsx            tsx relaunch + esbuild spawn disclose env     UNGUARDED
+#   node --import tsx                esbuild service spawn discloses env           UNGUARDED
+#   pnpm exec / pnpm <script>        pnpm itself (a Node process Harvey does not   UNGUARDED
+#                                    own) discloses env before any repo byte runs
+# Unguarded modes are not refused by anything in this repository. Launch through this file
+# whenever the environment carries values that must not reach stderr.
+#
+# Refused (exit 78, nothing written but one fixed line naming the variable):
+#   NODE_DEBUG       any channel outside SAFE_NODE_DEBUG. child_process prints spawn env;
+#                    net/stream print raw child-pipe bytes; `*` enables all of them.
+#   NODE_DEBUG_NATIVE  any non-empty value.
+#   NODE_OPTIONS     inspector, trace, report and profiler flags.
+# SAFE_NODE_DEBUG lists only channels measured to emit no canary through this launch path.
+
+SAFE_NODE_DEBUG="module timer"
+
+refuse() {
+  printf 'harvey-tsx: refusing to start: %s can disclose inherited environment or child I/O before Harvey runs (GitLab #1359). Unset it and retry.\n' "$1" >&2
+  exit 78
+}
+
+harvey_launch_guard() {
+  # Without -f, NODE_DEBUG='*' would glob to cwd file names — a file named `module` would pass.
+  set -f
+  if [ -n "${NODE_DEBUG_NATIVE:-}" ]; then refuse NODE_DEBUG_NATIVE; fi
+  if [ -n "${NODE_DEBUG:-}" ]; then
+    for channel in $(printf '%s' "$NODE_DEBUG" | tr ',' ' '); do
+      channel=$(printf '%s' "$channel" | tr '[:upper:]' '[:lower:]')
+      allowed=no
+      for safe in $SAFE_NODE_DEBUG; do
+        if [ "$channel" = "$safe" ]; then allowed=yes; fi
+      done
+      if [ "$allowed" = no ]; then refuse NODE_DEBUG; fi
+    done
+  fi
+  for option in ${NODE_OPTIONS:-}; do
+    case "$option" in
+      --inspect*|--debug*|--trace*|--report*|--diagnostic-dir*|--cpu-prof*|--heap-prof*|--prof*) refuse NODE_OPTIONS ;;
+    esac
+  done
+  set +f
+}
+
+harvey_launch_guard
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
+exec "$root/node_modules/.bin/tsx" "$@"

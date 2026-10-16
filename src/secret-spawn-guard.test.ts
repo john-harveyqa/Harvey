@@ -33,12 +33,30 @@ interface SpawnCall {
   argvExpression: string;
   callExpression: string;
 }
+interface EmbeddedTemplate { templateKey: string; path: string; symbol: string; templateSha256: string; calls: SpawnCall[] }
 interface SpawnCensus {
   files: { path: string; sourceSha256: string }[];
+  /** Host-source calls only; embedded template launchers are counted in `templates`. */
   calls: SpawnCall[];
+  templates: EmbeddedTemplate[];
   errors: string[];
 }
 interface SourceAnchor { path: string; sourceSha256: string }
+interface SymbolAnchor extends SourceAnchor { symbol: string }
+interface TemplatePolicyEntry {
+  templateKey: string;
+  path: string;
+  symbol: string;
+  templateSha256: string;
+  callKeys: string[];
+  inputConstructor: SymbolAnchor;
+  guard: SymbolAnchor;
+  consumer: SymbolAnchor;
+  reason: string;
+  provenance: { reviewer: string; evidence: string };
+  falsifier: string;
+  runtimeTests: (SourceAnchor & { name: string; gate: "ordinary" | "physical-docker" })[];
+}
 interface PolicyEntry {
   path: string;
   symbol: string;
@@ -53,7 +71,7 @@ interface PolicyEntry {
   guard?: SourceAnchor & { symbol: string };
   runtimeTests?: (SourceAnchor & { name: string })[];
 }
-interface SpawnPolicy { schemaVersion: 1; sourceRoot: "src"; entries: PolicyEntry[] }
+interface SpawnPolicy { schemaVersion: 1; sourceRoot: "src"; entries: PolicyEntry[]; templates?: TemplatePolicyEntry[] }
 type ModuleKind = "child_process" | "util" | "module" | "process" | "url";
 type BoundValue =
   | { kind: "global" }
@@ -79,7 +97,8 @@ function productionPaths(root: string): string[] {
 }
 
 function parsedSource(path: string, text: string): { source: ts.SourceFile; checker: ts.TypeChecker; syntaxErrors: readonly ts.Diagnostic[] } {
-  const filename = resolve("/spawn-policy-source", path);
+  // An embedded template key (`file.ts#template:NAME`) has no source extension; parse it as CommonJS.
+  const filename = resolve("/spawn-policy-source", SOURCE_EXTENSIONS.has(extname(path)) ? path : `${path}.cjs`);
   // Node files have a module scope, including CommonJS. Script-mode globalThis has a
   // synthetic TS symbol that otherwise hides a real top-level lexical shadow.
   const options: ts.CompilerOptions = { target: ts.ScriptTarget.Latest, module: ts.ModuleKind.ESNext, moduleDetection: ts.ModuleDetectionKind.Force, allowJs: true, noLib: true, noResolve: true, types: [] };
@@ -337,13 +356,55 @@ function scanSource(path: string, text: string): { calls: SpawnCall[]; errors: s
   return { calls, errors: [...errors].sort() };
 }
 
+// GitLab #1360: a launcher that ships as program TEXT (e.g. `node -e OBSERVER` inside a container)
+// is invisible to the host AST walk above — its spawn is a string. Any string-like literal that
+// loads child_process is an owned executable template: it must be one fixed literal initializing a
+// named const, its text is scanned as its own source, and its calls stay out of the host count.
+const CHILD_LOADER = /\b(?:require|import|getBuiltinModule)\s*\(\s*(['"`])(?:node:)?child_process\1\s*\)/;
+
+function embeddedTemplates(path: string, text: string): { templates: EmbeddedTemplate[]; errors: string[] } {
+  const { source } = parsedSource(path, text);
+  const templates: EmbeddedTemplate[] = [];
+  const errors: string[] = [];
+  const at = (node: ts.Node): string => `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`;
+  function visit(node: ts.Node): void {
+    let program: string | undefined;
+    let unsupported: string | undefined;
+    let literal: ts.Node | undefined;
+    if (ts.isTaggedTemplateExpression(node)) {
+      literal = node;
+      if (!ts.isNoSubstitutionTemplateLiteral(node.template)) unsupported = "tagged template with substitutions";
+      else if (printed(source, node.tag) !== "String.raw") unsupported = `template tagged ${printed(source, node.tag)}`;
+      else program = node.template.rawText ?? node.template.text;
+    } else if (ts.isTemplateExpression(node)) { literal = node; unsupported = "template with substitutions"; }
+    else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) { literal = node; program = node.text; }
+    if (!literal) { ts.forEachChild(node, visit); return; }
+    if (!CHILD_LOADER.test(literal.getText(source))) return;
+    const declaration = literal.parent;
+    const named = ts.isVariableDeclaration(declaration) && declaration.initializer === literal && ts.isIdentifier(declaration.name) && (declaration.parent.flags & ts.NodeFlags.Const) !== 0 && containingSymbol(declaration, source) === "<module>";
+    if (unsupported || program === undefined) { errors.push(`${at(literal)}: Unsupported embedded launcher template form (${unsupported}); make it one fixed String.raw or string literal so its digest can be bound`); return; }
+    if (!named) { errors.push(`${at(literal)}: Embedded launcher template must initialize a module-level named const so its consumer can be bound`); return; }
+    const symbol = (declaration.name as ts.Identifier).text;
+    const templateKey = `${path}#template:${symbol}`;
+    const scanned = scanSource(templateKey, program);
+    errors.push(...scanned.errors);
+    if (scanned.calls.length === 0) errors.push(`${at(literal)}: Embedded launcher template ${symbol} loads child_process but discovery resolved no launcher call`);
+    templates.push({ templateKey, path, symbol, templateSha256: sha256(program), calls: scanned.calls });
+  }
+  visit(source);
+  return { templates, errors };
+}
+
 function discoverSources(sources: Record<string, string>): SpawnCensus {
-  const census: SpawnCensus = { files: [], calls: [], errors: [] };
+  const census: SpawnCensus = { files: [], calls: [], templates: [], errors: [] };
   for (const [path, text] of Object.entries(sources).sort(([a], [b]) => a.localeCompare(b))) {
     census.files.push({ path, sourceSha256: sha256(text) });
     const result = scanSource(path, text);
     census.calls.push(...result.calls);
     census.errors.push(...result.errors);
+    const embedded = embeddedTemplates(path, text);
+    census.templates.push(...embedded.templates);
+    census.errors.push(...embedded.errors);
   }
   return census;
 }
@@ -366,7 +427,9 @@ function definitions(text: string, path: string): Set<string> {
   return symbols;
 }
 
-function runtimeTestNames(text: string, path: string): string[] {
+/** `includeConditional` admits tests under describe.skipIf/runIf — only for anchors whose row
+ *  declares a non-ordinary gate, so a conditional suite is never read as ordinary-gate evidence. */
+function runtimeTestNames(text: string, path: string, includeConditional = false): string[] {
   const { source, checker } = parsedSource(path, text);
   const names: string[] = [];
   function binding(node: ts.Expression, names: string[]): boolean {
@@ -383,9 +446,17 @@ function runtimeTestNames(text: string, path: string): string[] {
     }
     return binding(node, ["describe", "suite"]) && chain.some((part) => part !== "each" && part !== "concurrent" && part !== "sequential");
   }
+  function conditionalSuite(node: ts.Expression): boolean {
+    const chain: string[] = [];
+    while (ts.isCallExpression(node) || ts.isPropertyAccessExpression(node)) {
+      if (ts.isCallExpression(node)) node = node.expression;
+      else { chain.push(node.name.text); node = node.expression; }
+    }
+    return chain.every((part) => ["skipIf", "runIf", "each", "concurrent", "sequential"].includes(part));
+  }
   function visit(node: ts.Node): void {
     // Conditional/skipped suites are not evidence that the anchor runs in the ordinary gate.
-    if (ts.isCallExpression(node) && inactiveSuite(node.expression)) return;
+    if (ts.isCallExpression(node) && inactiveSuite(node.expression) && !(includeConditional && conditionalSuite(node.expression))) return;
     if (ts.isCallExpression(node) && binding(node.expression, ["it", "test"]) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) && node.arguments.some((argument) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) names.push(node.arguments[0].text);
     ts.forEachChild(node, visit);
   }
@@ -458,7 +529,79 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
     }
   }
   for (const call of census.calls) if (!seen.has(call.callKey)) errors.push(`Missing policy for ${call.callKey}`);
+  // Embedded launcher templates (GitLab #1360): each binds its exact digest, embedded calls,
+  // input constructor, private-input guard and the shipping consumer that wires all three.
+  const templateRows = policy.templates === undefined ? [] : policy.templates;
+  if (!Array.isArray(templateRows)) return [...errors, "templates: expected an array of embedded launcher template rows"];
+  const discoveredTemplates = new Map(census.templates.map((template) => [template.templateKey, template]));
+  const seenTemplates = new Set<string>();
+  for (const [index, row] of templateRows.entries()) {
+    const at = `templates[${index}]`;
+    if (!record(row) || typeof row.templateKey !== "string") { errors.push(`${at}: expected embedded launcher template object`); continue; }
+    if (seenTemplates.has(row.templateKey)) errors.push(`${at}: duplicate template key ${row.templateKey}`);
+    seenTemplates.add(row.templateKey);
+    const template = discoveredTemplates.get(row.templateKey);
+    if (!template) { errors.push(`${at}: stale template key ${row.templateKey}`); continue; }
+    if (row.path !== template.path || row.symbol !== template.symbol) errors.push(`${at}: path/symbol does not match discovered template`);
+    if (row.templateSha256 !== template.templateSha256) errors.push(`${at}: stale template digest for ${row.templateKey}`);
+    const discoveredCalls = template.calls.map((call) => call.callKey).sort();
+    if (!Array.isArray(row.callKeys) || JSON.stringify([...row.callKeys].sort()) !== JSON.stringify(discoveredCalls)) errors.push(`${at}.callKeys: embedded launcher calls ${JSON.stringify(discoveredCalls)} do not match the registered calls`);
+    substantial(row.reason, `${at}.reason`);
+    substantial(row.falsifier, `${at}.falsifier`);
+    const snippets = typeof row.reason === "string" ? [...row.reason.matchAll(/`([^`\r\n]+)`/g)].map((match) => match[1]!) : [];
+    if (!snippets.some((snippet) => snippet.trim().length >= 3 && template.calls.some((call) => call.callExpression.includes(snippet) || snippet.includes(call.argvExpression)))) errors.push(`${at}.reason: expected a backticked snippet from the embedded launcher call`);
+    if (!record(row.provenance)) errors.push(`${at}.provenance: expected review evidence`);
+    else { substantial(row.provenance.reviewer, `${at}.provenance.reviewer`, 3); substantial(row.provenance.evidence, `${at}.provenance.evidence`); }
+    const bound: Partial<Record<"inputConstructor" | "guard" | "consumer", string>> = {};
+    for (const role of ["inputConstructor", "guard", "consumer"] as const) {
+      const value = row[role];
+      const found = anchor(value, `${at}.${role}`);
+      if (!record(value) || typeof value.symbol !== "string" || !found || !found.path.startsWith("src/") || TEST_FILE.test(found.path) || !definitions(found.text, found.path).has(value.symbol)) errors.push(`${at}.${role}: expected an existing production definition`);
+      else bound[role] = value.symbol;
+    }
+    if (bound.consumer && record(row.consumer) && typeof row.consumer.path === "string") {
+      let consumerText: string | undefined;
+      try { consumerText = readSource(row.consumer.path); } catch { /* reported by anchor() */ }
+      const uses = consumerText === undefined ? undefined : symbolUses(consumerText, row.consumer.path, bound.consumer);
+      if (uses && !uses.identifiers.has(template.symbol)) errors.push(`${at}.consumer: ${bound.consumer} does not ship ${template.symbol}`);
+      for (const role of ["inputConstructor", "guard"] as const) {
+        const name = bound[role]?.split(".").pop();
+        if (uses && name && !uses.calls.has(name)) errors.push(`${at}.consumer: ${bound.consumer} does not call the bound ${role} ${name}`);
+      }
+    }
+    if (!Array.isArray(row.runtimeTests) || row.runtimeTests.length === 0) errors.push(`${at}.runtimeTests: expected owning runtime-test anchors`);
+    else for (const [testIndex, test] of row.runtimeTests.entries()) {
+      const found = anchor(test, `${at}.runtimeTests[${testIndex}]`);
+      const physical = record(test) && test.gate === "physical-docker";
+      if (!record(test) || (test.gate !== "ordinary" && !physical) || typeof test.name !== "string" || !found || !TEST_FILE.test(found.path) || runtimeTestNames(found.text, found.path, physical).filter((name) => name === test.name).length !== 1) errors.push(`${at}.runtimeTests[${testIndex}]: expected one existing runtime test by name and gate`);
+    }
+  }
+  for (const template of census.templates) if (!seenTemplates.has(template.templateKey)) errors.push(`Missing template policy for ${template.templateKey}`);
   return errors;
+}
+
+/** Identifiers referenced and plain/member call names inside one named function definition. */
+function symbolUses(text: string, path: string, symbol: string): { identifiers: Set<string>; calls: Set<string> } | undefined {
+  const { source } = parsedSource(path, text);
+  let found: ts.Node | undefined;
+  function locate(node: ts.Node): void {
+    if (!found && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node)) && containingSymbol(node, source, true) === symbol) found = node;
+    ts.forEachChild(node, locate);
+  }
+  locate(source);
+  if (!found) return undefined;
+  const identifiers = new Set<string>(), calls = new Set<string>();
+  function collect(node: ts.Node): void {
+    if (ts.isIdentifier(node)) identifiers.add(node.text);
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      if (ts.isIdentifier(callee)) calls.add(callee.text);
+      else if (ts.isPropertyAccessExpression(callee)) calls.add(callee.name.text);
+    }
+    ts.forEachChild(node, collect);
+  }
+  collect(found);
+  return { identifiers, calls };
 }
 
 function repositoryReader(root: string): (path: string) => string {
@@ -762,6 +905,100 @@ describe("spawn source walk (#1778)", () => {
       expect(census.errors).toEqual([]);
       expect(census.calls.map((call) => call.path).sort()).toEqual([...included].sort());
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe("embedded launcher templates (GitLab #1360)", () => {
+  const host = [
+    'const OWNED = String.raw`const cp=require("node:child_process");process.stdin.on("end",()=>{cp.spawn(r.bin,r.args,{env:r.env});});`;',
+    "function guardArgv(request){if(request.args.includes(request.env.TOKEN))throw Error('refused');}",
+    "function payload(request){return JSON.stringify({request});}",
+    "function ship(request){guardArgv(request);const bytes=payload(request);return [\"node\",\"-e\",OWNED,bytes];}",
+  ].join("\n");
+  const testText = 'import {describe,it} from "vitest"; const docker=process.env.D; describe.skipIf(!docker)("physical",()=>{it("runs the owned launcher",()=>{});}); it("ordinary guard",()=>{});';
+  const sources = { "src/owned.ts": host };
+  const read = (text: string) => (path: string): string => path === "src/owned.ts" ? text : path === "src/owned.test.ts" ? testText : (() => { throw new Error("missing"); })();
+  const rowFor = (census: SpawnCensus, text = host): TemplatePolicyEntry => {
+    const template = census.templates[0]!;
+    const anchorTo = (symbol: string): SymbolAnchor => ({ path: "src/owned.ts", symbol, sourceSha256: sha256(text) });
+    return {
+      templateKey: template.templateKey, path: template.path, symbol: template.symbol, templateSha256: template.templateSha256, callKeys: template.calls.map((call) => call.callKey),
+      inputConstructor: anchorTo("payload"), guard: anchorTo("guardArgv"), consumer: anchorTo("ship"),
+      reason: "The owned template launches only the admitted request through `cp.spawn(r.bin,r.args` after the parent guard ran.",
+      provenance: { reviewer: "fixture reviewer", evidence: "Read the complete fixture template, its payload constructor and the shipping consumer." },
+      falsifier: "Append an environment value to the template argv and rerun this fixture to require a new audit.",
+      runtimeTests: [{ path: "src/owned.test.ts", name: "runs the owned launcher", sourceSha256: sha256(testText), gate: "physical-docker" }],
+    };
+  };
+  const census = discoverSources(sources);
+  const policyWith = (row?: TemplatePolicyEntry): SpawnPolicy => ({ schemaVersion: 1, sourceRoot: "src", entries: [], ...(row ? { templates: [row] } : {}) });
+  const templateErrors = (errors: string[]) => errors.filter((error) => error !== "Spawn discovery found zero calls");
+
+  it("discovers an embedded launcher separately from host-source call counts", () => {
+    expect(census.errors).toEqual([]);
+    expect(census.calls).toEqual([]);
+    expect(census.templates).toHaveLength(1);
+    expect(census.templates[0]).toMatchObject({ templateKey: "src/owned.ts#template:OWNED", symbol: "OWNED" });
+    expect(census.templates[0]!.calls.map((call) => call.argvExpression)).toEqual(["r.args"]);
+    expect(templateErrors(validatePolicy(census, policyWith(rowFor(census)), read(host)))).toEqual([]);
+  });
+
+  it("refuses a discovered template with no registry row, and a row whose template is gone", () => {
+    expect(validatePolicy(census, policyWith(), read(host))).toContain("Missing template policy for src/owned.ts#template:OWNED");
+    const gone = discoverSources({ "src/owned.ts": host.replace('require("node:child_process")', "{}") });
+    expect(validatePolicy(gone, policyWith(rowFor(census)), read(host)).join("\n")).toContain("stale template key");
+  });
+
+  it("fails the exact argv mutation before execution: digest and call key both move", () => {
+    const mutated = host.replace("cp.spawn(r.bin,r.args,", "cp.spawn(r.bin,[...r.args,r.env.APP_TOKEN],");
+    expect(mutated).not.toBe(host);
+    const errors = templateErrors(validatePolicy(discoverSources({ "src/owned.ts": mutated }), policyWith(rowFor(census)), read(mutated))).join("\n");
+    expect(errors).toContain("stale template digest");
+    expect(errors).toContain("callKeys: embedded launcher calls");
+  });
+
+  it("refuses a changed guard binding and a consumer that stops calling the guard or shipping the template", () => {
+    const row = rowFor(census); row.guard = { ...row.guard, symbol: "missingGuard" };
+    expect(validatePolicy(census, policyWith(row), read(host)).join("\n")).toContain("guard: expected an existing production definition");
+    const unguarded = host.replace("guardArgv(request);const bytes", "const bytes");
+    const unguardedCensus = discoverSources({ "src/owned.ts": unguarded });
+    expect(validatePolicy(unguardedCensus, policyWith(rowFor(unguardedCensus, unguarded)), read(unguarded)).join("\n")).toContain("does not call the bound guard guardArgv");
+    const unshipped = host.replace('"-e",OWNED,', '"-e","",');
+    const unshippedCensus = discoverSources({ "src/owned.ts": unshipped });
+    expect(validatePolicy(unshippedCensus, policyWith(rowFor(unshippedCensus, unshipped)), read(unshipped)).join("\n")).toContain("ship does not ship OWNED");
+  });
+
+  it("does not read a conditional suite as ordinary-gate evidence", () => {
+    const row = rowFor(census); row.runtimeTests[0]!.gate = "ordinary";
+    expect(validatePolicy(census, policyWith(row), read(host)).join("\n")).toContain("expected one existing runtime test by name and gate");
+    row.runtimeTests[0] = { ...row.runtimeTests[0]!, name: "ordinary guard" };
+    expect(templateErrors(validatePolicy(census, policyWith(row), read(host)))).toEqual([]);
+  });
+
+  it.each([
+    ["a template with substitutions", 'const OWNED = `require("child_process").spawn(${bin})`;', "Unsupported embedded launcher template form (template with substitutions)"],
+    ["a non-raw tagged template", 'const OWNED = dedent`require("child_process").spawn("x")`;', "Unsupported embedded launcher template form (template tagged dedent)"],
+    ["an unnamed literal", 'run(["-e", "require(\'node:child_process\').spawn(\'x\')"]);', "must initialize a module-level named const"],
+    ["a template whose launcher discovery cannot resolve", 'const OWNED = "const c=require(\'child_process\');";', "loads child_process but discovery resolved no launcher call"],
+  ])("gives actionable unresolved disclosure for %s", (_label, text, message) => {
+    expect(discoverSources({ "src/owned.ts": text }).errors.join("\n")).toContain(message);
+  });
+
+  it("binds the real OBSERVER: the issue's exact in-memory mutation fails the production gate", () => {
+    const path = "src/readiness-process-containment.ts";
+    const readSource = repositoryReader(PROJECT_ROOT);
+    const policy = JSON.parse(readSource(POLICY_PATH)) as SpawnPolicy;
+    const original = readSource(path);
+    const own = (census: SpawnCensus) => templateErrors(validatePolicy(census, { ...policy, entries: [] }, readSource));
+    const current = discoverSources({ [path]: original });
+    expect(current.calls).toEqual([]);
+    expect(current.templates.map((template) => template.templateKey)).toEqual([`${path}#template:OBSERVER`]);
+    expect(own(current)).toEqual([]);
+    const mutated = original.replace("cp.spawn(r.bin,r.args,", "cp.spawn(r.bin,[...r.args,r.env.APP_TOKEN],");
+    expect(mutated).not.toBe(original);
+    const errors = own(discoverSources({ [path]: mutated })).join("\n");
+    expect(errors).toContain(`stale template digest for ${path}#template:OBSERVER`);
+    expect(errors).toContain("callKeys: embedded launcher calls");
   });
 });
 

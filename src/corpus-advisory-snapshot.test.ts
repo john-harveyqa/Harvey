@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  canonicalizeCorpusOsvInput,
   compareCorpusAdvisoryState,
   loadCorpusAdvisorySnapshot,
   mergeCorpusAdvisorySnapshotEntries,
@@ -305,5 +306,33 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     writeCorpusAdvisoryObservation(path, artifact);
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(artifact);
     expect(existsSync(`${path}.${process.pid}.tmp`)).toBe(false);
+  });
+});
+
+describe("auth-bearing URL queries in captured advisories (GitLab #1378)", () => {
+  // The committed rallly capture predates sanitization: its advisory text embeds expired signed
+  // attachment URLs. Historical rewriting is out of scope; new captures pass canonicalization.
+  const raw = (JSON.parse(gunzipSync(readFileSync(new URL("./scan/__fixtures__/corpus-advisories/rallly.e50fd7a447383e870fee1b0cd58ab6f80e973070a6ed39846f4a1c0676da144c.osv.json.gz", import.meta.url))).toString("utf8")) as { result: OsvScanResult }).result;
+  const AUTH = /[?&]X-Amz-(?:Signature|Credential|Security-Token)=([^&"\s)\]]+)/g;
+
+  it("redacts every authentication query value while keeping host, path and the other parameters", () => {
+    const before = JSON.stringify(raw);
+    const after = JSON.stringify(canonicalizeCorpusOsvInput(raw));
+    const values = [...before.matchAll(AUTH)].map((match) => match[1]!);
+    expect(values.length).toBeGreaterThan(0);
+    expect(values).not.toContain("REDACTED");
+    expect([...after.matchAll(AUTH)].map((match) => match[1])).toEqual(values.map(() => "REDACTED"));
+    for (const value of values) expect(after).not.toContain(value);
+    expect(after).toContain("X-Amz-Algorithm=AWS4-HMAC-SHA256");
+    expect(after).toContain("response-content-type=video%2Fwebm");
+    expect(JSON.stringify(canonicalizeCorpusOsvInput(canonicalizeCorpusOsvInput(raw)))).toBe(after);
+  });
+
+  it("preserves fixture behaviour: findings and live/snapshot parity are unchanged by the rewrite", () => {
+    const sanitized = canonicalizeCorpusOsvInput(raw);
+    expect(parseOsvFindings(sanitized)).toEqual(parseOsvFindings(raw));
+    const receipt = compareCorpusAdvisoryState({ liveRaw: raw, snapshotRaw: sanitized, liveFindings: parseOsvFindings(raw), snapshotFindings: parseOsvFindings(sanitized) });
+    expect(receipt.status).toBe("equal");
+    expect(receipt.raw.equal).toBe(true);
   });
 });

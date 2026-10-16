@@ -3,6 +3,7 @@
     ".": {
       "entry": [
         "src/findings.ts",
+        "src/local-verify.ts",
         "src/cli/*.ts",
         "report-template/render.mjs",
         "tools/*.mjs",

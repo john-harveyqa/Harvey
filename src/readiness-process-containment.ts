@@ -196,6 +196,16 @@ process.stdin.on('end',()=>{
 setTimeout(()=>{if(!q)process.exit(2);},5000).unref();
 `;
 
+// OBSERVER's owned bindings (secret-spawn-policy.json `templates`): the parent-side private-input
+// guard and the only constructor of its stdin payload. executeContained is the shipping consumer.
+function assertApprovedValuesOutsideArgv(request: ReadinessSpawnRequest, approvedEnvNames: readonly string[]): void {
+  for (const name of approvedEnvNames) { const value = request.env[name]; if (value && [request.bin, ...request.args].some((arg) => arg.includes(value))) throw new RuntimeFailure("UNSAFE_ARGV"); }
+}
+
+function observerRequestBytes(nonce: string, root: string, uid: number, gid: number, approvedEnvNames: readonly string[], bounds: Bounds, request: ReadinessSpawnRequest): Buffer {
+  return Buffer.from(JSON.stringify({ nonce, root, uid, gid, approvedEnvNames, timeoutMs: bounds.timeoutMs, killGraceMs: bounds.killGraceMs, closeGraceMs: bounds.closeGraceMs, request: { bin: request.bin, args: request.args, cwd: request.cwd, shell: false, env: request.env } }));
+}
+
 function terminal(inspection: Record<string, unknown>): boolean {
   const state = record(inspection.State);
   return state.Running === false && state.Pid === 0 && state.Paused === false && state.Restarting === false && ["created", "exited", "dead"].includes(state.Status as string);
@@ -397,8 +407,8 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
   };
   try {
     assertArgv(request);
-    for (const name of approvedEnvNames) { const value = request.env[name]; if (value && [request.bin, ...request.args].some((arg) => arg.includes(value))) throw new RuntimeFailure("UNSAFE_ARGV"); }
-    const requestBytes = Buffer.from(JSON.stringify({ nonce, root: root.root, uid, gid, approvedEnvNames, timeoutMs: bounds.timeoutMs, killGraceMs: bounds.killGraceMs, closeGraceMs: bounds.closeGraceMs, request: { bin: request.bin, args: request.args, cwd: request.cwd, shell: false, env: request.env } }));
+    assertApprovedValuesOutsideArgv(request, approvedEnvNames);
+    const requestBytes = observerRequestBytes(nonce, root.root, uid, gid, approvedEnvNames, bounds, request);
     if (requestBytes.length > REQUEST_LIMIT) throw new RuntimeFailure("CONTAINMENT_REQUEST_LIMIT");
     digest = createHash("sha256").update(requestBytes).digest("hex");
     await writeFile(join(root.root, `.harvey-mount-${nonce}`), nonce, { flag: "wx", mode: 0o600 }); markerCreated = true;

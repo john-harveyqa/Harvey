@@ -1,8 +1,12 @@
 {
+  "ignoreBinaries": [
+    "tools/harvey-tsx"
+  ],
   "workspaces": {
     ".": {
       "entry": [
         "src/findings.ts",
+        "src/local-verify.ts",
         "src/cli/*.ts",
         "src/**/*.test.ts",
         "report-template/render.mjs",
