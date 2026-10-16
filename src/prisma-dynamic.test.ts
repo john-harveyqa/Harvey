@@ -22,6 +22,7 @@ import {
   RLS_NOT_APPLICABLE,
   runPrismaDynamicValidation,
   selectPrismaMigrateCommand,
+  schemaDatasourceEnvVars,
   stripSchemaDatasourceUrl,
 } from "./prisma-dynamic.js";
 
@@ -108,6 +109,26 @@ describe("prismaCliMajor", () => {
   });
   it("returns null when no prisma version line is present (⇒ pre-v7, unchanged path)", () => {
     expect(prismaCliMajor("no version here")).toBeNull();
+  });
+});
+
+describe("schemaDatasourceEnvVars (#1267)", () => {
+  it("names every env var a datasource url/directUrl reads, once each, and nothing from models", () => {
+    const schema = [
+      "datasource db {",
+      '  provider  = "postgresql"',
+      '  url       = env( "POSTGRES_PRISMA_URL" )',
+      '  directUrl = env("POSTGRES_URL_NON_POOLING")',
+      "}",
+      "datasource other {",
+      '  url = env("POSTGRES_PRISMA_URL")',
+      "}",
+      'model Team { id String @id\n  label String @default("url = env(NOT_A_DATASOURCE)") }',
+    ].join("\n");
+    expect(schemaDatasourceEnvVars(schema)).toEqual(["POSTGRES_PRISMA_URL", "POSTGRES_URL_NON_POOLING"]);
+  });
+  it("returns nothing for a literal url or a schema with no datasource env reference", () => {
+    expect(schemaDatasourceEnvVars('datasource db {\n  url = "postgresql://localhost/x"\n}')).toEqual([]);
   });
 });
 

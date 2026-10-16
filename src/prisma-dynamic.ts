@@ -80,6 +80,16 @@ export function stripSchemaDatasourceUrl(schema: string): string {
   return schema.replace(/^[ \t]*(?:url|directUrl)[ \t]*=.*$/gim, "");
 }
 
+// #1267 — the env var names a pre-v7 schema reads its datasource from (`url = env("X")`,
+// `directUrl = env("Y")`). The pre-v7 apply path keeps the schema as written, so the CLI resolves
+// EVERY one of these — a `directUrl = env("DIRECT_URL")` left unset fails Prisma 6 with P1012
+// before any SQL runs (MEASURED 2026-10-15 against prisma 6.19.3), and a url read from a name other
+// than DATABASE_URL never sees Harvey's database at all. Same line shape stripSchemaDatasourceUrl removes.
+export function schemaDatasourceEnvVars(schema: string): string[] {
+  const names = [...schema.matchAll(/^[ \t]*(?:url|directUrl)[ \t]*=[ \t]*env\([ \t]*"([^"]+)"[ \t]*\)/gim)].map((m) => m[1]!);
+  return [...new Set(names)];
+}
+
 // #1163 — the minimal Prisma-7 config that supplies the datasource URL out-of-schema from the env var
 // Harvey already sets (DATABASE_URL → its own Postgres container). A plain object (no `prisma/config`
 // import) so the config loads before the target's deps are installed. Covers both `db push` and
