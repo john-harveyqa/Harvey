@@ -63,7 +63,7 @@ const NO_WEAKNESS: Record<string, string> = {
 };
 
 // Hosted-only lints the adapter knows by name but whose definition is in neither the vendored
-// Splinter source nor a config check here. Their meaning is unverified, so nothing is asserted.
+// Splinter source nor a config check here. Their meaning is not established, so nothing is asserted.
 const KNOWN_UNVERIFIED: ReadonlySet<string> = new Set(["auth_otp_short"]);
 
 export function supabaseAdvisorCweDecision(finding: Pick<Finding, "taxonomy" | "category">): AdvisorCweDecision {

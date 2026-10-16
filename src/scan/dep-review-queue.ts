@@ -130,7 +130,7 @@ function fixCompatibility(version: string, boundaries: string[]): string {
 const stripPeers = (version: string): string => version.replace(/\(.*$/, "");
 
 // The `name@version` identities a lockfile proves are reachable ONLY through devDependencies.
-// `undefined` = this lockfile cannot prove it (unsupported format, or an unresolvable edge in the
+// `undefined` = this lockfile does not prove it (unsupported format, or an unresolvable edge in the
 // graph walk, which would make an unreached package's "dev-only" a guess).
 export function devOnlyIdentities(path: string, text: string): Set<string> | undefined {
   if (path.endsWith("package-lock.json") || path.endsWith("npm-shrinkwrap.json")) {

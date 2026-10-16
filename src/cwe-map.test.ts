@@ -78,10 +78,10 @@ function detectorTaxonomySites(): TaxonomySite[] {
   return sites;
 }
 
-// A taxonomy site the resolver cannot reduce to classified values on its own. `samples` are the
+// A taxonomy site the resolver does not reduce to classified values on its own. `samples` are the
 // concrete taxonomies a template emits (each must match the template and be classified);
 // `passThrough` says where the value is decided instead, for a site that only forwards one.
-// A registered site that no longer exists fails as stale, so this list cannot outlive its code.
+// A registered site that no longer exists fails as stale, so this list does not outlive its code.
 const DYNAMIC_TAXONOMY_SITES: Record<string, { samples: string[] } | { passThrough: string }> = {
   // The per-field text makes the set unbounded; the producer's three kinds are the classes.
   "src/scan/pg-response-exposure.ts#`Excessive data exposure: res.json(...) ${label} (pg-resjson-exposure-${hit.kind})`": { samples: [

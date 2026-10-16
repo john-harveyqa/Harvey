@@ -191,7 +191,7 @@ snapshots:
   tinyglobby@0.2.0: {}
 `;
     expect([...devOnlyIdentities("pnpm-lock.yaml", lock)!].sort()).toEqual(["tinyglobby@0.2.0", "vitest@2.1.0"]);
-    // An edge the graph cannot resolve makes the proof unavailable, not a guess.
+    // An edge the graph does not resolve makes the proof unavailable, not a guess.
     expect(devOnlyIdentities("pnpm-lock.yaml", lock.replace("      react: 18.3.1", "      react: 99.0.0"))).toBeUndefined();
   });
 

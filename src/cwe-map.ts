@@ -16,10 +16,10 @@
 // code scanning, an ASPM platform, a CWE-scored benchmark) must not silently under-credit a real
 // detection because it lacks a CWE tag. So EVERY taxonomy a detector emits is accounted for here —
 // a security taxonomy gets its CWE, and a non-security one (a quality/perf/coverage signal) is
-// recorded as no-clean-CWE WITH A REASON. `cwe-map.test.ts` parses the detector source and resolves
-// every `taxonomy` property — literal, constant, conditional or template (#1362) — and fails loud on
-// any that is unclassified or that it cannot resolve without a registered decision, so a new
-// detector cannot quietly ship without a CWE decision.
+// recorded as no-clean-CWE WITH A REASON. `cwe-map.test.ts` parses the detector source, resolves
+// every `taxonomy` property — literal, constant, conditional or template (#1362) — and fails loud
+// on any left unclassified or unresolved without a registered decision, so a new detector
+// cannot quietly ship without a CWE decision.
 
 import type { Finding } from "./findings.js";
 import { SUPABASE_ADVISOR_ID_PREFIX, supabaseAdvisorCweDecision } from "./scan/supabase-advisor-cwe.js";
