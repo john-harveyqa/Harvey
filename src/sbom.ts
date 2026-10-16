@@ -547,6 +547,8 @@ export function parsePnpmLock(text: string): ParsedLock {
   const out = new Map<string, SbomComponent>();
   const installations = new Map<string, DependencyInstallation>();
   const selectedPackages = new Map<string, { name: string; selected: string; declaredAliasName?: string; malformedAlias: boolean }>();
+  // An importer selection with no string version names no package, so it is counted rather than skipped (#1363).
+  let unresolvedSelections = 0;
   try {
     const lock: unknown = parseYaml(text);
     if (isRecord(lock)) {
@@ -561,7 +563,10 @@ export function parsePnpmLock(text: string): ParsedLock {
             if (!validPackageName(name)) continue;
             const selected = isRecord(rawDependency) ? rawDependency.version : rawDependency;
             const path = posix.join(ownerDir, "node_modules", name);
-            if (typeof selected !== "string") continue;
+            if (typeof selected !== "string") {
+              unresolvedSelections++;
+              continue;
+            }
             if (!selected.startsWith("link:")) {
               installations.delete(path);
               const declared = (isRecord(rawDependency) ? rawDependency.specifier : undefined)
@@ -585,7 +590,7 @@ export function parsePnpmLock(text: string): ParsedLock {
     // The range parser records malformed YAML in completeness; no link is proved here.
   }
   let inPackages = false;
-  let unmatched = 0;
+  let unmatched = unresolvedSelections;
   let current: SbomComponent | undefined;
   for (const line of text.split("\n")) {
     if (/^packages:\s*$/.test(line)) {

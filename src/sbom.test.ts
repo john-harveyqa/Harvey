@@ -306,6 +306,38 @@ describe("a parser that skips entries reports them (#1079)", () => {
     expect(parsePnpmLock(text).unmatched).toBe(1);
   });
 
+  describe("selected importer entries without a string version (#1363)", () => {
+    const lock = (version: string | undefined): string => [
+      "lockfileVersion: '9.0'", "importers:", "  .:", "    dependencies:", "      alias:", "        specifier: npm:real@1.0.0",
+      ...(version === undefined ? [] : [`        version: ${version}`]),
+      "packages:", "  real@1.0.0:", "    resolution: {integrity: sha512-synthetic}",
+    ].join("\n");
+
+    it.each([["null", "null"], ["a number", "5"], ["an object", "{a: 1}"], ["absent", undefined]])("counts a %s version as unmatched", (_label, version) => {
+      expect(parsePnpmLock(lock(version))).toMatchObject({ components: [{ name: "real", version: "1.0.0" }], unmatched: 1 });
+    });
+
+    it("keeps a valid alias selection fully matched", () => {
+      expect(parsePnpmLock(lock("real@1.0.0")).unmatched).toBe(0);
+    });
+
+    it.each([["null", "null"], ["a number", "5"], ["an object", "{a: 1}"], ["absent", undefined]])("reaches the inventory as incomplete with the unmatched count in its note when the version is %s", (_label, version) => {
+      const dir = mkdtempSync(join(tmpdir(), "sbom-1363-"));
+      try {
+        writeFileSync(join(dir, "pnpm-lock.yaml"), lock(version));
+        expect(collectDependencies(dir)).toMatchObject({ completeness: "incomplete", note: expect.stringContaining("1 of 2 entries") });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it("reaches the inventory as complete for the valid inverse", () => {
+      const dir = mkdtempSync(join(tmpdir(), "sbom-1363-"));
+      try {
+        writeFileSync(join(dir, "pnpm-lock.yaml"), lock("real@1.0.0"));
+        expect(collectDependencies(dir).completeness).toBe("complete");
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  });
+
   it("counts a yarn header that never reaches a version line", () => {
     const text = ['braces@^2.3.1:', '  version "2.3.2"', '', '"truncated@^1.0.0":'].join("\n");
     expect(parseYarnLock(text)).toMatchObject({ components: [{ name: "braces" }], unmatched: 1 });

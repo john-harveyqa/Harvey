@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   assertDisclosedDivergence,
@@ -9,10 +11,12 @@ import {
   osvUnavailableFinding,
   parseOsvFindings,
   resolvedTree,
+  runOsvScanner,
   type OsvScanResult,
   type ResolvedTree,
 } from "./dependencies.js";
 import type { Finding } from "../findings.js";
+import { notApplicableSection } from "../../report-template/sections.mjs";
 
 // The staleness check (src/cli/osv-staleness.ts, #247) verifies CURATED_CLAIMS against OSV over the
 // network, so it can't run in verify. These offline tests guard the list it reads: an advisory
@@ -729,5 +733,41 @@ describe("osvUnavailableFinding", () => {
     expect(finding.evidence).toContain("osv-scanner not found on PATH");
     expect(finding.impact).toContain("incomplete");
     expect(finding.impact).toContain("not a finding of zero vulnerable dependencies");
+  });
+});
+
+// #1363: a selected pnpm importer whose version is missing or not a string names no package. The
+// parser counts it, and this seam must refuse to admit the lock to OSV as complete and say why in the
+// client-facing row — before the fix it reported a complete input with one resolved package.
+describe("a selected pnpm importer without a string version is not admitted to OSV as complete (#1363)", () => {
+  const lock = (version: string | undefined): string => [
+    "lockfileVersion: '9.0'", "importers:", "  .:", "    dependencies:", "      alias:", "        specifier: npm:real@1.0.0",
+    ...(version === undefined ? [] : [`        version: ${version}`]),
+    "packages:", "  real@1.0.0:", "    resolution: {integrity: sha512-synthetic}",
+  ].join("\n");
+  const run = (version: string | undefined) => {
+    const dir = mkdtempSync(join(tmpdir(), "osv-1363-"));
+    try {
+      writeFileSync(join(dir, "pnpm-lock.yaml"), lock(version));
+      return runOsvScanner(dir);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+
+  it.each([["missing", undefined], ["null", "null"], ["numeric", "5"], ["an object", "{a: 1}"]])("refuses a %s version and carries the reason to the client row", (_label, version) => {
+    const { assessment, execution } = run(version);
+    expect(execution.inputs[0]).toMatchObject({ status: "input-not-assessed", inputGap: { code: "incomplete-parse", unmatched: 1, resolved: 1 } });
+    expect(assessment.status).toBe("not-assessed");
+    expect(assessment.invocations[0]).toMatchObject({ status: "not-assessed", examinedPackages: [] });
+    expect(assessment.invocations[0]!.reason).toContain("1 unresolved entries");
+    const finding = osvUnavailableFinding(assessment);
+    expect(finding.title).toContain("not-assessed");
+    expect(finding.evidence).toContain("1 unresolved entries");
+    expect(notApplicableSection([finding])).toContain("1 unresolved entries");
+  });
+
+  it("does not raise the preflight gap for the valid inverse", () => {
+    const { execution } = run("real@1.0.0");
+    expect(execution.inputs[0]!.inputGap).toBeUndefined();
+    expect(execution.inputs[0]!.status).not.toBe("input-not-assessed");
   });
 });
