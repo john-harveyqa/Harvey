@@ -1,21 +1,73 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { signalOwnedGroup } from "../process-group-signal.js";
 
 interface ProcessResult {
   phases: Record<string, string>;
   events: string[];
 }
 
-const execFileAsync = promisify(execFile);
+// #1333: the child's own 120s deadline outlives the test's 30s one, so a timed-out test used to
+// delete the fixture under a still-running scan. Every child is owned here: afterEach kills its
+// process group and waits for it to close before any fixture is removed.
+const live = new Set<{ cancel: () => Promise<void>; closed: Promise<unknown> }>();
+
+function runOwned(command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxBuffer: number }): Promise<string> {
+  const child = spawn(command, args, { cwd: options.cwd, env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "", stderr = "", failure: Error | undefined;
+  const cancel = async (): Promise<void> => {
+    if (child.pid) await signalOwnedGroup(child.pid, "SIGKILL");
+  };
+  const fail = (error: Error): void => { failure ??= error; void cancel(); };
+  const deadline = setTimeout(() => fail(new Error(`${command} exceeded ${options.timeoutMs}ms`)), options.timeoutMs);
+  child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; if (stdout.length > options.maxBuffer) fail(new Error(`${command} stdout exceeded ${options.maxBuffer} bytes`)); });
+  child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
+  const closed = new Promise<string>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      clearTimeout(deadline);
+      // A normally exiting leader must not leave descendants behind either.
+      cancel().then(() => {
+        if (failure) reject(failure);
+        else if (code !== 0) reject(new Error(`${command} exited ${code ?? signal}: ${stderr}`));
+        else resolve(stdout);
+      }, reject);
+    });
+  });
+  const entry = { cancel, closed };
+  live.add(entry);
+  void closed.finally(() => live.delete(entry)).catch(() => undefined);
+  return closed;
+}
+
+async function drainOwnedChildren(): Promise<void> {
+  const entries = [...live];
+  await Promise.all(entries.map((entry) => entry.cancel()));
+  await Promise.allSettled(entries.map((entry) => entry.closed));
+}
 
 describe("mechanical phase cache across real process and checkout boundaries (#1864)", () => {
   const dirs: string[] = [];
-  afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+  afterEach(async () => {
+    await drainOwnedChildren();
+    dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+  });
+
+  it("cancels and drains an owned child before its fixture is removed (#1333)", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "harvey-phase-process-drain-"));
+    dirs.push(fixture);
+    const pending = runOwned(process.execPath, ["-e", "process.stdout.write('started'); setInterval(() => {}, 1000);"], { cwd: fixture, env: process.env, timeoutMs: 120_000, maxBuffer: 1024 });
+    pending.catch(() => undefined);
+    expect(live.size).toBe(1);
+    const outcome = await Promise.race([drainOwnedChildren().then(() => "drained"), new Promise((done) => setTimeout(() => done("still running"), 3_000))]);
+    expect(outcome).toBe("drained");
+    expect(live.size).toBe(0);
+    await expect(pending).rejects.toThrow(/exited SIGKILL/);
+  });
 
   it("misses cold, then hits every deterministic phase from a separate process at a different checkout path", async () => {
     const fixture = mkdtempSync(join(tmpdir(), "harvey-phase-process-"));
@@ -90,12 +142,11 @@ void main();
 `);
 
     const run = async (repoRoot: string): Promise<ProcessResult> => {
-      const { stdout: output } = await execFileAsync("pnpm", ["exec", "tsx", runner, repoRoot, cacheDir, target, ...registries], {
+      const output = await runOwned("pnpm", ["exec", "tsx", runner, repoRoot, cacheDir, target, ...registries], {
         cwd: process.cwd(),
-        encoding: "utf8",
         env: { ...process.env, NO_COLOR: "1", PATH: `${binDir}:${process.env.PATH ?? ""}` },
         maxBuffer: 1024 * 1024 * 8,
-        timeout: 120_000,
+        timeoutMs: 120_000,
       });
       const marker = output.split("\n").find((line) => line.startsWith("PHASE_PROCESS_RESULT="));
       if (!marker) throw new Error(`child process emitted no phase result: ${output}`);

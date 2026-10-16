@@ -226,6 +226,16 @@ void scan;
     expect(discoverMechanicalPhaseImplementationFiles(root).semgrep).toContain(helper);
   });
 
+  it("follows an import added to an already-walked helper on the next build of the same tree (#1391)", () => {
+    const root = fixture();
+    const semgrep = join(root, "src", "scan", "semgrep.ts");
+    const helper = join(root, "src", "scan", "phase-cache-transitive-helper.ts");
+    expect(discoverMechanicalPhaseImplementationFiles(root).semgrep).toContain(semgrep);
+    writeFileSync(helper, "export {};\n");
+    writeFileSync(semgrep, `import "./phase-cache-transitive-helper.js";\n${readFileSync(semgrep, "utf8")}`);
+    expect(discoverMechanicalPhaseImplementationFiles(root).semgrep).toContain(helper);
+  });
+
   it("a pinned dependency-toolchain change invalidates every cacheable phase input identity", () => {
     const root = fixture();
     const before = buildCache(root).externalInputs;

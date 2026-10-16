@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +33,41 @@ const source = {
 const family = (rows = [row("RETAINED"), row("PREVIOUS-ONLY")]) => buildDryRunFamily(rows, { profiles: { columns: [{ column: "email" }] } }, source);
 const write = (dir: string, name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value, null, 2));
 const read = (dir: string, name: string) => JSON.parse(readFileSync(join(dir, name), "utf8")) as unknown;
-const validateCli = (dir: string) => spawnSync(process.execPath, ["--import", "tsx", CLI, join(dir, "findings-report.json")], { cwd: ROOT, encoding: "utf8" });
+const validateCli = (dir: string) => spawnAwaited(process.execPath, ["--import", "tsx", CLI, join(dir, "findings-report.json")], { cwd: ROOT });
+
+// #1369: these fixture children ran through spawnSync, which blocks this Vitest worker's event loop
+// for the whole child (MEASURED 2026-10-16: a 22,344 ms uninterrupted window across 18 tests). This awaits
+// the same command with spawnSync's observable contract: native status and signal, utf8 stdout and
+// stderr, and its default 1 MiB per-stream capture bound (SIGTERM plus an ENOBUFS error on overflow).
+// `heartbeats` counts this worker's own timer ticks while the child runs, which is the property the
+// synchronous launch could not have.
+interface AwaitedChild { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; error?: NodeJS.ErrnoException; heartbeats: number }
+const CAPTURE_BOUND_BYTES = 1024 * 1024;
+function spawnAwaited(command: string, args: string[], options: { cwd: string; env?: NodeJS.ProcessEnv }): Promise<AwaitedChild> {
+  return new Promise((resolveRun) => {
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+    const bytes = { stdout: 0, stderr: 0 };
+    let error: NodeJS.ErrnoException | undefined, heartbeats = 0;
+    const heartbeat = setInterval(() => { heartbeats += 1; }, 5);
+    for (const name of ["stdout", "stderr"] as const) {
+      child[name].on("data", (chunk: Buffer) => {
+        const room = CAPTURE_BOUND_BYTES - bytes[name];
+        output[name].push(chunk.subarray(0, Math.max(0, room)));
+        bytes[name] += chunk.length;
+        if (chunk.length > room && !error) {
+          error = Object.assign(new Error(`${command} ${name} exceeded ${CAPTURE_BOUND_BYTES} bytes`), { code: "ENOBUFS" });
+          child.kill("SIGTERM");
+        }
+      });
+    }
+    child.once("error", (launch: NodeJS.ErrnoException) => { error ??= launch; });
+    child.once("close", (status, signal) => {
+      clearInterval(heartbeat);
+      resolveRun({ status, signal, stdout: Buffer.concat(output.stdout).toString("utf8"), stderr: Buffer.concat(output.stderr).toString("utf8"), error, heartbeats });
+    });
+  });
+}
 
 let sandbox: string;
 let out: string;
@@ -48,11 +82,12 @@ describe("dry-run provenance and conservation at the repository/validator/report
     expect(validateDryRunFamily(join(ROOT, "dry-run"))).toEqual({ ok: true, errors: [] });
   });
 
-  it("accepts one generation through the real validation CLI and renders every retained finding", () => {
+  it("accepts one generation through the real validation CLI and renders every retained finding", async () => {
     const current = family();
     publishDryRunFamily(out, current, []);
-    const result = validateCli(out);
+    const result = await validateCli(out);
     expect(result.status, result.stderr).toBe(0);
+    expect(result.heartbeats, "the validation CLI child must not block this worker's event loop (#1369)").toBeGreaterThan(0);
     const report = read(out, "findings-report.json") as DryRunFamily["findings-report.json"];
     const html = buildHtml(report);
     for (const finding of current["findings.json"]) {
@@ -66,11 +101,11 @@ describe("dry-run provenance and conservation at the repository/validator/report
     });
   });
 
-  it("the production CLI rejects a crossed-generation report with actionable difference counts", () => {
+  it("the production CLI rejects a crossed-generation report with actionable difference counts", async () => {
     const previous = family();
     publishDryRunFamily(out, family([row("RETAINED", "new evidence"), row("CURRENT-ONLY")]), []);
     write(out, "findings-report.json", previous["findings-report.json"]);
-    const result = validateCli(out);
+    const result = await validateCli(out);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("raw-only=1, derived-only=1, same-ID-changed=1");
     expect(result.stderr).toContain("CURRENT-ONLY");
@@ -79,24 +114,24 @@ describe("dry-run provenance and conservation at the repository/validator/report
     expect(result.stderr).toContain("src/cli/dry-run.ts");
   });
 
-  it("rejects the raw-only falsifier even when the old report still validates as a document", () => {
+  it("rejects the raw-only falsifier even when the old report still validates as a document", async () => {
     publishDryRunFamily(out, family(), []);
     write(out, "findings.json", [row("RETAINED", "another producer"), row("CURRENT-ONLY")]);
-    const result = validateCli(out);
+    const result = await validateCli(out);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("raw-only=1, derived-only=1, same-ID-changed=1");
   });
 
-  it("preserves schema validation for an unrelated engagement with the same report filename", () => {
+  it("preserves schema validation for an unrelated engagement with the same report filename", async () => {
     mkdirSync(out);
     const report: Partial<DryRunFamily["findings-report.json"]> = family()["findings-report.json"];
     delete report.artifactLinkage;
     report.meta!.auditor = "Engagement reviewer";
     write(out, "findings-report.json", report);
-    expect(validateCli(out).status).toBe(0);
+    expect((await validateCli(out)).status).toBe(0);
     report.meta!.auditor = "Harvey dry-run harness (src/cli/dry-run.ts)";
     write(out, "findings-report.json", report);
-    expect(validateCli(out).status).toBe(1);
+    expect((await validateCli(out)).status).toBe(1);
   });
 
   it("accepts JSON formatting and key order changes across the intentional report envelope", () => {
@@ -171,26 +206,34 @@ describe("dry-run provenance and conservation at the repository/validator/report
     expect(restoredA["findings-report.json"].artifactLinkage.semgrepRegistryIdentity).toBe(source.semgrepRegistry.identity);
   });
 
-  it("refuses independent scorecard rebuilding inside the published family", () => {
+  it("refuses independent scorecard rebuilding inside the published family", async () => {
     publishDryRunFamily(out, family(), []);
     const before = readFileSync(join(out, "scorecard.json"), "utf8");
-    const result = spawnSync(process.execPath, ["--import", "tsx", join(ROOT, "src/cli/dry-run-scorecard.ts"), "--out", out], { cwd: ROOT, encoding: "utf8" });
+    const result = await spawnAwaited(process.execPath, ["--import", "tsx", join(ROOT, "src/cli/dry-run-scorecard.ts"), "--out", out], { cwd: ROOT });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("atomic artifact family");
     expect(readFileSync(join(out, "scorecard.json"), "utf8")).toBe(before);
   });
 
-  it("the compatibility report builder validates rather than silently blessing a crossed family", () => {
+  it("the compatibility report builder validates rather than silently blessing a crossed family", async () => {
     const wrapper = join(sandbox, "repo/dry-run");
     mkdirSync(join(sandbox, "repo/src"), { recursive: true });
     symlinkSync(join(ROOT, "node_modules"), join(sandbox, "repo/node_modules"));
     symlinkSync(join(ROOT, "src/cli"), join(sandbox, "repo/src/cli"));
     publishDryRunFamily(wrapper, family(), []);
     cpSync(join(ROOT, "dry-run/build-report-doc.mjs"), join(wrapper, "build-report-doc.mjs"));
-    const run = () => spawnSync(process.execPath, [join(wrapper, "build-report-doc.mjs")], { cwd: join(sandbox, "repo"), encoding: "utf8" });
-    expect(run().status).toBe(0);
+    const run = () => spawnAwaited(process.execPath, [join(wrapper, "build-report-doc.mjs")], { cwd: join(sandbox, "repo") });
+    expect((await run()).status).toBe(0);
     write(wrapper, "findings.json", [row("CROSSED")]);
-    expect(run().status).toBe(1);
+    expect((await run()).status).toBe(1);
+  });
+});
+
+describe("awaited fixture children keep spawnSync's capture contract (#1369)", () => {
+  it("bounds each stream at 1 MiB, terminates the child and reports ENOBUFS", async () => {
+    const result = await spawnAwaited(process.execPath, ["-e", "process.stdout.write('x'.repeat(2 * 1024 * 1024)); setInterval(() => {}, 1000);"], { cwd: ROOT });
+    expect(result).toMatchObject({ status: null, signal: "SIGTERM", error: { code: "ENOBUFS" } });
+    expect(result.stdout).toHaveLength(1024 * 1024);
   });
 });
 
@@ -211,7 +254,7 @@ describe("atomic dry-run publication", () => {
     expect(readFileSync(join(out, "quality-findings.json"), "utf8")).toBe("[]\n");
   });
 
-  it.each(["throw", "kill"])("never presents a partial family if activation is interrupted by %s", (mode) => {
+  it.each(["throw", "kill"])("never presents a partial family if activation is interrupted by %s", async (mode) => {
     publishDryRunFamily(out, family(), []);
     const current = family([row("NEXT")]);
     const candidate = join(sandbox, "candidate.json");
@@ -233,7 +276,7 @@ describe("atomic dry-run publication", () => {
       const { publishDryRunFamily } = await import(${JSON.stringify(join(ROOT, "src/dry-run-artifacts.ts"))});
       publishDryRunFamily(${JSON.stringify(out)}, JSON.parse(fs.readFileSync(${JSON.stringify(candidate)}, 'utf8')), []);
     `;
-    const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: ROOT, encoding: "utf8" });
+    const result = await spawnAwaited(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: ROOT });
     const backup = join(sandbox, ".dry-run.generation-lock/previous");
     if (mode === "throw") {
       expect(result.status).toBe(1);
@@ -244,7 +287,7 @@ describe("atomic dry-run publication", () => {
       expect(result.signal).toBe("SIGKILL");
       expect(existsSync(out)).toBe(false);
       expect(validateDryRunFamily(out).ok).toBe(false);
-      const validation = validateCli(out);
+      const validation = await validateCli(out);
       expect(validation.status).toBe(1);
       expect(validation.stderr).toContain(".dry-run.generation-lock");
       expect(validateDryRunFamily(backup).ok).toBe(true);

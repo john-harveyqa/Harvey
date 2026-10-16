@@ -416,6 +416,14 @@ process.stdout.write(JSON.stringify({pid: process.pid, attacked, admitted, reaso
     await expect(resolveVerifiedScanScope(root, { policyMaxOutputBytes: 128 })).rejects.toThrow(/output-limited/);
   });
 
+  it("names which predicate failed, not only the terminal state (#1389)", async () => {
+    const root = tmp("harvey-verified-policy-predicate-");
+    writeFileSync(join(root, "source.ts"), "source");
+    const failure = await resolveVerifiedScanScope(root, { policyMaxOutputBytes: 128 }).then(() => { throw new Error("expected a refusal"); }, (error: unknown) => error as Error);
+    expect(failure.message).toMatch(/: output-limited; error=command output exceeded the combined 128-byte limit.*; stdout incomplete \(\d+\/\d+ bytes retained\); stderr incomplete \(\d+\/\d+ bytes retained\); exit=/);
+    expect(failure.cause).toMatchObject({ error: expect.stringContaining("128-byte"), stdout: { complete: false }, stderr: { complete: false } });
+  });
+
   it("does not evaluate executable target configuration or inherit Node loader injection", async () => {
     const root = tmp("harvey-verified-policy-injection-");
     const marker = join(root, "executed");
