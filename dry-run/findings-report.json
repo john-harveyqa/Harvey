@@ -993,6 +993,34 @@
       }
     },
     {
+      "id": "DEP-OSV-GHSA-6j4f-fj2g-mc7p-brace-expansion@1.1.16",
+      "title": "brace-expansion@1.1.16: brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion (advisory fix boundaries: 1.1.19 / 2.1.5 / 3.0.7 / 5.0.10)",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "package-lock.json (brace-expansion@1.1.16)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-6j4f-fj2g-mc7p (aliases: CVE-2026-102276) against brace-expansion@1.1.16. Rated High from the advisory's own HIGH rating. The advisory reports fixed-event boundaries at 1.1.19 / 2.1.5 / 3.0.7 / 5.0.10. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-102276.",
+      "impact": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion — `parseCommaParts()` can exhaust the native stack and crash the process. There are two distinct ways to trigger it, both reachable from a single untrusted pattern string.",
+      "fix": "Upgrade brace-expansion from 1.1.16 to 1.1.19, a published fix outside every affected SEMVER interval in GHSA-6j4f-fj2g-mc7p. Verify that the lockfile resolves 1.1.19 after updating.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-400",
+        "CWE-674"
+      ],
+      "dependency": "brace-expansion",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "brace-expansion is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
       "id": "DEP-OSV-GHSA-mh99-v99m-4gvg-brace-expansion@1.1.16",
       "title": "brace-expansion@1.1.16: brace-expansion: DoS via unbounded expansion length causing an out-of-memory process crash (advisory fix boundaries: 1.1.17 / 2.1.3 / 3.0.3 / 5.0.8)",
       "severity": "High",
@@ -1012,6 +1040,62 @@
       "cwe": [
         "CWE-400",
         "CWE-770"
+      ],
+      "dependency": "brace-expansion",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "brace-expansion is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-q2hr-2g5m-vwhr-brace-expansion@1.1.16",
+      "title": "brace-expansion@1.1.16: brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service (advisory fix boundaries: 1.1.21 / 2.1.7 / 3.0.9 / 5.0.12)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "package-lock.json (brace-expansion@1.1.16)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-q2hr-2g5m-vwhr (aliases: CVE-2026-102277) against brace-expansion@1.1.16. Rated Medium from the advisory's own MODERATE rating. The advisory reports fixed-event boundaries at 1.1.21 / 2.1.7 / 3.0.9 / 5.0.12. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-102277.",
+      "impact": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service — Expanding `{a},b}`-shaped input takes time quadratic in the number of literal `}` characters, blocking the event loop.",
+      "fix": "Upgrade brace-expansion from 1.1.16 to 1.1.21, a published fix outside every affected SEMVER interval in GHSA-q2hr-2g5m-vwhr. Verify that the lockfile resolves 1.1.21 after updating.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-400",
+        "CWE-407"
+      ],
+      "dependency": "brace-expansion",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "brace-expansion is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-qhr7-859c-m2p7-brace-expansion@1.1.16",
+      "title": "brace-expansion@1.1.16: brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion (advisory fix boundaries: 1.1.20 / 2.1.6 / 3.0.8 / 5.0.11)",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "package-lock.json (brace-expansion@1.1.16)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-qhr7-859c-m2p7 (aliases: CVE-2026-102278) against brace-expansion@1.1.16. Rated High from the advisory's own HIGH rating. The advisory reports fixed-event boundaries at 1.1.20 / 2.1.6 / 3.0.8 / 5.0.11. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-102278.",
+      "impact": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion — `expand_()` recurses once per level of brace *nesting*. Deeply nested input exhausts the native stack and crashes the process.",
+      "fix": "Upgrade brace-expansion from 1.1.16 to 1.1.20, a published fix outside every affected SEMVER interval in GHSA-qhr7-859c-m2p7. Verify that the lockfile resolves 1.1.20 after updating.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-400",
+        "CWE-674"
       ],
       "dependency": "brace-expansion",
       "reachability": {
@@ -1068,6 +1152,60 @@
       "cwe": [
         "CWE-1050",
         "CWE-400"
+      ],
+      "dependency": "braces",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "braces is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-vfj7-8cjw-p6xm-braces@2.3.2",
+      "title": "braces@2.3.2: braces vulnerable to stack-exhaustion denial of service through deeply nested patterns",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "package-lock.json (braces@2.3.2)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-vfj7-8cjw-p6xm (aliases: CVE-2026-93687) against braces@2.3.2. Rated High from the advisory's own HIGH rating. The advisory names no fixed version. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-93687.",
+      "impact": "braces vulnerable to stack-exhaustion denial of service through deeply nested patterns — braces through 3.0.3 contains a stack overflow vulnerability in the recursive AST walkers that lack depth guards. Attackers can supply deeply nested brace patterns under the character limit to exhaust the call stack and terminate the Node.js process with an uncaught RangeError.",
+      "fix": "No fixed version is published for braces in GHSA-vfj7-8cjw-p6xm. A safe concrete upgrade cannot be established from the advisory's OSV ranges for braces@2.3.2: no affected interval has a published fixed boundary. Review GHSA-vfj7-8cjw-p6xm, select a published version outside every affected interval, and verify the resolved lockfile version.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-674"
+      ],
+      "dependency": "braces",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "braces is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-vfj7-8cjw-p6xm-braces@3.0.3",
+      "title": "braces@3.0.3: braces vulnerable to stack-exhaustion denial of service through deeply nested patterns",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "package-lock.json (braces@3.0.3)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-vfj7-8cjw-p6xm (aliases: CVE-2026-93687) against braces@3.0.3. Rated High from the advisory's own HIGH rating. The advisory names no fixed version. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-93687.",
+      "impact": "braces vulnerable to stack-exhaustion denial of service through deeply nested patterns — braces through 3.0.3 contains a stack overflow vulnerability in the recursive AST walkers that lack depth guards. Attackers can supply deeply nested brace patterns under the character limit to exhaust the call stack and terminate the Node.js process with an uncaught RangeError.",
+      "fix": "No fixed version is published for braces in GHSA-vfj7-8cjw-p6xm. A safe concrete upgrade cannot be established from the advisory's OSV ranges for braces@3.0.3: no affected interval has a published fixed boundary. Review GHSA-vfj7-8cjw-p6xm, select a published version outside every affected interval, and verify the resolved lockfile version.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-674"
       ],
       "dependency": "braces",
       "reachability": {
@@ -2866,6 +3004,33 @@
       }
     },
     {
+      "id": "DEP-OSV-GHSA-477h-4r7f-fvrx-pbkdf2@3.1.6",
+      "title": "pbkdf2@3.1.6: pbkdf2 rehashes long passwords on every iteration, enabling denial of service (advisory fix boundaries: 3.1.7)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "package-lock.json (pbkdf2@3.1.6)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-477h-4r7f-fvrx (aliases: CVE-2026-102414) against pbkdf2@3.1.6. Rated Medium from the advisory's own MODERATE rating. The advisory reports fixed-event boundaries at 3.1.7. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-102414.",
+      "impact": "pbkdf2 rehashes long passwords on every iteration, enabling denial of service — Also see https://github.com/browserify/pbkdf2/issues/82",
+      "fix": "Upgrade pbkdf2 from 3.1.6 to 3.1.7, a published fix outside every affected SEMVER interval in GHSA-477h-4r7f-fvrx. Verify that the lockfile resolves 3.1.7 after updating.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-400"
+      ],
+      "dependency": "pbkdf2",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "pbkdf2 is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
       "id": "DEP-OSV-GHSA-6g55-p6wh-862q-postcss@8.4.31",
       "title": "postcss@8.4.31: PostCSS: Arbitrary file read and information disclosure via attacker-controlled sourceMappingURL in CSS comments (advisory fix boundaries: 8.5.12)",
       "severity": "High",
@@ -3112,6 +3277,61 @@
       }
     },
     {
+      "id": "DEP-OSV-GHSA-wq5f-xc86-pv6w-sharp@0.34.5",
+      "title": "sharp@0.34.5: sharp : Vulnerability in librsvg dependency CVE-2026-96889 (advisory fix boundaries: 0.35.5)",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "package-lock.json (sharp@0.34.5)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-wq5f-xc86-pv6w against sharp@0.34.5. Rated High from the advisory's own HIGH rating. The advisory reports fixed-event boundaries at 0.35.5. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set.",
+      "impact": "sharp : Vulnerability in librsvg dependency CVE-2026-96889 — A memory-related vulnerability has been discovered and fixed in the upstream librsvg dependency. When certain runtime-specific conditions apply, this vulnerability can lead to possible remote code execution (RCE) on glibc-based Linux.",
+      "fix": "Upgrade sharp from 0.34.5 to 0.35.5, a published fix outside every affected SEMVER interval in GHSA-wq5f-xc86-pv6w. Verify that the lockfile resolves 0.35.5 after updating.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-1395",
+        "CWE-416"
+      ],
+      "dependency": "sharp",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "sharp is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-68fv-2mgg-jv7q-source-map-js@1.2.1",
+      "title": "source-map-js@1.2.1: source-map-js allows event-loop denial of service through indexed source-map section offsets (advisory fix boundaries: 1.2.2)",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "package-lock.json (source-map-js@1.2.1)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-68fv-2mgg-jv7q (aliases: CVE-2026-93749) against source-map-js@1.2.1. Rated High from the advisory's own HIGH rating. The advisory reports fixed-event boundaries at 1.2.2. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-93749.",
+      "impact": "source-map-js allows event-loop denial of service through indexed source-map section offsets — source-map-js through 1.2.1 fails to validate the per-section offset line value in indexed source maps, allowing attackers to specify arbitrary numeric values. Attackers can supply extremely large offset line values that cause synchronous event loop blocking for extended periods, preventing the service from handling other requests.",
+      "fix": "Upgrade source-map-js from 1.2.1 to 1.2.2, a published fix outside every affected SEMVER interval in GHSA-68fv-2mgg-jv7q. Verify that the lockfile resolves 1.2.2 after updating.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-1284"
+      ],
+      "dependency": "source-map-js",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "source-map-js is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
       "id": "DEP-OSV-GHSA-82fw-gwwq-j7x9-@vitest/mocker@3.2.7#test-quality/package-lock.json",
       "title": "@vitest/mocker@3.2.7: Vitest: Path Traversal / Arbitrary File Read via @vitest/mocker Redirect Mock (advisory fix boundaries: 4.1.11 / 5.0.0-rc.2)",
       "severity": "Medium",
@@ -3166,6 +3386,34 @@
       }
     },
     {
+      "id": "DEP-OSV-GHSA-6j4f-fj2g-mc7p-brace-expansion@5.0.7#test-quality/package-lock.json",
+      "title": "brace-expansion@5.0.7: brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion (advisory fix boundaries: 1.1.19 / 2.1.5 / 3.0.7 / 5.0.10)",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "test-quality/package-lock.json (brace-expansion@5.0.7)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-6j4f-fj2g-mc7p (aliases: CVE-2026-102276) against brace-expansion@5.0.7. Rated High from the advisory's own HIGH rating. The advisory reports fixed-event boundaries at 1.1.19 / 2.1.5 / 3.0.7 / 5.0.10. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-102276.",
+      "impact": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion — `parseCommaParts()` can exhaust the native stack and crash the process. There are two distinct ways to trigger it, both reachable from a single untrusted pattern string.",
+      "fix": "Upgrade brace-expansion from 5.0.7 to 5.0.10, a published fix outside every affected SEMVER interval in GHSA-6j4f-fj2g-mc7p. Verify that the lockfile resolves 5.0.10 after updating.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-400",
+        "CWE-674"
+      ],
+      "dependency": "brace-expansion",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "brace-expansion is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
       "id": "DEP-OSV-GHSA-mh99-v99m-4gvg-brace-expansion@5.0.7#test-quality/package-lock.json",
       "title": "brace-expansion@5.0.7: brace-expansion: DoS via unbounded expansion length causing an out-of-memory process crash (advisory fix boundaries: 1.1.17 / 2.1.3 / 3.0.3 / 5.0.8)",
       "severity": "High",
@@ -3185,6 +3433,62 @@
       "cwe": [
         "CWE-400",
         "CWE-770"
+      ],
+      "dependency": "brace-expansion",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "brace-expansion is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-q2hr-2g5m-vwhr-brace-expansion@5.0.7#test-quality/package-lock.json",
+      "title": "brace-expansion@5.0.7: brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service (advisory fix boundaries: 1.1.21 / 2.1.7 / 3.0.9 / 5.0.12)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "test-quality/package-lock.json (brace-expansion@5.0.7)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-q2hr-2g5m-vwhr (aliases: CVE-2026-102277) against brace-expansion@5.0.7. Rated Medium from the advisory's own MODERATE rating. The advisory reports fixed-event boundaries at 1.1.21 / 2.1.7 / 3.0.9 / 5.0.12. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-102277.",
+      "impact": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service — Expanding `{a},b}`-shaped input takes time quadratic in the number of literal `}` characters, blocking the event loop.",
+      "fix": "Upgrade brace-expansion from 5.0.7 to 5.0.12, a published fix outside every affected SEMVER interval in GHSA-q2hr-2g5m-vwhr. Verify that the lockfile resolves 5.0.12 after updating.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-400",
+        "CWE-407"
+      ],
+      "dependency": "brace-expansion",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "brace-expansion is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-qhr7-859c-m2p7-brace-expansion@5.0.7#test-quality/package-lock.json",
+      "title": "brace-expansion@5.0.7: brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion (advisory fix boundaries: 1.1.20 / 2.1.6 / 3.0.8 / 5.0.11)",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "test-quality/package-lock.json (brace-expansion@5.0.7)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-qhr7-859c-m2p7 (aliases: CVE-2026-102278) against brace-expansion@5.0.7. Rated High from the advisory's own HIGH rating. The advisory reports fixed-event boundaries at 1.1.20 / 2.1.6 / 3.0.8 / 5.0.11. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-102278.",
+      "impact": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion — `expand_()` recurses once per level of brace *nesting*. Deeply nested input exhausts the native stack and crashes the process.",
+      "fix": "Upgrade brace-expansion from 5.0.7 to 5.0.11, a published fix outside every affected SEMVER interval in GHSA-qhr7-859c-m2p7. Verify that the lockfile resolves 5.0.11 after updating.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-400",
+        "CWE-674"
       ],
       "dependency": "brace-expansion",
       "reachability": {
@@ -3387,6 +3691,33 @@
       }
     },
     {
+      "id": "DEP-OSV-GHSA-hrr3-gc8f-f4qj-fast-uri@3.1.3#test-quality/package-lock.json",
+      "title": "fast-uri@3.1.3: fast-uri vulnerable to inconsistent host case normalization via percent-encoded octets (advisory fix boundaries: 2.4.7 / 3.1.8 / 4.1.5)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "test-quality/package-lock.json (fast-uri@3.1.3)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-hrr3-gc8f-f4qj (aliases: CVE-2026-86472) against fast-uri@3.1.3. Rated Medium from the advisory's own MODERATE rating. The advisory reports fixed-event boundaries at 2.4.7 / 3.1.8 / 4.1.5. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-86472.",
+      "impact": "fast-uri vulnerable to inconsistent host case normalization via percent-encoded octets — `fast-uri` folds the host to lowercase before it percent-decodes the host, so a percent-encoded uppercase unreserved octet such as `%41` decodes to a literal `A` that is never folded. For a scheme-relative reference (`//host`) there is no scheme, so the host canonicalization that repairs this on a scheme-bearing URL does not run. As a result `parse`, `normalize`, and `equal` disagree on the same host: `parse(\"//%41.com\").host` returns `\"A.com\"` while `parse(\"//a.com\").host` and `parse(\"//A.com\").host` return `\"a.com\"`, and `equal(\"//%41.com\", \"//a.com\")` is `false` even though `equal(\"//A.com\"…",
+      "fix": "Upgrade fast-uri from 3.1.3 to 3.1.8, a published fix outside every affected SEMVER interval in GHSA-hrr3-gc8f-f4qj. Verify that the lockfile resolves 3.1.8 after updating.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-178"
+      ],
+      "dependency": "fast-uri",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "fast-uri is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
       "id": "DEP-OSV-GHSA-jqff-g426-hqxp-fast-uri@3.1.3#test-quality/package-lock.json",
       "title": "fast-uri@3.1.3: fast-uri vulnerable to host confusion via percent-encoded scheme normalization (advisory fix boundaries: 2.4.5 / 3.1.6 / 4.1.3)",
       "severity": "High",
@@ -3405,6 +3736,33 @@
       "precisionTier": "review",
       "cwe": [
         "CWE-177"
+      ],
+      "dependency": "fast-uri",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "fast-uri is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-qw65-cvwx-89v3-fast-uri@3.1.3#test-quality/package-lock.json",
+      "title": "fast-uri@3.1.3: fast-uri vulnerable to authority injection via an unvalidated port in serialize (advisory fix boundaries: 2.4.6 / 3.1.7 / 4.1.4)",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "test-quality/package-lock.json (fast-uri@3.1.3)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-qw65-cvwx-89v3 (aliases: CVE-2026-84292) against fast-uri@3.1.3. Rated High from the advisory's own HIGH rating. The advisory reports fixed-event boundaries at 2.4.6 / 3.1.7 / 4.1.4. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-84292.",
+      "impact": "fast-uri vulnerable to authority injection via an unvalidated port in serialize — `fast-uri` serializes the `port` component of a URI without validating it. When recomposing the authority, `fast-uri` escapes the userinfo and host components but concatenates the port verbatim, so a `port` value that is not a sequence of digits can inject authority delimiters. For example, serializing a component whose `port` is `@127.0.0.1:8124` produces `http://trusted.example:@127.0.0.1:8124/app`, demoting the intended host to userinfo and pointing the authority at an attacker-controlled host. Both `fast-uri` and Node's `URL` read the result back as the attacker's host with no error, so re…",
+      "fix": "Upgrade fast-uri from 3.1.3 to 3.1.7, a published fix outside every affected SEMVER interval in GHSA-qw65-cvwx-89v3. Verify that the lockfile resolves 3.1.7 after updating.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-116"
       ],
       "dependency": "fast-uri",
       "reachability": {
@@ -3629,6 +3987,88 @@
         "status": "transitive-only",
         "rank": 3,
         "justification": "qs is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-68fv-2mgg-jv7q-source-map-js@1.2.1#test-quality/package-lock.json",
+      "title": "source-map-js@1.2.1: source-map-js allows event-loop denial of service through indexed source-map section offsets (advisory fix boundaries: 1.2.2)",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "test-quality/package-lock.json (source-map-js@1.2.1)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-68fv-2mgg-jv7q (aliases: CVE-2026-93749) against source-map-js@1.2.1. Rated High from the advisory's own HIGH rating. The advisory reports fixed-event boundaries at 1.2.2. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-93749.",
+      "impact": "source-map-js allows event-loop denial of service through indexed source-map section offsets — source-map-js through 1.2.1 fails to validate the per-section offset line value in indexed source maps, allowing attackers to specify arbitrary numeric values. Attackers can supply extremely large offset line values that cause synchronous event loop blocking for extended periods, preventing the service from handling other requests.",
+      "fix": "Upgrade source-map-js from 1.2.1 to 1.2.2, a published fix outside every affected SEMVER interval in GHSA-68fv-2mgg-jv7q. Verify that the lockfile resolves 1.2.2 after updating.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-1284"
+      ],
+      "dependency": "source-map-js",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "source-map-js is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-5gmw-xhrv-c9v3-tinypool@1.1.1#test-quality/package-lock.json",
+      "title": "tinypool@1.1.1: Tinypool: Prototype Pollution gadget in worker options leads to Remote Code Execution (advisory fix boundaries: 2.1.1)",
+      "severity": "Critical",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "test-quality/package-lock.json (tinypool@1.1.1)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-5gmw-xhrv-c9v3 (aliases: CVE-2026-104848) against tinypool@1.1.1. Rated Critical from the advisory's own CRITICAL rating. The advisory reports fixed-event boundaries at 2.1.1. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-104848.",
+      "impact": "Tinypool: Prototype Pollution gadget in worker options leads to Remote Code Execution — `tinypool` passes worker options to `new Worker()` by reading them off a plain object whose prototype is `Object.prototype`. Options the application did not set are resolved through the prototype chain and then passed explicitly to `worker_threads.Worker`.",
+      "fix": "Upgrade tinypool from 1.1.1 to 2.1.1, a published fix outside every affected SEMVER interval in GHSA-5gmw-xhrv-c9v3. Verify that the lockfile resolves 2.1.1 after updating.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-1321"
+      ],
+      "dependency": "tinypool",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "tinypool is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
+      }
+    },
+    {
+      "id": "DEP-OSV-GHSA-85c8-ppgw-ccpr-tinypool@1.1.1#test-quality/package-lock.json",
+      "title": "tinypool@1.1.1: Tinypool: Prototype Pollution Gadget to RCE in run() options (advisory fix boundaries: 2.1.2)",
+      "severity": "Critical",
+      "confidence": "Review",
+      "category": "Dependency CVE",
+      "taxonomy": "Known-vulnerable dependency",
+      "location": "test-quality/package-lock.json (tinypool@1.1.1)",
+      "status": "Open",
+      "evidence": "OSV-Scanner matched GHSA-85c8-ppgw-ccpr (aliases: CVE-2026-104849) against tinypool@1.1.1. Rated Critical from the advisory's own CRITICAL rating. The advisory reports fixed-event boundaries at 2.1.2. These boundaries alone do not establish a safe upgrade; the remediation checks the complete affected-version set. Advisory: https://nvd.nist.gov/vuln/detail/CVE-2026-104849.",
+      "impact": "Tinypool: Prototype Pollution Gadget to RCE in run() options — `tinypool` is a fork of `piscina` and inherited the same prototype-pollution surface. When `pool.run(task, options)` is called, the `filename` option is read from the provided `options` object. If that object does not have an own `filename` property, the lookup falls through to `Object.prototype`.",
+      "fix": "Upgrade tinypool from 1.1.1 to 2.1.2, a published fix outside every affected SEMVER interval in GHSA-85c8-ppgw-ccpr. Verify that the lockfile resolves 2.1.2 after updating.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-1321",
+        "CWE-94"
+      ],
+      "dependency": "tinypool",
+      "reachability": {
+        "status": "transitive-only",
+        "rank": 3,
+        "justification": "tinypool is not a direct dependency and no scanned source file imports it — it is pulled in by another package. Your own code does not call it directly, but the package that does may. De-prioritizes the row, does not clear it."
       }
     },
     {
@@ -35167,7 +35607,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "4753fd162c89197bc9a28690a5e217f13ff0aa1b4065dff89de24be24cac9aba",
+    "rawSha256": "455972e8fd3e73ae1b8c5e4da1db36bd8f1458da68494224135a55d4745794d6",
     "targetTree": "c76e67af4fc79f8e3c133b8127a08fd44cd9031a",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"

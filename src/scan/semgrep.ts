@@ -71,8 +71,7 @@ import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 // `<batch>.yml` here (no shared file → conflict-free parallel batches).
 const CUSTOM_RULES = new URL("./rules/semgrep/", import.meta.url).pathname;
 
-// The maintained registry packs every real engagement scan fetches (runSemgrep below) — shared with
-// runRegistryPacksOnFile's single-file replay (#1368) so the two can never drift apart.
+// The maintained registry packs every real engagement scan fetches (runSemgrep below).
 export const REGISTRY_PACKS = ["p/typescript", "p/react", "p/nextjs", "p/owasp-top-ten", "p/secrets", "p/security-audit"] as const;
 export const REGISTRY_PACK_FETCH_POLICY = {
   name: "bounded-public-registry-v1",
@@ -2149,10 +2148,8 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
 // (src/fix/detector-rerun.ts). These are the harvey-* rule ids that CAN be replayed offline — read
 // from the rule files themselves, so a renamed or deleted rule stops resolving (a rule that no
 // longer exists would otherwise "not fire" and read as a fixed bug). A `p/*` REGISTRY-pack rule is a
-// separate, ONLINE-only path (runRegistryPacksOnFile below, #1368) — corrected from this comment's
-// own prior claim that a registry rule was "deliberately not resolvable": the network fetch it needs
-// is the same one every real engagement scan already performs (runSemgrep), so declining it here was
-// a determinism preference, not a capability limit, and had been recorded in impossibility's register.
+// separate path (runRegistrySnapshotOnFile below): since #1365 it replays the original scan's recorded
+// rule-pack bytes rather than a live fetch, because an unchanged rule id does not prove unchanged rules.
 export function harveyRuleIds(): Set<string> {
   const ids = new Set<string>();
   for (const file of readNamesSafe(CUSTOM_RULES)) {
@@ -2192,31 +2189,44 @@ export async function runSemgrepOnFile(absFile: string, root: string): Promise<{
   return { result };
 }
 
-// #1368 — replay the registry packs (the same six every real scan fetches, REGISTRY_PACKS above)
-// against ONE fixed file, for the fix-verification gate's registry-rule findings. Requires network
-// (MEASURED 2026-07-30: `p/owasp-top-ten` alone resolves in ~1.4-2.2s; offline it times out with no
-// output) — a caller with no network gets `failure` and must report notRun, never a false clean.
-//
-// `ruleIds` is `--time`'s exhaustive list of every rule id semgrep actually loaded and evaluated for
-// this file, present whether or not it matched. That is the only way to tell "this taxonomy names a
-// registry rule that ran and found nothing" from "this taxonomy is not a registry rule the packs
-// carry at all" (renamed upstream, or not a semgrep taxonomy in the first place) — harvey-* rules
-// have a local file `harveyRuleIds` can read for the same distinction; a registry pack has none.
-export async function runRegistryPacksOnFile(absFile: string, root: string): Promise<{ result: SemgrepOutput; ruleIds: Set<string>; failure?: string }> {
+// #1365: WHY a snapshot replay did not produce a usable scan of the file, as a closed set rather
+// than only prose — the fix receipt records it for each side so a failed side stays distinguishable
+// (semgrep never completed vs. it completed but could not parse the source vs. it never reached it).
+export type RegistrySnapshotFailureKind = "semgrep-run-incomplete" | "envelope-unparseable" | "file-unparseable" | "file-not-scanned";
+
+export interface RegistrySnapshotFileRun {
+  result: SemgrepOutput;
+  /** Rule ids the snapshot's own YAML defines — known offline, independent of what fired. */
+  snapshotRuleIds: Set<string>;
+  semgrepVersion: string;
+  failure?: string;
+  failureKind?: RegistrySnapshotFailureKind;
+}
+
+// #1365: the fix-verification replay of a registry rule runs the ORIGINAL scan's recorded rule-pack
+// bytes, never a fresh `p/*` fetch. Same completeness classification as runSemgrepOnFile.
+export async function runRegistrySnapshotOnFile(absFile: string, root: string, configFiles: readonly string[]): Promise<RegistrySnapshotFileRun> {
+  const snapshotRuleIds = new Set(configFiles.flatMap((path) => {
+    const rules = (parseYaml(readFileSync(path, "utf8")) as { rules?: Array<{ id?: unknown }> } | null)?.rules ?? [];
+    return rules.flatMap((rule) => (typeof rule.id === "string" ? [rule.id] : []));
+  }));
+  const failed = (result: SemgrepOutput, semgrepVersion: string, failureKind: RegistrySnapshotFailureKind, failure: string): RegistrySnapshotFileRun =>
+    ({ result, snapshotRuleIds, semgrepVersion, failure, failureKind });
+  const version = await execSemgrepAsync(["--version", "--disable-version-check"], 1);
+  if ("failure" in version) return failed({}, "unknown", "semgrep-run-incomplete", version.failure);
+  const semgrepVersion = version.out.trim();
   const rel = relative(root, absFile);
-  const configArgs = REGISTRY_PACKS.flatMap((p) => ["--config", p]);
-  // #1664: same completeness classification as runSemgrep — see execSemgrep's measurement.
-  const run = await execSemgrepAsync([...configArgs, "--include", rel, "--exclude", "node_modules", "--json", "--quiet", "--time", root]);
-  if ("failure" in run) return { result: {}, ruleIds: new Set(), failure: run.failure };
+  const configArgs = configFiles.flatMap((path) => ["--config", path]);
+  const run = await execSemgrepAsync([...configArgs, "--metrics=off", "--disable-version-check", "--include", rel, "--exclude", "node_modules", "--json", "--quiet", root]);
+  if ("failure" in run) return failed({}, semgrepVersion, "semgrep-run-incomplete", run.failure);
   const { result, failure } = parseEnvelope(run.out);
-  if (failure) return { result: {}, ruleIds: new Set(), failure };
-  const ruleIds = new Set(result.time?.rules ?? []);
+  if (failure) return failed({}, semgrepVersion, "envelope-unparseable", failure);
   const pathError = (result.errors ?? []).find((e) => e.path === absFile);
-  if (pathError) return { result, ruleIds, failure: `semgrep could not scan the file: ${pathError.message ?? pathError.type ?? "unknown error"}` };
+  if (pathError) return failed(result, semgrepVersion, "file-unparseable", `semgrep could not scan the file: ${pathError.message ?? pathError.type ?? "unknown error"}`);
   if (!(result.paths?.scanned ?? []).includes(absFile)) {
-    return { result, ruleIds, failure: `semgrep did not scan ${rel} under ${root} (ignored by .gitignore/.semgrepignore, or an unrecognised extension)` };
+    return failed(result, semgrepVersion, "file-not-scanned", `semgrep did not scan ${rel} under ${root} (ignored by .gitignore/.semgrepignore, or an unrecognised extension)`);
   }
-  return { result, ruleIds };
+  return { result, snapshotRuleIds, semgrepVersion };
 }
 
 // Same disclosure contract as DEP-OSV-00/SEC-TH-GH-00/SEC-BUNDLE-00: a visible not-assessed row,

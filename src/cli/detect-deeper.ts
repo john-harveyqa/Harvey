@@ -71,11 +71,25 @@ const NO_POLICY_TABLES_QUERY = `
     )
 `;
 
-const GRANTS_QUERY = `
-  select grantee, privilege_type as privilege
-  from information_schema.role_table_grants
-  where table_schema = $1 and table_name = $2
-    and grantee in ('anon', 'authenticated', 'service_role')
+// Effective privileges (PUBLIC and inherited grants included, which role_table_grants omits),
+// gated on schema USAGE, plus the attributes that decide whether RLS binds the role at all (#1308).
+const AUTHORITY_QUERY = `
+  select r.rolname as role, r.rolsuper as superuser, r.rolbypassrls as bypass_rls,
+    pg_has_role(r.oid, c.relowner, 'USAGE') as owner_access, c.relforcerowsecurity as forced,
+    has_schema_privilege(r.oid, c.relnamespace, 'USAGE') as schema_usage,
+    array_remove(array[
+      case when has_table_privilege(r.oid, c.oid, 'SELECT') then 'SELECT' end,
+      case when has_table_privilege(r.oid, c.oid, 'INSERT') then 'INSERT' end,
+      case when has_table_privilege(r.oid, c.oid, 'UPDATE') then 'UPDATE' end,
+      case when has_table_privilege(r.oid, c.oid, 'DELETE') then 'DELETE' end,
+      case when has_table_privilege(r.oid, c.oid, 'TRUNCATE') then 'TRUNCATE' end,
+      case when has_table_privilege(r.oid, c.oid, 'REFERENCES') then 'REFERENCES' end
+    ], null) as privileges
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+  cross join pg_roles r
+  where n.nspname = $1 and c.relname = $2
+    and r.rolname in ('anon', 'authenticated', 'service_role')
 `;
 
 const POLICIES_QUERY = `
@@ -117,12 +131,23 @@ async function fetchNoPolicyTables(sql: Sql, queriedTables: Set<string>): Promis
   const tables = await sql.unsafe<{ schema: string; table: string }>(NO_POLICY_TABLES_QUERY);
   const result: NoPolicyTable[] = [];
   for (const t of tables) {
-    const grants = await sql.unsafe<{ grantee: string; privilege: string }>(GRANTS_QUERY, [t.schema, t.table]);
+    const roles = await sql.unsafe<{
+      role: string;
+      superuser: boolean;
+      bypass_rls: boolean;
+      owner_access: boolean;
+      forced: boolean;
+      schema_usage: boolean;
+      privileges: string[];
+    }>(AUTHORITY_QUERY, [t.schema, t.table]);
     result.push({
       schema: t.schema,
       table: t.table,
-      grants,
+      // A table privilege is exercisable only alongside schema USAGE.
+      grants: roles.filter((r) => r.schema_usage).flatMap((r) => r.privileges.map((privilege) => ({ grantee: r.role, privilege }))),
       queriedByClientCode: queriedTables.has(`${t.schema}.${t.table}`),
+      forced: roles[0]?.forced,
+      authority: roles.map((r) => ({ role: r.role, superuser: r.superuser, bypassRls: r.bypass_rls, ownerAccess: r.owner_access })),
     });
   }
   return result;

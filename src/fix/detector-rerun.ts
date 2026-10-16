@@ -15,9 +15,11 @@
 //     the file was unreadable, the source did not parse, or (registry-pack only) the network fetch
 //     failed": only the first is a clean detector.
 
-import { existsSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Finding } from "../findings.js";
+import { loadValidatedSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import type { SourceInput } from "../detectors/common.js";
 import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
@@ -25,9 +27,9 @@ import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { detectPerfCodeFindings } from "../detectors/perf-code.js";
 import { detectSlopFindings } from "../detectors/slop.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
-import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistryPacksOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
+import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistrySnapshotOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
 import { fileOfLocation } from "./produce-plan.js";
-import type { DetectorRun } from "./verify.js";
+import type { DetectorRun, RegistryReplayReceipt, RegistryReplaySide, RegistryReplaySideStatus } from "./verify.js";
 
 // Each AST engine owns a taxonomy family and knows how to run itself over a source set. The runners
 // take a target dir only to derive framework/orm context — the sources are always passed in, so the
@@ -110,37 +112,111 @@ async function rerunSemgrep(finding: Finding, ruleId: string, targetDir: string)
   };
 }
 
-// #1368: replay a registry-pack rule against the finding's own file in the fixed worktree. Unlike
-// harvey-* rules, a registry rule's taxonomy IS its check_id verbatim (no config-path prefix — the
-// pack is fetched by name, not loaded from a local dir), so the match is exact, not by suffix.
-// Requires network (runRegistryPacksOnFile fetches the same six packs every real scan does); offline
-// or with semgrep absent, this is notRun — never given a false clean. Returns undefined when the
-// taxonomy's SHAPE looked like a registry rule but the live run's own rule-id list (--time) doesn't
-// contain it: this run did not identify it as a registry rule at all (renamed upstream, invented, or
-// coincidentally shaped), so the caller falls back to the generic "no resolver" notRun rather than
-// reporting a registry-specific reason for a taxonomy that may not be one.
-async function rerunRegistryPack(finding: Finding, targetDir: string): Promise<DetectorRun | undefined> {
-  const notRun = (reason: string): DetectorRun => ({ detectorId: finding.taxonomy, fired: false, output: "", notRun: reason });
-  const file = fileOfLocation(finding.location);
-  const abs = isAbsolute(file) ? file : join(targetDir, file);
-  if (!existsSync(abs)) return notRun(`registry-pack rule ${finding.taxonomy} could not be re-run: ${file} does not exist under ${targetDir}`);
+// #1365: a registry rule is fetched by name, and an unchanged rule id does not prove unchanged rule
+// bytes. A no-hit after-state is attributable to the fix only when BOTH states run the same rule
+// bytes on the same semgrep: the original scan's validated snapshot, replayed on the pre-fix baseline
+// (where it must reproduce the finding) and on the fixed tree. Without that binding the replay is
+// notRun, never a live-fetch clean. `unavailable` carries why a supplied snapshot was not admitted.
+export type RegistryReplay =
+  | { snapshot: ValidatedSemgrepRegistryInput; baselineDir: string }
+  | { unavailable: string };
 
-  const { result, ruleIds, failure } = await runRegistryPacksOnFile(abs, targetDir);
-  if (failure !== undefined) {
-    return notRun(
-      `registry-pack rule ${finding.taxonomy} could not be re-run: ${failure} (a registry-pack replay needs a live semgrep run — the same network fetch every real scan performs)`,
-    );
+interface RerunOptions {
+  registry?: RegistryReplay;
+}
+
+// #1365: registry-pack findings are re-verified only against the ORIGINAL scan's rule-pack bytes
+// (the snapshot run-audit/quick-scan were given via --semgrep-registry-dir/--semgrep-registry-identity)
+// replayed on the pre-fix --baseline checkout and on --target alike. Every way the binding can fail
+// becomes a stated reason on each registry row, never a live-fetch verdict.
+export function registryReplayFromFlags(dir: string | undefined, identity: string | undefined, baseline: string | undefined): RegistryReplay | undefined {
+  if (dir === undefined && identity === undefined && baseline === undefined) return undefined;
+  if (!dir || !identity || !baseline) {
+    return { unavailable: "registry-rule verification needs --semgrep-registry-dir, --semgrep-registry-identity and --baseline together; only some were supplied" };
   }
-  if (!ruleIds.has(finding.taxonomy)) return undefined;
+  let snapshot: ValidatedSemgrepRegistryInput;
+  try {
+    snapshot = loadValidatedSemgrepRegistryInput(dir);
+  } catch (error) {
+    return { unavailable: `the supplied Semgrep rule-pack snapshot could not be admitted: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (snapshot.identity !== identity) {
+    return { unavailable: `the supplied Semgrep rule-pack snapshot is sha256:${snapshot.identity}, not the recorded sha256:${identity}` };
+  }
+  return { snapshot, baselineDir: resolve(baseline) };
+}
 
-  const hits = (result.results ?? []).filter((r) => r.check_id === finding.taxonomy);
-  return {
-    detectorId: finding.taxonomy,
-    fired: hits.length > 0,
-    output: hits.length
-      ? `${finding.taxonomy} still firing at ${hits.map((h) => `${file}${h.start?.line ? `:${h.start.line}` : ""}`).join(", ")}`
-      : `${finding.taxonomy} clean at ${file}`,
-  };
+const lineOf = (h: { start?: { line?: number } }): number | undefined => h.start?.line;
+
+// Every replayed side yields a side record — a failed one included — so a failure is kept as a
+// receipt (status, semgrep's message, its native envelope, the file digest), never only as prose.
+async function replaySide(abs: string, root: string, configs: readonly string[], ruleId: string, label: string): Promise<{ side: RegistryReplaySide; failure?: string; version: string }> {
+  const run = await runRegistrySnapshotOnFile(abs, root, configs);
+  const hits = (run.result.results ?? []).filter((r) => r.check_id === ruleId || r.check_id.endsWith(`.${ruleId}`));
+  const side = (status: RegistryReplaySideStatus, failure?: string): RegistryReplaySide => ({
+    file: relative(root, abs),
+    sha256: createHash("sha256").update(readFileSync(abs)).digest("hex"),
+    status,
+    ...(failure !== undefined ? { failure } : {}),
+    hitLines: hits.map((h) => lineOf(h) ?? 0),
+    native: run.result,
+  });
+  if (run.failure !== undefined) {
+    return { failure: `${label}: ${run.failure}`, version: run.semgrepVersion, side: side(run.failureKind ?? "semgrep-run-incomplete", run.failure) };
+  }
+  if (!run.snapshotRuleIds.has(ruleId)) {
+    const failure = `the original rule-pack snapshot does not define ${ruleId}`;
+    return { failure, version: run.semgrepVersion, side: side("rule-not-in-snapshot", failure) };
+  }
+  return { version: run.semgrepVersion, side: side("scanned") };
+}
+
+async function rerunRegistryPack(finding: Finding, targetDir: string, replay: RegistryReplay | undefined): Promise<DetectorRun> {
+  const notRun = (reason: string, receipt?: RegistryReplayReceipt): DetectorRun =>
+    ({ detectorId: finding.taxonomy, fired: false, output: "", notRun: `registry-pack rule ${finding.taxonomy} could not be re-verified: ${reason}`, ...(receipt ? { receipt } : {}) });
+  if (replay === undefined) {
+    return notRun("the original scan's Semgrep rule-pack snapshot and a pre-fix baseline were not supplied. A live p/* fetch may not be the rule bytes that produced this finding, so a no-hit could reflect an upstream rule change rather than the fix");
+  }
+  if ("unavailable" in replay) return notRun(replay.unavailable);
+  const file = fileOfLocation(finding.location);
+  if (isAbsolute(file)) return notRun(`${file} is not a target-relative location`);
+  const after = join(targetDir, file);
+  const before = join(replay.baselineDir, file);
+  if (!existsSync(after)) return notRun(`${file} does not exist under ${targetDir}`);
+  if (!existsSync(before)) return notRun(`${file} does not exist in the pre-fix baseline ${replay.baselineDir}`);
+
+  let execution: { files: readonly string[]; cleanup: () => void };
+  try {
+    execution = materializeSemgrepRegistryExecution(replay.snapshot);
+  } catch (error) {
+    return notRun(`the original rule-pack snapshot failed validation: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const [b, a] = await Promise.all([
+      replaySide(before, replay.baselineDir, execution.files, finding.taxonomy, "pre-fix baseline"),
+      replaySide(after, targetDir, execution.files, finding.taxonomy, "fixed tree"),
+    ]);
+    const semgrepVersion = b.version !== "unknown" ? b.version : a.version;
+    const receipt: RegistryReplayReceipt = { snapshotIdentity: replay.snapshot.identity, semgrepVersion, before: b.side, after: a.side };
+    if (b.failure !== undefined) return notRun(b.failure, receipt);
+    if (a.failure !== undefined) return notRun(a.failure, receipt);
+    if (b.version !== a.version) return notRun(`semgrep changed between the two sides (${b.version} vs ${a.version})`, receipt);
+    if (b.side.hitLines.length === 0) {
+      return notRun(`the original rule-pack snapshot (sha256:${replay.snapshot.identity}) does not reproduce the finding on the pre-fix baseline ${file}, so its rule bytes are not shown to be the ones that produced it`, receipt);
+    }
+    const where = (lines: number[]) => lines.map((l) => `${file}${l ? `:${l}` : ""}`).join(", ");
+    const bound = `rule bytes sha256:${replay.snapshot.identity}, ${a.version}; before fired at ${where(b.side.hitLines)}`;
+    return {
+      detectorId: finding.taxonomy,
+      fired: a.side.hitLines.length > 0,
+      output: a.side.hitLines.length
+        ? `${finding.taxonomy} still firing at ${where(a.side.hitLines)} (${bound})`
+        : `${finding.taxonomy} clean at ${file} (${bound})`,
+      receipt,
+    };
+  } finally {
+    execution.cleanup();
+  }
 }
 
 // §2.4: the before-state goes verbatim into the PR body — it is the finding the scan already produced,
@@ -153,7 +229,7 @@ export function detectorBefore(finding: Finding): DetectorRun {
 // own file. `sources` lets a caller that already walked the tree avoid a second read; absent, the tree
 // is loaded here (product-code detectors, so test/story/fixture files are excluded — matching
 // src/cli/static-detect.ts). A taxonomy with no resolver is reported notRun, not clean.
-export async function rerunDetector(finding: Finding, targetDir: string, sources?: SourceInput[]): Promise<DetectorRun> {
+export async function rerunDetector(finding: Finding, targetDir: string, sources?: SourceInput[], options: RerunOptions = {}): Promise<DetectorRun> {
   const noResolver = (): DetectorRun => ({
     detectorId: finding.taxonomy,
     fired: false,
@@ -165,10 +241,7 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
   if (!engine) {
     const ruleId = harveyRuleOf(finding.taxonomy);
     if (ruleId !== undefined) return rerunSemgrep(finding, ruleId, targetDir);
-    if (looksLikeRegistryRule(finding.taxonomy)) {
-      const registryRun = await rerunRegistryPack(finding, targetDir);
-      if (registryRun !== undefined) return registryRun;
-    }
+    if (looksLikeRegistryRule(finding.taxonomy)) return rerunRegistryPack(finding, targetDir, options.registry);
     return noResolver();
   }
   const file = fileOfLocation(finding.location);

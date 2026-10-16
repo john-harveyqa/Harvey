@@ -33,9 +33,12 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
 import { runFixAcceptance } from "./acceptance.js";
+import type { ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
+import type { SemgrepPackReceipt } from "../corpus-mechanical-readiness.js";
 import { rerunDetector, resolvesToDetector } from "./detector-rerun.js";
 import { executeFixDiff } from "./execute.js";
 import { CALIBRATION_ROOT, capturePatch, disposeCorpus, materialize, readCalibration, type MaterializedCorpus } from "./materialize-calibration.js";
@@ -218,9 +221,15 @@ describe.skipIf(!SEMGREP_PRESENT)("fix §8 acceptance — the FULL gate for the 
 // harvey-open-url-sink rule that fixture is documented against — two real rules, same location.
 const REGISTRY_FILE = "components/LocationNav.jsx";
 const REGISTRY_RULE = "javascript.browser.security.open-redirect.js-open-redirect";
+// #1365: the replay runs the recorded snapshot, never a live p/* fetch.
+const RECEIPT_PATH = fileURLToPath(new URL("../scan/__fixtures__/dry-run-semgrep-registry-receipt.json", import.meta.url));
+const registrySnapshot = (): ValidatedSemgrepRegistryInput => {
+  const receipt = JSON.parse(readFileSync(RECEIPT_PATH, "utf8")) as SemgrepPackReceipt;
+  return { source: { kind: "receipt-carrier", path: RECEIPT_PATH, sha256: "0".repeat(64) }, directory: RECEIPT_PATH, identity: receipt.aggregateSha256, files: [], receipt };
+};
 
 describe.skipIf(!SEMGREP_PRESENT)("fix §8 acceptance — the FULL gate for a semgrep REGISTRY-pack class (#1368)", async () => {
-  it("reaches GREEN: the registry pack replays live and the rule stops firing after the fix", async () => {
+  it("reaches GREEN: the recorded registry rule bytes replay on both sides and the rule stops firing after the fix (#1365)", async () => {
     const src = readCalibration(REGISTRY_FILE);
     const fixed = src.replace(
       'window.location = params.get("to");',
@@ -228,25 +237,25 @@ describe.skipIf(!SEMGREP_PRESENT)("fix §8 acceptance — the FULL gate for a se
     );
     expect(fixed).not.toEqual(src);
     const finding = m5Finding({ id: "CAL-REG", taxonomy: REGISTRY_RULE, location: `${REGISTRY_FILE}:10` });
-    const r = await runFixAcceptance(finding, { file: REGISTRY_FILE, original: src, fixed }, { allowlist: ["components/**"] });
+    const r = await runFixAcceptance(finding, { file: REGISTRY_FILE, original: src, fixed }, { allowlist: ["components/**"], registry: registrySnapshot() });
     expect(r.execution.outcome).toBe("diff-verified");
     expect(r.execution.railViolations).toEqual([]);
-    expect(r.detectorAfter.notRun).toBeUndefined(); // the rule really re-ran — LIVE, over the network
+    expect(r.detectorAfter.notRun).toBeUndefined(); // the original rule bytes really re-ran on both sides (#1365)
     expect(r.detectorAfter.fired).toBe(false);
     expect(r.green).toBe(true);
     expect(resolvesToDetector(REGISTRY_RULE)).toBe(true);
-  }, SEMGREP_TIMEOUT_MS);
+  }, 4 * SEMGREP_TIMEOUT_MS);
 
-  it("does NOT go green on a cosmetic edit that leaves the sink in place — the gate follows the live rule, not the diff", async () => {
+  it("does NOT go green on a cosmetic edit that leaves the sink in place — the gate follows the rule, not the diff", async () => {
     const src = readCalibration(REGISTRY_FILE);
     const noop = src.replace("export default function LocationNav() {", "export default function LocationNav() { // touched");
     expect(noop).not.toEqual(src);
     const finding = m5Finding({ id: "CAL-REG-NOOP", taxonomy: REGISTRY_RULE, location: `${REGISTRY_FILE}:10` });
-    const r = await runFixAcceptance(finding, { file: REGISTRY_FILE, original: src, fixed: noop }, { allowlist: ["components/**"] });
+    const r = await runFixAcceptance(finding, { file: REGISTRY_FILE, original: src, fixed: noop }, { allowlist: ["components/**"], registry: registrySnapshot() });
     expect(r.detectorAfter.notRun).toBeUndefined();
     expect(r.detectorAfter.fired).toBe(true);
     expect(r.green).toBe(false);
-  }, SEMGREP_TIMEOUT_MS);
+  }, 4 * SEMGREP_TIMEOUT_MS);
 });
 
 // #1021: §8 classes 1, 2 and 5 (D-091 #7 zero-row update, #3 unchecked mutation, #8 void-prefixed

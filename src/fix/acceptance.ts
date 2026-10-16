@@ -20,6 +20,7 @@
 // TOUCHES: src/fix/acceptance.ts src/fix/interactive.ts
 
 import type { Finding } from "../findings.js";
+import type { ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import { detectorBefore, rerunDetector } from "./detector-rerun.js";
 import { executeFixDiff, type FixExecution } from "./execute.js";
 import { capturePatch, disposeCorpus, materialize } from "./materialize-calibration.js";
@@ -51,7 +52,7 @@ const CLIENT_CHECKS_OUT_OF_SCOPE =
 export async function runFixAcceptance(
   finding: Finding,
   planted: PlantedClass,
-  opts: { allowlist: string[]; diffCap?: DiffCap },
+  opts: { allowlist: string[]; diffCap?: DiffCap; registry?: ValidatedSemgrepRegistryInput },
 ): Promise<AcceptanceResult> {
   const baseline = materialize({ [planted.file]: planted.original });
   const fixedRepo = materialize({ [planted.file]: planted.fixed });
@@ -63,7 +64,7 @@ export async function runFixAcceptance(
       allowlist: opts.allowlist,
       diffCap: opts.diffCap,
     });
-    const after = await rerunDetector(finding, fixedRepo.dir);
+    const after = await rerunDetector(finding, fixedRepo.dir, undefined, opts.registry ? { registry: { snapshot: opts.registry, baselineDir: baseline.dir } } : {});
     const green = execution.outcome === "diff-verified" && detectorHalfClean(after);
     return { findingId: finding.id, execution, detectorBefore: detectorBefore(finding), detectorAfter: after, green, clientChecksScope: CLIENT_CHECKS_OUT_OF_SCOPE };
   } finally {

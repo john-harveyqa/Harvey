@@ -3,7 +3,11 @@
 //
 //   pnpm exec tsx src/cli/fix-verify.ts <findings.json> --target <client-checkout> \
 //     [--prior <prior fix-verify.json>] [--out <file>] [--engagement <label>] \
-//     [--tracker github|gitlab|jira|linear|azure] [--paid] [--confirm]
+//     [--tracker github|gitlab|jira|linear|azure] [--paid] [--confirm] \
+//     [--semgrep-registry-dir <snapshot> --semgrep-registry-identity <sha256> --baseline <pre-fix-checkout>]
+//
+// The three registry flags (#1365) bind `p/*` registry-rule findings to the rule bytes that produced
+// them; without all three those rows are `unverifiable`, never resolved by a live rule fetch.
 //
 // Scope: ONLY the engagement's delivered findings — the gate re-runs the detectors that produced
 // them and never scans beyond what was already reported. Read-only against the target checkout;
@@ -31,6 +35,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateFindings, type FindingsDocument } from "../findings.js";
 import { runGate, type GateReport } from "../fix/gate.js";
+import { registryReplayFromFlags } from "../fix/detector-rerun.js";
 import { trackerFromEnv } from "../trackers/from-env.js";
 import { JiraTracker } from "../trackers/jira.js";
 import { LinearTracker } from "../trackers/linear.js";
@@ -85,7 +90,7 @@ export function writebackGate(isAdditionalRescan: boolean, paid: boolean, action
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const VALUE_FLAGS = new Set(["--target", "--prior", "--out", "--engagement", "--tracker"]);
+  const VALUE_FLAGS = new Set(["--target", "--prior", "--out", "--engagement", "--tracker", "--semgrep-registry-dir", "--semgrep-registry-identity", "--baseline"]);
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i] as string;
@@ -96,7 +101,7 @@ async function main(): Promise<void> {
   const targetArg = flag(args, "--target");
   if (!findingsPath || !targetArg) {
     throw new Error(
-      "usage: fix-verify <findings.json> --target <client-checkout> [--prior <fix-verify.json>] [--out <file>] [--engagement <label>] [--tracker github|gitlab|jira|linear|azure] [--paid] [--confirm]",
+      "usage: fix-verify <findings.json> --target <client-checkout> [--prior <fix-verify.json>] [--out <file>] [--engagement <label>] [--tracker github|gitlab|jira|linear|azure] [--paid] [--confirm] [--semgrep-registry-dir <snapshot> --semgrep-registry-identity <sha256> --baseline <pre-fix-checkout>]",
     );
   }
 
@@ -119,7 +124,8 @@ async function main(): Promise<void> {
   const isAdditionalRescan = prior !== undefined;
   const paid = args.includes("--paid");
 
-  const report = await runGate(doc.findings, targetDir, { engagement: flag(args, "--engagement"), prior });
+  const registry = registryReplayFromFlags(flag(args, "--semgrep-registry-dir"), flag(args, "--semgrep-registry-identity"), flag(args, "--baseline"));
+  const report = await runGate(doc.findings, targetDir, { engagement: flag(args, "--engagement"), prior, registry });
   writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`);
 
   const c = report.counts;

@@ -77,14 +77,33 @@ describe("runGate — a fix is not closed until the re-audit stops detecting it"
     expect(plan[0]?.reason).toContain("never closed on faith");
   });
 
-  // #1368: a registry-pack rule (`p/*`) IS now a resolvable taxonomy (rerunDetector attempts a live
-  // semgrep replay, src/scan/semgrep.ts's runRegistryPacksOnFile) — but that resolver still checks
-  // the finding's own file exists BEFORE ever shelling out, exactly like the harvey-* path above, so
-  // this stays unverifiable-not-resolved with no live call and no network dependency in this test.
-  it("a registry-pack finding whose file is gone from the checkout is unverifiable, NOT resolved, with no live semgrep call", async () => {
+  // #1365: a registry-pack rule (`p/*`) is re-verified only against the original scan's rule bytes.
+  // The shipping gate with no snapshot binding must not fall back to a live fetch: unverifiable,
+  // its ticket untouched. With a binding, a missing file is still checked before any semgrep run.
+  it("a registry-pack finding with no original rule-pack snapshot is unverifiable, NOT resolved", async () => {
     const dir = scratch(PLANTED, planted);
     const f = finding({ taxonomy: "javascript.browser.security.open-redirect.js-open-redirect", location: "pages/api/redirect.js:9" });
     const report = await runGate([f], dir);
+    expect(report.results[0]?.status).toBe("unverifiable");
+    expect(report.results[0]?.detail).toContain("were not supplied");
+    expect(planWriteback(report)[0]?.intent).toBe("none");
+  });
+
+  it("carries a registry replay's two-sided receipt onto the gate result (#1365)", async () => {
+    const dir = scratch(PLANTED, planted);
+    const side = { file: "components/Nav.jsx", sha256: "a".repeat(64), status: "scanned" as const, native: { results: [], errors: [] } };
+    const receipt = { snapshotIdentity: "b".repeat(64), semgrepVersion: "1.164.0", before: { ...side, hitLines: [10] }, after: { ...side, hitLines: [] } };
+    const report = await runGate([finding({ taxonomy: "javascript.browser.security.open-redirect.js-open-redirect" })], dir, {
+      rerun: () => ({ detectorId: "x", fired: false, output: "clean", receipt }),
+    });
+    expect(report.results[0]?.status).toBe("resolved");
+    expect(report.results[0]?.receipt).toEqual(receipt);
+  });
+
+  it("a registry-pack finding whose file is gone from the checkout is unverifiable, NOT resolved, with no semgrep call", async () => {
+    const dir = scratch(PLANTED, planted);
+    const f = finding({ taxonomy: "javascript.browser.security.open-redirect.js-open-redirect", location: "components/Gone.jsx:9" });
+    const report = await runGate([f], dir, { registry: { snapshot: {} as never, baselineDir: dir } });
     expect(report.results[0]?.status).toBe("unverifiable");
     expect(report.results[0]?.detail).toContain("does not exist");
     expect(planWriteback(report)[0]?.intent).toBe("none");

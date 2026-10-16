@@ -4,6 +4,7 @@
 // hermetic (no external binary). detectorBefore fires; after the mechanical fix (drop the unused
 // param) the scoped re-run is clean.
 
+import { createHash } from "node:crypto";
 import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -14,6 +15,9 @@ import type { Finding } from "../findings.js";
 // computeGreen with an empty clientChecks would be asserting a green nothing earned.
 import { detectorHalfClean } from "./verify.js";
 import { detectorBefore, rerunDetector, resolvesToDetector } from "./detector-rerun.js";
+import type { ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
+import type { SemgrepPackReceipt } from "../corpus-mechanical-readiness.js";
+import { REGISTRY_PACKS, registryPackIdentity } from "../scan/semgrep.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const PLANTED = "app/api/ar-cors-reflected-safe/route.ts";
@@ -120,6 +124,8 @@ const SEMGREP_PRESENT = hasBinary("semgrep");
 // Each semgrep invocation loads the whole rule directory and takes seconds, comfortably over
 // vitest's 5s default when the full suite runs in parallel.
 const SEMGREP_TIMEOUT_MS = 30_000;
+// #1365: a registry replay runs all six recorded packs on BOTH the baseline and the fixed tree.
+const REGISTRY_TIMEOUT_MS = 120_000;
 
 const REDIRECT = "pages/api/redirect.js";
 const VERBOSE = "pages/api/verbose.js";
@@ -212,62 +218,117 @@ describe.skipIf(!SEMGREP_PRESENT)("rerunDetector — the semgrep resolver (#1012
   }, SEMGREP_TIMEOUT_MS);
 });
 
-// #1368 — the registry-pack resolver. #1012's comment claimed a registry rule was "deliberately not
-// resolvable" because replaying it needs a network fetch; that reason was wider than what was tried
-// (MEASURED 2026-07-30: the same fetch every real engagement scan already performs resolves in
-// 1-2s). Proven here against a REAL registry rule and a REAL planted fixture — unlike the harvey-*
-// block above, no calibration file exists yet for an in-scope §8 class this specific rule catches, so
-// this uses javascript.browser.security.open-redirect.js-open-redirect, which genuinely fires on the
-// existing P-XSS-DANGEROUS-URL planting (components/LocationNav.jsx) per a live six-pack scan.
+// #1368 gave registry-pack rules a resolver; #1365 binds it to the ORIGINAL scan's rule bytes. The
+// replay runs the recorded snapshot (here the committed dry-run receipt, a real six-pack snapshot)
+// on the pre-fix baseline, where it must reproduce the finding, and on the fixed tree. Proven against
+// a REAL registry rule and a REAL planted fixture: javascript.browser.security.open-redirect.js-open-redirect
+// fires on the existing P-XSS-DANGEROUS-URL planting (components/LocationNav.jsx).
 const LOCATION_NAV = "components/LocationNav.jsx";
 const REGISTRY_RULE = "javascript.browser.security.open-redirect.js-open-redirect";
+const RECEIPT_PATH = join(REPO_ROOT, "src/scan/__fixtures__/dry-run-semgrep-registry-receipt.json");
 const locationNavFinding = (o: Partial<Finding> = {}): Finding =>
   finding({
     id: "F-registry", title: "Open redirect via window.location", taxonomy: REGISTRY_RULE, location: `${LOCATION_NAV}:10`,
     category: "Next.js/web footgun", confidence: "Review", evidence: "window.location = params.get(\"to\") with no host allowlist", ...o,
   });
 
-describe.skipIf(!SEMGREP_PRESENT)("rerunDetector — the registry-pack resolver (#1368), against targets/calibration", async () => {
-  const locationNavSrc = readFileSync(join(REPO_ROOT, "targets/calibration", LOCATION_NAV), "utf8");
+// An "upstream" edit of the one rule: same id, different bytes, no longer matching this sink.
+function mutatedSnapshot(original: ValidatedSemgrepRegistryInput): ValidatedSemgrepRegistryInput {
+  const receipt = structuredClone(original.receipt);
+  // The same rule id is carried by more than one pack; an upstream edit changes every copy.
+  for (const file of receipt.files) {
+    const pack = Buffer.from(file.bodyBase64, "base64").toString("utf8");
+    const start = pack.indexOf(`id: ${REGISTRY_RULE}`);
+    if (start < 0) continue;
+    const end = pack.indexOf("\n- id:", start);
+    const body = pack.slice(0, start) + pack.slice(start, end < 0 ? undefined : end).replaceAll("URLSearchParams", "NeverMatchingParams") + (end < 0 ? "" : pack.slice(end));
+    file.bodyBase64 = Buffer.from(body).toString("base64");
+    file.bytes = Buffer.byteLength(body);
+    file.sha256 = createHash("sha256").update(body).digest("hex");
+  }
+  receipt.aggregateSha256 = registryPackIdentity(receipt.files.map((f, i) => ({ pack: REGISTRY_PACKS[i]!, body: Buffer.from(f.bodyBase64, "base64").toString("utf8") })));
+  return { ...original, identity: receipt.aggregateSha256, receipt };
+}
 
-  it("the taxonomy now resolves (shape-only — existence is confirmed live, not offline)", async () => {
+describe.skipIf(!SEMGREP_PRESENT)("rerunDetector — registry-pack replay bound to the original rule bytes (#1368/#1365)", async () => {
+  const locationNavSrc = readFileSync(join(REPO_ROOT, "targets/calibration", LOCATION_NAV), "utf8");
+  // The replay itself re-checks the bytes (materializeSemgrepRegistryExecution) and fails loud if
+  // semgrep rejects them, so the semgrep-backed loader is not needed to admit the fixture here.
+  const receipt = JSON.parse(readFileSync(RECEIPT_PATH, "utf8")) as SemgrepPackReceipt;
+  const snapshot: ValidatedSemgrepRegistryInput = { source: { kind: "receipt-carrier", path: RECEIPT_PATH, sha256: "0".repeat(64) }, directory: dirname(RECEIPT_PATH), identity: receipt.aggregateSha256, files: [], receipt };
+  const bound = (baselineDir: string) => ({ registry: { snapshot, baselineDir } });
+  const fixedSrc = locationNavSrc.replace(
+    'window.location = params.get("to");',
+    'if (params.get("to") === "settings") window.location = "/settings";',
+  );
+
+  it("the taxonomy resolves (shape-only; existence is read from the snapshot's own YAML)", async () => {
     expect(resolvesToDetector(REGISTRY_RULE)).toBe(true);
   });
 
-  it("fires on the real planted class before the fix", async () => {
-    const run = await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, locationNavSrc));
-    expect(run.notRun).toBeUndefined();
-    expect(run.fired).toBe(true);
-    expect(run.output).toContain(`${REGISTRY_RULE} still firing`);
-  }, SEMGREP_TIMEOUT_MS);
-
-  it("is clean after the mechanical fix (no request-controlled value reaches window.location)", async () => {
-    const fixed = locationNavSrc.replace(
-      'window.location = params.get("to");',
-      'if (params.get("to") === "settings") window.location = "/settings";',
-    );
-    expect(fixed).not.toEqual(locationNavSrc);
-    const after = await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, fixed));
-    expect(after.notRun).toBeUndefined(); // the rule really re-ran
+  it("a real fix under unchanged rules is clean, with both sides and the rule bytes on the receipt", async () => {
+    expect(fixedSrc).not.toEqual(locationNavSrc);
+    const after = await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, fixedSrc), undefined, bound(scratch(LOCATION_NAV, locationNavSrc)));
+    expect(after.notRun).toBeUndefined();
     expect(after.fired).toBe(false);
     expect(detectorHalfClean(after)).toBe(true);
-  }, SEMGREP_TIMEOUT_MS);
+    expect(after.receipt?.snapshotIdentity).toBe(snapshot.identity);
+    expect(after.receipt?.before.hitLines.length).toBeGreaterThan(0);
+    expect(after.receipt?.after.hitLines).toEqual([]);
+    expect(after.receipt?.semgrepVersion).toMatch(/\d+\.\d+/);
+    // The native envelope semgrep printed for each side is kept — the hit with its own `extra`.
+    expect(after.receipt?.before).toMatchObject({ status: "scanned", native: { paths: { scanned: [expect.stringContaining(LOCATION_NAV)] } } });
+    const nativeHit = after.receipt?.before.native.results?.find((r) => r.check_id === REGISTRY_RULE || r.check_id.endsWith(`.${REGISTRY_RULE}`));
+    expect(nativeHit?.start?.line).toBe(after.receipt?.before.hitLines[0]);
+    expect(nativeHit?.extra).toEqual(expect.any(Object));
+    expect(after.receipt?.after).toMatchObject({ status: "scanned", native: { paths: { scanned: [expect.stringContaining(LOCATION_NAV)] } } });
+  }, REGISTRY_TIMEOUT_MS);
+
+  it("an upstream rule mutation with UNCHANGED target bytes never reads as resolved", async () => {
+    // What the live-fetch replay did: run the mutated rule on the unchanged file and score the no-hit.
+    const mutated = mutatedSnapshot(snapshot);
+    expect(mutated.identity).not.toBe(snapshot.identity);
+    const unchanged = await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, locationNavSrc), undefined, { registry: { snapshot: mutated, baselineDir: scratch(LOCATION_NAV, locationNavSrc) } });
+    expect(unchanged.notRun).toContain("does not reproduce the finding on the pre-fix baseline");
+    expect(detectorHalfClean(unchanged)).toBe(false);
+    // With the ORIGINAL bytes the same unchanged tree is still firing — persistent, not resolved.
+    const original = await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, locationNavSrc), undefined, bound(scratch(LOCATION_NAV, locationNavSrc)));
+    expect(original.notRun).toBeUndefined();
+    expect(original.fired).toBe(true);
+  }, REGISTRY_TIMEOUT_MS);
+
+  it("an unparseable BASELINE file is notRun and still leaves a receipt for the failed side", async () => {
+    const run = await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, locationNavSrc), undefined, bound(scratch(LOCATION_NAV, `${locationNavSrc}\nexport const broken = (\n`)));
+    expect(run.notRun).toContain("pre-fix baseline");
+    expect(detectorHalfClean(run)).toBe(false);
+    expect(run.receipt?.before).toMatchObject({ status: "file-unparseable", failure: expect.any(String) });
+    expect(run.receipt?.before.native.errors?.length).toBeGreaterThan(0);
+    expect(run.receipt?.after.status).toBe("scanned");
+  }, REGISTRY_TIMEOUT_MS);
 
   it("a cosmetic edit that leaves the bug in place still FIRES — the resolver is not an always-clean stub", async () => {
     const noop = locationNavSrc.replace("export default function LocationNav() {", "export default function LocationNav() { // touched");
     expect(noop).not.toEqual(locationNavSrc);
-    expect((await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, noop))).fired).toBe(true);
-  }, SEMGREP_TIMEOUT_MS);
+    expect((await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, noop), undefined, bound(scratch(LOCATION_NAV, locationNavSrc)))).fired).toBe(true);
+  }, REGISTRY_TIMEOUT_MS);
 
   it("scopes to the fixed file — the same rule firing elsewhere in the target does not keep the fix red", async () => {
-    const fixed = locationNavSrc.replace('window.location = params.get("to");', 'window.location = "/";');
-    const dir = scratch(LOCATION_NAV, fixed);
+    const dir = scratch(LOCATION_NAV, locationNavSrc.replace('window.location = params.get("to");', 'window.location = "/";'));
     mkdirSync(join(dir, "components/other"), { recursive: true });
     writeFileSync(join(dir, "components/other/Nav.jsx"), "export default function Nav() {\n  window.location = new URLSearchParams(window.location.search).get(\"to\");\n}\n");
-    const run = await rerunDetector(locationNavFinding(), dir);
+    const run = await rerunDetector(locationNavFinding(), dir, undefined, bound(scratch(LOCATION_NAV, locationNavSrc)));
     expect(run.notRun).toBeUndefined(); // the rule really re-ran, it wasn't skipped
     expect(run.fired).toBe(false);
-  }, SEMGREP_TIMEOUT_MS);
+  }, REGISTRY_TIMEOUT_MS);
+
+  it("an unparseable fixed file is notRun, carrying the baseline side it did measure", async () => {
+    const run = await rerunDetector(locationNavFinding(), scratch(LOCATION_NAV, `${locationNavSrc}\nexport const broken = (\n`), undefined, bound(scratch(LOCATION_NAV, locationNavSrc)));
+    expect(run.notRun).toContain("fixed tree");
+    expect(run.receipt?.before.hitLines.length).toBeGreaterThan(0);
+    expect(run.receipt?.after.status).toBe("file-unparseable");
+    expect(run.receipt?.after.native.errors?.length).toBeGreaterThan(0);
+    expect(detectorHalfClean(run)).toBe(false);
+  }, REGISTRY_TIMEOUT_MS);
 });
 
 describe("rerunDetector — the semgrep resolver never manufactures a clean detector (#1012/#1368)", async () => {

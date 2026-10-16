@@ -28,13 +28,14 @@ import type { SourceInput } from "../detectors/common.js";
 import { deliverFix, createClient } from "../fix/transport.js";
 import { MAX_ATTEMPTS_PER_TIER, initialTier, planningTriggers, runEscalation } from "../fix/escalation.js";
 import { emitFixPrompt, ingestFixDiff } from "../fix/interactive.js";
+import { registryReplayFromFlags } from "../fix/detector-rerun.js";
 import { intake, type EngagementManifest } from "../fix/pipeline.js";
 import { attachAll, type AttachInput } from "../fix/attach.js";
 import { producePlan } from "../fix/produce-plan.js";
 import { screenFinding, type EscalationTier } from "../fix/plan.js";
 
 const args = process.argv.slice(2);
-const VALUE_FLAGS = new Set(["--target", "--finding", "--apply-diff", "--out", "--base", "--findings-out"]);
+const VALUE_FLAGS = new Set(["--target", "--finding", "--apply-diff", "--out", "--base", "--findings-out", "--semgrep-registry-dir", "--semgrep-registry-identity"]);
 const positional: string[] = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i] as string;
@@ -66,7 +67,7 @@ const paid = has("--paid");
 const USAGE =
   "usage:\n" +
   "  emit:   pnpm exec tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <checkout> --finding <id> --interactive [--out <dir>]\n" +
-  "  ingest: pnpm exec tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <checkout> --finding <id> --apply-diff <diff> [--apply-diff <next-attempt>]… [--base <branch>] [--live] [--out <dir>] [--findings-out <file> --paid]";
+  "  ingest: pnpm exec tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <checkout> --finding <id> --apply-diff <diff> [--apply-diff <next-attempt>]… [--base <branch>] [--live] [--out <dir>] [--findings-out <file> --paid] [--semgrep-registry-dir <snapshot> --semgrep-registry-identity <sha256>]";
 
 if (!findingsPath || !manifestPath || !targetArg || !findingId || (!interactive && applyDiffPaths.length === 0)) {
   console.error(USAGE);
@@ -92,6 +93,8 @@ if (!result.baselineMatches) {
 }
 
 const targetDir = resolve(targetArg);
+// #1365: the pinned checkout IS the pre-fix baseline the registry snapshot is replayed against.
+const registry = registryReplayFromFlags(flag("--semgrep-registry-dir"), flag("--semgrep-registry-identity"), flag("--semgrep-registry-dir") === undefined && flag("--semgrep-registry-identity") === undefined ? undefined : targetDir);
 const auto = result.auto.find((e) => e.finding.id === findingId);
 if (!auto) {
   // Fail loud: say WHY this id can't take the automated interactive path, never a silent no-op.
@@ -168,6 +171,7 @@ const walk = await runEscalation(plan.tier, triggers, async (tier) => {
     allowlist: manifest.allowlist,
     diffCap: manifest.diffCap,
     attempts: next,
+    registry,
   });
   attempts.push({ tier, diffPath, green: result.green, reason: result.rejectReason, ingest: result });
   return result.green;
