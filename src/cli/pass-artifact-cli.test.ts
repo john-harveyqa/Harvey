@@ -256,7 +256,10 @@ describe("detect-deeper --findings-out → record-pass → M1 live (#1407, CLI v
   const stubHook = ["--import", join(REPO_ROOT, "src/cli/testing/stub-postgres-hook.mjs")];
   const stubEnv = (rows: Record<string, unknown[]>) => ({ SUPABASE_DB_URL: "postgres://stubbed", HARVEY_STUB_PG_ROWS: JSON.stringify(rows) });
   // Keyed on a distinctive fragment of each real query in src/cli/detect-deeper.ts.
-  const oneGrantFinding = { "t.rowsecurity": [{ schema: "public", table: "invoices" }], role_table_grants: [{ grantee: "anon", privilege: "SELECT" }] };
+  const oneGrantFinding = {
+    "t.rowsecurity": [{ schema: "public", table: "invoices" }],
+    "c.relforcerowsecurity": [{ role: "anon", superuser: false, bypass_rls: false, owner_access: false, forced: false, schema_usage: true, privileges: ["SELECT"] }],
+  };
 
   it("both CLIs run for real and the M1 live pass derives ran with the findings intact", async () => {
     mkdirSync(out, { recursive: true });

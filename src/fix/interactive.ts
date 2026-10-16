@@ -21,7 +21,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
-import { detectorBefore, rerunDetector } from "./detector-rerun.js";
+import { detectorBefore, rerunDetector, type RegistryReplay } from "./detector-rerun.js";
 import { executeFixDiff, type FixExecution } from "./execute.js";
 import { fileOfLocation } from "./produce-plan.js";
 import type { FixPlan } from "./plan.js";
@@ -115,6 +115,7 @@ interface IngestInput {
   // hardcoded `clientChecks: []`. Absent ⇒ detectRunner reads it off the target's own lockfile.
   runner?: string;
   attempts?: number; // which escalation attempt produced this diff — recorded in the evidence
+  registry?: RegistryReplay; // #1365: original registry rule bytes; absent ⇒ registry findings notRun
   /**
    * #1529: a baseline run is the most expensive thing in the pipeline and it is IDENTICAL for every
    * finding in one batch — same checkout, same pinned commit, same discovered command. Caching it
@@ -236,7 +237,7 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
     baselineCommit: input.baselineCommit,
     allowlist: input.allowlist,
     diffCap: input.diffCap,
-    detectorAfter: (worktree) => rerunDetector(input.finding, worktree),
+    detectorAfter: (worktree) => rerunDetector(input.finding, worktree, undefined, { registry: input.registry }),
     evidence: async (worktree, detectorAfter) => {
       linkNodeModules(input.targetDir, worktree);
       return buildVerificationEvidence(

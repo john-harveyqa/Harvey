@@ -18,19 +18,30 @@
 // That path is the same `execFile` error branch with a different message, and MEASURED
 // 2026-07-30 in #1368, forcing a real network failure through a dead proxy took 96s — an unusable
 // test time, which is why the ENOENT shape is the one exercised here.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
-import { rerunDetector } from "./detector-rerun.js";
+import type { ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
+import type { SemgrepPackReceipt } from "../corpus-mechanical-readiness.js";
+import { registryReplayFromFlags, rerunDetector } from "./detector-rerun.js";
 import { detectorHalfClean } from "./verify.js";
+
+// #1365: a test may script semgrep's stdout per invocation (keyed on its argv) to drive the replay's
+// receipt deterministically; unscripted, semgrep is absent (ENOENT), as #1546 requires.
+const fakeSemgrep = vi.hoisted(() => ({ respond: undefined as undefined | ((args: string[]) => string) }));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
     ...actual,
     execFile: vi.fn((bin: string, args: string[], opts: unknown, callback: (err: Error | null, stdout: string, stderr: string) => void) => {
+      if (bin === "semgrep" && fakeSemgrep.respond) {
+        const stdout = fakeSemgrep.respond(args);
+        queueMicrotask(() => callback(null, stdout, ""));
+        return {} as never;
+      }
       if (bin === "semgrep") {
         const err = new Error("spawn semgrep ENOENT") as NodeJS.ErrnoException;
         err.code = "ENOENT";
@@ -52,6 +63,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const created: string[] = [];
 afterEach(() => {
+  fakeSemgrep.respond = undefined;
   for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -74,6 +86,18 @@ const finding = (o: Partial<Finding>): Finding => ({
 // wrong branch would be asserting the right string for the wrong reason.
 const HARVEY_RULE = "harvey-open-redirect";
 const REGISTRY_RULE = "javascript.browser.security.open-redirect.js-open-redirect";
+const NAV = "components/LocationNav.jsx";
+const registryFinding = () => finding({ taxonomy: REGISTRY_RULE, confidence: "Review", location: `${NAV}:1` });
+const registryTree = () => scratch(NAV, 'export default () => { window.location = new URLSearchParams(location.search).get("to"); };\n');
+const RECEIPT_PATH = new URL("../scan/__fixtures__/dry-run-semgrep-registry-receipt.json", import.meta.url).pathname;
+
+// The committed dry-run receipt is a real, complete six-pack snapshot. It is wrapped without the
+// semgrep-backed loader (that loader shells out to semgrep, which this file fakes as absent).
+function recordedSnapshot(mutate?: (receipt: SemgrepPackReceipt) => void): ValidatedSemgrepRegistryInput {
+  const receipt = JSON.parse(readFileSync(RECEIPT_PATH, "utf8")) as SemgrepPackReceipt;
+  mutate?.(receipt);
+  return { source: { kind: "receipt-carrier", path: RECEIPT_PATH, sha256: "0".repeat(64) }, directory: dirname(RECEIPT_PATH), identity: receipt.aggregateSha256, files: [], receipt };
+}
 
 describe("rerunDetector is notRun, never clean, when semgrep is not runnable (#1546)", async () => {
   it("a harvey-* rule reports semgrep's absence rather than an unearned clean", async () => {
@@ -86,14 +110,16 @@ describe("rerunDetector is notRun, never clean, when semgrep is not runnable (#1
   });
 
   it("a registry-pack rule reports the REGISTRY-SPECIFIC reason, not just the shared failure", async () => {
-    const dir = scratch("components/LocationNav.jsx", 'export default () => { window.location = new URLSearchParams(location.search).get("to"); };\n');
-    const run = await rerunDetector(finding({ taxonomy: REGISTRY_RULE, confidence: "Review", location: "components/LocationNav.jsx:1" }), dir);
+    const run = await rerunDetector(registryFinding(), registryTree(), undefined, { registry: { snapshot: recordedSnapshot(), baselineDir: registryTree() } });
     expect(run.notRun).toContain("semgrep not found on PATH");
     // #1368's widened reason. Asserting only the shared "semgrep not found" half would pass with the
     // registry branch deleted, which is the coverage this file exists to add.
     expect(run.notRun).toContain("registry-pack rule");
     expect(run.notRun).toContain(REGISTRY_RULE);
     expect(detectorHalfClean(run)).toBe(false);
+    // #1365: the failed BASELINE side is a receipt, not only reason text.
+    expect(run.receipt?.before).toMatchObject({ file: NAV, status: "semgrep-run-incomplete", failure: expect.stringContaining("semgrep not found on PATH"), native: {} });
+    expect(run.receipt?.after.status).toBe("semgrep-run-incomplete");
   });
 
   it("NEGATIVE CONTROL: a detector that needs no binary still runs to a real verdict under the same mock", async () => {
@@ -103,5 +129,121 @@ describe("rerunDetector is notRun, never clean, when semgrep is not runnable (#1
     const run = await rerunDetector(finding({ taxonomy: "M5 — Unused parameter", location: "app/api/x/route.ts:1", severity: "Low" }), dir);
     expect(run.notRun).toBeUndefined();
     expect(run.fired).toBe(true);
+  });
+});
+
+// #1365: a registry-pack finding is re-verified only against the ORIGINAL scan's rule bytes, on both
+// the pre-fix baseline and the fixed tree. Every way that binding can be missing or broken is a
+// stated notRun — none of these ever reaches semgrep, so none can become a live-fetch clean.
+describe("registry-pack re-verification is bound to the original rule bytes (#1365)", () => {
+  it("is notRun, naming the missing binding, when no snapshot or baseline was supplied", async () => {
+    const run = await rerunDetector(registryFinding(), registryTree());
+    expect(run.notRun).toContain("were not supplied");
+    expect(run.notRun).toContain("upstream rule change");
+    expect(detectorHalfClean(run)).toBe(false);
+  });
+
+  it("carries the client-legible reason a supplied snapshot was refused", async () => {
+    const run = await rerunDetector(registryFinding(), registryTree(), undefined, { registry: { unavailable: "the supplied Semgrep rule-pack snapshot is sha256:aa, not the recorded sha256:bb" } });
+    expect(run.notRun).toContain("not the recorded sha256:bb");
+    expect(detectorHalfClean(run)).toBe(false);
+  });
+
+  it.each([
+    ["corrupt rule bytes", (r: SemgrepPackReceipt) => { r.files[0]!.bodyBase64 = Buffer.from("rules: []\n").toString("base64"); }],
+    ["a mismatched aggregate identity", (r: SemgrepPackReceipt) => { r.aggregateSha256 = "f".repeat(64); }],
+  ])("refuses a snapshot with %s before running anything", async (_label, mutate) => {
+    const run = await rerunDetector(registryFinding(), registryTree(), undefined, { registry: { snapshot: recordedSnapshot(mutate), baselineDir: registryTree() } });
+    expect(run.notRun).toContain("failed validation");
+    expect(detectorHalfClean(run)).toBe(false);
+  });
+
+  it("is notRun when the pre-fix baseline lacks the finding's file", async () => {
+    const run = await rerunDetector(registryFinding(), registryTree(), undefined, { registry: { snapshot: recordedSnapshot(), baselineDir: scratch("other.js", "") } });
+    expect(run.notRun).toContain("pre-fix baseline");
+    expect(detectorHalfClean(run)).toBe(false);
+  });
+});
+
+// #1365 criterion 2: both replayed sides keep semgrep's NATIVE result and their parse/failure status,
+// a failed baseline included. semgrep is scripted per scanning root, so the assertions read exactly
+// what "semgrep" printed — including fields (fingerprint, lines, is_ignored, spans) the typed
+// projection never names, which is what distinguishes a preserved envelope from a re-derived one.
+describe("registry replay receipt preserves each side's native semgrep result and status (#1365)", () => {
+  const hit = (abs: string) => ({
+    check_id: REGISTRY_RULE, path: abs, start: { line: 1, col: 24, offset: 23 }, end: { line: 1, col: 90, offset: 89 },
+    extra: { message: "open redirect", severity: "WARNING", lines: "window.location = new URLSearchParams(location.search).get(\"to\")", fingerprint: "requires login", is_ignored: false, metadata: { cwe: ["CWE-601"] } },
+  });
+  const envelope = (abs: string, o: Record<string, unknown>) => JSON.stringify({ version: "1.164.0", results: [], errors: [], paths: { scanned: [abs] }, skipped_rules: [], ...o });
+  function script(sides: Record<string, (abs: string) => string>): void {
+    fakeSemgrep.respond = (args) => {
+      if (args[0] === "--version") return "1.164.0\n";
+      const root = args.at(-1)!;
+      const abs = join(root, args[args.indexOf("--include") + 1]!);
+      return sides[root]!(abs);
+    };
+  }
+
+  it("records both sides' native envelopes verbatim on a resolved replay", async () => {
+    const baseline = registryTree();
+    const fixed = scratch(NAV, 'export default () => { window.location = "/"; };\n');
+    const outputs: Record<string, string> = {};
+    script({
+      [baseline]: (abs) => (outputs.before = envelope(abs, { results: [hit(abs)] })),
+      [fixed]: (abs) => (outputs.after = envelope(abs, {})),
+    });
+    const run = await rerunDetector(registryFinding(), fixed, undefined, { registry: { snapshot: recordedSnapshot(), baselineDir: baseline } });
+    expect(run.notRun).toBeUndefined();
+    expect(run.fired).toBe(false);
+    expect(run.receipt?.semgrepVersion).toBe("1.164.0");
+    expect(run.receipt?.before).toMatchObject({ file: NAV, status: "scanned", hitLines: [1] });
+    expect(run.receipt?.before.native).toEqual(JSON.parse(outputs.before!));
+    expect(run.receipt?.after).toMatchObject({ file: NAV, status: "scanned", hitLines: [] });
+    expect(run.receipt?.after.native).toEqual(JSON.parse(outputs.after!));
+    expect(run.receipt?.before.failure).toBeUndefined();
+  });
+
+  it("keeps a FAILED baseline side as a receipt — status, semgrep's message and its native errors", async () => {
+    const baseline = registryTree();
+    const fixed = scratch(NAV, 'export default () => { window.location = "/"; };\n');
+    const outputs: Record<string, string> = {};
+    script({
+      [baseline]: (abs) => (outputs.before = envelope(abs, {
+        paths: { scanned: [] },
+        errors: [{ code: 3, level: "warn", type: ["PartialParsing", [{ path: abs }]], message: "Syntax error at line 1: unexpected token", path: abs, spans: [{ file: abs, start: { line: 1, col: 5 } }] }],
+      })),
+      [fixed]: (abs) => (outputs.after = envelope(abs, {})),
+    });
+    const run = await rerunDetector(registryFinding(), fixed, undefined, { registry: { snapshot: recordedSnapshot(), baselineDir: baseline } });
+    expect(run.notRun).toContain("pre-fix baseline");
+    expect(detectorHalfClean(run)).toBe(false);
+    expect(run.receipt?.before).toMatchObject({ file: NAV, status: "file-unparseable", failure: expect.stringContaining("Syntax error at line 1"), hitLines: [] });
+    expect(run.receipt?.before.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(run.receipt?.before.native).toEqual(JSON.parse(outputs.before!));
+    expect(run.receipt?.after).toMatchObject({ status: "scanned", native: JSON.parse(outputs.after!) });
+  });
+
+  it("names an unparseable envelope as its own status, distinct from semgrep never completing", async () => {
+    const baseline = registryTree();
+    const fixed = scratch(NAV, 'export default () => { window.location = "/"; };\n');
+    script({ [baseline]: () => "<ERROR: missing output>", [fixed]: (abs) => envelope(abs, {}) });
+    const run = await rerunDetector(registryFinding(), fixed, undefined, { registry: { snapshot: recordedSnapshot(), baselineDir: baseline } });
+    expect(run.notRun).toContain("pre-fix baseline");
+    expect(run.receipt?.before).toMatchObject({ status: "envelope-unparseable", native: {} });
+  });
+});
+
+describe("registryReplayFromFlags turns every unusable binding into a stated reason (#1365)", () => {
+  it("leaves the binding absent when no registry flag was given", () => {
+    expect(registryReplayFromFlags(undefined, undefined, undefined)).toBeUndefined();
+  });
+
+  it("refuses a partial set of flags", () => {
+    expect(registryReplayFromFlags("/snapshot", undefined, "/baseline")).toEqual({ unavailable: expect.stringContaining("only some were supplied") });
+  });
+
+  it("refuses a snapshot directory that cannot be admitted", () => {
+    const missing = join(tmpdir(), "harvey-no-such-registry-snapshot");
+    expect(registryReplayFromFlags(missing, "a".repeat(64), "/baseline")).toEqual({ unavailable: expect.stringContaining("could not be admitted") });
   });
 });

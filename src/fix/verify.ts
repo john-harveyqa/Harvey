@@ -6,6 +6,7 @@
 
 import { spawn } from "node:child_process";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
+import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
 
 export interface CommandRun {
   command: string;
@@ -25,6 +26,33 @@ export interface DetectorRun {
   // computeGreen treats a notRun `detectorAfter` as not-green, so a caller filling in `fired: false`
   // for something that never executed cannot manufacture a false green (the repo's signature defect).
   notRun?: string;
+  // #1365: a registry-pack replay's binding — both states, the exact rule bytes and the semgrep that ran.
+  receipt?: RegistryReplayReceipt;
+}
+
+// #1365: one replayed state. `native` is semgrep's own JSON envelope for that invocation, VERBATIM
+// (results with their full `extra`, errors, paths) — not a projection: the run is one file under the
+// snapshot's rules, so the envelope is already bounded by that file, and keeping it whole means no
+// judgement about what to drop stands between the receipt and what semgrep said. It is `{}` only
+// when semgrep printed no parseable envelope, which `status` then names. `hitLines` is derived from
+// `native` for the replayed rule; `status` other than "scanned" means this side measured nothing
+// usable, and the replay is notRun — but the side is still recorded, failed baseline included.
+export type RegistryReplaySideStatus = "scanned" | "rule-not-in-snapshot" | RegistrySnapshotFailureKind;
+
+export interface RegistryReplaySide {
+  file: string;
+  sha256: string; // the scanned file's bytes
+  status: RegistryReplaySideStatus;
+  failure?: string;
+  hitLines: number[];
+  native: SemgrepOutput;
+}
+
+export interface RegistryReplayReceipt {
+  snapshotIdentity: string;
+  semgrepVersion: string;
+  before: RegistryReplaySide;
+  after: RegistryReplaySide;
 }
 
 export interface VerificationEvidence {

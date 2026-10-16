@@ -18,7 +18,7 @@ import {
   partitionMarkerSuppressed,
   POSTMESSAGE_WILDCARD_TAXONOMY,
   REGISTRY_PACK_FETCH_POLICY,
-  runRegistryPacksOnFile,
+  runRegistrySnapshotOnFile,
   runSemgrep,
   runSemgrepPartitioned,
   scanDidNotRun,
@@ -1851,19 +1851,22 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
   });
 });
 
-// #1368: the fix-verification gate's registry-pack replay (src/fix/detector-rerun.ts) must degrade
-// to a disclosed notRun the same way runSemgrep does — never a false clean because the network fetch
-// the registry packs need failed. Same ENOENT-mocked "binary absent" fake this file already uses for
-// runSemgrep, since the failure branch inside runRegistryPacksOnFile is the identical catch(execFileSync
-// throws) => { failure } path regardless of WHETHER the throw came from a missing binary or an
-// unreachable registry — this proves that shared path degrades, not the network specifically (the
-// live success path, which needs a real network fetch, is proven in src/fix/detector-rerun.test.ts).
-describe("runRegistryPacksOnFile degrades on failure, never a false clean (#1368)", () => {
-  it("returns a failure reason and an empty rule-id set instead of throwing when semgrep is unavailable", async () => {
-    const { result, ruleIds, failure } = await runRegistryPacksOnFile("/some/target/file.js", "/some/target");
-    expect(failure).toBe("semgrep not found on PATH");
-    expect(result).toEqual({});
-    expect(ruleIds.size).toBe(0);
+// #1365: the fix-verification registry replay (src/fix/detector-rerun.ts) runs the original scan's
+// rule-pack bytes. It must degrade to a disclosed failure exactly like runSemgrep — never a false
+// clean — and it reads the snapshot's own rule ids offline, so a missing rule is distinguishable.
+describe("runRegistrySnapshotOnFile degrades on failure, never a false clean (#1365)", () => {
+  it("returns a failure reason instead of throwing when semgrep is unavailable", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-snapshot-replay-"));
+    try {
+      const config = join(dir, "0-p-typescript.yml");
+      writeFileSync(config, "rules:\n- id: example.rule.id\n  pattern: eval(...)\n  message: m\n  languages: [js]\n  severity: ERROR\n");
+      const { result, snapshotRuleIds, failure } = await runRegistrySnapshotOnFile(join(dir, "file.js"), dir, [config]);
+      expect(failure).toBe("semgrep not found on PATH");
+      expect(result).toEqual({});
+      expect([...snapshotRuleIds]).toEqual(["example.rule.id"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

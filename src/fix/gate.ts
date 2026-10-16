@@ -24,8 +24,8 @@ import type { SourceInput } from "../detectors/common.js";
 import { loadSources } from "../detectors/load-sources.js";
 import { findingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
 import { findingMarker } from "../trackers/findings-to-tickets.js";
-import { rerunDetector } from "./detector-rerun.js";
-import type { DetectorRun } from "./verify.js";
+import { rerunDetector, type RegistryReplay } from "./detector-rerun.js";
+import type { DetectorRun, RegistryReplayReceipt } from "./verify.js";
 
 export type GateStatus = "resolved" | "persistent" | "regressed" | "unverifiable";
 
@@ -39,6 +39,7 @@ export interface GateResult {
   status: GateStatus;
   detail: string; // detector output, or the notRun reason for an unverifiable row
   previousStatus?: GateStatus; // from the prior gate run, when one was supplied
+  receipt?: RegistryReplayReceipt; // #1365: both replayed states of a registry-pack finding
 }
 
 export interface GateReport {
@@ -59,6 +60,9 @@ interface GateOptions extends Pick<FindingIdentityOptions, "caseSensitive"> {
   // sources defaults to one loadSources walk shared across all findings.
   rerun?: (finding: Finding, targetDir: string, sources?: SourceInput[]) => DetectorRun | Promise<DetectorRun>;
   sources?: SourceInput[];
+  // #1365: the original scan's registry rule-pack snapshot plus the pre-fix baseline checkout. Absent,
+  // every registry-pack finding is unverifiable: a no-hit from a live fetch is not attributed to the fix.
+  registry?: RegistryReplay;
 }
 
 function targetCommit(targetDir: string): string {
@@ -71,7 +75,7 @@ function targetCommit(targetDir: string): string {
 
 export async function runGate(findings: Finding[], targetDir: string, opts: GateOptions = {}): Promise<GateReport> {
   const engagement = opts.engagement ?? "harvey";
-  const rerun = opts.rerun ?? rerunDetector;
+  const rerun = opts.rerun ?? ((f: Finding, dir: string, s?: SourceInput[]) => rerunDetector(f, dir, s, { registry: opts.registry }));
   const sources = opts.sources ?? loadSources(targetDir);
   const priorByIdentity = new Map<string, GateStatus>();
   for (const r of opts.prior?.results ?? []) priorByIdentity.set(r.identity, r.status);
@@ -100,6 +104,7 @@ export async function runGate(findings: Finding[], targetDir: string, opts: Gate
       location: f.location,
       status,
       detail: run.notRun ?? run.output,
+      ...(run.receipt ? { receipt: run.receipt } : {}),
       ...(previousStatus !== undefined ? { previousStatus } : {}),
     });
   }
