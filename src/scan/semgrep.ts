@@ -21,7 +21,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe } from "../fs-walk.js";
@@ -82,6 +82,7 @@ export const REGISTRY_PACK_FETCH_POLICY = {
   maxResponseBytes: 32 * 1024 * 1024,
   validatorIdentityBudgetMs: 10_000,
   validationBudgetMs: 20_000,
+  maxValidatorLoadFactor: 6,
   backoffMs: [250, 750] as const,
 } as const;
 
@@ -176,9 +177,28 @@ function waitForRegistryRetry(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function semgrepValidationFailure(error: unknown): string {
+// #1397: the validator is CPU-bound (MEASURED 2026-10-16, semgrep 1.164.0, six real packs, 10 CPUs:
+// 13.6s wall / 10.1s CPU at load average 13; the issue recorded 34s wall at load 46), so a fixed
+// wall budget measured how busy the host was and turned that into whole-tree SEM-00. The budget
+// therefore scales with run-queue oversubscription (1-minute load average per available CPU),
+// never below its base and never above `maxValidatorLoadFactor` times it, so a validator that is
+// genuinely stuck is still killed within a bounded time and the kill is disclosed with the budget
+// and load it was judged against.
+interface ValidatorBudget { ms: number; baseMs: number; factor: number; load: number; cpus: number }
+
+export function validatorBudget(baseMs: number, load = loadavg()[0] ?? 0, cpus = availableParallelism()): ValidatorBudget {
+  const factor = Math.min(REGISTRY_PACK_FETCH_POLICY.maxValidatorLoadFactor, Math.max(1, load / Math.max(1, cpus)));
+  return { ms: Math.round(baseMs * factor), baseMs, factor, load, cpus };
+}
+
+function semgrepValidationFailure(error: unknown, budget: ValidatorBudget): string {
   const failure = error as { code?: string | number; status?: number | null; signal?: string | null };
   if (failure.code === "ENOENT") return "semgrep validator not found on PATH";
+  if (failure.code === "ETIMEDOUT") {
+    return `semgrep validator exceeded its ${budget.ms / 1000}s budget and was killed by signal ${failure.signal ?? "unknown"} `
+      + `(base ${budget.baseMs / 1000}s x${budget.factor.toFixed(2)} for load average ${budget.load.toFixed(1)} on ${budget.cpus} CPUs; `
+      + `the scale is capped at x${REGISTRY_PACK_FETCH_POLICY.maxValidatorLoadFactor}, so a validator still running at the cap is treated as stuck)`;
+  }
   const status = failure.status ?? (typeof failure.code === "number" ? failure.code : undefined);
   return failure.signal ? `semgrep validator was killed by signal ${failure.signal}` : `semgrep validator exited with code ${status ?? "unknown"}`;
 }
@@ -187,15 +207,16 @@ function semgrepValidationFailure(error: unknown): string {
 export function validateRegistryPackConfigs(files: readonly string[], source = "Semgrep registry pack"): void {
   if (files.length !== REGISTRY_PACKS.length) throw new Error(`${source} contains ${files.length} configs, expected ${REGISTRY_PACKS.length}`);
   if (!semgrepValidatorIdentity) {
+    const identityBudget = validatorBudget(REGISTRY_PACK_FETCH_POLICY.validatorIdentityBudgetMs);
     try {
       semgrepValidatorIdentity = execFileSync("semgrep", ["--version", "--disable-version-check"], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
-        timeout: REGISTRY_PACK_FETCH_POLICY.validatorIdentityBudgetMs,
+        timeout: identityBudget.ms,
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
     } catch (error) {
-      throw new Error(`${source} cannot be validated: ${semgrepValidationFailure(error)}`);
+      throw new Error(`${source} cannot be validated: ${semgrepValidationFailure(error, identityBudget)}`);
     }
   }
   const exactBytes = registryPackIdentity(files.map((path, index) => {
@@ -211,6 +232,7 @@ export function validateRegistryPackConfigs(files: readonly string[], source = "
   // --validate fetches p/semgrep-rule-lints even for local configs. A strict scan parses every
   // rule and pattern without that mutable input; the empty cwd/target excludes project content.
   const validationTarget = mkdtempSync(join(tmpdir(), "harvey-semgrep-registry-validation-"));
+  const validationBudget = validatorBudget(REGISTRY_PACK_FETCH_POLICY.validationBudgetMs);
   try {
     execFileSync("semgrep", [
       "scan",
@@ -223,11 +245,13 @@ export function validateRegistryPackConfigs(files: readonly string[], source = "
       cwd: validationTarget,
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
-      timeout: REGISTRY_PACK_FETCH_POLICY.validationBudgetMs,
+      timeout: validationBudget.ms,
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
-    throw new Error(`${source} is not loadable by Semgrep ${semgrepValidatorIdentity}: ${semgrepValidationFailure(error)}`);
+    // A timeout says nothing about the bytes, so it must not read as a defective pack or carrier.
+    const verdict = (error as { code?: unknown }).code === "ETIMEDOUT" ? "could not be validated in time by" : "is not loadable by";
+    throw new Error(`${source} ${verdict} Semgrep ${semgrepValidatorIdentity}: ${semgrepValidationFailure(error, validationBudget)}`);
   } finally {
     rmSync(validationTarget, { recursive: true, force: true });
   }
