@@ -45,10 +45,10 @@
     "authoritativeDeclaredIdentities": 316,
     "authoritativeDynamic": 473,
     "authoritativeObservedIdentities": 272,
-    "authoritativeRecords": 2291,
-    "authoritativeUnresolved": 1568,
+    "authoritativeRecords": 2293,
+    "authoritativeUnresolved": 1570,
     "authoritativeVenues": 109,
-    "candidateVenues": 2791,
+    "candidateVenues": 2792,
     "classes": [
       {
         "accepted": 0,
@@ -66,67 +66,67 @@
       {
         "accepted": 0,
         "authoritativeRecords": 260,
-        "candidateRows": 987,
+        "candidateRows": 988,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1247,
-        "unresolved": 1241,
-        "whollyUnbound": 1242
+        "rows": 1248,
+        "unresolved": 1242,
+        "whollyUnbound": 1243
       },
       {
         "accepted": 0,
-        "authoritativeRecords": 69,
-        "candidateRows": 629,
+        "authoritativeRecords": 70,
+        "candidateRows": 631,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 698,
-        "unresolved": 687,
-        "whollyUnbound": 695
+        "rows": 701,
+        "unresolved": 690,
+        "whollyUnbound": 698
       },
       {
         "accepted": 0,
         "authoritativeRecords": 31,
-        "candidateRows": 810,
+        "candidateRows": 812,
         "dependencyClass": "database",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 1,
-        "rows": 841,
-        "unresolved": 833,
-        "whollyUnbound": 840
+        "rows": 843,
+        "unresolved": 835,
+        "whollyUnbound": 842
       },
       {
         "accepted": 0,
-        "authoritativeRecords": 39,
-        "candidateRows": 106,
+        "authoritativeRecords": 40,
+        "candidateRows": 107,
         "dependencyClass": "runner-image",
         "dynamic": 37,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 39,
-        "rows": 145,
-        "unresolved": 106,
-        "whollyUnbound": 106
+        "rows": 147,
+        "unresolved": 108,
+        "whollyUnbound": 108
       },
       {
         "accepted": 0,
         "authoritativeRecords": 163,
-        "candidateRows": 176,
+        "candidateRows": 177,
         "dependencyClass": "shell",
         "dynamic": 163,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 13,
-        "rows": 339,
-        "unresolved": 176,
-        "whollyUnbound": 326
+        "rows": 340,
+        "unresolved": 177,
+        "whollyUnbound": 327
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1142,
-        "candidateRows": 2904,
+        "candidateRows": 2905,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4046,
-        "unresolved": 4046,
-        "whollyUnbound": 4046
+        "rows": 4047,
+        "unresolved": 4047,
+        "whollyUnbound": 4047
       }
     ],
-    "environmentAssertions": 1131,
+    "environmentAssertions": 1133,
     "integrityAssertions": 21,
-    "noAssertions": 8166,
+    "noAssertions": 8174,
     "opaqueVenues": 4,
-    "residualRows": 2904,
-    "rows": 9328,
+    "residualRows": 2905,
+    "rows": 9338,
     "schemaAssertions": 10,
-    "venues": 2904,
-    "vocabularyCandidates": 4133
+    "venues": 2905,
+    "vocabularyCandidates": 4140
   },
   "reconciliations": [
     {
@@ -16750,6 +16750,19 @@
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
             "src/pentest/calibration-fixture.ts#REASON@12:unresolved:empirical-falsifier"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "REASON@24",
+            "line": 24,
+            "path": "src/pentest/prisma-v7-cli.test.ts"
+          },
+          "key": "src/pentest/prisma-v7-cli.test.ts:24",
+          "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
+          "rowIds": [
+            "src/pentest/prisma-v7-cli.test.ts#REASON@24:package-manager:empirical-falsifier",
+            "src/pentest/prisma-v7-cli.test.ts#REASON@24:runner-image:empirical-falsifier"
           ]
         },
         {
@@ -190929,7 +190942,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 363,
+        "line": 366,
         "path": "src/pentest/prisma-standup.ts"
       },
       "freshness": {
@@ -191060,6 +191073,340 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/pentest/prisma-standup.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; grep -q HARVEY_PRISMA_CLI_E2E .gitlab-ci.yml",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 697,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@24",
+        "line": 24,
+        "path": "src/pentest/prisma-v7-cli.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 697,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-15",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/pentest/prisma-v7-cli.test.ts#REASON@24:package-manager:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. this live consumer block runs only when HARVEY_PRISMA_CLI_E2E=1 — it needs Docker, a registry fetch of two pinned Prisma CLIs, and ~1 minute; no CI job sets the variable yet, so it re-measures only when a person or a later CI venue runs it",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-v7-cli.test.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; grep -q HARVEY_PRISMA_CLI_E2E .gitlab-ci.yml",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 697,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "runner-image",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@24",
+        "line": 24,
+        "path": "src/pentest/prisma-v7-cli.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 697,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-15",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/pentest/prisma-v7-cli.test.ts#REASON@24:runner-image:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. this live consumer block runs only when HARVEY_PRISMA_CLI_E2E=1 — it needs Docker, a registry fetch of two pinned Prisma CLIs, and ~1 minute; no CI job sets the variable yet, so it re-measures only when a person or a later CI venue runs it",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-v7-cli.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "database",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 2,
+        "path": "src/pentest/prisma-v7-cli.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/pentest/prisma-v7-cli.test.ts#content-hint:database:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-v7-cli.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 26,
+        "path": "src/pentest/prisma-v7-cli.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/pentest/prisma-v7-cli.test.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-v7-cli.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runner-image",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 26,
+        "path": "src/pentest/prisma-v7-cli.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/pentest/prisma-v7-cli.test.ts#content-hint:runner-image:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-v7-cli.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 12,
+        "path": "src/pentest/prisma-v7-cli.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/pentest/prisma-v7-cli.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-v7-cli.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "shell",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 209,
+        "path": "src/pentest/prisma-v7-cli.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/pentest/prisma-v7-cli.test.ts#content-hint:shell:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-v7-cli.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/pentest/prisma-v7-cli.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/pentest/prisma-v7-cli.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-v7-cli.test.ts"
     },
     {
       "assertionVenue": null,
@@ -195514,7 +195861,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 242,
+        "line": 263,
         "path": "src/prisma-dynamic.test.ts"
       },
       "freshness": {
@@ -195551,7 +195898,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 32,
+        "line": 33,
         "path": "src/prisma-dynamic.test.ts"
       },
       "freshness": {
@@ -195662,7 +196009,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 191,
+        "line": 201,
         "path": "src/prisma-dynamic.ts"
       },
       "freshness": {
@@ -348489,6 +348836,80 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "database",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 121,
+        "path": "src/vitest-timeout-budget.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/vitest-timeout-budget.test.ts#content-hint:database:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/vitest-timeout-budget.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 121,
+        "path": "src/vitest-timeout-budget.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/vitest-timeout-budget.test.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/vitest-timeout-budget.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -395367,8 +395788,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "a9595fcef06a4e3b916fdd4204ac17a0c6422d20",
-    "commitPayload": "dHJlZSAwYmRjMGNiOWViNzQwOGYyN2UzMjAwOGNkNDBjNjk5YzlkYjczYzM2CnBhcmVudCA5OTIzNjYyMmMwZGJkZDBiOWE4ZDE0YTFkYjkxNmEyMmE4NjVlMzRiCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjIyNjc4IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjIyNjc4IC0wNDAwCgpSZS1kZXJpdmUgc3Bhd24gcG9saWN5IGFuY2hvcnMgYWdhaW5zdCB0aGUgcmViYXNlZCB0cmVlCgpUaGUgcmViYXNlIG9udG8gbWFpbiBiYTFjM2U4ZiBtb3ZlZCBzZXZlbiBicmFuY2gtbW9kaWZpZWQgZmlsZXMsIHNvIDMzCnBvbGljeSByb3dzIGNhcnJpZWQgc3RhbGUgc291cmNlIGZpbmdlcnByaW50cyBhY3Jvc3MgMzkgYW5jaG9yIGZpZWxkcywKYW5kIHR3byBleGVjRmlsZSBjYWxsIGtleXMgbm8gbG9uZ2VyIG1hdGNoZWQgdGhlaXIgY2FsbCBzaXRlcy4KClRoaXMgaXMgYSBSRS1ERVJJVkFUSU9OLCBub3QgYW4gYXV0aG9yaXNhdGlvbi4gVmVyaWZpZWQgZnJvbQpgZ2l0IGRpZmYgb3JpZ2luL21haW4uLi5IRUFEYCBiZWZvcmUgdHJ1c3RpbmcgYW55IHByb3NlOiBuZWl0aGVyCmV4ZWNGaWxlJ3MgYXJndiBjaGFuZ2VkLCBhbmQgdGhlIHR3byByb3dzJyBkaXNwb3NpdGlvbiwgYXJndlNvdXJjZSwKcmVhc29uLCBmYWxzaWZpZXIsIGd1YXJkLCBwYXRoLCBzeW1ib2wgYW5kIHByaW1pdGl2ZSBhcmUgaWRlbnRpY2FsIGluCm1haW4ncyBjb3B5IGFuZCB0aGUgYnJhbmNoJ3MuIE9ubHkgdGhlIGNhbGwtZXhwcmVzc2lvbiBkaWdlc3QgbW92ZWQsCmNhcnJpZWQgYnkgIzEzNjYncyBgdGVybWluYXRpb246IHRlcm1pbmF0aW9uTm90ZWAgb24gdGhlIGNvbXBsZXRpb24KY2FsbGJhY2suIE5vIGNhbGwgc2l0ZSBsYWNrZWQgcHJpb3IgYXV0aG9yaXNhdGlvbi4KCiAg4oCmI2Rpc2NvdmVyS25pcEV4ZWN1dGFibGVDb25maWdzLjxjYWxsYmFjazpQcm9taXNlOjA+OmV4ZWNGaWxlOgogICAgICBjM2Y0NDhhNGRmMDhlNmQxIC0+IDExOWQzMTg2NjkxYzk2Y2IKICDigKYjb2JzZXJ2ZVBhY2thZ2VNYW5hZ2VyLjxjYWxsYmFjazpQcm9taXNlOjA+OmV4ZWNGaWxlOgogICAgICA0NTI2YWU0MGY2NTVlZWM3IC0+IDc1Y2NmODhjZjFhZDk5NGEKClJlLWRlcml2YXRpb24gbXVzdCBrZXkgb24gdGhlIEZVTEwgY2FsbCBrZXkgaW5jbHVkaW5nIHRoZSBvY2N1cnJlbmNlCnN1ZmZpeC4gTWF0Y2hpbmcgb24gcGF0aHxzeW1ib2x8cHJpbWl0aXZlIGlzIG5vdCB1bmlxdWUg4oCUIGhvdHNwb3Qtc2Nhbi50cwpoYXMgdHdvIGNhbGxzIHNoYXJpbmcgYSBzeW1ib2wgYW5kIHByaW1pdGl2ZSwgYW5kIGEgZmlyc3QgYXR0ZW1wdCBrZXllZAp0aGF0IHdheSBzaWxlbnRseSByZS1wb2ludGVkIGEgcm93IGZyb20gb2NjdXJyZW5jZSA6MSB0byA6Mi4gVGhlIGNlbnN1cwpkaWQgbm90IGZsYWcgaXQuCgogIHNyYy9zZWNyZXQtc3Bhd24tZ3VhcmQudGVzdC50czogMSBmYWlsZWQvMTk1IHBhc3NlZCAtPiAxOTYgcGFzc2VkCiAgc3JjL3JlYWRpbmVzcy1wcm9jZXNzLWNvbnRhaW5tZW50LnRlc3QudHM6IGdyZWVuIChvdGhlciBjb25zdW1lcikKCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
+    "commit": "9b104ce04c4eadf401b05372318dee687cc04874",
+    "commitPayload": "dHJlZSA3ZWE1NDkyNjdiODNlNzc1ODZlNzczOTg4MzE5MWFmNzUzY2IyNGE3CnBhcmVudCBjZmE0MmIzMmM5OTMzZDBmNTgxZjI5NGQ1NjRlYjMzMTBmZWVhMzVmCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTM0ODE4IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjQzNDUwIC0wNDAwCgpyZWZzICMxMjY3OiByZWJhc2VsaW5lIHNwYXduIHBvbGljeSwgdGltZW91dCBiYWNrbG9nLCBlbnYgaW52ZW50b3J5IGZvciB0aGUgUHJpc21hIENMSSB0ZXN0CgpUaGUgIzEyNjcgY29tbWl0IGFkZGVkIHNyYy9wZW50ZXN0L3ByaXNtYS12Ny1jbGkudGVzdC50cyBhbmQgZWRpdGVkCnNyYy9wZW50ZXN0L3ByaXNtYS1zdGFuZHVwLnRzLCB3aGljaCB0aHJlZSByZXBvIGd1YXJkcyB0aGVuIGZsYWc6CgotIHNlY3JldC1zcGF3bi1wb2xpY3kuanNvbiBwaW5uZWQgcHJpc21hLXN0YW5kdXAudHMncyB3aG9sZS1maWxlIHNoYTI1NgogIChlbnRyeSAxMDQncyByZXZpZXdlZCBzcGF3biBjYWxsICsgZW50cmllcyAxMDEvMTAzJ3MgaW5wdXQgYW5jaG9ycykuCiAgVGhlIHJldmlld2VkIHJ1bkFwcCBzcGF3biAoMzU3LTM5OSkgaXMgYnl0ZS1pZGVudGljYWw7IG9ubHkgdGhlIGZpbGUKICBtb3ZlZCwgc28gdGhlIHRocmVlIGZpbmdlcnByaW50cyBhcmUgcmUtcGlubmVkIHRvIHRoZSBjdXJyZW50IHNvdXJjZS4KLSB2aXRlc3QtdGltZW91dC1idWRnZXQgZmxhZ3MgdGhlIG5ldyBsaXZlIHRlc3QncyAyNDBzLzYwcyBob29rIGxpdGVyYWxzOwogIGFkZGVkIHRvIEFEX0hPQ19USU1FT1VUX0JBQ0tMT0cgKGl0IGlzIGRlc2NyaWJlLnNraXBJZighTElWRSkpLgotIGVudmlyb25tZW50LWRlcGVuZGVuY3ktaW52ZW50b3J5IHJlZ2VuZXJhdGVkOiBwcmlzbWEtZHluYW1pYy50cyBhbmQgdGhlCiAgbmV3IGJhY2tsb2cgY29tbWVudCBjaGFuZ2VkIGNvbnRlbnQtaGludHMuIGNlbnN1cyAtLWNoZWNrIGV4aXRzIDAuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNS41IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE4WndzSzN6MW9EUmRTUkZHUVVYUlZXCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -395377,13 +395798,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "21ab98def0fc81b6c010843e070cbc46f92d5f1b",
+        "gitOid": "cba72860008bdb66e5764f7d2ba5fbc331c793c9",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "f8d96307c47ac57bcebdc61c14b04688edfd1ec2f4d5a180b4bacfca15dbce24",
-    "tree": "0bdc0cb9eb7408f27e32008cd40c699c9db73c36"
+    "populationSha256": "63b9f10c6ccbe5b51d204b903e5ba48a5d1491d0be71453002a431e22a0c0d6c",
+    "tree": "7ea549267b83e77586e7739883191af753cb24a7"
   },
   "venues": [
     {
@@ -418262,19 +418683,34 @@
       "sha256": "47cff06dbf5bb2375f3495c6ee066aa4ee5b09728dfc52de7f0a2c6cf16ff631"
     },
     {
-      "bytes": 34208,
+      "bytes": 34614,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "7b6d41b53affb1970a972ffbdf37ccc9fe1a3e0d",
+      "gitOid": "a270958db8a760c2a047ccb48b9d75c7a66d1853",
       "id": "src/pentest/prisma-standup.ts",
       "kind": "source",
-      "literalCount": 297,
-      "literalSha256": "bef7dbd0fdfd345e0c2c03c050327f97477788630bc701aa1d289ae9eede8702",
+      "literalCount": 298,
+      "literalSha256": "3e1a5721e2f29b24450d3cb709cf105283b276ab261ed492633383de34787d2e",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/pentest/prisma-standup.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "8e4132dc86659bffbe37529ae41265d609ecd870f353bbb23603f5ab3f660d89"
+      "sha256": "8975622005a68204442e5df8949fbf628d26419aaaccc5ed27bce550f9722b89"
+    },
+    {
+      "bytes": 16334,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "e78931f5c5bec78614b2642ef41ac9899177037a",
+      "id": "src/pentest/prisma-v7-cli.test.ts",
+      "kind": "source",
+      "literalCount": 246,
+      "literalSha256": "6c33c5bad14f662e0134a8519c671c96226f5d1660c3a139a21c80a4afe4dcfe",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/pentest/prisma-v7-cli.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "83de2cf64bfbd1a342b9de3f0fbfa795c057c0bb3cdcfc6938508ec94aa34faf"
     },
     {
       "bytes": 5206,
@@ -419087,34 +419523,34 @@
       "sha256": "db594faf03e18381d0a842d62b01508b8af4dfd562f82ec486fbd614571aae70"
     },
     {
-      "bytes": 12060,
+      "bytes": 12964,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "df4d8604dcd9cff195fe59cfcf81da759a80cdcb",
+      "gitOid": "b0472a0bbf086afd3025a7381e96506b32203d62",
       "id": "src/prisma-dynamic.test.ts",
       "kind": "source",
-      "literalCount": 177,
-      "literalSha256": "76cab176836c7dad0f708bf12128d3f5bc30ad35e274cf6a20299b0eff60594a",
+      "literalCount": 193,
+      "literalSha256": "4378ba3b97fa8e771145c97df7699b0fc3373b7efd24ef40b69278ea4981298b",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/prisma-dynamic.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "b61245943da6a74a8faf439fb7bd5c718bcbaed51089a916151966a15708e9db"
+      "sha256": "948202fcad9e6f3d10bc52f81457a4eef0425efb8db5770c43283c0fc51b736b"
     },
     {
-      "bytes": 15357,
+      "bytes": 16083,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "2753a1f21cd0fee8fb05be0125b38e3e7362f267",
+      "gitOid": "64ac3d5d4a3ce6ac5a5577f0566606b63fd04a5a",
       "id": "src/prisma-dynamic.ts",
       "kind": "source",
-      "literalCount": 66,
-      "literalSha256": "adf5d3bb3ef5878cf725fd678a69be7a015ef3dd5fa5d1097377d38a11b5de0f",
+      "literalCount": 67,
+      "literalSha256": "aedc5e2fdf7865a483dee1cf751d4b23fc74349cb8d3b8e6de49466576ed1893",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/prisma-dynamic.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "0607097427e198fb805d1a685119428b762b4a49a8d36214423d7c0dc220b273"
+      "sha256": "16ae8aa961570999411043c7a6bf02577d0df8ed40735d9971a51629fef8def7"
     },
     {
       "bytes": 5933,
@@ -425301,7 +425737,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "1c0cf18401f86e80a925af4f96215c48cac1ed4a",
+      "gitOid": "60326cc88d16cd0d299bb62439a3fa835eb2696c",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -425309,7 +425745,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "6ba6a3a747eb14abb372e532e5f6fb7ebc0cf3ccee000a3eb46a8989fc5aa665"
+      "sha256": "e58927b012b976d2f6c1bcd46b02968058b8ad935397a13c1d1c7dc2eddb141b"
     },
     {
       "bytes": 10289,
@@ -426197,19 +426633,19 @@
       "sha256": "87cc1c2d568f9ccf18a2c2fa3178be2f2669e2ce1ed3dc269652e8d3f2f8d1e6"
     },
     {
-      "bytes": 10899,
+      "bytes": 11269,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "faefa702ace2760837cb473c3727fcd9dd12c015",
+      "gitOid": "0f405c3d8858427024a305bc3c71f0046f4066c0",
       "id": "src/vitest-timeout-budget.test.ts",
       "kind": "source",
-      "literalCount": 95,
-      "literalSha256": "bc48effa31f97d136cf652873f7ea57b4dd689df663bb0428623a985746ce959",
+      "literalCount": 97,
+      "literalSha256": "62320de51566e10e2a02aafb7da9dfef9acafee98c5c0ace635fb7dd507e0eed",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/vitest-timeout-budget.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "49637f824e72fbd3f0f915d0e965307a20562bdaef68f6e1f34fcdf8dac4bde5"
+      "sha256": "803e02944e85edf34920409e5ec875bc8b42614302d769e823094f8a3df106eb"
     },
     {
       "bytes": 3607,

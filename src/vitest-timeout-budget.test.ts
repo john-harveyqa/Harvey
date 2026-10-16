@@ -117,6 +117,8 @@ const AD_HOC_TIMEOUT_BACKLOG: Record<string, string> = {
     "120s: runs real semgrep over the SecBench corpus in a child process.",
   "src/fix/verify.test.ts":
     "20s, TIGHTER than the uniform budget on purpose: these assertions prove a client command that hangs is killed at 300ms, so a generous ceiling would let a broken kill path look like a slow machine.",
+  "src/pentest/prisma-v7-cli.test.ts":
+    "240s beforeAll / 60s afterAll: the HARVEY_PRISMA_CLI_E2E opt-in (#1267) pulls postgres:16-alpine and npm-installs pinned prisma 7.10.1/6.19.3 before standing the schema up, then removes the container. The whole file is describe.skipIf(!LIVE), so it is skipped in the light suite and runs only under HARVEY_PRISMA_CLI_E2E=1.",
 };
 
 function lightSuiteTestFiles(): string[] {
