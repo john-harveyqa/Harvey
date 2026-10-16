@@ -16,9 +16,10 @@
 // code scanning, an ASPM platform, a CWE-scored benchmark) must not silently under-credit a real
 // detection because it lacks a CWE tag. So EVERY taxonomy a detector emits is accounted for here —
 // a security taxonomy gets its CWE, and a non-security one (a quality/perf/coverage signal) is
-// recorded as no-clean-CWE WITH A REASON. `owasp-cwe-map.test.ts` enumerates every `taxonomy: "…"`
-// literal in the detector source and fails loud on any that is unclassified, so a new detector
-// cannot quietly ship without a CWE decision.
+// recorded as no-clean-CWE WITH A REASON. `cwe-map.test.ts` parses the detector source and resolves
+// every `taxonomy` property — literal, constant, conditional or template (#1362) — and fails loud on
+// any that is unclassified or that it cannot resolve without a registered decision, so a new
+// detector cannot quietly ship without a CWE decision.
 
 import type { Finding } from "./findings.js";
 
@@ -258,7 +259,42 @@ const SECURITY: Record<string, [string, string | null]> = {
   // CWE-200 page (cwe.mitre.org/data/definitions/200.html, 2026-07-27): Memberships lists "OWASP
   // Top Ten 2021 Category A01:2021 - Broken Access Control".
   "Framework version disclosed via X-Powered-By": ["200", "A01"],
+  // #1362 (GitHub #2227): taxonomies built from a constant or a template, which the literal-only
+  // harvester never saw. Each takes its literal sibling's class. The owner-id rows are the
+  // client-supplied-key shape of "Object-level authorization gap: client-supplied owner id scopes the
+  // query"; the missing-check row is a server mutation reachable with no authorization at all, the
+  // 862 class of "Unauthenticated debug/admin route".
+  "M1 — Client-supplied owner id trusted by authenticated action": ["639", "A01"],
+  "M1 — Client-supplied owner id trusted by unauthenticated service-role action": ["639", "A01"],
+  "M1 — Server Action missing authorization check": ["862", "A01"],
+  // A tenant id fixed in code at a client/request boundary selects the tenant instead of the
+  // authenticated principal: the key that decides which tenant's rows are touched is not one the
+  // server derived, which is CWE-639's definition, not a hard-coded credential (798).
+  "M1 — Hardcoded tenant identifier at client/request boundary": ["639", "A01"],
+  // Same retry-integrity weakness as "External send without a deterministic idempotency key": a key
+  // that does not identify one operation fails to enforce the single, unique action.
+  "Idempotency key does not identify a stable scoped operation": ["837", null],
+  // The lower-precision gitleaks lane. The weakness it asserts, if the match is real, is the same
+  // hard-coded credential as "Committed credential"; the lower confidence is carried by severity and
+  // precision tier, exactly as the docs/example-context row above keeps 798.
+  "Possible committed credential": ["798", "A07"],
 };
+
+// #1362: taxonomies whose text carries a per-finding value (a field name, a variable), so no exact
+// key can name them. Matched on the producer's stable suffix. All three pg-response-exposure shapes
+// return internal row/object fields the client never needed — the information-exposure class, the
+// same 200/A01 basis as "Sensitive fields in props" (#1252): the fields are not necessarily personal,
+// what matters is the value crossing a boundary it did not need to cross.
+const SECURITY_PATTERNS: { match: RegExp; class: [string, string | null] }[] = [
+  // A curated credential/PII field is named as a direct property of the response object.
+  { match: /^Excessive data exposure: res\.json\(\.\.\.\) .+ \(pg-resjson-exposure-direct\)$/, class: ["200", "A01"] },
+  // A same-function object literal naming such a field is spread into the response.
+  { match: /^Excessive data exposure: res\.json\(\.\.\.\) .+ \(pg-resjson-exposure-spread\)$/, class: ["200", "A01"] },
+  // A same-function `SELECT *` row is returned whole: every column, including ones never meant for
+  // the client. No sensitive field is named, so the producer grades it Medium, but the weakness is
+  // the same exposure of the unprojected row.
+  { match: /^Excessive data exposure: res\.json\(\.\.\.\) .+ \(pg-resjson-exposure-select-star\)$/, class: ["200", "A01"] },
+];
 
 // Non-security taxonomies: recorded as no-clean-CWE WITH A REASON rather than left unclassified.
 // First matching rule wins; a taxonomy that matches none is unclassified and fails the enumeration
@@ -316,7 +352,7 @@ type CweClassification =
 // `{kind:"none"}` records a deliberate no-CWE with its reason; `undefined` means unclassified —
 // a state the enumeration test forbids for any shipped detector taxonomy.
 export function classifyTaxonomyCwe(taxonomy: string): CweClassification {
-  const sec = SECURITY[taxonomy];
+  const sec = SECURITY[taxonomy] ?? SECURITY_PATTERNS.find((p) => p.match.test(taxonomy))?.class;
   if (sec) {
     const [cweId, owaspId] = sec;
     return { kind: "cwe", cwe: [CWE[cweId]!], ...(owaspId ? { owasp: [OWASP[owaspId]!] } : {}) };
