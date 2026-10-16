@@ -122,7 +122,7 @@ describe("#1301: dependency review queue", () => {
   it("production import/sink with request input is proven reachable; build and test are traced separately", () => {
     const axios = group(queue(target()), "GHSA-jr5f-v2jv-69x6");
     expect(axios.scopes.production).toMatchObject({ state: "proven-reachable", importers: ["app/api/proxy/route.ts"] });
-    expect(axios.scopes.production.reason).toContain("app/api/proxy/route.ts:4 calls `axios.get(target!)`");
+    expect(axios.scopes.production.reason).toContain("app/api/proxy/route.ts:4 calls `axios.get(target!)` with request-derived input in the trigger position (argument 1 or its url field)");
     expect(axios.scopes.build.state).toBe("unresolved");
     expect(axios.scopes.test.state).toBe("unresolved");
   });
@@ -162,6 +162,67 @@ describe("#1301: dependency review queue", () => {
   });
 });
 
+// Negatives: request input in the same call is not enough. It must reach the advisory's trigger
+// argument, and the advisory's mitigating option must be absent.
+describe("#1301: proven reachable needs the trigger argument and no mitigation", () => {
+  const withRoute = (path: string, text: string) => ({ ...FILES, "app/api/proxy/route.ts": `export {};\n`, [path]: text });
+  const prod = (files: Record<string, string>, key: string) => group(queue(target(LOCK, files)), key).scopes.production;
+
+  it("(a) axios with a constant URL and request input only in a header is unresolved", () => {
+    const verdict = prod(withRoute("app/api/a/route.ts", `import axios from "axios";\nexport async function GET(req: Request) {\n  return axios.get("https://api.example.com/x", { headers: { auth: req.headers.get("x") } });\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("app/api/a/route.ts:3 — the trigger argument starts with the constant \"https://api.example.com/x\"");
+    expect(verdict.missingEvidence).toContain("argument 1 or its url field");
+  });
+
+  it("(b) axios.post to a fixed path with request input only in the body is unresolved", () => {
+    const verdict = prod(withRoute("app/api/c/route.ts", `import axios from "axios";\nexport async function POST(req: Request) {\n  const body = await req.json();\n  return axios.post("/fixed", body);\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("starts with the constant \"/fixed\"");
+  });
+
+  it("a constant path prefix with request input after it is unresolved", () => {
+    const verdict = prod(withRoute("app/api/d/route.ts", `import axios from "axios";\nexport async function GET(req: Request) {\n  const id = new URL(req.url).searchParams.get("id");\n  return axios.get(\`/users/\${id}\`);\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(verdict.state).toBe("unresolved");
+  });
+
+  it("request input passed through an unmodelled function call is unresolved", () => {
+    const verdict = prod(withRoute("app/api/e/route.ts", `import axios from "axios";\nexport async function GET(req: Request) {\n  return axios.get(allowlisted(req.headers.get("x-target")));\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(verdict.state).toBe("unresolved");
+  });
+
+  it("(c) jwt.verify with request input and an `algorithms` option is unresolved, naming the mitigation", () => {
+    const files = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nexport async function GET(req: Request) {\n  return jwt.verify(req.headers.get("authorization")!, "k", { algorithms: ["HS256"] });\n}\n` };
+    const verdict = prod(files, "CVE-2022-23540");
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("passes the `algorithms` option, which is the advisory's mitigation");
+    expect(verdict.missingEvidence).toContain("excludes `none`");
+  });
+
+  it("jwt.verify with options the call site does not spell out is unresolved", () => {
+    const files = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nimport { OPTS } from "./opts";\nexport async function GET(req: Request) {\n  return jwt.verify(req.headers.get("authorization")!, "k", OPTS);\n}\n` };
+    const verdict = prod(files, "CVE-2022-23540");
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.missingEvidence).toBe("the contents of the options object passed at lib/jwt.ts:4 and whether it sets `algorithms`");
+  });
+
+  it("a request handler under src/config/ is production code, traced as production", () => {
+    const files = withRoute("src/config/client.ts", `import axios from "axios";\nexport async function handler(req: any) {\n  return axios.get(req.query.u);\n}\n`);
+    const axios = group(queue(target(LOCK, files)), "GHSA-jr5f-v2jv-69x6");
+    expect(axios.scopes.production).toMatchObject({ state: "proven-reachable", importers: ["src/config/client.ts"] });
+    expect(axios.scopes.build.importers).toEqual([]);
+  });
+
+  // Positives the narrowing keeps: the trigger field of a config object, and a callback in the
+  // options position (no options at all).
+  it("positives: axios.request url field and jwt.verify with only a callback stay proven reachable", () => {
+    const viaConfig = prod(withRoute("app/api/f/route.ts", `import axios from "axios";\nexport async function POST(req: Request) {\n  const { url } = await req.json();\n  return axios.request({ method: "GET", url });\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(viaConfig.state).toBe("proven-reachable");
+    const callback = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nexport async function GET(req: Request) {\n  jwt.verify(req.headers.get("authorization")!, "k", (err, decoded) => decoded);\n}\n` };
+    expect(prod(callback, "CVE-2022-23540").state).toBe("proven-reachable");
+  });
+});
+
 describe("#1301: lockfile dev-only proof", () => {
   it("pnpm v9: walks the snapshot graph from importers' non-dev dependencies", () => {
     const lock = `lockfileVersion: '9.0'
@@ -196,8 +257,8 @@ snapshots:
   });
 
   it("classifies source scope by path", () => {
-    expect(["app/page.tsx", "scripts/x.ts", "next.config.mjs", "src/a.test.ts", "e2e/login.ts"].map(sourceScope))
-      .toEqual(["production", "build", "build", "test", "test"]);
+    expect(["app/page.tsx", "scripts/x.ts", "next.config.mjs", "src/a.test.ts", "e2e/login.ts", "packages/web/vite.config.ts", "src/config/client.ts", "src/tools/route.ts", "lib/build/run.ts", "test-quality/vitest.config.ts"].map(sourceScope))
+      .toEqual(["production", "build", "build", "test", "test", "build", "production", "production", "production", "build"]);
   });
 });
 

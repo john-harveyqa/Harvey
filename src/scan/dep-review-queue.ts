@@ -6,8 +6,10 @@
 // BUILD and TEST code, and ends every group in one of three states:
 //
 //   • proven-reachable — a first-party file in that scope calls the advisory's vulnerable symbol
-//     with request-derived input in the same function. Requires a recorded vulnerable-symbol list;
-//     an import alone never reaches this state, and neither does transitive presence.
+//     with request-derived input in the advisory's TRIGGER ARGUMENT, in the same function, and the
+//     call carries none of the advisory's mitigating options. Requires a recorded trigger spec;
+//     an import alone never reaches this state, and neither does transitive presence or request
+//     input in some other argument.
 //   • proven-out-of-scope — for production only: the lockfile records every instance as reachable
 //     solely through devDependencies, and no production source imports it.
 //   • unresolved — everything else, with the missing evidence and the concrete test named.
@@ -59,7 +61,10 @@ export interface AdvisoryGroup {
 const SCOPES: Scope[] = ["production", "build", "test"];
 
 const TEST_PATH = /(^|\/)(__tests__|__mocks__|tests?|spec|e2e|cypress|playwright)\/|\.(test|spec|stories)\.[cm]?[jt]sx?$/;
-const BUILD_PATH = /(^|\/)(scripts|tools|build|config)\/|(^|\/)[^/]+\.config\.[cm]?[jt]s$|(^|\/)\.eslintrc\.[cm]?js$/;
+// A tool config file (`*.config.*`, `.eslintrc`) is build tooling wherever it sits. A build
+// DIRECTORY counts only at a repo or workspace-package root: `src/config/` or `src/tools/` is
+// application code, and calling it build would hide a request handler from production.
+const BUILD_PATH = /(^|\/)[^/]+\.config\.[cm]?[jt]s$|(^|\/)\.eslintrc\.[cm]?js$|^(?:(?:apps|packages|services|libs)\/[^/]+\/)?(?:scripts|bin|tools|build)\//;
 
 export function sourceScope(path: string): Scope {
   if (TEST_PATH.test(path)) return "test";
@@ -67,15 +72,34 @@ export function sourceScope(path: string): Scope {
   return "production";
 }
 
-// Vulnerable entry points for advisories whose own text names them. Each comes from the curated
-// advisory summary in src/scan/dependencies.ts (CURATED_DEP_CVES), keyed by every id it is known by.
-const VULNERABLE_SYMBOLS: { ids: string[]; package: string; symbols: string[]; trigger: string }[] = [
-  { ids: ["CVE-2022-23540", "GHSA-qwph-4952-7xr6"], package: "jsonwebtoken", symbols: ["verify"], trigger: "a token whose header names `none` or a caller-chosen algorithm, verified with no `algorithms` option" },
-  { ids: ["CVE-2025-27152", "GHSA-jr5f-v2jv-69x6"], package: "axios", symbols: ["get", "post", "put", "patch", "delete", "head", "options", "request"], trigger: "an absolute URL in the request path, which overrides the configured baseURL" },
-  { ids: ["CVE-2022-35949", "GHSA-8qr4-xgw6-wmr3"], package: "undici", symbols: ["request"], trigger: "an absolute URL supplied as the pathname" },
+// Trigger specs for advisories whose own text names the vulnerable entry point. Each comes from the
+// curated advisory summary in src/scan/dependencies.ts (CURATED_DEP_CVES), keyed by every id it is
+// known by. `argument` is the position the advisory's trigger travels in; when that argument is an
+// object literal, `properties` names the field inside it. `leading` = the attacker must control
+// the START of the value (an absolute URL), so a constant prefix rules the trigger out. `mitigation`
+// names an option whose presence defeats the trigger.
+interface TriggerSpec {
+  ids: string[];
+  package: string;
+  symbols: string[];
+  trigger: string;
+  argument: number;
+  properties?: string[];
+  /** The trigger is only expressible through the object form (`properties`); a bare value is not it. */
+  objectOnly?: boolean;
+  leading?: boolean;
+  mitigation?: { argument: number; option: string };
+}
+
+const TRIGGER_SPECS: TriggerSpec[] = [
+  { ids: ["CVE-2022-23540", "GHSA-qwph-4952-7xr6"], package: "jsonwebtoken", symbols: ["verify"], trigger: "a token whose header names `none` or a caller-chosen algorithm, verified with no `algorithms` option", argument: 0, mitigation: { argument: 2, option: "algorithms" } },
+  { ids: ["CVE-2025-27152", "GHSA-jr5f-v2jv-69x6"], package: "axios", symbols: ["get", "post", "put", "patch", "delete", "head", "options", "request"], trigger: "an absolute URL in the request path, which overrides the configured baseURL", argument: 0, properties: ["url"], leading: true },
+  { ids: ["CVE-2022-35949", "GHSA-8qr4-xgw6-wmr3"], package: "undici", symbols: ["request"], trigger: "an absolute URL supplied as the pathname", argument: 0, properties: ["pathname", "path"], objectOnly: true, leading: true },
 ];
 
-const REQUEST_INPUT = /\b(?:req|request)\.(?:query|body|params|headers|cookies|url|nextUrl)\b|\b(?:req|request)\.(?:json|formData|text)\s*\(|\bsearchParams\.get\s*\(|\bformData\.get\s*\(/;
+const REQUEST_OBJECT = new Set(["req", "request"]);
+const REQUEST_FIELDS = new Set(["query", "body", "params", "headers", "cookies", "url", "nextUrl", "json", "formData", "text"]);
+const FORM_READERS = new Set(["searchParams", "formData"]);
 
 // --- advisory identity and instance provenance, read back from the emitted CVE row -------------
 
@@ -191,6 +215,10 @@ interface CallSite {
   line: number;
   call: string;
   input: "request" | "parameter" | "other";
+  /** Whether the advisory's mitigating option is on the call: absent, present, or not determinable. */
+  mitigation: "absent" | "present" | "unknown";
+  /** Why the trigger argument does not carry the trigger, when that is the reason. */
+  note?: string;
   enclosing?: string;
 }
 
@@ -226,56 +254,120 @@ function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefine
   return undefined;
 }
 
-// Is this expression request-derived inside its own function? Follows same-function `const`
-// bindings (including destructuring) a few hops; a function parameter is reported as such, because
-// whether a caller passes request input through it is exactly what a wrapper leaves unresolved.
+// Is this expression request-derived inside its own function? Walks only the forms a value flows
+// through unchanged (member reads, method calls on a derived value, templates, concatenation, `??`,
+// conditionals, `await`, casts, `new URL(...)`) and follows same-function `const` bindings
+// (including destructuring) a few hops. A call to any other function is a transformation this pass
+// does not model, so it is "other", never "request". A function parameter is reported as such,
+// because whether a caller passes request input through it is exactly what a wrapper leaves
+// unresolved.
 function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefined, sf: ts.SourceFile, depth = 0): CallSite["input"] {
-  if (REQUEST_INPUT.test(expr.getText(sf))) return "request";
-  if (depth > 4 || !fn) return "other";
-  const names = new Set<string>();
-  const collect = (n: ts.Node) => { if (ts.isIdentifier(n)) names.add(n.text); ts.forEachChild(n, collect); };
-  collect(expr);
+  const either = (...kinds: CallSite["input"][]): CallSite["input"] => kinds.includes("request") ? "request" : kinds.includes("parameter") ? "parameter" : "other";
+  const recur = (e: ts.Expression) => inputKind(e, fn, sf, depth);
+  if (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isTypeAssertionExpression(expr)) return recur(expr.expression);
+  if (ts.isPropertyAccessExpression(expr)) {
+    if (ts.isIdentifier(expr.expression) && REQUEST_OBJECT.has(expr.expression.text) && REQUEST_FIELDS.has(expr.name.text)) return "request";
+    return recur(expr.expression);
+  }
+  if (ts.isElementAccessExpression(expr)) return recur(expr.expression);
+  if (ts.isCallExpression(expr)) {
+    const callee = expr.expression;
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === "get" && ts.isIdentifier(callee.expression) && FORM_READERS.has(callee.expression.text)) return "request";
+    return ts.isPropertyAccessExpression(callee) ? recur(callee) : "other";
+  }
+  if (ts.isNewExpression(expr)) return ts.isIdentifier(expr.expression) && expr.expression.text === "URL" && expr.arguments?.[0] ? recur(expr.arguments[0]) : "other";
+  if (ts.isTemplateExpression(expr)) return either(...expr.templateSpans.map((span) => recur(span.expression)));
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    return op === ts.SyntaxKind.PlusToken || op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken ? either(recur(expr.left), recur(expr.right)) : "other";
+  }
+  if (ts.isConditionalExpression(expr)) return either(recur(expr.whenTrue), recur(expr.whenFalse));
+  if (!ts.isIdentifier(expr) || depth > 4 || !fn) return "other";
+  const name = expr.text;
   let kind: CallSite["input"] = "other";
   const visit = (n: ts.Node) => {
     if (kind === "request") return;
     if (ts.isVariableDeclaration(n) && n.initializer) {
       const bound = new Set<string>();
-      const bind = (name: ts.BindingName) => {
-        if (ts.isIdentifier(name)) bound.add(name.text);
-        else for (const el of name.elements) if (!ts.isOmittedExpression(el)) bind(el.name);
+      const bind = (b: ts.BindingName) => {
+        if (ts.isIdentifier(b)) bound.add(b.text);
+        else for (const el of b.elements) if (!ts.isOmittedExpression(el)) bind(el.name);
       };
       bind(n.name);
-      if ([...bound].some((b) => names.has(b))) {
-        const inner = inputKind(n.initializer, fn, sf, depth + 1);
-        if (inner === "request" || (inner === "parameter" && kind === "other")) kind = inner;
-      }
+      if (bound.has(name)) kind = either(kind, inputKind(n.initializer, fn, sf, depth + 1));
     }
     ts.forEachChild(n, visit);
   };
   if (fn.body) visit(fn.body);
-  if (kind === "other" && fn.parameters.some((p) => ts.isIdentifier(p.name) && names.has(p.name.text))) return "parameter";
+  if (kind === "other" && fn.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === name)) return "parameter";
   return kind;
 }
 
-function vulnerableCalls(file: SourceFile, pkg: string, symbols: string[]): CallSite[] {
+// The constant text an expression starts with, when it starts with one: a value that begins with a
+// fixed prefix is not an attacker-chosen absolute URL.
+function constantPrefix(expr: ts.Expression): string {
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
+  if (ts.isTemplateExpression(expr)) return expr.head.text;
+  if (ts.isParenthesizedExpression(expr)) return constantPrefix(expr.expression);
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) return constantPrefix(expr.left);
+  return "";
+}
+
+function objectProperty(obj: ts.ObjectLiteralExpression, names: string[]): ts.Expression | undefined {
+  for (const p of obj.properties) {
+    if (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && names.includes(p.name.text)) return p.initializer;
+    if (ts.isShorthandPropertyAssignment(p) && names.includes(p.name.text)) return p.name;
+  }
+  return undefined;
+}
+
+// The value in the trigger position, or why there is none to trace.
+function triggerValue(call: ts.CallExpression, spec: TriggerSpec): { value?: ts.Expression; note?: string } {
+  const arg = call.arguments[spec.argument];
+  if (!arg) return { note: `no argument at the trigger position (${spec.argument + 1})` };
+  if (ts.isObjectLiteralExpression(arg) && spec.properties) {
+    const value = objectProperty(arg, spec.properties);
+    if (value) return { value };
+    return arg.properties.some(ts.isSpreadAssignment)
+      ? { note: `the trigger field (${spec.properties.join("/")}) may come from a spread` }
+      : { note: `the argument sets no ${spec.properties.join("/")} field` };
+  }
+  if (spec.objectOnly) return { note: `the trigger field (${spec.properties!.join("/")}) is not visible in a non-literal argument` };
+  return { value: arg };
+}
+
+function mitigationState(call: ts.CallExpression, spec: TriggerSpec): CallSite["mitigation"] {
+  if (!spec.mitigation) return "absent";
+  const options = call.arguments[spec.mitigation.argument];
+  if (!options || ts.isFunctionLike(options)) return "absent";
+  if (!ts.isObjectLiteralExpression(options)) return "unknown";
+  if (objectProperty(options, [spec.mitigation.option])) return "present";
+  return options.properties.some(ts.isSpreadAssignment) ? "unknown" : "absent";
+}
+
+function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
   const sf = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, true);
-  const { namespaces, named } = packageBindings(sf, pkg);
+  const { namespaces, named } = packageBindings(sf, spec.package);
   const sites: CallSite[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
-      const hit = (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && namespaces.has(callee.expression.text) && symbols.includes(callee.name.text))
-        || (ts.isIdentifier(callee) && symbols.includes(named.get(callee.text) ?? ""));
+      const hit = (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && namespaces.has(callee.expression.text) && spec.symbols.includes(callee.name.text))
+        || (ts.isIdentifier(callee) && spec.symbols.includes(named.get(callee.text) ?? ""));
       if (hit) {
         const fn = enclosingFunction(node);
-        const kinds = node.arguments.map((arg) => inputKind(arg, fn, sf));
+        const { value, note: missing } = triggerValue(node, spec);
+        const prefix = value && spec.leading ? constantPrefix(value) : "";
+        const note = missing ?? (prefix ? `the trigger argument starts with the constant ${JSON.stringify(prefix.slice(0, 40))}, so the input does not choose the URL's start` : undefined);
         const name = fn && "name" in fn && fn.name && ts.isIdentifier(fn.name) ? fn.name.text
           : fn && ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name) ? fn.parent.name.text : undefined;
         sites.push({
           file: file.path,
           line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
           call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120),
-          input: kinds.includes("request") ? "request" : kinds.includes("parameter") ? "parameter" : "other",
+          input: value && !note ? inputKind(value, fn, sf) : "other",
+          mitigation: mitigationState(node, spec),
+          ...(note ? { note } : {}),
           ...(name ? { enclosing: name } : {}),
         });
       }
@@ -291,7 +383,7 @@ function importsPackage(text: string, pkg: string): boolean {
   return new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)["'\`]${spec}["'\`]`).test(text);
 }
 
-function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: typeof VULNERABLE_SYMBOLS[number] | undefined, sources: SourceFile[], advisory: string): ScopeVerdict {
+function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: SourceFile[], advisory: string): ScopeVerdict {
   const importing = sources.filter((f) => sourceScope(f.path) === scope && packages.some((p) => importsPackage(f.text, p)));
   const importers = importing.map((f) => f.path);
   const named = packages.join(", ");
@@ -315,10 +407,25 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
       test: `From the advisory, name the vulnerable entry point; add a test that drives ${importers[0]} with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary.`,
     };
   }
-  const calls = importing.flatMap((f) => vulnerableCalls(f, symbolsFor.package, symbolsFor.symbols));
-  const request = calls.find((c) => c.input === "request");
+  const calls = importing.flatMap((f) => vulnerableCalls(f, symbolsFor));
+  const position = `argument ${symbolsFor.argument + 1}${symbolsFor.properties ? ` or its ${symbolsFor.properties.join("/")} field` : ""}`;
+  const request = calls.find((c) => c.input === "request" && c.mitigation === "absent");
   if (request) {
-    return { state: "proven-reachable", importers, reason: `${request.file}:${request.line} calls \`${request.call}\` with request-derived input in the same function — the vulnerable entry point for ${advisory} (${symbolsFor.trigger}).` };
+    return { state: "proven-reachable", importers, reason: `${request.file}:${request.line} calls \`${request.call}\` with request-derived input in the trigger position (${position}) in the same function${symbolsFor.mitigation ? `, without the mitigating \`${symbolsFor.mitigation.option}\` option` : ""} — the vulnerable entry point for ${advisory} (${symbolsFor.trigger}).` };
+  }
+  const guarded = calls.find((c) => c.input === "request");
+  if (guarded && symbolsFor.mitigation) {
+    const option = symbolsFor.mitigation.option;
+    return {
+      state: "unresolved", importers,
+      reason: guarded.mitigation === "present"
+        ? `${guarded.file}:${guarded.line} calls \`${guarded.call}\` with request-derived input in the trigger position, but passes the \`${option}\` option, which is the advisory's mitigation; it is not proven reachable.`
+        : `${guarded.file}:${guarded.line} calls \`${guarded.call}\` with request-derived input in the trigger position; whether its options carry \`${option}\` is not visible at the call.`,
+      missingEvidence: guarded.mitigation === "present"
+        ? `whether the \`${option}\` list at ${guarded.file}:${guarded.line} excludes \`none\` and every algorithm the key type does not use`
+        : `the contents of the options object passed at ${guarded.file}:${guarded.line} and whether it sets \`${option}\``,
+      test: `Add a test that drives ${guarded.file} with ${symbolsFor.trigger} and asserts it is rejected; re-run on the fixed boundary.`,
+    };
   }
   const wrapper = calls.find((c) => c.input === "parameter");
   if (wrapper) {
@@ -332,9 +439,9 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
   return {
     state: "unresolved", importers,
     reason: calls.length > 0
-      ? `${calls.length} call(s) to the vulnerable entry point found (${calls.slice(0, 2).map((c) => `${c.file}:${c.line}`).join(", ")}), none with request-derived input traced in its own function.`
+      ? `${calls.length} call(s) to the vulnerable entry point found (${calls.slice(0, 2).map((c) => `${c.file}:${c.line}${c.note ? ` — ${c.note}` : ""}`).join(", ")}), none with request-derived input traced into the trigger position (${position}) in its own function.`
       : `${importers.length} ${scope} file(s) import ${named} but none calls ${symbolsFor.symbols.join("/")} directly; re-exports or dynamic use are not excluded.`,
-    missingEvidence: `a data-flow path from untrusted input to ${symbolsFor.package}.${symbolsFor.symbols.join("/")} in ${importers.slice(0, 3).join(", ")}`,
+    missingEvidence: `a data-flow path from untrusted input into ${position} of ${symbolsFor.package}.${symbolsFor.symbols.join("/")} in ${importers.slice(0, 3).join(", ")}`,
     test: `Add a test that drives ${importers[0]} with ${symbolsFor.trigger}; re-run on the fixed boundary.`,
   };
 }
@@ -386,7 +493,7 @@ export function buildDependencyReviewQueue(findings: readonly Finding[], sources
     });
     const key = advisories.find((id) => id.startsWith("GHSA-")) ?? advisories[0]!;
     const packages = [...new Set(instances.map((i) => i.package))];
-    const symbolsFor = VULNERABLE_SYMBOLS.find((s) => s.ids.some((id) => advisories.includes(id)) && packages.includes(s.package));
+    const symbolsFor = TRIGGER_SPECS.find((s) => s.ids.some((id) => advisories.includes(id)) && packages.includes(s.package));
     const scopes = Object.fromEntries(SCOPES.map((scope) => [scope, traceScope(scope, packages, instances, symbolsFor, sources, key)])) as Record<Scope, ScopeVerdict>;
     return { key, advisories, instances, scopes };
   }).sort((a, b) => a.key.localeCompare(b.key));
@@ -428,7 +535,7 @@ export function dependencyReviewQueueFinding(findings: readonly Finding[], scanD
     location: "(repo-wide)",
     status: "Open",
     evidence: `${instances} advisory/package instance(s) in ${groups.length} advisory group(s), every instance kept. ${tally}. ${queued.map(line).join(" | ")}${outText}`,
-    impact: "Unresolved rows are not cleared and not confirmed: a version match plus transitive presence is not exploitation, and an import is not a call. Proven-reachable requires a recorded vulnerable entry point called with request-derived input; proven-out-of-scope (production only) requires the lockfile to record every instance as dev-only.",
+    impact: "Unresolved rows are not cleared and not confirmed: a version match plus transitive presence is not exploitation, and an import is not a call. Proven-reachable requires a recorded vulnerable entry point called with request-derived input in the advisory's trigger argument and without its mitigating option; proven-out-of-scope (production only) requires the lockfile to record every instance as dev-only.",
     fix: "Work the queue in order: for each unresolved group, gather the named missing evidence and add the named test, then upgrade to the fixed boundary and re-run it.",
     value: 2,
     ease: 3,
