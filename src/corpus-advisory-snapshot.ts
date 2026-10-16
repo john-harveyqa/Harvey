@@ -123,14 +123,28 @@ export class CorpusAdvisoryFindingChangeError extends Error {
   }
 }
 
+// GitLab #1378: public advisory text can embed signed attachment URLs whose query carries an
+// authentication value (e.g. X-Amz-Credential/Signature/Security-Token). Captures are public
+// fixtures, so the value is replaced while the host, path and every other parameter — the
+// advisory's provenance — stay intact. Applied in canonicalization, so a live run and a snapshot
+// are compared after the same rewrite and parity is unchanged.
+const AUTH_QUERY = /([?&](?:x-amz-(?:signature|credential|security-token)|x-goog-(?:signature|credential)|signature|sig|token|access_token|jwt)=)[^&#\s"'<>)\]]+/gi;
+
+function redactAuthQueries(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(AUTH_QUERY, "$1REDACTED");
+  if (Array.isArray(value)) return value.map(redactAuthQueries);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactAuthQueries(item)]));
+}
+
 export function canonicalizeCorpusOsvInput(result: OsvScanResult): OsvScanResult {
-  return {
+  return redactAuthQueries({
     ...result,
     results: result.results?.map((row) => ({
       ...row,
       source: row.source?.path && isAbsolute(row.source.path) ? { ...row.source, path: basename(row.source.path) } : row.source,
     })),
-  };
+  }) as OsvScanResult;
 }
 
 function canonicalJsonValue(value: unknown): unknown {

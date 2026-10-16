@@ -48,46 +48,46 @@
     "authoritativeRecords": 2277,
     "authoritativeUnresolved": 1554,
     "authoritativeVenues": 108,
-    "candidateVenues": 2764,
+    "candidateVenues": 2770,
     "classes": [
       {
         "accepted": 0,
         "authoritativeRecords": 326,
-        "candidateRows": 633,
+        "candidateRows": 637,
         "dependencyClass": "tool",
         "dynamic": 191,
         "emptyReason": null,
         "pinned": 12,
         "recorded": 222,
-        "rows": 959,
-        "unresolved": 720,
-        "whollyUnbound": 725
+        "rows": 963,
+        "unresolved": 724,
+        "whollyUnbound": 729
       },
       {
         "accepted": 0,
         "authoritativeRecords": 260,
-        "candidateRows": 976,
+        "candidateRows": 982,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1236,
-        "unresolved": 1230,
-        "whollyUnbound": 1231
+        "rows": 1242,
+        "unresolved": 1236,
+        "whollyUnbound": 1237
       },
       {
         "accepted": 0,
         "authoritativeRecords": 69,
-        "candidateRows": 623,
+        "candidateRows": 627,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 692,
-        "unresolved": 681,
-        "whollyUnbound": 689
+        "rows": 696,
+        "unresolved": 685,
+        "whollyUnbound": 693
       },
       {
         "accepted": 0,
@@ -118,15 +118,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 163,
-        "candidateRows": 171,
+        "candidateRows": 172,
         "dependencyClass": "shell",
         "dynamic": 163,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 13,
-        "rows": 334,
-        "unresolved": 171,
-        "whollyUnbound": 321
+        "rows": 335,
+        "unresolved": 172,
+        "whollyUnbound": 322
       },
       {
         "accepted": 0,
@@ -144,28 +144,28 @@
       {
         "accepted": 0,
         "authoritativeRecords": 20,
-        "candidateRows": 242,
+        "candidateRows": 244,
         "dependencyClass": "clock",
         "dynamic": 18,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 1,
-        "rows": 262,
-        "unresolved": 243,
-        "whollyUnbound": 261
+        "rows": 264,
+        "unresolved": 245,
+        "whollyUnbound": 263
       },
       {
         "accepted": 0,
         "authoritativeRecords": 26,
-        "candidateRows": 356,
+        "candidateRows": 358,
         "dependencyClass": "mutable-data",
         "dynamic": 25,
         "emptyReason": null,
         "pinned": 17,
         "recorded": 0,
-        "rows": 382,
-        "unresolved": 357,
-        "whollyUnbound": 365
+        "rows": 384,
+        "unresolved": 359,
+        "whollyUnbound": 367
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1128,
-        "candidateRows": 2876,
+        "candidateRows": 2882,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4004,
-        "unresolved": 4004,
-        "whollyUnbound": 4004
+        "rows": 4010,
+        "unresolved": 4010,
+        "whollyUnbound": 4010
       }
     ],
     "environmentAssertions": 1131,
     "integrityAssertions": 21,
-    "noAssertions": 8082,
+    "noAssertions": 8107,
     "opaqueVenues": 4,
-    "residualRows": 2876,
-    "rows": 9244,
+    "residualRows": 2882,
+    "rows": 9269,
     "schemaAssertions": 10,
-    "venues": 2876,
-    "vocabularyCandidates": 4091
+    "venues": 2882,
+    "vocabularyCandidates": 4110
   },
   "reconciliations": [
     {
@@ -82227,7 +82227,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 17,
+        "line": 21,
         "path": "knip.json"
       },
       "freshness": {
@@ -116111,6 +116111,154 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 5,
+        "path": "src/cli/inspect-history-publication.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/inspect-history-publication.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/inspect-history-publication.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 11,
+        "path": "src/cli/inspect-history-publication.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/inspect-history-publication.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/inspect-history-publication.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 6,
+        "path": "src/cli/inspect-history-publication.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/inspect-history-publication.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/inspect-history-publication.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/cli/inspect-history-publication.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/inspect-history-publication.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/inspect-history-publication.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "mutable-data",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -130139,7 +130287,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 63,
+        "line": 64,
         "path": "src/corpus-advisory-snapshot.test.ts"
       },
       "freshness": {
@@ -130176,7 +130324,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 17,
+        "line": 18,
         "path": "src/corpus-advisory-snapshot.test.ts"
       },
       "freshness": {
@@ -130213,7 +130361,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 29,
+        "line": 30,
         "path": "src/corpus-advisory-snapshot.test.ts"
       },
       "freshness": {
@@ -130287,7 +130435,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 62,
+        "line": 63,
         "path": "src/corpus-advisory-snapshot.test.ts"
       },
       "freshness": {
@@ -130324,7 +130472,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 294,
+        "line": 295,
         "path": "src/corpus-advisory-snapshot.test.ts"
       },
       "freshness": {
@@ -180233,6 +180381,376 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
+        "line": 199,
+        "path": "src/history-publication-inspection.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.test.ts#content-hint:clock:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "mutable-data",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 197,
+        "path": "src/history-publication-inspection.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.test.ts#content-hint:mutable-data:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 5,
+        "path": "src/history-publication-inspection.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 2,
+        "path": "src/history-publication-inspection.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.test.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/history-publication-inspection.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "clock",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 51,
+        "path": "src/history-publication-inspection.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.ts#content-hint:clock:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "mutable-data",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 48,
+        "path": "src/history-publication-inspection.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.ts#content-hint:mutable-data:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 8,
+        "path": "src/history-publication-inspection.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 5,
+        "path": "src/history-publication-inspection.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/history-publication-inspection.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/history-publication-inspection.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/history-publication-inspection.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "clock",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
         "line": 457,
         "path": "src/hotspot-scan.test.ts"
       },
@@ -181289,6 +181807,265 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/journey-schema.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 4,
+        "path": "src/knip-script-entries.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/knip-script-entries.test.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/knip-script-entries.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 9,
+        "path": "src/knip-script-entries.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/knip-script-entries.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/knip-script-entries.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "src/knip-script-entries.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/knip-script-entries.test.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/knip-script-entries.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/knip-script-entries.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/knip-script-entries.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/knip-script-entries.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 104,
+        "path": "src/launcher-diagnostics.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/launcher-diagnostics.test.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/launcher-diagnostics.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "src/launcher-diagnostics.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/launcher-diagnostics.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/launcher-diagnostics.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/launcher-diagnostics.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/launcher-diagnostics.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/launcher-diagnostics.test.ts"
     },
     {
       "assertionVenue": null,
@@ -195860,7 +196637,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 289,
+        "line": 299,
         "path": "src/readiness-process-containment.ts"
       },
       "freshness": {
@@ -206992,7 +207769,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207012,7 +207789,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207041,7 +207818,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -207050,7 +207827,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207070,7 +207847,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207112,7 +207889,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207132,7 +207909,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207166,7 +207943,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207186,7 +207963,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207215,7 +207992,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -207224,7 +208001,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207244,7 +208021,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207286,7 +208063,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207306,7 +208083,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207340,7 +208117,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207360,7 +208137,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207389,7 +208166,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -207398,7 +208175,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207418,7 +208195,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207460,7 +208237,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207480,7 +208257,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207514,7 +208291,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207534,7 +208311,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207563,7 +208340,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -207572,7 +208349,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207592,7 +208369,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207634,7 +208411,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207654,7 +208431,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207688,7 +208465,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207708,7 +208485,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207737,7 +208514,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -207746,7 +208523,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207766,7 +208543,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207808,7 +208585,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207828,7 +208605,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207862,7 +208639,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207882,7 +208659,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207911,7 +208688,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -207920,7 +208697,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -207940,7 +208717,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -207982,7 +208759,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208002,7 +208779,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208036,7 +208813,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208056,7 +208833,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208085,7 +208862,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -208094,7 +208871,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208114,7 +208891,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208156,7 +208933,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208176,7 +208953,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208210,7 +208987,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208230,7 +209007,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208259,7 +209036,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -208268,7 +209045,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208288,7 +209065,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208330,7 +209107,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208350,7 +209127,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208384,7 +209161,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208404,7 +209181,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208433,7 +209210,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -208442,7 +209219,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208462,7 +209239,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208504,7 +209281,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208524,7 +209301,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208558,7 +209335,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208578,7 +209355,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208607,7 +209384,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -208616,7 +209393,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208636,7 +209413,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208678,7 +209455,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208698,7 +209475,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208732,7 +209509,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208752,7 +209529,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208781,7 +209558,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -208790,7 +209567,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208810,7 +209587,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208852,7 +209629,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208872,7 +209649,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208906,7 +209683,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208926,7 +209703,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -208955,7 +209732,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -208964,7 +209741,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -208984,7 +209761,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209026,7 +209803,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209046,7 +209823,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209080,7 +209857,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209100,7 +209877,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209129,7 +209906,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -209138,7 +209915,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209158,7 +209935,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209200,7 +209977,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209220,7 +209997,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209254,7 +210031,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209274,7 +210051,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209303,7 +210080,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -209312,7 +210089,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209332,7 +210109,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209374,7 +210151,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209394,7 +210171,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209428,7 +210205,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209448,7 +210225,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209477,7 +210254,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -209486,7 +210263,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209506,7 +210283,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209548,7 +210325,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209568,7 +210345,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209602,7 +210379,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209622,7 +210399,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209651,7 +210428,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -209660,7 +210437,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209680,7 +210457,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209722,7 +210499,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209742,7 +210519,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209776,7 +210553,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209796,7 +210573,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209825,7 +210602,7 @@
         "claim": "Pinned compressed payload digest, exact target and expiry are checked; upstream OSV database remains mutable.",
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "scope": "artifact-integrity"
@@ -209834,7 +210611,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209854,7 +210631,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -209896,7 +210673,7 @@
       "consumer": {
         "location": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "reason": "The production loader verifies target revision, gzip digest and expiry before corpus regression consumes advisory input.",
@@ -209916,7 +210693,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "loadCorpusAdvisorySnapshot",
-          "line": 318,
+          "line": 332,
           "path": "src/corpus-advisory-snapshot.ts"
         },
         "expiresAt": "2026-10-03T12:11:27.941Z",
@@ -390341,6 +391118,154 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 14,
+        "path": "tools/harvey-tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "tools/harvey-tsx#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "tools/harvey-tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 4,
+        "path": "tools/harvey-tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "tools/harvey-tsx#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "tools/harvey-tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "shell",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "tools/harvey-tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "tools/harvey-tsx#content-hint:shell:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "tools/harvey-tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "tools/harvey-tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "tools/harvey-tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "tools/harvey-tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -391965,8 +392890,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "90609e28ca2f1dd14be17bf32cdf57d39e7f6e4b",
-    "commitPayload": "dHJlZSBjZTViNjkzNzY0MDdlM2E0OGRiNDQ2YjUzNDU4NTNmYzYxMTY0MzczCnBhcmVudCBkZGRmYjhiMGU4NmYxMGI0YjE5MzZlYzEyYTRlZmFkMjE1ZTA3NTBkCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTMwMzAyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTMwMzAyIC0wNDAwCgpVbi1leHBvcnQgUmVydW5PcHRpb25zIHRvIGNsZWFyIGtuaXAgdW51c2VkLXR5cGUgcm93IChyZWZzICMxMzY1KQo=",
+    "commit": "7bbc4083729f1694e2ae317f84f99ec46e153fa7",
+    "commitPayload": "dHJlZSA4Yzk1NjY0ZTdlYTQyNjAxODU2NWY4MmFmYjU2MGUzMzNiNzllZWQzCnBhcmVudCBiZDAxM2ViNmE5YTRjYTJkNzlhMDY0ZDhkYTE0NmZhMzRjNWQ4MDUwCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTQzNjA2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTQzNjA2IC0wNDAwCgpLZWVwIGhhcnZleS10c3ggc2NyaXB0IHRhcmdldHMgYXMga25pcCBlbnRyaWVzIChyZWZzICMxMzU5KQoKa25pcCBkZXJpdmVkIHNyYy9sb2NhbC12ZXJpZnkudHMgYXMgYW4gZW50cnkgb25seSBmcm9tIGB0c3ggc3JjL2xvY2FsLXZlcmlmeS50c2AKaW4gcGFja2FnZS5qc29uLiBSb3V0aW5nIHNjcmlwdHMgdGhyb3VnaCB0b29scy9oYXJ2ZXktdHN4IChhbiBpZ25vcmVkLCB1bmtub3duCmJpbmFyeSB0byBrbmlwKSBkcm9wcGVkIDUzIHNjcmlwdC1kZXJpdmVkIGVudHJpZXM7IDUyIGFyZSBzdGlsbCBjb3ZlcmVkIGJ5IHRoZQpzcmMvY2xpLyoudHMgYW5kIHRvb2xzLyoubWpzIGdsb2JzLCBzcmMvbG9jYWwtdmVyaWZ5LnRzIHdhcyBub3QsIHNvIGtuaXAgYW5kCnRlc3Qtb25seS1leHBvcnRzIHJlcG9ydGVkIGl0cyBleHBvcnRzIHVudXNlZC4gTGlzdCBpdCBpbiBib3RoIGtuaXAgY29uZmlncyBhbmQKZ2F0ZSBldmVyeSBoYXJ2ZXktdHN4IHNjcmlwdCB0YXJnZXQgYWdhaW5zdCBib3RoIGNvbmZpZ3MnIGVudHJ5IGdsb2JzLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxOFp3c0szejFvRFJkU1JGR1FVWFJWVwo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -391975,13 +392900,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "a2cbf65c060b3b02ca5aba4010205c368cd20726",
+        "gitOid": "d84d55cd3a1ea93f7973ccba0326bcfe82f543ad",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "a7613efd079b00e070283dfaa78cf1938b14bef505550675c47c3417f21af58d",
-    "tree": "ce5b69376407e3a48db446b5345853fc61164373"
+    "populationSha256": "86f618cc15e274b0ed15045bcb956982d5d1f520126a3b4679a89b2a36e1f2d0",
+    "tree": "8c95664e7ea426018565f82afb560e333b79eed3"
   },
   "venues": [
     {
@@ -396515,11 +397440,11 @@
       "sha256": "5c32f1665e9fc3b5c7241ac431d8039e5e30546103f7cdf088b721f9f41f7ec9"
     },
     {
-      "bytes": 678,
+      "bytes": 759,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "5d4ae1ed7c8099216aeb2fd8d01509ea716445e8",
+      "gitOid": "551bbcc009d4358e1724a9bbf88e91a22830a0ca",
       "id": "knip.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -396527,14 +397452,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "knip.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "d676a4c314ad9ca93b8c76f9e22e48998d3b2e7b5d00200a6d41f9ee34eb6623"
+      "sha256": "400cd42d00a735f6c633314c1eaf4965f127c449e5f3ac9d24e2eec8662f6d8a"
     },
     {
-      "bytes": 924,
+      "bytes": 955,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "c02e1e2e2b631fd517ebd9a563faf17a7014aff7",
+      "gitOid": "6d6b34a7961049cb9f267c6d0a2b67753b851491",
       "id": "knip.production.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -396542,14 +397467,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "knip.production.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "14c2bf513d9f4f9b5d059752c04f6e75daf669f1c3338294d2895fb8efa7bf5c"
+      "sha256": "646a62989aa46d47a3c05453942143eb2263244b46ac041e627d48a1db08ea9f"
     },
     {
-      "bytes": 5175,
+      "bytes": 5955,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "12d84c2be247fcf64d58dc53f628e21bf735468a",
+      "gitOid": "a1828b9ca50c0e278cfdb86a2c9987e55c4a371a",
       "id": "package.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -396557,7 +397482,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "package.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "bdd0cd0c5f90a2fb581c64d39be7f585ae20c21bfd00c2edf9a6b7a041cac744"
+      "sha256": "e05a441c3075387630320cae145a19de78c3627355b2f177a408938aae8123bb"
     },
     {
       "bytes": 277666,
@@ -400625,6 +401550,21 @@
       "sha256": "27ad21773e75f30d2c7893964b7e530123b50477763f9127893f611c54398d35"
     },
     {
+      "bytes": 2668,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "c5277e982d852bdce6ab3a92993cd54c7568e652",
+      "id": "src/cli/inspect-history-publication.ts",
+      "kind": "source",
+      "literalCount": 32,
+      "literalSha256": "cdb5b1edea489377195fb0315454c2363cfe8532e202b4811b4df971409a458c",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/cli/inspect-history-publication.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "6db24139f1c4f2f8bff8dc9f76996c7a87c379887d20f4579777f65a607d1ad5"
+    },
+    {
       "bytes": 6061,
       "disposition": "conservative-candidate",
       "format": "source",
@@ -402185,34 +403125,34 @@
       "sha256": "d6d082facd3cc00a7c31c9e7bc6e3f4d714d0b3abd86b2602f0e50c21d20473c"
     },
     {
-      "bytes": 15531,
+      "bytes": 17472,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "a522bb4a6af96835205babd9459ec9e5dbd38883",
+      "gitOid": "51eaba625404150d5b9fe693e474b5ffba49c072",
       "id": "src/corpus-advisory-snapshot.test.ts",
       "kind": "source",
-      "literalCount": 221,
-      "literalSha256": "49895a15f1cb752c989c7e4727138bb5148eeab98ce629e8f0e2b205104566c7",
+      "literalCount": 235,
+      "literalSha256": "abef58c63d758a08d3c69fad1cb200e2d8cdd268cb73d2adf464491e34d6283e",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/corpus-advisory-snapshot.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9156a774f7e8b0fc3639588b40ba0f00f43ffdd552d0b7dc5f8d99b33ca66ebd"
+      "sha256": "9ebcb273081be5a5483d498ad67ca0fdcfec80f5315b2b6d2587af736d839d3e"
     },
     {
-      "bytes": 15279,
+      "bytes": 16291,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "d325df5f1562395d7c7df72ebd07bfc48f185ca3",
+      "gitOid": "f4e45cec657ebeef2693be794c4c40bb5b5cd9c5",
       "id": "src/corpus-advisory-snapshot.ts",
       "kind": "source",
-      "literalCount": 73,
-      "literalSha256": "77169049093ba92bff1ec01118d5a5a48d2b8fcb5f169e33c30caf027e5cc24f",
+      "literalCount": 76,
+      "literalSha256": "2e37596dfa19c0f437a18a550f8eea8ca48b0ec3c1357fde365989c9e2167400",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/corpus-advisory-snapshot.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "1a158e42d37459a50d7f2eea14d1b6a2b39cfe232e17bbb73db81ea682b33000"
+      "sha256": "ad7eb7a7300acc34f30efc8b9f6365fcc0afb7fd09cc043f9e1973f4aac6460d"
     },
     {
       "bytes": 5683,
@@ -413300,6 +414240,36 @@
       "sha256": "f5409df28c2af9a22048c8137f6f9fdf2be66dceca5f2995adb99181306f4aa8"
     },
     {
+      "bytes": 16462,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "855850c12ca6bc087bf73aa1a71b16c47247306e",
+      "id": "src/history-publication-inspection.test.ts",
+      "kind": "source",
+      "literalCount": 264,
+      "literalSha256": "4d38cc6737a276f25f24897c8265a8d4527220263bc087638f416d87e15b09dc",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/history-publication-inspection.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "cf1c4ac92736f8f1e2ac1496b005a009a71652b77dc4b3952e56808fcd83fd43"
+    },
+    {
+      "bytes": 19096,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "c27f36ba2c26e3f8538e3dbb72693879697bdb8c",
+      "id": "src/history-publication-inspection.ts",
+      "kind": "source",
+      "literalCount": 232,
+      "literalSha256": "c330da4c2cf2eb29223f103c53d316f75dad3102c604326913ac59681a2c06e4",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/history-publication-inspection.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "7a85f7f35a2f73b7dfcb0385f62f6b54e4f8032198cb9204269187a4314e19f2"
+    },
+    {
       "bytes": 33632,
       "disposition": "conservative-candidate",
       "format": "source",
@@ -413478,6 +414448,36 @@
       "path": "src/journey-schema.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "84e6be991f6ee7b654bc1e6d9b7f3e8c6c4a870c831474f968db3d40c0da0ce7"
+    },
+    {
+      "bytes": 2238,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "3cb05361dd16c7affc6de1e7ee9a39cbcea33e03",
+      "id": "src/knip-script-entries.test.ts",
+      "kind": "source",
+      "literalCount": 20,
+      "literalSha256": "a82bb07cced41304e5c4f7fbb1ab0cce1d80f37e66ed57d673c354fd217d2625",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/knip-script-entries.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "17b8ea46d16dc49ebcd1753607aa731cc7b50fff60e205ab460b4716bff3548c"
+    },
+    {
+      "bytes": 8456,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "1ad84b2288a2314daf4cb5de10c4346715d22d8a",
+      "id": "src/launcher-diagnostics.test.ts",
+      "kind": "source",
+      "literalCount": 119,
+      "literalSha256": "5185d405473d1edb3c2ddad5b2ca8a076c4cfbd7a19efe54e8c36649f5aa52fe",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/launcher-diagnostics.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "51fd41a1b30fa7d7ee9cdae74ef39c617565d3e98f80b5e6728c9ce4c7ac0741"
     },
     {
       "bytes": 3251,
@@ -415745,19 +416745,19 @@
       "sha256": "9e8d207f9106660d810b4f788a61d65bd7befda1ad079693be6d91ea32a7ed30"
     },
     {
-      "bytes": 39141,
+      "bytes": 39788,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "61a186a6e035974207805965d06a4f80bba8d1c4",
+      "gitOid": "59c06f23b59c60439adf047aa9fbfc694d8b5991",
       "id": "src/readiness-process-containment.ts",
       "kind": "source",
       "literalCount": 497,
-      "literalSha256": "f53577c25ec3c7af4b32500c7260dcee5a105cdcee7e1cbf26a91a30727a05d7",
+      "literalSha256": "983fd46dc6fc4c5ff4fadd364aa2518d15c5fa2d306da7323699b9572bdc6b9f",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/readiness-process-containment.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "cd1c916d5cc7e539caa7e1f1ed1bd5819b322602fa66d97e54ad6840bcde2248"
+      "sha256": "34dd4526ecc2a8ab450d373adbb3b7cfd26aa00777bb3f7c76568e0e5e74f554"
     },
     {
       "bytes": 45057,
@@ -421655,26 +422655,26 @@
       "sha256": "f48947a957257e3ca62e683a5aadd6682df6a019d27bc52f31b33c130cd3ab4c"
     },
     {
-      "bytes": 58843,
+      "bytes": 76559,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "88335a7164a8416301ed0d442ae754e4c1b972d6",
+      "gitOid": "b1f65676c608837a23fe55c89df46b472c8cf422",
       "id": "src/secret-spawn-guard.test.ts",
       "kind": "source",
-      "literalCount": 762,
-      "literalSha256": "bba4d067293d1fbd50e6dd5eb280b39dba8189801cc908a9715c84cb553d9ed9",
+      "literalCount": 891,
+      "literalSha256": "c28ad7143bf8729b56dce24847b0d3010e5766209030738bd4e83621bcdf3474",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-guard.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "fe050ab552062ae76f417eb4e657843c1637100c174f8229cf8d8d12162c8d81"
+      "sha256": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1"
     },
     {
-      "bytes": 505443,
+      "bytes": 514061,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "4e89f504ec8a13207705066e15ec0522546cde1c",
+      "gitOid": "532fe85e4e61eed9f94e54f55f71720ec3ba1181",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -421682,7 +422682,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "86e001458c667c093382c79116554187437836146506f97a7a26ccc30e2c0fd2"
+      "sha256": "8845d4b040fca50fe82c9452cf4cb9bb2da1bbda2a39c25aad81ed67d81594cf"
     },
     {
       "bytes": 10289,
@@ -434928,6 +435928,21 @@
       "path": "tools/funes-memory.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "adb5ebf18293db942717a0c2637a0c10f912dc2b4e53af6fba43213dc0668aac"
+    },
+    {
+      "bytes": 2861,
+      "disposition": "conservative-candidate",
+      "format": "text",
+      "gitMode": "100755",
+      "gitOid": "f521f5d88e91b3bd93592bbce80f7fb299b3b62a",
+      "id": "tools/harvey-tsx",
+      "kind": "document",
+      "literalCount": 0,
+      "literalSha256": null,
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "tools/harvey-tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "03bdcc097fe76d8488d83684e4fb4fab10caf54124f48f405e5604a1c6c499bc"
     },
     {
       "bytes": 9698,
