@@ -30,6 +30,7 @@ import {
   semgrepUnavailableFinding,
   stripCommentsAndStrings,
   validateRegistryPackConfigs,
+  validatorBudget,
   type SemgrepOutput,
   type SemgrepResult,
 } from "./semgrep.js";
@@ -177,6 +178,14 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
+// #1397: host load is hoisted state so the validator budget is deterministic here; every test
+// leaves it idle (load 0 on 10 CPUs, i.e. the unscaled base budget).
+const hostMock = vi.hoisted(() => ({ load: 0, cpus: 10 }));
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return { ...actual, loadavg: () => [hostMock.load, hostMock.load, hostMock.load], availableParallelism: () => hostMock.cpus };
+});
+
 function withRegistryConfigValidator<T>(run: () => T): T {
   const previous = semgrepMock.handler;
   semgrepMock.handler = (args, opts) => {
@@ -250,6 +259,104 @@ describe("local Semgrep registry validation (#2171)", () => {
       expect(targets).toHaveLength(2);
       expect(new Set(targets).size).toBe(2);
       expect(targets.some(existsSync)).toBe(false);
+    } finally {
+      semgrepMock.handler = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("registry validator budget under host load (#1397)", () => {
+  // MEASURED 2026-10-16 (semgrep 1.164.0, the six real packs): 13.6s wall at load 13 on 10 CPUs;
+  // the issue's hand run took 34s at load 46, 1.7x over the old fixed 20s budget.
+  const SLOW_VALIDATOR_MS = 34_000;
+  // A real child killed by a real spawnSync timeout (the mock passes non-semgrep binaries
+  // through), so the error shape under test is Node's, not one this file invented.
+  const genuineTimeout = (): unknown => {
+    try {
+      execFileSync("sleep", ["5"], { timeout: 50 });
+    } catch (error) {
+      return error;
+    }
+    throw new Error("sleep 5 was not killed by a 50ms timeout");
+  };
+
+  function withHost<T>(load: number, cpus: number, run: () => T): T {
+    const previous = { ...hostMock };
+    Object.assign(hostMock, { load, cpus });
+    try { return run(); } finally { Object.assign(hostMock, previous); }
+  }
+
+  it("scales the base budget by load per CPU, never below the base nor above the cap", () => {
+    expect(validatorBudget(20_000, 3, 10)).toMatchObject({ ms: 20_000, factor: 1 });
+    expect(validatorBudget(20_000, 46, 10)).toMatchObject({ ms: 92_000, factor: 4.6 });
+    expect(validatorBudget(20_000, 1_000, 10)).toMatchObject({ ms: 20_000 * REGISTRY_PACK_FETCH_POLICY.maxValidatorLoadFactor });
+    expect(validatorBudget(10_000, 46, 0).ms).toBe(10_000 * REGISTRY_PACK_FETCH_POLICY.maxValidatorLoadFactor);
+  });
+
+  it("lets a slow-but-working validator on a loaded host finish instead of becoming SEM-00", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-validation-load-"));
+    const previous = semgrepMock.handler;
+    const budgets: number[] = [];
+    try {
+      const seeded = seedRegistrySnapshot(root);
+      writeFileSync(seeded.files[5]!, `${readFileSync(seeded.files[5]!, "utf8")}# slow validator control\n`);
+      semgrepMock.handler = (args, opts) => {
+        if (args.includes("--version")) return "1.164.0\n";
+        const { timeout } = opts as { timeout: number };
+        budgets.push(timeout);
+        if (timeout < SLOW_VALIDATOR_MS) throw genuineTimeout();
+        return JSON.stringify({ errors: [], paths: { scanned: [] }, skipped_rules: [] });
+      };
+      withHost(46, 10, () => expect(() => validateRegistryPackConfigs(seeded.files)).not.toThrow());
+      expect(budgets).toEqual([92_000]);
+    } finally {
+      semgrepMock.handler = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("still kills a stuck validator within the capped budget and discloses it as a timeout, not a bad pack", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-validation-stuck-"));
+    const previous = semgrepMock.handler;
+    const budgets: number[] = [];
+    try {
+      const seeded = seedRegistrySnapshot(root);
+      writeFileSync(seeded.files[5]!, `${readFileSync(seeded.files[5]!, "utf8")}# stuck validator control\n`);
+      semgrepMock.handler = (args, opts) => {
+        if (args.includes("--version")) return "1.164.0\n";
+        budgets.push((opts as { timeout: number }).timeout);
+        throw genuineTimeout();
+      };
+      const run = (): void => withHost(1_000, 10, () => validateRegistryPackConfigs(seeded.files, "fresh Semgrep registry snapshot"));
+      expect(run).toThrow(/^fresh Semgrep registry snapshot could not be validated in time by Semgrep /);
+      expect(run).toThrow("exceeded its 120s budget and was killed by signal SIGTERM (base 20s x6.00 for load average 1000.0 on 10 CPUs");
+      expect(run).not.toThrow(/is not loadable/);
+      expect(budgets.length).toBeGreaterThan(0);
+      expect(budgets.every((ms) => ms === 120_000)).toBe(true);
+    } finally {
+      semgrepMock.handler = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("scales the validator identity query too, and discloses its timeout", async () => {
+    vi.resetModules();
+    const fresh = await import("./semgrep.js");
+    const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-identity-load-"));
+    const previous = semgrepMock.handler;
+    const budgets: number[] = [];
+    try {
+      const seeded = seedRegistrySnapshot(root);
+      semgrepMock.handler = (args, opts) => {
+        if (!args.includes("--version")) return undefined;
+        budgets.push((opts as { timeout: number }).timeout);
+        throw genuineTimeout();
+      };
+      expect(() => withHost(46, 10, () => fresh.validateRegistryPackConfigs(seeded.files))).toThrow(
+        "Semgrep registry pack cannot be validated: semgrep validator exceeded its 46s budget and was killed by signal SIGTERM",
+      );
+      expect(budgets).toEqual([46_000]);
     } finally {
       semgrepMock.handler = previous;
       rmSync(root, { recursive: true, force: true });

@@ -7,6 +7,8 @@
       "entry": [
         "src/findings.ts",
         "src/local-verify.ts",
+        "src/owasp-ack-watch.ts",
+        "src/workflow-alert.ts",
         "src/cli/*.ts",
         "src/**/*.test.ts",
         "report-template/render.mjs",
