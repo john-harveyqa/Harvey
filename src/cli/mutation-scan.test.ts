@@ -781,6 +781,137 @@ if (source === ${JSON.stringify(SUBJECT)}) {
   });
 });
 
+// #1357: a stubbed test child killed by a signal after producing plausible output never finished
+// its run, so it proves nothing about deletion coverage. The runner used to return `true` only on
+// exit 0 and `false` for everything else, so a SIGKILL mid-run read as "the suite failed" → "the
+// deletion was caught" → `allRunsFailed: true`, the strongest test-quality result, with exit 0.
+describe("mutation-scan --stub-check interrupted children are not caught deletions (#1357)", () => {
+  const SUBJECT = `export function add(a: number, b: number): number {\n  return a + b;\n}\nexport function sub(a: number, b: number): number {\n  return a - b;\n}\n`;
+  const COVERING_TEST = `import { it, expect } from "vitest";\nimport { add, sub } from "./add";\nit("adds", () => { expect(add(1, 2)).toBe(3); });\nit("subs", () => { expect(sub(3, 2)).toBe(1); });\n`;
+  // Writes a plausible vitest transcript with a SYNCHRONOUS fd write (a pipe write via
+  // process.stderr is async on darwin and would be lost to the SIGKILL), then kills itself.
+  const TRANSCRIPT = " RUN  v3.2.6 /fixture\n ✓ src/add.test.ts (2 tests) 4ms\n Test Files  1 passed (1)\n";
+  const selfKill = `fs.writeSync(2, ${JSON.stringify(TRANSCRIPT)}); process.kill(process.pid, "SIGKILL"); setInterval(() => {}, 1000);`;
+  // Decides by reading the staged source: unmutated → baseline passes; `add` stubbed → the child
+  // dies by signal mid-run; `sub` stubbed → a completed red run (exit 1, the deletion was caught).
+  function runner(repo: string, body: string): string {
+    const control = mkdtempSync(join(tmpdir(), "harvey-m8-interrupt-"));
+    dirs.push(control);
+    const path = join(control, "runner.cjs");
+    writeFileSync(path, `const fs = require("node:fs");\nconst source = fs.readFileSync("src/add.ts", "utf8");\nconst stubbed = (name) => new RegExp("function " + name + "\\\\([^)]*\\\\)[^{]*\\\\{\\\\s*return undefined;").test(source);\n${body}\n`);
+    return path;
+  }
+  const m8Meta: ReportMeta = { client: "Synthetic", subtitle: "Interrupted stub child", date: "2026-10-15", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Stub-check receipts", scope: "Synthetic child", methodology: "M8", outOfScope: "Other modules" };
+
+  it("a stubbed child SIGKILLed after plausible output is reported interrupted — not caught, not full deletion coverage — and the record reaches the rendered M8 disclosure", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST });
+    const script = runner(repo, `if (stubbed("add")) { ${selfKill} }\nif (stubbed("sub")) process.exit(1);\nprocess.exit(0);`);
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", `${process.execPath} ${script}`]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as {
+      runs: { exportName: string; verdict: string; suitePassed: boolean; receipt: { state: string; exitCode: number | null; signal: string | null; stderrTail?: string } }[];
+      findings: unknown[]; baselineFailed: boolean; baselineReceipt: { state: string; exitCode: number | null }; allRunsFailed: boolean; interruptedRuns: number; moduleRecord?: { status: string; note: string };
+    };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.baselineReceipt).toMatchObject({ state: "exited", exitCode: 0 });
+    expect(parsed.runs.map((r) => [r.exportName, r.verdict, r.suitePassed])).toEqual([["add", "interrupted", false], ["sub", "caught", false]]);
+    // The native receipt survives into the artifact, transcript tail included.
+    expect(parsed.runs[0]!.receipt).toMatchObject({ state: "signaled", exitCode: null, signal: "SIGKILL", stderrTail: expect.stringContaining("src/add.test.ts (2 tests)") });
+    expect(parsed.runs[1]!.receipt).toMatchObject({ state: "exited", exitCode: 1, signal: null });
+    expect(parsed.findings).toEqual([]);
+    // Zero survivals is NOT full coverage when one of the runs never finished.
+    expect(parsed.allRunsFailed).toBe(false);
+    expect(parsed.interruptedRuns).toBe(1);
+    expect(parsed.moduleRecord).toMatchObject({ status: "partial" });
+    const note = parsed.moduleRecord!.note;
+    expect(note).toMatch(/1 of 2 stubbed run\(s\) did not complete/);
+    expect(note).toMatch(/`add` \(src\/add\.ts:1: state signaled, exit null, signal SIGKILL, stderr: .*src\/add\.test\.ts \(2 tests\)/);
+    expect(note).toMatch(/NOT as caught/);
+    expect(note).toMatch(/1 failed their covering tests \(deletion caught\) and 0 still passed/);
+    expect(note).toMatch(/\[MEASURED from the test child's native exit receipt/);
+    expect(note).toMatch(/falsifier: re-run `pnpm mutation-scan <target> --stub-check --test-cmd "/);
+    expect(readFileSync(join(repo, "src/add.ts"), "utf8")).toBe(SUBJECT);
+
+    // The ordinary audit path reads this artifact: the M8 row is partial WITH the record's reason,
+    // nothing is fabricated as test quality, and the rendered §3b slot carries the disclosure.
+    const context: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: false, llm: false }, captureDir: repo,
+      exists: existsSync, readFindings: () => [], readArtifact: () => parsed as unknown as Record<string, unknown>,
+      exec: async (_command, args) => args.includes("mutation-scan")
+        ? { ok: true, output: out }
+        : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
+    };
+    const runners = AUDIT_RUNNERS.map(runner => runner.module === "M8" ? runner : {
+      ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this interrupted-child fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+    });
+    const delivered = await runAudit(runners, context);
+    expect(delivered.recorded.find(row => row.module === "M8")).toMatchObject({ status: "partial", reason: expect.stringContaining("did not complete") });
+    expect(delivered.testQuality).toBeUndefined();
+    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, m8Meta, undefined, undefined, delivered.testQuality);
+    const htmlPath = join(repo, "report.html");
+    await renderReport(document, { htmlPath });
+    const html = readFileSync(htmlPath, "utf8");
+    expect(html).toContain("1 of 2 stubbed run(s) did not complete");
+    expect(html).toContain("signal SIGKILL");
+    expect(html).toContain("NOT as caught");
+    expect(html).not.toContain('class="tq-score"');
+  });
+
+  // #1357 review: the stderr tail is target output headed for the client deliverable. A test that
+  // prints a credential must not carry it into the receipt, the CLI artifact or the rendered M8 note.
+  it("a secret printed on the stubbed child's stderr is redacted from the receipt, the artifact and the rendered M8 note, while the diagnostic survives", async () => {
+    const token = "gh" + "p_" + "Z9".repeat(12);
+    const labelled = "hunter2" + "Hunter2";
+    const leak = `FAIL src/add.test.ts > adds\nAuthorization: Bearer ${token}\napi_key=${labelled}\n`;
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST });
+    const script = runner(repo, `if (stubbed("add")) { fs.writeSync(2, ${JSON.stringify(leak)}); process.kill(process.pid, "SIGKILL"); setInterval(() => {}, 1000); }\nif (stubbed("sub")) process.exit(1);\nprocess.exit(0);`);
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", `${process.execPath} ${script}`]);
+    expect(status).toBe(0);
+    expect(out).not.toContain(token);
+    expect(out).not.toContain(labelled);
+    const parsed = JSON.parse(out) as { runs: { exportName: string; receipt: { stderrTail?: string } }[]; moduleRecord?: { status: string; note: string } };
+    expect(parsed.runs[0]!.receipt.stderrTail).toBe("FAIL src/add.test.ts > adds | Authorization: Bearer [REDACTED] | api_key=[REDACTED]");
+    expect(parsed.moduleRecord?.note).toContain("stderr: FAIL src/add.test.ts > adds | Authorization: Bearer [REDACTED]");
+
+    const context: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: false, llm: false }, captureDir: repo,
+      exists: existsSync, readFindings: () => [], readArtifact: () => parsed as unknown as Record<string, unknown>,
+      exec: async (_command, args) => args.includes("mutation-scan")
+        ? { ok: true, output: out }
+        : { ok: true, output: "loaded 2 source files (1 product source, 1 test)" },
+    };
+    const runners = AUDIT_RUNNERS.map(runner => runner.module === "M8" ? runner : {
+      ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this redaction fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+    });
+    const delivered = await runAudit(runners, context);
+    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, m8Meta, undefined, undefined, delivered.testQuality);
+    const htmlPath = join(repo, "report.html");
+    await renderReport(document, { htmlPath });
+    const html = readFileSync(htmlPath, "utf8");
+    expect(html).toContain("FAIL src/add.test.ts &gt; adds");
+    expect(html).toContain("[REDACTED]");
+    expect(html).not.toContain(token);
+    expect(html).not.toContain(labelled);
+  });
+
+  it("a baseline child SIGKILLed after plausible output voids the measurement as INTERRUPTED, never as a suite that FAILED", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST });
+    const script = runner(repo, selfKill);
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", `${process.execPath} ${script}`]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { runs: unknown[]; findings: unknown[]; baselineFailed: boolean; baselineReceipt: { state: string; signal: string | null; stderrTail?: string }; moduleRecord?: { status: string; note: string } };
+    expect(parsed.baselineFailed).toBe(true);
+    expect(parsed.baselineReceipt).toMatchObject({ state: "signaled", signal: "SIGKILL", stderrTail: expect.stringContaining("Test Files  1 passed (1)") });
+    expect(parsed.runs).toEqual([]);
+    expect(parsed.findings).toEqual([]);
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toMatch(/UNMUTATED baseline under `.*` was INTERRUPTED \(state signaled, exit null, signal SIGKILL/);
+    expect(parsed.moduleRecord?.note).toMatch(/neither passed nor failed/);
+    expect(parsed.moduleRecord?.note).not.toMatch(/FAILED/);
+    expect(readFileSync(join(repo, "src/add.ts"), "utf8")).toBe(SUBJECT);
+  });
+});
+
 // #765: the stub-check runner used to build a SHELL string — `execSync(`${testCmd} ${tests.join(" ")}`)`
 // — from covering-test paths walked out of the untrusted target. A filename may legally contain shell
 // metacharacters, so a hostile repo shipping a test file named e.g. `evil;touch <marker>.test.ts`

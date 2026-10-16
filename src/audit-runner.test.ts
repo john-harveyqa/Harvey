@@ -20,6 +20,7 @@ import { renderReport } from "../report-template/render.mjs";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { runStubCheck, stubCheckInterruptedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
 import { toSarif } from "./sarif.js";
 
 // #1137: placeholder meta so a probe outcome can be assembled into a deliverable and its delivery
@@ -999,6 +1000,48 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
       const html = readFileSync(htmlPath, "utf8");
       expect(html).toContain("the configured production source remains unassessed");
       expect(html).toContain("RAG discovery-failed: zero related tests");
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+    expect(conservationLedger(result.findings, document.findings).unaccounted).toBe(0);
+  });
+
+  // #1357: the stub-check tier's artifact now carries a partial moduleRecord when a stubbed child
+  // was interrupted (signal / timeout / output limit). The probe reads it like every other M8
+  // partial: the row is partial WITH the record's reason, the survivals the COMPLETED runs proved
+  // are still delivered (conservation), and the rendered §3b slot carries the disclosure.
+  it("M8 — a stub-check artifact with an interrupted stubbed child reads partial with its reason while delivering the completed survival", async () => {
+    const files = [
+      { path: "src/calc.ts", text: "export function add(a: number, b: number) {\n  return a + b;\n}\nexport function double(n: number) {\n  return n * 2;\n}\nexport function triple(n: number) {\n  return n * 3;\n}\n" },
+      { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` },
+    ];
+    const receipt = (exportName: string): StubRunReceipt =>
+      exportName === "double"
+        ? { state: "signaled", exitCode: null, signal: "SIGKILL", stderrTail: "RUNS src/calc.test.ts | collected 3 tests" }
+        : { state: "exited", exitCode: exportName === "add" ? 0 : 1, signal: null };
+    const runs = runStubCheck(files, (stub) => receipt(stub.exportName));
+    const findings = stubSurvivalFindings(runs);
+    expect(findings.map((f) => f.id)).toEqual(["M8-01-01"]);
+    const moduleRecord = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd: "npm test --" });
+    const artifact = { runs, findings, baselineFailed: false, allRunsFailed: false, interruptedRuns: 1, moduleRecord };
+    const context = ctx({ captureDir: "/capture", readFindings: () => [], readArtifact: path => path.endsWith("M8.json") ? artifact : undefined, exec: async (_command, argv) => argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv) });
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const m8 = result.recorded.find(row => row.module === "M8");
+    expect(m8).toMatchObject({ status: "partial" });
+    expect(m8?.reason).toMatch(/1 of 3 stubbed run\(s\) did not complete/);
+    expect(m8?.reason).toMatch(/`double` \(src\/calc\.ts:4: state signaled, exit null, signal SIGKILL/);
+    expect(m8?.reason).toMatch(/NOT as caught/);
+    expect(result.findings).toContainEqual(findings[0]);
+    expect(result.testQuality).toBeUndefined();
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+    expect(document.findings.map((f) => f.id)).toContain("M8-01-01");
+    const directory = mkdtempSync(join(tmpdir(), "stub-check-interrupted-"));
+    try {
+      const htmlPath = join(directory, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("1 of 3 stubbed run(s) did not complete");
+      expect(html).toContain("signal SIGKILL");
+      expect(html).toContain("Covering tests pass with `add` deleted");
     } finally { rmSync(directory, { recursive: true, force: true }); }
     expect(conservationLedger(result.findings, document.findings).unaccounted).toBe(0);
   });

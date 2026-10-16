@@ -1420,6 +1420,62 @@ describe("mutationRunFromArtifact (#1419)", () => {
   });
 });
 
+// #1356: the corpus reader rebuilt "valid" as totalMutants - ignored - compileErrors while the
+// score excludes Pending and RuntimeError too, so a report with one Killed, one RuntimeError and
+// one Pending mutant read as 100% over a denominator of 3 and the corpus consumer rejected its
+// correct 1/1 baseline as `got 1/3 (100%)`. The producer now writes `valid` from the score's own
+// population and the reader takes it from there.
+describe("corpus valid-mutant population matches the score's population (#1356)", () => {
+  const reportOf = (...statuses: StrykerMutant["status"][]): StrykerReport => ({
+    files: { "a.ts": { mutants: statuses.map((status, i) => mutant({ id: String(i), status })) } },
+  });
+  const read = (...statuses: StrykerMutant["status"][]) => mutationRunFromArtifact("fixture", { summary: summarizeMutationReport(reportOf(...statuses)) });
+
+  it.each([
+    ["RuntimeError", 1, 1],
+    ["Pending", 1, 1],
+    ["Ignored", 1, 1],
+    ["CompileError", 1, 1],
+    ["Killed", 2, 2],
+    ["Timeout", 1, 2],
+    ["Survived", 1, 2],
+    ["NoCoverage", 1, 2],
+  ] as const)("Killed + %s → killed %i over valid %i, the same population the score divides by", (status, killed, valid) => {
+    const actual = read("Killed", status);
+    expect(actual).toEqual({ mutationScore: mutationScore([mutant({ status: "Killed" }), mutant({ status })]), killed, valid });
+    expect(summarizeMutationReport(reportOf("Killed", status)).overall.valid).toBe(valid);
+  });
+
+  it("keeps killed distinct from detected: a Timeout is in the denominator and the score but not in `killed`", () => {
+    expect(read("Killed", "Timeout")).toEqual({ mutationScore: 100, killed: 1, valid: 2 });
+  });
+
+  it("producer → corpus consumer: the issue's fixture reads 1/1, matches its correct baseline and cannot render 1/3", async () => {
+    const { scoreMutationBaseline } = await import("./scan/external-corpus.js");
+    const actual = read("Killed", "RuntimeError", "Pending");
+    expect(actual).toEqual({ mutationScore: 100, killed: 1, valid: 1 });
+    const row = scoreMutationBaseline("fixture", { mutationScore: 100, killed: 1, valid: 1, coveredScope: ["a.ts"], note: "#1356 fixture" }, actual);
+    expect(row.pass).toBe(true);
+    expect(row.detail).not.toMatch(/1\/3/);
+    expect(row.detail).toMatch(/1\/1/);
+  });
+
+  it("an ordinary completed report is unchanged: no RuntimeError/Pending means valid = total - ignored - compileErrors", () => {
+    expect(read("Killed", "Killed", "Survived", "NoCoverage", "Ignored", "CompileError")).toEqual({ mutationScore: 50, killed: 2, valid: 4 });
+  });
+
+  it("a retained pre-#1356 artifact (status counts, no `valid` or `pending`) is rebuilt from the same NOT_VALID population", () => {
+    const retained = { mutationScore: 76, killed: 80, totalMutants: 130, ignored: 3, compileErrors: 2 };
+    expect(mutationRunFromArtifact("inbox-zero", { summary: { overall: retained } })).toEqual({ mutationScore: 76, killed: 80, valid: 125 });
+    // The committed ATC capture shape, which does carry runtimeErrors — it now comes off the denominator.
+    expect(mutationRunFromArtifact("atc", { summary: { overall: { ...retained, runtimeErrors: 1 } } }).valid).toBe(124);
+  });
+
+  it("the written `valid` wins over the counts when both are present", () => {
+    expect(mutationRunFromArtifact("fixture", { summary: { overall: { mutationScore: 100, killed: 1, totalMutants: 3, ignored: 0, compileErrors: 0, runtimeErrors: 1, pending: 1, valid: 1 } } }).valid).toBe(1);
+  });
+});
+
 describe("testQualityFromArtifact (#1045)", () => {
   const artifact = {
     summary: {

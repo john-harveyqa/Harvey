@@ -28,6 +28,26 @@ export type MutantStatus =
   | "Ignored"
   | "Pending";
 
+// #1076: RuntimeError added — MEASURED 2026-07-25 against upstream's calculateMetrics.ts, which
+// puts RuntimeError in totalInvalid alongside CompileError (both excluded from the valid/scored
+// set); Harvey previously counted a RuntimeError mutant as valid-but-undetected, silently pulling
+// the score down whenever one occurred (runtimeErrors was 0 in the one real capture measured, so
+// this has never actually bitten a real report — but the header comment claimed the mirror while
+// the code diverged).
+// #1356: this set is the ONE definition of "valid" — the score, the summary's `valid` count, the
+// receipt-policy threshold check and the corpus reader's reconstruction of a retained artifact
+// all derive from it. A second spelling (`totalMutants - ignored - compileErrors`) scored a
+// report with one Killed, one RuntimeError and one Pending mutant as 100% over a denominator of
+// 3, and the corpus consumer then rejected a correct 1/1 baseline as `got 1/3 (100%)`.
+type NotValidStatus = "Ignored" | "CompileError" | "Pending" | "RuntimeError";
+const NOT_VALID: ReadonlySet<MutantStatus> = new Set<NotValidStatus>(["Ignored", "CompileError", "Pending", "RuntimeError"]);
+const DETECTED: ReadonlySet<MutantStatus> = new Set(["Killed", "Timeout"]);
+const SURVIVING: ReadonlySet<MutantStatus> = new Set(["Survived", "NoCoverage"]);
+
+function validMutants(mutants: readonly StrykerMutant[]): StrykerMutant[] {
+  return mutants.filter((m) => !NOT_VALID.has(m.status));
+}
+
 export interface StrykerMutant {
   id: string;
   mutatorName: string;
@@ -98,8 +118,8 @@ export function mutationCommandFailureReason(value: unknown, report?: StrykerRep
   if (outcome.state === "exited" && outcome.exitCode === 1 && value.artifactFailures.length === 0 && report?.files) {
     const threshold = (report.config?.thresholds as { break?: unknown } | undefined)?.break;
     const mutants = Object.values(report.files).flatMap(file => file.mutants);
-    const valid = mutants.filter(mutant => !["Ignored", "Pending", "CompileError", "RuntimeError"].includes(mutant.status));
-    const detected = valid.filter(mutant => mutant.status === "Killed" || mutant.status === "Timeout").length;
+    const valid = validMutants(mutants);
+    const detected = valid.filter(mutant => DETECTED.has(mutant.status)).length;
     if (typeof threshold === "number" && Number.isFinite(threshold) && threshold >= 0 && threshold <= 100
       && valid.length > 0 && !mutants.some(mutant => mutant.status === "Pending") && 100 * detected / valid.length < threshold) return undefined;
   }
@@ -333,6 +353,12 @@ interface ModuleMutationSummary {
   runtimeErrors: number;
   ignored: number;
   compileErrors: number;
+  // #1356: counted so a retained artifact can be re-derived; a completed run has 0 (Stryker only
+  // leaves Pending behind when it was interrupted, and the receipt gate refuses those upstream).
+  pending: number;
+  // #1356: the score's own denominator, written out so no consumer has to rebuild it from the
+  // status counts — every rebuild before this one got the population wrong.
+  valid: number;
   mutationScore: number;
   // #1076: Stryker's OTHER published headline metric — detected / (detected + survived), i.e. the
   // score over only the mutants a test actually reached (excludes NoCoverage from the denominator,
@@ -385,18 +411,8 @@ interface MutationSummary {
   coveredScope: string[];
 }
 
-// #1076: RuntimeError added — MEASURED 2026-07-25 against upstream's calculateMetrics.ts, which
-// puts RuntimeError in totalInvalid alongside CompileError (both excluded from the valid/scored
-// set); Harvey previously counted a RuntimeError mutant as valid-but-undetected, silently pulling
-// the score down whenever one occurred (runtimeErrors was 0 in the one real capture measured, so
-// this has never actually bitten a real report — but the header comment claimed the mirror while
-// the code diverged).
-const NOT_VALID: ReadonlySet<MutantStatus> = new Set(["Ignored", "CompileError", "Pending", "RuntimeError"]);
-const DETECTED: ReadonlySet<MutantStatus> = new Set(["Killed", "Timeout"]);
-const SURVIVING: ReadonlySet<MutantStatus> = new Set(["Survived", "NoCoverage"]);
-
 export function mutationScore(mutants: StrykerMutant[]): number {
-  const valid = mutants.filter((m) => !NOT_VALID.has(m.status));
+  const valid = validMutants(mutants);
   if (valid.length === 0) return 0;
   const detected = valid.filter((m) => DETECTED.has(m.status)).length;
   return Math.round((detected / valid.length) * 1000) / 10;
@@ -406,7 +422,7 @@ export function mutationScore(mutants: StrykerMutant[]): number {
 // survived) — i.e. valid mutants MINUS the ones with no coverage at all. Harvey computed only the
 // first score; this is the second one Stryker's own report always shows alongside it.
 export function mutationScoreBasedOnCoveredCode(mutants: StrykerMutant[]): number {
-  const valid = mutants.filter((m) => !NOT_VALID.has(m.status));
+  const valid = validMutants(mutants);
   if (valid.length === 0) return 0;
   const detected = valid.filter((m) => DETECTED.has(m.status)).length;
   const covered = valid.filter((m) => m.status !== "NoCoverage").length;
@@ -426,6 +442,8 @@ function summarize(module: string, mutants: StrykerMutant[]): ModuleMutationSumm
     runtimeErrors: count("RuntimeError"),
     ignored: count("Ignored"),
     compileErrors: count("CompileError"),
+    pending: count("Pending"),
+    valid: validMutants(mutants).length,
     mutationScore: mutationScore(mutants),
     mutationScoreBasedOnCoveredCode: mutationScoreBasedOnCoveredCode(mutants),
   };
@@ -609,7 +627,8 @@ export function mutationRunFromArtifact(slug: string, artifact: unknown): { muta
   const executionReason = mutationExecutionFailureReason(artifact);
   if (executionReason) throw new Error(`${slug}: ${executionReason}`);
   const a = (typeof artifact === "object" && artifact !== null ? artifact : {}) as {
-    summary?: MutationSummary;
+    // Partial because a retained artifact may predate a count (#1356's `valid`/`pending`).
+    summary?: { overall?: Partial<ModuleMutationSummary> & Pick<ModuleMutationSummary, "mutationScore" | "killed" | "totalMutants"> };
     moduleRecord?: { status?: string; note?: string };
     finding?: { title?: string };
   };
@@ -623,7 +642,24 @@ export function mutationRunFromArtifact(slug: string, artifact: unknown): { muta
     );
   }
   // "valid" is Stryker's own denominator for the score: everything it could actually judge.
-  return { mutationScore: o.mutationScore, killed: o.killed, valid: o.totalMutants - o.ignored - o.compileErrors };
+  return { mutationScore: o.mutationScore, killed: o.killed, valid: o.valid ?? retainedValidCount(o) };
+}
+
+// #1356: the status-count key each NOT_VALID status is tallied under, so a retained artifact that
+// predates `summary.overall.valid` is rebuilt from the SAME population the score used — the
+// subtraction is driven by the set, not spelt out a second time. `pending` is absent on the
+// pre-#1356 captures (reports/atc/captures/*.json); those came from completed runs, where it is 0.
+const NOT_VALID_COUNT_KEY: Record<NotValidStatus, "ignored" | "compileErrors" | "pending" | "runtimeErrors"> = {
+  Ignored: "ignored",
+  CompileError: "compileErrors",
+  Pending: "pending",
+  RuntimeError: "runtimeErrors",
+};
+
+function retainedValidCount(o: Partial<ModuleMutationSummary> & { totalMutants: number }): number {
+  let valid = o.totalMutants;
+  for (const key of Object.values(NOT_VALID_COUNT_KEY)) valid -= o[key] ?? 0;
+  return valid;
 }
 
 // #819: the Istanbul `coverage-summary.json` shape (the json-summary reporter, produced by both

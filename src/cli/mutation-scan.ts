@@ -44,7 +44,9 @@
 // each covered exported function is stubbed to `return undefined`, the covering test files are
 // re-run via --test-cmd (default `npm test --`, which gets the covering test paths appended),
 // and a suite that still passes yields an M8-01-* finding (src/stub-check.ts). O(exported
-// functions) suite runs, no Stryker install needed.
+// functions) suite runs, no Stryker install needed. #1357: a stubbed child that is signaled,
+// timed out or cut off at the output limit is an INTERRUPTED run, reported in a partial
+// moduleRecord — never a "caught" deletion. Only a child that exits non-zero caught anything.
 //
 // #600: for --stub-check ONLY, the mutation happens on a DISPOSABLE COPY of the target (node_modules
 // symlinked in, not copied), never on the live checkout — a target's own tree is never opened for
@@ -120,10 +122,10 @@ import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
-import { runStubCheck, stubSurvivalFindings, type StubTestRunner } from "../stub-check.js";
+import { runStubCheck, stubCheckInterruptedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
-import { redactSecrets } from "../secret-redact.js";
+import { safeNativeDiagnostic } from "../secret-redact.js";
 import { commandReceiptSucceeded, createCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import {
   coveredScopeLine,
@@ -1030,15 +1032,21 @@ if (stubCheck) {
     // between iterations (the next stubbed export in the same file must start from unstubbed
     // text), not crash-safety — the target directory this could leak into was never written to
     // in the first place.
+    // #1357: every child run — baseline and stubbed — returns its native receipt (state, exit,
+    // signal, error code, stderr tail), never a bare pass/fail. A signaled, timed-out or
+    // output-limited child used to fall into the `catch` as "failed", which the verdict read as
+    // "the deletion was caught"; a SIGKILL mid-run then reported full deletion coverage.
+    const STUB_CHILD_OUTPUT_LIMIT = 16 * 1024 * 1024;
+    const runSuite = (args: string[]): StubRunReceipt =>
+      stubRunReceipt(spawnSync(testBin, args, { cwd: copyDir, stdio: ["ignore", "ignore", "pipe"], env: suiteEnv, maxBuffer: STUB_CHILD_OUTPUT_LIMIT, encoding: "utf8" }));
+    const testCmd = [testBin, ...testBaseArgs].join(" ");
+
     const runner: StubTestRunner = (stub, tests) => {
       const copyAbs = join(copyDir, stub.file);
       const original = readFileSync(copyAbs, "utf8");
       writeFileSync(copyAbs, stub.stubbedText);
       try {
-        execFileSync(testBin, [...testBaseArgs, ...tests], { cwd: copyDir, stdio: "ignore", env: suiteEnv });
-        return true; // exit 0 with the body deleted — the suite survived
-      } catch {
-        return false;
+        return runSuite([...testBaseArgs, ...tests]);
       } finally {
         writeFileSync(copyAbs, original);
       }
@@ -1050,21 +1058,18 @@ if (stubCheck) {
     // suite passes UNMUTATED, wholesale execution failure is indistinguishable from a perfect test
     // suite, and this CLI printed the strongest possible test-quality result having measured
     // nothing. Stryker's own ladder already has this rung (dryRunFailureModuleRecord, #503); the
-    // stub-check tier did not.
-    const baseline = ((): { passed: boolean; detail: string } => {
-      try {
-        execFileSync(testBin, testBaseArgs, { cwd: copyDir, stdio: ["ignore", "ignore", "pipe"], env: suiteEnv });
-        return { passed: true, detail: "" };
-      } catch (err) {
-        const e = err as { stderr?: Buffer; message?: string };
-        const tail = e.stderr?.toString().trim().split("\n").slice(-4).join(" | ");
-        return { passed: false, detail: tail || (e.message ?? "non-zero exit, no output") };
-      }
-    })();
+    // stub-check tier did not. #1357 splits "completed red" from "never finished" here too.
+    const baseline = runSuite(testBaseArgs);
+    const baselineVerdict = stubRunVerdict(baseline);
 
-    if (!baseline.passed) {
-      console.error(`✗ M8 stub-check: the target suite FAILED its own UNMUTATED run under \`${[testBin, ...testBaseArgs].join(" ")}\` — nothing was measured. ${baseline.detail}`);
-      stubJson = JSON.stringify({ runs: [], findings: [], baselineFailed: true, moduleRecord: stubCheckBaselineModuleRecord([testBin, ...testBaseArgs].join(" "), baseline.detail) }, null, 2);
+    if (baselineVerdict === "interrupted") {
+      const moduleRecord = stubCheckInterruptedModuleRecord({ phase: "baseline", receipt: baseline, testCmd });
+      console.error(`✗ M8 stub-check: the target suite's UNMUTATED run under \`${testCmd}\` was INTERRUPTED (state ${baseline.state}, signal ${baseline.signal ?? "null"}) — it neither passed nor failed, so nothing was measured.`);
+      stubJson = JSON.stringify({ runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord }, null, 2);
+    } else if (baselineVerdict === "caught") {
+      const detail = baseline.stderrTail ?? `exit ${baseline.exitCode}, no output`;
+      console.error(`✗ M8 stub-check: the target suite FAILED its own UNMUTATED run under \`${testCmd}\` — nothing was measured. ${detail}`);
+      stubJson = JSON.stringify({ runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord: stubCheckBaselineModuleRecord(testCmd, detail) }, null, 2);
     } else {
       const runs = runStubCheck(sources, runner);
       const findings = stubSurvivalFindings(runs);
@@ -1073,11 +1078,15 @@ if (stubCheck) {
       if (runs.length === 0) {
         console.error("⚠ no covered source files found (no test file imports or sits beside a source file) — nothing was checked; this is NOT a clean result");
       }
+      const interruptedRuns = runs.filter((r) => r.verdict === "interrupted").length;
+      const moduleRecord = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd });
+      if (moduleRecord) console.error(`⚠ M8 stub-check: ${interruptedRuns} of ${runs.length} stubbed run(s) were INTERRUPTED (signal/timeout/output limit) and are reported as not assessed, not as caught — the result is PARTIAL.`);
       // Recorded because it is the shape a broken invocation used to wear: with the baseline green
       // it means every deletion was caught, but the number belongs in the artifact either way.
-      const allRunsFailed = runs.length > 0 && runs.every((r) => !r.suitePassed);
-      if (allRunsFailed) console.error(`M8 stub-check: every one of the ${runs.length} stubbed run(s) failed its covering tests — the suite is green unmutated, so this reads as full deletion coverage.`);
-      stubJson = JSON.stringify({ runs, findings, baselineFailed: false, allRunsFailed }, null, 2);
+      // #1357: only COMPLETED failures count — an interrupted child is not a caught deletion.
+      const allRunsFailed = runs.length > 0 && runs.every((r) => r.verdict === "caught");
+      if (allRunsFailed) console.error(`M8 stub-check: every one of the ${runs.length} stubbed run(s) completed and failed its covering tests — the suite is green unmutated, so this reads as full deletion coverage.`);
+      stubJson = JSON.stringify({ runs, findings, baselineFailed: false, baselineReceipt: baseline, allRunsFailed, interruptedRuns, ...(moduleRecord ? { moduleRecord } : {}) }, null, 2);
     }
 
     // #600 acceptance: prove the live checkout is still exactly what it was — fail loud (not a
@@ -1415,10 +1424,6 @@ function sha256Text(text: string | Buffer): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-function safeNativeDiagnostic(value: string): string {
-  return redactSecrets(value).slice(0, 4_096);
-}
-
 function installedPackageVersion(root: string, packageName: string): string {
   try {
     const packagePath = join(root, "node_modules", ...packageName.split("/"), "package.json");
@@ -1745,7 +1750,8 @@ const hotspotFiles = hotspotsPath
 
 const summary = summarizeMutationReport(report, hotspotFiles);
 
-console.error(`M8 mutation score: ${summary.overall.mutationScore}% (${summary.overall.killed + summary.overall.timeout}/${summary.overall.totalMutants - summary.overall.ignored - summary.overall.compileErrors - summary.overall.runtimeErrors} valid mutants killed)`);
+// #1356: the denominator is the summary's own `valid`, never a second subtraction over the counts.
+console.error(`M8 mutation score: ${summary.overall.mutationScore}% (${summary.overall.killed + summary.overall.timeout}/${summary.overall.valid} valid mutants killed)`);
 // #1076: Stryker's OTHER published score — detected/(detected+survived), i.e. over only the code
 // the suite actually reached. Printed alongside so "your tests are bad" and "your tests are decent
 // but reach half the code" don't collapse into one number.
