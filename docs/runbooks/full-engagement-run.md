@@ -23,7 +23,7 @@ M1 semantic pass and M6's verdict), not priority.
 Before anything else, discover what the engagement is actually auditing:
 
 ```bash
-pnpm exec tsx src/cli/pentest.ts --mode=coverage --repo <target-dir> --tested "" 2>&1 | head -1
+tools/harvey-tsx src/cli/pentest.ts --mode=coverage --repo <target-dir> --tested "" 2>&1 | head -1
 ```
 
 (or read `discoverTargets` output directly — `src/pentest/targets.ts`). This lists every
@@ -87,7 +87,7 @@ cause (this is precisely the ATC failure mode this runbook exists to prevent rep
 pnpm run-audit <target-dir>
 ```
 
-This is `pnpm exec tsx src/cli/run-audit.ts <target-dir>` (aliased in `package.json`). With no
+This is `tools/harvey-tsx src/cli/run-audit.ts <target-dir>` (aliased in `package.json`). With no
 flags it runs every module's **source-only** tier and derives a coverage ledger from what each
 probe actually reported — it does not skip a module, it records `partial`/`requires-live-run`
 with a reason for tiers that need an environment not yet in scope. On a monorepo it:
@@ -112,7 +112,7 @@ M3** — that silently un-prioritizes it (the ATC engagement's actual mistake). 
 ### 3a. M3 vitals hotspots (first — everything downstream reads its ranking)
 
 ```bash
-pnpm exec tsx src/cli/hotspot-scan.ts <target-dir> --hotspots-out hotspots.txt --out M3.json
+tools/harvey-tsx src/cli/hotspot-scan.ts <target-dir> --hotspots-out hotspots.txt --out M3.json
 ```
 
 Wraps the external `vitals_cli.py report --json` plugin. If vitals isn't on PATH, pass
@@ -181,7 +181,7 @@ writes neither leaves M2 as a set of rows nobody can point at later. Both flags 
 neither was ever passed by anything (#1310/#1312), so pass them explicitly:
 
 ```bash
-pnpm exec tsx src/cli/pentest.ts --mode=verify <id,id,...> \
+tools/harvey-tsx src/cli/pentest.ts --mode=verify <id,id,...> \
     --app-dir <target-dir> --allow-destructive \
     --scorecard dry-run/dynamic-scorecard.json \        # the durable per-probe caught/cleared/
                                                         # not-applicable/not-run record (#347)
@@ -199,7 +199,7 @@ the deliverable rather than two unrelated ones — `--findings-out` is the docum
 Once every enumerated app/backend/seam has a recorded test result, confirm completeness:
 
 ```bash
-pnpm exec tsx src/cli/pentest.ts --mode=coverage --repo <target-dir> --tested <id,id,...>
+tools/harvey-tsx src/cli/pentest.ts --mode=coverage --repo <target-dir> --tested <id,id,...>
 ```
 
 This throws, naming any enumerated target `--tested` didn't cover — the M2-specific version of
@@ -212,7 +212,7 @@ non-Supabase API, another language, a staging URL — use the external runner in
 `dynamic-validate`:
 
 ```bash
-pnpm exec tsx src/cli/pentest.ts --mode=external \
+tools/harvey-tsx src/cli/pentest.ts --mode=external \
   --app-url <origin> \
   --openapi <spec.json> \            # or --routes <routes.json>; at least one must yield a route
   --victim-token <jwt> --attacker-token <jwt> \
@@ -281,7 +281,7 @@ keeps its own honest `requires-live-run` row — never a silent skip. So a two-b
 SUPABASE_DB_URL_<BACKEND_1_REF>=<backend-1-conn-string> \
 SUPABASE_DB_URL_<BACKEND_2_REF>=<backend-2-conn-string> \
 SUPABASE_ACCESS_TOKEN=<token> \
-pnpm exec tsx src/cli/run-audit.ts <target-dir> --connected \
+tools/harvey-tsx src/cli/run-audit.ts <target-dir> --connected \
   --supabase <backend-1-ref> --supabase <backend-2-ref> --findings-out engagement-findings.json
 ```
 
@@ -294,7 +294,7 @@ discovers (printed at startup as "Monorepo apps enumerated" — see below). Each
 run where only one app has an unconventional layout sets:
 
 ```bash
-pnpm exec tsx src/cli/run-audit.ts <target-dir> \
+tools/harvey-tsx src/cli/run-audit.ts <target-dir> \
   --schema apps/rag=packages/rag-db/sql --findings-out engagement-findings.json
 ```
 
@@ -346,7 +346,7 @@ flags express execution intent; permission to read existing evidence does not au
 those tiers. Use the bound assembly mode below when the task is to rebuild exports.
 
 ```bash
-pnpm exec tsx src/cli/run-audit.ts <target-dir> \
+tools/harvey-tsx src/cli/run-audit.ts <target-dir> \
   --connected --dynamic --llm \
   --artifacts-dir <artifacts-dir> \
   --supabase <backend-1-ref> --supabase <backend-2-ref> \
@@ -412,12 +412,12 @@ strict retention, so it cannot be combined with `--retain-artifacts`. An explici
 import preserves those older receipts with partial provenance instead of declaring a new run.
 
 ```bash
-pnpm exec tsx src/cli/run-audit.ts <target-dir> \
+tools/harvey-tsx src/cli/run-audit.ts <target-dir> \
   --retain-artifacts <new-bundle-dir> \
   --meta engagement-meta.json \
   --findings-out fresh-findings.json --out fresh-coverage.json
 
-pnpm exec tsx src/cli/run-audit.ts <target-dir> \
+tools/harvey-tsx src/cli/run-audit.ts <target-dir> \
   --assemble <new-bundle-dir> \
   --findings-out engagement-findings.json --out coverage.json \
   --sarif-out engagement.sarif --sbom-out sbom.json \
