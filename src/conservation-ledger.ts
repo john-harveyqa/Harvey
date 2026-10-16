@@ -101,27 +101,40 @@ interface ConservationLedger {
 
 const bodyKey = (f: Finding): string => JSON.stringify(f);
 
-function occurrenceMatcher(findings: Finding[]): { consumed: Set<number>; take: (finding: Finding) => number } {
+const captureKey = (f: Finding): string => `${contentIdentity(f)}:${f.origin?.producerId ?? f.id}`;
+// Total order over findings, so a tie between equal-content rows is broken by identity rather than
+// by which one the caller happened to list first.
+const canonicalKey = (f: Finding): string => `${captureKey(f)}\0${f.id}\0${bodyKey(f)}`;
+
+/**
+ * Which `sources` reappear in `targets`, and which targets they consumed. Every exact capture match
+ * (same content AND same producer) is taken before any content-only fallback, and both passes walk
+ * the rows in canonical order (#1155): matching one at a time in encounter order let an earlier row
+ * claim a later row's exact capture through the fallback, so the row actually delivered was reported
+ * lost — a different identity for the same input in a different order.
+ */
+function matchOccurrences(sources: Finding[], targets: Finding[]): { matched: boolean[]; consumed: Set<number> } {
   const consumed = new Set<number>();
   const byContent = new Map<string, number[]>();
   const byCapture = new Map<string, number[]>();
-  findings.forEach((f, i) => {
-    const content = contentIdentity(f);
-    for (const [index, key] of [[byContent, content], [byCapture, `${content}:${f.origin?.producerId ?? f.id}`]] as const) {
+  const targetOrder = targets.map((f, i) => ({ i, key: canonicalKey(f) })).sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : b.i - a.i));
+  for (const { i } of targetOrder) {
+    const f = targets[i]!;
+    for (const [index, key] of [[byContent, contentIdentity(f)], [byCapture, captureKey(f)]] as const) {
       const indices = index.get(key) ?? []; indices.push(i); index.set(key, indices);
     }
-  });
+  }
   const takeIndex = (indices: number[] | undefined): number => {
     while (indices?.length && consumed.has(indices[indices.length - 1]!)) indices.pop();
-    return indices?.pop() ?? -1;
-  };
-  return { consumed, take: (f) => {
-    const content = contentIdentity(f);
-    let i = takeIndex(byCapture.get(`${content}:${f.origin?.producerId ?? f.id}`));
-    if (i < 0) i = takeIndex(byContent.get(content));
+    const i = indices?.pop() ?? -1;
     if (i >= 0) consumed.add(i);
     return i;
-  } };
+  };
+  const matched = sources.map(() => false);
+  const sourceOrder = sources.map((f, i) => ({ i, key: canonicalKey(f) })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.i - b.i));
+  for (const { i } of sourceOrder) matched[i] = takeIndex(byCapture.get(captureKey(sources[i]!))) >= 0;
+  for (const { i } of sourceOrder) if (!matched[i]) matched[i] = takeIndex(byContent.get(contentIdentity(sources[i]!))) >= 0;
+  return { matched, consumed };
 }
 
 // Attribution for a finding id, from runAudit's per-probe map. Ids can be produced by two probes
@@ -151,7 +164,8 @@ export function conservationLedger(produced: Finding[], delivered: Finding[], by
     else unique.set(key, { finding: f, copies: 1 });
   }
   const rows: LedgerRow[] = [];
-  const { consumed, take } = occurrenceMatcher(delivered);
+  const distinct = [...unique.values()];
+  const { matched, consumed } = matchOccurrences(distinct.map(({ finding }) => finding), delivered);
   const distinctById = new Map<string, number>();
   for (const { finding } of unique.values()) distinctById.set(finding.id, (distinctById.get(finding.id) ?? 0) + 1);
   const credited = new Set<DeclaredDrop>();
@@ -161,15 +175,14 @@ export function conservationLedger(produced: Finding[], delivered: Finding[], by
   let capped = 0;
   let notApplicable = 0;
   let unaccounted = 0;
-  for (const { finding: f, copies } of unique.values()) {
+  for (const [n, { finding: f, copies }] of distinct.entries()) {
     const contentKey = contentIdentity(f);
     const modules = owners.get(f.id) ?? [];
     if (copies > 1) {
       deduped += copies - 1;
       rows.push({ id: f.id, contentKey, count: copies - 1, modules, disposition: "deduped", reason: `${copies - 1} byte-identical duplicate capture(s) collapsed; content ${contentKey}` });
     }
-    const index = take(f);
-    if (index >= 0) { deliveredFromProduced++; continue; }
+    if (matched[n]) { deliveredFromProduced++; continue; }
     const sameId = distinctById.get(f.id);
     const drops = declared.filter((d) => !credited.has(d) && d.id === f.id && (d.contentKey === contentKey || (!d.contentKey && sameId === 1)) && d.reason.trim() && d.by.trim());
     if (drops.length === 1) {
@@ -253,11 +266,8 @@ interface BaselineLedger {
 
 export function baselineLedger(before: Finding[], after: Finding[], byModule: Partial<Record<AuditModule, Finding[]>> = {}): BaselineLedger {
   const owners = attribute(byModule);
-  const { consumed, take } = occurrenceMatcher(after);
-  const removed: { id: string; modules: AuditModule[] }[] = [];
-  for (const f of before) {
-    if (take(f) < 0) removed.push({ id: f.id, modules: owners.get(f.id) ?? [] });
-  }
+  const { matched, consumed } = matchOccurrences(before, after);
+  const removed = before.filter((_f, i) => !matched[i]).map((f) => ({ id: f.id, modules: owners.get(f.id) ?? [] }));
   const gained = after.filter((_f, i) => !consumed.has(i)).map((f) => f.id);
   return { entered: before.length, exited: after.length, retained: consumed.size, removed, gained, ok: removed.length === 0 && gained.length === 0 };
 }
