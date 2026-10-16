@@ -22,6 +22,7 @@
 // detector cannot quietly ship without a CWE decision.
 
 import type { Finding } from "./findings.js";
+import { SUPABASE_ADVISOR_ID_PREFIX, supabaseAdvisorCweDecision } from "./scan/supabase-advisor-cwe.js";
 
 const CWE: Record<string, string> = {
   "200": "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor",
@@ -126,7 +127,6 @@ const SECURITY: Record<string, [string, string | null]> = {
   // CWE-1220 (Insufficient Granularity of Access Control) names exactly that: the policy set does not
   // cover the operations the application performs.
   "RLS policy set grants a write with no read policy (static permission matrix)": ["1220", "A01"],
-  rls_disabled_in_public: ["862", "A01"],
   "Middleware matcher excludes /api routes": ["862", "A01"],
   "Unauthenticated debug/admin route": ["862", "A01"],
   "Edge Function verify_jwt disabled": ["862", "A01"],
@@ -351,7 +351,7 @@ type CweClassification =
 // Classify a detector taxonomy. `{kind:"cwe"}` carries the CWE (+ OWASP when categorized);
 // `{kind:"none"}` records a deliberate no-CWE with its reason; `undefined` means unclassified —
 // a state the enumeration test forbids for any shipped detector taxonomy.
-export function classifyTaxonomyCwe(taxonomy: string): CweClassification {
+function classifyTaxonomyCwe(taxonomy: string): CweClassification {
   const sec = SECURITY[taxonomy] ?? SECURITY_PATTERNS.find((p) => p.match.test(taxonomy))?.class;
   if (sec) {
     const [cweId, owaspId] = sec;
@@ -362,13 +362,21 @@ export function classifyTaxonomyCwe(taxonomy: string): CweClassification {
   return undefined;
 }
 
+// #1364: a Supabase Advisor row's taxonomy is the upstream lint name, so it is classified by the
+// adapter's own policy and never by the taxonomy map — a shared string must not turn the adapter's
+// authorization inventory into a Missing Authorization claim, and an unreviewed future lint name
+// gets no CWE rather than whatever the map happens to hold for that string.
+export function classifyFindingCwe(finding: Pick<Finding, "id" | "taxonomy" | "category">): CweClassification | { kind: "unassessed"; reason: string } {
+  return finding.id.startsWith(SUPABASE_ADVISOR_ID_PREFIX) ? supabaseAdvisorCweDecision(finding) : classifyTaxonomyCwe(finding.taxonomy);
+}
+
 // Fill cwe/owasp on findings whose taxonomy is a known security class and that don't already carry
 // one (a semgrep-sourced or OSV-sourced finding keeps its own). Idempotent — safe to apply at more
 // than one assembly seam.
 export function enrichFindingsCwe(findings: Finding[]): Finding[] {
   for (const f of findings) {
     if (f.cwe && f.cwe.length > 0) continue;
-    const c = classifyTaxonomyCwe(f.taxonomy);
+    const c = classifyFindingCwe(f);
     if (c?.kind === "cwe") {
       f.cwe = c.cwe;
       if (c.owasp) f.owasp = c.owasp;

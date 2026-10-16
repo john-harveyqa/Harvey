@@ -10,6 +10,7 @@ import type { Finding, Severity } from "../findings.js";
 import { profileFor } from "../perf-scan.js";
 import { mechanicalFinding } from "./common.js";
 import { eitherEnabled, gateOnAuthMethod, type AuthMethodState, type AuthMethods } from "./supabase-config.js";
+import { AUTHORIZATION_REVIEW, DEFINER_EXECUTE_LINTS, RLS_INVENTORY_LINTS, SUPABASE_ADVISOR_ID_PREFIX } from "./supabase-advisor-cwe.js";
 
 export interface AdvisorLint {
   name: string;
@@ -39,27 +40,13 @@ export interface AdvisorsResponse {
 
 // Severity for the lints the issue calls out by name, curated from the product's blast-radius
 // judgment rather than Supabase's own ERROR/WARN/INFO level. RLS and EXECUTE
-// configuration inventory is handled separately from demonstrated exposure.
+// configuration inventory is handled separately from demonstrated exposure. Each row's CWE
+// decision lives in supabase-advisor-cwe.ts, keyed on these same branches (#1364).
 const CURATED_SEVERITY: Partial<Record<string, Severity>> = {
   function_search_path_mutable: "Medium",
 };
 
 const LEVEL_SEVERITY: Record<AdvisorLint["level"], Severity> = { ERROR: "High", WARN: "Medium", INFO: "Low" };
-
-// These lints observe one part of authorization. Keep the upstream observation, but
-// let the combined catalog assessment establish supported direct table-read paths.
-const AUTHORIZATION_REVIEW: Partial<Record<string, string>> = {
-  policy_exists_rls_disabled: "Inactive policies do not establish current schema/table/column grants or a reachable client path.",
-  rls_policy_always_true: "An unconditional permissive policy can still be constrained by applicable restrictive policies, command applicability and effective grants. This lint alone does not prove unrestricted access.",
-  rls_references_user_metadata: "A reference to editable metadata requires expression and caller review; its presence alone does not establish authorization dependence or a reachable row path.",
-  sensitive_columns_exposed: "Column-name patterns do not establish sensitive contents. Effective schema usage, grants, RLS and API reachability are assessed separately.",
-  security_definer_view: "View predicates, effective owner privileges and underlying RLS context remain unproved by the definer setting alone.",
-  auth_users_exposed: "A view dependency and SELECT grant require schema, view predicate and effective owner review before asserting auth-user data exposure.",
-  materialized_view_in_api: "A materialized-view grant and advertised schema require effective caller and contents review before asserting data exposure.",
-  foreign_table_in_api: "Foreign-table access also depends on effective caller privileges, user mappings and remote authorization; this context remains unproved.",
-  insecure_queue_exposed_in_api: "Queue table grants and API schema configuration do not establish the queue function's caller restrictions or effective execution context.",
-  public_bucket_allows_listing: "A broad permissive storage policy remains subject to applicable restrictive policies, grants and the storage caller context; listing access is not proved by this lint alone.",
-};
 
 function entityLocation(lint: AdvisorLint): string {
   const { schema, name } = lint.metadata ?? {};
@@ -87,11 +74,11 @@ const AUTH_METHOD_GATED_LINTS: Record<string, { label: string; state: (m: AuthMe
 // into the evidence text since Finding carries no dedicated field for it.
 export function parseAdvisorFindings(response: AdvisorsResponse, authMethods?: AuthMethods): Finding[] {
   return response.lints.map((lint, i) => {
-    const id = `SB-ADV-${lint.cache_key ?? `${lint.name}-${i + 1}`}`;
+    const id = `${SUPABASE_ADVISOR_ID_PREFIX}${lint.cache_key ?? `${lint.name}-${i + 1}`}`;
     const location = entityLocation(lint);
     const detail = lint.detail ?? lint.description ?? lint.title;
     const evidence = lint.facing ? `${detail} (${lint.facing.toLowerCase()}-facing)` : detail;
-    if (lint.name === "rls_enabled_no_policy" || lint.name === "rls_disabled_in_public") {
+    if (RLS_INVENTORY_LINTS.has(lint.name)) {
       const enabled = lint.name === "rls_enabled_no_policy";
       return mechanicalFinding({
         id, location, title: `${lint.title} — authorization inventory`, severity: "Info", category: "Supabase advisor", taxonomy: lint.name,
@@ -100,7 +87,7 @@ export function parseAdvisorFindings(response: AdvisorsResponse, authMethods?: A
         fix: "Review the effective-authorization findings; preserve intentional deny-by-default tables and narrow any unintended current access.", precisionTier: "review",
       });
     }
-    if (["anon_security_definer_function_executable", "authenticated_security_definer_function_executable"].includes(lint.name)) {
+    if (DEFINER_EXECUTE_LINTS.has(lint.name)) {
       return mechanicalFinding({
         id, location, title: `${lint.title} — caller authorization needs review`, severity: "Info", category: "Supabase advisor", taxonomy: lint.name,
         evidence: `${evidence} EXECUTE permission is catalog evidence, not proof that caller restrictions are absent or effective.`,

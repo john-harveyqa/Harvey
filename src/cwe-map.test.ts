@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { classifyTaxonomyCwe, enrichFindingsCwe } from "./cwe-map.js";
+import { classifyFindingCwe, enrichFindingsCwe } from "./cwe-map.js";
 import type { Finding } from "./findings.js";
 import { toSarif } from "./sarif.js";
 import { runRegisteredNormalizationEngines } from "./scan/mechanical-normalization-registry.js";
@@ -15,6 +15,9 @@ function finding(over: Partial<Finding> = {}): Finding {
     value: 3, ease: 3, safety: 3, ...over,
   };
 }
+
+// A detector taxonomy as the shared map classifies it — any id outside a producer-owned policy.
+const classifyTaxonomyCwe = (taxonomy: string) => classifyFindingCwe({ id: "F-harvested", taxonomy, category: "c" });
 
 const HOLE = "\u0000";
 
@@ -99,7 +102,7 @@ const DYNAMIC_TAXONOMY_SITES: Record<string, { samples: string[] } | { passThrou
   "src/scan/common.ts#input.taxonomy": { passThrough: "mechanicalFinding() forwards its caller's taxonomy, harvested at each call site" },
   "src/scan/leftover-auth.ts#c.taxonomy": { passThrough: "the B14_CHECKS rows' `taxonomy:` literals, harvested above" },
   "src/scan/semgrep.ts#meta?.harveyTaxonomy ?? r.check_id": { passThrough: "semgrep rule metadata, which carries its own `cwe` onto the finding (src/scan/semgrep.ts); enrichment never overwrites it" },
-  "src/scan/supabase-advisors.ts#lint.name": { passThrough: "Supabase Advisor lint names are external input; their CWE decision is GitLab #1364" },
+  "src/scan/supabase-advisors.ts#lint.name": { passThrough: "Supabase Advisor lint names are external input, classified by the adapter's own policy (src/scan/supabase-advisor-cwe.ts, #1364), never by this map" },
   "src/scan/external-corpus.ts#f.taxonomy": { passThrough: "corpus row snapshot copying an already-emitted finding's taxonomy, not a producer" },
   "src/scan/rule-corpus-pairing.ts#r.taxonomy": { passThrough: "rule/corpus pairing record, not a finding producer" },
   "src/scan/rule-corpus-pairing.ts#f.taxonomy": { passThrough: "rule/corpus pairing record copying an emitted finding's taxonomy, not a producer" },

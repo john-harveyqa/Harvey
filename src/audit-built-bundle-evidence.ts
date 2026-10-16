@@ -1,6 +1,6 @@
 import type { Finding } from "./findings.js";
 import { assessmentErrors } from "../report-template/dispositions.mjs";
-import { classifyTaxonomyCwe } from "./cwe-map.js";
+import { classifyFindingCwe } from "./cwe-map.js";
 import { parseReadinessBuiltBundleAssessmentV1, type ReadinessBuiltBundleExpectationsV1 } from "./audit-readiness-bundles.js";
 import {
   assembleReadinessBuiltBundleDelivery,
@@ -179,7 +179,7 @@ function validateCandidateAnnotations(original: Finding, finding: Finding): void
   // earlier join preserves producer identity even while those known annotations are being added.
   if (finding.origin !== undefined && (!/^[a-f0-9]{64}:[1-9]\d*$/.test(finding.origin.occurrenceKey)
     || !finding.origin.occurrenceKey.startsWith(`${finding.origin.contentKey}:`))) invalid("candidate occurrence origin");
-  const taxonomy = classifyTaxonomyCwe(original.taxonomy);
+  const taxonomy = classifyFindingCwe(original);
   for (const field of ["cwe", "owasp"] as const) {
     if (finding[field] !== undefined && !same(finding[field], original[field] ?? (taxonomy?.kind === "cwe" ? taxonomy[field] : undefined))) invalid(`candidate ${field} enrichment`);
   }
