@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readNamesSafe } from "../fs-walk.js";
 import {
   checkMissingCsp,
@@ -2289,5 +2290,84 @@ describe("semgrepTaintNotAssessedFindings schema-10 delivery", () => {
     const receipt = execution(["local-auth"]);
     receipt.families[0]!.loadedTaintRuleIds = [];
     expect(() => semgrepTaintNotAssessedFindings(receipt)).toThrow(/no loaded taint-mode candidates/);
+  });
+});
+
+// #1394: one upstream edit to the pinned direct-response-write object used to throw inside family
+// planning, so the whole Semgrep phase became SEM-00 and every local harvey-* family went with it.
+describe("a changed pinned special-case registry rule is excluded and disclosed, not fatal (#1394)", () => {
+  const SPECIAL = "javascript.express.security.audit.xss.direct-response-write.direct-response-write";
+  const ADMITTED = ["2720a80865498f7a782b59d616a91789fee17aaa852102bc1430316a25c9f49f", "2277d17e1bf83c0eeab62b110efd9d3cd88f77ed703ea84c98c91881c24eac20"];
+  const pinnedObject = (): Record<string, unknown> => {
+    const receipt = JSON.parse(readFileSync(new URL("./__fixtures__/dry-run-semgrep-registry-receipt.json", import.meta.url), "utf8")) as { files: Array<{ bodyBase64: string }> };
+    const rules = (parseYaml(Buffer.from(receipt.files[0]!.bodyBase64, "base64").toString("utf8")) as { rules: Array<Record<string, unknown>> }).rules;
+    return rules.find((rule) => rule.id === SPECIAL)!;
+  };
+
+  async function scanWith(special: Record<string, unknown>) {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-pinned-exclusion-"));
+    const target = join(dir, "target");
+    const cache = join(dir, "cache");
+    mkdirSync(target);
+    writeFileSync(join(target, "a.ts"), "export const client = createClient(url, process.env.SUPABASE_SERVICE_ROLE_KEY);\n");
+    // A valid six-pack snapshot: the special rule is duplicated in p/typescript and p/owasp-top-ten
+    // exactly as upstream ships it, beside one ordinary rule per pack.
+    const registry = CACHE_REGISTRY_PACKS.map((pack, index) => {
+      const path = join(dir, `${index}-${pack.replaceAll("/", "-")}.yml`);
+      const rules = [{ id: `fixture-unaffected-${index}`, message: "fixture", severity: "WARNING", languages: ["typescript"], pattern: "$X" }, ...(index === 0 || index === 3 ? [special] : [])];
+      writeFileSync(path, stringifyYaml({ rules }));
+      return path;
+    });
+    const ran: string[][] = [];
+    semgrepMock.handler = (argv) => {
+      const targetRoot = argv.at(-1)!;
+      const ids = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : [])
+        .flatMap((config) => (parseYaml(readFileSync(config, "utf8")) as { rules: Array<{ id: string }> }).rules.map((rule) => rule.id));
+      ran.push(ids);
+      const path = join(targetRoot, "a.ts");
+      const local = ids.includes("harvey-service-role-in-client");
+      return JSON.stringify({
+        version: "1.173.0",
+        results: local ? [{ check_id: "harvey-service-role-in-client", path, start: { line: 1, col: 1 }, end: { line: 1, col: 10 }, extra: { message: "service role in client", severity: "ERROR", metadata: { confidence: "HIGH" } } }] : [],
+        errors: [], skipped_rules: [], paths: { scanned: [path], skipped: [] },
+        time: { rules: ids, fixpoint_timeouts: [] },
+      });
+    };
+    const context = new MechanicalScanContext(target);
+    const familyCache = { dir: cache, mode: "read-write" as const, targetRevision: "revision", targetTree: "tree", implementation: "implementation", externalInputs: { semgrep: "1.173.0" } };
+    const phaseCache = { ...familyCache, implementation: { semgrep: familyCache.implementation }, externalInputs: { semgrep: familyCache.externalInputs }, materializedInputs: { semgrep: registry }, semgrepFamilies: familyCache };
+    try {
+      const run = await runRegisteredSemgrepEngines({ scanDir: target, context, unitsExamined: context.paths.length, phaseCache });
+      return { run, ran: ran.flat() };
+    } finally {
+      semgrepMock.handler = undefined;
+      context.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("runs the local families and unaffected registry rules, and names expected and observed hashes", async () => {
+    const mutated = { ...pinnedObject(), message: "upstream rewrote this rule" };
+    const observed = createHash("sha256").update(JSON.stringify(mutated)).digest("hex");
+    expect(ADMITTED).not.toContain(observed);
+    const { run, ran } = await scanWith(mutated);
+    expect(run.findings.filter((finding) => finding.id === "SEM-00")).toEqual([]);
+    expect(run.findings.filter((finding) => finding.taxonomy?.endsWith("harvey-service-role-in-client")).map((finding) => finding.location.split("/").at(-1))).toEqual(["a.ts:1"]);
+    const disclosure = run.findings.filter((finding) => finding.id === "SEM-PIN-00");
+    expect(disclosure).toHaveLength(1);
+    expect(disclosure[0]).toMatchObject({ confidence: "N/A", severity: "Info", category: "Coverage", title: "1 pinned Semgrep registry rule was excluded because the upstream rule changed" });
+    for (const hash of [...ADMITTED, observed]) expect(disclosure[0]!.evidence).toContain(hash);
+    expect(disclosure[0]!.evidence).toContain("p/typescript, p/owasp-top-ten");
+    expect(ran).not.toContain(SPECIAL);
+    for (const index of CACHE_REGISTRY_PACKS.keys()) expect(ran).toContain(`fixture-unaffected-${index}`);
+    expect(run.executionPlan?.families.map((family) => family.id)).not.toContain("registry-singleton-direct-response-write");
+    expect(run.executionPlan?.families.filter((family) => family.sourceKind === "registry-pack" && ["p/typescript", "p/owasp-top-ten"].includes(family.sourceId)).every((family) => family.excludedRuleIds.includes(SPECIAL))).toBe(true);
+  });
+
+  it("control: the admitted pinned object still runs in its paired singleton with no disclosure", async () => {
+    const { run, ran } = await scanWith(pinnedObject());
+    expect(run.findings.filter((finding) => finding.id === "SEM-00" || finding.id === "SEM-PIN-00")).toEqual([]);
+    expect(ran).toContain(SPECIAL);
+    expect(run.executionPlan?.families.find((family) => family.id === "registry-singleton-direct-response-write")).toMatchObject({ status: "succeeded", semanticObjectSha256: ADMITTED[0] });
   });
 });

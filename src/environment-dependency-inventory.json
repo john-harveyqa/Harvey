@@ -333110,7 +333110,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 837,
+        "line": 838,
         "path": "src/scan/semgrep.test.ts"
       },
       "freshness": {
@@ -333147,7 +333147,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 1854,
+        "line": 1855,
         "path": "src/scan/semgrep.test.ts"
       },
       "freshness": {
@@ -333184,7 +333184,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 490,
+        "line": 491,
         "path": "src/scan/semgrep.test.ts"
       },
       "freshness": {
@@ -333258,7 +333258,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 987,
+        "line": 988,
         "path": "src/scan/semgrep.test.ts"
       },
       "freshness": {
@@ -333295,7 +333295,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 24,
+        "line": 25,
         "path": "src/scan/semgrep.test.ts"
       },
       "freshness": {
@@ -333554,7 +333554,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 857,
+        "line": 877,
         "path": "src/scan/semgrep.ts"
       },
       "freshness": {
@@ -391817,8 +391817,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "9e852caa0bcdfdabd78174e7199d9e6392b22ea2",
-    "commitPayload": "dHJlZSAxMWRlNDlkMmUxODVlODNmYzFjMjUwMzI5M2ZiZDg3MTI3YTYzMGFiCnBhcmVudCBmNmY5NDIzZDNjODU4NGFhZGJmMDhhZjFhMmU3MDVmZTEzN2M5M2EwCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMDkyMzU5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMDkyMzU5IC0wNDAwCgojMTM4NjogZXhjbHVkZSBub2RlOnRlc3QgQ0ktbWlncmF0aW9uIHRlc3RzIGZyb20gdml0ZXN0CgpUaGUgY2kvZ2l0bGFiIHZhbGlkYXRlLW1pZ3JhdGlvbiB0ZXN0cyBhcmUgbm9kZTp0ZXN0IGZpbGVzIGFuZCBydW4gd2l0aApub2RlIC0tdGVzdCBpbiB0aGUgY2k6bWlncmF0aW9uLWNvbnRyYWN0IGpvYjsgdml0ZXN0IGNvbGxlY3RlZCB0aGVtIGFuZApmYWlsZWQgd2l0aCAnTm8gdGVzdCBzdWl0ZSBmb3VuZCcuCgpyZWZzICMxMzg2CgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNS41IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE4WndzSzN6MW9EUmRTUkZHUVVYUlZXCg==",
+    "commit": "2702820316e6356252a1fd04c7e6bd1db33d1aae",
+    "commitPayload": "dHJlZSAyMmE1NTM2OTgyN2QxNjMwYzZhOTdhMjI5ODhlOWIyODQ2NzkyZjc1CnBhcmVudCBmZmFiYjRiYzNmZWEwNTIwMmFhMTE3NDdlNDY2NWMxZjVlNDU1YTQ3CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMDk5OTcwIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTAxOTcyIC0wNDAwCgpFeGNsdWRlIGFuZCBkaXNjbG9zZSBhIGNoYW5nZWQgcGlubmVkIFNlbWdyZXAgcnVsZSwgcmVmcyAjMTM5NAoKQSBjaGFuZ2VkIHNlbWFudGljIG9iamVjdCBmb3IgdGhlIHBpbm5lZCBkaXJlY3QtcmVzcG9uc2Utd3JpdGUgcmVnaXN0cnkKcnVsZSB0aHJldyBpbnNpZGUgZmFtaWx5IHBsYW5uaW5nLCBzbyBldmVyeSBsaXZlIHNjYW4gYmVjYW1lIFNFTS0wMCBhbmQKbG9zdCBldmVyeSBsb2NhbCBoYXJ2ZXktKiBmYW1pbHkuIFRoZSBydWxlIGlzIG5vdyBsZWZ0IG91dCBvZiBhbGwgZGVyaXZlZApjb25maWdzIGFuZCByZXBvcnRlZCBpbiBhIGNvdW50ZWQgU0VNLVBJTi0wMCByb3cgbmFtaW5nIHRoZSBhZG1pdHRlZCBhbmQKb2JzZXJ2ZWQgaGFzaGVzOyBsb2NhbCBmYW1pbGllcyBhbmQgdW5hZmZlY3RlZCByZWdpc3RyeSBydWxlcyBzdGlsbCBydW4uCgpBZG1pc3Npb24gcG9saWN5OiB0aGUgbmV3IHVwc3RyZWFtIG9iamVjdCAoMjI3N2QxN2UuLi4pIGRpZmZlcnMgb25seSBieQptZXRhZGF0YS5zZW1ncmVwLmRldi5ydWxlLnBhdGguIFBhaXJlZCBjb2xkIC1qIDEgcnVucyBvZiBpdCB3ZXJlIGV4YWN0CmFuZCBlcXVhbCB0byB0aGUgcGlubmVkIG9iamVjdCdzIHN0cmljdCBvdXRwdXQgb24gQ2FyYm9uQDkyZTE5YzA0LApBb1BAOTU2ZjE5OTAgYW5kIHRhcmdldHMvY2FsaWJyYXRpb24gKHNlbWdyZXAgMS4xNjQuMCwgMjAyNi0xMC0xNSksIHNvIGl0CmpvaW5zIHRoZSBhZG1pdHRlZCBzZXQgYmVzaWRlIHRoZSBvcmlnaW5hbCBwaW4uCgpJbmxpbmU6IHJlYmluZHMgdGhlIGZpdmUgc3JjL3NjYW4vc2VtZ3JlcC50cyBzZWNyZXQtc3Bhd24tcG9saWN5IHJvd3MKKG5vIHNwYXduIGNhbGwgb3IgYXJndiBjaGFuZ2UpLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxOFp3c0szejFvRFJkU1JGR1FVWFJWVwo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -391827,13 +391827,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "37ff51e68c8a7a9be00ef3781d7b8654795afe44",
+        "gitOid": "b80ca5116643e80d831d9c69be46bd7c0c11f531",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "47bdcf5b0b92af1383f8b53dab0594d41ae64c986d8b048ddefa1a45b5ebc806",
-    "tree": "11de49d2e185e83fc1c2503293fbd87127a630ab"
+    "populationSha256": "6c03f3ab3dde31a9a9f4d8787eb942928b68dbd4ca3c697c16e89228f247a798",
+    "tree": "22a55369827d1630c6a97a22988e9b2846792f75"
   },
   "venues": [
     {
@@ -419767,19 +419767,19 @@
       "sha256": "f80f6c667a7248eddc1929bcdef7ce78121831fbedd18e3cad42b455b74a7402"
     },
     {
-      "bytes": 17669,
+      "bytes": 17873,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "418a9b2af58008b4c40faece392e76dc18d5279e",
+      "gitOid": "c53069425b219a35860c9a6f0a55d1cf3e7ad36b",
       "id": "src/scan/mechanical-semgrep-registry.ts",
       "kind": "source",
-      "literalCount": 132,
-      "literalSha256": "70d7e51be2cb40efe943fb7db186c73c386738ac6751a83a6c87ca672b985b43",
+      "literalCount": 134,
+      "literalSha256": "becb41b1a2a6bd1e6edceca4e6332bb7e2e603e555854a722dc3a316493a485a",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/mechanical-semgrep-registry.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "85264af82226ca852a7cd2055d611ad042acc0203e2d705b180b8a3465da3d7b"
+      "sha256": "df95abe94bd93aa7dede5320e6da97e3171231be522153fc397e58afec0838d5"
     },
     {
       "bytes": 21759,
@@ -420772,34 +420772,34 @@
       "sha256": "5e64740341e28d0aa42c9504ac4fa830025825af44358fb8a4af4714ee3d3f62"
     },
     {
-      "bytes": 134703,
+      "bytes": 140645,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "b468e92935c8c0d9d70cbebf509ad3458f6504aa",
+      "gitOid": "ea55e29a7fb896e1aab80c95dd1b94c45d977da2",
       "id": "src/scan/semgrep.test.ts",
       "kind": "source",
-      "literalCount": 2021,
-      "literalSha256": "5840bbcf2c8212641becdc9c7dc679082fbd58864becfd098acfbd303b58037c",
+      "literalCount": 2096,
+      "literalSha256": "7a2fee974338ca38f5fff6fb621814751d2425de1d71a9e309cec0348a9ac565",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/semgrep.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4ec4b10b0a0490a69686c868a3aab63084ea875b45917946198a40eb5db3dc6e"
+      "sha256": "99ca2a61dbbedd24b1a6aee4c1deb1549240e1ded66e9c8ab9fb2b4cca59ee76"
     },
     {
-      "bytes": 126172,
+      "bytes": 129858,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "667701eab6ace24f051c077b652eb612f5f0fc47",
+      "gitOid": "825ad30194c5587662ab195b4898cb31c045ecbf",
       "id": "src/scan/semgrep.ts",
       "kind": "source",
-      "literalCount": 867,
-      "literalSha256": "f9398ecdf8072c71ab0aafbd68d20097a339fad97b7adcdf94e58b84e1a1312e",
+      "literalCount": 889,
+      "literalSha256": "9ca151a70cc2ccff5b73654c86c090969a7197be31438fcdc405ad6e068dab49",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/semgrep.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "2c40b2ce364272643142269b7a58b8c2d0ccd82678d87100f25ba3bdca72402f"
+      "sha256": "1ca837974e5fd2332384155e668e044b192a28d4947ad91184919b7e7d699c90"
     },
     {
       "bytes": 4516,
@@ -421507,11 +421507,11 @@
       "sha256": "fe050ab552062ae76f417eb4e657843c1637100c174f8229cf8d8d12162c8d81"
     },
     {
-      "bytes": 494053,
+      "bytes": 497618,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "dc7ebdc11a827e5764dfc750eb2e2813e775fb0d",
+      "gitOid": "fd9d924ec6052998639ba5c3f2e386af4ff60c31",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -421519,7 +421519,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "8e06b42bdab7793e99802618d1b25b1e0ee1567c19d54257c2050d3a9582eb49"
+      "sha256": "3f8be8f3d178e77745a5bd4c801d49014b670ad56cf530a2dbbaf6e596636ade"
     },
     {
       "bytes": 10289,

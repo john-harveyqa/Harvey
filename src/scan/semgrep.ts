@@ -836,7 +836,27 @@ const SEMGREP_PAIRED_FAMILIES = new Set([LOCAL_XSS_FAMILY, "registry-singleton-d
 const SEMGREP_PAIRED_SOURCE_IDENTITIES = new Set(["p/typescript"]);
 const LOG_INJECTION_RULE = "harvey-log-injection";
 const DIRECT_RESPONSE_WRITE_RULE = "javascript.express.security.audit.xss.direct-response-write.direct-response-write";
-const DIRECT_RESPONSE_WRITE_SEMANTIC_SHA256 = "2720a80865498f7a782b59d616a91789fee17aaa852102bc1430316a25c9f49f";
+const DIRECT_RESPONSE_WRITE_FAMILY = "registry-singleton-direct-response-write";
+// #1394: the paired-j1 singleton is admitted only for a semantic object whose determinism was
+// measured. Any other object is EXCLUDED from the run and disclosed in SEM-PIN-00 — it no longer
+// aborts the whole Semgrep phase, which used to take every local harvey-* family down with it.
+//   * 2720a808… — MEASURED 2026-08-22 (#1640/#1812), Semgrep 1.173.0, pinned Carbon tree.
+//   * 2277d17e… — MEASURED 2026-10-15 (#1394), Semgrep 1.164.0. Upstream added only
+//     `metadata.semgrep.dev.rule.path`; paired cold j1 runs of the new object were exact and equal
+//     to the old object's strict output on Carbon@92e19c04, AoP@956f1990 and targets/calibration.
+const DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256: readonly string[] = [
+  "2720a80865498f7a782b59d616a91789fee17aaa852102bc1430316a25c9f49f",
+  "2277d17e1bf83c0eeab62b110efd9d3cd88f77ed703ea84c98c91881c24eac20",
+];
+
+/** A pinned special-case registry rule whose upstream semantic object no longer matches its pin. */
+export interface SemgrepPinnedRuleExclusion {
+  ruleId: string;
+  family: string;
+  packs: string[];
+  admittedSemanticSha256: string[];
+  observedSemanticSha256: string;
+}
 
 interface OwnedSemgrepFamily extends SemgrepFamily {
   sourceKind: "registry-pack" | "local-config";
@@ -1052,6 +1072,10 @@ function writeOwnedConfig(root: string, name: string, document: Record<string, u
 }
 
 function prepareOwnedSemgrepFamilies(registryConfigs: readonly string[], derivedRoot: string, targetRoot: string): OwnedSemgrepFamily[] {
+  return planOwnedSemgrepFamilies(registryConfigs, derivedRoot, targetRoot).families;
+}
+
+function planOwnedSemgrepFamilies(registryConfigs: readonly string[], derivedRoot: string, targetRoot: string): { families: OwnedSemgrepFamily[]; exclusions: SemgrepPinnedRuleExclusion[] } {
   if (registryConfigs.length !== REGISTRY_PACKS.length || registryConfigs.some((path) => !existsSync(path))) {
     throw new Error(`Semgrep global ownership requires ${REGISTRY_PACKS.length} pinned materialized registry files`);
   }
@@ -1075,12 +1099,18 @@ function prepareOwnedSemgrepFamilies(registryConfigs: readonly string[], derived
       throw new Error(`overlapping Semgrep registry rule ${id} has conflicting semantic objects`);
     }
   }
-  const special = occurrences.get(DIRECT_RESPONSE_WRITE_RULE);
-  if (special) {
-    const objectSha = sha256(JSON.stringify(special[0]!.rule));
-    if (objectSha !== DIRECT_RESPONSE_WRITE_SEMANTIC_SHA256) {
-      throw new Error(`direct-response-write semantic object changed: expected ${DIRECT_RESPONSE_WRITE_SEMANTIC_SHA256}, got ${objectSha}`);
-    }
+  const exclusions: SemgrepPinnedRuleExclusion[] = [];
+  const pinned = occurrences.get(DIRECT_RESPONSE_WRITE_RULE);
+  const specialSha = pinned ? sha256(JSON.stringify(pinned[0]!.rule)) : undefined;
+  const special = pinned && DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256.includes(specialSha!) ? pinned : undefined;
+  if (pinned && !special) {
+    exclusions.push({
+      ruleId: DIRECT_RESPONSE_WRITE_RULE,
+      family: DIRECT_RESPONSE_WRITE_FAMILY,
+      packs: [...new Set(pinned.map((row) => REGISTRY_PACKS[row.ordinal]!))],
+      admittedSemanticSha256: [...DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256],
+      observedSemanticSha256: specialSha!,
+    });
   }
   const owner = new Map([...occurrences].map(([id, rows]) => [id, id === DIRECT_RESPONSE_WRITE_RULE ? -1 : Math.min(...rows.map((row) => row.ordinal))]));
   const registry = parsed.map((pack) => {
@@ -1100,9 +1130,9 @@ function prepareOwnedSemgrepFamilies(registryConfigs: readonly string[], derived
     };
   });
   const singleton: OwnedSemgrepFamily[] = special ? (() => {
-    const derived = writeOwnedConfig(derivedRoot, "registry-singleton-direct-response-write", parsed[special[0]!.ordinal]!.document, [special[0]!.rule]);
+    const derived = writeOwnedConfig(derivedRoot, DIRECT_RESPONSE_WRITE_FAMILY, parsed[special[0]!.ordinal]!.document, [special[0]!.rule]);
     return [{
-      id: "registry-singleton-direct-response-write",
+      id: DIRECT_RESPONSE_WRITE_FAMILY,
       configPath: derived.path,
       sourceKind: "registry-pack",
       sourceId: DIRECT_RESPONSE_WRITE_RULE,
@@ -1111,7 +1141,7 @@ function prepareOwnedSemgrepFamilies(registryConfigs: readonly string[], derived
       ownedRuleIds: [DIRECT_RESPONSE_WRITE_RULE],
       ownedTaintRuleIds: special[0]!.rule.mode === "taint" ? [DIRECT_RESPONSE_WRITE_RULE] : [],
       excludedRuleIds: [],
-      semanticObjectSha256: DIRECT_RESPONSE_WRITE_SEMANTIC_SHA256,
+      semanticObjectSha256: specialSha!,
     }];
   })() : [];
   const discoveredLocal = discoverLocalSemgrepFamilies(CUSTOM_RULES);
@@ -1193,9 +1223,10 @@ function prepareOwnedSemgrepFamilies(registryConfigs: readonly string[], derived
   if (duplicates.length > 0) throw new Error(`Semgrep global execution ownership is not unique: ${[...new Set(duplicates)].sort().join(", ")}`);
   const registryOwned = new Set([...owner].filter(([, ordinal]) => ordinal >= 0).map(([id]) => id));
   if (special) registryOwned.add(DIRECT_RESPONSE_WRITE_RULE);
-  const missing = [...occurrences.keys()].filter((id) => !registryOwned.has(id));
+  const disclosed = new Set(exclusions.map((exclusion) => exclusion.ruleId));
+  const missing = [...occurrences.keys()].filter((id) => !registryOwned.has(id) && !disclosed.has(id));
   if (missing.length > 0) throw new Error(`Semgrep global execution ownership omitted registry rule(s): ${missing.join(", ")}`);
-  return families.map((family) => ({ ...family, applicabilityPopulation: applicabilityPopulation(family, targetRoot) }));
+  return { families: families.map((family) => ({ ...family, applicabilityPopulation: applicabilityPopulation(family, targetRoot) })), exclusions };
 }
 
 function plannedFamilyReceipt(family: OwnedSemgrepFamily, ordinal: number): SemgrepPlannedFamilyReceipt {
@@ -1276,7 +1307,7 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
   };
 }
 
-export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { result: SemgrepOutput; executionPlan?: SemgrepExecutionOutcomeReceipt; failure?: string } {
+export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { result: SemgrepOutput; executionPlan?: SemgrepExecutionOutcomeReceipt; pinnedExclusions?: SemgrepPinnedRuleExclusion[]; failure?: string } {
   const materializedRoot = registryConfigs ? undefined : mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-registry-"));
   const ownedRoot = mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-owned-"));
   try {
@@ -1285,7 +1316,7 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { 
       if (materialized.failure || !materialized.files) throw new Error(materialized.failure ?? "Semgrep registry materialization returned no files");
       return materialized.files;
     })();
-    const families = prepareOwnedSemgrepFamilies(resolved, ownedRoot, dir);
+    const { families, exclusions } = planOwnedSemgrepFamilies(resolved, ownedRoot, dir);
     const single = families.filter((family) => semgrepFamilyPolicy(family).verification === "single");
     const verified = families.filter((family) => semgrepFamilyPolicy(family).verification !== "single");
     const args = [
@@ -1340,6 +1371,7 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { 
     executions.sort((a, b) => a.ordinal - b.ordinal);
     return {
       result: mergeSemgrepFamilyOutputs(records, resolve(dir)),
+      pinnedExclusions: exclusions,
       executionPlan: { schema: 10, timeoutPolicy: SEMGREP_TIMEOUT_POLICY, status: executions.every((family) => family.status === "succeeded") ? "succeeded" : "partial", strategy: planned.strategy, ownershipSha256: planned.ownershipSha256, families: executions } as SemgrepExecutionOutcomeReceipt,
     };
   } catch (error) {
@@ -1647,8 +1679,8 @@ export async function runSemgrepPartitioned(
   dir: string,
   registryConfigs: readonly string[],
   cache: SemgrepFamilyCacheOptions,
-): Promise<{ result: SemgrepOutput; records: SemgrepFamilyRecord[]; executionPlan?: SemgrepExecutionOutcomeReceipt; failure?: string }> {
-  const families = prepareOwnedSemgrepFamilies(registryConfigs, join(cache.dir, "semgrep-owned-configs"), dir);
+): Promise<{ result: SemgrepOutput; records: SemgrepFamilyRecord[]; executionPlan?: SemgrepExecutionOutcomeReceipt; pinnedExclusions?: SemgrepPinnedRuleExclusion[]; failure?: string }> {
+  const { families, exclusions } = planOwnedSemgrepFamilies(registryConfigs, join(cache.dir, "semgrep-owned-configs"), dir);
   const planned = plannedExecutionReceipt(families);
   const portableCache = { ...cache, pathRoot: dir };
   rejectUnregisteredSemgrepFamilyArtifacts(portableCache, new Set(families.map((family) => family.id)));
@@ -1680,7 +1712,7 @@ export async function runSemgrepPartitioned(
     ownershipSha256: planned.ownershipSha256,
     families: outcomes,
   } as SemgrepExecutionOutcomeReceipt;
-  return { result: mergeSemgrepFamilyOutputs(records, resolve(dir)), records, executionPlan };
+  return { result: mergeSemgrepFamilyOutputs(records, resolve(dir)), records, executionPlan, pinnedExclusions: exclusions };
 }
 
 // A bare rule id (e.g. "harvey-route-noauth") matched against a JSON check_id, which carries a
@@ -2035,6 +2067,31 @@ export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionOutco
         mechanical: true,
       } satisfies Finding;
     });
+}
+
+/** #1394: one counted row for every pinned special-case registry rule excluded from this pass. */
+export function semgrepPinnedRuleExclusionFindings(exclusions: readonly SemgrepPinnedRuleExclusion[]): Finding[] {
+  if (exclusions.length === 0) return [];
+  const rows = exclusions.map((row) => `${row.ruleId} (family ${row.family}, packs ${row.packs.join(", ")}): admitted semantic SHA-256 ${row.admittedSemanticSha256.join(" or ")}, observed ${row.observedSemanticSha256}`);
+  return [{
+    id: "SEM-PIN-00",
+    title: `${exclusions.length} pinned Semgrep registry rule${exclusions.length === 1 ? " was" : "s were"} excluded because the upstream rule changed`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Next.js/web footgun — coverage not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `The fetched registry carries a semantic object for these pinned rules that Harvey has not measured, so they were not run against any file on this pass: ${rows.join("; ")}. Every other registry rule and every local harvey-* rule ran.`,
+    impact: "No finding from the excluded rule(s) means the rule was not run, not that the code is clean for the class it covers.",
+    fix: "Re-measure paired cold -j 1 determinism for the observed rule object, then add its SHA-256 to the admitted set in src/scan/semgrep.ts and re-run the scan.",
+    okWhen: "The observed semantic SHA-256 of each pinned rule is in its admitted set, so the rule runs in its paired singleton family.",
+    notOkWhen: "A pinned rule's observed semantic SHA-256 is outside its admitted set.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
 }
 
 /** Surface every family that did not produce an examined execution receipt. */
