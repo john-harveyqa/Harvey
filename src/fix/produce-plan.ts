@@ -9,6 +9,7 @@
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { loadSources } from "../detectors/load-sources.js";
+import { collectPathAliases, resolveImport } from "../detectors/app-router.js";
 import type { BlastRadius, FixPlan, Screen } from "./plan.js";
 
 // "path/to/file.ts:42" or ":42-58" → "path/to/file.ts". A location with no line suffix is the file.
@@ -17,24 +18,39 @@ export function fileOfLocation(location: string): string {
   return (m ? (m[1] as string) : location).trim();
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Importers of the changed file, from the source tree — §1.2's "callers/importers of changed code
+// (from a grep pass, not guesswork)". Contract (#1286): a specifier that RESOLVES — relative,
+// tsconfig `paths`/baseUrl, or workspace package, through the same resolveImport the import graph
+// uses — is a caller only when it resolves to the changed file itself, so `other/save.ts` and
+// `actions/save.ts` are never confused. A specifier the resolver cannot place but whose last segment
+// names the changed module stays in the set as a conservative CANDIDATE (the blast radius must not
+// shrink because a loader alias was unmodelled) and is returned separately so the plan discloses it
+// rather than presenting a guess as a resolved caller.
+const SPECIFIER = /(?:\bfrom|\brequire\(|\bimport\(|^\s*import)\s*['"]([^'"]+)['"]/gm;
+const MODULE_EXT = /\.[cm]?[jt]sx?$/;
+
+interface CallerDiscovery {
+  callers: string[]; // resolved importers plus unresolved candidates, sorted
+  unresolved: string[]; // the candidate subset: a basename match module resolution could not place
 }
 
-// Importers of the changed file, from the source tree — §1.2's "callers/importers of changed code
-// (from a grep pass, not guesswork)". Matches an ES import or CJS require whose specifier ends in the
-// changed file's module name (basename without extension), which is how a relative or aliased import
-// of `actions/save.ts` reads at the call site (`from "…/save"`, `require("…/save")`).
-export function deriveCallers(file: string, sources: SourceInput[]): string[] {
-  const moduleName = (file.split("/").pop() ?? file).replace(/\.[cm]?[jt]sx?$/, "");
-  if (moduleName === "") return [];
-  const importRe = new RegExp(`(?:from|require\\(|import\\()\\s*['"][^'"]*/?${escapeRegExp(moduleName)}(?:\\.[cm]?[jt]sx?)?['"]`);
-  const callers = new Set<string>();
+export function deriveCallers(file: string, sources: SourceInput[]): CallerDiscovery {
+  const moduleName = (file.split("/").pop() ?? file).replace(MODULE_EXT, "");
+  if (moduleName === "") return { callers: [], unresolved: [] };
+  const allPaths = new Set(sources.map((s) => s.path));
+  const aliases = collectPathAliases(sources);
+  const resolved = new Set<string>();
+  const unresolved = new Set<string>();
   for (const s of sources) {
-    if (s.path === file) continue;
-    if (importRe.test(s.text)) callers.add(s.path);
+    if (s.path === file || !MODULE_EXT.test(s.path)) continue;
+    for (const [, specifier = ""] of s.text.matchAll(SPECIFIER)) {
+      const target = resolveImport(s.path, specifier, allPaths, aliases);
+      if (target === file) resolved.add(s.path);
+      else if (target === undefined && specifier.split("/").pop()?.replace(MODULE_EXT, "") === moduleName) unresolved.add(s.path);
+    }
   }
-  return [...callers].sort();
+  for (const p of resolved) unresolved.delete(p);
+  return { callers: [...resolved, ...unresolved].sort(), unresolved: [...unresolved].sort() };
 }
 
 interface ProducePlanOptions {
@@ -47,7 +63,7 @@ interface ProducePlanOptions {
 export function producePlan(finding: Finding, opts: ProducePlanOptions): FixPlan {
   const file = fileOfLocation(finding.location);
   const sources = opts.sources ?? (opts.targetDir ? loadSources(opts.targetDir) : []);
-  const callers = deriveCallers(file, sources);
+  const { callers, unresolved } = deriveCallers(file, sources);
 
   const blastRadius: BlastRadius = {
     files: [file],
@@ -72,7 +88,9 @@ export function producePlan(finding: Finding, opts: ProducePlanOptions): FixPlan
     verifyCommands: opts.verifyCommands ?? [],
     testPlan: "",
     tier: opts.screen.tier,
-    risks: [],
+    risks: unresolved.length
+      ? [`Caller set is conservative: ${unresolved.join(", ")} import a specifier ending in this module's name that module resolution could not place, so they are included as unverified candidate callers, not resolved ones.`]
+      : [],
     downgradeReason: opts.screen.mode === "auto" ? undefined : opts.screen.reason,
   };
 }

@@ -80,7 +80,7 @@ console.log(`Fix plans — ${manifest.client} @ ${manifest.baselineCommit} (targ
 console.log(`Artifacts: ${outDir}  ·  plans only — no worktree, no diff, no push.\n`);
 for (const { plan, railsOk, railViolation } of rows) {
   const tag = railsOk ? `[${plan.mode}/${plan.tier}]` : "[rails-blocked]";
-  const detail = railsOk ? `${plan.blastRadius.callers.length} caller(s)` : railViolation;
+  const detail = railsOk ? `${plan.blastRadius.callers.length} caller(s)${plan.risks.map((risk) => ` — ${risk}`).join("")}` : railViolation;
   console.log(`  ${railsOk ? "✓" : "✗"} ${plan.findingId}  ${tag}  ${plan.blastRadius.files.join(", ")} — ${detail}`);
 }
 console.log(`\nRECOMMEND-ONLY: ${result.recommendOnly.length} · not client-approved: ${result.notApproved.length}`);
