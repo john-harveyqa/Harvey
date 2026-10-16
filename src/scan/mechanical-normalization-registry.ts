@@ -1,6 +1,7 @@
 import { enrichFindingsCwe } from "../cwe-map.js";
 import type { Finding } from "../findings.js";
 import { annotateCveReachability, unrankedCveDisclosure } from "./dep-reachability.js";
+import { dependencyReviewQueueFinding } from "./dep-review-queue.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
 import {
   type MechanicalExaminedUnitIdentity,
@@ -19,9 +20,10 @@ export const NORMALIZATION_ENGINES = Object.freeze([Object.freeze({
   implementations: Object.freeze([
     { file: "src/scan/dep-reachability.ts", exportName: "annotateCveReachability" },
     { file: "src/scan/dep-reachability.ts", exportName: "unrankedCveDisclosure" },
+    { file: "src/scan/dep-review-queue.ts", exportName: "dependencyReviewQueueFinding" },
     { file: "src/cwe-map.ts", exportName: "enrichFindingsCwe" },
   ]),
-  taxonomies: Object.freeze(["input finding taxonomy preserved", "Known-vulnerable dependency — reachability not assessed"]),
+  taxonomies: Object.freeze(["input finding taxonomy preserved", "Known-vulnerable dependency — reachability not assessed", "Known-vulnerable dependency — reachability review coverage"]),
   applicableFiles: "the composed mechanical finding set and target import surface",
   select: ({ findings }: NormalizationInput) => findings,
   countExaminedUnits: (_input: NormalizationInput, selected: readonly unknown[]) => selected.length,
@@ -35,6 +37,8 @@ export const NORMALIZATION_ENGINES = Object.freeze([Object.freeze({
 function runNormalizationEngine({ findings, scanDir, directDeps }: NormalizationInput): Finding[] {
   const ranked = annotateCveReachability(findings, scanDir, new Set(directDeps));
   if (ranked.unranked > 0) ranked.findings.push(unrankedCveDisclosure(ranked.unranked));
+  const queue = dependencyReviewQueueFinding(ranked.findings, scanDir);
+  if (queue) ranked.findings.push(queue);
   return enrichFindingsCwe(ranked.findings);
 }
 
