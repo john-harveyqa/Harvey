@@ -27,6 +27,14 @@ They grow daily, and a stored number is a claim about the past.
 | **PR review comments** | **0** | `gh api "repos/jharvieux/Harvey/pulls/comments?per_page=100" --paginate --jq 'length'` |
 | PR conversation comments | 413, across 367 PRs | `comments(first:30){nodes{body}}` over merged PRs |
 | …of those, carrying claim vocabulary | 9, across 9 PRs | see §4 — **the predicate matters, publish it** |
+| squash-shaped commits on `origin/main` carrying a body | 628 (67 with claim vocabulary under `src/recorded-reasons.ts`'s predicate) | MEASURED 2026-10-16; `git log origin/main` over squash commits, bodies filtered by that predicate (#1785) |
+
+**The GitHub populations above (merged PRs, PR bodies, PR comments, GraphQL) are no longer
+re-measurable**: the account is suspended and the local issue archive holds 0 PR captures. Their
+sizes are history. The GitLab equivalents are merge requests and MR notes:
+`glab api "projects/:id/merge_requests?state=all&per_page=100" --paginate` and
+`glab api "projects/:id/merge_requests/<iid>/notes?per_page=100" --paginate`. GitLab issue numbers
+differ from the GitHub ones, so do not join the two by `#N`.
 
 The GraphQL shape that produced the first six rows:
 
@@ -52,8 +60,11 @@ single member. Re-measured 2026-07-31; it was also 0 on 2026-07-30 against 618 m
 
 #1378 opened by calling PR review comments *"plausibly the densest seam"*. That was an assertion
 about a channel with no members — the shape `CLAUDE.md` names as **a limit with a population of zero
-is a guess, not a limit**, arrived at from the other direction. Squash-commit messages are not a
-separate surface either: they are the PR body concatenated.
+is a guess, not a limit**, arrived at from the other direction. Squash-commit messages ARE a
+separate surface: MEASURED 2026-10-16 on origin/main, 628 squash-shaped commits carry a body and 67
+carry claim vocabulary under src/recorded-reasons.ts's predicate; only 139 of 532 shared prose with a
+PR body when both sides were still readable (#1785), and since the GitHub suspension they are the
+only GitHub-era decline surface still readable in full.
 
 **The surface that does exist is PR *conversation* comments** (§1), and it is small. Budget
 accordingly: 413 comments is an afternoon of reading, not a sampling problem.
