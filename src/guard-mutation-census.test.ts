@@ -8,7 +8,8 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { formatGuardCensus, guardMutationCensus, guardSetIsFullyAccounted } from "./guard-mutation-census.js";
+import { formatGuardCensus, GUARD_SET, guardMutationCensus, guardSetIsFullyAccounted } from "./guard-mutation-census.js";
+import { parseRecordedReasons, validateRecordedReason } from "./recorded-reasons.js";
 import type { StrykerMutant, StrykerReport } from "./mutation-scan.js";
 
 const capture = (name: string): StrykerReport => JSON.parse(readFileSync(new URL(`./scan/__fixtures__/stryker/${name}`, import.meta.url), "utf8")) as StrykerReport;
@@ -111,5 +112,36 @@ describe("every declared guard is either mutated or disclosed (#1738)", () => {
     }
     expect(guardSetIsFullyAccounted([...config.mutate, "src/not-a-guard.ts"], excluded).unexpected).toEqual(["src/not-a-guard.ts"]);
     expect(guardSetIsFullyAccounted([...config.mutate, config.mutate[0]!], excluded).unexpected).toEqual([config.mutate[0]!]);
+  });
+});
+
+// #1236 — instrumentation must not change what a guard READS. Two seams were measured on
+// 2026-10-16 (Stryker 9.6.1 dry run of src/recorded-reasons.ts): the default `disableTypeChecks`
+// prepended `// @ts-nocheck` to every src/**/*.ts it did not mutate, moving the #1304 claim from
+// line 23 to 24; and the instrumenter's reprint put the parser's own `REASON: value` property on a
+// line of its own, which the repo-wide walk then parsed as a malformed reason block.
+describe("instrumentation leaves the guards' source-walk inputs intact (#1236)", () => {
+  const config = JSON.parse(readFileSync(new URL("../stryker.guards.config.json", import.meta.url), "utf8")) as { disableTypeChecks?: unknown };
+  // One property per line, as Babel reprints an instrumented object literal. Comments are carried
+  // through verbatim, as Babel carries them.
+  const reprint = (text: string) => text.split("\n").map((line) => /^\s*(?:\/\/|\/\*|\*)/.test(line) ? line
+    : line.replace(/\{ ([^{}]*?) \}/g, (_m, body: string) => `{\n${body.split(/,\s*/).map((p) => `  ${p.trim()}`).join(",\n")}\n}`)).join("\n");
+  const population = (text: string, file: string) => parseRecordedReasons(text, file).map((r) => [r.fields, validateRecordedReason(r)]);
+
+  it("does not let Stryker write a header into sources it is not mutating", () => {
+    expect(config.disableTypeChecks).toBe(false);
+  });
+
+  it("every declared guard's recorded-reason population survives a one-property-per-line reprint", () => {
+    for (const file of GUARD_SET) {
+      const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+      expect(population(reprint(text), file), file).toEqual(population(text, file));
+    }
+  });
+
+  it("NEGATIVE CONTROL: a literal `REASON:` property becomes a phantom block under that reprint", () => {
+    const text = "const open = { file, fields: { REASON: value }, parseErrors: [] };";
+    expect(population(text, "x.ts")).toEqual([]);
+    expect(population(reprint(text), "x.ts")).toHaveLength(1);
   });
 });
