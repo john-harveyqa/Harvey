@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { formatGuardCensus, GUARD_SET, guardMutationCensus, guardSetIsFullyAccounted } from "./guard-mutation-census.js";
+import { buildGuardShardManifest, DEFAULT_GUARD_SHARD_BOUNDS } from "./guard-mutation-bundle.js";
 import { parseRecordedReasons, validateRecordedReason } from "./recorded-reasons.js";
 import type { StrykerMutant, StrykerReport } from "./mutation-scan.js";
 
@@ -128,8 +129,13 @@ describe("instrumentation leaves the guards' source-walk inputs intact (#1236)",
     : line.replace(/\{ ([^{}]*?) \}/g, (_m, body: string) => `{\n${body.split(/,\s*/).map((p) => `  ${p.trim()}`).join(",\n")}\n}`)).join("\n");
   const population = (text: string, file: string) => parseRecordedReasons(text, file).map((r) => [r.fields, validateRecordedReason(r)]);
 
-  it("does not let Stryker write a header into sources it is not mutating", () => {
+  it("does not let Stryker write a header into sources it is not mutating, and the shard manifest refuses a config that would", () => {
     expect(config.disableTypeChecks).toBe(false);
+    const identity = { createdAt: "2026-10-16T00:00:00.000Z", sourceCommit: "a".repeat(40), sourceSha256: {}, toolchain: {} as never, configSha256: "b".repeat(64), launcherSha256: "c".repeat(64), bounds: DEFAULT_GUARD_SHARD_BOUNDS };
+    expect(buildGuardShardManifest(config, identity).shards).toHaveLength(GUARD_SET.length);
+    const defaulted: Record<string, unknown> = { ...config };
+    delete defaulted.disableTypeChecks;
+    expect(() => buildGuardShardManifest(defaulted, identity)).toThrow(/disableTypeChecks: false/);
   });
 
   it("every declared guard's recorded-reason population survives a one-property-per-line reprint", () => {
