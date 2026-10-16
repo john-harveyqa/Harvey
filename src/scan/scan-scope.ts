@@ -290,8 +290,16 @@ async function policyObservation(root: string, limits: Partial<VerifiedSourceCop
     acknowledged = result.terminationAcknowledged;
     if (!acknowledged) throw new SourceCopyError(`Verified source policy process termination was not acknowledged; transport retained at ${transport}`);
     if (result.state !== "exited" || result.error || !result.stdout.complete || !result.stderr.complete) {
-      throw new SourceCopyError(`Verified source policy observation failed: ${result.state}`, { cause: {
-        state: result.state, terminationAcknowledged: result.terminationAcknowledged,
+      // #1389: `exited` alone does not name the failed part, so the error and each incomplete stream are listed.
+      const failed = [
+        result.error === null ? undefined : `error=${result.error}`,
+        ...(["stdout", "stderr"] as const).map((name) => result[name].complete ? undefined : `${name} incomplete (${result[name].retainedBytes}/${result[name].bytes} bytes retained)`),
+      ].filter((entry) => entry !== undefined);
+      throw new SourceCopyError(`Verified source policy observation failed: ${result.state}${failed.length ? `; ${failed.join("; ")}` : ""}; exit=${result.exitCode} signal=${result.signal} elapsed=${Math.round(result.elapsedMs)}ms`, { cause: {
+        state: result.state, terminationAcknowledged: result.terminationAcknowledged, error: result.error,
+        exitCode: result.exitCode, signal: result.signal, elapsedMs: result.elapsedMs,
+        stdout: { complete: result.stdout.complete, bytes: result.stdout.bytes, retainedBytes: result.stdout.retainedBytes },
+        stderr: { complete: result.stderr.complete, bytes: result.stderr.bytes, retainedBytes: result.stderr.retainedBytes },
         firstByteAt: result.firstByteAt, fromFirstByteMs: result.fromFirstByteMs,
       } });
     }

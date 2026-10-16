@@ -98,4 +98,14 @@ process.stdout.write('FIRST:'+ 'x'.repeat(10000)); process.stderr.write('SECOND:
     await expect(runGuardCommand({ ...p.options, maxOutputBytes })).rejects.toThrow(/positive safe integer/);
     expect(existsSync(join(p.dir, "ran"))).toBe(false);
   });
+
+  // #1389: the leader exits cleanly, but its group's last member is a zombie whose parent (in a
+  // sibling job group) reaps nothing for 300 ms. macOS answers the post-close sweep with EPERM until
+  // that parent exits; reading it as an error made a clean run report `exited` with an error set.
+  it("does not turn a clean exit into an error while the group's last member is still being reaped", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-guard-process-")); dirs.push(dir);
+    const joinLeaderGroup = "perl -e '$g = shift; if (!fork) { setpgrp(0, $g); exit 0 } select(undef, undef, undef, 0.3)' $$ </dev/null >/dev/null 2>&1 & sleep 0.1";
+    const result = await runGuardCommand({ command: ["/bin/sh", "-c", `set -m; ${joinLeaderGroup}`], cwd: dir, bundleDir: dir, outputPrefix: "child", timeoutMs: 5_000, killGraceMs: 150 });
+    expect(result).toMatchObject({ state: "exited", exitCode: 0, error: null, terminationAcknowledged: true });
+  });
 });

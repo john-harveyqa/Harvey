@@ -43,6 +43,37 @@ async function runOk(command: string, args: string[], cwd = REPO_ROOT): Promise<
   return result.out;
 }
 
+type Stage = readonly [command: string, args: readonly string[], cwd?: string];
+
+/**
+ * #1376: copy the tracked working tree as three piped processes, and require EVERY stage to exit 0.
+ * The shell pipeline this replaces reported only the final extraction's status, so a failed
+ * `git ls-files` or archive producer feeding a successful extraction read as a good fixture.
+ */
+async function copyTrackedTree(destination: string, stages: { list: Stage; archive: Stage; extract: Stage } = {
+  list: ["git", ["ls-files", "-z"]],
+  archive: ["tar", ["--null", "-T", "-", "-cf", "-"]],
+  extract: ["tar", ["-x", "-C", destination]],
+}): Promise<void> {
+  const named = [["enumeration", stages.list], ["archive producer", stages.archive], ["extraction", stages.extract]] as const;
+  const children = named.map(([, [command, args, cwd]]) => spawn(command, [...args], { cwd: cwd ?? REPO_ROOT, stdio: ["pipe", "pipe", "pipe"] }));
+  const [list, archive, extract] = children as [typeof children[0], typeof children[0], typeof children[0]];
+  list.stdin.end();
+  list.stdout.pipe(archive.stdin);
+  archive.stdout.pipe(extract.stdin);
+  extract.stdout.resume();
+  // A consumer that exits early closes its stdin; the producer's EPIPE is reported by its exit status.
+  for (const child of children) child.stdin.on("error", () => undefined);
+  const outcomes = await Promise.all(children.map((child, index) => new Promise<string | undefined>((done) => {
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    child.once("error", (error) => done(`${named[index]![0]} could not start: ${error.message}`));
+    child.once("close", (code, signal) => done(code === 0 ? undefined : `${named[index]![0]} (${named[index]![1][0]}) exited ${code ?? signal}: ${stderr.trim()}`));
+  })));
+  const failures = outcomes.filter((outcome) => outcome !== undefined);
+  if (failures.length) throw new Error(`fixture copy failed: ${failures.join("; ")}`);
+}
+
 const gate = (root: string, args: string[] = [], env: NodeJS.ProcessEnv = {}): Promise<ChildResult> => run(process.execPath, [...TSX_IMPORT, CLI, "--root", root, ...args], REPO_ROOT, env);
 
 /** The per-block validation errors the gate printed, so a control can assert it tripped ONE rule. */
@@ -576,6 +607,33 @@ else process.stdout.write(JSON.stringify({ data: { repository: { issues: {
 // uncommitted edit to validate-reasons.ts is invisible to the fixture and the negative control below
 // passed with the helper stubbed out. In CI the checkout is the commit under review either way, which
 // is exactly what makes that a silent hole rather than a loud one.
+describe("the tracked-tree fixture copy rejects a failure at any pipeline stage (#1376)", () => {
+  const ok: Stage = ["sh", ["-c", "cat >/dev/null"]];
+  const fails = (code: number): Stage => ["sh", ["-c", `cat >/dev/null; exit ${code}`]];
+
+  it("names a failed enumeration even though the extraction succeeds", async () => {
+    const destination = mkdtempSync(join(tmpdir(), "harvey-copy-stage-"));
+    try {
+      await expect(copyTrackedTree(destination, { list: ["git", ["ls-files", "-z"], destination], archive: ok, extract: ok }))
+        .rejects.toThrow(/fixture copy failed: enumeration \(git\) exited 128/);
+    } finally { rmSync(destination, { recursive: true, force: true }); }
+  });
+
+  it("names a failed archive producer even though the extraction succeeds", async () => {
+    await expect(copyTrackedTree("unused", { list: ["git", ["ls-files", "-z"]], archive: fails(7), extract: ok }))
+      .rejects.toThrow(/fixture copy failed: archive producer \(sh\) exited 7/);
+  });
+
+  it("copies exactly the tracked bytes when every stage succeeds", async () => {
+    const destination = mkdtempSync(join(tmpdir(), "harvey-copy-stage-"));
+    try {
+      await copyTrackedTree(destination);
+      expect(readFileSync(join(destination, CLI), "utf8")).toBe(readFileSync(join(REPO_ROOT, CLI), "utf8"));
+      expect(existsSync(join(destination, "node_modules"))).toBe(false);
+    } finally { rmSync(destination, { recursive: true, force: true }); }
+  });
+});
+
 describe("the claim ratchet's provenance attribution, through the real CLI (#1616)", () => {
   const PLANT = "src/planted-claim.ts";
   const CLAIM = "// A planted census line: this shape cannot be attributed without a blame lookup.";
@@ -591,7 +649,7 @@ describe("the claim ratchet's provenance attribution, through the real CLI (#161
 
   beforeAll(async () => {
     fixture = mkdtempSync(join(tmpdir(), "harvey-ratchet-"));
-    await runOk("sh", ["-c", `git ls-files -z | tar --null -T - -cf - | tar -x -C '${fixture}'`]);
+    await copyTrackedTree(fixture);
     // The fixture is a copy of the TRACKED tree only, so it has no node_modules. The CLI resolves
     // its imports relative to its own path, so anything it pulls in from a package must resolve
     // inside the fixture. node_modules is untracked, so the tar leaves it out; symlink the real one

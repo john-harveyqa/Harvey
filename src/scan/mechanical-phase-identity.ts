@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
@@ -40,9 +41,6 @@ function resolveRelativeImplementation(from: string, specifier: string): string 
   return found;
 }
 
-function sourceFile(path: string): ts.SourceFile {
-  return ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-}
 
 function isTypeOnlyDependency(statement: ts.ImportDeclaration | ts.ExportDeclaration): boolean {
   if (ts.isImportDeclaration(statement)) {
@@ -62,35 +60,55 @@ function isTypeOnlyDependency(statement: ts.ImportDeclaration | ts.ExportDeclara
     && statement.exportClause.elements.every((element) => element.isTypeOnly);
 }
 
+// #1391: every identity build re-read and re-parsed each closure file once per phase, and the
+// closures overlap. Parsing was ~205 ms of every build (193 parses across three phases), which a
+// contended host stretched past a test's 30 s budget. The edge list is keyed by the file's exact
+// bytes, so an edit is a different key and can never be served a stale list; resolution still runs
+// against the current tree on every walk, and the file is still re-read every time.
+const SPECIFIER_CACHE = new Map<string, readonly string[]>();
+
+/** Runtime import specifiers, static then dynamic, in source order. */
+function runtimeSpecifiers(path: string): readonly string[] {
+  const text = readFileSync(path, "utf8");
+  const key = createHash("sha256").update(text).digest("hex");
+  const cached = SPECIFIER_CACHE.get(key);
+  if (cached) return cached;
+  const parsed = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const specifiers: string[] = [];
+  for (const statement of parsed.statements) {
+    if ((!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    // Type-only edges have no effect on runtime detector output. Following them turns a phase identity into a
+    // declaration graph (for example Semgrep -> MechanicalScanContext -> TenancyOverride ->
+    // supabase-static) and falsely invalidates unrelated phases.
+    if (isTypeOnlyDependency(statement)) continue;
+    specifiers.push(statement.moduleSpecifier.text);
+  }
+  const inspectDynamic = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)
+      && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+        || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+      const argument = node.arguments[0];
+      if (!argument || !ts.isStringLiteralLike(argument)) {
+        throw new Error(`implementation closure contains a dynamic import/require whose identity cannot be proven: ${path}`);
+      }
+      specifiers.push(argument.text);
+    }
+    ts.forEachChild(node, inspectDynamic);
+  };
+  inspectDynamic(parsed);
+  SPECIFIER_CACHE.set(key, Object.freeze(specifiers));
+  return specifiers;
+}
+
 function transitiveImplementationClosure(roots: readonly string[]): string[] {
   const closure = new Set<string>();
   const visit = (path: string): void => {
     if (closure.has(path)) return;
     closure.add(path);
-    const parsed = sourceFile(path);
-    for (const statement of parsed.statements) {
-      if ((!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-      // Type-only edges have no effect on runtime detector output. Following them turns a phase identity into a
-      // declaration graph (for example Semgrep -> MechanicalScanContext -> TenancyOverride ->
-      // supabase-static) and falsely invalidates unrelated phases.
-      if (isTypeOnlyDependency(statement)) continue;
-      const imported = resolveRelativeImplementation(path, statement.moduleSpecifier.text);
+    for (const specifier of runtimeSpecifiers(path)) {
+      const imported = resolveRelativeImplementation(path, specifier);
       if (imported) visit(imported);
     }
-    const inspectDynamic = (node: ts.Node): void => {
-      if (ts.isCallExpression(node)
-        && (node.expression.kind === ts.SyntaxKind.ImportKeyword
-          || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
-        const argument = node.arguments[0];
-        if (!argument || !ts.isStringLiteralLike(argument)) {
-          throw new Error(`implementation closure contains a dynamic import/require whose identity cannot be proven: ${path}`);
-        }
-        const imported = resolveRelativeImplementation(path, argument.text);
-        if (imported) visit(imported);
-      }
-      ts.forEachChild(node, inspectDynamic);
-    };
-    inspectDynamic(parsed);
   };
   for (const root of roots) visit(root);
   return [...closure].sort();
@@ -229,9 +247,11 @@ export function buildMechanicalPhaseCache(options: PhaseIdentityOptions): Mechan
     ]);
     implementation["dependency-advisory"] = digestParts([orchestration, digestFiles(implementationFiles["dependency-advisory"]!, options.repoRoot)]);
   }
+  // One synchronous version probe per build; the phase and family identities must agree anyway.
+  const semgrepVersion = binaryVersion("semgrep");
   const externalInputs: MechanicalPhaseCacheOptions["externalInputs"] = {
     semgrep: {
-      semgrep: binaryVersion("semgrep"),
+      semgrep: semgrepVersion,
       node: process.version,
       registryPacks: registry.identity ? digestParts([registry.identity]) : "unresolved",
       toolchain,
@@ -272,7 +292,7 @@ export function buildMechanicalPhaseCache(options: PhaseIdentityOptions): Mechan
       targetTree: options.targetTree,
       implementation: digestParts([orchestration, digestFiles(implementationFiles.semgrep!, options.repoRoot)]),
       externalInputs: {
-        semgrep: binaryVersion("semgrep"),
+        semgrep: semgrepVersion,
         node: process.version,
         toolchain,
         options: options.optionIdentity,

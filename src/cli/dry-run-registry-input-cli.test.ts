@@ -1,18 +1,23 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { signalOwnedGroup } from "../process-group-signal.js";
 import { REGISTRY_PACKS, registryPackIdentity } from "../scan/semgrep.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const execFileAsync = promisify(execFile);
 const ARTIFACTS = ["findings.json", "pii-data-map.json", "scorecard.json", "findings-report.json", "artifact-family.json"] as const;
 const temporary: string[] = [];
 const invocations = new Map<() => void, Promise<ChildResult>>();
 let cleanupFailure: Error | undefined;
 const READY = "harvey-dry-run-child-ready\n";
+const IMPORTED = "\u0001harvey-dry-run-imported\n";
 
 async function cleanupChildren(): Promise<void> {
   const pending = [...invocations];
@@ -92,41 +97,100 @@ const fs = require("node:fs"); const args = process.argv.slice(2); fs.appendFile
 interface ChildResult {
   pid: number | undefined; code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; heartbeats: number;
   readyAfterMs: number | null; elapsedMs: number; timeoutPhase: "startup" | "work" | "cleanup" | null;
+  importedAfterMs: number | null; cpuMs: number | null; maxStallMs: number | null;
 }
 
-function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds = { startupMs: 15_000, workMs: 8_000 }): Promise<ChildResult> {
+// #1395: a fixed post-readiness window measured host contention, not the CLI. On the GitLab runner
+// (a 4-vCPU colima VM sharing this Mac with sweep agents) the same green run took 3.6-4.4s on an
+// idle host and was SIGTERMed at 8.2s on a busy one, `readyAfterMs` 142, so other jobs decided the
+// verdict (~/.cache/claude-raw-logs/Harvey/2026-10-16-mr9-failed{2,3,4}.log). MEASURED 2026-10-16
+// locally, where the time goes: the child is CPU-bound with its event loop blocked. `import()` of
+// dry-run.ts resolves at 95-98% of the run (module loading plus main's synchronous start: 1.35-1.38s
+// CPU of 1.65-1.85s wall with an explicit snapshot, 2.61-2.62s CPU of 2.50-2.69s wall with the
+// committed carrier, whose receipt validation is the extra ~1.2s), and a child-side timer fired
+// once per run. So neither a wall window nor child heartbeats can tell slow from stuck.
+//
+// In `cpuProgress` mode `workMs` is the longest STALL allowed: a window in which the child's own CPU
+// time does not advance. A CPU-starved run keeps advancing, only more slowly, so it is never cut
+// off for running on a busy host; a child waiting on something that never answers (the network
+// this file exists to keep away) stops advancing and is terminated in the `work` phase. A child
+// spinning forever keeps advancing: the test's own deadline fails it, and afterEach's cleanup
+// terminates it and logs its receipt. Fixed mode stays for the boundary controls below.
+interface ChildBounds { startupMs: number; workMs: number; cpuProgress?: boolean }
+const CPU_SAMPLE_MS = 250;
+
+/** The child's own user+system CPU in ms, or null once it has exited. */
+async function childCpuMs(pid: number): Promise<number | null> {
+  if (process.platform === "linux") {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ESRCH") return null;
+      throw error;
+    });
+    if (stat === null) return null;
+    // Fields 14-17 (utime, stime, cutime, cstime) follow the parenthesised command name, in
+    // USER_HZ ticks, which Linux fixes at 100 for userspace.
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ").slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) * 10;
+  }
+  const time = await execFileAsync("ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).catch((error: { code?: unknown }) => {
+    if (error.code === 1) return null; // no such process
+    throw error;
+  });
+  if (time === null) return null;
+  // [[hh:]mm:]ss.cc
+  return Math.round(time.stdout.trim().split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000);
+}
+
+function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: ChildBounds = { startupMs: 15_000, workMs: 8_000 }): Promise<ChildResult> {
   if (process.platform === "win32") throw new Error("dry-run fixture process groups require Linux or macOS");
   const child = spawn(process.execPath, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   const started = performance.now();
   let stdout = "", stderr = "", heartbeats = 0;
   let firstStdoutAt: number | null = null;
   let readyAt: number | null = null;
+  let importedAt: number | null = null, cpuMs: number | null = null, lastProgressAt: number | null = null, maxStallMs: number | null = null;
+  let sampler: NodeJS.Timeout | undefined, sampling = false;
   let timeoutPhase: ChildResult["timeoutPhase"] = null;
   let force: NodeJS.Timeout | undefined, acknowledgement: NodeJS.Timeout | undefined;
-  const signalGroup = (signal: NodeJS.Signals): void => {
+  // #1333: a signal that fails is a failed receipt, never an exception thrown out of a timer or the
+  // close handler, which left the run's promise pending and cascaded through the file.
+  let signalFailure: Error | undefined;
+  const signalGroup = async (signal: NodeJS.Signals): Promise<void> => {
     if (!child.pid) return;
-    try { process.kill(-child.pid, signal); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    try { await signalOwnedGroup(child.pid, signal); }
+    catch (error) { signalFailure ??= new Error(`dry-run child group ${signal} failed: ${String(error)}`, { cause: error }); }
   };
   let rejectRun!: (error: Error) => void;
   const terminate = (phase: NonNullable<ChildResult["timeoutPhase"]>): void => {
     if (timeoutPhase !== null) return;
     timeoutPhase = phase;
-    signalGroup("SIGTERM");
-    force = setTimeout(() => signalGroup("SIGKILL"), 500);
+    void signalGroup("SIGTERM");
+    force = setTimeout(() => void signalGroup("SIGKILL"), 500);
     acknowledgement = setTimeout(() => {
       cleanupFailure = new Error(`dry-run ${phase} termination did not acknowledge close; fixtures retained`);
       child.stdout.destroy(); child.stderr.destroy(); child.unref();
-      finish(); rejectRun(cleanupFailure);
+      void finish().finally(() => rejectRun(cleanupFailure!));
     }, 1_500);
   };
   let deadline = setTimeout(() => terminate("startup"), bounds.startupMs);
   const heartbeat = setInterval(() => { heartbeats += 1; }, 25);
   const abort = (): void => terminate("cleanup");
-  const finish = (): void => {
-    clearInterval(heartbeat); clearTimeout(deadline); clearTimeout(force); clearTimeout(acknowledgement);
-    signalGroup("SIGKILL");
+  const finish = async (): Promise<void> => {
+    clearInterval(heartbeat); clearInterval(sampler); clearTimeout(deadline); clearTimeout(force); clearTimeout(acknowledgement);
+    await signalGroup("SIGKILL");
     invocations.delete(abort);
+  };
+  const sample = async (): Promise<void> => {
+    if (sampling || timeoutPhase !== null || !child.pid) return;
+    sampling = true;
+    try {
+      const now = await childCpuMs(child.pid);
+      if (now === null || timeoutPhase !== null || lastProgressAt === null || (cpuMs !== null && now <= cpuMs)) return;
+      const at = performance.now();
+      maxStallMs = Math.max(maxStallMs ?? 0, at - lastProgressAt);
+      cpuMs = now; lastProgressAt = at;
+      clearTimeout(deadline);
+      deadline = setTimeout(() => terminate("work"), bounds.workMs);
+    } finally { sampling = false; }
   };
   const result = new Promise<ChildResult>((resolveRun, reject) => {
     rejectRun = reject;
@@ -135,17 +199,26 @@ function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds = 
       stdout += chunk;
       if (readyAt === null && timeoutPhase === null && stdout.startsWith(READY)) {
         readyAt = firstStdoutAt;
+        lastProgressAt = readyAt;
         clearTimeout(deadline);
         deadline = setTimeout(() => terminate("work"), Math.max(0, bounds.workMs - (performance.now() - readyAt)));
+        if (bounds.cpuProgress) sampler = setInterval(() => { sample().catch(rejectRun); }, CPU_SAMPLE_MS);
       }
     });
-    child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
-    child.once("error", (error) => { finish(); reject(error); });
-    child.once("close", (code, signal) => {
-      finish();
-      const receipt = { pid: child.pid, code, signal, heartbeats, readyAfterMs: readyAt === null ? null : readyAt - started, elapsedMs: performance.now() - started, timeoutPhase };
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk;
+      if (importedAt === null && stderr.includes(IMPORTED)) importedAt = performance.now();
+    });
+    child.once("error", (error) => { void finish().finally(() => reject(error)); });
+    child.once("close", async (code, signal) => {
+      await finish();
+      if (signalFailure) { reject(signalFailure); return; }
+      const receipt = {
+        pid: child.pid, code, signal, heartbeats, readyAfterMs: readyAt === null ? null : readyAt - started,
+        importedAfterMs: importedAt === null ? null : importedAt - started, cpuMs, maxStallMs, elapsedMs: performance.now() - started, timeoutPhase,
+      };
       console.info(`dry-run child ${JSON.stringify(receipt)}`);
-      resolveRun({ ...receipt, stdout: stdout.startsWith(READY) ? stdout.slice(READY.length) : stdout, stderr });
+      resolveRun({ ...receipt, stdout: stdout.startsWith(READY) ? stdout.slice(READY.length) : stdout, stderr: stderr.replaceAll(IMPORTED, "") });
     });
   });
   invocations.set(abort, result);
@@ -157,9 +230,10 @@ async function runCli(repo: string, targetDir: string, registryDir: string | und
   const cli = join(canonicalRepo, "src", "cli", "dry-run.ts");
   const bootstrap = join(temp("harvey-dry-run-bootstrap-"), "bootstrap.mjs");
   // The flushed marker precedes every shipping import and all main work, including quiet scans.
-  writeFileSync(bootstrap, `import { pathToFileURL } from "node:url";\nawait new Promise((done) => process.stdout.write(${JSON.stringify(READY)}, done));\nprocess.argv[1] = ${JSON.stringify(cli)};\ntry { await import(pathToFileURL(process.argv[1]).href); } catch (error) { console.error(error); process.exitCode = 98; }\n`);
+  // IMPORTED marks where module loading and main's synchronous start end (#1395's attribution).
+  writeFileSync(bootstrap, `import { pathToFileURL } from "node:url";\nawait new Promise((done) => process.stdout.write(${JSON.stringify(READY)}, done));\nprocess.argv[1] = ${JSON.stringify(cli)};\ntry { await import(pathToFileURL(process.argv[1]).href); process.stderr.write(${JSON.stringify(IMPORTED)}); } catch (error) { console.error(error); process.exitCode = 98; }\n`);
   const args = ["--import", "tsx", bootstrap, "--target", targetDir, ...(registryDir ? ["--semgrep-registry-dir", registryDir] : []), "--out", outDir];
-  const result = await runChild(args, canonicalRepo, { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_TOOL_LOG: log, FAKE_CURL_MODE: curlMode, FAKE_CURL_BODY: "rules:\n  - id: endpoint-b\n    message: b\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n" });
+  const result = await runChild(args, canonicalRepo, { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_TOOL_LOG: log, FAKE_CURL_MODE: curlMode, FAKE_CURL_BODY: "rules:\n  - id: endpoint-b\n    message: b\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n" }, { startupMs: 15_000, workMs: 8_000, cpuProgress: true });
   if (result.readyAfterMs === null || result.timeoutPhase !== null || result.signal !== null || (result.code !== 0 && result.code !== 1)) {
     throw new Error(`dry-run CLI did not complete its shipping bootstrap: ${JSON.stringify(result)}`);
   }
@@ -225,6 +299,26 @@ describe("dry-run child startup and work boundaries", () => {
     expect(result.readyAfterMs).not.toBeNull();
     expect(result.signal).not.toBeNull();
   });
+
+  // The same CPU-bound child, loop blocked as the real CLI's is: only the fixed window kills it.
+  const busy = `process.stdout.write(${JSON.stringify(READY)}, () => { const end = Date.now() + 2500; while (Date.now() < end); process.exit(0); });`;
+
+  it("lets a child whose CPU keeps advancing outlast the window that would end fixed work", async () => {
+    const fixed = await runChild(["-e", busy], ROOT, process.env, { startupMs: 3_000, workMs: 1_000 });
+    expect(fixed).toMatchObject({ code: null, timeoutPhase: "work" });
+    const progressing = await runChild(["-e", busy], ROOT, process.env, { startupMs: 3_000, workMs: 1_000, cpuProgress: true });
+    expect(progressing).toMatchObject({ code: 0, signal: null, timeoutPhase: null });
+    expect(progressing.cpuMs).toBeGreaterThan(1_000);
+  });
+
+  it("terminates a child whose CPU stops advancing, well before its test deadline", async () => {
+    const idle = `process.stdout.write(${JSON.stringify(READY)}); setInterval(() => {}, 1000);`;
+    const result = await runChild(["-e", idle], ROOT, process.env, { startupMs: 3_000, workMs: 1_000, cpuProgress: true });
+    expect(result).toMatchObject({ code: null, timeoutPhase: "work" });
+    expect(result.signal).not.toBeNull();
+    expect(result.elapsedMs).toBeLessThan(6_000);
+  });
+
   it("kills the TERM-resistant leader and its stdio-holding descendant", async () => {
     const root = temp("harvey-dry-run-owned-tree-"); const record = join(root, "descendant.json");
     try {
@@ -254,6 +348,28 @@ describe("dry-run child startup and work boundaries", () => {
     } finally {
       if (descendant) stopOwnedPid(descendant.pid);
       else stopOwned(record);
+    }
+  });
+
+  // #1333: the leader exits cleanly while its group's last member is a zombie whose parent, in a
+  // sibling job group, reaps nothing for `holdSeconds`. macOS answers the closing SIGKILL with EPERM
+  // until that parent exits (Linux signals the zombie without error).
+  const zombieAfterExit = (holdSeconds: number): string => `const sh = "set -m; perl -e '$g = shift; if (!fork) { setpgrp(0, $g); exit 0 } select(undef, undef, undef, ${holdSeconds})' " + process.pid + " </dev/null >/dev/null 2>&1 &"; require("node:child_process").spawn("/bin/sh", ["-c", sh], { stdio: "ignore" }); process.stdout.write(${JSON.stringify(READY)}); setTimeout(() => process.exit(0), 200);`;
+  const settledWithin = <T>(run: Promise<T>, ms: number): Promise<{ value?: T; error?: unknown } | "unsettled"> =>
+    Promise.race([run.then((value) => ({ value }), (error: unknown) => ({ error })), new Promise<"unsettled">((done) => setTimeout(() => done("unsettled"), ms))]);
+
+  it("settles a clean exit whose group is still being reaped", async () => {
+    const outcome = await settledWithin(runChild(["-e", zombieAfterExit(0.6)], ROOT, process.env, { startupMs: 3_000, workMs: 3_000 }), 4_000);
+    expect(outcome).toMatchObject({ value: { code: 0, signal: null, timeoutPhase: null } });
+  });
+
+  it("settles a permission denial that never clears as a failed receipt, within a bounded interval", async () => {
+    const outcome = await settledWithin(runChild(["-e", zombieAfterExit(4)], ROOT, process.env, { startupMs: 3_000, workMs: 3_000 }), 3_000);
+    if (process.platform === "darwin") {
+      expect(outcome).not.toBe("unsettled");
+      expect(String((outcome as { error?: unknown }).error)).toContain("dry-run child group SIGKILL failed: Error: kill EPERM");
+    } else {
+      expect(outcome).toMatchObject({ value: { code: 0 } });
     }
   });
 
@@ -325,6 +441,9 @@ describe("dry-run frozen Semgrep registry CLI boundary", () => {
     const second = await runCli(ROOT, input, snapshot, join(root, "out-b"), f.bin, f.log);
     expect(first).toMatchObject({ code: 0, signal: null });
     expect(second).toMatchObject({ code: 0, signal: null });
+    // The shipping run was sampled, and says where module loading ended (#1395).
+    expect(first.cpuMs).toBeGreaterThan(0);
+    expect(first.importedAfterMs).toBeGreaterThan(first.readyAfterMs ?? Infinity);
     expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
     expect(readFileSync(f.log, "utf8")).toContain("semgrep --version");
     expect(readFileSync(f.log, "utf8")).toContain("osv-scanner --format");

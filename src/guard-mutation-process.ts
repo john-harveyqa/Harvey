@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { signalOwnedGroup } from "./process-group-signal.js";
 
 export interface GuardCommandResult {
   command: string[];
@@ -89,19 +90,17 @@ export async function runGuardCommand(options: {
   });
   let forceTimer: NodeJS.Timeout | undefined;
   let acknowledgmentTimer: NodeJS.Timeout | undefined;
-  const killGroup = (kind: NodeJS.Signals) => {
+  const killGroup = async (kind: NodeJS.Signals): Promise<void> => {
     if (!child.pid) return;
-    try { process.kill(-child.pid, kind); } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== "ESRCH") error ??= `process-group ${kind}: ${String(cause)}`;
-    }
+    try { await signalOwnedGroup(child.pid, kind); } catch (cause) { error ??= `process-group ${kind}: ${String(cause)}`; }
   };
   let resolveClose!: (result: { code: number | null; signal: string | null }) => void;
   const closed = new Promise<{ code: number | null; signal: string | null }>((done) => { resolveClose = done; });
   const terminate = (reason: "timed-out" | "aborted" | "output-limited") => {
     if (state !== "exited") return;
     state = reason;
-    killGroup("SIGTERM");
-    forceTimer = setTimeout(() => killGroup("SIGKILL"), killGraceMs);
+    void killGroup("SIGTERM");
+    forceTimer = setTimeout(() => void killGroup("SIGKILL"), killGraceMs);
     acknowledgmentTimer = setTimeout(() => {
       acknowledged = false;
       error ??= "process group did not acknowledge termination before the cleanup deadline";
@@ -146,7 +145,7 @@ export async function runGuardCommand(options: {
   if (signal?.aborted) abort();
   const terminal = await closed;
   // Even a normally exiting group leader must not leave background descendants behind.
-  killGroup("SIGKILL");
+  await killGroup("SIGKILL");
   clearTimeout(deadline); clearTimeout(forceTimer); clearTimeout(acknowledgmentTimer);
   signal?.removeEventListener("abort", abort);
   await Promise.all(outputs.map(({ stream }) => new Promise<void>((done) => {

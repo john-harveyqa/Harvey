@@ -69,7 +69,8 @@
         "src/diverged-clones.ts",
         "src/diverged-clones.test.ts",
         "src/cli/quick-scan-",
-        "src/guard-mutation-process.ts"
+        "src/guard-mutation-process.ts",
+        "src/process-group-signal.ts"
       ]
     },
     {
@@ -90,7 +91,8 @@
         "src/diverged-clones.ts",
         "src/diverged-clones.test.ts",
         "src/cli/quick-scan-",
-        "src/guard-mutation-process.ts"
+        "src/guard-mutation-process.ts",
+        "src/process-group-signal.ts"
       ]
     },
     {
@@ -111,7 +113,8 @@
         "src/diverged-clones.ts",
         "src/diverged-clones.test.ts",
         "src/cli/quick-scan-",
-        "src/guard-mutation-process.ts"
+        "src/guard-mutation-process.ts",
+        "src/process-group-signal.ts"
       ]
     },
     {
@@ -132,7 +135,8 @@
         "src/diverged-clones.ts",
         "src/diverged-clones.test.ts",
         "src/cli/quick-scan-",
-        "src/guard-mutation-process.ts"
+        "src/guard-mutation-process.ts",
+        "src/process-group-signal.ts"
       ]
     },
     {
@@ -153,7 +157,8 @@
         "src/diverged-clones.ts",
         "src/diverged-clones.test.ts",
         "src/cli/quick-scan-",
-        "src/guard-mutation-process.ts"
+        "src/guard-mutation-process.ts",
+        "src/process-group-signal.ts"
       ]
     },
     {
@@ -352,6 +357,7 @@
         "report-template/",
         "src/secret-redact.ts",
         "src/guard-mutation-process.ts",
+        "src/process-group-signal.ts",
         "src/readiness-conservation.ts"
       ]
     },
@@ -441,6 +447,7 @@
         "report-template/",
         "src/secret-redact.ts",
         "src/guard-mutation-process.ts",
+        "src/process-group-signal.ts",
         "src/readiness-conservation.ts"
       ]
     },
