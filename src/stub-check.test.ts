@@ -2,8 +2,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { coveringTests, runStubCheck, stubExportedFunctions, stubSurvivalFindings, type StubTestRunner } from "./stub-check.js";
+import { coveringTests, runStubCheck, stubCheckInterruptedModuleRecord, stubExportedFunctions, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "./stub-check.js";
 import type { SourceInput } from "./detectors/common.js";
+
+// A COMPLETED child run: the only receipt shape that carries a verdict (#1357).
+const exited = (exitCode: number): StubRunReceipt => ({ state: "exited", exitCode, signal: null });
+const completed = (survived: boolean): StubRunReceipt => exited(survived ? 0 : 1);
 
 const calc: SourceInput = {
   path: "src/calc.ts",
@@ -72,7 +76,7 @@ describe("runStubCheck / stubSurvivalFindings", () => {
       seen.push(stub.exportName);
       expect(stub.stubbedText).not.toBe(calc.text); // the runner must receive the STUB, not the original
       expect(tests).toEqual(["src/calc.test.ts"]);
-      return stub.exportName === "add";
+      return completed(stub.exportName === "add");
     };
     const runs = runStubCheck(files, runner);
     expect(seen).toEqual(["add", "double", "triple"]);
@@ -85,7 +89,7 @@ describe("runStubCheck / stubSurvivalFindings", () => {
   });
 
   it("emits a Confirmed M8-01-* finding per survival, distinct from Stryker/M8-00 output", () => {
-    const runs = runStubCheck(files, (stub) => stub.exportName === "add");
+    const runs = runStubCheck(files, (stub) => completed(stub.exportName === "add"));
     const findings = stubSurvivalFindings(runs);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({
@@ -97,6 +101,77 @@ describe("runStubCheck / stubSurvivalFindings", () => {
       location: "src/calc.ts:1",
     });
     expect(findings[0]?.evidence).toContain("src/calc.test.ts");
+  });
+});
+
+// #1357: a stubbed child killed by a signal, timed out, or cut off at the output limit never
+// finished its run, so it proves nothing about deletion coverage. Before this it read as
+// "failed" and therefore as "the deletion was caught".
+describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
+  const files: SourceInput[] = [calc, { path: "src/calc.test.ts", text: `import { add } from "./calc.js";` }];
+  const signaled: StubRunReceipt = { state: "signaled", exitCode: null, signal: "SIGKILL", stderrTail: "RUNS src/calc.test.ts | collected 3 tests" };
+
+  it("classifies the receipt: only a completed child carries a verdict", () => {
+    expect(stubRunVerdict(exited(0))).toBe("survived");
+    expect(stubRunVerdict(exited(1))).toBe("caught");
+    expect(stubRunVerdict(exited(17))).toBe("caught");
+    expect(stubRunVerdict(signaled)).toBe("interrupted");
+    expect(stubRunVerdict({ state: "timed-out", exitCode: null, signal: "SIGTERM", errorCode: "ETIMEDOUT" })).toBe("interrupted");
+    expect(stubRunVerdict({ state: "output-limit-exceeded", exitCode: null, signal: null, errorCode: "ENOBUFS" })).toBe("interrupted");
+    expect(stubRunVerdict({ state: "spawn-failed", exitCode: null, signal: null, errorCode: "ENOENT" })).toBe("interrupted");
+  });
+
+  it("builds the receipt from a spawnSync result the way the Stryker rung does, keeping the stderr tail", () => {
+    expect(stubRunReceipt({ status: 1, signal: null, stderr: "a\nb\nc\nd\ne\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stderrTail: "b | c | d | e" });
+    expect(stubRunReceipt({ status: null, signal: "SIGKILL", stderr: "" })).toEqual({ state: "signaled", exitCode: null, signal: "SIGKILL" });
+    expect(stubRunReceipt({ status: null, signal: "SIGTERM", error: Object.assign(new Error("t"), { code: "ETIMEDOUT" }) })).toMatchObject({ state: "timed-out", errorCode: "ETIMEDOUT", signal: "SIGTERM" });
+    expect(stubRunReceipt({ status: 0, signal: null, error: Object.assign(new Error("b"), { code: "ENOBUFS" }) })).toMatchObject({ state: "output-limit-exceeded", exitCode: null });
+    expect(stubRunReceipt({ status: null, signal: null, error: Object.assign(new Error("x"), { code: "ENOENT" }) })).toMatchObject({ state: "spawn-failed", errorCode: "ENOENT" });
+  });
+
+  // #1357 review: the tail reaches the persisted receipt and the client-rendered M8 note, so a
+  // credential the target's tests print must be redacted here, by the Stryker rung's redactor.
+  it("redacts secret-shaped values from the stderr tail before it enters the receipt, keeping the diagnostic", () => {
+    const token = "gh" + "p_" + "Q7".repeat(12);
+    const labelled = "s3cr3t" + "Value99";
+    const receipt = stubRunReceipt({ status: 1, signal: null, stderr: `FAIL src/api.test.ts > fetches\nAuthorization: Bearer ${token}\npassword:\n${labelled}\n` });
+    expect(receipt.stderrTail).not.toContain(token);
+    expect(receipt.stderrTail).not.toContain(labelled);
+    expect(receipt.stderrTail).toContain("FAIL src/api.test.ts > fetches");
+    expect(receipt.stderrTail).toBe("FAIL src/api.test.ts > fetches | Authorization: Bearer [REDACTED] | password: | [REDACTED]");
+  });
+
+  it("an interrupted run is neither a survival nor a catch, and emits no finding", () => {
+    const runs = runStubCheck(files, (stub) => (stub.exportName === "double" ? signaled : completed(stub.exportName === "add")));
+    expect(runs.map((r) => [r.exportName, r.verdict, r.suitePassed])).toEqual([
+      ["add", "survived", true],
+      ["double", "interrupted", false],
+      ["triple", "caught", false],
+    ]);
+    expect(runs[1]?.receipt).toEqual(signaled);
+    expect(stubSurvivalFindings(runs).map((f) => f.title)).toEqual(["Covering tests pass with `add` deleted"]);
+  });
+
+  it("names the interrupted exports, their receipts, provenance and a falsifier in a partial record — and nothing when every run completed", () => {
+    const runs = runStubCheck(files, (stub) => (stub.exportName === "double" ? signaled : completed(false)));
+    const record = stubCheckInterruptedModuleRecord({ phase: "stubbed", runs, testCmd: "npm test --" });
+    expect(record?.status).toBe("partial");
+    expect(record?.note).toMatch(/1 of 3 stubbed run\(s\) did not complete/);
+    expect(record?.note).toMatch(/`double` \(src\/calc\.ts:\d+: state signaled, exit null, signal SIGKILL, stderr: RUNS src\/calc\.test\.ts \| collected 3 tests\)/);
+    expect(record?.note).toMatch(/NOT as caught/);
+    expect(record?.note).toMatch(/2 failed their covering tests \(deletion caught\) and 0 still passed/);
+    expect(record?.note).toMatch(/\[MEASURED from the test child's native exit receipt/);
+    expect(record?.note).toMatch(/falsifier: re-run `pnpm mutation-scan <target> --stub-check --test-cmd "npm test --"`/);
+    expect(stubCheckInterruptedModuleRecord({ phase: "stubbed", runs: runStubCheck(files, () => completed(false)), testCmd: "npm test --" })).toBeUndefined();
+  });
+
+  it("an interrupted BASELINE voids the measurement without claiming the suite failed", () => {
+    const record = stubCheckInterruptedModuleRecord({ phase: "baseline", receipt: signaled, testCmd: "npm test --" });
+    expect(record?.status).toBe("partial");
+    expect(record?.note).toMatch(/UNMUTATED baseline under `npm test --` was INTERRUPTED \(state signaled, exit null, signal SIGKILL/);
+    expect(record?.note).toMatch(/neither passed nor failed/);
+    expect(record?.note).not.toMatch(/FAILED/);
+    expect(record?.note).toMatch(/falsifier:/);
   });
 });
 
@@ -175,7 +250,7 @@ describe("M8-P-DELETION-SURVIVING calibration pair (executed, not recorded)", ()
     ]);
     const runner: StubTestRunner = (stub) => {
       const test = bySubject.get(stub.file)!;
-      return runSuite(test.text, execModule(stub.stubbedText, () => ({}))).failed === 0;
+      return completed(runSuite(test.text, execModule(stub.stubbedText, () => ({}))).failed === 0);
     };
     const findings = stubSurvivalFindings(runStubCheck(files, runner));
     expect(findings).toHaveLength(1);

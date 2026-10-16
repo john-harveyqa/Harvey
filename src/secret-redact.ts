@@ -54,6 +54,12 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
   return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), "$1$2[REDACTED]");
 }
 
+// A target child's native diagnostic (test-runner stderr, failure messages) is written into
+// persisted artifacts and the client-rendered report; client test output can carry credentials.
+export function safeNativeDiagnostic(value: string): string {
+  return redactSecrets(value).slice(0, 4_096);
+}
+
 export function redactJsonStrings(value: unknown, configuredSecrets: readonly string[]): unknown {
   if (typeof value === "string") return redactConfiguredSecrets(value, configuredSecrets);
   if (Array.isArray(value)) return value.map((entry) => redactJsonStrings(entry, configuredSecrets));

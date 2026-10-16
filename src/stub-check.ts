@@ -13,8 +13,10 @@
 import { posix } from "node:path";
 import ts from "typescript";
 import type { Finding } from "./findings.js";
+import type { CommandTerminalState } from "./producer-execution-receipt.js";
 import { parse, type SourceInput } from "./detectors/common.js";
 import { isTestFile, resolveModule } from "./detectors/test-intent.js";
+import { safeNativeDiagnostic } from "./secret-redact.js";
 
 const PARSEABLE = /\.([cm]?[jt]s|[jt]sx)$/;
 
@@ -83,16 +85,62 @@ export function coveringTests(subjectPath: string, files: SourceInput[]): string
   return out;
 }
 
+// #1357: the stubbed child's native terminal receipt. Before this, the runner returned a bare
+// boolean (`true` only on exit 0), so a child killed by a signal, timed out, or cut off at the
+// output limit collapsed into "the suite failed" — which stubSurvivalFindings reads as "the test
+// caught the deletion". A SIGKILL mid-run then printed FULL deletion coverage having measured
+// nothing (reproduced on #2215's acceptance review). Only `exited` is a completed test run.
+export interface StubRunReceipt {
+  state: CommandTerminalState;
+  exitCode: number | null;
+  signal: string | null;
+  errorCode?: string;
+  // Last few stderr lines, when the child wrote any — the client-legible "what did it say".
+  stderrTail?: string;
+}
+
+// survived = the covering suite completed AND passed with the body deleted (the M8-01 verdict);
+// caught = it completed and failed (the deletion was noticed); interrupted = it never finished,
+// which proves nothing either way and must not be counted on either side.
+type StubRunVerdict = "survived" | "caught" | "interrupted";
+
+export function stubRunVerdict(receipt: StubRunReceipt): StubRunVerdict {
+  if (receipt.state !== "exited" || receipt.exitCode === null) return "interrupted";
+  return receipt.exitCode === 0 ? "survived" : "caught";
+}
+
+// Classifies a spawnSync result the way the Stryker rung classifies its child (src/cli/mutation-scan.ts):
+// an error code names the parent-side interruption; otherwise a numeric status is a completed run
+// and a signal is not.
+export function stubRunReceipt(child: { status: number | null; signal: string | null; error?: NodeJS.ErrnoException; stderr?: string | Buffer | null }): StubRunReceipt {
+  const errorCode = child.error?.code;
+  // #1357 review: redacted here, before the tail reaches the receipt, the CLI artifact or the M8
+  // note — the same redactor as the Stryker rung's diagnostics. Redacted while still newline-joined
+  // so a credential label and its value on adjacent lines are still recognised as a pair.
+  const lines = child.stderr?.toString().trim().split("\n").filter(Boolean).slice(-4) ?? [];
+  const tail = lines.length ? safeNativeDiagnostic(lines.join("\n")).split("\n").join(" | ") : "";
+  const stderrTail = tail ? { stderrTail: tail } : {};
+  if (errorCode === "ENOBUFS") return { state: "output-limit-exceeded", exitCode: null, signal: child.signal, errorCode, ...stderrTail };
+  if (errorCode === "ETIMEDOUT") return { state: "timed-out", exitCode: null, signal: child.signal, errorCode, ...stderrTail };
+  if (child.error) return { state: "spawn-failed", exitCode: null, signal: child.signal, ...(errorCode ? { errorCode } : {}), ...stderrTail };
+  if (child.status !== null) return { state: "exited", exitCode: child.status, signal: null, ...stderrTail };
+  if (child.signal) return { state: "signaled", exitCode: null, signal: child.signal, ...stderrTail };
+  return { state: "unknown-exit", exitCode: null, signal: null, ...stderrTail };
+}
+
 interface StubCheckRun {
   file: string;
   exportName: string;
   line: number;
   coveringTests: string[];
-  // true = the covering suite still passed with the body deleted — the survival verdict.
+  receipt: StubRunReceipt;
+  verdict: StubRunVerdict;
+  // true = the covering suite COMPLETED and still passed with the body deleted — the survival
+  // verdict. Kept alongside `verdict` because retained artifacts and their readers key on it.
   suitePassed: boolean;
 }
 
-export type StubTestRunner = (stub: { file: string; exportName: string; stubbedText: string }, coveringTests: string[]) => boolean;
+export type StubTestRunner = (stub: { file: string; exportName: string; stubbedText: string }, coveringTests: string[]) => StubRunReceipt;
 
 // Every covered exported function is stubbed and re-run — a file with NO covering tests is
 // skipped, not failed: "nothing covers this" is the mutation scan's NoCoverage / #224 signal,
@@ -105,16 +153,49 @@ export function runStubCheck(files: SourceInput[], runTests: StubTestRunner): St
     const tests = coveringTests(file.path, files);
     if (tests.length === 0) continue;
     for (const v of stubExportedFunctions(file)) {
-      runs.push({
-        file: file.path,
-        exportName: v.exportName,
-        line: v.line,
-        coveringTests: tests,
-        suitePassed: runTests({ file: file.path, exportName: v.exportName, stubbedText: v.stubbedText }, tests),
-      });
+      const receipt = runTests({ file: file.path, exportName: v.exportName, stubbedText: v.stubbedText }, tests);
+      const verdict = stubRunVerdict(receipt);
+      runs.push({ file: file.path, exportName: v.exportName, line: v.line, coveringTests: tests, receipt, verdict, suitePassed: verdict === "survived" });
     }
   }
   return runs;
+}
+
+function describeReceipt(receipt: StubRunReceipt): string {
+  return [
+    `state ${receipt.state}`,
+    `exit ${receipt.exitCode ?? "null"}`,
+    `signal ${receipt.signal ?? "null"}`,
+    ...(receipt.errorCode ? [`error ${receipt.errorCode}`] : []),
+    ...(receipt.stderrTail ? [`stderr: ${receipt.stderrTail}`] : []),
+  ].join(", ");
+}
+
+// #1357: the stub-check tier's not-assessed record for interrupted children. The baseline phase
+// (`phase: "baseline"`) voids the whole measurement, exactly like a baseline that completed red
+// (#1067, stubCheckBaselineModuleRecord) — but the wording must not claim the suite FAILED when it
+// never finished. The stubbed phase keeps the completed runs' verdicts and names the ones that
+// prove nothing. Undefined when every stubbed run completed.
+export function stubCheckInterruptedModuleRecord(
+  input: { phase: "baseline"; receipt: StubRunReceipt; testCmd: string } | { phase: "stubbed"; runs: StubCheckRun[]; testCmd: string },
+): { status: "partial"; note: string } | undefined {
+  const provenance = `[MEASURED from the test child's native exit receipt (state/exit/signal) under \`${input.testCmd}\`; falsifier: re-run \`pnpm mutation-scan <target> --stub-check --test-cmd "${input.testCmd}"\` and observe every run end in state \`exited\` with a numeric status — then this record is not emitted.]`;
+  if (input.phase === "baseline") {
+    return {
+      status: "partial",
+      note: `M8 stub-check did not run: the target suite's UNMUTATED baseline under \`${input.testCmd}\` was INTERRUPTED (${describeReceipt(input.receipt)}) — it neither passed nor failed, so no deletion-survival result is reported. ${provenance}`,
+    };
+  }
+  const interrupted = input.runs.filter((r) => r.verdict === "interrupted");
+  if (interrupted.length === 0) return undefined;
+  const caught = input.runs.filter((r) => r.verdict === "caught").length;
+  const survived = input.runs.filter((r) => r.verdict === "survived").length;
+  const named = interrupted.slice(0, 5).map((r) => `\`${r.exportName}\` (${r.file}:${r.line}: ${describeReceipt(r.receipt)})`).join("; ");
+  const more = interrupted.length > 5 ? `; +${interrupted.length - 5} more` : "";
+  return {
+    status: "partial",
+    note: `M8 stub-check is PARTIAL: ${interrupted.length} of ${input.runs.length} stubbed run(s) did not complete — the test child was interrupted instead of finishing: ${named}${more}. An interrupted run proves nothing about whether the covering tests would have caught the deletion, so these are reported as not assessed, NOT as caught. Of the completed runs, ${caught} failed their covering tests (deletion caught) and ${survived} still passed (M8-01 findings). ${provenance}`,
+  };
 }
 
 // Distinct taxonomy/id family from a genuine Stryker survived-mutant (M8-00 is #224's
@@ -122,7 +203,7 @@ export function runStubCheck(files: SourceInput[], runTests: StubTestRunner): St
 export function stubSurvivalFindings(runs: StubCheckRun[]): Finding[] {
   let n = 0;
   return runs
-    .filter((r) => r.suitePassed)
+    .filter((r) => r.verdict === "survived")
     .map((r) => ({
       id: `M8-01-${String(++n).padStart(2, "0")}`,
       status: "Open",
