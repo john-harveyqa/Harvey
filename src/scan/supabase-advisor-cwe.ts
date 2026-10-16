@@ -33,7 +33,7 @@ export const AUTHORIZATION_REVIEW: Partial<Record<string, string>> = {
   public_bucket_allows_listing: "A broad permissive storage policy remains subject to applicable restrictive policies, grants and the storage caller context; listing access is not proved by this lint alone.",
 };
 
-export type AdvisorCweDecision =
+type AdvisorCweDecision =
   | { kind: "cwe"; cwe: string[]; owasp?: string[] }
   | { kind: "none"; reason: string }
   | { kind: "unassessed"; reason: string };
