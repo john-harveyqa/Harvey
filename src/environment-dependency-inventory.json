@@ -74862,7 +74862,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 137,
+        "line": 130,
         "path": "docs/runbooks/engagement-access.md"
       },
       "freshness": {
@@ -74899,7 +74899,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 221,
+        "line": 228,
         "path": "docs/runbooks/engagement-access.md"
       },
       "freshness": {
@@ -396713,8 +396713,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "7b9eec2c0c2eda483f12e75443171c7f74f0fb71",
-    "commitPayload": "dHJlZSA4NTRiMDgyMzRiNTFkNGFhNDMxYTA4YTAyYTliNTM0OTNhNmQyYjBhCnBhcmVudCA0NWFiOTg3NGQ2NGFiM2IyZDEyNjYxYjFiMzAzNzIwZDJmYTliYWYyCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjA4MjIyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjY4MDU4IC0wNDAwCgpFbmNvZGUgc3dlZXAgYWdlbnQgbW9kZWwgZmxvb3JzIGluIGZyb250bWF0dGVyCgpUaGUgYWNjZXB0YW5jZSB2ZXJpZmllciBydW5zIGF0IGEgZmxvb3Igb2YgbWF4KGJhdGNoIHRpZXIsIG9wdXMpIGFuZAp0aGUgc3dlZXAgZXhlY3V0b3IgZGVmYXVsdHMgdG8gc29ubmV0LiBCb3RoIGZsb29ycyBsaXZlZCBvbmx5IGluIHRoZQppc3N1ZS1zd2VlcCBza2lsbCdzIGRpc3BhdGNoIGluc3RydWN0aW9ucywgd2hlcmUgYSBzdXBlcnZpc29yIHRoYXQKZm9yZ2V0cyB0byBwYXNzIGBtb2RlbGAgc2lsZW50bHkgZ2V0cyB0aGUgaGFybmVzcyBkZWZhdWx0IOKAlCBhbmQgYQp2ZXJpZmllciBydW5uaW5nIGJlbG93IGl0cyBmbG9vciBpcyB0aGUgb25lIGFnZW50IHdob3NlIHdob2xlIHZhbHVlIGlzCmNhdGNoaW5nIHdoYXQgQ0kgZG9lcyBub3QuCgpQdXR0aW5nIHRoZSBmbG9vciBpbiBlYWNoIGFnZW50J3MgZnJvbnRtYXR0ZXIgbWFrZXMgaXQgdGhlIGRlZmF1bHQgYQpmb3JnZXRmdWwgZGlzcGF0Y2hlciBmYWxscyBiYWNrIHRvLCByYXRoZXIgdGhhbiBzb21ldGhpbmcgdGhhdCBoYXMgdG8KYmUgcmVtZW1iZXJlZCBvbiBldmVyeSBjYWxsLiBBbiBleHBsaWNpdCBgbW9kZWxgIG9uIHRoZSBBZ2VudCBjYWxsCnN0aWxsIHRha2VzIHByZWNlZGVuY2UsIHNvIHRoZSBza2lsbCdzIG1heChiYXRjaCB0aWVyLCBOKSBwcm9tb3Rpb24Ka2VlcHMgd29ya2luZy4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
+    "commit": "fdb775d9872386464073da1affc84dd1218470a5",
+    "commitPayload": "dHJlZSA2OWVhOWNlYTc3ZjgzOTAyYTgxYmYzMTE1MDhlYjQzYmZkYzRjNzU1CnBhcmVudCA5ZDZkMzI1ZjlhMDRmOWYzYWM5OWNkNmIxNDU1MTUwODVkZGZkOTJkCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjY0NDMyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjcwNTI1IC0wNDAwCgpkb2NzOiByZXdvcmQgc28gdGhlIGNhdXRpb24gZG9lcyBub3QgdHJpcCB0aGUgY2xhaW0gcmF0Y2hldAoKVGhlIGFkZGVkIGxpbmUgcmVhZCAidGhlIGd1YXJkIGNhbm5vdCBhY3QgZnJvbSBpbnNpZGUgYSBwcm9jZXNzIHBucG0gaGFzCmFscmVhZHkgc3RhcnRlZCIuICJjYW5ub3QiIGlzIGluIElNUE9TU0lCSUxJVFlfVk9DQUJVTEFSWQooc3JjL3JlY29yZGVkLXJlYXNvbnMudHM6MTk0KSwgZG9jcy8gaXMgaW4gREVGQVVMVF9ST09UUywgYW5kIC5tZCBpcyByZWFkCndob2xlIGFzIHByb3NlIOKAlCBzbyB0aGUgc2VudGVuY2Ugd291bGQgaGF2ZSBiZWVuIGNlbnN1c2VkIGFzIGEgc3RhbmRpbmcKdW5yZWNvcmRlZCBjbGFpbSBhbmQgZmFpbGVkIHRoZSAjMTMxOC8jMTM5OSByYXRjaGV0LgoKUmV3b3JkZWQgdG8gc2F5IHRoZSBzYW1lIHRoaW5nIGluIHRoZSBvcmRpbmFyeSByZWdpc3RlcjogYnkgdGhlbiBwbnBtIGhhcwphbHJlYWR5IHN0YXJ0ZWQgdGhlIHByb2Nlc3MsIHNvIHRoZSBndWFyZCBydW5zIHRvbyBsYXRlIHRvIHN0b3AgaXQuIFRoYXQKaXMgYSBzdGF0ZW1lbnQgYWJvdXQgb3JkZXJpbmcsIG5vdCBhYm91dCB3aGF0IGlzIHBvc3NpYmxlLgoKQ2F1Z2h0IGJ5IHJlYWRpbmcgdGhlIHByZWRpY2F0ZSBhZ2FpbnN0IHRoZSBkaWZmIGJlZm9yZSBwdXNoaW5nLCBhZnRlciB0aGUKc2FtZSBnYXRlIGZhaWxlZCBNUiAhMjYgb24gdHdvIFNFU1NJT04ubWQgbGluZXMuCgpyZWZzICMxMzU5CgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxR3E3VkEzUGdTMnV3TG1BSkVBRzhoUAo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -396723,13 +396723,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "9b9c5afc3b761c8395e84c698bd9c03e560cd6f9",
+        "gitOid": "96387be83ef6ae50fef181846e69cc2ea5d1d847",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "1779fdf77ca00533280e0adc8728ff2c14d16e2139b27421dd6df8b85f08f620",
-    "tree": "854b08234b51d4aa431a08a02a9b53493a6d2b0a"
+    "populationSha256": "89f1721e4e5a3ea35d3281f9b708b7501a6265c96dc52cdb9eb642c9f2c705b4",
+    "tree": "69ea9cea77f83902a81bf311508eb43bfdc4c755"
   },
   "venues": [
     {
@@ -400333,11 +400333,11 @@
       "sha256": "a3bba3709430c50d2ebadf55e22cb2c814c54157d10e2eefddc77c2c907798a7"
     },
     {
-      "bytes": 13318,
+      "bytes": 13831,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "344d45cc1f8ddf700c389f39c0fd57b17042f3af",
+      "gitOid": "df9c1c73390fa57f805b64c0e503c4ea050951a5",
       "id": "docs/runbooks/engagement-access.md",
       "kind": "document",
       "literalCount": 0,
@@ -400345,7 +400345,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/engagement-access.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "27e8f75b7efa003ec08a5e7c062bc208a6cd72f49d3ed590547e55945a1387d2"
+      "sha256": "7bf0d8c854667cb3e4088995a5b47b38e5939c3ee50cd1360ed9a616b7e78411"
     },
     {
       "bytes": 4696,
@@ -400393,11 +400393,11 @@
       "sha256": "612a6012d6f4242a803c061e5290f45f17e553819840330618c7761d7fad0977"
     },
     {
-      "bytes": 30360,
+      "bytes": 30841,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "0be5acdd0ee17b4897ef92edabd1b4faa3cfd6ef",
+      "gitOid": "3eb3856b03b84b06a47e61489b6b46c002e3b478",
       "id": "docs/runbooks/full-engagement-run.md",
       "kind": "document",
       "literalCount": 0,
@@ -400405,7 +400405,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/full-engagement-run.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9fd41e96b091037a4b9105e2bf86c053f00a51b1234556fef7b77c925f67f511"
+      "sha256": "4e212f2b549e5e2908198d4f21cd292d03ecf3439cf8eb60f67c1e06fc304728"
     },
     {
       "bytes": 29594,

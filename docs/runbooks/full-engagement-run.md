@@ -87,6 +87,13 @@ cause (this is precisely the ATC failure mode this runbook exists to prevent rep
 pnpm run-audit <target-dir>
 ```
 
+> **On a credentialed run, invoke `tools/harvey-tsx src/cli/run-audit.ts <target-dir>` directly
+> rather than the `pnpm run-audit` alias above.** The alias is convenient but routes through pnpm,
+> which prints the whole inherited environment to stderr under `NODE_DEBUG=child_process` before
+> any Harvey code runs. By then pnpm has already started the process, so the guard runs too
+> late to stop it.
+> See `engagement-access.md` → *Where client secrets live* (GitLab #1359).
+
 This is `tools/harvey-tsx src/cli/run-audit.ts <target-dir>` (aliased in `package.json`). With no
 flags it runs every module's **source-only** tier and derives a coverage ledger from what each
 probe actually reported — it does not skip a module, it records `partial`/`requires-live-run`

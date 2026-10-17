@@ -127,6 +127,13 @@ quoted.
 - The engagement directory (`~/harvey-engagements/<slug>/` — see
   architecture.md §3) holds findings, reports, logs, and scan artifacts.
   Secrets are never part of that tree.
+- **Launch every credentialed run through `tools/harvey-tsx`, not `pnpm`.**
+  `pnpm <script>` and `pnpm exec` print the whole inherited environment to
+  stderr under `NODE_DEBUG=child_process` — before any Harvey code runs, so
+  nothing in this repo can redact it. That is the entire environment, client
+  credentials and minted JWTs included. `tools/harvey-tsx` refuses those
+  debug settings first (GitLab #1359). The commands throughout this runbook
+  already use it; this is why, so it is not swapped back.
 
 ## Delivery gate — module coverage (before the report ships)
 
