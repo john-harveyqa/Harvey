@@ -396676,8 +396676,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "c8636fc58bc4e365b63fbb73fa5326a5b782b152",
-    "commitPayload": "dHJlZSAwMmVhZjAzNGEwYjgxMTc5NTExOGUyODM1MjNhZThmOTY2YmM5MjMxCnBhcmVudCBkNWYyZTNiZDYxZDJiYTE0MTIzNmNhZjJiNWI5OTlkMzM4YTZkNzIwCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTU1OTc3IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU1MjE2IC0wNDAwCgpyZWZzICMxMjg2CgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNS41IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE4WndzSzN6MW9EUmRTUkZHUVVYUlZXCg==",
+    "commit": "d50503c44646a263db0e4d63e1e7bb179985e33d",
+    "commitPayload": "dHJlZSA1YTRkZmNkZDhmNmU5NmFjODcyYWU1OWJhOWM4NGI3ZWU4YzQyM2EyCnBhcmVudCAxOWEyZGE0NTYxZjI4NDg0ZmFjMjBmMjE5MGEwZDY5MWYyYmQ4NjYxCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU1NjU2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU1NjU2IC0wNDAwCgpyZWZzICMxMjg2OiBrZWVwIHRoZSBjYWxsZXItcmVzb2x1dGlvbiBjb21tZW50IG91dCBvZiB0aGUgY2xhaW0gdm9jYWJ1bGFyeQoKYHBucG0gdmVyaWZ5YCB3YXMgUkVEOiB0aGUgIzEzMTgvIzE2ODUgY2xhaW0gcmF0Y2hldCAoc3JjL3JlY29yZGVkLXJlYXNvbnMudGVzdC50cykKZm91bmQgYSBORVcgY2xhaW0tdm9jYWJ1bGFyeSBjb21tZW50IGF0IHNyYy9maXgvcHJvZHVjZS1wbGFuLnRzOjI1IGFnYWluc3QgYQpiYXNlbGluZSBvZiAwIGZvciB0aGF0IGZpbGUuCgpUaGUgbWF0Y2ggd2FzIGBjYW5ub3QgcGxhY2VgIOKAlCBJTVBPU1NJQklMSVRZX1ZPQ0FCVUxBUlkg4oCUIHNwZW50IG9uIGFuIG9yZGluYXJ5CnJ1bnRpbWUgYnJhbmNoIHJhdGhlciB0aGFuIG9uIGEgY2xhaW0gYWJvdXQgdGhlIHdvcmxkLiBUaGF0IGlzIHRoZSByZWdpc3RlcgpDTEFVREUubWQgcmVzZXJ2ZXM6ICJjYW5ub3QvaW1wb3NzaWJsZS9vdXQgb2YgcmVhY2giIGFyZSBjbGFpbXMgYWJvdXQgd2hhdCBpcwpwb3NzaWJsZSwgYW5kIGZvdXIgc3VjaCBjbGFpbXMgd2VyZSBmYWxzaWZpZWQgaW4gb25lIDIwMjYtMDcgc3dlZXAsIG9uZSBvZiB0aGVtCjI2IG1pbnV0ZXMgbGF0ZXIuIEEgc3BlY2lmaWVyIHRoZSByZXNvbHZlciBkb2VzIG5vdCBwbGFjZSBpcyBhIGNvZGUgcGF0aCwgbm90IGEKZm9yZWNsb3NlZCBvbmUuCgpSZXdvcmRlZCByYXRoZXIgdGhhbiBhZGRlZCB0byB0aGUgYmFzZWxpbmUuIFRoZSByYXRjaGV0IG9ubHkgc2hyaW5rcywgYW5kIGEgcm93CmFkZGVkIHRocm91Z2ggLS11cGRhdGUtYmFzZWxpbmUgaGFzIHRvIGJlIGRpc2Nsb3NlZCBmb3IgYSBodW1hbiB0byByZWFkOyB0aGUKaG9uZXN0IGZpeCBoZXJlIGlzIHRoZSB3b3JkaW5nLCB3aGljaCBpcyBhbHNvIHRoZSBvbmUgIzEzNjIncyBiYXRjaCBjaG9zZSBmb3IgdGhlCnNhbWUgZ2F0ZSAoZGNhN2JiMmEsIDhlNzlhYmE1KS4KCk1FQVNVUkVEOiBzcmMvcmVjb3JkZWQtcmVhc29ucy50ZXN0LnRzIDE3Ny8xNzcgYWZ0ZXIgdGhlIHJld29yZGluZy4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -396686,13 +396686,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "4b05739673d6753df598cbbb68ed904402e042bf",
+        "gitOid": "8256e4ac2b4efb0a012fb5cc8a804484bfb40bde",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "4a699ba6f4103cafd8ee3dd6aa4af7239c8db20f44c7d7b2762423c988a35ef7",
-    "tree": "02eaf034a0b811795118e283523ae8f966bc9231"
+    "populationSha256": "e7c4dae1a728e4dcdfa1977a0f69e0d0ef9d821c72b3d2948453446bdb4114b1",
+    "tree": "5a4dfcdd8f6e96ac872ae59ba9c84b7ee8c423a2"
   },
   "venues": [
     {
@@ -417546,11 +417546,11 @@
       "sha256": "d3152e5e8dc9ca062065b6b95a1a42219634fddc54cf6892d9c3170efcff35b5"
     },
     {
-      "bytes": 5260,
+      "bytes": 5262,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "ca6df58495d88b643e1e55376b894a9ca4440c56",
+      "gitOid": "a4ebff904a098d77819cc0b1d6dbad1a7f4f1e93",
       "id": "src/fix/produce-plan.ts",
       "kind": "source",
       "literalCount": 17,
@@ -417558,7 +417558,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/fix/produce-plan.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "28213847765e659a9dd9d196fe7ebc407beab16b2a7e951b28a79c6c644a34ed"
+      "sha256": "e70b34ad6e2c3e9085f4d28a238296c87e41fab44e584e5c24aaca44b5f63634"
     },
     {
       "bytes": 7985,
