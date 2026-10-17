@@ -168,6 +168,12 @@ const controls: Record<string, SelectorControl> = {
     populated: [source("src/orders.test.ts")],
     zero: [plain],
   },
+  // #1184: the inventory IS the stylesheet population, so a vendored sheet is the unread case and a
+  // plain authored sheet the populated one; a target with no stylesheet at all is inapplicable.
+  "src/detectors/m5-unused-css.ts#m5UnusedCssStylesheets": {
+    populated: [source("src/styles/app.css", ".card { color: red; }\n")],
+    zero: [source("vendor/normalize.css", "html { margin: 0; }\n")],
+  },
 };
 
 function keyFor(row: PathScopedClass): string {

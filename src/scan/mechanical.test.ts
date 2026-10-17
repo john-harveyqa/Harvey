@@ -234,7 +234,8 @@ describe("runMechanicalScan skipNetworkChecks", () => {
       expect(warm.detectors.map((detector) => [detector.detector, detector.unitsExamined])).toEqual(
         cold.detectors.map((detector) => [detector.detector, detector.unitsExamined]),
       );
-      expect(cold.detectors).toHaveLength(73);
+      expect(cold.detectors).toHaveLength(MECHANICAL_REGISTRY.length);
+      expect(cold.detectors.map((detector) => detector.detector)).toContain("m5-unused-css");
       expect(new Set(cold.detectors.map((detector) => detector.phase))).toEqual(new Set(phases));
       expect(cold.detectors.every((detector) => detector.examinedUnitIdentities.length === detector.unitsExamined)).toBe(true);
       expect(cold.detectors.every((detector) => detector.examinedUnitIdentities.every((unit) => unit.producer === detector.detector))).toBe(true);

@@ -20,7 +20,9 @@ import {
   IDENTIFIED_SOURCE_FILE,
   isGeneratedSource,
   isTestSourcePath,
+  MARKUP_FILE,
   SOURCE_FILE,
+  STYLESHEET_FILE,
 } from "../detectors/load-sources.js";
 import { readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
@@ -146,6 +148,10 @@ export class MechanicalScanContext {
   readonly identifiedSourceFiles: readonly SourceInput[];
   /** Product-only subset of identifiedSourceFiles used by M5/M6 source consumers. */
   readonly productSourceFiles: readonly SourceInput[];
+  /** Every stylesheet (#1184): the M5 unused-CSS selector decides which plain-CSS sheets are admitted. */
+  readonly styleSheetFiles: readonly SourceInput[];
+  /** HTML, single-file components and MDX, read only as class/id reference text (#1184). */
+  readonly markupFiles: readonly SourceInput[];
   readonly sourceAndRootManifest: readonly SourceInput[];
   readonly serviceRoleSources: readonly SourceInput[];
   readonly workspace: ReturnType<typeof collectWorkspaceManifests>;
@@ -173,7 +179,8 @@ export class MechanicalScanContext {
       if (!statSafe(join(root, path))?.isFile()) continue;
       const name = basename(path);
       if (CONTEXT_IDENTITY_FILE.test(path)) identityInputs.push(frozenSource(path, readFileSync(join(root, path), "utf8")));
-      if (!WALK_SOURCE.test(name) && !SOURCE_FILE.test(name) && !IDENTIFIED_SOURCE_FILE.test(name) && !CONFIG_FILE.test(name) && !SQL_FILE.test(name) && !PRISMA_SCHEMA.test(path)) continue;
+      if (!WALK_SOURCE.test(name) && !SOURCE_FILE.test(name) && !IDENTIFIED_SOURCE_FILE.test(name) && !CONFIG_FILE.test(name) && !SQL_FILE.test(name) && !PRISMA_SCHEMA.test(path)
+        && !STYLESHEET_FILE.test(name) && !MARKUP_FILE.test(name)) continue;
       inventory.push(frozenSource(path, readFileSync(join(root, path), "utf8")));
     }
     Object.freeze(inventory);
@@ -190,6 +197,9 @@ export class MechanicalScanContext {
       return !SOURCE_FILE.test(name) || !isGeneratedSource(name, file.text);
     }));
     this.productSourceFiles = Object.freeze(this.identifiedSourceFiles.filter((file) => !isTestSourcePath(file.path)));
+    const buildTree = (file: SourceInput): boolean => file.path.split("/").some((part) => ["node_modules", ".git", ".next", "dist", "build", "coverage"].includes(part));
+    this.styleSheetFiles = Object.freeze(inventory.filter((file) => STYLESHEET_FILE.test(basename(file.path)) && !buildTree(file)));
+    this.markupFiles = Object.freeze(inventory.filter((file) => MARKUP_FILE.test(basename(file.path)) && !buildTree(file)));
     const rootManifest = inventory.find((file) => file.path === "package.json");
     this.sourceAndRootManifest = Object.freeze(rootManifest ? [...this.sourceFiles, rootManifest] : [...this.sourceFiles]);
     this.serviceRoleSources = Object.freeze(inventory.filter((file) => WALK_SOURCE.test(basename(file.path)) || /^(tsconfig|jsconfig)\.json$/.test(basename(file.path))));

@@ -1,0 +1,5 @@
+/* Negative: `btn-primary` is produced by the `btn-${variant}` template in widget.tsx, so the
+   recorded dynamic prefix `btn-` suppresses this selector rather than reporting it. */
+.btn-primary {
+  color: blue;
+}

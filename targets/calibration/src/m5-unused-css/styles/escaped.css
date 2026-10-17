@@ -1,0 +1,5 @@
+/* Negative: an escaped (utility-style) selector cannot be token-matched against source text, so it is
+   counted as not assessed rather than reported as unused. */
+.sm\:flex {
+  display: flex;
+}

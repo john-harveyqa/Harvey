@@ -20,7 +20,7 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // assessment routes and the aggregate calibration disclosure positive (#2033),
 // plus the scheduled venue times (#2002). The optional audit snapshot adds one
 // existing-adapter validation route; declaration reachability is not execution.
-const EXPECTED_INVENTORY_SHA = "446daa6988cdd5de0a837d7b74a3edd9a9d86834f2cdf9f8a9b362b92484e0f8";
+const EXPECTED_INVENTORY_SHA = "3274a8f85b971975aa6ace0039722401f4c4bf551445d4e9b8f04d1b2359d7ec";
 const CENSUS_SLICE_MS = 10_000;
 // Both input orders build and validate the complete source graph before emitting JSON.
 // Match the default census's finite 180s window (#2218), while preserving the
@@ -587,12 +587,12 @@ describe("effectiveness producer inventory (#1910)", () => {
     const inventory = freshInventory();
     expect(await validateEffectivenessInventory(inventory)).toEqual([]);
     expect(inventory.receipt).toMatchObject({
-      mechanicalDefinitions: 73,
+      mechanicalDefinitions: 74,
       localSemgrepFamilies: 10,
       localSemgrepRuleIds: 118,
       registrySemgrepPacks: 6,
     });
-    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(73);
+    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(74);
     expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
     expect(inventory.receipt.localSemgrepRules).toHaveLength(118);
     expect(inventory.receipt.registrySemgrepPackIds).toEqual([

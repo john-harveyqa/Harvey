@@ -32,6 +32,13 @@ export type SourceLanguage = (typeof SOURCE_LANGUAGES)[number];
 // explicitly record which language populations they did and did not examine.
 export const IDENTIFIED_SOURCE_FILE = /\.(?:[cm]?[jt]sx?|py|go|rs|cs|c|h|cc|cpp|cxx|hh|hpp|hxx)$/i;
 
+// #1184: stylesheets and markup are a THIRD surface, read for the M5 unused-CSS pass only. Neither
+// joins SOURCE_FILE (no TypeScript AST consumer can read them) nor IDENTIFIED_SOURCE_FILE (they are
+// not a source LANGUAGE the polyglot receipts account for); the detector that reads them states its
+// own population and bounds in its disclosure rows.
+export const STYLESHEET_FILE = /\.(?:css|scss|sass|less|styl|stylus|pcss)$/i;
+export const MARKUP_FILE = /\.(?:html?|vue|svelte|astro|mdx)$/i;
+
 export function sourceLanguage(path: string): SourceLanguage | undefined {
   const lower = path.toLowerCase();
   if (/\.[cm]?[jt]sx?$/.test(lower)) return "javascript/typescript";
@@ -141,4 +148,14 @@ export function loadSourceInventory(root: string, scope?: SourceInventoryScope):
 
 export function loadSources(root: string, scope?: SourceInventoryScope): SourceInput[] {
   return loadTree(root, (entry) => SOURCE_FILE.test(entry) || CONFIG_FILE.test(entry), scope);
+}
+
+/** Stylesheet population for the M5 unused-CSS pass; the detector's own selector decides admission. */
+export function loadStyleSheets(root: string, scope?: SourceInventoryScope): SourceInput[] {
+  return loadTree(root, (entry) => STYLESHEET_FILE.test(entry), scope);
+}
+
+/** Markup/SFC population searched for class and id references by the M5 unused-CSS pass. */
+export function loadMarkupFiles(root: string, scope?: SourceInventoryScope): SourceInput[] {
+  return loadTree(root, (entry) => MARKUP_FILE.test(entry), scope);
 }

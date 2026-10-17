@@ -1,0 +1,9 @@
+/* Negative: CSS Module classes referenced as `styles.titleBar` (camelCase form) and
+   `styles["row-gap"]` (bracket form) in widget.tsx. Neither may be reported. */
+.title-bar {
+  font-weight: 600;
+}
+
+.row-gap {
+  gap: 0.5rem;
+}

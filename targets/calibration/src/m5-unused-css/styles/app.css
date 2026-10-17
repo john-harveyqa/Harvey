@@ -1,0 +1,18 @@
+/* M5 unused-CSS calibration: one referenced class with a nested media variant, one dead class, one dead id. */
+.used-card {
+  padding: 1rem;
+}
+
+.dead-banner {
+  display: none;
+}
+
+#dead-anchor {
+  scroll-margin-top: 2rem;
+}
+
+@media (min-width: 40em) {
+  .used-card {
+    padding: 2rem;
+  }
+}

@@ -27,11 +27,12 @@ import { scanAssetWeight } from "../detectors/asset-weight.js";
 import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats } from "../detectors/bundle-stats.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { detectHookDepFindings } from "../detectors/hook-deps.js";
-import { CONFIG_FILE, isTestSourcePath, loadSourceInventory, loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
+import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSources, loadStyleSheets, NON_PRODUCT } from "../detectors/load-sources.js";
 import { PATH_SCOPE_CLASS_GROUPS, pathScopeNotAssessedRows } from "../scan/path-scope.js";
 import { detectM1ExceptionFlowFindings, detectM5ExceptionFlowFindings } from "../detectors/m5-exception-flow.js";
 import { detectM5HardcodedDeploymentFindings } from "../detectors/m5-hardcoded-deployment.js";
 import { detectM5TypeEscapeFindings } from "../detectors/m5-type-escape.js";
+import { detectM5UnusedCssFindings, m5UnusedCssReferences } from "../detectors/m5-unused-css.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
 import { detectPerfCodeFindings } from "../detectors/perf-code.js";
 import { detectSlopFindings } from "../detectors/slop.js";
@@ -74,6 +75,10 @@ try {
   const allSources = loadSources(scanDir, sourceScope);
   const identifiedSources = loadSourceInventory(scanDir, sourceScope);
   const productSourceInventory = identifiedSources.filter((file) => !isTestSourcePath(file.path));
+  // #1184: the M5 unused-CSS pass reads a third surface — stylesheets, plus markup/SFC files as
+  // reference text — that no other static detector loads. Same scratch inventory, same scope.
+  const styleSheets = loadStyleSheets(scanDir, sourceScope);
+  const markupFiles = loadMarkupFiles(scanDir, sourceScope);
   // Product-code detectors skip test/story/fixture files; the M8 test-intent pass reads the
   // full set (test files are its subject; non-test files feed its cross-file resolution).
   const sources = allSources.filter((f) => !NON_PRODUCT.test(f.path));
@@ -139,6 +144,11 @@ try {
     ...detectM5ExceptionFlowFindings(sources),
     ...detectM5TypeEscapeFindings(sources),
     ...detectM5HardcodedDeploymentFindings(sources, { productSourceInventory }),
+    ...detectM5UnusedCssFindings({
+      stylesheets: styleSheets,
+      references: m5UnusedCssReferences({ envSourceFiles: allSources, identifiedSourceFiles: identifiedSources, markupFiles, styleSheetFiles: styleSheets }),
+      framework,
+    }),
     ...detectM5PolyglotQualityAndCoverageFindings(productSourceInventory),
     ...detectHandrolledFindings(sources), // M6 free-tier indicators — Info-only, non-grading (#267)
     ...detectM6PolyglotCoverageFindings(productSourceInventory),
@@ -146,7 +156,7 @@ try {
     ...detectVitestIntentFindings(allSources), // M8 vitest-specific (#629) — runner-gated
     ...detectM8VacuousAssertionFindings(identifiedSources),
     // This entry point invokes the src/detectors owners above, but not the scan-only M1 owners.
-    ...pathScopeNotAssessedRows(allSources, { framework, identifiedSourceFiles: identifiedSources },
+    ...pathScopeNotAssessedRows(allSources, { framework, identifiedSourceFiles: identifiedSources, styleSheetFiles: styleSheets },
       PATH_SCOPE_CLASS_GROUPS.filter((group) => group.ownerFile.startsWith("src/detectors/")).flatMap((group) => group.classes)),
     // scoped copy = committed files only; `allSources` lets it separate an asset a page serves
     // from one nothing references, which is repo bloat and not page weight (#1480).

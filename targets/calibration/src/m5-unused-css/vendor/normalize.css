@@ -1,0 +1,5 @@
+/* Negative: a vendored third-party stylesheet is excluded from the population by path and
+   counted in the scope disclosure; its unreferenced selector is never reported. */
+.vendor-only {
+  box-sizing: border-box;
+}

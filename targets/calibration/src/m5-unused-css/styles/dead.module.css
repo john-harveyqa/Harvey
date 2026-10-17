@@ -1,0 +1,5 @@
+/* Positive: a CSS Module class nothing imports or reads — neither `module-dead`, `moduleDead`,
+   nor a dynamic prefix appears in any searched source. */
+.module-dead {
+  opacity: 0;
+}
