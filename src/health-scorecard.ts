@@ -606,9 +606,20 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
           "defect is asserted — each may be a deliberate choice. The deep scan triages every one.",
       });
 
+  // M7 is graded only when it has its OWN input: product source the perf detectors actually read.
+  // The pricing `kloc` counts authored tests, so a tests-only target was graded "A" on code M7 never
+  // examined (#1372).
+  const m7Sources = sources.filter((source) => SOURCE_FILE.test(source.path) && !CONFIG_FILE.test(basename(source.path)));
   dimensions.push(input.sourcePopulationGap
     ? notAssessedRow(spec("M7"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP)
-    : gradedDensityRow(
+    : m7Sources.length === 0
+      ? notAssessedRow(
+        spec("M7"),
+        `M7 examined 0 product source files: ${testFiles.length} test/spec file(s) were found, but test files are excluded from M7's product-source input, so the pricing line count is not evidence M7 ran. ` +
+          "Provenance: MEASURED from this scan's own source split. Falsifier: add one authored, non-test JS/TS source file and rerun; M7 must then be graded on that file's lines.",
+        SOURCE_POPULATION_NEXT_STEP,
+      )
+      : gradedDensityRow(
         spec("M7"),
         detectPerfCodeFindings(sources, input.framework),
         kloc,

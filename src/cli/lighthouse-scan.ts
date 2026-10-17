@@ -12,13 +12,13 @@
 //   2. The Playwright chromium this repo already installs for report-template (#818) — tried
 //      FIRST: it needs no system install and no network, so CWV is not gated on either. Skip via
 //      LIGHTHOUSE_SKIP_BUNDLED_CHROMIUM=1 (operator/test seam to force steps 3/4). It is a
-//      Chrome-for-Testing build, just an older pinned one that reproduced Lighthouse's NO_FCP
-//      ("the page did not paint any content") live pre-#818 (#488, re-confirmed #556); the
-//      `--disable-gpu --disable-dev-shm-usage` flags below target that failure mode directly
-//      (a small /dev/shm is a documented cause of a headless-Chrome renderer crash reading as
-//      NO_FCP) but this has NOT been re-proven live since (no network-isolated sandbox with a
-//      browser to test against — see docs/design/m7-chrome-provisioning.md for the last live
-//      proof, which predates this reordering).
+//      Chrome-for-Testing build, just an older pinned one. MEASURED 2026-10-15 (macOS arm64,
+//      headless, the flags below): the bundled HeadlessChrome/149 returned NO_FCP on 2/2 routes
+//      of a real Next 16 build (a copy of the ATC app, dummy env), while system HeadlessChrome/155
+//      measured both routes — so the `--disable-gpu --disable-dev-shm-usage` flags did NOT cure
+//      NO_FCP there and the candidate-verification fallthrough (#841) is what keeps CWV measured.
+//      Raw LHRs: ~/.cache/claude-raw-logs/Harvey/2026-10-15-274-atc-lhr-*.json. One host/one
+//      build; re-measure before treating this as general. See docs/design/m7-chrome-provisioning.md.
 //   3. A system Chrome — chrome-launcher auto-detects one (skip via LIGHTHOUSE_SKIP_SYSTEM_CHROME=1,
 //      an operator/test seam to force step 4 on a machine that does have one).
 //   4. A PROVISIONED Chrome-for-Testing build (#556) — last resort, since it needs network:
