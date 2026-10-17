@@ -14,6 +14,7 @@ import type { SourceInput } from "../detectors/common.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
 import type { TargetFramework } from "./framework-detect.js";
 import { M5_TYPE_ESCAPE_PATH_SCOPE_CLASSES, m5TypeEscapeSources } from "../detectors/m5-type-escape.js";
+import { M5_UNUSED_CSS_PATH_SCOPE_CLASSES, m5UnusedCssStylesheets } from "../detectors/m5-unused-css.js";
 import { M8_VACUOUS_ASSERTION_PATH_SCOPE_CLASSES, vacuousAssertionSourceFiles } from "../detectors/m8-vacuous-assertion.js";
 import {
   APP_ROUTER_PATH_SCOPE_CLASSES,
@@ -54,9 +55,11 @@ export interface PathScopeContext {
   identifiedSourceFiles?: readonly SourceInput[];
   sourceFiles?: readonly SourceInput[];
   envSourceFiles?: readonly SourceInput[];
+  /** The stylesheet inventory the M5 unused-CSS class selects from (#1184). */
+  styleSheetFiles?: readonly SourceInput[];
 }
 
-type PathScopeInventory = "loaded-sources" | "identified-sources" | "source-files" | "env-source-files" | "product-loaded-sources";
+type PathScopeInventory = "loaded-sources" | "identified-sources" | "source-files" | "env-source-files" | "product-loaded-sources" | "stylesheet-files";
 
 export interface PathScopedClass {
   /** Row id emitted when this class's filter admits nothing. */
@@ -123,6 +126,7 @@ export const PATH_SCOPE_CLASS_GROUPS: readonly PathScopeClassGroup[] = [
   { ownerFile: "src/detectors/test-intent.ts", exportName: "TEST_INTENT_PATH_SCOPE_CLASSES", classes: TEST_INTENT_PATH_SCOPE_CLASSES },
   { ownerFile: "src/detectors/vitest-intent.ts", exportName: "VITEST_INTENT_PATH_SCOPE_CLASSES", classes: VITEST_INTENT_PATH_SCOPE_CLASSES },
   { ownerFile: "src/detectors/m5-type-escape.ts", exportName: "M5_TYPE_ESCAPE_PATH_SCOPE_CLASSES", classes: M5_TYPE_ESCAPE_PATH_SCOPE_CLASSES },
+  { ownerFile: "src/detectors/m5-unused-css.ts", exportName: "M5_UNUSED_CSS_PATH_SCOPE_CLASSES", classes: M5_UNUSED_CSS_PATH_SCOPE_CLASSES },
   { ownerFile: "src/detectors/m8-vacuous-assertion.ts", exportName: "M8_VACUOUS_ASSERTION_PATH_SCOPE_CLASSES", classes: M8_VACUOUS_ASSERTION_PATH_SCOPE_CLASSES },
 ];
 
@@ -153,6 +157,7 @@ const EXPORTED_SELECTOR_BINDINGS = new Map<string, PathScopedClass["select"]>([
   ["src/detectors/vitest-intent.ts#vitestTestFiles", vitestTestFiles],
   ["src/detectors/vitest-intent.ts#vitestInSourceFiles", vitestInSourceFiles],
   ["src/detectors/m5-type-escape.ts#m5TypeEscapeSources", m5TypeEscapeSources],
+  ["src/detectors/m5-unused-css.ts#m5UnusedCssStylesheets", m5UnusedCssStylesheets],
   ["src/detectors/m8-vacuous-assertion.ts#vacuousAssertionSourceFiles", vacuousAssertionSourceFiles],
 ]);
 
@@ -191,6 +196,7 @@ function selections(
     "source-files": context.sourceFiles ?? files,
     "env-source-files": context.envSourceFiles ?? files,
     "product-loaded-sources": files.filter((file) => !NON_PRODUCT.test(file.path)),
+    "stylesheet-files": context.styleSheetFiles ?? files,
   };
   const selectorCache = new Map<PathScopeInventory, Map<PathScopedClass["select"], SourceInput[]>>();
   const out = new Map<PathScopedClass, { applicable: boolean; files: SourceInput[]; inputFiles: number }>();
@@ -254,7 +260,7 @@ export function pathScopeNotAssessedRows(
   context: Readonly<PathScopeContext> = {},
   classes: readonly PathScopedClass[] = PATH_SCOPED_DETECTORS,
 ): Finding[] {
-  if ([files, context.identifiedSourceFiles, context.sourceFiles, context.envSourceFiles]
+  if ([files, context.identifiedSourceFiles, context.sourceFiles, context.envSourceFiles, context.styleSheetFiles]
     .every((inventory) => !inventory?.length)) return [];
   const selected = selections(files, context, classes);
   return classes

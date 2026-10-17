@@ -1,0 +1,6 @@
+// Negative: preprocessor source is counted and disclosed as not parsed, never classified.
+$accent: #c00;
+
+.scss-dead {
+  color: $accent;
+}

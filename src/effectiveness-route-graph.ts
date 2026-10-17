@@ -371,7 +371,11 @@ function invocationTarget(root: string, manifest: PackageManifest, bin: string, 
     if (tokens.some((token) => /^(?:&&|\|\||[|;])$/.test(token))) return undefined;
     return tokens[0] ? invocationTarget(root, manifest, tokens[0], tokens.slice(1), new Set([...seen, script]), candidates) : undefined;
   }
-  if (executable !== "tsx" && executable !== "node") return undefined;
+  // `tools/harvey-tsx` (GitLab #1359) is a POSIX guard that `exec`s node_modules/.bin/tsx with argv
+  // unchanged, so for entrypoint resolution it IS tsx. Without this every `pnpm <script>` command
+  // edge vanished the day the scripts moved onto the launcher, and the receipts for quick-scan and
+  // static-detect silently dropped out of the route graph.
+  if (executable !== "tsx" && executable !== "harvey-tsx" && executable !== "node") return undefined;
   const entry = executable === "node"
     ? nodeEntrypoint(args)
     : args.find((argument) => !argument.startsWith("-"));

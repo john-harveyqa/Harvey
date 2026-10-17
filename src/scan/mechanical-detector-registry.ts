@@ -9,6 +9,7 @@ import { NON_PRODUCT } from "../detectors/load-sources.js";
 import { detectM1ExceptionFlowFindings, detectM5ExceptionFlowFindings, m5ExceptionFlowSources } from "../detectors/m5-exception-flow.js";
 import { detectM1HardcodedTenantFindings, detectM5HardcodedDeploymentFindings, isM5HardcodedDeploymentSource, m5HardcodedSourceNotAssessed, M1_HARDCODED_TENANT_METADATA, M5_HARDCODED_DEPLOYMENT_METADATA } from "../detectors/m5-hardcoded-deployment.js";
 import { detectM5TypeEscapeFindings, m5TypeEscapeSources } from "../detectors/m5-type-escape.js";
+import { detectM5UnusedCssFindings, m5UnusedCssNotAssessed, m5UnusedCssReferences, m5UnusedCssStylesheets, M5_UNUSED_CSS_METADATA } from "../detectors/m5-unused-css.js";
 import { detectM8VacuousAssertionFindings, M8_VACUOUS_ASSERTION_TAXONOMY, vacuousAssertionSourceFiles } from "../detectors/m8-vacuous-assertion.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import { detectAuditLogTenantFindings } from "./audit-log-tenant.js";
@@ -196,7 +197,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
   detector({
     id: "path-scope-disclosure", order: 280, module: "M1", implementation: { file: "src/scan/path-scope.ts", exportName: "pathScopeNotAssessedRows" }, findingIds: ["M1-PATHSCOPE-*"], taxonomies: ["Coverage — *"],
     populationClass: "disclosure-only",
-    applicableFiles: { description: "union of the actual caller inventories; each class consumes its declared production input", select: (context) => [...new Map([...context.loadedSources, ...context.identifiedSourceFiles, ...context.sourceFiles, ...context.envSourceFiles].map((file) => [file.path, file])).values()] },
+    applicableFiles: { description: "union of the actual caller inventories; each class consumes its declared production input", select: (context) => [...new Map([...context.loadedSources, ...context.identifiedSourceFiles, ...context.sourceFiles, ...context.envSourceFiles, ...context.styleSheetFiles].map((file) => [file.path, file])).values()] },
     positiveFixture: registryEvidence("src/scan/path-scope.test.ts", "path-scope-disclosure: zero-population paths emit their counted disclosure controls."),
     benignTwin: registryEvidence("src/scan/path-scope.test.ts", "path-scope-disclosure: non-zero populations suppress the disclosure twin."),
     invoke: (context) => pathScopeNotAssessedRows(context.loadedSources, context),
@@ -294,6 +295,17 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     fallback: M5_HARDCODED_DEPLOYMENT_METADATA.fallback,
     notAssessed: (context, selected) => m5HardcodedSourceNotAssessed(context.productSourceFiles, selected),
     invoke: (context, selected) => detectM5HardcodedDeploymentFindings(selected, { productSourceInventory: context.productSourceFiles }),
+  }),
+  detector({
+    id: "m5-unused-css", order: 355, module: "M5",
+    implementation: M5_UNUSED_CSS_METADATA.implementation,
+    findingIds: M5_UNUSED_CSS_METADATA.findingIds,
+    taxonomies: M5_UNUSED_CSS_METADATA.taxonomies,
+    applicableFiles: { description: M5_UNUSED_CSS_METADATA.applicableFiles, select: (context) => m5UnusedCssStylesheets(context.styleSheetFiles) },
+    prerequisites: M5_UNUSED_CSS_METADATA.prerequisites,
+    fallback: M5_UNUSED_CSS_METADATA.fallback,
+    notAssessed: (context) => m5UnusedCssNotAssessed(context.styleSheetFiles),
+    invoke: (context) => detectM5UnusedCssFindings({ stylesheets: context.styleSheetFiles, references: m5UnusedCssReferences(context), framework: context.framework }),
   }),
   detector({
     id: "m5-polyglot-quality", order: 360, module: "M5",

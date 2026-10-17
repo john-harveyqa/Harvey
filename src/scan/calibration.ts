@@ -53,6 +53,7 @@ import { m1HardcodedTenantEntries } from "./calibration/m1-hardcoded-tenant.entr
 import { m5ExceptionTypeEntries } from "./calibration/m5-exception-type.entries.js";
 import { m5HardcodedConfigEntries } from "./calibration/m5-hardcoded-config.entries.js";
 import { m5PolyglotQualityEntries } from "./calibration/m5-polyglot-quality.entries.js";
+import { m5UnusedCssEntries } from "./calibration/m5-unused-css.entries.js";
 import { m7Entries } from "./calibration/m7.entries.js";
 import { m7InitplanStaticEntries } from "./calibration/m7-initplan-static.entries.js";
 import { m8Entries } from "./calibration/m8.entries.js";
@@ -120,6 +121,7 @@ export const CORPUS: CorpusEntry[] = [
   ...m5ExceptionTypeEntries,
   ...m5HardcodedConfigEntries,
   ...m5PolyglotQualityEntries,
+  ...m5UnusedCssEntries,
   ...m8VacuousPolyglotEntries,
 ];
 

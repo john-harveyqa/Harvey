@@ -686,6 +686,15 @@ export function unrelatedOuter(command: string, args: string[]) {
     })]);
   });
 
+  it("resolves a pnpm script on the tools/harvey-tsx launcher (GitLab #1359) to its tsx entrypoint", () => {
+    const root = nodeCommandFixture([]);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", packageManager: "pnpm@11.1.3", scripts: { launch: "tools/harvey-tsx src/child.ts" } }));
+    writeFileSync(join(root, "src", "venue.ts"), 'import { execFileSync } from "node:child_process"; execFileSync("pnpm", ["--silent", "launch"]);\n');
+    const graph = discoverEffectivenessRouteGraphs(root, [implementation], ["src/venue.ts"]).venues[0]!;
+    expect(graph.calls.map((call) => call.id)).toContain("command:src/venue.ts->src/child.ts");
+    expect(graph.routes).toEqual([expect.objectContaining({ producerId: "one" })]);
+  });
+
   it.each([
     ["unknown global option", ["--harvey-unsupported-option", "launch"]],
     ["unknown option after silent", ["--silent", "--harvey-unsupported-option", "launch"]],
