@@ -17936,7 +17936,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 14,
+        "line": 15,
         "path": ".claude/agents/sweep-executor.md"
       },
       "freshness": {
@@ -17973,7 +17973,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 73,
+        "line": 74,
         "path": ".claude/agents/sweep-executor.md"
       },
       "freshness": {
@@ -18010,7 +18010,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 35,
+        "line": 36,
         "path": ".claude/agents/sweep-executor.md"
       },
       "freshness": {
@@ -396713,8 +396713,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "827600b0f717d8b31c0446e41d233214443d2904",
-    "commitPayload": "dHJlZSAzMmY3MTVlYzFlYjIwOGQ3YjEyNjgyZGJlMTk1OTIyY2Y1ZmIzOTI0CnBhcmVudCBkMTJhNzhmMzE3NDMyNTAzMTZlZWQyMGFiN2MwNTFiYWJhYThjYmVmCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjYyODE0IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjY0MjQxIC0wNDAwCgpkb2NzKHNlc3Npb24pOiBmb2xkIHRoZSAyMDI2LTEwLTE3IHN3ZWVwIG91dGNvbWUgaW50byB0aGUgY3VycmVudCBoYW5kb2ZmCgpTRVNTSU9OLm1kIG9uIG1haW4gd2FzIGRhdGVkIDIwMjYtMDgtMjAgYW5kIGRlc2NyaWJlZCBhIGRpZmZlcmVudCBzd2VlcC4gVGhlCmN1cnJlbnQgaGFuZG9mZiBleGlzdGVkIG9ubHkgYXMgYW4gVU5DT01NSVRURUQgZWRpdCBpbiB0aGUgYWJhbmRvbmVkCmNvZGV4L2hlYXZ5LXByLWltcGFjdC1yb3V0ZXIgY2hlY2tvdXQsIHdob3NlIHVwc3RyZWFtIGlzIGdvbmUgLSBpdCB3b3VsZCBoYXZlCmJlZW4gc3RyYW5kZWQgdGhlcmUuIFRoaXMgdGFrZXMgdGhhdCB2ZXJzaW9uIGFzIHRoZSBiYXNlLCBwcmVzZXJ2ZXMgaXQgaW50YWN0CihHaXRMYWIgbWlncmF0aW9uIHN0YXRlLCB0aGUgdGhyZWUgb3BlbiBPV0FTUCB0aHJlYWRzIGFuZCB0aGVpciBoZWFydGJlYXQsIHRoZQpuZXh0LXNlc3Npb24gdGFzayBpZHMsIG9wZXJhdGluZyBpbnN0cnVjdGlvbiBhbmQgcmVzdW1lIHJ1bGUpLCBhbmQgcmVwbGFjZXMgb25seQp0aGUgIkFjdGl2ZSBpc3N1ZSBzd2VlcCIgc2VjdGlvbiwgd2hpY2ggaXMgdGhlIHBhcnQgdGhpcyBzd2VlcCBjb21wbGV0ZWQuCgpBZGRlZDogdGhlIG1lcmdlIHRyYWluIChhbGwgOSBNUnMsIG1haW4gZDEyYTc4ZjMgZ3JlZW4gb24gYWxsIDUgam9icyksIHRoZQpvcGVyYXRvciBydWxpbmdzIG9mIDIwMjYtMTAtMTcsIHRoZSBjb3JwdXMgcmVidWlsZCBhbmQgaXRzIDE1LzE1IHJlbW90ZQp2ZXJpZmljYXRpb24sIHRoZSBTZXJlbmEgaW5zdGFsbCwgdGhlIHR3byBBVEMgaXNzdWVzIGZpbGVkIGZyb20gbWVhc3VyZW1lbnQsIGFuZAp3aGF0IGlzIHN0aWxsIG9wZW4uCgpTRVNTSU9OLm1kIGlzIGV4cGxpY2l0bHkgbm90IGEgc2Vuc2l0aXZlIHBhdGggLSBDTEFVREUubWQgc2F5cyB0byB1cGRhdGUgaXQKZnJlZWx5IGFuZCB0byBrZWVwIGl0IGN1cnJlbnQgYXQgbWlsZXN0b25lcy4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
+    "commit": "7b9eec2c0c2eda483f12e75443171c7f74f0fb71",
+    "commitPayload": "dHJlZSA4NTRiMDgyMzRiNTFkNGFhNDMxYTA4YTAyYTliNTM0OTNhNmQyYjBhCnBhcmVudCA0NWFiOTg3NGQ2NGFiM2IyZDEyNjYxYjFiMzAzNzIwZDJmYTliYWYyCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjA4MjIyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjY4MDU4IC0wNDAwCgpFbmNvZGUgc3dlZXAgYWdlbnQgbW9kZWwgZmxvb3JzIGluIGZyb250bWF0dGVyCgpUaGUgYWNjZXB0YW5jZSB2ZXJpZmllciBydW5zIGF0IGEgZmxvb3Igb2YgbWF4KGJhdGNoIHRpZXIsIG9wdXMpIGFuZAp0aGUgc3dlZXAgZXhlY3V0b3IgZGVmYXVsdHMgdG8gc29ubmV0LiBCb3RoIGZsb29ycyBsaXZlZCBvbmx5IGluIHRoZQppc3N1ZS1zd2VlcCBza2lsbCdzIGRpc3BhdGNoIGluc3RydWN0aW9ucywgd2hlcmUgYSBzdXBlcnZpc29yIHRoYXQKZm9yZ2V0cyB0byBwYXNzIGBtb2RlbGAgc2lsZW50bHkgZ2V0cyB0aGUgaGFybmVzcyBkZWZhdWx0IOKAlCBhbmQgYQp2ZXJpZmllciBydW5uaW5nIGJlbG93IGl0cyBmbG9vciBpcyB0aGUgb25lIGFnZW50IHdob3NlIHdob2xlIHZhbHVlIGlzCmNhdGNoaW5nIHdoYXQgQ0kgZG9lcyBub3QuCgpQdXR0aW5nIHRoZSBmbG9vciBpbiBlYWNoIGFnZW50J3MgZnJvbnRtYXR0ZXIgbWFrZXMgaXQgdGhlIGRlZmF1bHQgYQpmb3JnZXRmdWwgZGlzcGF0Y2hlciBmYWxscyBiYWNrIHRvLCByYXRoZXIgdGhhbiBzb21ldGhpbmcgdGhhdCBoYXMgdG8KYmUgcmVtZW1iZXJlZCBvbiBldmVyeSBjYWxsLiBBbiBleHBsaWNpdCBgbW9kZWxgIG9uIHRoZSBBZ2VudCBjYWxsCnN0aWxsIHRha2VzIHByZWNlZGVuY2UsIHNvIHRoZSBza2lsbCdzIG1heChiYXRjaCB0aWVyLCBOKSBwcm9tb3Rpb24Ka2VlcHMgd29ya2luZy4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -396723,13 +396723,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "125b626d5ee999c56a24c923d2b4a3b9c9a1c6f2",
+        "gitOid": "9b9c5afc3b761c8395e84c698bd9c03e560cd6f9",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "36758c7b84409636b8d6462e47ae65268ddb322686fc8594f9e84aa1118bb6d1",
-    "tree": "32f715ec1eb208d7b12682dbe195922cf5fb3924"
+    "populationSha256": "1779fdf77ca00533280e0adc8728ff2c14d16e2139b27421dd6df8b85f08f620",
+    "tree": "854b08234b51d4aa431a08a02a9b53493a6d2b0a"
   },
   "venues": [
     {
@@ -396763,11 +396763,11 @@
       "sha256": "46d2f43956eb6d207739c268e06fe7100e3a98aaf2ec03467f663aef8187271c"
     },
     {
-      "bytes": 5110,
+      "bytes": 5122,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "f78ab7d1adc5f8037509e6a6e58a53b6027dca07",
+      "gitOid": "9e02a9b1ec8402ef3dc91478e2ba5eb908ff1b55",
       "id": ".claude/agents/acceptance-verifier.md",
       "kind": "document",
       "literalCount": 0,
@@ -396775,14 +396775,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".claude/agents/acceptance-verifier.md",
       "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
-      "sha256": "e0eb0315fe0fdc1db5ed49ad7eaaf5fe3bce3a6ba8fcde08dcf53ea336ce7cbb"
+      "sha256": "668ec94e60488c1f8e2c0104146512357315ff7c1f107eba1a366cf72728bae3"
     },
     {
-      "bytes": 10121,
+      "bytes": 10135,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "838d2149ef3b447b21fe9f4e54119a0732bd8416",
+      "gitOid": "3723272a2bd79c106d8dc59b0a8535c139f0e1dd",
       "id": ".claude/agents/sweep-executor.md",
       "kind": "document",
       "literalCount": 0,
@@ -396790,7 +396790,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".claude/agents/sweep-executor.md",
       "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
-      "sha256": "1c42afa2b2d33e2a5250dee91eb0a5d925cbb660d4cca94222e3a1bdfaf615ca"
+      "sha256": "af70438decb55f1992a1670df40e39a45021fa36a2ecea14a3070007cfb0e332"
     },
     {
       "bytes": 42,
