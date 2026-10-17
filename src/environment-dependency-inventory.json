@@ -396676,8 +396676,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "b4402b2e4ebc90b145f1a5b7ece79d6601ead9aa",
-    "commitPayload": "dHJlZSBjNDRhNWI1ZWI4YTBhYjg4NmJmYzY3MTg4Mjc1NmM2N2E1MDc4NzBlCnBhcmVudCBiYWJlMDdhM2EzMzdmY2NlNjE2ZTk0Nzk2NTJlZjExMWZkOGE1MTQxCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjUyMDMxIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjUyMDMxIC0wNDAwCgptMS1ydWxlcy0xMzAxOiByb3V0ZSB0aGUgdHdvIG5ldyByZWN1cnNpdmUgZGlyZWN0b3J5IHJlYWRzIHRocm91Z2ggZnMtd2FsawoKcmVmcyAjMTMwMSwgIzEzNjIKCmBwbnBtIHZlcmlmeWAgd2FzIFJFRCBvbiB0aGlzIGJyYW5jaDogc3JjL2ZzLXdhbGsudGVzdC50cywgdGhlICMxNDUxIGdhdGUsCmJhbnMgdGhlIGByZWFkZGlyU3luY2AgdG9rZW4gb3V0c2lkZSBzcmMvZnMtd2Fsay50cyBhbmQgZm91bmQgdHdvIG5ldyBzaXRlcyDigJQKc3JjL2N3ZS1tYXAudGVzdC50czozMiBhbmQgc3JjL3NjYW4vZGVwLXJldmlldy1xdWV1ZS50ZXN0LnRzOjk0LCBib3RoIGFkZGVkIGJ5CnRoaXMgYmF0Y2guIEJvdGggbm93IGNhbGwgcmVhZFJlY3Vyc2l2ZVNhZmUoKSwgd2hpY2ggaXMgdGhlIHNhbmN0aW9uZWQKZXF1aXZhbGVudCBvZiByZWFkZGlyU3luYyhkaXIsIHsgcmVjdXJzaXZlOiB0cnVlIH0pLgoKVGhlIGJhbiBpcyBub3Qgc3R5bGlzdGljOiBhIG5hbWVzLW9ubHkgcmVjdXJzaXZlIHdhbGsga2VlcHMgYSBjb21taXR0ZWQKZGFuZ2xpbmcgc3ltbGluayBhbmQgdGhlIHJlYWRGaWxlU3luYyBhZnRlciBpdCB0aHJvd3MsIGRpc2NhcmRpbmcgYSBDT01QTEVURUQKc2NhbiBwYXNzIChNRUFTVVJFRCAyMDI2LTA3LTI4OiBNMSAzMzYtPjEwLCAxNjI1LT45LCAxOTUxLT4wIGFjcm9zcyB0aHJlZQp0YXJnZXRzIGFmdGVyIDExOC0yMzVzIG9mIHdvcmssIHdpdGggLS1maW5kaW5ncy1vdXQgbmV2ZXIgd3JpdHRlbikuCgpUaGlzIHdhcyBuZXZlciBjYXVnaHQgYmVmb3JlIGJlY2F1c2UgQk9USCBvZiB0aGlzIE1SJ3MgcGlwZWxpbmVzIHdlcmUKQ0FOQ0VMRUQgKDI5NTUxNTc2ODYsIDI5NTUyMDk4NTQpIC0gaXQgaGFkIG5vIGNvbXBsZXRlZCBDSSBydW4uCgpNRUFTVVJFRCBhZnRlciB0aGUgZml4OiBzcmMvZnMtd2Fsay50ZXN0LnRzIDMwLzMwIGluY2x1ZGluZwoiaG9sZHMgb3ZlciB0aGUgcmVhbCB0cmVlLCBhbmQgdGhlIHRyZWUgaXQgc3dlcHQgaXMgbm90IGVtcHR5IjsKdGhlIHRocmVlIGFmZmVjdGVkIGZpbGVzIDM1NS8zNTUuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxNUdIUHB2OTZKN1NaVmtNR0dnVkhaaAo=",
+    "commit": "d50503c44646a263db0e4d63e1e7bb179985e33d",
+    "commitPayload": "dHJlZSA1YTRkZmNkZDhmNmU5NmFjODcyYWU1OWJhOWM4NGI3ZWU4YzQyM2EyCnBhcmVudCAxOWEyZGE0NTYxZjI4NDg0ZmFjMjBmMjE5MGEwZDY5MWYyYmQ4NjYxCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU1NjU2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU1NjU2IC0wNDAwCgpyZWZzICMxMjg2OiBrZWVwIHRoZSBjYWxsZXItcmVzb2x1dGlvbiBjb21tZW50IG91dCBvZiB0aGUgY2xhaW0gdm9jYWJ1bGFyeQoKYHBucG0gdmVyaWZ5YCB3YXMgUkVEOiB0aGUgIzEzMTgvIzE2ODUgY2xhaW0gcmF0Y2hldCAoc3JjL3JlY29yZGVkLXJlYXNvbnMudGVzdC50cykKZm91bmQgYSBORVcgY2xhaW0tdm9jYWJ1bGFyeSBjb21tZW50IGF0IHNyYy9maXgvcHJvZHVjZS1wbGFuLnRzOjI1IGFnYWluc3QgYQpiYXNlbGluZSBvZiAwIGZvciB0aGF0IGZpbGUuCgpUaGUgbWF0Y2ggd2FzIGBjYW5ub3QgcGxhY2VgIOKAlCBJTVBPU1NJQklMSVRZX1ZPQ0FCVUxBUlkg4oCUIHNwZW50IG9uIGFuIG9yZGluYXJ5CnJ1bnRpbWUgYnJhbmNoIHJhdGhlciB0aGFuIG9uIGEgY2xhaW0gYWJvdXQgdGhlIHdvcmxkLiBUaGF0IGlzIHRoZSByZWdpc3RlcgpDTEFVREUubWQgcmVzZXJ2ZXM6ICJjYW5ub3QvaW1wb3NzaWJsZS9vdXQgb2YgcmVhY2giIGFyZSBjbGFpbXMgYWJvdXQgd2hhdCBpcwpwb3NzaWJsZSwgYW5kIGZvdXIgc3VjaCBjbGFpbXMgd2VyZSBmYWxzaWZpZWQgaW4gb25lIDIwMjYtMDcgc3dlZXAsIG9uZSBvZiB0aGVtCjI2IG1pbnV0ZXMgbGF0ZXIuIEEgc3BlY2lmaWVyIHRoZSByZXNvbHZlciBkb2VzIG5vdCBwbGFjZSBpcyBhIGNvZGUgcGF0aCwgbm90IGEKZm9yZWNsb3NlZCBvbmUuCgpSZXdvcmRlZCByYXRoZXIgdGhhbiBhZGRlZCB0byB0aGUgYmFzZWxpbmUuIFRoZSByYXRjaGV0IG9ubHkgc2hyaW5rcywgYW5kIGEgcm93CmFkZGVkIHRocm91Z2ggLS11cGRhdGUtYmFzZWxpbmUgaGFzIHRvIGJlIGRpc2Nsb3NlZCBmb3IgYSBodW1hbiB0byByZWFkOyB0aGUKaG9uZXN0IGZpeCBoZXJlIGlzIHRoZSB3b3JkaW5nLCB3aGljaCBpcyBhbHNvIHRoZSBvbmUgIzEzNjIncyBiYXRjaCBjaG9zZSBmb3IgdGhlCnNhbWUgZ2F0ZSAoZGNhN2JiMmEsIDhlNzlhYmE1KS4KCk1FQVNVUkVEOiBzcmMvcmVjb3JkZWQtcmVhc29ucy50ZXN0LnRzIDE3Ny8xNzcgYWZ0ZXIgdGhlIHJld29yZGluZy4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -396686,13 +396686,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "068f054fb103d8077fa28940facb840224148762",
+        "gitOid": "8256e4ac2b4efb0a012fb5cc8a804484bfb40bde",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "515c9d009e081e42f65c3f595610e4f7f2d02c4e7cebc844cd67e492597880c8",
-    "tree": "c44a5b5eb8a0ab886bfc671882756c67a507870e"
+    "populationSha256": "e7c4dae1a728e4dcdfa1977a0f69e0d0ef9d821c72b3d2948453446bdb4114b1",
+    "tree": "5a4dfcdd8f6e96ac872ae59ba9c84b7ee8c423a2"
   },
   "venues": [
     {
@@ -405171,19 +405171,19 @@
       "sha256": "4a1b693bccdd096f94fb7bfed0814629ae8dd63f5a90ba423291378e3cbbea6d"
     },
     {
-      "bytes": 3785,
+      "bytes": 3837,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "d7209fed3ab93908e627ea137574cc3989eabbbb",
+      "gitOid": "05836d8c8b0a094c3df51aa050d0a16d4bc3e9af",
       "id": "src/cli/fix-plan.ts",
       "kind": "source",
-      "literalCount": 30,
-      "literalSha256": "5dbd73879fcbc769751b44ac8c9676f7b48a6d5beee4dbed4648054f8ea2ad73",
+      "literalCount": 31,
+      "literalSha256": "e29ba249484c002fc12c0a422acbd870fc55367260c02fb0c890e597181dbb67",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/fix-plan.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "3bbdb0c407054005ef70582eb01ae15783b51ad690ec575e6b712aa886cf88e2"
+      "sha256": "60d47f1ab20d157c0de787bc28bcbcfe2259e5d14180eea947998813e1d69b3c"
     },
     {
       "bytes": 8423,
@@ -417531,34 +417531,34 @@
       "sha256": "1939d522c8aa17bcd04ebe23a849a21fe42734e0e25be8a5f081e799e7a11d73"
     },
     {
-      "bytes": 4211,
+      "bytes": 6811,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "3ffd7e47c5bd74d62e296a934f6230845cabf50b",
+      "gitOid": "7e49e77fb62f7a5efbab01a6530d6d4b29983140",
       "id": "src/fix/produce-plan.test.ts",
       "kind": "source",
-      "literalCount": 68,
-      "literalSha256": "66f7a9282d8d5231c7204e9e3af1a61e8c8260d2abdcda8bc4c6bbb424128162",
+      "literalCount": 108,
+      "literalSha256": "9bb11f35a4830d680ea6a930eded77516f1a8e60399ae37393724b3098ce881a",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/fix/produce-plan.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "011962018b473ad1c65a30bef1a30d1ac2f5a20f738cd8781db4b59cdb10c546"
+      "sha256": "d3152e5e8dc9ca062065b6b95a1a42219634fddc54cf6892d9c3170efcff35b5"
     },
     {
-      "bytes": 3858,
+      "bytes": 5262,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "801a3ae06e82ca1a18284a3adedadad29a462bec",
+      "gitOid": "a4ebff904a098d77819cc0b1d6dbad1a7f4f1e93",
       "id": "src/fix/produce-plan.ts",
       "kind": "source",
-      "literalCount": 13,
-      "literalSha256": "50bd483981266f178f1de8be70902d8498b32ebfeb2cad45c29d6ec2d5e08825",
+      "literalCount": 17,
+      "literalSha256": "e39ed385864fc3890b014d3f812542099365025d49f22891eb18e6bf13a1e5c5",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/fix/produce-plan.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "447967bbd7ce50d0c12308884ac403f575d4a764f18c34fb63c4f9a534eda147"
+      "sha256": "e70b34ad6e2c3e9085f4d28a238296c87e41fab44e584e5c24aaca44b5f63634"
     },
     {
       "bytes": 7985,
