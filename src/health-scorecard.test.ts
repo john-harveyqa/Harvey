@@ -447,9 +447,16 @@ describe("the product/test split — the scorecard owns it so no caller can get 
     const slopInTest = "export function f(a) { return 1; }\n".repeat(3);
     const onlyTests = [{ path: "app/thing.test.ts", text: slopInTest }];
     const s = buildHealthScorecard(input({ sources: onlyTests, kloc: 0.1 }));
-    for (const m of ["M5", "M7", "M9"]) {
+    for (const m of ["M5", "M9"]) {
       expect(s.dimensions.find((d) => d.module === m)!.count, `${m} counted a test file`).toBe(0);
     }
+    // #1372: M7 has no product input at all here, so it is not graded rather than graded "A".
+    const m7 = s.dimensions.find((d) => d.module === "M7")!;
+    expect(m7.status).toBe("not-assessed");
+    expect(m7.grade).toBeUndefined();
+    expect(m7.score).toBeUndefined();
+    expect(m7.reason).toContain("examined 0 product source files");
+    expect(m7.reason).toContain("Falsifier:");
     expect(s.dimensions.find((d) => d.module === "M8")!.status).toBe("indicator-only");
   });
 });
@@ -644,5 +651,29 @@ describe("the evidence cap is a DISCLOSED ROLLUP, not a truncation", () => {
       expect(d.score).toBe(densityScore(7, 1));
       expect(d.score).not.toBe(densityScore(d.evidence!.examples.length, 1));
     }
+  });
+});
+
+describe("M7 binds to its own product-source input, not the pricing line count (#1372)", () => {
+  const testsOnly = [{ path: "src/a.test.ts", text: "it('a', () => {});\n" }];
+  const product = { path: "app/page.tsx", text: "export default function Page() { return <div />; }\n" };
+
+  it("does not grade M7 or credit the aggregate for a tests-only target whose pricing kloc is non-zero", () => {
+    const s = buildHealthScorecard(input({ sources: testsOnly, kloc: 5 }));
+    const m7 = s.dimensions.find((d) => d.module === "M7")!;
+    expect(m7.status).toBe("not-assessed");
+    expect(m7.grade).toBeUndefined();
+    expect(m7.score).toBeUndefined();
+    expect(m7.reason).toContain("1 test/spec file(s)");
+    expect(s.gradedModules).not.toContain("M7");
+    expect(s.unassessedModules).toContain("M7");
+    const graded = s.dimensions.filter((d) => d.status === "graded");
+    const mean = graded.reduce((sum, d) => sum + (d.score ?? 0), 0) / graded.length;
+    expect(s.score).toBe(Math.round(mean));
+  });
+
+  it("keeps M7 gradable for a mixed product/test population", () => {
+    const s = buildHealthScorecard(input({ sources: [product, ...testsOnly], kloc: 5 }));
+    expect(s.dimensions.find((d) => d.module === "M7")).toMatchObject({ status: "graded", count: 0 });
   });
 });

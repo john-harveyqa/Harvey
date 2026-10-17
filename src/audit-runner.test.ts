@@ -1136,6 +1136,28 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     expect(m9?.reason).toMatch(/0 product source files/);
   });
 
+  // #1372 criterion 5: the paid path never had the quick-scan scorecard's A-grade defect, but the
+  // claim is about the client artifact — so assert the M7 reason actually reaches the rendered report.
+  it("M7 — a tests-only target (0 product source files) is not-assessed and its reason reaches the rendered report", async () => {
+    const testsOnly = { exec: async (_c: string, argv: string[]) => argv.includes("detect-static")
+      ? { ok: true, output: "loaded 3 source files (0 product source, 0 config, 3 test/story) from /tests-only\n\n0 findings across 0 classes:" }
+      : cleanRun(argv) };
+    const context = ctx(testsOnly);
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const m7 = result.recorded.find((row) => row.module === "M7");
+    expect(m7?.status).toBe("requires-live-run"); // the ledger's name for a typed not-assessed probe
+    expect(m7?.reason).toMatch(/scanned 0 product source files/);
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m7-tests-only-"));
+    try {
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      expect(readFileSync(htmlPath, "utf8")).toContain("scanned 0 product source files");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("M9 records ran only when the tool reports a non-zero file count", async () => {
     expect((await status(AUDIT_RUNNERS, {}, "M9"))?.status).toBe("ran");
   });

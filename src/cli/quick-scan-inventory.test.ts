@@ -56,6 +56,44 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("Falsifier:");
   }, 120000);
 
+  it("discloses an ungraded M7 with its reason in JSON, text and SARIF for a tests-only target (#1372)", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-tests-only-m7-"));
+    dirs.push(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "tests-only", version: "1.0.0" }));
+    mkdirSync(join(repo, "src"), { recursive: true });
+    for (const n of [1, 2]) {
+      writeFileSync(join(repo, `src/a${n}.test.ts`), `import { it, expect } from "vitest";\nit("a${n}", () => { expect(${n}).toBe(${n}); });\n`);
+    }
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["add", "-A"], { cwd: repo });
+    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: repo });
+
+    const outDir = mkdtempSync(join(tmpdir(), "harvey-quick-tests-only-out-"));
+    dirs.push(outDir);
+    const out = join(outDir, "quick.json");
+    const sarifOut = join(outDir, "quick.sarif");
+    await run([CLI, "--dir", repo, "--json", "--out", out, "--sarif-out", sarifOut]);
+    const report = JSON.parse(readFileSync(out, "utf8")) as {
+      scorecard: { dimensions: Array<{ module: string; status: string; band?: string; score?: number; reason?: string }> };
+    };
+    const m7 = report.scorecard.dimensions.find((row) => row.module === "M7");
+    expect(m7?.status).toBe("not-assessed");
+    expect(m7?.score).toBeUndefined();
+    expect(m7?.band).toBeUndefined();
+    expect(m7?.reason).toContain("examined 0 product source files");
+    expect(m7?.reason).toContain("Provenance:");
+    expect(m7?.reason).toContain("Falsifier:");
+
+    const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
+    const scope = sarif.runs[0]?.properties.harveyCoverageAbsent ?? "";
+    expect(scope).toContain("M7: M7 examined 0 product source files");
+    expect(scope).toContain("Falsifier: add one authored, non-test JS/TS source file");
+
+    const { stdout: text } = await run([CLI, "--dir", repo]);
+    expect(text).toMatch(/M7\s+Performance \(source\) — NOT ASSESSED by this scan/);
+    expect(text).toContain("M7 examined 0 product source files");
+  }, 240000);
+
   it.each(["json", "text"])("keeps the full authored population but does not grade M4 through an unresolved Vite output (%s)", async (format) => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-unresolved-inventory-"));
     dirs.push(repo);
