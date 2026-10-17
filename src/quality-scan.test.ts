@@ -365,14 +365,18 @@ describe("M4 calibration corpus — measured against a live jscpd + diverged-clo
     expect(sec?.severity).toBe("Medium");
     expect(sec?.impact).toContain("M1 authorization review");
 
-    // Same for #360/#399/#1095: exactly THREE diverged families exist in the security-path fixture
-    // set — the require-tenant guards (v1, path-scoped), the customer/order stores (v2, content-
-    // scoped) and the two workspace-guard copies inside ONE file (#1095) — and nothing else may
+    // Same for #360/#399/#1095/#1068: exactly FIVE diverged families exist in the security-path
+    // fixture set — the require-tenant guards (v1, path-scoped), the customer/order stores (v2,
+    // content-scoped), the two workspace-guard copies inside ONE file (#1095), the NestJS handler
+    // twin whose guard decorator was dropped (#1068), and the refund twin whose route-named
+    // strategy was downgraded jwt→anonymous (#1068) — and nothing else may
     // pair (the session-check clones are a consistent Type-2 rename; api-key-check.ts is
     // structurally distinct). Trailing hyphen distinguishes this narrow-pass id family
     // ("M4-DIV-NN") from the wide-pass one ("M4-DIVW-NN") below — both start with "M4-DIV".
     const diverged = findings.filter((f) => f.id.startsWith("M4-DIV-"));
-    expect(diverged).toHaveLength(3);
+    expect(diverged).toHaveLength(5);
+    expect(diverged.find((f) => f.location.includes("guarded-billing.controller.ts"))?.severity).toBe("High");
+    expect(diverged.find((f) => f.location.includes("route-named-strategy.controller.ts"))?.severity).toBe("High");
     const tenantGuard = diverged.find((f) => f.location.includes("require-tenant-api.ts"));
     expect(tenantGuard?.location).toContain("require-tenant-admin.ts");
     const tenantStore = diverged.find((f) => f.location.includes("customer.store.ts"));

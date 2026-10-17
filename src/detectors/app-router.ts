@@ -2295,11 +2295,31 @@ function readsDynamicApi(sf: ts.SourceFile): boolean {
   return !!body && isReadDirectly(body, sf, spName);
 }
 
+// #1773 (corpus FP-floor triage): a route whose default export issues `redirect()` /
+// `permanentRedirect()` has no static form to restore — its response IS request state. Both graded
+// rows on the subscription-payments floor were this shape (app/signin/page.tsx reads a cookie and
+// redirects on it; app/signin/[id]/page.tsx the same in its fallback branch, and is dynamic anyway
+// through its session check), so the class's stated impact ("otherwise-cacheable pages become
+// per-request SSR") could not obtain and its fix ("push the read into a leaf") was inapplicable.
+function routeRedirectsOnRequest(sf: ts.SourceFile): boolean {
+  const defaultFn = findDefaultExportFunction(sf);
+  if (!defaultFn?.body) return false;
+  let found = false;
+  const visit = (node: ts.Node) => {
+    if (found) return;
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && /^(redirect|permanentRedirect)$/.test(node.expression.text)) found = true;
+    else ts.forEachChild(node, visit);
+  };
+  visit(defaultFn.body);
+  return found;
+}
+
 function detectAccidentalDynamicRendering(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
   const findings: Finding[] = [];
   for (const [path, sf] of sources) {
     if (isAppRouterClientSource(sf)) continue;
     if (!isAppRouterPageLayoutPath(path)) continue;
+    if (routeRedirectsOnRequest(sf)) continue;
 
     const dynamicCall = findDynamicApiCall(sf);
     if (dynamicCall) {

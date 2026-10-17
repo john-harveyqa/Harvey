@@ -61,6 +61,89 @@ describe("divergedCloneFindings — the planted calibration pair (#360)", () => 
   });
 });
 
+// #1068: decorators are partitioned, not dropped wholesale. Routing metadata (@Get/@Version) is
+// excluded and a passport strategy named for its own route is normalised (the ghostfolio callback
+// twins), but a guard decorator IS the authorization check and stays compared.
+describe("divergedCloneFindings — method decorators (#1068)", () => {
+  const twin = (decorators: string, name: string): string => `
+  ${decorators}
+  public async ${name}(@Req() request: Request, @Body() body: { teamId: string; amount: number }) {
+    const user = request.user as { id: string };
+    const team = await this.teams.findOne({ where: { id: body.teamId, ownerId: user.id } });
+    if (!team) throw new HttpException("forbidden", 403);
+    const result = await this.billing.charge(team.id, body.amount, { actor: user.id });
+    return { ok: true, id: result.id };
+  }`;
+  const controller = (a: string, b: string): SecurityPathFile => ({
+    path: "auth/billing.controller.ts",
+    source: `@Controller("billing")\nexport class BillingController {${twin(a, "handleA")}\n${twin(b, "handleB")}\n}\n`,
+  });
+
+  it("flags a twin whose guard decorator was dropped (the planted fixture)", () => {
+    const findings = divergedCloneFindings([fixture("guarded-billing.controller.ts")]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.taxonomy).toBe(M4_DIVERGED_TAXONOMY);
+    expect(findings[0]!.location).toContain("guarded-billing.controller.ts:14-22");
+  });
+
+  it("flags a guard downgrade even when the route strategy literal differs from the route", () => {
+    const findings = divergedCloneFindings([
+      controller('@Post("charge")\n  @UseGuards(AuthGuard("jwt"))', '@Post("charge-legacy")\n  @UseGuards(AuthGuard("anonymous"))'),
+    ]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain('"jwt" ↔ "anonymous"');
+  });
+
+  // Verifier probes on MR !14: when each route names its OWN non-IdP strategy, the old
+  // route-segment normalisation erased the downgrade. Each shape must flag High.
+  it.each([
+    ["strategy as leading segment", '@Post("jwt/charge")', '@Post("anonymous/charge")'],
+    ["strategy as trailing segment", '@Post("admin/jwt")', '@Post("admin/anonymous")'],
+    ["strategy after the action", '@Post("charge/jwt")', '@Post("charge/anonymous")'],
+  ])("flags a jwt→anonymous downgrade when each route names its own strategy (%s)", (_shape, routeA, routeB) => {
+    const findings = divergedCloneFindings([
+      controller(`${routeA}\n  @UseGuards(AuthGuard("jwt"))`, `${routeB}\n  @UseGuards(AuthGuard("anonymous"))`),
+    ]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.severity).toBe("High");
+  });
+
+  it("flags the planted route-named downgrade fixture", () => {
+    const findings = divergedCloneFindings([fixture("route-named-strategy.controller.ts")]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.severity).toBe("High");
+    expect(findings[0]!.location).toContain("route-named-strategy.controller.ts:15-29");
+  });
+
+  it("flags a third-party IdP twin swapped for a local strategy, even when both routes name theirs", () => {
+    const findings = divergedCloneFindings([
+      controller('@Get("google/callback")\n  @UseGuards(AuthGuard("google"))', '@Get("jwt/callback")\n  @UseGuards(AuthGuard("jwt"))'),
+    ]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it("does not normalise an unknown route-named strategy", () => {
+    const findings = divergedCloneFindings([
+      controller('@Post("partner/charge")\n  @UseGuards(AuthGuard("partner"))', '@Post("public/charge")\n  @UseGuards(AuthGuard("public"))'),
+    ]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it("keeps an unknown custom decorator in the compared text", () => {
+    const findings = divergedCloneFindings([controller('@Post("charge")\n  @RequireOwner()', '@Post("charge-legacy")')]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it("does not flag twins differing only in routing decorators and a route-named passport strategy (ghostfolio)", () => {
+    expect(divergedCloneFindings([fixture("oauth-callbacks.controller.ts")])).toEqual([]);
+    expect(
+      divergedCloneFindings([
+        controller('@Get("google/callback")\n  @UseGuards(AuthGuard("google"))\n  @Version(VERSION_NEUTRAL)', '@Get("oidc/callback")\n  @UseGuards(AuthGuard("oidc"))\n  @Version(VERSION_NEUTRAL)'),
+      ]),
+    ).toEqual([]);
+  });
+});
+
 describe("divergedCloneFindings — divergence classes", () => {
   it("flags an inconsistent identifier mapping (one call site switched a variable, the rest still match)", () => {
     const a = { path: "auth/a.ts", source: guardSource("requireRecord", "tenant_id") };

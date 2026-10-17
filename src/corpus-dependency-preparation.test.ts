@@ -564,6 +564,107 @@ if (process.env.HARVEY_KNIP_STDIN_CONTROL === "wait") {
     }
   });
 
+  // #1366: the Knip discovery child installs a SIGTERM handler that returns without exiting and
+  // never prints. The 30s production deadline and 5s grace are overridden; the control asserts the
+  // handler ran (readiness preceded the signal) and that the owned pid is gone when the owner
+  // returns, so a child killed before it was ready does not pass this vacuously.
+  it("escalates a SIGTERM-resistant Knip discovery child to SIGKILL and reports the bounded close", async () => {
+    const target = fixture("npm");
+    const cacheDir = mkdtempSync(join(tmpdir(), "harvey-knip-resistant-"));
+    dirs.push(cacheDir);
+    const preload = join(cacheDir, "resist.cjs");
+    const handled = join(cacheDir, "resist-handled");
+    const pidFile = join(cacheDir, "resist-pid");
+    // Loading knip's real plugin catalog keeps the child CPU-bound for longer than a short test
+    // deadline, and a SIGTERM that lands mid-load is answered only once the loop yields — so the
+    // control would race the real import. Point the script at a stub dist that resolves instantly;
+    // `ready` is written when the script's final write arrives, i.e. once the child is idle.
+    const stubDist = join(cacheDir, "knip-stub");
+    mkdirSync(join(stubDist, "util"), { recursive: true });
+    writeFileSync(join(stubDist, "plugins.js"), "export const PluginEntries = [];\n");
+    writeFileSync(join(stubDist, "constants.js"), "export const KNIP_CONFIG_LOCATIONS = [];\n");
+    writeFileSync(join(stubDist, "util", "glob.js"), "export const _dirGlob = async () => []; export const _glob = async () => [];\n");
+    writeFileSync(join(stubDist, "util", "fs.js"), "export const parseJSONC = () => ({});\n");
+    const ready = join(cacheDir, "resist-ready");
+    writeFileSync(preload, String.raw`
+const fs = require("node:fs");
+if (process.env.HARVEY_KNIP_CONFIG_REQUEST && process.env.HARVEY_KNIP_RESIST_PID) {
+  process.on("SIGTERM", () => { fs.writeFileSync(process.env.HARVEY_KNIP_RESIST_HANDLED, "handled"); });
+  fs.writeFileSync(process.env.HARVEY_KNIP_RESIST_PID, String(process.pid));
+  process.env.HARVEY_KNIP_DIST = process.env.HARVEY_KNIP_RESIST_DIST;
+  // Swallow the discovery document and keep the loop alive, so the child neither answers nor exits.
+  process.stdout.write = () => { fs.writeFileSync(process.env.HARVEY_KNIP_RESIST_READY, "ready"); return true; };
+  setInterval(() => {}, 1000);
+}
+`);
+    const saved = { NODE_OPTIONS: process.env.NODE_OPTIONS, HARVEY_KNIP_RESIST_PID: process.env.HARVEY_KNIP_RESIST_PID, HARVEY_KNIP_RESIST_HANDLED: process.env.HARVEY_KNIP_RESIST_HANDLED, HARVEY_KNIP_RESIST_DIST: process.env.HARVEY_KNIP_RESIST_DIST, HARVEY_KNIP_RESIST_READY: process.env.HARVEY_KNIP_RESIST_READY };
+    process.env.NODE_OPTIONS = `${saved.NODE_OPTIONS ?? ""} --require=${preload}`.trim();
+    process.env.HARVEY_KNIP_RESIST_PID = pidFile;
+    process.env.HARVEY_KNIP_RESIST_HANDLED = handled;
+    process.env.HARVEY_KNIP_RESIST_DIST = stubDist;
+    process.env.HARVEY_KNIP_RESIST_READY = ready;
+    let pid: number | undefined;
+    try {
+      const result = await prepareCorpusDependencies({
+        targetDir: target, cacheDir, targetRevision: "pin", targetTree: "tree", packageManagerVersion: "11.12.1", runInstall: vi.fn(),
+        childBounds: { knipDiscoveryTimeoutMs: 1500, terminationGraceMs: 300 },
+      });
+      pid = Number(readFileSync(pidFile, "utf8"));
+      expect(existsSync(ready)).toBe(true);
+      expect(existsSync(handled)).toBe(true);
+      expect(result).toMatchObject({ complete: true, status: "miss", cacheable: false });
+      expect(result.reason).toContain("ETIMEDOUT");
+      expect(result.reason).toContain("signal SIGKILL");
+      expect(result.reason).toContain("ignored SIGTERM for 300ms and was closed with SIGKILL (exit observed, pid reaped)");
+      expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
+    } finally {
+      const leaked = pid ?? (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined);
+      if (leaked) { try { process.kill(leaked, "SIGKILL"); } catch { /* already reaped */ } }
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  // #1366: discovery completes and exits zero, but a descendant it started holds the inherited
+  // stdout/stderr. The owner settles after the exit grace and reports the input set as unproven
+  // rather than caching a document whose completeness is not established.
+  it("settles Knip discovery whose descendant holds its inherited stdio, and keeps the result non-cacheable", async () => {
+    const target = fixture("npm");
+    const cacheDir = mkdtempSync(join(tmpdir(), "harvey-knip-descendant-"));
+    dirs.push(cacheDir);
+    const preload = join(cacheDir, "descendant.cjs");
+    const grandchildPid = join(cacheDir, "descendant-pid");
+    writeFileSync(preload, String.raw`
+if (process.env.HARVEY_KNIP_CONFIG_REQUEST && process.env.HARVEY_KNIP_DESCENDANT_PID) {
+  const { spawn } = require("node:child_process");
+  const descendant = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit", detached: true });
+  descendant.unref();
+  require("node:fs").writeFileSync(process.env.HARVEY_KNIP_DESCENDANT_PID, String(descendant.pid));
+}
+`);
+    const saved = { NODE_OPTIONS: process.env.NODE_OPTIONS, HARVEY_KNIP_DESCENDANT_PID: process.env.HARVEY_KNIP_DESCENDANT_PID };
+    process.env.NODE_OPTIONS = `${saved.NODE_OPTIONS ?? ""} --require=${preload}`.trim();
+    process.env.HARVEY_KNIP_DESCENDANT_PID = grandchildPid;
+    try {
+      const result = await prepareCorpusDependencies({
+        targetDir: target, cacheDir, targetRevision: "pin", targetTree: "tree", packageManagerVersion: "11.12.1", runInstall: vi.fn(),
+        childBounds: { terminationGraceMs: 300 },
+      });
+      expect(result).toMatchObject({ complete: true, status: "miss", cacheable: false });
+      expect(result.reason).toContain("Knip discovery its stdio stayed open 300ms after exit (inherited by a descendant this owner does not track) and was abandoned — captured output may be incomplete");
+      expect(result.reason).not.toContain("SIGKILL");
+      expect(() => process.kill(Number(readFileSync(grandchildPid, "utf8")), 0)).not.toThrow();
+    } finally {
+      if (existsSync(grandchildPid)) { try { process.kill(Number(readFileSync(grandchildPid, "utf8")), "SIGKILL"); } catch { /* already gone */ } }
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it("rejects a corrupt receipt visibly and performs a clean install", async () => {
     const target = fixture("npm");
     const cacheDir = mkdtempSync(join(tmpdir(), "harvey-dependency-corrupt-"));

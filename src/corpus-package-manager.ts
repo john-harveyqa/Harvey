@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { DEFAULT_TERMINATION_GRACE_MS, boundChildTermination, describeTermination } from "./bounded-child-termination.js";
 import type { PackageManager } from "./package-manager.js";
 
 export interface InstallInvocation {
@@ -14,6 +15,8 @@ export interface InstallInvocation {
   env: NodeJS.ProcessEnv;
   /** Test and bounded diagnostic override; production stages retain their established limits. */
   timeoutMs?: number;
+  /** Test override of the SIGTERM->SIGKILL / exit->abandon-stdio grace (#1366); production uses DEFAULT_TERMINATION_GRACE_MS. */
+  terminationGraceMs?: number;
 }
 
 export interface SelectedPackageManager {
@@ -91,16 +94,16 @@ function resolveLauncher(bin: string, cwd: string, environment: NodeJS.ProcessEn
 }
 
 function failureReason(error: unknown): string {
-  const e = error as { code?: number | string; message?: string; stdout?: Buffer | string; stderr?: Buffer | string };
+  const e = error as { code?: number | string; message?: string; stdout?: Buffer | string; stderr?: Buffer | string; termination?: string };
   // pnpm writes its concrete ERR_PNPM_* errors to stdout; retaining only stderr loses the cause.
   const output = [e.stdout?.toString(), e.stderr?.toString()].filter(Boolean).join("\n").trim();
   const interruption = e.code === "ENOBUFS" || e.code === "ETIMEDOUT" ? `${e.code}: ${e.message}` : undefined;
   if (interruption) {
-    const prefix = interruption.slice(0, 6000);
+    const prefix = [interruption, e.termination].filter(Boolean).join("; ").slice(0, 6000);
     const remaining = 6000 - prefix.length - 1;
     return prefix + (output && remaining > 0 ? `\n${output.slice(-remaining)}` : "");
   }
-  return output.slice(-6000) || e.message || String(error);
+  return [output.slice(-6000) || e.message || String(error), e.termination].filter(Boolean).join("; ");
 }
 
 export async function observePackageManager(
@@ -127,6 +130,7 @@ export async function observePackageManager(
     writeFileSync(preload, MANAGER_TRACE);
     writeFileSync(trace, "");
     let stdout = "";
+    let terminationNote: string | undefined;
     try {
       stdout = await new Promise<string>((resolveRun, rejectRun) => {
         let stdinFailure: Error | undefined;
@@ -134,6 +138,7 @@ export async function observePackageManager(
         let deadline: NodeJS.Timeout | undefined;
         const timeoutMs = invocation.timeoutMs ?? (stage === "version-probe" ? 120_000 : 600_000);
         if (!Number.isInteger(timeoutMs) || timeoutMs < 0) throw new RangeError("package-manager timeoutMs must be a nonnegative integer");
+        const graceMs = invocation.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
         const maxBuffer = 16 * 1024 * 1024;
         let remaining = maxBuffer;
         const retained = { stdout: 0, stderr: 0 };
@@ -145,15 +150,20 @@ export async function observePackageManager(
           windowsHide: true,
         }, (error, childStdout, childStderr) => {
           clearTimeout(deadline);
+          terminationNote = describeTermination(termination.receipt, graceMs);
           const stdout = childStdout.subarray(0, retained.stdout);
           const stderr = childStderr.subarray(0, retained.stderr);
           const failure = limitFailure ?? error ?? stdinFailure;
           if (failure) {
-            rejectRun(Object.assign(failure, { status: child.exitCode !== null && child.exitCode >= 0 ? child.exitCode : null, signal: child.signalCode ?? undefined, stdout, stderr }));
+            rejectRun(Object.assign(failure, { status: child.exitCode !== null && child.exitCode >= 0 ? child.exitCode : null, signal: child.signalCode ?? undefined, stdout, stderr, termination: terminationNote }));
             return;
           }
           resolveRun(stdout.toString("utf8"));
         });
+        // #1366: every kill below goes through this so a child that ignores SIGTERM is SIGKILLed
+        // after `graceMs`, and a child whose descendant keeps the pipes open no longer holds `close`
+        // (and therefore this promise) open past `graceMs` after its exit.
+        const termination = boundChildTermination(child, graceMs);
         // execFile budgets each stream separately; the native synchronous contract used one
         // combined byte budget. Record its interruption even if a SIGTERM handler exits zero.
         for (const name of ["stdout", "stderr"] as const) {
@@ -165,25 +175,25 @@ export async function observePackageManager(
               limitFailure ??= Object.assign(new Error("package-manager output exceeded the combined 16 MiB limit"), { code: "ENOBUFS" });
               child.stdout?.destroy();
               child.stderr?.destroy();
-              child.kill("SIGTERM");
+              termination.terminate("SIGTERM");
             }
           });
         }
         if (timeoutMs > 0) deadline = setTimeout(() => {
           limitFailure ??= Object.assign(new Error(`package-manager exceeded its ${timeoutMs}ms deadline`), { code: "ETIMEDOUT" });
-          child.kill("SIGTERM");
+          termination.terminate("SIGTERM");
         }, timeoutMs);
         const stdin = child.stdin;
         if (!stdin) {
           stdinFailure = new Error("package-manager child stdin pipe was unavailable");
-          child.kill();
+          termination.terminate();
           return;
         }
         stdin.on("error", (error: NodeJS.ErrnoException) => {
           // A fast-exiting child may close its reader before the parent's EOF arrives.
           if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED") return;
           stdinFailure = error;
-          child.kill();
+          termination.terminate();
         });
         try {
           // execFile defaults to a writable pipe. The previous synchronous invocation supplied
@@ -191,11 +201,14 @@ export async function observePackageManager(
           stdin.end();
         } catch (error) {
           stdinFailure = error instanceof Error ? error : new Error(String(error));
-          child.kill();
+          termination.terminate();
         }
       });
       result.exitCode = 0;
       result.outcome = "completed";
+      // A zero exit with abandoned stdio is still disclosed: the output the identity check and any
+      // error text rest on may be a prefix of what the child wrote.
+      if (terminationNote) result.reason = terminationNote;
     } catch (error) {
       const failure = error as { status?: number | null; code?: number | string; signal?: string };
       result.exitCode = failure.status ?? (typeof failure.code === "number" ? failure.code : null);

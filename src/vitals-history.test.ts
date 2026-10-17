@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { VitalsReport } from "./hotspot-scan.js";
-import { prepareVitalsRun, vitalsAvailability } from "./vitals-history.js";
+import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, type VitalsHistoryBinding } from "./vitals-history.js";
+import { buildResidualScopeInventory } from "./residual-scope.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -60,6 +61,39 @@ describe("prepareVitalsRun source boundary", () => {
     } finally {
       prepared.cleanup();
     }
+  });
+});
+
+describe("buildRawVitalsExport (#2206)", () => {
+  const binding = (over: Partial<VitalsHistoryBinding> = {}): VitalsHistoryBinding => ({
+    sourceRevision: "abc", sourceDirty: false, capturedAt: "2026-10-16T02:00:00.000Z", toolVersion: "0.2.0",
+    windows: { churnDays: 90, couplingDays: 180, knowledgeDays: 730, provenanceDays: 30 }, history: { status: "missing", source: "none" }, cacheKey: "k", ...over,
+  });
+  const raw = JSON.stringify({ mode: "full", hotspots: [], coupling: [], knowledge_risk: [], file_health: { "src/a.ts": 6, "src/b.ts": 7 }, files_analyzed: 2 });
+
+  it("binds the whole file_health population to a clean revision and the exact command, and residual-scope certifies it", () => {
+    const out = buildRawVitalsExport(raw, binding(), ["python3", "vitals_cli.py", "report", "--json", "/scratch"]);
+    expect(out).toMatchObject({ captureKind: "fresh-rerun", sourceRevision: "abc", sourceDirty: false, filesScored: 2, command: ["python3", "vitals_cli.py", "report", "--json", "/scratch"] });
+    expect(out.rawReportSha256).toBe(createHash("sha256").update(raw).digest("hex"));
+    expect(Object.keys(out.file_health!)).toEqual(["src/a.ts", "src/b.ts"]);
+    const root = mkdtempSync(join(tmpdir(), "harvey-raw-export-target-")); roots.push(root);
+    mkdirSync(join(root, "src")); writeFileSync(join(root, "src", "a.ts"), "export {}"); writeFileSync(join(root, "src", "b.ts"), "export {}");
+    const row = buildResidualScopeInventory(root, { revision: "abc", vitalsArtifact: JSON.parse(JSON.stringify(out)) }).rows.find((r) => r.domain === "vitals")!;
+    expect(row.status).toBe("implemented");
+    expect(row.population).toMatchObject({ examined: 2, unresolved: 0, binding: { revision: "abc", declared: 2 } });
+    // Changed-revision and empty-population controls reject a false complete result.
+    expect(buildResidualScopeInventory(root, { revision: "other", vitalsArtifact: JSON.parse(JSON.stringify(out)) }).rows.find((r) => r.domain === "vitals")!.status).toBe("owned-follow-up");
+    const empty = buildRawVitalsExport(JSON.stringify({ hotspots: [], coupling: [], knowledge_risk: [], file_health: {} }), binding(), []);
+    expect(buildResidualScopeInventory(root, { revision: "abc", vitalsArtifact: JSON.parse(JSON.stringify(empty)) }).rows.find((r) => r.domain === "vitals")!.status).toBe("owned-follow-up");
+  });
+
+  it("refuses to bind a dirty tree or a non-git target to a revision", () => {
+    const dirty = buildRawVitalsExport(raw, binding({ sourceDirty: true }), []);
+    expect(dirty.sourceRevision).toBeUndefined();
+    expect(dirty.unboundReason).toContain("dirty");
+    const noGit = buildRawVitalsExport(raw, binding({ sourceRevision: undefined }), []);
+    expect(noGit.sourceRevision).toBeUndefined();
+    expect(noGit.unboundReason).toContain("not a git checkout");
   });
 });
 
