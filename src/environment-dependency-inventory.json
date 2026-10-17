@@ -396713,8 +396713,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "fdb775d9872386464073da1affc84dd1218470a5",
-    "commitPayload": "dHJlZSA2OWVhOWNlYTc3ZjgzOTAyYTgxYmYzMTE1MDhlYjQzYmZkYzRjNzU1CnBhcmVudCA5ZDZkMzI1ZjlhMDRmOWYzYWM5OWNkNmIxNDU1MTUwODVkZGZkOTJkCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjY0NDMyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjcwNTI1IC0wNDAwCgpkb2NzOiByZXdvcmQgc28gdGhlIGNhdXRpb24gZG9lcyBub3QgdHJpcCB0aGUgY2xhaW0gcmF0Y2hldAoKVGhlIGFkZGVkIGxpbmUgcmVhZCAidGhlIGd1YXJkIGNhbm5vdCBhY3QgZnJvbSBpbnNpZGUgYSBwcm9jZXNzIHBucG0gaGFzCmFscmVhZHkgc3RhcnRlZCIuICJjYW5ub3QiIGlzIGluIElNUE9TU0lCSUxJVFlfVk9DQUJVTEFSWQooc3JjL3JlY29yZGVkLXJlYXNvbnMudHM6MTk0KSwgZG9jcy8gaXMgaW4gREVGQVVMVF9ST09UUywgYW5kIC5tZCBpcyByZWFkCndob2xlIGFzIHByb3NlIOKAlCBzbyB0aGUgc2VudGVuY2Ugd291bGQgaGF2ZSBiZWVuIGNlbnN1c2VkIGFzIGEgc3RhbmRpbmcKdW5yZWNvcmRlZCBjbGFpbSBhbmQgZmFpbGVkIHRoZSAjMTMxOC8jMTM5OSByYXRjaGV0LgoKUmV3b3JkZWQgdG8gc2F5IHRoZSBzYW1lIHRoaW5nIGluIHRoZSBvcmRpbmFyeSByZWdpc3RlcjogYnkgdGhlbiBwbnBtIGhhcwphbHJlYWR5IHN0YXJ0ZWQgdGhlIHByb2Nlc3MsIHNvIHRoZSBndWFyZCBydW5zIHRvbyBsYXRlIHRvIHN0b3AgaXQuIFRoYXQKaXMgYSBzdGF0ZW1lbnQgYWJvdXQgb3JkZXJpbmcsIG5vdCBhYm91dCB3aGF0IGlzIHBvc3NpYmxlLgoKQ2F1Z2h0IGJ5IHJlYWRpbmcgdGhlIHByZWRpY2F0ZSBhZ2FpbnN0IHRoZSBkaWZmIGJlZm9yZSBwdXNoaW5nLCBhZnRlciB0aGUKc2FtZSBnYXRlIGZhaWxlZCBNUiAhMjYgb24gdHdvIFNFU1NJT04ubWQgbGluZXMuCgpyZWZzICMxMzU5CgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxR3E3VkEzUGdTMnV3TG1BSkVBRzhoUAo=",
+    "commit": "f773fa4b11ff37e1661415c10d6383cd4f1867f0",
+    "commitPayload": "dHJlZSAyNGJmMDgxOTBhZDMwMjk0MjQ1MmNjYmZlNmM5OGE0ZmVkNWJjMTNmCnBhcmVudCA0NzNmMjAwYzY1OTgwNDkzOGEzMWUwMjNhMzY3ZTBiMDdmYTdiNWNkCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjczMzEzIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjczODE3IC0wNDAwCgpSZS1hbmNob3IgdGhlIHNwYXduIHBvbGljeSBhZnRlciB0aGUgZGlzY2xvc3VyZSByZXdvcmRpbmcKClNhbWUgNyByb3dzIGFuZCA1IHJ1bnRpbWVUZXN0cyBmaW5nZXJwcmludHMgYXMgdGhlIHByZXZpb3VzIHJlLWFuY2hvci4gVGhlCnJld29yZGluZyBjaGFuZ2VkIG9ubHkgdGhlIHRleHQgb2Ygb25lIGNvbnNvbGUubG9nIGFyZ3VtZW50IGFuZCB0aGUKYXNzZXJ0aW9ucyBvZiBvbmUgdGVzdDsgbm8gc3Bhd24gY2FsbCwgYXJndiBjb25zdHJ1Y3Rpb24gb3IgZ3VhcmQKaW52b2NhdGlvbiBtb3ZlZCwgc28gdGhlIHJldmlldyByZWNvcmRlZCBpbiB0aGUgZWFybGllciBjb21taXQgc3RpbGwKc3RhbmRzIGFuZCB3YXMgbm90IHJlLWRlcml2ZWQgZnJvbSBzY3JhdGNoLgoKT25seSB0aGUgdHdvIGhhc2ggZmllbGRzIGFyZSB0b3VjaGVkLiBzcmMvc2VjcmV0LXNwYXduLWd1YXJkLnRlc3QudHMKcGFzc2VzIDE5Ni8xOTYuCgpyZWZzICMxNzc4LCAjMTQyMgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMVBhdUVzVWJ0NWFFTU1FWThEcmZEWXEK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -396723,13 +396723,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "96387be83ef6ae50fef181846e69cc2ea5d1d847",
+        "gitOid": "f0f58387c2ea006c7a6708d88930e4f67388bfce",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "89f1721e4e5a3ea35d3281f9b708b7501a6265c96dc52cdb9eb642c9f2c705b4",
-    "tree": "69ea9cea77f83902a81bf311508eb43bfdc4c755"
+    "populationSha256": "e1eda53a0addf1cf88dd55678f773be5d4449e9088a4738c12f41e50dd074bac",
+    "tree": "24bf08190ad302942452ccbfe6c98a4fed5bc13f"
   },
   "venues": [
     {
@@ -406588,34 +406588,34 @@
       "sha256": "9df6c72eb730eb3ccfbbed6cd60cf49cc4d0dd493cf34012d2099170e8adca7d"
     },
     {
-      "bytes": 46838,
+      "bytes": 48471,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "e812b9ab406f3a33f662a81e1710aee28b8835fe",
+      "gitOid": "5ba69576982cc95b4ff822c8a6742698e72032e0",
       "id": "src/cli/validate-reasons.test.ts",
       "kind": "source",
-      "literalCount": 616,
-      "literalSha256": "87b7b3e5a0cfe1fdc96c67d086d8c95c062a04719fda02fb2358d423732f42c7",
+      "literalCount": 623,
+      "literalSha256": "3b1c869d81b71eadc6a6530b2a2aebd9e444cbab2163bf3d723d649501e03db6",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/validate-reasons.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9258fb31ef6078094abb456ccaa1b00a0e70ff886c7400aed131d6efeeac048d"
+      "sha256": "dab2ad7397f85a8b341f4f3317a63f512bbd39fce3b577c017369c155f9987a9"
     },
     {
-      "bytes": 30341,
+      "bytes": 30712,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "2ec2906782f755bf6a5efb1d358345e5e9c2f4e0",
+      "gitOid": "26526e8545ea646c32dc7fdd13234089f459653d",
       "id": "src/cli/validate-reasons.ts",
       "kind": "source",
-      "literalCount": 226,
-      "literalSha256": "3ee940f207f8ec49dfe59eec39209fa7084d8e4e79c54c89f3d24c7faab05ea3",
+      "literalCount": 227,
+      "literalSha256": "85c66081876fd7d739f5d5dd9d5e6a44921e045bef00343ff2f3192df5655dbd",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/validate-reasons.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4375e4d0bba43e11ab4e58a4b98cfa0e67bf3e1dd6310a58a2796e092d48f306"
+      "sha256": "aa810ab7490623cbd8b2f4e3f16c4c365423cc1e8253d2fffda07987847a725e"
     },
     {
       "bytes": 2070,
@@ -426767,7 +426767,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "857d8ece7383a6f157f69f87d942aef661c044aa",
+      "gitOid": "a2b6a1b8476f90dcd7eea441eace103ad856a0d1",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -426775,7 +426775,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4be8502503543233f6a7c50f7ecbd43474768ce9044a144825aa61accb4e1398"
+      "sha256": "14673d272bbc29cb1fe4567ec1d50414c8626ccb1ac90800c51aa484ae2273dd"
     },
     {
       "bytes": 10289,

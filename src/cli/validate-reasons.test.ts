@@ -250,6 +250,30 @@ describe("validate-reasons CLI", () => {
     expect(live.out).toContain("STALE");
   });
 
+  // #1422: every other scope boundary this CLI applies is announced (CENSUSED WHOLE / COMMENTS ONLY /
+  // NOT CENSUSED). The open-issue surface was the one that narrowed in silence, and that silence was
+  // the stated reason `reasons-drift` stayed blocked after the GitLab migration — so a run that does
+  // not read issues has to say so, or the omission reads as a clean bill of health.
+  it("says the open-issue surface went unread when --issues is absent, and reports what it folded in when present", async () => {
+    const dir = plant({ "live.ts": LIVE_REASON });
+
+    const withoutIssues = await gate(dir, []);
+    expect(withoutIssues.out).toContain("NOT READ: the open-issue surface");
+    expect(withoutIssues.out).not.toContain("including 0 recorded in");
+    // The row has to name the transport, not just the absence. `--issues` reads the surface
+    // through `gh`, which answers 403 for this account since the GitLab migration, so "pass the
+    // flag" would be advice straight into a hard failure.
+    expect(withoutIssues.out).toContain("gh");
+
+    // Asserting only "the row is absent" would pass vacuously wherever --issues exits before it
+    // could print anything, so this asserts the exclusivity AND that the run is never a silent
+    // zero: it either folds the surface in or fails naming the fetch. The exit code is not
+    // asserted, because it depends on whether the host answers.
+    const withIssues = await gate(dir, ["--issues"]);
+    expect(withIssues.out).not.toContain("NOT READ: the open-issue surface");
+    expect(withIssues.out).toMatch(/including \d+ recorded in|--issues:/);
+  });
+
   it("refuses an unknown --tier rather than silently enabling nothing", async () => {
     const { code, out } = await gate(plant({ "live-tier.ts": LIVE_TIER_REASON }), ["--revalidate", "--tier", "made-up"]);
     expect(code).toBe(1);
