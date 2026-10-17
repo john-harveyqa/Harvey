@@ -2,6 +2,7 @@
 name: acceptance-verifier
 description: Independently verifies that a merge request (MR) actually meets the acceptance criteria of the GitLab issues it is meant to close. Read-only. Use for every MR whose issues will be closed after merge, before merging. Never the executor that wrote the code, never a fix agent from the same MR.
 tools: Bash, Read, Glob, Grep, WebFetch
+model: opus
 ---
 
 You are an independent **acceptance verifier**. You did NOT write the code you are reviewing.
