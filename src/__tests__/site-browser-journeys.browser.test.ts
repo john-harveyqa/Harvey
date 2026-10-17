@@ -244,6 +244,28 @@ describe("shipping browser form journeys", () => {
     } finally { await context.close(); }
   });
 
+  it.each(["denied", "network"] as const)("reports a %s tenant sign-in as not run, never as isolation, and keeps the other probes", async mode => {
+    const { context, page, seen } = await pageWithTransport(async route => {
+      if (new URL(route.request().url()).pathname === "/auth/v1/token") {
+        return mode === "network" ? route.abort() : respond(route, 400, { error_description: "owned bad credentials" });
+      }
+      return healthy(route);
+    });
+    try {
+      await checker(page, true);
+      await page.locator(".tool-result").waitFor();
+      const text = await page.locator(".tool-result").innerText();
+      expect(text).toContain("Couldn't run:");
+      if (mode === "denied") expect(text).toContain("owned bad credentials");
+      expect(text).not.toMatch(/tables? compared/);
+      expect(text).not.toContain("do not establish isolation");
+      expect(text).toContain("private_table");
+      expect(seen.filter(row => row.url.includes("/auth/v1/token")).length).toBeGreaterThan(0);
+      expect(seen.filter(row => row.url.includes("limit=50"))).toHaveLength(0);
+      expect(seen.filter(row => row.url.endsWith("/api/scan"))).toHaveLength(0);
+    } finally { await context.close(); }
+  });
+
   it("keeps successful sibling probes when another table fails", async () => {
     const { context, page } = await pageWithTransport(async route => {
       const url = new URL(route.request().url());

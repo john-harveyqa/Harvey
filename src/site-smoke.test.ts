@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { evaluateSmoke, smokeFailed, type SmokeInput } from "./site-smoke.js";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { evaluateSmoke, probeRedirects, smokeFailed, type SmokeInput } from "./site-smoke.js";
 
 // The fixtures below are the states MEASURED against real servers on 2026-07-28 while #1308 was
 // open, not invented shapes: production (a six-day-old build), a fresh build with the Resend env
@@ -101,5 +103,98 @@ describe("evaluateSmoke", () => {
     const extra: SmokeInput = { ...HEALTHY, served: ["/", "/pricing", "/retired"] };
     expect(smokeFailed(evaluateSmoke(extra))).toBe(true);
     expect(check(extra, "deployed sitemap").detail).toContain("/retired");
+  });
+});
+
+// #1290: probeRedirects against an owned local origin. Every redirect source answers 302, so the
+// initial status is identical across cases — only the Location and the destination chain differ.
+describe("probeRedirects", () => {
+  let server: Server;
+  let base: string;
+
+  beforeAll(async () => {
+    const routes: Record<string, { status: number; location?: string }> = {
+      "/ok": { status: 302, location: "/healthy" },
+      "/ok-hop": { status: 302, location: "/hop" },
+      "/wrong": { status: 302, location: "/elsewhere" },
+      "/nolocation": { status: 302 },
+      "/loop": { status: 302, location: "/loop-a" },
+      "/dead": { status: 302, location: "/gone" },
+      "/offsite": { status: 302, location: "/hop-off" },
+      "/hop-off": { status: 302, location: "https://example.invalid/healthy" },
+      "/served": { status: 200 },
+      "/healthy": { status: 200 },
+      "/elsewhere": { status: 200 },
+      "/hop": { status: 302, location: "/healthy" },
+      "/loop-a": { status: 302, location: "/loop-b" },
+      "/loop-b": { status: 302, location: "/loop-a" },
+      "/gone": { status: 404 },
+    };
+    server = createServer((req, res) => {
+      const route = routes[req.url ?? ""] ?? { status: 404 };
+      res.writeHead(route.status, route.location ? { Location: route.location } : {});
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  async function probe(source: string, destination: string) {
+    const [result] = await probeRedirects(base, [{ source, destination }]);
+    if (!result) throw new Error("no probe result");
+    return result;
+  }
+
+  it("accepts a redirect whose Location is the declared destination and which serves 200", async () => {
+    const r = await probe("/ok", "/healthy");
+    expect(r).toMatchObject({ status: 302, location: "/healthy", finalStatus: 200 });
+    expect(r.error).toBeUndefined();
+  });
+
+  it("follows a bounded same-origin chain to a healthy terminal", async () => {
+    const r = await probe("/ok-hop", "/hop");
+    expect(r.error).toBeUndefined();
+    expect(r.finalStatus).toBe(200);
+  });
+
+  it("rejects a Location that differs from the declared destination, naming both", async () => {
+    const r = await probe("/wrong", "/healthy");
+    expect(r.status).toBe(302);
+    expect(r.error).toContain("/elsewhere");
+    expect(r.error).toContain("/healthy");
+  });
+
+  it("rejects a missing Location", async () => {
+    expect((await probe("/nolocation", "/healthy")).error).toContain("no Location");
+  });
+
+  it("rejects a redirect loop", async () => {
+    expect((await probe("/loop", "/loop-a")).error).toContain("loop");
+  });
+
+  it("rejects a terminal failure at the declared destination", async () => {
+    const r = await probe("/dead", "/gone");
+    expect(r.error).toContain("404");
+    expect(r.finalStatus).toBe(404);
+  });
+
+  it("rejects a source that is not a redirect", async () => {
+    expect((await probe("/served", "/healthy")).error).toContain("not a redirect");
+  });
+
+  it("rejects a chain that leaves the declared destination origin", async () => {
+    expect((await probe("/offsite", "/hop-off")).error).toContain("leaves declared destination origin");
+  });
+
+  it("turns every negative into a failed smoke check and the positive into a pass", async () => {
+    const bad = await probeRedirects(base, [
+      { source: "/wrong", destination: "/healthy" },
+      { source: "/loop", destination: "/loop-a" },
+      { source: "/dead", destination: "/gone" },
+    ]);
+    expect(check({ ...HEALTHY, redirects: bad }, "declared redirects").status).toBe("fail");
+    const good = await probeRedirects(base, [{ source: "/ok", destination: "/healthy" }]);
+    expect(check({ ...HEALTHY, redirects: good }, "declared redirects").status).toBe("pass");
   });
 });
