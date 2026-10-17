@@ -39,8 +39,9 @@ This is a step with an output, not a posture. Read the current code, reproduce t
 
 An issue with unmet criteria may NOT be closed as done.
 
-- Remainder has **clear next steps** → file a remainder issue carrying the unmet criteria **verbatim** plus the evidence they were unmet, then close the original and keep a `Failed` label on it as the review trail.
-- Remainder is an **unmade decision, an unknown root cause, or an operator-only action** → do NOT split. Leave it OPEN, label it `Failed`, and say why on the issue.
+- Remainder has **clear next steps** → file a remainder issue carrying the unmet criteria plus the evidence they were unmet, then close the original with a comment naming the remainder issue. That comment is the review trail.
+  - **Verbatim is the default, not the requirement (operator ruling 2026-10-17).** A remainder may SPLIT an original criterion into several finer, individually measurable ones. Two conditions: the split must be **exhaustive** — nothing the original asked for may fall between the parts — and each part must **name the criterion it came from**, so a reader can reconstruct the original bar. Decomposing a criterion is allowed; narrowing one is the thing the rule exists to stop.
+- Remainder is an **unmade decision, an unknown root cause, or an operator-only action** → do NOT split. Leave it OPEN and say why on the issue.
 - Then **keep working the remainder.** The split is bookkeeping, not a handoff. Stop only for an operator ruling, a supervised-path edit you may not make, a blocking issue, or genuinely different work.
 
 ## GitLab close mechanics

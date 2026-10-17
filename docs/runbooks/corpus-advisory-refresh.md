@@ -13,7 +13,7 @@ validate freshness again at each read.
 
 When the warning fires, the owner prepares a reviewed refresh before the earliest
 expiry. Confirm that each target's pinned commit is unchanged, obtain authorization for
-the live OSV submission, and run `pnpm exec tsx src/cli/corpus-advisory-snapshot.ts`
+the live OSV submission, and run `tools/harvey-tsx src/cli/corpus-advisory-snapshot.ts`
 from a fresh worktree. The scanner is the only writer of compressed payloads and manifest
 epochs. Regenerate `src/environment-dependency-inventory.json` with its owning census
 command after committing changed source or inputs. Do not edit `capturedAt`, `expiresAt`,

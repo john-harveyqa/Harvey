@@ -16,6 +16,8 @@ The canonical remote is GitLab: `origin` = `gitlab.com/harvieux-enterprises-grou
 
 Use native commands by default. Do not route verification, tests, diffs, issue/MR queries, or machine-readable output through RTK. RTK is display-only: if used at all, independently verify the native exit status and output. Never use it as acceptance evidence.
 
+Launch Harvey CLIs with `tools/harvey-tsx src/cli/<name>.ts …` whenever the environment carries secrets (engagement credentials, `HARVEY_*` tokens): it refuses (exit 78) unsafe NODE_DEBUG/NODE_DEBUG_NATIVE/inspector-style NODE_OPTIONS before any Node process starts. `pnpm exec tsx` and `pnpm <script>` are not fully guarded — pnpm itself prints the environment under NODE_DEBUG=child_process before the guard runs (GitLab #1359).
+
 ## What this repository is
 
 Harvey is an external code-audit service for multi-tenant web applications. It contains scanner code (`src/`), functional audit briefs (`briefs/`, runtime scanner input, not prose), venture and design documents (`docs/`), a report renderer (`report-template/`, needs `pnpm exec playwright install chromium` once), standalone tools (`tools/`), and calibration targets (`targets/`).
@@ -66,6 +68,8 @@ At session start read `MEMORY-INDEX.md`, not the full `MEMORY.md`. Search `MEMOR
 - Measure claims against the current tree. Dates, finding counts, test counts, recall figures, required contexts, runner timings, and open-gap lists go stale; rerun the owning command or read the current status document. A recorded number is a claim about the past: if you did not re-measure it, say so.
 - ORM routing is detection-gated: Prisma, Drizzle, Kysely, TypeORM, Sequelize, Knex, Mongoose, and raw SQL drivers route to the app-layer tier (Supabase RLS detectors are not-applicable by architecture and emit an `M1-ARCH-<LAYER>` row). See `MODULES.md`; do not restate coverage claims from memory.
 
+**Live mechanical scans on `main` currently emit `SEM-00` for the whole tree (GitLab #1394)** until the direct-response-write pin is re-admitted. Do not read a zero-Semgrep engagement as clean while that row is present — the row is the disclosure that the pass did not run, not evidence that it found nothing.
+
 ## Roles and delegation
 
 - **Primary supervisor:** owns scope, sequencing, integration, verification, and final delivery.
@@ -98,7 +102,7 @@ Report concrete defects with file and line references, prioritizing correctness,
 
 ## Git and merge requests
 
-- Base branch: `main`, protected. All changes land through an MR with every currently required check green, then squash-merge. Measure required checks from GitLab immediately before merging.
+- Base branch: `main`, protected. All changes land through an MR with every currently required check green, then squash-merge. Measure the gate from GitLab immediately before merging: `glab api projects/:id | jq '{only_allow_merge_if_pipeline_succeeds}'` (merges require a green pipeline) and `glab api projects/:id/protected_branches/main` (main is protected). Issue autoclose is disabled and pre-migration `#N` references are GitHub numbers (see Hosting above).
 - Branches: `feature/sweep-<issue>-<slug>` for issue-sweep executors (sweep tooling depends on that shape), `feature/<short-name>` or `docs/<short-name>` otherwise. Claude work should not use the `codex/` prefix.
 - Commit messages: imperative mood, summary of at most 72 characters, issue reference when one exists (a GitLab number, not an old GitHub one).
 - Never force-push `main`, bypass branch protection, or disable checks. Preserve unrelated user changes in dirty worktrees; use an isolated `git worktree` for parallel or unrelated work.
@@ -114,7 +118,7 @@ pnpm verify:changed
 
 It compares against the merge base of `origin/main` (override with `HARVEY_VERIFY_BASE`). `origin/main` is now the GitLab main, so the comparison is correct. Only root operating Markdown, `docs/**/*.md`, and `.codex/agents/*.toml` take the focused path; any source, test, manifest, workflow, generated artifact, mixed, empty, or unknown change set fails safe to the full `pnpm verify`.
 
-`pnpm verify` is the full light suite (typecheck, lint, tests, knip, test-only-export ratchet, precision validation). Heavy child-process tests are separate; run `HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run` or `pnpm exec tsx src/cli/heavy-shard.ts --shard N --of 3`, and do not quote file counts. Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn.
+`pnpm verify` is the full light suite (typecheck, lint, tests, knip, test-only-export ratchet, precision validation). Heavy child-process tests are separate; run `HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run` or `pnpm exec tsx src/cli/heavy-shard.ts --shard N --of 3`, and do not quote file counts. Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn. For CPU-bound children and process-group signalling see `docs/runbooks/flaky-test-policy.md` ("Child processes: CPU progress and process groups").
 
 Every `src/cli` entry point that may exit non-zero imports `./sync-stdio.js` as its first import. Add it for new CLIs; do not edit the discovery ratchet to avoid it.
 
@@ -124,6 +128,10 @@ After changing a detector, Semgrep rule, finding schema, or calibration fixture,
 pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run
 pnpm validate:findings dry-run/findings-report.json
 ```
+
+**Regeneration order, and one file that is not generated (MEASURED 2026-10-17, both learned the hard way in one sweep).** Regenerate in this order and commit between the steps: **dry-run family -> commit -> environment census -> commit.** The census reads the COMMITTED revision — check mode never rewrites evidence — so regenerating it before the artifacts it fingerprints produces a census of bytes that then change, and `--check` fails on a tree that looks correct. `src/environment-dependency-inventory.json` is generated; resolve a rebase conflict in it by regenerating, never by picking a side.
+
+**`src/secret-spawn-policy.json` is AUDITED, not generated.** Taking either side of a rebase conflict in it is wrong in both directions: `--theirs` reinstates stale fingerprints for files the branch never touched, and `--ours` drops real re-stamps. Take `main`'s version as the base and re-derive only the rows whose input files the branch actually changed. Re-derivation keys on the FULL call key including its occurrence suffix — `path|symbol|primitive` is NOT unique, a single file can hold two calls sharing symbol and primitive, and the environment census does not catch a row silently re-pointed from one occurrence to the other.
 
 Never commit a degraded artifact; pin or fix a nondeterministic input instead. Other checks when relevant: `pnpm check:duplication`, `pnpm validate:findings <file>`, `pnpm exec tsx src/cli/validate-conservation.ts`, `pnpm exec tsx src/cli/validate-calibration.ts`. If a failure is proven to pre-exist on `main`, report the evidence and do not hide it; otherwise fix and re-run before pushing.
 

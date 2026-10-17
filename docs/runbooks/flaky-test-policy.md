@@ -92,6 +92,17 @@ A few classes of flake show up over and over:
 When quarantining, note which class the flake belongs to in the issue —
 helps the next engineer see patterns across the repo.
 
+## Child processes: CPU progress and process groups
+
+Anchoring a timing window to the child's first byte (not `spawn()`) is necessary but not always
+enough. When the child is CPU-bound and its own event loop is blocked, a wall-clock window after
+readiness still measures host load, not the child. Bound such children by CPU progress instead of
+wall time (see `cpuProgress` in `src/cli/dry-run-registry-input-cli.test.ts`, GitLab #1395).
+
+On macOS, `kill(-pgid)` answers EPERM (not ESRCH) while a process group's only members are
+zombies. Signal groups the test owns through `src/process-group-signal.ts` rather than calling
+`process.kill(-pgid, …)` directly (GitLab #1389).
+
 ## What this policy is NOT
 
 - It is NOT permission to ignore real regressions disguised as "flaky."

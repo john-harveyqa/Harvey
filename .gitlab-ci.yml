@@ -144,10 +144,10 @@ policy:disclosure-and-conditional-scans:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      pnpm exec tsx src/cli/validate-disclosure-venue.ts --list
-      ci/gitlab/expect-failure.sh "disclosure venue seeded violation" pnpm exec tsx src/cli/validate-disclosure-venue.ts --seed-violation
-      pnpm exec tsx src/cli/validate-conditional-scan.ts --list
-      ci/gitlab/expect-failure.sh "conditional scan seeded omission" pnpm exec tsx src/cli/validate-conditional-scan.ts --seed-omission
+      tools/harvey-tsx src/cli/validate-disclosure-venue.ts --list
+      ci/gitlab/expect-failure.sh "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation
+      tools/harvey-tsx src/cli/validate-conditional-scan.ts --list
+      ci/gitlab/expect-failure.sh "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission
       HARVEY_CI_SCRIPT
 
 security:semgrep-ast:
@@ -236,10 +236,10 @@ heavy:conservation:
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       source ci/gitlab/install-mechanical-binaries.sh
       source ci/gitlab/install-vitals.sh
-      pnpm exec tsx src/cli/validate-conservation.ts
+      tools/harvey-tsx src/cli/validate-conservation.ts
       HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts
-      ci/gitlab/expect-failure.sh "M7 seeded producer loss" pnpm exec tsx src/cli/validate-conservation.ts --seed-loss M7
-      ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" pnpm exec tsx src/cli/validate-conservation.ts --seed-unaccounted
+      ci/gitlab/expect-failure.sh "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7
+      ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted
       HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "conservation"'
@@ -252,8 +252,8 @@ heavy:dry-run-drift:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       source ci/gitlab/install-mechanical-binaries.sh
-      pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"
-      pnpm exec tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"
+      tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"
+      tools/harvey-tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"
       HARVEY_CI_SCRIPT
   artifacts:
     when: always
@@ -308,7 +308,7 @@ manual:supervised-declines-selftest:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      pnpm exec tsx src/cli/validate-supervised-declines.ts --selftest
+      tools/harvey-tsx src/cli/validate-supervised-declines.ts --selftest
       HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "supervised-declines-selftest"'

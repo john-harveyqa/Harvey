@@ -174,7 +174,7 @@ supabase start          # needs Docker
 supabase db reset       # applies migrations + seed.sql
 SUPABASE_DB_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres \
   pnpm detect-deeper
-pnpm exec tsx src/cli/scan.ts --supabase local
+tools/harvey-tsx src/cli/scan.ts --supabase local
 ```
 (Per issue #54, local-mode Supabase Advisor coverage is currently incomplete — the
 `rls_disabled_in_public` lint won't come back from this today; use hosted Management API access

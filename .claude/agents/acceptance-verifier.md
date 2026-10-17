@@ -56,7 +56,7 @@ Strict JSON only:
 ## Verdicts and what they mean
 
 - **met** — stays in the close-set.
-- **partial** — the issue does not close as done. Either it splits (remainder issue carrying the unmet criteria verbatim, original labelled `Failed`) or it stays open and `Failed`. Say which you recommend and why.
+- **partial** — the issue does not close as done. Either it splits (remainder issue carrying the unmet criteria) or it stays open. Say which you recommend and why. A remainder may restate a criterion as several finer ones, provided the split is EXHAUSTIVE and names the criterion it came from — splitting is allowed, shrinking is not.
 - **relayed** — legitimate ONLY for the unselected arm of an explicit `or`, or where a real answerable question with proposed wording is recorded on the issue. A manufactured relay is not.
 - **unmet** — drop it from the close-set; it stays open.
 

@@ -17973,7 +17973,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 72,
+        "line": 73,
         "path": ".claude/agents/sweep-executor.md"
       },
       "freshness": {
@@ -18195,7 +18195,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 71,
+        "line": 72,
         "path": ".codex/agents/sweep-executor.toml"
       },
       "freshness": {
@@ -43226,7 +43226,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 67,
+        "line": 69,
         "path": "CLAUDE.md"
       },
       "freshness": {
@@ -43263,7 +43263,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 21,
+        "line": 19,
         "path": "CLAUDE.md"
       },
       "freshness": {
@@ -43300,7 +43300,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 21,
+        "line": 19,
         "path": "CLAUDE.md"
       },
       "freshness": {
@@ -43337,7 +43337,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 111,
+        "line": 115,
         "path": "CLAUDE.md"
       },
       "freshness": {
@@ -43374,7 +43374,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 117,
+        "line": 71,
         "path": "CLAUDE.md"
       },
       "freshness": {
@@ -74455,7 +74455,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 16,
+        "line": 26,
         "path": "docs/runbooks/corpus-advisory-refresh.md"
       },
       "freshness": {
@@ -74825,7 +74825,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 135,
+        "line": 137,
         "path": "docs/runbooks/engagement-access.md"
       },
       "freshness": {
@@ -75047,7 +75047,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 106,
+        "line": 117,
         "path": "docs/runbooks/false-decline-audit.md"
       },
       "freshness": {
@@ -75380,7 +75380,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 26,
+        "line": 55,
         "path": "docs/runbooks/full-engagement-run.md"
       },
       "freshness": {
@@ -396676,8 +396676,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "d50503c44646a263db0e4d63e1e7bb179985e33d",
-    "commitPayload": "dHJlZSA1YTRkZmNkZDhmNmU5NmFjODcyYWU1OWJhOWM4NGI3ZWU4YzQyM2EyCnBhcmVudCAxOWEyZGE0NTYxZjI4NDg0ZmFjMjBmMjE5MGEwZDY5MWYyYmQ4NjYxCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU1NjU2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU1NjU2IC0wNDAwCgpyZWZzICMxMjg2OiBrZWVwIHRoZSBjYWxsZXItcmVzb2x1dGlvbiBjb21tZW50IG91dCBvZiB0aGUgY2xhaW0gdm9jYWJ1bGFyeQoKYHBucG0gdmVyaWZ5YCB3YXMgUkVEOiB0aGUgIzEzMTgvIzE2ODUgY2xhaW0gcmF0Y2hldCAoc3JjL3JlY29yZGVkLXJlYXNvbnMudGVzdC50cykKZm91bmQgYSBORVcgY2xhaW0tdm9jYWJ1bGFyeSBjb21tZW50IGF0IHNyYy9maXgvcHJvZHVjZS1wbGFuLnRzOjI1IGFnYWluc3QgYQpiYXNlbGluZSBvZiAwIGZvciB0aGF0IGZpbGUuCgpUaGUgbWF0Y2ggd2FzIGBjYW5ub3QgcGxhY2VgIOKAlCBJTVBPU1NJQklMSVRZX1ZPQ0FCVUxBUlkg4oCUIHNwZW50IG9uIGFuIG9yZGluYXJ5CnJ1bnRpbWUgYnJhbmNoIHJhdGhlciB0aGFuIG9uIGEgY2xhaW0gYWJvdXQgdGhlIHdvcmxkLiBUaGF0IGlzIHRoZSByZWdpc3RlcgpDTEFVREUubWQgcmVzZXJ2ZXM6ICJjYW5ub3QvaW1wb3NzaWJsZS9vdXQgb2YgcmVhY2giIGFyZSBjbGFpbXMgYWJvdXQgd2hhdCBpcwpwb3NzaWJsZSwgYW5kIGZvdXIgc3VjaCBjbGFpbXMgd2VyZSBmYWxzaWZpZWQgaW4gb25lIDIwMjYtMDcgc3dlZXAsIG9uZSBvZiB0aGVtCjI2IG1pbnV0ZXMgbGF0ZXIuIEEgc3BlY2lmaWVyIHRoZSByZXNvbHZlciBkb2VzIG5vdCBwbGFjZSBpcyBhIGNvZGUgcGF0aCwgbm90IGEKZm9yZWNsb3NlZCBvbmUuCgpSZXdvcmRlZCByYXRoZXIgdGhhbiBhZGRlZCB0byB0aGUgYmFzZWxpbmUuIFRoZSByYXRjaGV0IG9ubHkgc2hyaW5rcywgYW5kIGEgcm93CmFkZGVkIHRocm91Z2ggLS11cGRhdGUtYmFzZWxpbmUgaGFzIHRvIGJlIGRpc2Nsb3NlZCBmb3IgYSBodW1hbiB0byByZWFkOyB0aGUKaG9uZXN0IGZpeCBoZXJlIGlzIHRoZSB3b3JkaW5nLCB3aGljaCBpcyBhbHNvIHRoZSBvbmUgIzEzNjIncyBiYXRjaCBjaG9zZSBmb3IgdGhlCnNhbWUgZ2F0ZSAoZGNhN2JiMmEsIDhlNzlhYmE1KS4KCk1FQVNVUkVEOiBzcmMvcmVjb3JkZWQtcmVhc29ucy50ZXN0LnRzIDE3Ny8xNzcgYWZ0ZXIgdGhlIHJld29yZGluZy4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
+    "commit": "f1ee7b1ca371d195054c9bf49d0d035834e152c4",
+    "commitPayload": "dHJlZSAxNDhkNTNjNmIwYjYzYmQ2ZmU3MmUxOWJhZGUzZTNhOWI1OGRjNjhjCnBhcmVudCBlZmFlMDEyZGNiMTYyMjE0ZTE5ZGYzNmQ1NmZiYmNjMmUwZWQ1MjhiCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjUyODA1IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU4OTE1IC0wNDAwCgpjaG9yZTogcmVnZW5lcmF0ZSB0aGUgY2Vuc3VzIGFmdGVyIHRoZSBpbnN0cnVjdGlvbi1maWxlIHVwZGF0ZXMKCkdlbmVyYXRlZCBhcnRpZmFjdCwgcmVnZW5lcmF0ZWQgYWZ0ZXIgdGhlIGNvbW1pdCBpdCBkZXNjcmliZXMuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxNUdIUHB2OTZKN1NaVmtNR0dnVkhaaAo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -396686,13 +396686,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "8256e4ac2b4efb0a012fb5cc8a804484bfb40bde",
+        "gitOid": "0f29c5c8f37e264f8ac2f89f9d30f5b061edca06",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "e7c4dae1a728e4dcdfa1977a0f69e0d0ef9d821c72b3d2948453446bdb4114b1",
-    "tree": "5a4dfcdd8f6e96ac872ae59ba9c84b7ee8c423a2"
+    "populationSha256": "df62b9c2ede5e05662cc2764d4b7df0a8b2cbb87fee5bae2547f814109a43cd9",
+    "tree": "148d53c6b0b63bd6fe72e19bade3e3a9b58dc68c"
   },
   "venues": [
     {
@@ -396726,11 +396726,11 @@
       "sha256": "46d2f43956eb6d207739c268e06fe7100e3a98aaf2ec03467f663aef8187271c"
     },
     {
-      "bytes": 4987,
+      "bytes": 5110,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "c855a91cea003dfe87f5b26aa623bba8cccc8229",
+      "gitOid": "f78ab7d1adc5f8037509e6a6e58a53b6027dca07",
       "id": ".claude/agents/acceptance-verifier.md",
       "kind": "document",
       "literalCount": 0,
@@ -396738,14 +396738,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".claude/agents/acceptance-verifier.md",
       "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
-      "sha256": "3da4d5db8c9218d7396394944ceb698d8fbc4fb568e0cd4553fd3c9f4f0b5e6c"
+      "sha256": "e0eb0315fe0fdc1db5ed49ad7eaaf5fe3bce3a6ba8fcde08dcf53ea336ce7cbb"
     },
     {
-      "bytes": 9648,
+      "bytes": 10121,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "f86ff9b22fc041b80d4e0edbf8e747d415110d3f",
+      "gitOid": "838d2149ef3b447b21fe9f4e54119a0732bd8416",
       "id": ".claude/agents/sweep-executor.md",
       "kind": "document",
       "literalCount": 0,
@@ -396753,7 +396753,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".claude/agents/sweep-executor.md",
       "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
-      "sha256": "560d25ddf069d4161ba55148492e5ccee47bf73a4b81aa0b23288ad37905bade"
+      "sha256": "1c42afa2b2d33e2a5250dee91eb0a5d925cbb660d4cca94222e3a1bdfaf615ca"
     },
     {
       "bytes": 42,
@@ -396771,11 +396771,11 @@
       "sha256": "72dbab18d337a304c7fe1758aa85620e715fd6e158b921c37c1e1eb968f1680d"
     },
     {
-      "bytes": 4952,
+      "bytes": 5075,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "78aaac084904aafa040a61dfd8f51f8d6a5bb2cf",
+      "gitOid": "f808114c2400d03808d82c5b991272a009e90bc7",
       "id": ".codex/agents/acceptance-verifier.toml",
       "kind": "document",
       "literalCount": 0,
@@ -396783,14 +396783,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".codex/agents/acceptance-verifier.toml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "1e430b461304b49b43322352350f01c3d090d392954e35c44e0077ff74c11b9e"
+      "sha256": "a79c6a0cd233bcc15e49933f4c2ea2c839c918bb843e9ac8c83dda0e22c6bdbd"
     },
     {
-      "bytes": 9802,
+      "bytes": 10275,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "b431ddfc8a28145cb3e2192f856372275b062396",
+      "gitOid": "6fbb8a40f5d9b992b8a6022edb4f4e935e77bfa1",
       "id": ".codex/agents/sweep-executor.toml",
       "kind": "document",
       "literalCount": 0,
@@ -396798,7 +396798,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".codex/agents/sweep-executor.toml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "2fa1485f5582c4487187aa836bbebf17b4345e544a8e594aaef7b659b9f219c2"
+      "sha256": "8fc7cd1f15ef64dc01c68f43876d42b11b8a3f9870fbfccfa5cac730e8c84db4"
     },
     {
       "bytes": 511,
@@ -397356,11 +397356,11 @@
       "sha256": "103061952b00a8f1263881a2770dd30ae397955176ba9443c8f3d9f53c37bbfd"
     },
     {
-      "bytes": 11912,
+      "bytes": 11942,
       "disposition": "conservative-candidate",
       "format": "yaml",
       "gitMode": "100644",
-      "gitOid": "7fbd40ca944dae5f1d524d9213641ed6a016e42e",
+      "gitOid": "d2a5b338558f842d1e3297552b421abc206f0e30",
       "id": ".gitlab-ci.yml",
       "kind": "structured-data",
       "literalCount": 0,
@@ -397368,7 +397368,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".gitlab-ci.yml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "f28ef6d40e397fd37498120fc57635dcde85d2d9e3a64df9dc762d0bba0956f7"
+      "sha256": "cefbe5a8e53bbfd157fded708c3fb56919473b50792c0f8f94285f0965885369"
     },
     {
       "bytes": 730,
@@ -397446,11 +397446,11 @@
       "sha256": "1fa65a9be5c1582afddd23ae527eaf75c6c2254187032f7db38ba4440dd56459"
     },
     {
-      "bytes": 16173,
+      "bytes": 18587,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "2b488e4c0308a1762121112afaf91201c4ec4d87",
+      "gitOid": "87b4f6cc36fb1efa85d58f610897e5285f7b9bd7",
       "id": "CLAUDE.md",
       "kind": "document",
       "literalCount": 0,
@@ -397458,7 +397458,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "CLAUDE.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "6067bd714a6dad9ed346c105c4ac95ea7284cb264121f83553158a7b76159bd1"
+      "sha256": "b41ae764610e99ff34563dfb4c5a011bc8d00a0e80f6598286b1110bf2a1930a"
     },
     {
       "bytes": 1698,
@@ -398121,19 +398121,19 @@
       "sha256": "f903f2070a65a02602698e60eb27298261b14d6b07c5d6dd74b5fc557723c80d"
     },
     {
-      "bytes": 14228,
+      "bytes": 14258,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "b6d9380b077389a0fc8f734efc196b09d95abfeb",
+      "gitOid": "503a99df9aec9b77238ec0569304de6776538222",
       "id": "ci/gitlab/validate-migration.mjs",
       "kind": "source",
       "literalCount": 215,
-      "literalSha256": "0d97031df60c18a8dd3efc9955449591acb709be47a675756d6f25f9a2073180",
+      "literalSha256": "e5fad333868c43bebf645251c3d75f282476ca9a272e2a564cb0aee5f8aaa96c",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/validate-migration.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "36b377ae95ce6ebfa33ea2a3f5dd1e21cdc98591feaa9455fe52bfb4cdb6fdb1"
+      "sha256": "5b72e8a3f8a302048bfb1da206f2223ff9f01b3ec115f36b91a3d843f3225ac7"
     },
     {
       "bytes": 15067,
@@ -400266,11 +400266,11 @@
       "sha256": "6c169c3db6e59fff2c2e938effc3ee647f13ec182ba3bc292b3843035f1d3474"
     },
     {
-      "bytes": 2122,
+      "bytes": 2125,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "15968752641ab3b6756f5fe93cdd6653a523cf11",
+      "gitOid": "03556a813c212099c2faba5721f8ad2f4a723fa5",
       "id": "docs/runbooks/corpus-advisory-refresh.md",
       "kind": "document",
       "literalCount": 0,
@@ -400278,14 +400278,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/corpus-advisory-refresh.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4cd032c81b9a16f21f72c296e0258d12843f2f8acae1e15c89ed7d5713e68c28"
+      "sha256": "f27ad4153b20d06fbfbc41a332068c4d3d84193a13e833c5843a5c0153229f68"
     },
     {
-      "bytes": 46735,
+      "bytes": 46738,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "38b736ac29434aa53e8bef5bbff86c5ca788e47e",
+      "gitOid": "a2b040b796e1ec243fe4fcfc7311ec8f720a9f4d",
       "id": "docs/runbooks/dry-run-calibration.md",
       "kind": "document",
       "literalCount": 0,
@@ -400293,14 +400293,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/dry-run-calibration.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "924b6045aa0c6e6185c3842923ebcf47e34a1b7144d2d1cd741891c2baadb5ec"
+      "sha256": "a3bba3709430c50d2ebadf55e22cb2c814c54157d10e2eefddc77c2c907798a7"
     },
     {
-      "bytes": 13295,
+      "bytes": 13318,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "9a2bc94a3d33e54ecb26b2f0b220db8552eb9238",
+      "gitOid": "344d45cc1f8ddf700c389f39c0fd57b17042f3af",
       "id": "docs/runbooks/engagement-access.md",
       "kind": "document",
       "literalCount": 0,
@@ -400308,7 +400308,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/engagement-access.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "0ad00198bdb9afbcaa082369abadf5a7c985b8089974d773306bb1e478a26a75"
+      "sha256": "27e8f75b7efa003ec08a5e7c062bc208a6cd72f49d3ed590547e55945a1387d2"
     },
     {
       "bytes": 4696,
@@ -400326,11 +400326,11 @@
       "sha256": "a181b603715dce16e62cb1f30a70de55cc917a4e6fadc5495aaeeac2d553e09e"
     },
     {
-      "bytes": 7594,
+      "bytes": 8633,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "400c41571841cdc2dc21871bdc130b722592b48d",
+      "gitOid": "62c72adfd06bee47680bb59d2cee21942174baf2",
       "id": "docs/runbooks/false-decline-audit.md",
       "kind": "document",
       "literalCount": 0,
@@ -400338,14 +400338,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/false-decline-audit.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "17edab3227e60ae84fda10c3d4187551cc3cfa86b0ff92d76bd20e3d66890ea2"
+      "sha256": "e96bbd3e9ff85bf53376cc60612e1cb44f9b7913b93c49e7d68b9074ded351e4"
     },
     {
-      "bytes": 4580,
+      "bytes": 5257,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "2ec92c69bd042ae1f49bdac555eb3a0e8d8c6d79",
+      "gitOid": "774b745fce07449d027d8b388cd409542eede358",
       "id": "docs/runbooks/flaky-test-policy.md",
       "kind": "document",
       "literalCount": 0,
@@ -400353,14 +400353,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/flaky-test-policy.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "1cb5b93b779a6b2fbd7767c17bbc5ce0d7a8b2a3387f16cfa2d2a7ddd7a5fb0b"
+      "sha256": "612a6012d6f4242a803c061e5290f45f17e553819840330618c7761d7fad0977"
     },
     {
-      "bytes": 30327,
+      "bytes": 30360,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "f4591a6f1c86277553fefcb9fc558d811618aa38",
+      "gitOid": "0be5acdd0ee17b4897ef92edabd1b4faa3cfd6ef",
       "id": "docs/runbooks/full-engagement-run.md",
       "kind": "document",
       "literalCount": 0,
@@ -400368,7 +400368,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/full-engagement-run.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "1ab859be12e0920ede918ef50a125d10f34f248a4735b650003e561f4dd2ed5e"
+      "sha256": "9fd41e96b091037a4b9105e2bf86c053f00a51b1234556fef7b77c925f67f511"
     },
     {
       "bytes": 29594,
@@ -400386,11 +400386,11 @@
       "sha256": "8c03a14c8de71923c4d19f2f4af04c92eb8db7e87edef2227087b7a4afc41053"
     },
     {
-      "bytes": 17081,
+      "bytes": 17099,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "ff51cc831eada29aae1ce6167bee0d697b5a34a6",
+      "gitOid": "fd5c2aa25f85670190967cc93762a5e2af546f27",
       "id": "docs/runbooks/m2-pentest-ops.md",
       "kind": "document",
       "literalCount": 0,
@@ -400398,7 +400398,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/m2-pentest-ops.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "320df064e443dcd285f73122d3a6aeebc71412c0e3ac55c8f7ae775290a395f3"
+      "sha256": "18b80fce2cdac31d0a91801d6ad934b5c5ed6ff62536cc1325e2e2a2e6a1bac1"
     },
     {
       "bytes": 3239,
