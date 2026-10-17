@@ -366,7 +366,12 @@ console.log(
     ? "  parity exemptions (#1454) not folded in — --root narrowed this run to a caller-chosen surface. Run without --root to hold them."
     : `  including ${exemptionReasons.length} parity exemption(s) held as data in src/scan/calibration.ts, outside the file walk's reach (#1454)`,
 );
-if (process.argv.includes("--issues")) console.log(`  including ${issueReasons.length} recorded in ${issues.length} open-issue bodies/comments (closed issues out of scope by decision, #1246)`);
+if (process.argv.includes("--issues"))
+  console.log(`  including ${issueReasons.length} recorded in ${issues.length} open-issue bodies/comments (closed issues out of scope by decision, #1246)`);
+else
+  console.log(
+    "  NOT READ: the open-issue surface — 0 open-issue bodies/comments were folded into this run. A reason recorded only in an issue is ungated here. --issues reads that surface through `gh`, which answers 403 for this account since the GitLab migration, so the surface is unreachable on this host rather than merely unread (#1246, #1422).",
+  );
 
 if (process.argv.includes("--list")) {
   for (const r of reasons) console.log(`  ${r.file}:${r.line}  [${r.fields.KIND ?? "?"}] ${r.fields.REASON?.slice(0, 100) ?? ""}`);
