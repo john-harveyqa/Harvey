@@ -1,5 +1,13 @@
 # CI gate liveness — a job that died must not read like a job that found nothing
 
+> **The dispatch commands below are GitHub-era and inoperative.** This document's drills were run
+> through GitHub Actions (`gh workflow run …`, `gh api repos/jharvieux/Harvey/actions/jobs/<job>`).
+> The `jharvieux` account is suspended, so those answer HTTP 403, and the workflows themselves are
+> recorded `blocked` in `ci/gitlab/migration-map.json`. The gate-liveness *argument* — that a job
+> which skips its scoring step is green having measured nothing, so the guard is the only thing that
+> can redden it — still holds and is the reason to port the drills rather than drop them. Run and job
+> identities quoted below are GitHub ids, kept as the record of what was measured (#1420).
+
 ## The incident
 
 `corpus-drift` on `main` failed for days at **setup**: #1509's poisoned pipx cache meant `semgrep`

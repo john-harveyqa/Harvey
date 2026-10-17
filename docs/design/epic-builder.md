@@ -161,7 +161,7 @@ dependsOn: [01-export-endpoint]
 published:                     # written ONLY by the publish step
   adapter: github
   ref: "jharvieux/Harvey#42"
-  url: https://github.com/jharvieux/Harvey/issues/42
+  url: https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/32
   contentHash: "sha256:9f2c…"
 ---
 ```
@@ -383,7 +383,7 @@ Result: `pnpm epic publish <slug>` is safe to run any number of times; it only e
   02  Permission filtering              story    M    jharvieux/Harvey#43      linked ✓
   03  UI trigger                        story    S    jharvieux/Harvey#44      linked ✓
 
-  Epic: https://github.com/jharvieux/Harvey/issues/41
+  Epic: https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/3
 ```
 
 The same table is written to `summary.md` in the workspace.

@@ -53,6 +53,11 @@ The diff is run through the EXISTING pieces, unchanged:
   worktree, so the fixed source both clears the apply gate and answers "does the detector still fire".
 - `computeGreen` (`src/fix/verify.ts`) — decides green: an unrun detector or a still-firing detector
   is NOT green (fail loud), and no caller can assert green.
+> **`src/fix/transport.ts` is GitHub-bound and inoperative.** It shells out to `gh` at three call
+> sites against the suspended `jharvieux` account, so the delivery step described below answers
+> HTTP 403 today. The description is kept as an accurate account of the code; porting the
+> transport is tracked in #1423.
+
 - `deliverFix` (`src/fix/transport.ts`) — reached only on green; opens a **draft** PR (`gh pr create
   --draft`), nothing more.
 

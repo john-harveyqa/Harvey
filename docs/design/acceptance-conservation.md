@@ -538,14 +538,15 @@ object to. Step 2 runs the check with `--act`.
 not a new `REASON:` block. The proof chain distinguishes the sidebar lookup, manual dispatch and
 event delivery:
 
-- **2026-07-28 — sidebar lookup:** [issue #1384](https://github.com/jharvieux/Harvey/issues/1384)
-  and [PR #1386](https://github.com/jharvieux/Harvey/pull/1386) establish that a Development-sidebar
+- **2026-07-28 — sidebar lookup:** [issue #1384](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/823)
+  and GitHub PR #1386 (unlinked: pull requests did not migrate — the local archive holds 0 PR
+  captures and the GitHub host answers 403) establish that a Development-sidebar
   link populates the closing-reference field without a closing keyword. The issue's gate comments
   record the linked PR being read; its disposition records the probe's result.
 - **2026-07-31 — live repeat-failure action:** the `workflow_dispatch`
   [run 30674282482](https://github.com/jharvieux/Harvey/actions/runs/30674282482) exited 1 at the
   acceptance step, logged `RE-OPENED — the one terminal state of a failed close (#1696)` for #1348,
-  and passed the liveness assertion. [#1750](https://github.com/jharvieux/Harvey/issues/1750)
+  and passed the liveness assertion. [#1053](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/1053)
   records the post-run issue state and label. This proves the dispatched action path, not the
   `issues` event transport.
 - **2026-07-31 — scoring receipts:** the successful `workflow_dispatch`
