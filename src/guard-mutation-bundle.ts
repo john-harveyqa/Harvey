@@ -110,7 +110,10 @@ export function buildGuardShardManifest(configValue: unknown, identity: Omit<Gua
   assert(typeof object(config.jsonReporter, "jsonReporter").fileName === "string", "guard config must name its JSON report");
   assert(config.testRunner === "vitest" && config.coverageAnalysis === "perTest" && config.inPlace === true, "guard shards require the configured in-place per-test Vitest runner");
   assert(config.dryRunOnly !== true && config.incremental !== true, "scored guard shards cannot reuse incremental or dry-run-only populations");
-  const supported = ["$schema", "_comment", "inPlace", "packageManager", "testRunner", "reporters", "jsonReporter", "coverageAnalysis", "mutate", "vitest", "timeoutMS", "concurrency", "thresholds", "plugins", "dryRunOnly", "incremental"];
+  // #1236: Stryker's default disableTypeChecks writes a header into every unmutated source in place,
+  // shifting the lines any source-walking guard reads.
+  assert(config.disableTypeChecks === false, "guard shards must not let Stryker rewrite unmutated sources (disableTypeChecks: false)");
+  const supported = ["$schema", "_comment", "inPlace", "packageManager", "testRunner", "reporters", "jsonReporter", "coverageAnalysis", "mutate", "vitest", "timeoutMS", "concurrency", "thresholds", "plugins", "dryRunOnly", "incremental", "disableTypeChecks"];
   assert(Object.keys(config).every((key) => supported.includes(key)), "guard config contains an unaudited execution/output option");
   assert(Array.isArray(config.reporters) && config.reporters.includes("json") && config.reporters.every((reporter) => ["json", "clear-text", "progress"].includes(String(reporter))), "guard shards require only local JSON/text reporters");
   same(config.vitest, { configFile: "vitest.config.ts" }, "guard shards require the committed Vitest configuration");

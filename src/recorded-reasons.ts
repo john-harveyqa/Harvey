@@ -116,7 +116,10 @@ export function parseRecordedReasons(text: string, file: string, fenced = file.e
     const key = match[1] ?? "";
     const value = (match[2] ?? "").trim();
     if (key === "REASON") {
-      open = { file, line: i + 1, endLine: i + 1, fields: { REASON: value }, parseErrors: [] };
+      // A computed key, because this file is input to its own walk (#1236): a reprint that puts a
+      // literal `REASON: value` property on its own line — Stryker's instrumenter does — reads as a
+      // malformed reason block.
+      open = { file, line: i + 1, endLine: i + 1, fields: { [key]: value }, parseErrors: [] };
       out.push(open);
       return;
     }

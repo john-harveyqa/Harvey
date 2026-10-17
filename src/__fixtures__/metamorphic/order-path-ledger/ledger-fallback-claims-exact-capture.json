@@ -1,0 +1,81 @@
+{
+  "issue": "#1155",
+  "defect": "conservationLedger/baselineLedger matched occurrences one at a time in encounter order; a content-only fallback let an earlier row claim a later row's exact capture, so the delivered finding was reported lost",
+  "foundBy": "metamorphic order control, src/metamorphic-order-ledger.test.ts (seeds 1155, 20261016, 7); minimized by hand to the two rows whose reported identity changes under reversal",
+  "replay": "pnpm exec vitest run src/metamorphic-order-ledger.test.ts -t minimized",
+  "produced": [
+    {
+      "id": "P1",
+      "title": "t",
+      "severity": "Medium",
+      "confidence": "Confirmed",
+      "category": "c",
+      "taxonomy": "M9 — x",
+      "location": "shared.ts:9",
+      "status": "Open",
+      "evidence": "e",
+      "impact": "i",
+      "fix": "f",
+      "value": 3,
+      "ease": 3,
+      "safety": 3,
+      "origin": {
+        "contentKey": "e735d3dd6f604aeef966485b4ff3ace5b17e7cee68e25f747642273f985b983d",
+        "occurrenceKey": "e735d3dd6f604aeef966485b4ff3ace5b17e7cee68e25f747642273f985b983d:1",
+        "producerId": "producer-1"
+      }
+    },
+    {
+      "id": "P2",
+      "title": "t",
+      "severity": "Medium",
+      "confidence": "Confirmed",
+      "category": "c",
+      "taxonomy": "M9 — x",
+      "location": "shared.ts:9",
+      "status": "Open",
+      "evidence": "e",
+      "impact": "i",
+      "fix": "f",
+      "value": 3,
+      "ease": 3,
+      "safety": 3,
+      "origin": {
+        "contentKey": "e735d3dd6f604aeef966485b4ff3ace5b17e7cee68e25f747642273f985b983d",
+        "occurrenceKey": "e735d3dd6f604aeef966485b4ff3ace5b17e7cee68e25f747642273f985b983d:1",
+        "producerId": "producer-2"
+      }
+    }
+  ],
+  "delivered": [
+    {
+      "id": "P2",
+      "title": "t",
+      "severity": "Medium",
+      "confidence": "Confirmed",
+      "category": "c",
+      "taxonomy": "M9 — x",
+      "location": "shared.ts:9",
+      "status": "Open",
+      "evidence": "e",
+      "impact": "i",
+      "fix": "f",
+      "value": 3,
+      "ease": 3,
+      "safety": 3,
+      "origin": {
+        "contentKey": "e735d3dd6f604aeef966485b4ff3ace5b17e7cee68e25f747642273f985b983d",
+        "occurrenceKey": "e735d3dd6f604aeef966485b4ff3ace5b17e7cee68e25f747642273f985b983d:1",
+        "producerId": "producer-2"
+      }
+    }
+  ],
+  "expected": {
+    "unaccounted": [
+      "P1"
+    ],
+    "removed": [
+      "P1"
+    ]
+  }
+}

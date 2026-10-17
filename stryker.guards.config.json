@@ -12,9 +12,12 @@
     "Its fresh instrumented dry run must reproduce a concrete failure; success makes the exclusion stale.",
     "Generated dry-run mutants are recorded as exclusion evidence, never counted as scored mutants.",
     "The shard manifest retains this exact base configuration and every derived effective configuration.",
-    "Historical baseline receipts keep their original configuration digests; a new run never rewrites them."
+    "Historical baseline receipts keep their original configuration digests; a new run never rewrites them.",
+    "disableTypeChecks is false (#1236): its default writes `// @ts-nocheck` atop every src/**/*.ts in place, so a guard that",
+    "reads repository files as data (recorded-reasons' source walk) saw every line shifted by one. Vitest never type-checks."
   ],
   "inPlace": true,
+  "disableTypeChecks": false,
   "packageManager": "pnpm",
   "testRunner": "vitest",
   "reporters": [
