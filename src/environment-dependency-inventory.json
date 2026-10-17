@@ -50276,7 +50276,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 13,
+        "line": 32,
         "path": "ci/gitlab/bootstrap-runtime.sh"
       },
       "freshness": {
@@ -393556,8 +393556,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "438cf50a81887b3ca4e17477a2b4f87157737a7d",
-    "commitPayload": "dHJlZSBkNTI3Zjg0NjE5YmU3ZGM1NWNhNmVlNmU1MTM2MTA3YjYzNjdkZDQxCnBhcmVudCBjNjk3NDM5ZTdjNzk5MWI0ZGY3ZDRkZjg4ZjZlOGJjNjg3NjA1ZTA5CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTE1MzU0IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMTU4ODQ5IC0wNDAwCgpSZWJpbmQgc3Bhd24gcG9saWN5IGZvciB0aGUgcmVkYWN0ZWQgc3R1Yi1jaGVjayBzdGRlcnIgdGFpbCAocmVmcyAjMTM1NykKClRoZSBydW5TdWl0ZSByb3cncyByZWFzb24gYW5kIGV2aWRlbmNlIG5vdyBjb3ZlciB0aGUgb3V0cHV0IHBhdGg6IHRoZQpjaGlsZCdzIHN0ZGVyciB0YWlsIHJlYWNoZXMgdGhlIGNsaWVudCBkZWxpdmVyYWJsZSBvbmx5IGFmdGVyCnNhZmVOYXRpdmVEaWFnbm9zdGljIC0+IHJlZGFjdFNlY3JldHMsIGFuZCBzcmMvc2VjcmV0LXJlZGFjdC50cyBqb2lucyBpdHMKaW5wdXRzLiBGaXZlIHNpYmxpbmcgc3JjL2NsaS9tdXRhdGlvbi1zY2FuLnRzIHJvd3MgYXJlIHJlYm91bmQgZm9yIHRoZQpoZWxwZXIgbW92ZTsgbm8gY2FsbCBrZXksIGFyZ3Ygb3JpZ2luIG9yIGRpc3Bvc2l0aW9uIGNoYW5nZWQuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNS41IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE4WndzSzN6MW9EUmRTUkZHUVVYUlZXCg==",
+    "commit": "23015147ce1e9f75ae2e0caf5a8912ce8b7bf8ba",
+    "commitPayload": "dHJlZSAyNzdjOTBiYTdmNjM5OWYwMGExNDdiN2VmMzgzMWY2OGZjY2E0MDc5CnBhcmVudCBhYzdhNjM5ODQ2NDY1OTRiMWE1Y2RiNWM1MjM0M2VjZTNiNDYzNjQ0CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjEyNDM5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjEyNDM5IC0wNDAwCgpQaW4gQ0kgcnVudGltZSBwYWNrYWdlcyBieSByZXZpZXdlZCBiYXNlLCBub3QgZnVsbCB2ZXJzaW9uCgpFdmVyeSBIYXJ2ZXkgcGlwZWxpbmUgaGFzIGJlZW4gZmFpbGluZyBhdCBpbWFnZSBib290c3RyYXAgc2luY2UgRGViaWFuCnB1Ymxpc2hlZCBqcSAxLjYtMi4xK2RlYjEydTMgdG8gYm9va3dvcm0tc2VjdXJpdHkgb3Zlcm5pZ2h0LiBUaGUgc2NyaXB0CnBpbm5lZCAxLjYtMi4xK2RlYjEydTIgZXhhY3RseSwgc28gYXB0IGhhZCB0byBwdWxsIGxpYmpxMT1kZWIxMnUyIHdoaWxlCmRlYjEydTMgd2FzIHRvIGJlIGluc3RhbGxlZDogImhlbGQgYnJva2VuIHBhY2thZ2VzIiwgZXhpdCAxMDAsIGV2ZXJ5IGpvYgpkZWFkIGluIHNldHVwLiBMYXN0IGdyZWVuIGNpOm1pZ3JhdGlvbi1jb250cmFjdCBvbiBtYWluIHdhcwoyMDI2LTEwLTE2VDIwOjA3WjsgZmlyc3QgcmVkIDIwMjYtMTAtMTdUMDM6NDBaLgoKVGhlIHN3ZWVwIGxlZGdlciByZWNvcmRlZCB0aGlzIGFzICJtaXJyb3Igc2tldyAuLi4gcmV0cnkgZmFpbGVkIGpvYnMKdW50aWwgbWlycm9yIHN5bmNzIi4gVGhhdCB3YXMgQVNTVU1FRCwgYW5kIGl0IGlzIGZhbHNlOiBvbmUgYXB0IGluZGV4CnB1Ymxpc2hlcyBib3RoIHZlcnNpb25zLCB3aXRoIGRlYjEydTMgdGhlIGNhbmRpZGF0ZS4gUmV0cnlpbmcgY291bGQKbmV2ZXIgaGF2ZSBjbGVhcmVkIGl0LgoKVGhlIHBpbiBleGlzdHMgdG8gZmFpbCBsb3VkIHdoZW4gdGhlIHJldmlld2VkIGltYWdlIGxvc2VzIGEgY2FwYWJpbGl0eSwKbm90IHRvIGZyZWV6ZSBhIHNlY3VyaXR5IHBhdGNoIGxldmVsLiBTbyBwaW4gdGhlIEJBU0UgYW5kIGFjY2VwdCBhbnkKc3VmZml4IHdpdGhpbiBpdC4gQSBiYXNlIHRoYXQgTU9WRVMgaXMgYSByZWFsIGNhcGFiaWxpdHkgY2hhbmdlIGFuZApzdGlsbCBmYWlscyBsb3VkLgoKRXhlcmNpc2VkIGluIGJvdGggZGlyZWN0aW9ucyBpbiBub2RlOjI0LjE5LjAtYm9va3dvcm0sIG5vdCBqdXN0IHRoZQpwYXNzaW5nIG9uZToKICBhcyBjb21taXR0ZWQgICAgICAtPiBleGl0IDAsIGpxPTEuNi0yLjErZGViMTJ1MywgcnVudGltZS1yZWFkeSBiYW5uZXIKICBqcV9iYXNlPTEuNy05ICAgICAtPiBleGl0IDEsICJSZXZpZXdlZCBqcSBiYXNlIGlzIDEuNy05IGJ1dCBhcHQgb2ZmZXJzCiAgICAgICAgICAgICAgICAgICAgICAgMS42LTIuMStkZWIxMnUzIgpSYXcgY2FwdHVyZTogfi8uY2FjaGUvY2xhdWRlLXJhdy1sb2dzL0hhcnZleS8yMDI2LTEwLTE3LWJvb3RzdHJhcC1ndWFyZC1ib3RoLWRpcmVjdGlvbnMubG9nCgpweXRob24zLXZlbnYgZ2V0cyB0aGUgc2FtZSB0cmVhdG1lbnQ7IGl0IGhhcyBubyBzZWN1cml0eSB1cGRhdGUgdG9kYXkKYnV0IGNhcnJpZXMgdGhlIGlkZW50aWNhbCBleHBvc3VyZS4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -393566,13 +393566,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "9916c501355f13d9fc385fa6d24ac43e0ec2f4bc",
+        "gitOid": "d050a56699e059d084a0056ae574861c49b74ac9",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "e3da8941fbe530dd4d10a101d0067ad46dbc99d45ede83c426f5a2a5d3462bb0",
-    "tree": "d527f84619be7dc55ca6ee6e5136107b6367dd41"
+    "populationSha256": "30bcf3a3e5f95362e0a0dea2d148bfda6efb10a93146d0e1857d023784b84cde",
+    "tree": "277c90ba7f6399f00a147b7ef3831f68fcca4079"
   },
   "venues": [
     {
@@ -394806,11 +394806,11 @@
       "sha256": "2d91a524a80e26a307ed1e92fb5149bc1179aa9f238f079759e1cd291443b1b0"
     },
     {
-      "bytes": 1608,
+      "bytes": 2483,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100755",
-      "gitOid": "d9b110b1a3ea998dca1df243589afebc71f12a0d",
+      "gitOid": "675825e68bc60ad4d4c3e026c8cea68dde7ae87a",
       "id": "ci/gitlab/bootstrap-runtime.sh",
       "kind": "document",
       "literalCount": 0,
@@ -394818,7 +394818,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/bootstrap-runtime.sh",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "ec93fcecf0096b8b46a8ee682a469da105d030a57d9e0aeffc8adc23d309eb0d"
+      "sha256": "c5e3c81f722ab40a0f3ea235a81e8c2011e696d0dfa40da93e82de5e2de2447b"
     },
     {
       "bytes": 822,
