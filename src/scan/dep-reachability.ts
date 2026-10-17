@@ -41,12 +41,12 @@ const RANK: Record<ReachabilityStatus, number> = {
 
 const CAVEAT = "Import-level reachability only — it does not prove the vulnerable function is called. Ordering signal, not a verdict.";
 
-interface SourceFile {
+export interface SourceFile {
   path: string;
   text: string;
 }
 
-function loadScannableSources(root: string): SourceFile[] {
+export function loadScannableSources(root: string): SourceFile[] {
   const files: SourceFile[] = [];
   const walk = (dir: string): void => {
     for (const { name: entry, path: full, isDirectory } of readEntriesSafe(dir).entries) {

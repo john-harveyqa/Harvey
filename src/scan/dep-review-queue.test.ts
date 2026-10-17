@@ -1,0 +1,290 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { buildHtml } from "../../report-template/render.mjs";
+import { readRecursiveSafe } from "../fs-walk.js";
+import { assembleEngagementDocument } from "../audit-report.js";
+import type { Finding, ReportMeta } from "../findings.js";
+import { toSarif } from "../sarif.js";
+import { buildDependencyReviewQueue, devOnlyIdentities, sourceScope, type AdvisoryGroup } from "./dep-review-queue.js";
+import { checkKnownDependencyCVEs, parseOsvFindings, type OsvVulnerability } from "./dependencies.js";
+import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+
+// #1301: paired fixtures for the dependency review queue. Every CVE row is produced by the real
+// producers (parseOsvFindings / checkKnownDependencyCVEs), so the queue is tested against the row
+// text it actually has to read back, not a hand-shaped imitation.
+
+const osv = (name: string, id: string, fixed: string, aliases: string[] = []): OsvVulnerability => ({
+  id, aliases, summary: `${id} summary`, database_specific: { severity: "HIGH" },
+  affected: [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed }] }] }] as OsvVulnerability["affected"],
+  references: [{ type: "ADVISORY", url: `https://github.com/advisories/${id}` }],
+});
+
+function osvRows(): Finding[] {
+  return parseOsvFindings({
+    results: [{
+      source: { path: "package-lock.json" },
+      packages: [
+        // Production import/sink: request input reaches axios.get in the same function.
+        { package: { name: "axios", version: "1.7.0", ecosystem: "npm" }, vulnerabilities: [osv("axios", "GHSA-jr5f-v2jv-69x6", "1.8.2", ["CVE-2025-27152"])] },
+        // One advisory against two installed versions — must stay two instances in ONE group.
+        { package: { name: "braces", version: "2.3.2", ecosystem: "npm" }, vulnerabilities: [osv("braces", "GHSA-vfj7-8cjw-p6xm", "3.0.4")] },
+        { package: { name: "braces", version: "3.0.3", ecosystem: "npm" }, vulnerabilities: [osv("braces", "GHSA-vfj7-8cjw-p6xm", "3.0.4")] },
+        // Transitive, production graph, no first-party importer.
+        { package: { name: "fast-uri", version: "3.1.3", ecosystem: "npm" }, vulnerabilities: [osv("fast-uri", "GHSA-5jgf-p345-68v8", "3.1.4")] },
+      ],
+    }],
+  });
+}
+
+const LOCK = {
+  name: "fixture", lockfileVersion: 3,
+  packages: {
+    "": { name: "fixture", dependencies: { axios: "1.7.0", jsonwebtoken: "8.5.1" }, devDependencies: { micromatch: "4.0.0" } },
+    "node_modules/axios": { version: "1.7.0" },
+    "node_modules/jsonwebtoken": { version: "8.5.1" },
+    "node_modules/fast-uri": { version: "3.1.3" },
+    "node_modules/braces": { version: "3.0.3", dev: true },
+    "node_modules/micromatch/node_modules/braces": { version: "2.3.2", dev: true },
+  },
+};
+
+const FILES: Record<string, string> = {
+  "app/api/proxy/route.ts": `import axios from "axios";
+export async function GET(request: Request) {
+  const target = new URL(request.url).searchParams.get("u");
+  return axios.get(target!);
+}
+`,
+  // Ambiguous wrapper: jwt.verify is reached through a parameter; no caller is traced.
+  "lib/jwt.ts": `import jwt from "jsonwebtoken";
+export function check(token: string, key: string) {
+  return jwt.verify(token, key);
+}
+`,
+  "app/api/me/route.ts": `import { check } from "../../../lib/jwt";
+export async function GET(request: Request) {
+  return Response.json(check(request.headers.get("authorization") ?? "", "k"));
+}
+`,
+  // Dev-only braces, imported only from build tooling and a test.
+  "scripts/build-assets.ts": `import braces from "braces";\nbraces("{a,b}");\n`,
+  "src/glob.test.ts": `import braces from "braces";\nbraces("{x,y}");\n`,
+};
+
+let dir: string | undefined;
+afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); dir = undefined; });
+
+function target(lock: unknown = LOCK, files: Record<string, string> = FILES): string {
+  dir = mkdtempSync(join(tmpdir(), "harvey-dep-queue-"));
+  writeFileSync(join(dir, "package-lock.json"), JSON.stringify(lock));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+}
+
+function rows(): Finding[] {
+  const resolved = { versions: new Map([["jsonwebtoken", "8.5.1"]]), source: "package-lock.json" };
+  return [...osvRows(), ...checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" }, "package.json", resolved)];
+}
+
+function queue(root: string, findings = rows()): AdvisoryGroup[] {
+  const sources = readRecursiveSafe(root)
+    .filter((p) => /\.(ts|tsx|js)$/.test(p)).map((path) => ({ path, text: readFileSync(join(root, path), "utf8") }));
+  return buildDependencyReviewQueue(findings, sources, (path) => { try { return readFileSync(join(root, path), "utf8"); } catch { return undefined; } });
+}
+
+const group = (groups: AdvisoryGroup[], key: string) => groups.find((g) => g.advisories.includes(key))!;
+
+describe("#1301: dependency review queue", () => {
+  it("keeps every advisory/package instance and groups duplicates with their provenance", () => {
+    const input = rows();
+    const groups = queue(target(), input);
+    expect(groups.flatMap((g) => g.instances.map((i) => i.findingId)).sort()).toEqual(input.map((f) => f.id).sort());
+    const braces = group(groups, "GHSA-vfj7-8cjw-p6xm");
+    expect(braces.instances.map((i) => `${i.package}@${i.version}`).sort()).toEqual(["braces@2.3.2", "braces@3.0.3"]);
+    for (const i of braces.instances) {
+      expect(i.source).toBe("package-lock.json");
+      expect(i.advisoryDatabase).toContain("OSV via osv-scanner (https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)");
+      expect(i.fixedBoundaries).toEqual(["3.0.4"]);
+    }
+    expect(braces.instances.find((i) => i.version === "3.0.3")!.fixCompatibility).toContain("stays on the installed 3.x line");
+    expect(braces.instances.find((i) => i.version === "2.3.2")!.fixCompatibility).toContain("different major line");
+    // The OSV row (GHSA id, CVE alias) and nothing else: aliases join the group, ids stay listed.
+    expect(group(groups, "CVE-2025-27152").advisories).toEqual(["CVE-2025-27152", "GHSA-jr5f-v2jv-69x6"]);
+    const jwt = group(groups, "CVE-2022-23540");
+    expect(jwt.instances[0]!.advisoryDatabase).toContain("Harvey curated advisory table");
+    expect(jwt.instances[0]!.version).toBe("8.5.1");
+  });
+
+  it("production import/sink with request input is proven reachable; build and test are traced separately", () => {
+    const axios = group(queue(target()), "GHSA-jr5f-v2jv-69x6");
+    expect(axios.scopes.production).toMatchObject({ state: "proven-reachable", importers: ["app/api/proxy/route.ts"] });
+    expect(axios.scopes.production.reason).toContain("app/api/proxy/route.ts:4 calls `axios.get(target!)` with request-derived input in the trigger position (argument 1 or its url field)");
+    expect(axios.scopes.build.state).toBe("unresolved");
+    expect(axios.scopes.test.state).toBe("unresolved");
+  });
+
+  it("dev-only package is proven out of production scope while build/test importers stay unresolved", () => {
+    const braces = group(queue(target()), "GHSA-vfj7-8cjw-p6xm");
+    expect(braces.instances.every((i) => i.devOnly === true)).toBe(true);
+    expect(braces.scopes.production.state).toBe("proven-out-of-scope");
+    expect(braces.scopes.build).toMatchObject({ state: "unresolved", importers: ["scripts/build-assets.ts"] });
+    expect(braces.scopes.test).toMatchObject({ state: "unresolved", importers: ["src/glob.test.ts"] });
+  });
+
+  it("the ambiguous wrapper stays unresolved and names the callers as the missing evidence", () => {
+    const jwt = group(queue(target()), "CVE-2022-23540");
+    expect(jwt.scopes.production.state).toBe("unresolved");
+    expect(jwt.scopes.production.reason).toContain("lib/jwt.ts:3 calls `jwt.verify(token, key)` with a value taken from `check`'s parameter");
+    expect(jwt.scopes.production.missingEvidence).toBe("the callers of `check` in lib/jwt.ts and whether any passes request-derived input");
+    expect(jwt.scopes.production.test).toMatch(/caller of check/);
+  });
+
+  it("transitive presence is unresolved, never reachable, with the dependent chain as the missing evidence", () => {
+    const fastUri = group(queue(target()), "GHSA-5jgf-p345-68v8");
+    expect(fastUri.instances[0]!.devOnly).toBe(false);
+    expect(fastUri.scopes.production.state).toBe("unresolved");
+    expect(fastUri.scopes.production.reason).toContain("Transitive presence is not exploitation");
+    expect(fastUri.scopes.production.test).toContain("`npm ls fast-uri`");
+  });
+
+  // Inverses: each verdict flips when, and only when, its proof changes.
+  it("inverses: wrapper inlined with request input becomes reachable; dev flag removed makes braces unresolved", () => {
+    const inlined = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nexport async function GET(request: Request) {\n  return jwt.verify(request.headers.get("authorization")!, "k");\n}\n` };
+    expect(group(queue(target(LOCK, inlined)), "CVE-2022-23540").scopes.production.state).toBe("proven-reachable");
+    const notDev = { ...LOCK, packages: { ...LOCK.packages, "node_modules/braces": { version: "3.0.3" } } };
+    expect(group(queue(target(notDev)), "GHSA-vfj7-8cjw-p6xm").scopes.production.state).toBe("unresolved");
+    const constantInput = { ...FILES, "app/api/proxy/route.ts": `import axios from "axios";\nexport async function GET() {\n  return axios.get("https://example.com/status");\n}\n` };
+    expect(group(queue(target(LOCK, constantInput)), "GHSA-jr5f-v2jv-69x6").scopes.production.state).toBe("unresolved");
+  });
+});
+
+// Negatives: request input in the same call is not enough. It must reach the advisory's trigger
+// argument, and the advisory's mitigating option must be absent.
+describe("#1301: proven reachable needs the trigger argument and no mitigation", () => {
+  const withRoute = (path: string, text: string) => ({ ...FILES, "app/api/proxy/route.ts": `export {};\n`, [path]: text });
+  const prod = (files: Record<string, string>, key: string) => group(queue(target(LOCK, files)), key).scopes.production;
+
+  it("(a) axios with a constant URL and request input only in a header is unresolved", () => {
+    const verdict = prod(withRoute("app/api/a/route.ts", `import axios from "axios";\nexport async function GET(req: Request) {\n  return axios.get("https://api.example.com/x", { headers: { auth: req.headers.get("x") } });\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("app/api/a/route.ts:3 — the trigger argument starts with the constant \"https://api.example.com/x\"");
+    expect(verdict.missingEvidence).toContain("argument 1 or its url field");
+  });
+
+  it("(b) axios.post to a fixed path with request input only in the body is unresolved", () => {
+    const verdict = prod(withRoute("app/api/c/route.ts", `import axios from "axios";\nexport async function POST(req: Request) {\n  const body = await req.json();\n  return axios.post("/fixed", body);\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("starts with the constant \"/fixed\"");
+  });
+
+  it("a constant path prefix with request input after it is unresolved", () => {
+    const verdict = prod(withRoute("app/api/d/route.ts", `import axios from "axios";\nexport async function GET(req: Request) {\n  const id = new URL(req.url).searchParams.get("id");\n  return axios.get(\`/users/\${id}\`);\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(verdict.state).toBe("unresolved");
+  });
+
+  it("request input passed through an unmodelled function call is unresolved", () => {
+    const verdict = prod(withRoute("app/api/e/route.ts", `import axios from "axios";\nexport async function GET(req: Request) {\n  return axios.get(allowlisted(req.headers.get("x-target")));\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(verdict.state).toBe("unresolved");
+  });
+
+  it("(c) jwt.verify with request input and an `algorithms` option is unresolved, naming the mitigation", () => {
+    const files = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nexport async function GET(req: Request) {\n  return jwt.verify(req.headers.get("authorization")!, "k", { algorithms: ["HS256"] });\n}\n` };
+    const verdict = prod(files, "CVE-2022-23540");
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("passes the `algorithms` option, which is the advisory's mitigation");
+    expect(verdict.missingEvidence).toContain("excludes `none`");
+  });
+
+  it("jwt.verify with options the call site does not spell out is unresolved", () => {
+    const files = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nimport { OPTS } from "./opts";\nexport async function GET(req: Request) {\n  return jwt.verify(req.headers.get("authorization")!, "k", OPTS);\n}\n` };
+    const verdict = prod(files, "CVE-2022-23540");
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.missingEvidence).toBe("the contents of the options object passed at lib/jwt.ts:4 and whether it sets `algorithms`");
+  });
+
+  it("a request handler under src/config/ is production code, traced as production", () => {
+    const files = withRoute("src/config/client.ts", `import axios from "axios";\nexport async function handler(req: any) {\n  return axios.get(req.query.u);\n}\n`);
+    const axios = group(queue(target(LOCK, files)), "GHSA-jr5f-v2jv-69x6");
+    expect(axios.scopes.production).toMatchObject({ state: "proven-reachable", importers: ["src/config/client.ts"] });
+    expect(axios.scopes.build.importers).toEqual([]);
+  });
+
+  // Positives the narrowing keeps: the trigger field of a config object, and a callback in the
+  // options position (no options at all).
+  it("positives: axios.request url field and jwt.verify with only a callback stay proven reachable", () => {
+    const viaConfig = prod(withRoute("app/api/f/route.ts", `import axios from "axios";\nexport async function POST(req: Request) {\n  const { url } = await req.json();\n  return axios.request({ method: "GET", url });\n}\n`), "GHSA-jr5f-v2jv-69x6");
+    expect(viaConfig.state).toBe("proven-reachable");
+    const callback = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nexport async function GET(req: Request) {\n  jwt.verify(req.headers.get("authorization")!, "k", (err, decoded) => decoded);\n}\n` };
+    expect(prod(callback, "CVE-2022-23540").state).toBe("proven-reachable");
+  });
+});
+
+describe("#1301: lockfile dev-only proof", () => {
+  it("pnpm v9: walks the snapshot graph from importers' non-dev dependencies", () => {
+    const lock = `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      next:
+        specifier: ^14.0.0
+        version: 14.2.5(react@18.3.1)
+    devDependencies:
+      vitest:
+        specifier: ^2.0.0
+        version: 2.1.0
+packages:
+  next@14.2.5: {}
+  react@18.3.1: {}
+  vitest@2.1.0: {}
+  tinyglobby@0.2.0: {}
+snapshots:
+  next@14.2.5(react@18.3.1):
+    dependencies:
+      react: 18.3.1
+  react@18.3.1: {}
+  vitest@2.1.0:
+    dependencies:
+      tinyglobby: 0.2.0
+  tinyglobby@0.2.0: {}
+`;
+    expect([...devOnlyIdentities("pnpm-lock.yaml", lock)!].sort()).toEqual(["tinyglobby@0.2.0", "vitest@2.1.0"]);
+    // An edge the graph does not resolve makes the proof unavailable, not a guess.
+    expect(devOnlyIdentities("pnpm-lock.yaml", lock.replace("      react: 18.3.1", "      react: 99.0.0"))).toBeUndefined();
+  });
+
+  it("classifies source scope by path", () => {
+    expect(["app/page.tsx", "scripts/x.ts", "next.config.mjs", "src/a.test.ts", "e2e/login.ts", "packages/web/vite.config.ts", "src/config/client.ts", "src/tools/route.ts", "lib/build/run.ts", "test-quality/vitest.config.ts"].map(sourceScope))
+      .toEqual(["production", "build", "build", "test", "test", "build", "production", "production", "production", "build"]);
+  });
+});
+
+describe("#1301: the queue reaches every export", () => {
+  const meta: ReportMeta = {
+    client: "Owned dependency fixture", subtitle: "Review queue", date: "2026-10-16", commit: "fixture",
+    auditor: "Harvey", confidential: false, overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture",
+    headline: "Dependency review", scope: "Owned fixture", methodology: "Offline", outOfScope: "Live",
+  };
+
+  it("DEP-REVIEW-00 carries the unresolved count into findings, SARIF and the rendered report", () => {
+    const root = target();
+    const input = rows();
+    const { findings } = runRegisteredNormalizationEngines({ findings: input, scanDir: root, directDeps: new Set(["axios", "jsonwebtoken"]) });
+    expect(findings.filter((f) => f.id !== "DEP-REVIEW-00")).toHaveLength(input.length);
+    const row = findings.find((f) => f.id === "DEP-REVIEW-00")!;
+    expect(row.title).toBe("Dependency advisory review queue: 2 of 4 advisory group(s) unresolved in production");
+    expect(row.evidence).toContain("5 advisory/package instance(s) in 4 advisory group(s)");
+    expect(row.evidence).toContain("production: 1 proven reachable, 1 proven out of scope, 2 unresolved");
+    expect(row.cwe).toBeUndefined();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is read as plain JSON, the way a consumer would.
+    const sarif = toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }) as any;
+    expect(JSON.stringify(sarif)).toContain("2 of 4 advisory group(s) unresolved in production");
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    expect(document.findings.map((f) => f.id)).toContain("DEP-REVIEW-00");
+    expect(buildHtml(document)).toContain("2 of 4 advisory group(s) unresolved in production");
+  });
+});

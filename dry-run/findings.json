@@ -31,7 +31,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-2",
@@ -97,7 +103,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-5",
@@ -115,7 +127,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-6",
@@ -157,7 +175,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-8",
@@ -175,7 +199,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-9",
@@ -193,7 +223,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-10",
@@ -307,7 +343,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-15",
@@ -349,7 +391,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-17",
@@ -391,7 +439,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-19",
@@ -409,7 +463,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-20",
@@ -451,7 +511,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-22",
@@ -469,7 +535,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-23",
@@ -511,7 +583,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-25",
@@ -553,7 +631,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-27",
@@ -571,7 +655,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-28",
@@ -589,7 +679,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-29",
@@ -631,7 +727,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-31",
@@ -673,7 +775,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-33",
@@ -691,7 +799,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-34",
@@ -733,7 +847,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-36",
@@ -775,7 +895,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-38",
@@ -841,7 +967,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-798: Use of Hard-coded Credentials"
+    ],
+    "owasp": [
+      "A07:2021 - Identification and Authentication Failures"
+    ]
   },
   {
     "id": "SEC-GL-source-41",
@@ -32871,7 +33003,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+    ],
+    "owasp": [
+      "A01:2021 - Broken Access Control"
+    ]
   },
   {
     "id": "SEC-PG-RESJSON-lib-express-pg-resjson-selectstar-js-546",
@@ -32889,7 +33027,13 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+    ],
+    "owasp": [
+      "A01:2021 - Broken Access Control"
+    ]
   },
   {
     "id": "SEC-PG-RESJSON-lib-express-pg-resjson-spread-js-569",
@@ -32907,7 +33051,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+    ],
+    "owasp": [
+      "A01:2021 - Broken Access Control"
+    ]
   },
   {
     "id": "SEC-PG-RESJSON-src-owasp-node-sensitive-response-cached-ts-498",
@@ -32925,7 +33075,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+    ],
+    "owasp": [
+      "A01:2021 - Broken Access Control"
+    ]
   },
   {
     "id": "AUTH-prisma-tenant-scope-task-src-db-task-repo-ts-383",
@@ -33644,7 +33800,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-unsafe-idempotency-key-src-inngest-external-send-idempotency-malformed-ts-261",
@@ -33662,7 +33821,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-unsafe-idempotency-key-src-inngest-external-send-idempotency-malformed-ts-433",
@@ -33680,7 +33842,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-unsafe-idempotency-key-src-inngest-external-send-idempotency-malformed-ts-603",
@@ -33698,7 +33863,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-unsafe-idempotency-key-src-inngest-external-send-idempotency-malformed-ts-793",
@@ -33716,7 +33884,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-unsafe-idempotency-key-src-inngest-external-send-idempotency-malformed-ts-1004",
@@ -33734,7 +33905,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-no-idempotency-key-src-inngest-external-send-idempotency-malformed-ts-1153",
@@ -33773,7 +33947,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-unsafe-idempotency-key-src-inngest-external-send-idempotency-malformed-ts-1661",
@@ -33791,7 +33968,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-unsafe-idempotency-key-src-inngest-external-send-idempotency-malformed-ts-3987",
@@ -33809,7 +33989,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-unsafe-idempotency-key-src-inngest-external-send-idempotency-provider-override-malformed-ts-179",
@@ -33827,7 +34010,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-no-idempotency-key-src-inngest-external-send-idempotency-ts-485",
@@ -33887,7 +34073,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-project-idempotency-contract-src-inngest-external-send-idempotency-malformed-ts-2460-src-inngest-external-send-idempotency-malformed-ts-2735",
@@ -33905,7 +34094,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-project-idempotency-contract-src-inngest-external-send-idempotency-malformed-ts-2996-src-inngest-external-send-idempotency-malformed-ts-3170",
@@ -33923,7 +34115,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-project-idempotency-contract-src-inngest-external-send-idempotency-malformed-ts-3433-src-inngest-external-send-idempotency-malformed-ts-3705",
@@ -33941,7 +34136,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-project-idempotency-contract-src-inngest-external-send-idempotency-malformed-ts-4311-src-inngest-external-send-idempotency-malformed-ts-4522",
@@ -33959,7 +34157,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RETRY-project-idempotency-contract-src-inngest-external-send-idempotency-malformed-ts-4890-src-inngest-external-send-idempotency-malformed-ts-5094",
@@ -33977,7 +34178,10 @@
     "ease": 4,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-837: Improper Enforcement of a Single, Unique Action"
+    ]
   },
   {
     "id": "RACE-stale-quota-read-budget-src-d091-budget-gate-stale-ts-673",
@@ -35082,7 +35286,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-639: Authorization Bypass Through User-Controlled Key"
+    ],
+    "owasp": [
+      "A01:2021 - Broken Access Control"
+    ]
   },
   {
     "id": "M1-HARDCODED-TENANT-src-m1-hardcoded-tenant-request-positive-ts-111",
@@ -35100,7 +35310,13 @@
     "ease": 3,
     "safety": 4,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "cwe": [
+      "CWE-639: Authorization Bypass Through User-Controlled Key"
+    ],
+    "owasp": [
+      "A01:2021 - Broken Access Control"
+    ]
   },
   {
     "id": "M5-HARDCODED-ENDPOINT-lib-admin-js-780",
@@ -35623,6 +35839,22 @@
     "safety": 5,
     "precisionTier": "review",
     "mechanical": true
+  },
+  {
+    "id": "DEP-REVIEW-00",
+    "title": "Dependency advisory review queue: 40 of 70 advisory group(s) unresolved in production",
+    "severity": "Info",
+    "confidence": "N/A",
+    "category": "Dependency CVE",
+    "taxonomy": "Known-vulnerable dependency — reachability review coverage",
+    "location": "(repo-wide)",
+    "status": "Open",
+    "evidence": "84 advisory/package instance(s) in 70 advisory group(s), every instance kept. production: 0 proven reachable, 30 proven out of scope, 40 unresolved; build: 0 proven reachable, 0 proven out of scope, 70 unresolved; test: 0 proven reachable, 0 proven out of scope, 70 unresolved. CVE-2026-44578 — next@14.2.35 [package-lock.json; production graph; advisory from Harvey curated table; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for CVE-2026-44578, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by CVE-2026-44578 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-67214 = GHSA-28wg-ghj8-5hjv — nanoid@3.3.15 [package-lock.json; production graph; advisory from OSV; Fixed boundary 3.3.16 stays on the installed 3.x line; semver-compatible by the package's own versioning, not tested here.] + nanoid@3.3.15 [test-quality/package-lock.json; dev-only; advisory from OSV; Fixed boundary 3.3.16 stays on the installed 3.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports nanoid; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on nanoid in the production path, and whether that dependent invokes the code GHSA-28wg-ghj8-5hjv affects. TEST: Run `pnpm why nanoid` (or `npm ls nanoid`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2020-28500 = GHSA-29mw-wpgm-hmr9 — lodash@4.17.11 [package-lock.json; production graph; advisory from OSV; Fixed boundary 4.17.21 stays on the installed 4.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: 1 production file(s) import lodash, but no vulnerable-symbol list is recorded for GHSA-29mw-wpgm-hmr9, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-29mw-wpgm-hmr9 and whether pages/api/csv-local-stringify-lodash.js call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives pages/api/csv-local-stringify-lodash.js with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-67213 = GHSA-2v37-7h3g-55p8 — nanoid@3.3.15 [package-lock.json; production graph; advisory from OSV; Fixed boundary 3.3.18 stays on the installed 3.x line; semver-compatible by the package's own versioning, not tested here.] + nanoid@3.3.15 [test-quality/package-lock.json; dev-only; advisory from OSV; Fixed boundary 3.3.18 stays on the installed 3.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports nanoid; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on nanoid in the production path, and whether that dependent invokes the code GHSA-2v37-7h3g-55p8 affects. TEST: Run `pnpm why nanoid` (or `npm ls nanoid`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | GHSA-2xp9-vwfh-vxw4 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.24 / 16.3.3) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-2xp9-vwfh-vxw4, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-2xp9-vwfh-vxw4 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2021-23337 = GHSA-35jh-r3h4-6jhm — lodash@4.17.11 [package-lock.json; production graph; advisory from OSV; Fixed boundary 4.17.21 stays on the installed 4.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: 1 production file(s) import lodash, but no vulnerable-symbol list is recorded for GHSA-35jh-r3h4-6jhm, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-35jh-r3h4-6jhm and whether pages/api/csv-local-stringify-lodash.js call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives pages/api/csv-local-stringify-lodash.js with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-44573 = GHSA-36qx-fr4f-26g5 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-36qx-fr4f-26g5, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-36qx-fr4f-26g5 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-44572 = GHSA-3g8h-86w9-wvmq — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-3g8h-86w9-wvmq, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-3g8h-86w9-wvmq and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-27980 = GHSA-3x4c-7xq6-9pq8 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.14 / 16.1.7) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-3x4c-7xq6-9pq8, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-3x4c-7xq6-9pq8 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-64647 = GHSA-4633-3j49-mh5q — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.21 / 16.2.11) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-4633-3j49-mh5q, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-4633-3j49-mh5q and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-64646 = GHSA-4c39-4ccg-62r3 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.21 / 16.2.11) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-4c39-4ccg-62r3, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-4c39-4ccg-62r3 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-93749 = GHSA-68fv-2mgg-jv7q — source-map-js@1.2.1 [package-lock.json; production graph; advisory from OSV; Fixed boundary 1.2.2 stays on the installed 1.x line; semver-compatible by the package's own versioning, not tested here.] + source-map-js@1.2.1 [test-quality/package-lock.json; dev-only; advisory from OSV; Fixed boundary 1.2.2 stays on the installed 1.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports source-map-js; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on source-map-js in the production path, and whether that dependent invokes the code GHSA-68fv-2mgg-jv7q affects. TEST: Run `pnpm why source-map-js` (or `npm ls source-map-js`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2026-64648 = GHSA-68g3-v927-f742 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.21 / 16.2.11) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-68g3-v927-f742, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-68g3-v927-f742 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-45623 = GHSA-6g55-p6wh-862q — postcss@8.4.31 [package-lock.json; production graph; advisory from OSV; Fixed boundary 8.5.12 stays on the installed 8.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports postcss; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on postcss in the production path, and whether that dependent invokes the code GHSA-6g55-p6wh-862q affects. TEST: Run `pnpm why postcss` (or `npm ls postcss`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2026-64649 = GHSA-89xv-2m56-2m9x — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.21 / 16.2.11) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-89xv-2m56-2m9x, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-89xv-2m56-2m9x and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | GHSA-8h8q-6873-q5fj — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-8h8q-6873-q5fj, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-8h8q-6873-q5fj and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-64643 = GHSA-955p-x3mx-jcvp — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.21 / 16.2.11) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-955p-x3mx-jcvp, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-955p-x3mx-jcvp and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2025-59471 = GHSA-9g9p-9gw9-jx7f — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.10 / 16.1.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-9g9p-9gw9-jx7f, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-9g9p-9gw9-jx7f and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-2950 = GHSA-f23m-r3pf-42rh — lodash@4.17.11 [package-lock.json; production graph; advisory from OSV; Fixed boundary 4.18.0 stays on the installed 4.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: 1 production file(s) import lodash, but no vulnerable-symbol list is recorded for GHSA-f23m-r3pf-42rh, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-f23m-r3pf-42rh and whether pages/api/csv-local-stringify-lodash.js call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives pages/api/csv-local-stringify-lodash.js with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | GHSA-f88m-g3jw-g9cj — sharp@0.34.5 [package-lock.json; production graph; advisory from OSV; Fixed boundary 0.35.0 stays on the installed 0.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports sharp; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on sharp in the production path, and whether that dependent invokes the code GHSA-f88m-g3jw-g9cj affects. TEST: Run `pnpm why sharp` (or `npm ls sharp`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2026-44581 = GHSA-ffhc-5mcf-pf4q — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-ffhc-5mcf-pf4q, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-ffhc-5mcf-pf4q and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-69153 = GHSA-fxqj-rqcc-2cmp — postcss@8.4.31 [package-lock.json; production graph; advisory from OSV; Fixed boundary 8.5.23 stays on the installed 8.x line; semver-compatible by the package's own versioning, not tested here.] + postcss@8.5.16 [test-quality/package-lock.json; dev-only; advisory from OSV; Fixed boundary 8.5.23 stays on the installed 8.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports postcss; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on postcss in the production path, and whether that dependent invokes the code GHSA-fxqj-rqcc-2cmp affects. TEST: Run `pnpm why postcss` (or `npm ls postcss`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2026-29057 = GHSA-ggv3-7p47-pfv8 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.13 / 16.1.7) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-ggv3-7p47-pfv8, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-ggv3-7p47-pfv8 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-44580 = GHSA-gx5p-jg67-6x7h — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-gx5p-jg67-6x7h, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-gx5p-jg67-6x7h and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | GHSA-h25m-26qc-wcjf — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.0.8 / 15.1.12 / 15.2.9 / 15.3.9 / 15.4.11 / 15.5.10 / 15.6.0-canary.61 / 16.0.11 / 16.1.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-h25m-26qc-wcjf, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-h25m-26qc-wcjf and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-44577 = GHSA-h64f-5h5j-jqjh — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-h64f-5h5j-jqjh, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-h64f-5h5j-jqjh and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2019-10744 = GHSA-jf85-cpcp-j695 = SNYK-JS-LODASH-450202 — lodash@4.17.11 [package-lock.json; production graph; advisory from OSV; Fixed boundary 4.17.12 stays on the installed 4.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: 1 production file(s) import lodash, but no vulnerable-symbol list is recorded for GHSA-jf85-cpcp-j695, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-jf85-cpcp-j695 and whether pages/api/csv-local-stringify-lodash.js call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives pages/api/csv-local-stringify-lodash.js with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-64641 = GHSA-m99w-x7hq-7vfj — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.21 / 16.2.11) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-m99w-x7hq-7vfj, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-m99w-x7hq-7vfj and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-75604 = GHSA-p293-qw3h-jr36 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.24 / 16.3.3) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-p293-qw3h-jr36, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-p293-qw3h-jr36 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2020-8203 = GHSA-p6mc-m468-83gw — lodash@4.17.11 [package-lock.json; production graph; advisory from OSV; Fixed boundary 4.17.19 stays on the installed 4.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: 1 production file(s) import lodash, but no vulnerable-symbol list is recorded for GHSA-p6mc-m468-83gw, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-p6mc-m468-83gw and whether pages/api/csv-local-stringify-lodash.js call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives pages/api/csv-local-stringify-lodash.js with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-64645 = GHSA-p9j2-gv94-2wf4 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.21 / 16.2.11) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-p9j2-gv94-2wf4, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-p9j2-gv94-2wf4 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | GHSA-q4gf-8mx6-v5v3 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.15 / 16.2.3) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-q4gf-8mx6-v5v3, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-q4gf-8mx6-v5v3 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-41305 = GHSA-qx2v-qp2m-jg93 — postcss@8.4.31 [package-lock.json; production graph; advisory from OSV; Fixed boundary 8.5.10 stays on the installed 8.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports postcss; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on postcss in the production path, and whether that dependent invokes the code GHSA-qx2v-qp2m-jg93 affects. TEST: Run `pnpm why postcss` (or `npm ls postcss`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2026-73646 = GHSA-r28c-9q8g-f849 — postcss@8.4.31 [package-lock.json; production graph; advisory from OSV; Fixed boundary 8.5.18 stays on the installed 8.x line; semver-compatible by the package's own versioning, not tested here.] + postcss@8.5.16 [test-quality/package-lock.json; dev-only; advisory from OSV; Fixed boundary 8.5.18 stays on the installed 8.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports postcss; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on postcss in the production path, and whether that dependent invokes the code GHSA-r28c-9q8g-f849 affects. TEST: Run `pnpm why postcss` (or `npm ls postcss`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2026-4800 = GHSA-r5fr-rjxr-66jc — lodash@4.17.11 [package-lock.json; production graph; advisory from OSV; Fixed boundary 4.18.0 stays on the installed 4.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: 1 production file(s) import lodash, but no vulnerable-symbol list is recorded for GHSA-r5fr-rjxr-66jc, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-r5fr-rjxr-66jc and whether pages/api/csv-local-stringify-lodash.js call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives pages/api/csv-local-stringify-lodash.js with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | GHSA-rgj7-g3m4-5g8c — sharp@0.34.5 [package-lock.json; production graph; advisory from OSV; Fixed boundary 0.35.4 stays on the installed 0.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports sharp; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on sharp in the production path, and whether that dependent invokes the code GHSA-rgj7-g3m4-5g8c affects. TEST: Run `pnpm why sharp` (or `npm ls sharp`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2026-44582 = GHSA-vfv6-92ff-j949 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-vfv6-92ff-j949, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-vfv6-92ff-j949 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | CVE-2026-44576 = GHSA-wfc6-r584-vfw7 — next@14.2.35 [package-lock.json; production graph; advisory from OSV; Every fixed boundary (15.5.16 / 16.2.5) is a different major line from 14.2.35; a breaking-change upgrade must be tested.]. PRODUCTION unresolved: 34 production file(s) import next, but no vulnerable-symbol list is recorded for GHSA-wfc6-r584-vfw7, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-wfc6-r584-vfw7 and whether app/actions-auth.ts, app/actions.ts, app/admin/page-safe.tsx call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives app/actions-auth.ts with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | GHSA-wq5f-xc86-pv6w — sharp@0.34.5 [package-lock.json; production graph; advisory from OSV; Fixed boundary 0.35.5 stays on the installed 0.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: No first-party production file imports sharp; it is present transitively. It is in the production dependency graph. Transitive presence is not exploitation. MISSING: which installed package depends on sharp in the production path, and whether that dependent invokes the code GHSA-wq5f-xc86-pv6w affects. TEST: Run `pnpm why sharp` (or `npm ls sharp`) to name the dependent, then add a request-level test that drives the dependent's entry point your code calls with the advisory's trigger input, and re-run it after upgrading to the fixed boundary. (build unresolved, test unresolved) | CVE-2025-13465 = GHSA-xxjr-mmjv-4gpg — lodash@4.17.11 [package-lock.json; production graph; advisory from OSV; Fixed boundary 4.17.23 stays on the installed 4.x line; semver-compatible by the package's own versioning, not tested here.]. PRODUCTION unresolved: 1 production file(s) import lodash, but no vulnerable-symbol list is recorded for GHSA-xxjr-mmjv-4gpg, so an import cannot be tied to the affected code. MISSING: the vulnerable function(s) named by GHSA-xxjr-mmjv-4gpg and whether pages/api/csv-local-stringify-lodash.js call them with untrusted input. TEST: From the advisory, name the vulnerable entry point; add a test that drives pages/api/csv-local-stringify-lodash.js with the advisory's trigger input and asserts the safe behaviour, then confirm it passes on the fixed boundary. (build unresolved, test unresolved) | PROVEN OUT OF PRODUCTION SCOPE (lockfile dev-only, no production importer; build/test still unresolved): GHSA-477h-4r7f-fvrx — pbkdf2@3.1.6 [package-lock.json]; GHSA-4mjr-xmp4-gh2g — qs@6.15.3 [package-lock.json] + qs@6.15.1 [test-quality/package-lock.json]; GHSA-5c6j-r48x-rmvq — serialize-javascript@4.0.0 [package-lock.json]; GHSA-5gmw-xhrv-c9v3 — tinypool@1.1.1 [test-quality/package-lock.json]; GHSA-5jgf-p345-68v8 — fast-uri@3.1.3 [test-quality/package-lock.json]; GHSA-6j4f-fj2g-mc7p — brace-expansion@1.1.16 [package-lock.json] + brace-expansion@5.0.7 [test-quality/package-lock.json]; GHSA-73wf-gq98-2v4g — browserslist@4.28.5 [test-quality/package-lock.json]; GHSA-7p8r-x3mc-p8w7 — fast-uri@3.1.3 [test-quality/package-lock.json]; GHSA-82fw-gwwq-j7x9 — @vitest/mocker@3.2.7 [test-quality/package-lock.json] + vitest@3.2.7 [test-quality/package-lock.json]; GHSA-848j-6mx2-7j84 — elliptic@6.6.1 [package-lock.json]; GHSA-85c8-ppgw-ccpr — tinypool@1.1.1 [test-quality/package-lock.json]; GHSA-952p-6rrq-rcjv — micromatch@3.1.10 [package-lock.json]; GHSA-c2m4-w5hm-vqjw — crossenv@0.0.0-synthetic [package-lock.json]; GHSA-c83g-rgw3-j3cx — browserslist@4.28.5 [test-quality/package-lock.json]; GHSA-f65p-4m7j-42xc — fast-uri@3.1.3 [test-quality/package-lock.json]; GHSA-fph4-wmhf-6fwf — fast-uri@3.1.3 [test-quality/package-lock.json]; GHSA-grv7-fg5c-xmjg — braces@2.3.2 [package-lock.json]; GHSA-hrr3-gc8f-f4qj — fast-uri@3.1.3 [test-quality/package-lock.json]; GHSA-jqff-g426-hqxp — fast-uri@3.1.3 [test-quality/package-lock.json]; GHSA-mh99-v99m-4gvg — brace-expansion@1.1.16 [package-lock.json] + brace-expansion@5.0.7 [test-quality/package-lock.json]; GHSA-q2hr-2g5m-vwhr — brace-expansion@1.1.16 [package-lock.json] + brace-expansion@5.0.7 [test-quality/package-lock.json]; GHSA-q8mj-m7cp-5q26 — qs@6.15.1 [test-quality/package-lock.json]; GHSA-qhr7-859c-m2p7 — brace-expansion@1.1.16 [package-lock.json] + brace-expansion@5.0.7 [test-quality/package-lock.json]; GHSA-qw65-cvwx-89v3 — fast-uri@3.1.3 [test-quality/package-lock.json]; GHSA-rgw5-rvv9-x895 — brace-expansion@1.1.16 [package-lock.json] + brace-expansion@5.0.7 [test-quality/package-lock.json]; GHSA-v2hh-gcrm-f6hx — fast-uri@3.1.3 [test-quality/package-lock.json]; GHSA-vcc3-ghjq-m6fr — decode-uri-component@0.2.2 [package-lock.json]; GHSA-vfj7-8cjw-p6xm — braces@2.3.2 [package-lock.json] + braces@3.0.3 [package-lock.json]; GHSA-w5vr-8v7q-w6rv — baseline-browser-mapping@2.10.42 [test-quality/package-lock.json]; GHSA-x5fp-wj9c-mxmx — qs@6.15.3 [package-lock.json] + qs@6.15.1 [test-quality/package-lock.json]",
+    "impact": "Unresolved rows are not cleared and not confirmed: a version match plus transitive presence is not exploitation, and an import is not a call. Proven-reachable requires a recorded vulnerable entry point called with request-derived input in the advisory's trigger argument and without its mitigating option; proven-out-of-scope (production only) requires the lockfile to record every instance as dev-only.",
+    "fix": "Work the queue in order: for each unresolved group, gather the named missing evidence and add the named test, then upgrade to the fixed boundary and re-run it.",
+    "value": 2,
+    "ease": 3,
+    "safety": 5
   },
   {
     "id": "M1-DEF-01",
