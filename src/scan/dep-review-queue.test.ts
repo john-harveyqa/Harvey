@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
+import { readRecursiveSafe } from "../fs-walk.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import type { Finding, ReportMeta } from "../findings.js";
 import { toSarif } from "../sarif.js";
@@ -91,7 +92,7 @@ function rows(): Finding[] {
 }
 
 function queue(root: string, findings = rows()): AdvisoryGroup[] {
-  const sources = readdirSync(root, { recursive: true, encoding: "utf8" })
+  const sources = readRecursiveSafe(root)
     .filter((p) => /\.(ts|tsx|js)$/.test(p)).map((path) => ({ path, text: readFileSync(join(root, path), "utf8") }));
   return buildDependencyReviewQueue(findings, sources, (path) => { try { return readFileSync(join(root, path), "utf8"); } catch { return undefined; } });
 }

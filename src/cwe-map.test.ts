@@ -1,8 +1,9 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { classifyFindingCwe, enrichFindingsCwe } from "./cwe-map.js";
+import { readRecursiveSafe } from "./fs-walk.js";
 import type { Finding } from "./findings.js";
 import { toSarif } from "./sarif.js";
 import { runRegisteredNormalizationEngines } from "./scan/mechanical-normalization-registry.js";
@@ -29,7 +30,7 @@ interface TaxonomySite {
 }
 
 function sourceFiles(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, encoding: "utf8" })
+  return readRecursiveSafe(dir)
     .filter((rel) => rel.endsWith(".ts") && !rel.endsWith(".test.ts"))
     .map((rel) => join(dir, rel));
 }
