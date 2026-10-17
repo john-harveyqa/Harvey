@@ -68,6 +68,8 @@ At session start read `MEMORY-INDEX.md`, not the full `MEMORY.md`. Search `MEMOR
 - Measure claims against the current tree. Dates, finding counts, test counts, recall figures, required contexts, runner timings, and open-gap lists go stale; rerun the owning command or read the current status document. A recorded number is a claim about the past: if you did not re-measure it, say so.
 - ORM routing is detection-gated: Prisma, Drizzle, Kysely, TypeORM, Sequelize, Knex, Mongoose, and raw SQL drivers route to the app-layer tier (Supabase RLS detectors are not-applicable by architecture and emit an `M1-ARCH-<LAYER>` row). See `MODULES.md`; do not restate coverage claims from memory.
 
+**Live mechanical scans on `main` currently emit `SEM-00` for the whole tree (GitLab #1394)** until the direct-response-write pin is re-admitted. Do not read a zero-Semgrep engagement as clean while that row is present — the row is the disclosure that the pass did not run, not evidence that it found nothing.
+
 ## Roles and delegation
 
 - **Primary supervisor:** owns scope, sequencing, integration, verification, and final delivery.
@@ -126,6 +128,10 @@ After changing a detector, Semgrep rule, finding schema, or calibration fixture,
 pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run
 pnpm validate:findings dry-run/findings-report.json
 ```
+
+**Regeneration order, and one file that is not generated (MEASURED 2026-10-17, both learned the hard way in one sweep).** Regenerate in this order and commit between the steps: **dry-run family -> commit -> environment census -> commit.** The census reads the COMMITTED revision — check mode never rewrites evidence — so regenerating it before the artifacts it fingerprints produces a census of bytes that then change, and `--check` fails on a tree that looks correct. `src/environment-dependency-inventory.json` is generated; resolve a rebase conflict in it by regenerating, never by picking a side.
+
+**`src/secret-spawn-policy.json` is AUDITED, not generated.** Taking either side of a rebase conflict in it is wrong in both directions: `--theirs` reinstates stale fingerprints for files the branch never touched, and `--ours` drops real re-stamps. Take `main`'s version as the base and re-derive only the rows whose input files the branch actually changed. Re-derivation keys on the FULL call key including its occurrence suffix — `path|symbol|primitive` is NOT unique, a single file can hold two calls sharing symbol and primitive, and the environment census does not catch a row silently re-pointed from one occurrence to the other.
 
 Never commit a degraded artifact; pin or fix a nondeterministic input instead. Other checks when relevant: `pnpm check:duplication`, `pnpm validate:findings <file>`, `pnpm exec tsx src/cli/validate-conservation.ts`, `pnpm exec tsx src/cli/validate-calibration.ts`. If a failure is proven to pre-exist on `main`, report the evidence and do not hide it; otherwise fix and re-run before pushing.
 
