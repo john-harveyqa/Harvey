@@ -53,28 +53,28 @@
       {
         "accepted": 0,
         "authoritativeRecords": 326,
-        "candidateRows": 642,
+        "candidateRows": 641,
         "dependencyClass": "tool",
         "dynamic": 191,
         "emptyReason": null,
         "pinned": 12,
         "recorded": 222,
-        "rows": 968,
-        "unresolved": 729,
-        "whollyUnbound": 734
+        "rows": 967,
+        "unresolved": 728,
+        "whollyUnbound": 733
       },
       {
         "accepted": 0,
         "authoritativeRecords": 260,
-        "candidateRows": 994,
+        "candidateRows": 995,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1254,
-        "unresolved": 1248,
-        "whollyUnbound": 1249
+        "rows": 1255,
+        "unresolved": 1249,
+        "whollyUnbound": 1250
       },
       {
         "accepted": 0,
@@ -118,15 +118,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 163,
-        "candidateRows": 177,
+        "candidateRows": 178,
         "dependencyClass": "shell",
         "dynamic": 163,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 13,
-        "rows": 340,
-        "unresolved": 177,
-        "whollyUnbound": 327
+        "rows": 341,
+        "unresolved": 178,
+        "whollyUnbound": 328
       },
       {
         "accepted": 0,
@@ -209,13 +209,13 @@
     ],
     "environmentAssertions": 1133,
     "integrityAssertions": 21,
-    "noAssertions": 8198,
+    "noAssertions": 8199,
     "opaqueVenues": 4,
     "residualRows": 2912,
-    "rows": 9362,
+    "rows": 9363,
     "schemaAssertions": 10,
     "venues": 2912,
-    "vocabularyCandidates": 4157
+    "vocabularyCandidates": 4158
   },
   "reconciliations": [
     {
@@ -44003,7 +44003,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 38,
+        "line": 99,
         "path": "SESSION.md"
       },
       "freshness": {
@@ -44040,7 +44040,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 78,
+        "line": 13,
         "path": "SESSION.md"
       },
       "freshness": {
@@ -44073,11 +44073,11 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
-      "dependencyClass": "tool",
+      "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 30,
+        "line": 31,
         "path": "SESSION.md"
       },
       "freshness": {
@@ -44086,7 +44086,44 @@
         "observedAt": null,
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
-      "id": "SESSION.md#content-hint:tool:unresolved-reference",
+      "id": "SESSION.md#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "SESSION.md"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "shell",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 54,
+        "path": "SESSION.md"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "SESSION.md#content-hint:shell:unresolved-reference",
       "identitySource": null,
       "links": [],
       "observedIdentity": null,
@@ -396676,8 +396713,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "f1ee7b1ca371d195054c9bf49d0d035834e152c4",
-    "commitPayload": "dHJlZSAxNDhkNTNjNmIwYjYzYmQ2ZmU3MmUxOWJhZGUzZTNhOWI1OGRjNjhjCnBhcmVudCBlZmFlMDEyZGNiMTYyMjE0ZTE5ZGYzNmQ1NmZiYmNjMmUwZWQ1MjhiCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjUyODA1IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjU4OTE1IC0wNDAwCgpjaG9yZTogcmVnZW5lcmF0ZSB0aGUgY2Vuc3VzIGFmdGVyIHRoZSBpbnN0cnVjdGlvbi1maWxlIHVwZGF0ZXMKCkdlbmVyYXRlZCBhcnRpZmFjdCwgcmVnZW5lcmF0ZWQgYWZ0ZXIgdGhlIGNvbW1pdCBpdCBkZXNjcmliZXMuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxNUdIUHB2OTZKN1NaVmtNR0dnVkhaaAo=",
+    "commit": "827600b0f717d8b31c0446e41d233214443d2904",
+    "commitPayload": "dHJlZSAzMmY3MTVlYzFlYjIwOGQ3YjEyNjgyZGJlMTk1OTIyY2Y1ZmIzOTI0CnBhcmVudCBkMTJhNzhmMzE3NDMyNTAzMTZlZWQyMGFiN2MwNTFiYWJhYThjYmVmCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjYyODE0IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjY0MjQxIC0wNDAwCgpkb2NzKHNlc3Npb24pOiBmb2xkIHRoZSAyMDI2LTEwLTE3IHN3ZWVwIG91dGNvbWUgaW50byB0aGUgY3VycmVudCBoYW5kb2ZmCgpTRVNTSU9OLm1kIG9uIG1haW4gd2FzIGRhdGVkIDIwMjYtMDgtMjAgYW5kIGRlc2NyaWJlZCBhIGRpZmZlcmVudCBzd2VlcC4gVGhlCmN1cnJlbnQgaGFuZG9mZiBleGlzdGVkIG9ubHkgYXMgYW4gVU5DT01NSVRURUQgZWRpdCBpbiB0aGUgYWJhbmRvbmVkCmNvZGV4L2hlYXZ5LXByLWltcGFjdC1yb3V0ZXIgY2hlY2tvdXQsIHdob3NlIHVwc3RyZWFtIGlzIGdvbmUgLSBpdCB3b3VsZCBoYXZlCmJlZW4gc3RyYW5kZWQgdGhlcmUuIFRoaXMgdGFrZXMgdGhhdCB2ZXJzaW9uIGFzIHRoZSBiYXNlLCBwcmVzZXJ2ZXMgaXQgaW50YWN0CihHaXRMYWIgbWlncmF0aW9uIHN0YXRlLCB0aGUgdGhyZWUgb3BlbiBPV0FTUCB0aHJlYWRzIGFuZCB0aGVpciBoZWFydGJlYXQsIHRoZQpuZXh0LXNlc3Npb24gdGFzayBpZHMsIG9wZXJhdGluZyBpbnN0cnVjdGlvbiBhbmQgcmVzdW1lIHJ1bGUpLCBhbmQgcmVwbGFjZXMgb25seQp0aGUgIkFjdGl2ZSBpc3N1ZSBzd2VlcCIgc2VjdGlvbiwgd2hpY2ggaXMgdGhlIHBhcnQgdGhpcyBzd2VlcCBjb21wbGV0ZWQuCgpBZGRlZDogdGhlIG1lcmdlIHRyYWluIChhbGwgOSBNUnMsIG1haW4gZDEyYTc4ZjMgZ3JlZW4gb24gYWxsIDUgam9icyksIHRoZQpvcGVyYXRvciBydWxpbmdzIG9mIDIwMjYtMTAtMTcsIHRoZSBjb3JwdXMgcmVidWlsZCBhbmQgaXRzIDE1LzE1IHJlbW90ZQp2ZXJpZmljYXRpb24sIHRoZSBTZXJlbmEgaW5zdGFsbCwgdGhlIHR3byBBVEMgaXNzdWVzIGZpbGVkIGZyb20gbWVhc3VyZW1lbnQsIGFuZAp3aGF0IGlzIHN0aWxsIG9wZW4uCgpTRVNTSU9OLm1kIGlzIGV4cGxpY2l0bHkgbm90IGEgc2Vuc2l0aXZlIHBhdGggLSBDTEFVREUubWQgc2F5cyB0byB1cGRhdGUgaXQKZnJlZWx5IGFuZCB0byBrZWVwIGl0IGN1cnJlbnQgYXQgbWlsZXN0b25lcy4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -396686,13 +396723,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "0f29c5c8f37e264f8ac2f89f9d30f5b061edca06",
+        "gitOid": "125b626d5ee999c56a24c923d2b4a3b9c9a1c6f2",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "df62b9c2ede5e05662cc2764d4b7df0a8b2cbb87fee5bae2547f814109a43cd9",
-    "tree": "148d53c6b0b63bd6fe72e19bade3e3a9b58dc68c"
+    "populationSha256": "36758c7b84409636b8d6462e47ae65268ddb322686fc8594f9e84aa1118bb6d1",
+    "tree": "32f715ec1eb208d7b12682dbe195922cf5fb3924"
   },
   "venues": [
     {
@@ -397551,11 +397588,11 @@
       "sha256": "4d644a62a121f8fc0035dadfa89ea1068a461a7d4c7f9e67129f6c98dd3abd80"
     },
     {
-      "bytes": 5083,
+      "bytes": 11312,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "f6fdb133a3922eab0618adc0e84793b1066da5bf",
+      "gitOid": "f30fba49c72564e973942431c9799a415e39b052",
       "id": "SESSION.md",
       "kind": "document",
       "literalCount": 0,
@@ -397563,7 +397600,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "SESSION.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e0ae497b59c6bbd3acba3c57c939b43565b2bea0819a287d75323faec896d0ce"
+      "sha256": "029ab0d6244f78b5c11f2cd11653cc5b306593f2795f082d8c96a2652ca6ba98"
     },
     {
       "bytes": 2928,
