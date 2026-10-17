@@ -204,19 +204,19 @@ RS256 service JWTs. No cross-tenant data-exposure path was found in the reviewed
 
 | # | Sev | Module | Issue | Title |
 |---|-----|--------|-------|-------|
-| 1 | Medium | M1 | [#2012](https://github.com/jharvieux/ATC/issues/2012) | Unvalidated `hero_image_url` stored & rendered to group invitees |
-| 2 | Medium | M1 | [#2000](https://github.com/jharvieux/ATC/issues/2000) | Browser extension `host_permissions: https://*/*` + cookies exposes session tokens on every site |
-| 3 | Medium | M1 | [#2001](https://github.com/jharvieux/ATC/issues/2001) | RAG approve-with-edits bypasses the zero-tolerance PII gate (approve/tenant + approve/global) |
-| 4 | Medium | M1 | [#2002](https://github.com/jharvieux/ATC/issues/2002) | `MAIN_APP_ADMIN_API_KEY` static non-rotating seam bearer, absent from the env schema |
-| 5 | Low | M1 | [#2003](https://github.com/jharvieux/ATC/issues/2003) | import-pipeline service-role read of `gmail_inbound_messages` lacks a tenant predicate |
-| 6 | Low | M1 | [#2004](https://github.com/jharvieux/ATC/issues/2004) | `RAG_WEBHOOK_SECRET` has no rotation pair (hardening) |
-| 7 | Low | M1 | [#2005](https://github.com/jharvieux/ATC/issues/2005) | `rag_retrieval_log_daily` RLS policy is `USING(TRUE)` — isolation rests on the grant layer only |
-| 8 | Low | M1 | [#2006](https://github.com/jharvieux/ATC/issues/2006) | `tenant_is_active()` SECURITY DEFINER RPC is a parameter-only tenant-status oracle (documented/accepted) |
-| 9 | ~~Medium~~ N/A¹ | M1-live | [#2007](https://github.com/jharvieux/ATC/issues/2007) | Leaked-password protection off — **not applicable: ATC is OAuth/social-only** (no password auth); reframed to conditional, revisit if password auth is ever enabled |
-| 10 | Low | M7 | [#2008](https://github.com/jharvieux/ATC/issues/2008) | RAG Supabase DB advisor hardening: RLS init-plan + extensions-in-public + unindexed FKs |
-| 11 | Medium | M6 | [#2009](https://github.com/jharvieux/ATC/issues/2009) | `precruise-generate-and-send` hand-rolls LLM JSON parsing → use provider structured output |
-| 12 | Low | M6 | [#2010](https://github.com/jharvieux/ATC/issues/2010) | Standardize route-body validation on zod; hand-rolled cookie parse → `next/headers` |
-| 13 | Info | M10 | [#2011](https://github.com/jharvieux/ATC/issues/2011) | PII data-map: 12 JSONB container columns need nested-PII review (main DB) |
+| 1 | Medium | M1 | [#525](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/525) | Unvalidated `hero_image_url` stored & rendered to group invitees |
+| 2 | Medium | M1 | [#514](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/514) | Browser extension `host_permissions: https://*/*` + cookies exposes session tokens on every site |
+| 3 | Medium | M1 | [#515](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/515) | RAG approve-with-edits bypasses the zero-tolerance PII gate (approve/tenant + approve/global) |
+| 4 | Medium | M1 | [#516](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/516) | `MAIN_APP_ADMIN_API_KEY` static non-rotating seam bearer, absent from the env schema |
+| 5 | Low | M1 | [#517](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/517) | import-pipeline service-role read of `gmail_inbound_messages` lacks a tenant predicate |
+| 6 | Low | M1 | [#518](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/518) | `RAG_WEBHOOK_SECRET` has no rotation pair (hardening) |
+| 7 | Low | M1 | [#519](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/519) | `rag_retrieval_log_daily` RLS policy is `USING(TRUE)` — isolation rests on the grant layer only |
+| 8 | Low | M1 | [#520](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/520) | `tenant_is_active()` SECURITY DEFINER RPC is a parameter-only tenant-status oracle (documented/accepted) |
+| 9 | ~~Medium~~ N/A¹ | M1-live | ATC#2007 (did not migrate — past the issue map's range; recorded as a number, not a link) | Leaked-password protection off — **not applicable: ATC is OAuth/social-only** (no password auth); reframed to conditional, revisit if password auth is ever enabled |
+| 10 | Low | M7 | [#521](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/521) | RAG Supabase DB advisor hardening: RLS init-plan + extensions-in-public + unindexed FKs |
+| 11 | Medium | M6 | [#522](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/522) | `precruise-generate-and-send` hand-rolls LLM JSON parsing → use provider structured output |
+| 12 | Low | M6 | [#523](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/523) | Standardize route-body validation on zod; hand-rolled cookie parse → `next/headers` |
+| 13 | Info | M10 | [#524](https://gitlab.com/harvieux-enterprises-group/atc/-/issues/524) | PII data-map: 12 JSONB container columns need nested-PII review (main DB) |
 
 ¹ **#2007 leaked-password protection — reframed to not-applicable (2026-07-19, operator-confirmed).** ATC authenticates via OAuth/social only; password (email+password) auth is not enabled, so leaked-password protection (HaveIBeenPwned, which only acts on password flows) has no surface to protect. Downgraded from Medium to a conditional note — revisit only if password auth is ever enabled. Underlying Harvey detector gap (flagged the advisor without checking whether password auth is in use) filed as Harvey #671. So the deliverable is **12 active findings + 1 conditional/not-applicable**.
 
@@ -237,13 +237,13 @@ RS256 service JWTs. No cross-tenant data-exposure path was found in the reviewed
 
 | Issue | Type | Title |
 |-------|------|-------|
-| [#619](https://github.com/jharvieux/Harvey/issues/619) | harness (high) | `isGitRepoRoot` false-negative on case-insensitive FS silently skips git-history secret scan (SEC-TH-GH-00) |
-| [#620](https://github.com/jharvieux/Harvey/issues/620) | harness (high) | Monorepo per-app fan-out reuses finding IDs → `--findings-out` fails schema validation, deliverable findings.json not written |
-| [#621](https://github.com/jharvieux/Harvey/issues/621) | harness | M6 `simplify-scan` ignores `--hotspots` scope on a monorepo (105MB / 21,386-file packet) |
-| [#622](https://github.com/jharvieux/Harvey/issues/622) | harness | M2 two-tenant seed fails on ATC `tenants_onboarding_stage_check` (hard-coded onboarding_stage value) |
-| [#623](https://github.com/jharvieux/Harvey/issues/623) | harness | M8 monorepo root-level test workspace is dark — per-app reports "no test suite", orchestrator Stryker dry-run fails env |
-| [#624](https://github.com/jharvieux/Harvey/issues/624) | harness | M3 hotspot-scan invokes vitals with target as path arg but vitals reads `./.vitals/store.db` from CWD → false "plugin unavailable" |
-| [#625](https://github.com/jharvieux/Harvey/issues/625) | semantic→mechanical | Over-broad WebExtension `manifest.json` host_permissions + cookies is mechanically dark (ATC `apps/extension`) |
+| [#341](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/341) | harness (high) | `isGitRepoRoot` false-negative on case-insensitive FS silently skips git-history secret scan (SEC-TH-GH-00) |
+| [#342](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/342) | harness (high) | Monorepo per-app fan-out reuses finding IDs → `--findings-out` fails schema validation, deliverable findings.json not written |
+| [#343](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/343) | harness | M6 `simplify-scan` ignores `--hotspots` scope on a monorepo (105MB / 21,386-file packet) |
+| [#344](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/344) | harness | M2 two-tenant seed fails on ATC `tenants_onboarding_stage_check` (hard-coded onboarding_stage value) |
+| [#345](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/345) | harness | M8 monorepo root-level test workspace is dark — per-app reports "no test suite", orchestrator Stryker dry-run fails env |
+| [#346](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/346) | harness | M3 hotspot-scan invokes vitals with target as path arg but vitals reads `./.vitals/store.db` from CWD → false "plugin unavailable" |
+| [#347](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/347) | semantic→mechanical | Over-broad WebExtension `manifest.json` host_permissions + cookies is mechanically dark (ATC `apps/extension`) |
 
 ---
 

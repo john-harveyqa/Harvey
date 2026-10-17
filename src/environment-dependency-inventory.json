@@ -55644,7 +55644,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 87,
+        "line": 95,
         "path": "docs/design/ci-gate-liveness.md"
       },
       "freshness": {
@@ -55681,7 +55681,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 52,
+        "line": 60,
         "path": "docs/design/ci-gate-liveness.md"
       },
       "freshness": {
@@ -55718,7 +55718,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 52,
+        "line": 60,
         "path": "docs/design/ci-gate-liveness.md"
       },
       "freshness": {
@@ -55755,7 +55755,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 51,
+        "line": 59,
         "path": "docs/design/ci-gate-liveness.md"
       },
       "freshness": {
@@ -55792,7 +55792,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 5,
+        "line": 13,
         "path": "docs/design/ci-gate-liveness.md"
       },
       "freshness": {
@@ -58734,7 +58734,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 65,
+        "line": 70,
         "path": "docs/design/fix-interactive-implementer.md"
       },
       "freshness": {
@@ -396713,8 +396713,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "f773fa4b11ff37e1661415c10d6383cd4f1867f0",
-    "commitPayload": "dHJlZSAyNGJmMDgxOTBhZDMwMjk0MjQ1MmNjYmZlNmM5OGE0ZmVkNWJjMTNmCnBhcmVudCA0NzNmMjAwYzY1OTgwNDkzOGEzMWUwMjNhMzY3ZTBiMDdmYTdiNWNkCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjczMzEzIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjczODE3IC0wNDAwCgpSZS1hbmNob3IgdGhlIHNwYXduIHBvbGljeSBhZnRlciB0aGUgZGlzY2xvc3VyZSByZXdvcmRpbmcKClNhbWUgNyByb3dzIGFuZCA1IHJ1bnRpbWVUZXN0cyBmaW5nZXJwcmludHMgYXMgdGhlIHByZXZpb3VzIHJlLWFuY2hvci4gVGhlCnJld29yZGluZyBjaGFuZ2VkIG9ubHkgdGhlIHRleHQgb2Ygb25lIGNvbnNvbGUubG9nIGFyZ3VtZW50IGFuZCB0aGUKYXNzZXJ0aW9ucyBvZiBvbmUgdGVzdDsgbm8gc3Bhd24gY2FsbCwgYXJndiBjb25zdHJ1Y3Rpb24gb3IgZ3VhcmQKaW52b2NhdGlvbiBtb3ZlZCwgc28gdGhlIHJldmlldyByZWNvcmRlZCBpbiB0aGUgZWFybGllciBjb21taXQgc3RpbGwKc3RhbmRzIGFuZCB3YXMgbm90IHJlLWRlcml2ZWQgZnJvbSBzY3JhdGNoLgoKT25seSB0aGUgdHdvIGhhc2ggZmllbGRzIGFyZSB0b3VjaGVkLiBzcmMvc2VjcmV0LXNwYXduLWd1YXJkLnRlc3QudHMKcGFzc2VzIDE5Ni8xOTYuCgpyZWZzICMxNzc4LCAjMTQyMgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMVBhdUVzVWJ0NWFFTU1FWThEcmZEWXEK",
+    "commit": "2055bd76b9e9010e5463eea7782a205e3a68cb1f",
+    "commitPayload": "dHJlZSAxMDcyNGVmNjY5MzUwY2M5OWM0ZmUwNzZlZTk1ODAxYmJhNTA4ZDI4CnBhcmVudCBlNGRjZjc3OGNkN2NiOTkwYTVkY2EzYTQ5NzAzMzAxZDdiMzU2OGMxCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjc1NTQwIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjc2OTEzIC0wNDAwCgpkb2NzOiByZXRpcmUgZGVhZCBHaXRIdWIgcmVmZXJlbmNlcywga2VlcGluZyB0aGUgaGlzdG9yaWNhbCByZWNvcmQgaW50YWN0Cgo0NiBpc3N1ZSBsaW5rcyBhY3Jvc3MgNyBmaWxlcyBwb2ludGVkIGF0IGdpdGh1Yi5jb20vamhhcnZpZXV4LCB3aGljaAphbnN3ZXJzIEhUVFAgNDAzLiBSZXdyaXR0ZW4gdG8gdGhlIEdpdExhYiBpc3N1ZXMgdGhleSBtaWdyYXRlZCB0bywgcmVzb2x2ZWQKdGhyb3VnaCBlYWNoIHJlcG8ncyBvd24gcmVjb3JkZWQgbWFwIHJhdGhlciB0aGFuIGd1ZXNzZWQg4oCUIEhhcnZleSAoMSwzNzcKcm93cyksIEFvUCAoMjc0KSBhbmQgQVRDICg1NjApLCBiZWNhdXNlIHRoaXMgcmVwbydzIGVuZ2FnZW1lbnQgZG9jcyBsaW5rCmFjcm9zcyBhbGwgdGhyZWUgYW5kIHRoZSBpaWRzIGRpZmZlciBwZXIgcHJvamVjdC4gVGFyZ2V0cyB3ZXJlIGZldGNoZWQgdG8KY29uZmlybSB0aGV5IGV4aXN0OyBhb3AjMjQ0LTI0NyBjb21lIGJhY2sgYXMgdGhlIExvdy9NMSBhdWRpdCBmaW5kaW5ncyB0aGF0CmFvcC1hdWRpdC0yMDI2LTA3LTE4Lm1kIGRlc2NyaWJlcywgd2hpY2ggY29ycm9ib3JhdGVzIHRoZSBtYXBwaW5nIGJ5CmNvbnRlbnQgcmF0aGVyIHRoYW4gYnkgdGhlIENTViBhbG9uZS4KCkZvdXIgcmVmZXJlbmNlcyBhcmUgZGVsaWJlcmF0ZWx5IE5PVCByZXdyaXR0ZW4sIGJlY2F1c2UgYSBsaW5rIGlzIHRoZSB3cm9uZwphbnN3ZXIgZm9yIGVhY2g6CgotIGFjY2VwdGFuY2UtY29uc2VydmF0aW9uLm1kIGNpdGVkIEdpdEh1YiBQUiAjMTM4Ni4gUHVsbCByZXF1ZXN0cyBkaWQgbm90CiAgbWlncmF0ZSDigJQgdGhlIGxvY2FsIGFyY2hpdmUgaG9sZHMgMCBQUiBjYXB0dXJlcyDigJQgc28gaXQgaXMgbm93IGEgbnVtYmVyCiAgd2l0aCB0aGF0IHJlYXNvbi4KLSBhdGMtZW5nYWdlbWVudC0yMDI2LTA3LTE4Lm1kIGNpdGVkIEFUQyMyMDA3LCBwYXN0IHRoZSBBVEMgbWFwJ3MgcmFuZ2UuCiAgUmVjb3JkZWQgYXMgYSBudW1iZXIsIG5vdCBhIGxpbmsuCi0gY2ktZ2F0ZS1saXZlbmVzcy5tZCBnYWlucyBhIGJhbm5lcjogaXRzIGBnaCB3b3JrZmxvdyBydW5gIGFuZAogIGBnaCBhcGkgLi4uL2FjdGlvbnMvam9icy88am9iPmAgZHJpbGxzIGFyZSBHaXRIdWItZXJhIGFuZCBpbm9wZXJhdGl2ZSwKICBhbmQgdGhlIHdvcmtmbG93cyBhcmUgcmVjb3JkZWQgYmxvY2tlZCBpbiBtaWdyYXRpb24tbWFwLmpzb24uIFRoZQogIGRvY3VtZW50J3MgQVJHVU1FTlQgc3RpbGwgaG9sZHMg4oCUIGEgam9iIHRoYXQgc2tpcHMgaXRzIHNjb3Jpbmcgc3RlcCBpcwogIGdyZWVuIGhhdmluZyBtZWFzdXJlZCBub3RoaW5nIOKAlCB3aGljaCBpcyB0aGUgcmVhc29uIHRvIHBvcnQgdGhlIGRyaWxscwogIHJhdGhlciB0aGFuIGRyb3AgdGhlbS4gVGhlIEdpdEh1YiBydW4vam9iIGlkcyBzdGF5IGFzIHRoZSByZWNvcmQgb2Ygd2hhdAogIHdhcyBtZWFzdXJlZC4KLSBmaXgtaW50ZXJhY3RpdmUtaW1wbGVtZW50ZXIubWQgZ2FpbnMgYSBub3RlIHRoYXQgc3JjL2ZpeC90cmFuc3BvcnQudHMgaXMKICBHaXRIdWItYm91bmQgYXQgdGhyZWUgY2FsbCBzaXRlcywgc28gdGhlIGRlbGl2ZXJ5IHN0ZXAgaXQgZGVzY3JpYmVzCiAgYW5zd2VycyA0MDMgdG9kYXkuIFRoZSBwcm9zZSBpcyBhbiBhY2N1cmF0ZSBhY2NvdW50IG9mIHRoZSBjb2RlOyBwb3J0aW5nCiAgdGhlIHRyYW5zcG9ydCBpcyAjMTQyMy4KCk5vdCBjaGFuZ2VkLCBiZWNhdXNlIHRoZXkgYXJlIGFscmVhZHkgY29ycmVjdDogc2V2ZW4gb2YgdGhlIG5pbmUgZmlsZXMKY2FycnlpbmcgYGdoYCBjb21tYW5kcyBhbHJlYWR5IGRpc2NsYWltIHRoZSBHaXRIdWIgZXJhLCBhbmQgdGhlIDE5IGJhcmUKYGdpdGh1Yi5jb20vamhhcnZpZXV4L0hhcnZleWAgcmVmZXJlbmNlcyBhbGwgc2l0IGluIGZpbGVzIHRoYXQgZG8uIFRob3NlCmFyZSBoaXN0b3JpY2FsIG1lYXN1cmVtZW50IHJlY29yZHMg4oCUIHJld3JpdGluZyB0aGVtIHdvdWxkIGZhbHNpZnkgaG93IGEKZmlndXJlIHdhcyBtZWFzdXJlZC4KClRoaXJkLXBhcnR5IGdpdGh1Yi5jb20gcmVmZXJlbmNlcyBhcmUgdW50b3VjaGVkOiAwIG5vbi1qaGFydmlldXgKZ2l0aHViLmNvbSBsaW5lcyBhcHBlYXIgaW4gdGhpcyBkaWZmLCBhbmQgfjYwIG9mIHRoZW0gYXJlIGxpdmUgcnVsZSBhbmQKYWR2aXNvcnkgcHJvdmVuYW5jZSAoZ2l0bGVha3MsIHNlbWdyZXAsIEdIU0EgYWR2aXNvcmllcywgdGhlIHBpbm5lZCBPV0FTUApjb3Jwb3JhKS4KCnJlZnMgIzE0MjQsICMxNDIzCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxUGF1RXNVYnQ1YUVNTUVZOERyZkRZcQo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -396723,13 +396723,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "f0f58387c2ea006c7a6708d88930e4f67388bfce",
+        "gitOid": "eba707912c4a08f2b1378820d35c837e4ac5ce9a",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "e1eda53a0addf1cf88dd55678f773be5d4449e9088a4738c12f41e50dd074bac",
-    "tree": "24bf08190ad302942452ccbfe6c98a4fed5bc13f"
+    "populationSha256": "3c478901c779b9c967f7d51f1dd36200d7364baf48fc7024184ae9544ce9c66f",
+    "tree": "10724ef669350cc99c4fe076ee95801bba508d28"
   },
   "venues": [
     {
@@ -397573,11 +397573,11 @@
       "sha256": "54580962eb3fd592f376b8f60829ad3b840763a070266fb52e56fbc3326371d2"
     },
     {
-      "bytes": 2553,
+      "bytes": 2572,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "310d2fd35987e0a25c1062ee72c30e922cffc86e",
+      "gitOid": "6b007d790de885c59d7c3115c89736bd321f056f",
       "id": "README.md",
       "kind": "document",
       "literalCount": 0,
@@ -397585,7 +397585,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "README.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4d644a62a121f8fc0035dadfa89ea1068a461a7d4c7f9e67129f6c98dd3abd80"
+      "sha256": "66719276d1dfede8676cee2ed88dd3428392ebc6df2402d22ec98e4c9275169b"
     },
     {
       "bytes": 11312,
@@ -398233,11 +398233,11 @@
       "sha256": "6680e62224411fee03c61ec12f19047d6391f8dfc16c73347a582a4d00f08fa6"
     },
     {
-      "bytes": 43410,
+      "bytes": 43523,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "f875a19e4f7f64df937d656246fe6bc067b70d68",
+      "gitOid": "63dcaca3e6e0dcf80b06ac1e2d5dbdc129326ce4",
       "id": "docs/design/acceptance-conservation.md",
       "kind": "document",
       "literalCount": 0,
@@ -398245,14 +398245,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/acceptance-conservation.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "b08cc054f8afc34f156dfb09f572ce8eb83f986d70562ad47ae8c9a68da33caa"
+      "sha256": "da4191414bbc33d8d6ba58848adcb286a375143cdc2729a21736387e688c2e73"
     },
     {
-      "bytes": 10085,
+      "bytes": 10427,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "1204b7451476ce3f8434b7b091e539a20a7262d1",
+      "gitOid": "9509280109953ae37634eb453cf59375e1901e9d",
       "id": "docs/design/aop-audit-2026-07-18.md",
       "kind": "document",
       "literalCount": 0,
@@ -398260,7 +398260,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/aop-audit-2026-07-18.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "5bad72955fe4eda1a0add803649685c1eb43588bca1f790be1e624fececfd914"
+      "sha256": "ec8a89000801d481bb69cd2d8677f6311552246e82510949edb60b579d37d429"
     },
     {
       "bytes": 20557,
@@ -398278,11 +398278,11 @@
       "sha256": "3466a2745801fb3f5236f07c99f6a6e5e4f3a5954634969e93574e6ea814caff"
     },
     {
-      "bytes": 28700,
+      "bytes": 29075,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "28f1aa91202423d12bb11e7c569b0bbcdd699a75",
+      "gitOid": "d2468e6eac66ad19826c5b2c05936a8dbcbc852b",
       "id": "docs/design/atc-engagement-2026-07-18.md",
       "kind": "document",
       "literalCount": 0,
@@ -398290,7 +398290,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/atc-engagement-2026-07-18.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "fcf328d588c7b62443abb4131343c6b86bb521de88d3c3b1f60ba747302bb7e0"
+      "sha256": "219a565004d24c69d72706f623b0d411387cf1f0c85c6cc256510573d5765276"
     },
     {
       "bytes": 13891,
@@ -398323,11 +398323,11 @@
       "sha256": "f15156e5efe53bbbe59f748d2f47c9b942d5d88458aba12ac07edd1018811690"
     },
     {
-      "bytes": 9357,
+      "bytes": 9395,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "e5c2231315bab19d951ea9246f4b62600d86705d",
+      "gitOid": "6ed8052dfca05f10d8421a56efcd45b2f1ef68df",
       "id": "docs/design/audit-readiness.md",
       "kind": "document",
       "literalCount": 0,
@@ -398335,7 +398335,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/audit-readiness.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "cb2dd1888b47de9d78b39c33fe35ec5c879633fde8f19efbf0cc83b0b2032118"
+      "sha256": "87e59a926d9d22d755c3e88404949864eb52e33f1405b7dc45bbe1da67bfde63"
     },
     {
       "bytes": 20112,
@@ -398398,11 +398398,11 @@
       "sha256": "c5a33e5c03cf97ca19fbe4666c93e3486ffc639bf2ea0c1eb8c91c1e6bbe8618"
     },
     {
-      "bytes": 15793,
+      "bytes": 16489,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "0ebd49d7b53997434a96f2bf05152f4b9297768e",
+      "gitOid": "db96f172109fc7c8ad71b86a5193def47f7f9ea3",
       "id": "docs/design/ci-gate-liveness.md",
       "kind": "document",
       "literalCount": 0,
@@ -398410,7 +398410,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/ci-gate-liveness.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "82e7c3244a5726af3c65fbc914f1959c4984e8559709af0765d5007c3b2a6a7c"
+      "sha256": "af1731d1810fbd240a40c8829293a316a8ab8163d4efdb6e7e06aecb85da0433"
     },
     {
       "bytes": 11150,
@@ -398578,11 +398578,11 @@
       "sha256": "79f768e38adb72b8d16406ca9a27509be7622f88bc8136ff06174efbc32ab7c3"
     },
     {
-      "bytes": 22296,
+      "bytes": 22333,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "7cbe68adc9d392812420341891f61f39a729fc6b",
+      "gitOid": "9cee247b956f84815b7e76ef05597e6b88bd589e",
       "id": "docs/design/epic-builder.md",
       "kind": "document",
       "literalCount": 0,
@@ -398590,7 +398590,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/epic-builder.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "15554ed6dc08ab193c4b9e94dedead5d810a1871252094f0d90cac42a818518c"
+      "sha256": "282da97e61a955f9c03551ae3348368221fa391c700aac45d1bdc4b7aea2d328"
     },
     {
       "bytes": 22090,
@@ -398638,11 +398638,11 @@
       "sha256": "7bfbc1d22cc1da39d7358e506a4f7167f6dfd89ac49b53caf6f695f814bc218d"
     },
     {
-      "bytes": 4824,
+      "bytes": 5142,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "82527c5773bd7f116c2b65f72e096989d7d69379",
+      "gitOid": "af14a05566906807af77ebabc02d0dbe79547b72",
       "id": "docs/design/fix-interactive-implementer.md",
       "kind": "document",
       "literalCount": 0,
@@ -398650,7 +398650,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/fix-interactive-implementer.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "49bea130610a1c0220cc783588ee9b4e2fb0046170eb6899166a015137a7d661"
+      "sha256": "aad98af5b87e1da2caee1c7519b6f38bd0e41c1e64436040669f37ae96b5ab66"
     },
     {
       "bytes": 6256,
@@ -400378,11 +400378,11 @@
       "sha256": "e96bbd3e9ff85bf53376cc60612e1cb44f9b7913b93c49e7d68b9074ded351e4"
     },
     {
-      "bytes": 5257,
+      "bytes": 5276,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "774b745fce07449d027d8b388cd409542eede358",
+      "gitOid": "f6e786dd720f43982807db2af237fe89e6c44aa7",
       "id": "docs/runbooks/flaky-test-policy.md",
       "kind": "document",
       "literalCount": 0,
@@ -400390,7 +400390,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/flaky-test-policy.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "612a6012d6f4242a803c061e5290f45f17e553819840330618c7761d7fad0977"
+      "sha256": "6de5e286459248b0195e80a23a6ba5cfcd79aeef8edccd194060a2c3829850c3"
     },
     {
       "bytes": 30841,

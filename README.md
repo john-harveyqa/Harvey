@@ -11,7 +11,7 @@ Each engagement turns the results into a prioritized, actionable report so teams
 - Website: [harvey-qa.com](https://harvey-qa.com)
 - Email: [john@harvey-qa.com](mailto:john@harvey-qa.com)
 
-This repository contains the HarveyQA audit engine, supporting tools, audit specifications, and report renderer. The project was originally extracted from the ATC product repository; development is tracked in [epic #2](https://github.com/jharvieux/Harvey/issues/2).
+This repository contains the HarveyQA audit engine, supporting tools, audit specifications, and report renderer. The project was originally extracted from the ATC product repository; development is tracked in [epic #2](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/1).
 
 ## Layout
 

@@ -105,12 +105,12 @@ anchor. A raw plan containing known values is withheld while independent audit
 exports continue.
 
 These boundaries begin after module import. The separate
-[launcher diagnostic follow-up](https://github.com/jharvieux/Harvey/issues/2224)
+[launcher diagnostic follow-up](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/1359)
 records a synthetic inherited-value disclosure from `tsx`/esbuild startup with
 `NODE_DEBUG=child_process`, before a CLI redactor can run. Do not interpret the
 readiness adapter's diagnostic refusal as a global launcher secrecy guarantee.
 The host-source AST spawn census has a separate
-[owned executable-template discovery follow-up](https://github.com/jharvieux/Harvey/issues/2225).
+[owned executable-template discovery follow-up](https://gitlab.com/harvieux-enterprises-group/Harvey/-/issues/1360).
 The contained observer is currently covered by manual input/argv review and
 physical guard controls; its embedded spawn is outside that AST population.
 Source observation refuses active Node `child_process` and `stream` diagnostics
