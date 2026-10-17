@@ -3,9 +3,28 @@ set -euo pipefail
 
 # These packages supply the JSON receipts and Python environments consumed by
 # contract/heavy/scored and delivery/scanner jobs. The Node image lacks both.
-readonly jq_version=1.6-2.1+deb12u2
-readonly python_venv_version=3.11.2-1+b1
+# Pin the reviewed BASE version, not the full one. Debian publishes security point
+# releases inside a base (jq 1.6-2.1+deb12u2 -> +deb12u3) and the old full pin could
+# not resolve against them: apt refused the matching libjq1 and every job died in
+# setup. A base MOVING is a real capability change in the reviewed image, so that
+# still fails loud.
+readonly jq_base=1.6-2.1
+readonly python_venv_base=3.11.2-1
 apt-get update -o Acquire::Retries=3
+
+candidate_within_base() {
+  local package=$1 base=$2 candidate
+  candidate=$(apt-cache policy "$package" | awk '/^  Candidate:/ { print $2 }')
+  case "$candidate" in
+    "$base" | "$base"+*) printf '%s\n' "$candidate" ;;
+    *) printf 'Reviewed %s base is %s but apt offers %s\n' "$package" "$base" "${candidate:-none}" >&2
+       exit 1 ;;
+  esac
+}
+
+jq_version=$(candidate_within_base jq "$jq_base") || exit 1
+python_venv_version=$(candidate_within_base python3-venv "$python_venv_base") || exit 1
+readonly jq_version python_venv_version
 DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends --yes \
   "jq=$jq_version" "python3-venv=$python_venv_version"
 
