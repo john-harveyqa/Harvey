@@ -32,13 +32,13 @@ const exactScripts = new Map([
   ]],
   ["heavy:dry-run-drift", [
     "source ci/gitlab/install-mechanical-binaries.sh",
-    'pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"',
-    'pnpm exec tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"',
+    'tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"',
+    'tools/harvey-tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"',
   ]],
   ["manual:semantic-freshness", ["pnpm validate:semantic-freshness", "ci/gitlab/semantic-freshness-negative-control.sh"]],
   ["manual:osv-staleness", ["set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log"]],
   ["manual:site-smoke", ["pnpm site-smoke"]],
-  ["manual:supervised-declines-selftest", ["pnpm exec tsx src/cli/validate-supervised-declines.ts --selftest"]],
+  ["manual:supervised-declines-selftest", ["tools/harvey-tsx src/cli/validate-supervised-declines.ts --selftest"]],
   ["security:semgrep-ast", ["source ci/gitlab/install-mechanical-binaries.sh", "semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools"]],
   ["dependency:renovate", [
     'test -n "$RENOVATE_TOKEN"',

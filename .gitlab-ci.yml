@@ -252,8 +252,8 @@ heavy:dry-run-drift:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       source ci/gitlab/install-mechanical-binaries.sh
-      pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"
-      pnpm exec tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"
+      tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"
+      tools/harvey-tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"
       HARVEY_CI_SCRIPT
   artifacts:
     when: always
@@ -308,7 +308,7 @@ manual:supervised-declines-selftest:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      pnpm exec tsx src/cli/validate-supervised-declines.ts --selftest
+      tools/harvey-tsx src/cli/validate-supervised-declines.ts --selftest
       HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "supervised-declines-selftest"'

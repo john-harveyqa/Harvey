@@ -395367,8 +395367,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "91dea97ff724f8e2e3590cf81adead2400b01390",
-    "commitPayload": "dHJlZSBlNGQzMWFmMDVhNmIxMmIyZGY4YzBiZTBmNmJlODQ5ZWQxMzhkMDE4CnBhcmVudCA3OTAyYTQ1NDRhOTQwNTU0ODBiZjE5MjU3MjUxM2EyNmRmY2QzNThjCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjQyNjA2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjQyNjA2IC0wNDAwCgphZ2VudHM6IHJldGlyZSB0aGUgYEZhaWxlZGAgbGFiZWwgZnJvbSB0aGUgY2xvc2UgcnVsZXMKCk9wZXJhdG9yIHJ1bGluZyAyMDI2LTEwLTE3OiAiV2Ugbm8gbG9uZ2VyIG5lZWQgdG8gdXNlIHRoZSBmYWlsZWQgbGFiZWwuIFRoYXQKd2FzIGEgb25lIHRpbWUgdGhpbmcuIiBUaGUgR2l0TGFiIHByb2plY3QgbGFiZWwgd2FzIGRlbGV0ZWQgdGhlIHNhbWUgZGF5ICg2Ngppc3N1ZXMgY2FycmllZCBpdDsgdGhlIHBvcHVsYXRpb24gaXMgY2FwdHVyZWQgYXQKfi8uY2FjaGUvY2xhdWRlLXJhdy1sb2dzL0hhcnZleS8yMDI2LTEwLTE3LWZhaWxlZC1sYWJlbC1wb3B1bGF0aW9uLmpzb24gYmVmb3JlCmRlbGV0aW9uKS4KClRoZSBsYWJlbCB3YXMgdGhlIHJldmlldyB0cmFpbCBmb3IgYSBjbG9zZSB3aXRoIHVubWV0IGNyaXRlcmlhLiBUaGUgdHJhaWwKaXRzZWxmIGlzIGtlcHQsIGNhcnJpZWQgYnkgdGhlIHJlbWFpbmRlciBpc3N1ZSBhbmQgdGhlIGNsb3NpbmcgY29tbWVudCBpbnN0ZWFkCm9mIGEgbGFiZWwuIE5vIGNsb3NpbmcgcnVsZSBpcyByZWxheGVkOiBhbiBpc3N1ZSB3aXRoIHVubWV0IGNyaXRlcmlhIHN0aWxsIG1heQpub3QgYmUgY2xvc2VkIGFzIGRvbmUuCgpCb3RoIHRoZSAuY2xhdWRlIGFuZCAuY29kZXggY29waWVzIGFyZSB1cGRhdGVkOyBhbiBleHRlbnNpb24tc2NvcGVkIGdyZXAgZm91bmQKb25seSB0aGUgLm1kIHBhaXIsIHdoaWNoIGlzIHdoeSB0aGUgLnRvbWwgbWlycm9ycyBhcmUgaW4gdGhpcyBjb21taXQgdG9vLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMTVHSFBwdjk2SjdTWlZrTUdHZ1ZIWmgK",
+    "commit": "ff1016cea8089378aa2801c30dc0125d4e57fc9e",
+    "commitPayload": "dHJlZSBhMmVhZTk2YTE5MWVkYTAwZTkyYWMzODFhZGE4MjY4YmJlZDgzNTU2CnBhcmVudCA5MmUxMjBkMzUwMTU1OTRiZDVkMTE4YjUxMzdkY2NlMjgzMzc0MmE1CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjQ5OTI3IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjQ5OTI3IC0wNDAwCgpjaTogZ3VhcmQgdGhlIHJlbWFpbmluZyB0aHJlZSBDTEkgbGF1bmNoZXMgdG9vIChjbG9zZXMgdGhlIEEyIHJlbWFpbmRlcikKCnJlZnMgIzEzNTksICMxNDE1CgpPcGVyYXRvciBhcHByb3ZhbCAyMDI2LTEwLTE3IHRvIHdpZGVuIEEyIHRvIHRoZSB0aHJlZSBsYXVuY2hlcyBpdCBkaWQgbm90Cm5hbWU6IGhlYXZ5OmRyeS1ydW4tZHJpZnQgKC5naXRsYWItY2kueW1sOjI1NSwyNTYpIGFuZAptYW51YWw6c3VwZXJ2aXNlZC1kZWNsaW5lcy1zZWxmdGVzdCAoOjMxMSkuIEFsbCB0ZW4gc3JjL2NsaSBsYXVuY2hlcyBpbgouZ2l0bGFiLWNpLnltbCBub3cgZ28gdGhyb3VnaCB0b29scy9oYXJ2ZXktdHN4OyBub25lIHJlbWFpbiBvbiB0aGUgdW5ndWFyZGVkCmBwbnBtIGV4ZWMgdHN4YCBwYXRoLiBUaGUgbmVnYXRpdmUtY29udHJvbCBzdHJpbmcgYXQKdmFsaWRhdGUtbWlncmF0aW9uLm1qczoxNjEgaXMgZGVsaWJlcmF0ZWx5IGxlZnQgYXMgYHBucG0gZXhlYyB0c3hgIC0gaXQgZXhpc3RzCnRvIGJlIHJlamVjdGVkLgoKQ29udHJhY3QgbW92ZWQgaW4gbG9ja3N0ZXAsIGV4ZXJjaXNlZCBib3RoIGRpcmVjdGlvbnMgKG5vZGUgMjQuMTkuMCk6CgogIGFzIGNvbW1pdHRlZCAgICAgICAgICAgIHZhbGlkYXRlLW1pZ3JhdGlvbi5tanMgICAgICAgICAgICAgICAgICBleGl0IDAKICAgICAgICAgICAgICAgICAgICAgICAgICBub2RlIC0tdGVzdCB2YWxpZGF0ZS1taWdyYXRpb24udGVzdC5tanMgNjUvNjUKICBjb250cmFjdCByZXZlcnRlZCBvbmx5ICB2YWxpZGF0ZS1taWdyYXRpb24ubWpzICAgICAgICAgICAgICAgICAgZXhpdCAxCiAgICAgICAgICAgICAgICAgICAgICAgICAgImhlYXZ5OmRyeS1ydW4tZHJpZnQuc2NyaXB0IGRpZmZlcnMgZnJvbSB0aGUgcmV2aWV3ZWQKICAgICAgICAgICAgICAgICAgICAgICAgICAgZWZmZWN0aXZlIGV4ZWN1dGlvbiBjb250cmFjdCIKICBjb250cmFjdCByZXN0b3JlZCAgICAgICB2YWxpZGF0ZS1taWdyYXRpb24ubWpzICAgICAgICAgICAgICAgICAgZXhpdCAwCgpOZWl0aGVyIG9mIHRoZXNlIHR3byBqb2JzIHJ1bnMgaW4gYW4gTVIgcGlwZWxpbmUsIHNvIENJIGNhbm5vdCBwcm92ZSB0aGUKbGF1bmNoZXIgd29ya3MgZm9yIHRoZW0uIEVhY2ggd2FzIHJ1biBieSBoYW5kIHRocm91Z2ggdGhlIG5ldyBlbnRyeSBwb2ludDoKCiAgdG9vbHMvaGFydmV5LXRzeCBzcmMvY2xpL2RyeS1ydW4udHMgLS10YXJnZXQgdGFyZ2V0cy9jYWxpYnJhdGlvbiAgIGV4aXQgMAogIHRvb2xzL2hhcnZleS10c3ggc3JjL2NsaS9kcnktcnVuLWRyaWZ0LnRzIGNvbXBhcmUgLi4uICAgICAgICAgICAgICBleGl0IDAKICAgICg1IGRldGVybWluaXN0aWMgbWVtYmVycyBjb21wYXJlZCwgY29tbWl0dGVkIGFydGlmYWN0cyBtYXRjaCBhIGZyZXNoIHJlZ2VuKQogIHRvb2xzL2hhcnZleS10c3ggc3JjL2NsaS92YWxpZGF0ZS1zdXBlcnZpc2VkLWRlY2xpbmVzLnRzIC0tc2VsZnRlc3QgZXhpdCAwCiAgTk9ERV9ERUJVRz1jaGlsZF9wcm9jZXNzIHRvb2xzL2hhcnZleS10c3ggLi4uICAgICAgICAgICAgICAgICAgICAgIGV4aXQgNzgKICAgIHJlZnVzZWQgYmVmb3JlIGFueSBOb2RlIHByb2Nlc3Mgc3RhcnRzCgpSYXcgbG9nczoKICB+Ly5jYWNoZS9jbGF1ZGUtcmF3LWxvZ3MvSGFydmV5LzIwMjYtMTAtMTctMTQxNS1taWdyYXRpb24tZ2F0ZS1kaXJlY3Rpb257MSwyfS5sb2cKICB+Ly5jYWNoZS9jbGF1ZGUtcmF3LWxvZ3MvSGFydmV5LzIwMjYtMTAtMTctMTQxNS1ndWFyZGVkLWxhdW5jaC1wcm9vZi5sb2cKCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE1R0hQcHY5Nko3U1pWa01HR2dWSFpoCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -395377,13 +395377,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "53eff1741135f411d50df8a4d1d7f7d95f29ea41",
+        "gitOid": "282a0aa56932ef81e4a9ca79959e91b9714fe009",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "e3f264a4d60f2df4a6af4687c1b0b6219a3578a71f90522ca044a27ddfdedb4c",
-    "tree": "e4d31af05a6b12b2df8c0be0f6be849ed138d018"
+    "populationSha256": "68c501ec864e2c4587f797fd5d885546d8552e8728b13064e6edf55c41c01332",
+    "tree": "a2eae96a191eda00e92ac381ada8268bbed83556"
   },
   "venues": [
     {
@@ -396047,11 +396047,11 @@
       "sha256": "103061952b00a8f1263881a2770dd30ae397955176ba9443c8f3d9f53c37bbfd"
     },
     {
-      "bytes": 11933,
+      "bytes": 11942,
       "disposition": "conservative-candidate",
       "format": "yaml",
       "gitMode": "100644",
-      "gitOid": "49aa1adf7814dbba4262bb13990d978aa1dedb21",
+      "gitOid": "d2a5b338558f842d1e3297552b421abc206f0e30",
       "id": ".gitlab-ci.yml",
       "kind": "structured-data",
       "literalCount": 0,
@@ -396059,7 +396059,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".gitlab-ci.yml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "8a19e5f102b03fbcc09038fda0a12200a1eb0d3f81c10bbc98b17434393a1053"
+      "sha256": "cefbe5a8e53bbfd157fded708c3fb56919473b50792c0f8f94285f0965885369"
     },
     {
       "bytes": 730,
@@ -396812,19 +396812,19 @@
       "sha256": "f903f2070a65a02602698e60eb27298261b14d6b07c5d6dd74b5fc557723c80d"
     },
     {
-      "bytes": 14249,
+      "bytes": 14258,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "fa6731b8409fafd60b1065c1f467ddb1a399455c",
+      "gitOid": "503a99df9aec9b77238ec0569304de6776538222",
       "id": "ci/gitlab/validate-migration.mjs",
       "kind": "source",
       "literalCount": 215,
-      "literalSha256": "6505705118cece6bfef08c34e428b9de75216d86ca0fec41dbc0bc8e14ee42fd",
+      "literalSha256": "e5fad333868c43bebf645251c3d75f282476ca9a272e2a564cb0aee5f8aaa96c",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/validate-migration.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "36710eff9f16f7f447b396f62c2e5340f83a33a835299d31f0e7ca3993954815"
+      "sha256": "5b72e8a3f8a302048bfb1da206f2223ff9f01b3ec115f36b91a3d843f3225ac7"
     },
     {
       "bytes": 15067,
