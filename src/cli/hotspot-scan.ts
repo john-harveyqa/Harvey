@@ -43,7 +43,7 @@ import { homedir } from "node:os";
 import type { Finding } from "../findings.js";
 import { writePassArtifact } from "../audit-pass-artifact.js";
 import { buildFallbackReport, buildM3PassArtifact, capScopeFinding, complexityProxy, crossReferenceHotspots, fallbackQualifyingCount, type FallbackFile, isUnranked, rankHotspots, toFactFindings, topKFiles, vitalsScope, type VitalsReport } from "../hotspot-scan.js";
-import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding, type PreparedVitalsRun, type VitalsHistoryBinding } from "../vitals-history.js";
+import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding, type PreparedVitalsRun, type VitalsHistoryBinding } from "../vitals-history.js";
 
 // #808: the vitals version src/hotspot-scan.ts's VitalsReport shape is verified against (#94/#369).
 // A mismatch fails loud with expected/actual BEFORE the report schema-drift check, so version drift
@@ -100,13 +100,16 @@ function discoverVitalsCli(): string | undefined {
 const targetArg = args.find((a) => !a.startsWith("--"));
 
 if (!targetArg) {
-  console.error("usage: pnpm exec tsx src/cli/hotspot-scan.ts <target-dir> [--report <vitals.json>] [--out <m3.json>] [--hotspots-out <file>] [--findings <file>]... [--top <k>] [--artifacts-dir <dir>] [--history-cache <dir>]");
+  console.error("usage: pnpm exec tsx src/cli/hotspot-scan.ts <target-dir> [--report <vitals.json>] [--out <m3.json>] [--raw-out <vitals-population.json>] [--hotspots-out <file>] [--findings <file>]... [--top <k>] [--artifacts-dir <dir>] [--history-cache <dir>]");
   process.exit(2);
 }
 
 const targetDir = resolve(targetArg);
 const reportPath = arg("--report");
 const outPath = arg("--out");
+// #2206: the COMPLETE scored-file population (vitals' untruncated file_health) bound to the source
+// revision and the exact command, for `residual-scope --vitals`. Only a fresh run can produce it.
+const rawOutPath = arg("--raw-out");
 const hotspotsOutPath = arg("--hotspots-out");
 const historyCacheRoot = arg("--history-cache");
 // #1364: writes M3.pass.json directly (the #416 durable-artifact convention), so a captured/replayed
@@ -252,6 +255,8 @@ type LoadedReport = {
   coupling: { total: number } | { unavailable: string };
   binding?: VitalsHistoryBinding;
   prepared?: PreparedVitalsRun;
+  /** The fresh `vitals report --json` bytes and the argv that produced them (absent for --report / reduced). */
+  fresh?: { raw: string; command: string[] };
 };
 
 // A pre-captured --report is deliberately NOT re-derived against the target's CURRENT git state:
@@ -313,10 +318,24 @@ function loadReport(): LoadedReport {
     coupling: vitals.scriptPath ? deriveCouplingTotal(vitals.scriptPath, prepared!.targetDir) : { unavailable: NO_PLUGIN_DIR },
     binding: prepared!.binding,
     prepared: prepared!,
+    fresh: { raw: raw!, command: [vitals.bin, ...vitals.prefixArgs, "report", "--json", prepared!.targetDir] },
   };
 }
 
-const { report, reduced, qualifying, coupling, binding, prepared } = loadReport();
+const { report, reduced, qualifying, coupling, binding, prepared, fresh } = loadReport();
+if (rawOutPath) {
+  if (!fresh || !binding) {
+    console.error(`✗ --raw-out needs a fresh Vitals run: ${reportPath ? "a pre-captured --report carries no revision binding" : "the reduced tier produces no Vitals population"}; nothing was written to ${rawOutPath}`);
+    process.exit(1);
+  }
+  const population = buildRawVitalsExport(fresh.raw, binding, fresh.command);
+  writeFileSync(rawOutPath, `${JSON.stringify(population, null, 2)}\n`);
+  console.log(
+    population.sourceRevision
+      ? `✓ Vitals population → ${rawOutPath}: ${population.filesScored ?? "no file_health —"} scored file(s) bound to ${population.sourceRevision}; sha256(raw report) ${population.rawReportSha256}`
+      : `⚠ Vitals population → ${rawOutPath} is UNBOUND (${population.unboundReason}); residual-scope will not certify it as complete`,
+  );
+}
 if (reduced) {
   console.log("⚠ M3 REDUCED TIER (vitals plugin unavailable) — Harvey-computed churn×complexity ranking from git history only.");
   console.log("  NOT assessed in this tier: file health, co-change coupling, knowledge-risk (truck-factor), AI-provenance. Install the vitals plugin for the full M3 signal.");

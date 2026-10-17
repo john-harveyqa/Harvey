@@ -205,6 +205,72 @@ setTimeout(() => process.exit(23), 2500);
     expect(result.reason).toContain("final-err-β");
   });
 
+  // #1366: a child whose SIGTERM handler returns without exiting. Before bounded escalation the
+  // owner settled only from execFile's close callback, so this call stayed pending until something
+  // outside the owner killed the pid. Timing is anchored on the child's own readiness marker: the
+  // handler is installed synchronously before `ready` is written, and the test asserts `handled`
+  // (the handler ran) so a child killed by SIGTERM before it was ready does not pass vacuously.
+  it("escalates a ready SIGTERM-resistant manager child to SIGKILL and reaps it before releasing scratch", async () => {
+    const f = fixture("npm", "9.9.9");
+    const ready = join(f.targetDir, "resist-ready");
+    const handled = join(f.targetDir, "resist-handled");
+    const pidFile = join(f.targetDir, "resist-pid");
+    writeFileSync(join(f.root, "native/manager.cjs"), `
+const fs = require('node:fs');
+process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(handled)}, 'handled'); });
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+fs.writeFileSync(${JSON.stringify(ready)}, 'ready');
+setInterval(() => process.stdout.write('still-running\\n'), 50);
+`);
+    let pid: number | undefined;
+    try {
+      const result = await observePackageManager("npm", "frozen", { bin: "npm", args: ["install"], cwd: f.targetDir, env: { ...f.environment, PATH: f.bin }, timeoutMs: 1000, terminationGraceMs: 300 });
+      pid = Number(readFileSync(pidFile, "utf8"));
+      expect(existsSync(ready)).toBe(true);
+      expect(existsSync(handled)).toBe(true);
+      expect(result).toMatchObject({ outcome: "failed", exitCode: null, signal: "SIGKILL" });
+      expect(result.reason).toContain("ETIMEDOUT");
+      expect(result.reason).toContain("ignored SIGTERM for 300ms and was closed with SIGKILL (exit observed, pid reaped)");
+      expect(result.reason).toContain("still-running");
+      // The owned pid is gone by the time the owner has released its temporary state.
+      expect(() => process.kill(pid!, 0)).toThrow(/ESRCH/);
+    } finally {
+      // External cleanup for the failing direction (no escalation leaves the child alive).
+      const leaked = pid ?? (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined);
+      if (leaked) { try { process.kill(leaked, "SIGKILL"); } catch { /* already reaped */ } }
+    }
+  });
+
+  // #1366: the child exits zero but a descendant it started keeps the inherited stdout/stderr open.
+  // execFile's `close` waits while those descriptors live, so without the exit->abandon
+  // grace this call waited on a process the owner never spawned. The descendant is NOT killed —
+  // the ownership boundary is the direct child — and the disclosure says the output may be a prefix.
+  it("settles after a manager child exits while a descendant holds its inherited stdio, and discloses it", async () => {
+    const f = fixture("npm", "9.9.9");
+    const grandchildPid = join(f.targetDir, "descendant-pid");
+    writeFileSync(join(f.root, "native/manager.cjs"), `
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit', detached: true });
+descendant.unref();
+fs.writeFileSync(${JSON.stringify(grandchildPid)}, String(descendant.pid));
+process.stdout.write('manager-done');
+process.exit(0);
+`);
+    try {
+      const result = await observePackageManager("npm", "frozen", { bin: "npm", args: ["install"], cwd: f.targetDir, env: { ...f.environment, PATH: f.bin }, terminationGraceMs: 300 });
+      expect(result).toMatchObject({ outcome: "completed", exitCode: 0 });
+      expect(result.signal).toBeUndefined();
+      expect(result.reason).toContain("stdio stayed open 300ms after exit (inherited by a descendant this owner does not track) and was abandoned — captured output may be incomplete");
+      expect(result.reason).not.toContain("SIGKILL");
+      // The descendant is outside the ownership boundary and is still alive — the claim is
+      // settlement plus disclosure, not containment.
+      expect(() => process.kill(Number(readFileSync(grandchildPid, "utf8")), 0)).not.toThrow();
+    } finally {
+      if (existsSync(grandchildPid)) { try { process.kill(Number(readFileSync(grandchildPid, "utf8")), "SIGKILL"); } catch { /* already gone */ } }
+    }
+  });
+
   it("closes manager stdin so a real child waiting for EOF can finish", async () => {
     const f = fixture("npm", "9.9.9");
     const managerEntry = join(f.root, "native/manager.cjs");

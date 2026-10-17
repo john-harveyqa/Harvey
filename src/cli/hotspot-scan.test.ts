@@ -172,6 +172,30 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     expect(artifact.findings.filter((finding) => finding.id === "M3-TREND-00")).toHaveLength(1);
   });
 
+  // #2206: --raw-out binds vitals' untruncated file_health to the clean HEAD it was measured at, and
+  // refuses the binding when the tree is dirty — the residual inventory then declines to certify it.
+  it("exports the complete scored population bound to a clean HEAD, and unbinds it on a dirty tree", () => {
+    const { target, bin, cache } = setup();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: target, encoding: "utf8" }).trim();
+    git("init", "-q"); git("config", "user.email", "fixture@example.test"); git("config", "user.name", "Fixture");
+    git("add", "."); git("commit", "-qm", "fixture");
+    const head = git("rev-parse", "HEAD");
+    const rawOut = join(cache, "population.json");
+    const run = () => execFileSync("node_modules/.bin/tsx", [CLI, target, "--raw-out", rawOut, "--history-cache", cache], {
+      cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    expect(run()).toContain(`1 scored file(s) bound to ${head}`);
+    const bound = JSON.parse(readFileSync(rawOut, "utf8")) as { captureKind: string; sourceRevision?: string; filesScored: number; file_health: Record<string, number>; command: string[]; unboundReason?: string };
+    expect(bound).toMatchObject({ captureKind: "fresh-rerun", sourceRevision: head, filesScored: 1, file_health: { "src/a.ts": 6 } });
+    expect(bound.command.slice(-3, -1)).toEqual(["report", "--json"]);
+
+    writeFileSync(join(target, "src", "b.ts"), "export const b = 2;\n");
+    expect(run()).toContain("UNBOUND");
+    const dirty = JSON.parse(readFileSync(rawOut, "utf8")) as typeof bound;
+    expect(dirty.sourceRevision).toBeUndefined();
+    expect(dirty.unboundReason).toContain("dirty");
+  });
+
   it("classifies an actual history-subprocess failure, retries current health, and retains the client DB", () => {
     const { target, bin, cache } = setup("CORRUPT");
     const outPath = join(cache, "M3.json");

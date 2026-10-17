@@ -8,6 +8,7 @@ import { parse as parseYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe } from "./fs-walk.js";
 import { detectPackageManager, installExtraCommand, npmOnlyFlags, resolvePackageManagerEvidence, withRestoredManifestAsync, type PackageManager, type PackageManagerResolution } from "./package-manager.js";
 import { describePreparationStages, matchesSelectedPackageManager, observePackageManager, selectPackageManager, type DependencyPreparationStage, type InstallInvocation, type SelectedPackageManager } from "./corpus-package-manager.js";
+import { DEFAULT_TERMINATION_GRACE_MS, boundChildTermination, describeTermination } from "./bounded-child-termination.js";
 import type { CorpusInstallationPolicy } from "./scan/external-corpus.js";
 
 const DEPENDENCY_PREPARATION_SCHEMA = 3;
@@ -86,6 +87,13 @@ interface DependencyPreparationOptions {
   packageManagerVersion?: string;
   environment?: NodeJS.ProcessEnv;
   installationPolicy?: CorpusInstallationPolicy;
+  /** Test overrides of the Knip discovery deadline and termination grace (#1366); production keeps 30s / DEFAULT_TERMINATION_GRACE_MS. */
+  childBounds?: ChildBounds;
+}
+
+interface ChildBounds {
+  knipDiscoveryTimeoutMs?: number;
+  terminationGraceMs?: number;
 }
 
 interface DependencyInstallationSession {
@@ -345,10 +353,10 @@ function qualityWorkspaceRequest(root: string): { root: string; workspacePattern
 
 function knipDiscoveryFailure(error: unknown): string {
   if (!error || typeof error !== "object") return String(error);
-  const failure = error as { code?: number | string; signal?: string; status?: number; stderr?: Buffer | string };
+  const failure = error as { code?: number | string; signal?: string; status?: number; stderr?: Buffer | string; termination?: string };
   const status = failure.status ?? (typeof failure.code === "number" ? failure.code : undefined);
   const code = typeof failure.code === "string" ? failure.code : undefined;
-  const terminal = `discovery process failed (status ${status ?? "unknown"}, signal ${failure.signal ?? "none"}, code ${code ?? "none"})`;
+  const terminal = [`discovery process failed (status ${status ?? "unknown"}, signal ${failure.signal ?? "none"}, code ${code ?? "none"})`, failure.termination].filter(Boolean).join("; ");
   const stderr = failure.stderr?.toString().trim();
   if (stderr) {
     const lines = stderr.split("\n").map((line) => line.trim()).filter(Boolean);
@@ -358,7 +366,10 @@ function knipDiscoveryFailure(error: unknown): string {
   return terminal;
 }
 
-async function discoverKnipExecutableConfigs(root: string): Promise<KnipExecutableConfigDiscovery> {
+async function discoverKnipExecutableConfigs(root: string, bounds: ChildBounds = {}): Promise<KnipExecutableConfigDiscovery> {
+  const timeoutMs = bounds.knipDiscoveryTimeoutMs ?? 30_000;
+  const graceMs = bounds.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
+  let terminationNote: string | undefined;
   try {
     const require = createRequire(import.meta.url);
     const knipDist = dirname(require.resolve("knip"));
@@ -379,15 +390,20 @@ async function discoverKnipExecutableConfigs(root: string): Promise<KnipExecutab
         },
       }, (error, childStdout, childStderr) => {
         clearTimeout(deadline);
+        terminationNote = describeTermination(termination.receipt, graceMs);
         const stdout = childStdout.subarray(0, retained.stdout);
         const stderr = childStderr.subarray(0, retained.stderr);
         const failure = limitFailure ?? error ?? stdinFailure;
         if (failure) {
-          rejectRun(Object.assign(failure, { status: child.exitCode !== null && child.exitCode >= 0 ? child.exitCode : null, signal: child.signalCode ?? undefined, stdout, stderr }));
+          rejectRun(Object.assign(failure, { status: child.exitCode !== null && child.exitCode >= 0 ? child.exitCode : null, signal: child.signalCode ?? undefined, stdout, stderr, termination: terminationNote }));
           return;
         }
         resolveRun(stdout.toString("utf8"));
       });
+      // #1366: SIGTERM escalates to SIGKILL after `graceMs`, and stdio a descendant inherited is
+      // abandoned `graceMs` after exit, so this promise always settles. Same contract as
+      // observePackageManager; the owned child is the only process signalled.
+      const termination = boundChildTermination(child, graceMs);
       // Keep the original combined native budget and deadline as failures independently of
       // callback errors: a signal handler can exit zero after either limit interrupted discovery.
       for (const name of ["stdout", "stderr"] as const) {
@@ -399,30 +415,30 @@ async function discoverKnipExecutableConfigs(root: string): Promise<KnipExecutab
             limitFailure ??= Object.assign(new Error("Knip discovery output exceeded the combined 8 MiB limit"), { code: "ENOBUFS" });
             child.stdout?.destroy();
             child.stderr?.destroy();
-            child.kill("SIGTERM");
+            termination.terminate("SIGTERM");
           }
         });
       }
       const deadline = setTimeout(() => {
-        limitFailure ??= Object.assign(new Error("Knip discovery exceeded its 30000ms deadline"), { code: "ETIMEDOUT" });
-        child.kill("SIGTERM");
-      }, 30_000);
+        limitFailure ??= Object.assign(new Error(`Knip discovery exceeded its ${timeoutMs}ms deadline`), { code: "ETIMEDOUT" });
+        termination.terminate("SIGTERM");
+      }, timeoutMs);
       const stdin = child.stdin;
       if (!stdin) {
         stdinFailure = new Error("Knip discovery child stdin pipe was unavailable");
-        child.kill();
+        termination.terminate();
         return;
       }
       stdin.on("error", (error: NodeJS.ErrnoException) => {
         if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED") return;
         stdinFailure = error;
-        child.kill();
+        termination.terminate();
       });
       try {
         stdin.end();
       } catch (error) {
         stdinFailure = error instanceof Error ? error : new Error(String(error));
-        child.kill();
+        termination.terminate();
       }
     });
     const parsed = JSON.parse(stdout) as Partial<KnipExecutableConfigDiscovery>;
@@ -432,7 +448,9 @@ async function discoverKnipExecutableConfigs(root: string): Promise<KnipExecutab
     if (!Array.isArray(parsed.unknown) || !parsed.unknown.every((reason) => typeof reason === "string")) {
       throw new Error("discovery returned no unknown-input list");
     }
-    return { executable: parsed.executable, unknown: parsed.unknown };
+    // A clean exit whose stdio had to be abandoned is a complete-looking document of uncertain
+    // completeness, so it is reported as an unproven input set rather than cached as benign.
+    return { executable: parsed.executable, unknown: terminationNote ? [...parsed.unknown, `Knip discovery ${terminationNote}`] : parsed.unknown };
   } catch (error) {
     return {
       executable: [],
@@ -441,7 +459,7 @@ async function discoverKnipExecutableConfigs(root: string): Promise<KnipExecutab
   }
 }
 
-async function qualityNonCacheableReason(root: string): Promise<string | undefined> {
+async function qualityNonCacheableReason(root: string, bounds?: ChildBounds): Promise<string | undefined> {
   const lifecycle: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readEntriesSafe(dir).entries) {
@@ -462,7 +480,7 @@ async function qualityNonCacheableReason(root: string): Promise<string | undefin
     }
   };
   walk(root);
-  const knipInputs = await discoverKnipExecutableConfigs(root);
+  const knipInputs = await discoverKnipExecutableConfigs(root, bounds);
   const executableConfigs = knipInputs.executable.map((path) => relative(root, path).replaceAll("\\", "/"));
   const reasons = [
     ...(lifecycle.length > 0 ? [`install lifecycle scripts can observe time/network state: ${lifecycle.sort().join(", ")}`] : []),
@@ -1230,7 +1248,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
   const key = digestValue({ schema: DEPENDENCY_PREPARATION_SCHEMA, identity });
   const receiptPath = join(cacheDir, "dependency-preparation", "receipts", `${key}.json`);
   const preInstallNonCacheableQuality = combineReasons(
-    await qualityNonCacheableReason(options.targetDir),
+    await qualityNonCacheableReason(options.targetDir, options.childBounds),
     lockfileLifecycleReason(manager, lockText),
   );
   const preInstallSourceTreeReason = combineReasons(

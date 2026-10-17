@@ -321,6 +321,44 @@ export function prepareVitalsRun(input: {
   };
 }
 
+// #2206 — the complete scored-file population, bound to the revision it was measured at. Vitals
+// truncates every LIST it prints, but `file_health` is one entry per scored file; this export keeps
+// that whole map beside the binding the residual-scope inventory checks (`sourceRevision`,
+// `filesScored`, `captureKind`, `capturedAt`), so a client-visible "N files scored" can be traced
+// to N retained paths at one commit. A dirty working tree does NOT get `sourceRevision`: the
+// examined bytes are then not the commit's bytes, and the consumer must read it as unbound.
+interface RawVitalsExport {
+  captureKind: "fresh-rerun";
+  capturedAt: string;
+  toolVersion: string;
+  sourceRevision?: string;
+  sourceDirty: boolean;
+  unboundReason?: string;
+  command: string[];
+  rawReportSha256: string;
+  filesScored?: number;
+  historyBinding: VitalsHistoryBinding;
+  report: VitalsReport;
+  file_health?: Record<string, number>;
+}
+
+export function buildRawVitalsExport(raw: string, binding: VitalsHistoryBinding, command: string[]): RawVitalsExport {
+  const report = JSON.parse(raw) as VitalsReport;
+  const bound = binding.sourceRevision !== undefined && !binding.sourceDirty;
+  return {
+    captureKind: "fresh-rerun",
+    capturedAt: binding.capturedAt,
+    toolVersion: binding.toolVersion,
+    ...(bound ? { sourceRevision: binding.sourceRevision } : { unboundReason: binding.sourceRevision === undefined ? "the target is not a git checkout, so no source revision exists to bind to" : `the working tree at ${binding.sourceRevision} was dirty, so the examined bytes are not that revision's bytes` }),
+    sourceDirty: binding.sourceDirty,
+    command,
+    rawReportSha256: createHash("sha256").update(raw).digest("hex"),
+    ...(report.file_health ? { filesScored: Object.keys(report.file_health).length, file_health: report.file_health } : {}),
+    historyBinding: binding,
+    report,
+  };
+}
+
 export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistoryBinding, reduced = false, measured?: VitalsMeasuredPopulations): VitalsAvailability {
   const scope = vitalsScope(report);
   const currentUnits = scope.scored ?? report.files_analyzed ?? 0;

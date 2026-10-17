@@ -126,6 +126,41 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[] }
   return { norm, raw };
 }
 
+// #1068: method decorators that only say WHERE/HOW a handler is mounted or documented (NestJS
+// route verbs, versioning, response shaping, OpenAPI docs). An explicit allow-list on purpose:
+// anything not named here — guards, roles, public/skip-auth markers, interceptors, pipes, throttles,
+// and every unknown custom decorator — is kept in the compared text, because a dropped decorator
+// that turns out to enforce something is a hidden check. OpenAPI security markers (ApiBearerAuth,
+// ApiSecurity) are deliberately absent: documentation-only, but their names read as the check.
+const ROUTING_DECORATORS = new Set([
+  "Get", "Post", "Put", "Patch", "Delete", "Options", "Head", "All", "Search",
+  "Version", "HttpCode", "Header", "Redirect", "Render", "Sse",
+  "ApiOperation", "ApiResponse", "ApiOkResponse", "ApiCreatedResponse", "ApiTags", "ApiParam", "ApiQuery", "ApiBody", "ApiExcludeEndpoint",
+]);
+
+// #1068: the passport strategy names whose AuthGuard literal may be normalised when the handler's own
+// route names it. Each is a THIRD-PARTY identity provider: twin callbacks for two of them (the
+// ghostfolio google/oidc pair) delegate authentication to an external IdP and are interchangeable by
+// construction, so the literal is parameterisation, not a check. The names are the strategy ids
+// the common passport packages register (passport-google-oauth20 → "google", passport-github2 →
+// "github", passport-azure-ad → "azuread-openidconnect", passport-saml → "saml", …) plus the
+// generic OIDC/OAuth2 ids. Deliberately ABSENT — and so always compared — are strategies that ARE
+// the local check or its absence: jwt, local, anonymous, bearer, api-key/headerapikey, basic,
+// session, and every custom/unknown name. A route segment equal to one of those is not evidence
+// of parameterisation: `jwt/charge` vs `anonymous/charge` is an auth downgrade (verifier probe, MR !14).
+const THIRD_PARTY_IDP_STRATEGIES = new Set([
+  "google", "oidc", "openidconnect", "oauth2", "github", "gitlab", "bitbucket", "facebook", "apple",
+  "microsoft", "azuread-openidconnect", "azure-ad", "saml", "twitter", "linkedin", "auth0", "okta",
+  "keycloak", "discord", "slack", "cognito",
+]);
+
+function decoratorName(d: ts.Decorator): string | undefined {
+  const callee = ts.isCallExpression(d.expression) ? d.expression.expression : d.expression;
+  if (ts.isIdentifier(callee)) return callee.text;
+  if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  return undefined;
+}
+
 function functionsOf(file: SecurityPathFile): FnTokens[] {
   const sf = ts.createSourceFile(
     file.path,
@@ -137,8 +172,52 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
   const tsx = isTsxPath(file.path);
   const fns: FnTokens[] = [];
 
+  // #1773 (corpus FP-floor triage): two ghostfolio auth.controller.ts NestJS callback handlers with
+  // byte-identical bodies, differing only in `@Get('google/callback')` vs `@Get('oidc/callback')`
+  // and `AuthGuard('google')` vs `AuthGuard('oidc')`, were reported as a drifted security check.
+  // #1068 review: decorators are NOT uniformly mount metadata — `@UseGuards`, `@Roles`, `@Public`
+  // and friends ARE the authorization check, and dropping them all hid a guarded/unguarded twin
+  // pair outright. So only ROUTING_DECORATORS (where/how a handler is mounted or documented) are
+  // dropped; every other decorator — including any unknown one, since dropping an unknown can hide
+  // a check — stays in the compared text. Separately, a passport `AuthGuard('<strategy>')` whose
+  // strategy is a THIRD_PARTY_IDP_STRATEGIES entry AND names a segment of the handler's own route
+  // path is provider parameterisation, so its literal is normalised. A local/no-auth/token/unknown
+  // strategy is never normalised, even when the route is named for it: `jwt/charge` AuthGuard('jwt')
+  // vs `anonymous/charge` AuthGuard('anonymous') still diverges.
+  const comparedText = (node: ts.Node): string => {
+    const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) ?? [] : [];
+    if (decorators.length === 0) return node.getText(sf);
+    const routeSegments = new Set<string>();
+    const kept: string[] = [];
+    for (const d of decorators) {
+      const name = decoratorName(d);
+      if (name && ROUTING_DECORATORS.has(name)) {
+        if (ts.isCallExpression(d.expression)) {
+          for (const arg of d.expression.arguments) {
+            if (ts.isStringLiteralLike(arg)) for (const seg of arg.text.split("/")) if (seg) routeSegments.add(seg);
+          }
+        }
+        continue;
+      }
+      kept.push(d.getText(sf));
+    }
+    const providerLiteral = /\bAuthGuard\(\s*(['"`])([^'"`]+)\1\s*\)/g;
+    const keptText = kept
+      .map((t) => t.replace(providerLiteral, (whole, _q: string, strategy: string) => (THIRD_PARTY_IDP_STRATEGIES.has(strategy) && routeSegments.has(strategy) ? "AuthGuard('<route-provider>')" : whole)))
+      .join("\n");
+    return `${keptText}\n${sf.text.slice(decorators[decorators.length - 1]!.getEnd(), node.getEnd())}`;
+  };
+  // #1773: `cookies: { get, set, remove }` is the @supabase/ssr adapter contract (mvp-boilerplate
+  // and subscription-payments utils/supabase/middleware.ts). `set` and `remove` are the same
+  // request+response write differing only in `value` vs `value: ''` — the interface, not drift.
+  const isSupabaseCookieAdapterMethod = (node: ts.MethodDeclaration): boolean =>
+    ts.isObjectLiteralExpression(node.parent) &&
+    ts.isPropertyAssignment(node.parent.parent) &&
+    ts.isIdentifier(node.parent.parent.name) &&
+    node.parent.parent.name.text === "cookies";
+
   const record = (name: string, node: ts.Node): void => {
-    const { norm, raw } = tokenize(node.getText(sf), tsx);
+    const { norm, raw } = tokenize(comparedText(node), tsx);
     if (norm.length < MIN_FN_TOKENS) return;
     fns.push({
       path: file.path,
@@ -156,7 +235,7 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
     if (ts.isFunctionDeclaration(node) && node.body) {
       record(node.name?.text ?? "(anonymous)", node);
     } else if (ts.isMethodDeclaration(node) && node.body) {
-      record(ts.isIdentifier(node.name) ? node.name.text : "(method)", node);
+      if (!isSupabaseCookieAdapterMethod(node)) record(ts.isIdentifier(node.name) ? node.name.text : "(method)", node);
     } else if (
       ts.isVariableDeclaration(node) &&
       node.initializer &&

@@ -1308,6 +1308,8 @@ describe("#848 M9 per-check corpus (live detectAppRouterFindings over the commit
     { check: "cache", dir: "cache-config", neg: "negative" },
     { check: "waterfall", dir: "waterfall", neg: "negative" },
     { check: "dynamic", dir: "dynamic-rendering", neg: "negative" },
+    // #1773: the cookies()/headers() branch, with a request-routing page as its boundary negative.
+    { check: "dynamic-redirect", dir: "dynamic-redirect", neg: "negative" },
     { check: "ssr", dir: "ssr-browser-api", neg: "negative-typeof" },
     { check: "spa", dir: "spa-error-boundary", neg: "negative-has-boundary", framework: "vite" },
     { check: "segment", dir: "route-segment-config", neg: "negative" },
