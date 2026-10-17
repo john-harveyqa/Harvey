@@ -22,7 +22,7 @@ export function fileOfLocation(location: string): string {
 // (from a grep pass, not guesswork)". Contract (#1286): a specifier that RESOLVES — relative,
 // tsconfig `paths`/baseUrl, or workspace package, through the same resolveImport the import graph
 // uses — is a caller only when it resolves to the changed file itself, so `other/save.ts` and
-// `actions/save.ts` are never confused. A specifier the resolver cannot place but whose last segment
+// `actions/save.ts` are never confused. A specifier the resolver does not place but whose last segment
 // names the changed module stays in the set as a conservative CANDIDATE (the blast radius must not
 // shrink because a loader alias was unmodelled) and is returned separately so the plan discloses it
 // rather than presenting a guess as a resolved caller.
