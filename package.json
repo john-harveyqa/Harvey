@@ -77,7 +77,8 @@
     "validate-scored-gates": "tools/harvey-tsx src/cli/validate-scored-gates.ts",
     "doctrine": "tools/harvey-tsx src/cli/doctrine.ts",
     "validate:doctrine": "tools/harvey-tsx src/cli/doctrine.ts check",
-    "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm knip && pnpm test-only-exports && pnpm validate:precision && pnpm validate:doctrine",
+    "verify": "node tools/verify-guard.mjs pnpm verify:steps",
+    "verify:steps": "pnpm typecheck && pnpm lint && pnpm test && pnpm knip && pnpm test-only-exports && pnpm validate:precision && pnpm validate:doctrine",
     "guard-mutation-census": "tools/harvey-tsx src/cli/guard-mutation-census.ts"
   },
   "devDependencies": {
