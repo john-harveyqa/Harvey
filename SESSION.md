@@ -1,8 +1,43 @@
 <!-- host-era: mixed -->
 # Current handoff
 
-_Last updated: 2026-10-17 America/New_York. This records terminal state only;
+_Last updated: 2026-10-18 America/New_York. This records terminal state only;
 it does not authorize a future task to resume paused work._
+
+## 2026-10-18 — supervised-write gate, tool scoping, ledger ruling
+
+`main` is **`f7277b37`**, post-merge pipeline `2959731149` **SUCCESS on all 5 jobs** (watched to
+completion, not inferred from the MR). Two MRs merged; no MR is open.
+
+- **!32 — the supervised-write gate** (`7cabe5d6`). The rule that the supervisor is the sole writer
+  of the instruction files was prose nothing re-tested. It is now a propose -> approve -> apply state
+  machine with a per-file sha256 baseline, riding inside `pnpm verify` (operator ruling: strongest
+  venue) and pinning **exact wording** (approving one sentence never authorizes a different one).
+  `pnpm doctrine` is the entry point; `doctrine/queue.json` and `doctrine/baseline.json` are the
+  committed audit trail. Design record: `docs/design/supervised-write-gate.md`.
+- **!33 — #1427, scoping what each tool collects** (`b59c0c8d`). Five tools disagreed with git about
+  what the repository is, because `migration-handoff/.gitignore` is a single `*` — git reported a
+  clean tree while the tools walked 13 GB. Measured on `main` with every untracked tree still
+  present: vitest collects 32,640 -> 436, eslint 44,719 errors -> 0, `git status -uall` 5,350,630
+  bytes -> 0. Nothing was deleted to achieve this.
+- **Operator ruling 2026-10-18 on #1428 — the sweep ledger belongs at the REPOSITORY ROOT:
+  `issue-sweep-ledger.json`.** Not `.git/`, which a clone does not carry and which nothing
+  protects. The file is gitignored, so it stays out of commits and out of the tool scopes #1427
+  fixed. The issue as filed reported `.git/issue-sweep-ledger.json` as never having existed and
+  the root file as the only copy; **re-measured 2026-10-18, that inference was wrong in both
+  halves** — `.git/` holds a dated `.bak`, so the file existed and was deleted, and the 9.4 MB
+  root file was an unrelated August artifact since moved to the archive. The real October ledger
+  is restored to the root from the raw-log capture that was its only surviving copy.
+- **Operator ruling 2026-10-18 — `SESSION.md` is supervisor-written but NOT approval-gated.**
+  `CLAUDE.md`'s one sentence carried two different rules (no delegated writer; needs approval), and
+  the gate parsed that sentence, so the two could not be separated. The sentence was split: the
+  sole-writer list still names `SESSION.md`, the new `approval gate covers` list does not, and the
+  parser keys on the second. `src/doctrine.test.ts` asserts the **difference** between the two sets
+  is exactly `SESSION.md`, so neither can quietly absorb the other. Both failure directions were
+  exercised. The gate now resolves 19 files, down from 20.
+- **The merge-gate recovery runbook remains unexercised** against a genuinely stuck merge and says
+  so in its own scope caveat. Operator ruling: leave the caveat; correct it in place on first real
+  use.
 
 ## Issue sweep — 2026-10-15 to 2026-10-17 (Claude Code, GitLab) — **COMPLETE, round 3 folded in**
 
@@ -11,8 +46,23 @@ it does not authorize a future task to resume paused work._
 - Totals: **74 Harvey issues closed, 37 filed** (72 closed and 31 filed in rounds 1-2; round 3 added
   #1424 and #1422 closed and #1420-#1425 filed),
   and across the group **aop#284 closed / aop#284-285 filed**, **atc#589 closed / atc#589-590 filed**.
-  Ledger `.git/issue-sweep-ledger.json` carries the per-batch record, the operator rulings and the
-  wrap-up block. It is per-repo and untracked — it survives a restart but is not shared.
+  **Ledger: `issue-sweep-ledger.json` at the repository root** (operator ruling 2026-10-18, #1428).
+  66,980 bytes, `phase: complete`, `round: 3`, 74 closed / 37 filed, 25 batches, 9
+  `instruction_updates`. Untracked and gitignored — it survives a restart, is not shared, and is
+  not repo content.
+
+  **It was deleted once and recovered by accident.** It had lived at `.git/issue-sweep-ledger.json`;
+  that file is gone, leaving only a partial snapshot from 2026-10-17 00:05 at
+  `.git/issue-sweep-ledger.json.bak-1792209934` (54 closed / 25 filed). The complete copy survived
+  solely as a raw-output tee in `~/.cache/claude-raw-logs/`, written for drill-down evidence rather
+  than backup. **What deleted it is still unidentified.** The durable protection is now the
+  committed digest under `sweeps/`, which does not depend on this file existing. Full bodies are
+  also archived at `~/.codex/issue-backups/.../sweep-ledgers/`.
+
+  A 9.4 MB file sharing this name previously sat at the root and was **a different artifact
+  entirely**: an August GitHub-era hash-chained readiness journey, last event
+  2026-08-22T01:15:12Z, zero GitLab references, sharing only 6 generic keys with the sweep-ledger
+  schema. Moved to the archive 2026-10-18 by operator ruling.
 
 ### Round 3 — 2026-10-17, cross-repo retirement of dead GitHub references
 
@@ -229,11 +279,22 @@ state change occurs.
 
 ## Local state
 
-The primary checkout remains on the unrelated
-`codex/heavy-pr-impact-router` branch at
-`8c1279b39d7c84727ea591e396f7d16f81e37d02`; its upstream is gone. The
-pre-existing untracked `.pnpm-store/` and root `issue-sweep-ledger.json` remain
-untouched. The root ledger was not inspected and does not authorize execution.
+The primary checkout is on `main` at `f7277b37` as of 2026-10-18; it previously sat on the
+unrelated `codex/heavy-pr-impact-router` branch, whose upstream is gone. **That stale checkout
+caused a real error:** a session audited its 232-commits-behind `CLAUDE.md` and recommended work
+that `c06ede05` had already shipped. `pnpm doctrine scan` now reports that condition as
+`checkout-drift`, naming the missing commit.
+
+The untracked `.pnpm-store/`, `audit-runs/`, `migration-handoff/`, the readiness monorepos and the
+readiness monorepos all remain on disk, untouched — #1427 scoped the tools rather than deleting
+anything. `issue-sweep-ledger.json` at the root is the 2026-10 sweep ledger, restored there by
+operator ruling; it is terminal (`phase: complete`) and **does not authorize execution**.
+
+The 9.4 MB August artifact that previously held that filename was **read but never modified**: it
+is a hash-chained append-only log (`previous_event_digest`, `projection_digest`,
+`checkpoint_digest`), so rewriting any string inside it would break the chain silently. Its
+`continuation` block is `mode: active` with an August trigger receipt, which is why it was moved
+out of the working tree rather than left to be mistaken for live state. No part of it was resumed.
 
 Round 3 removed **ten** more scratch worktrees (four from an earlier session, six from this one)
 and deleted the four sweep branches whose MRs had merged; the primary checkout's toolchain was

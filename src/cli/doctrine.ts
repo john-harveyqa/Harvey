@@ -2,8 +2,9 @@
 //
 // The supervised-write queue: an agent PROPOSES, the operator APPROVES exact wording, the agent
 // APPLIES. The operator never edits the file. Rationale and the limits of what this enforces are in
-// src/doctrine.ts; the short version is that CLAUDE.md's "sole writer" sentence was prose nothing
-// re-tested, and this is that sentence with a gate under it.
+// src/doctrine.ts; the short version is that CLAUDE.md's "approval gate covers" sentence was prose
+// nothing re-tested, and this is that sentence with a gate under it. The wider "sole writer"
+// sentence is a different rule (no delegated writer) over a wider set; see src/doctrine.ts.
 //
 //   check                      the gate. Supervised content must match its approved baseline.
 //   scan                       staleness report: checkout drift, aged dated claims (>180d), dead `gh`.

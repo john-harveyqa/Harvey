@@ -41,10 +41,16 @@ const baselineFor = (path: string, content: string, entryId = "DD-0001"): Baseli
 
 const appliedEntry = (id = "DD-0001"): DoctrineEntry => approved({ id, status: "applied", appliedHash: "x", appliedAt: "2026-10-17" });
 
+/** The OTHER sentence: the delegation ban, which names a wider set than the gate. */
+const soleWriterPaths = (claudeMd: string): string[] => {
+  const sentence = /sole writer of\s+([^:]+):/i.exec(claudeMd);
+  return sentence?.[1] ? [...sentence[1].matchAll(/`([^`]+)`/g)].map((m) => m[1] as string) : [];
+};
+
 describe("the supervised registry agrees with the sentence that states it", () => {
-  // The live cross-check, not a fixture: editing CLAUDE.md's "sole writer" sentence without
-  // updating DECLARED_SUPERVISED turns this red, and so does the reverse. Two readings of one rule
-  // that disagree is the defect the whole gate exists to remove.
+  // The live cross-check, not a fixture: editing CLAUDE.md's "approval gate covers" sentence
+  // without updating DECLARED_SUPERVISED turns this red, and so does the reverse. Two readings of
+  // one rule that disagree is the defect the whole gate exists to remove.
   it("matches CLAUDE.md's own list", () => {
     const claudeMd = readFileSync("CLAUDE.md", "utf8");
     const drift = supervisedRegistryDrift(claudeMd);
@@ -58,8 +64,28 @@ describe("the supervised registry agrees with the sentence that states it", () =
   it("resolves the patterns to real git-tracked files", () => {
     const files = supervisedFiles(process.cwd());
     expect(files).toContain("CLAUDE.md");
-    expect(files).toContain("SESSION.md");
     expect(files.some((f) => f.startsWith("docs/runbooks/"))).toBe(true);
+  });
+
+  // #1428. The two sentences are deliberately different sets, and the difference is exactly one
+  // file. Asserting the DIFFERENCE rather than either list turns a future edit that reunites them
+  // into a red test instead of a silent one: dropping SESSION.md from the sole-writer sentence would
+  // silently let delegated executors clobber handoff state, and adding it to the gate sentence
+  // would silently put an approval round-trip in front of every milestone refresh. Neither failure
+  // announces itself, which is why this is a test and not a comment.
+  it("gates a strictly narrower set than it forbids delegates to write, differing only by SESSION.md", () => {
+    const claudeMd = readFileSync("CLAUDE.md", "utf8");
+    const soleWriter = soleWriterPaths(claudeMd);
+    const gated = supervisedPathsFromProse(claudeMd);
+
+    expect(soleWriter, "CLAUDE.md's sole-writer sentence is missing or reworded past recognition").not.toEqual([]);
+    expect(soleWriter).toContain("SESSION.md");
+    expect(gated, "SESSION.md is ungated by operator ruling 2026-10-18 — see #1428").not.toContain("SESSION.md");
+    expect(
+      soleWriter.filter((p) => !gated.includes(p)),
+      "the only file written by the supervisor alone yet exempt from approval should be SESSION.md",
+    ).toEqual(["SESSION.md"]);
+    expect(gated.filter((p) => !soleWriter.includes(p)), "a gated path that delegates may still write is a hole").toEqual([]);
   });
 
   it("reports a reworded sentence as drift rather than silently scoping the gate to nothing", () => {

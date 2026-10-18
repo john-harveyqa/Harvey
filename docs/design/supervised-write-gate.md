@@ -2,9 +2,9 @@
 
 `CLAUDE.md` states the rule in prose:
 
-> The primary supervisor is the sole writer of `MEMORY.md`, `MEMORY-INDEX.md`,
-> `MEMORY-INDEX-ARCHIVE.md`, `SESSION.md`, `CLAUDE.md`, and `docs/runbooks/**`: delegated agents
-> return a proposal (including any sentence they falsified here) and do not edit them.
+> The approval gate covers `MEMORY.md`, `MEMORY-INDEX.md`, `MEMORY-INDEX-ARCHIVE.md`, `CLAUDE.md`,
+> and `docs/runbooks/**`: the supervisor proposes the exact replacement wording, the operator
+> approves it, and only then is it written.
 
 Nothing re-tested that sentence, so it held exactly as well as each agent's memory of having read
 it. This is the mechanism under it.
@@ -75,13 +75,17 @@ Both directions, on disk, not only in memory:
 | | exit |
 |---|---|
 | clean tree | 0 |
-| one line appended to `SESSION.md`, unapproved | **1**, naming the file and both hashes |
+| one line appended to `CLAUDE.md`, unapproved | **1**, naming the file and both hashes |
 | same line reverted | 0 |
 | `apply` on a `proposed` entry | **1**, refused; file untouched |
 
 `pnpm doctrine selftest` runs the real `auditSupervised` over a seeded tree and insists on a
 violation, then over the clean tree and insists on none. 20 supervised files resolved from the
-patterns at the time of writing.
+patterns at the time of writing; 19 after `SESSION.md` left the gate on 2026-10-18 (#1428).
+
+The unapproved-append row originally measured `SESSION.md`, which was gated when the table was
+written. Re-measured against `CLAUDE.md` on 2026-10-18 because `SESSION.md` no longer produces that
+violation — the same append to it now exits 0, correctly.
 
 ## The staleness scan
 
@@ -144,7 +148,27 @@ instructions driving `gh pr checks` against a host that no longer runs this proj
 
 ## Registry and prose are cross-checked
 
-`DECLARED_SUPERVISED` in `src/doctrine.ts` is checked against the `sole writer of …` sentence in
-`CLAUDE.md` on every run, in both directions. Editing the prose without the registry fails, and so
-does the reverse. Two readings of one rule that disagree is the defect the gate exists to remove, so
-it refuses to be the second reading.
+`DECLARED_SUPERVISED` in `src/doctrine.ts` is checked against the `approval gate covers …` sentence
+in `CLAUDE.md` on every run, in both directions. Editing the prose without the registry fails, and
+so does the reverse. Two readings of one rule that disagree is the defect the gate exists to remove,
+so it refuses to be the second reading.
+
+## Two rules, two sentences, and why they are not one (2026-10-18, #1428)
+
+`CLAUDE.md` carries a second, wider sentence: the supervisor is the **sole writer** of the gated
+files plus `SESSION.md`. That is the delegation ban — no executor edits them, it returns a proposal
+(`.claude/agents/sweep-executor.md`) — and it is a different rule from "needs operator approval".
+
+Until 2026-10-18 one sentence carried both, and this parser read it, which welded the two together:
+`SESSION.md` could not leave the approval gate without also losing its protection from concurrent
+executors. The operator ruled that `SESSION.md` should be ungated — it is last-write-wins handoff
+state refreshed at every milestone, so an approval round-trip per refresh buys nothing — and the
+sentence was split rather than shortened.
+
+The guard is the **difference** between the two sets, not either list:
+`src/doctrine.test.ts` asserts the sole-writer set minus the gated set is exactly `["SESSION.md"]`,
+and that the gated set minus the sole-writer set is empty. Both failure directions were exercised
+when the split landed: putting `SESSION.md` back into the gate sentence turns it red, and dropping
+it from the sole-writer sentence turns it red. Neither failure announces itself any other way — one
+would add silent friction, the other would silently let three parallel executors clobber handoff
+state — which is why it is a test and not a comment.
