@@ -118,8 +118,8 @@
       "source": ".github/workflows/reasons-drift.yml",
       "status": "blocked",
       "replacementJobs": [],
-      "reason": "Repository reasons can run locally, but complete open-issue reasons and the no-credential negative control are GitHub API specific; running only repository rows would silently narrow scope.",
-      "falsifier": "validate-reasons has a paginated GitLab issue adapter and all four negative controls pass, including an unusable-token fetch failing instead of reporting zero issues."
+      "reason": "The open-issue surface is reachable only through the suspended GitHub host, so no complete run exists on GitLab (#1423). The older half of this reason \u2014 that a repository-only run would silently narrow scope \u2014 is retired: since #1422 validate-reasons prints a counted not-assessed row naming the open-issue surface and its dead transport on every run without --issues, so the narrowing is stated, not silent. The repository rows now run unattended on a local launchd cadence (~/.local/share/harvey-gates/run-gates.sh, #1420), a substitute venue off this forge and therefore not claimed here as a replacement job.",
+      "falsifier": "validate-reasons reads the GitLab issue surface with pagination and all four negative controls pass, including an unusable-token fetch that exits UNVERIFIABLE instead of reporting zero issues."
     },
     {
       "source": ".github/workflows/secbench.yml",
