@@ -3,13 +3,58 @@
 _Last updated: 2026-10-17 America/New_York. This records terminal state only;
 it does not authorize a future task to resume paused work._
 
-## Issue sweep — 2026-10-15 to 2026-10-17 (Claude Code, GitLab) — **COMPLETE**
+## Issue sweep — 2026-10-15 to 2026-10-17 (Claude Code, GitLab) — **COMPLETE, round 3 folded in**
 
 - **Merge train drained: all 9 remaining MRs merged** — !25, !22, !13, !14, !15, !16, !17, !20, !21, !23.
   `main` is `d12a78f3`, post-merge pipeline **SUCCESS on all 5 jobs** (verified after the merge, not assumed).
-- Totals: **72 issues closed, 31 filed.** Ledger `.git/issue-sweep-ledger.json` carries the per-batch
-  record, the operator rulings and the wrap-up block. It is per-repo and untracked — it survives a
-  restart but is not shared.
+- Totals: **74 Harvey issues closed, 37 filed** (72 closed and 31 filed in rounds 1-2; round 3 added
+  #1424 and #1422 closed and #1420-#1425 filed),
+  and across the group **aop#284 closed / aop#284-285 filed**, **atc#589 closed / atc#589-590 filed**.
+  Ledger `.git/issue-sweep-ledger.json` carries the per-batch record, the operator rulings and the
+  wrap-up block. It is per-repo and untracked — it survives a restart but is not shared.
+
+### Round 3 — 2026-10-17, cross-repo retirement of dead GitHub references
+
+- **Four repos audited, three changed.** Harvey !28 (disclose the open-issue surface), !29 (46 dead
+  links rewritten), !30 (`migration-map.json` reasons-drift reason restated); atc !11; aop !8.
+  `ci-infrastructure` was measured clean and needed nothing. All merged; `main` is `f2a48fe9`.
+- **The method error worth remembering: I grepped working trees, not authoritative refs.** The AoP
+  checkout was 8 commits behind `origin/main`, Harvey's sat on a feature branch, and ATC's default
+  branch is `dev`. That produced three wrong issues — aop#284, atc#589 and #1424 each asserted
+  live `gh` commands that `origin/main` had already retired. Corrections are posted on all three,
+  and each closing comment names which of its own claims were false. `git grep` against a checkout
+  says nothing about the default branch.
+- **#1422 closed with 4 of 5 criteria met; criterion 5 moved to #1229**, quoted in full and split
+  into the two decisions it contains. A comment on a met issue is not a tracker (#344).
+- `reasons-drift` keeps `status: blocked` with zero `replacementJobs` on purpose. A local cadence
+  now runs its repository rows, but that venue sits off this forge, so recording it as `partial`
+  would assert a GitLab job that does not exist.
+
+### Local gate cadence — `harvieux-harvey-gates` (operator authorised 2026-10-17)
+
+- A launchd agent at 05:15 daily runs `~/.local/share/harvey-gates/run-gates.sh`: clone `main` into
+  a dedicated checkout, then `validate-reasons --revalidate` and `validate-scored-gates`, with
+  `corpus-drift --detect-only` in weekly mode. **It needs no CI credential** — `glab` authenticates
+  from the OS keyring — so #1381's token question does not gate it. It skips itself while a Harvey
+  pipeline is running, because this machine hosts the runners.
+- Alerting is find-or-update on the `ci-local-gate-alert` label. **Both directions proven under the
+  real agent**, not by hand: run 1 filed #1425, run 2 added a note to it. First results:
+  `validate-reasons --revalidate` FAIL (real, #1421), `validate-scored-gates` PASS.
+- **The first real `launchctl kickstart` found two defects that the pre-flight testing missed.**
+  (1) The clone died on `could not read Password for 'https://oauth2@gitlab.com': Device not
+  configured` — `~/.gitconfig` carried `osxkeychain` plus `gh auth git-credential` helpers scoped to
+  **github.com only**, so nothing answered for gitlab.com and git fell through to a prompt with no
+  tty. Fixed by pointing that host at `glab auth git-credential`, which reads the keyring and works
+  headless, plus `GIT_TERMINAL_PROMPT=0` so a missing credential fails in milliseconds.
+  (2) The runner-contention guard read a `glab` API failure as "no pipeline running"; it now exits
+  78 and prints the error.
+- **Why (1) survived testing:** the script passed under `env -i` and the plist passed
+  `plutil -lint`, both green because the checkout already existed and the clone path never ran. A
+  control that observes nothing and a control that observes no defect print the same zero. Loading
+  an agent is not the end of the work — kick it and read the log.
+- **Scope of what this buys.** It closes the three-week blindness that let #707's reason stay false;
+  it does not retire #1420. It runs on one laptop, only while that laptop is awake, and it is
+  invisible to anyone reading the pipeline. The other blocked cadences still have none.
 - **Two branches shipped code that failed `pnpm verify`, and neither had ever completed a CI run.**
   !20's pipelines were both *canceled*, hiding a `readdirSync(recursive)` call banned outside
   `src/fs-walk.ts` by the #1451 gate (fixed `b4402b2e`). !21 failed the #1318/#1685 claim ratchet on
@@ -81,8 +126,21 @@ it does not authorize a future task to resume paused work._
   contends with CI on this Mac.
 - The **ten blocked GitHub workflows** in `ci/gitlab/migration-map.json` (corpus-drift, reasons-drift,
   secbench, free-recall, corpus-m8, genai-census, acceptance, acceptance-close, alert-paths,
-  owasp-ack-watch) remain off. Each carries a reason and a falsifier; those reasons are now ~3 weeks old
-  and nothing has re-tested them.
+  owasp-ack-watch) remain off. **One of the ten has now been re-tested**: `reasons-drift`'s reason was
+  half false and was restated by !30. The other nine still carry 2026-09 reasons that nobody has
+  re-run — and #1420 measured what that costs.
+- **#707 still carries the `deferred` label, and that is the live decision.** Its blocker — OWASP
+  PR #2196 unmerged — was measured gone on both 2026-10-16 and 2026-10-17, and the merge is recorded
+  on the issue. `deferred` is a never-triage label: the issue is dropped at fetch, so no future sweep
+  will surface it. Removing the label reverses an operator ruling, so it was relayed, not done.
+- **#1229 now carries #1422's criterion 5**, split into (a) restore `reasons-drift` as a
+  repository-only GitLab job — newly unblocked, since a run without `--issues` now states what it
+  did not read — and (b) build a GitLab issue adapter, which waits on #1423. (a) should not wait
+  for (b).
+- **#1423** — eight production source files still call `gh`; it is the shared root under five of the
+  blocked workflows.
+- **aop#285** — `renew-runtime-capture-baseline.mjs` is hard-bound to GitHub on three separate
+  paths, so AoP's runtime-capture baseline has no working renewal route.
 
 ## Active GitLab migration — 2026-10-13
 
@@ -155,6 +213,13 @@ The primary checkout remains on the unrelated
 `8c1279b39d7c84727ea591e396f7d16f81e37d02`; its upstream is gone. The
 pre-existing untracked `.pnpm-store/` and root `issue-sweep-ledger.json` remain
 untouched. The root ledger was not inspected and does not authorize execution.
+
+Round 3 removed **ten** more scratch worktrees (four from an earlier session, six from this one)
+and deleted the four sweep branches whose MRs had merged; the primary checkout's toolchain was
+re-checked afterwards, because removing a pnpm worktree can leave dangling links that present as a
+broken toolchain. 408 local branches remain, 168 of them merged into `origin/main` by ancestry —
+they belong to prior sweeps, so they are listed here rather than deleted. Two `~/.codex/worktrees`
+entries belong to another agent and were left alone.
 No memory implementation or OWASP work remains unmerged in this checkout.
 
 This file previously existed only as an uncommitted edit in that abandoned
