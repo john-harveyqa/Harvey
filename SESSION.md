@@ -1,3 +1,4 @@
+<!-- host-era: mixed -->
 # Current handoff
 
 _Last updated: 2026-10-17 America/New_York. This records terminal state only;
@@ -141,6 +142,26 @@ it does not authorize a future task to resume paused work._
   blocked workflows.
 - **aop#285** — `renew-runtime-capture-baseline.mjs` is hard-bound to GitHub on three separate
   paths, so AoP's runtime-capture baseline has no working renewal route.
+
+## Supervised-write gate — 2026-10-17 (new)
+
+`CLAUDE.md`'s "sole writer" rule is now mechanical. Agent proposes → operator approves exact
+wording → agent applies; the operator never edits a supervised file. Design:
+`docs/design/supervised-write-gate.md`.
+
+- `pnpm validate:doctrine` rides inside `pnpm verify` (operator ruling), so it also blocks in CI's
+  `light:verify` with no `.gitlab-ci.yml` change. 20 supervised files under baseline.
+- `pnpm doctrine scan` reports staleness: checkout drift (reachability, not content), dated claims
+  past 180d (operator ruling), and `gh` references in files carrying no `<!-- host-era: … -->`.
+- Proven both directions on disk: unapproved edit → exit 1; reverted → exit 0; `apply` on an
+  unapproved entry → refused, file untouched. `pnpm doctrine selftest` is the committed control.
+- Four era declarations applied under approval (DD-0021…DD-0024). `acceptance-check-recovery.md`
+  now states it is a GitHub-era runbook driving `gh pr checks` against a host that no longer runs
+  this CI — **open decision: port to GitLab, supersede, or retire.**
+
+**Filed: #1427** — untracked leftovers (`migration-handoff/`, `audit-runs/`,
+`harvey-readiness-e2e-*`) are walked by both eslint (44,719 errors) and vitest (722 foreign tests,
+a 303s event-loop block, 5x the 60s RPC-ack window). CI is clean; only local trees are affected.
 
 ## Active GitLab migration — 2026-10-13
 

@@ -1,0 +1,102 @@
+{
+  "CLAUDE.md": {
+    "sha": "b41ae764610e99ff34563dfb4c5a011bc8d00a0e80f6598286b1110bf2a1930a",
+    "entryId": "DD-0001",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/acceptance-check-recovery.md": {
+    "sha": "d883d65505a75aaaad0efe2c4b731a436b56bede4126e94076ef6dbf56ecf762",
+    "entryId": "DD-0027",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/agent-doctrine.md": {
+    "sha": "c8ddef6c498195a391ae16ea39d252c97a6afbf3e72290b967a23513b7ea8865",
+    "entryId": "DD-0022",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/connected-access-hardening.md": {
+    "sha": "6c169c3db6e59fff2c2e938effc3ee647f13ec182ba3bc292b3843035f1d3474",
+    "entryId": "DD-0009",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/corpus-advisory-refresh.md": {
+    "sha": "f27ad4153b20d06fbfbc41a332068c4d3d84193a13e833c5843a5c0153229f68",
+    "entryId": "DD-0010",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/dry-run-calibration.md": {
+    "sha": "a3bba3709430c50d2ebadf55e22cb2c814c54157d10e2eefddc77c2c907798a7",
+    "entryId": "DD-0011",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/engagement-access.md": {
+    "sha": "7bf0d8c854667cb3e4088995a5b47b38e5939c3ee50cd1360ed9a616b7e78411",
+    "entryId": "DD-0012",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/engagement-prerequisites.md": {
+    "sha": "a181b603715dce16e62cb1f30a70de55cc917a4e6fadc5495aaeeac2d553e09e",
+    "entryId": "DD-0013",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/false-decline-audit.md": {
+    "sha": "96e8a46f7c71fa04fcef5b86cc9f5d8cf84694c0187d8778911598b791dce286",
+    "entryId": "DD-0021",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/flaky-test-policy.md": {
+    "sha": "6de5e286459248b0195e80a23a6ba5cfcd79aeef8edccd194060a2c3829850c3",
+    "entryId": "DD-0015",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/full-engagement-run.md": {
+    "sha": "4e212f2b549e5e2908198d4f21cd292d03ecf3439cf8eb60f67c1e06fc304728",
+    "entryId": "DD-0016",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/github-migration-handoff.md": {
+    "sha": "8c03a14c8de71923c4d19f2f4af04c92eb8db7e87edef2227087b7a4afc41053",
+    "entryId": "DD-0017",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/m2-pentest-ops.md": {
+    "sha": "18b80fce2cdac31d0a91801d6ad934b5c5ed6ff62536cc1325e2e2a2e6a1bac1",
+    "entryId": "DD-0018",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/pr-self-review.md": {
+    "sha": "0990e6b64d3d3ae692577520e40a6e64375395821e0a91b09082664b71704ad6",
+    "entryId": "DD-0019",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/README.md": {
+    "sha": "94f46b04ee3b75d61c97dd0147fa37f1cde26ce5d89cc39e0e46dc325d840f96",
+    "entryId": "DD-0028",
+    "at": "2026-10-18"
+  },
+  "docs/runbooks/slop-detection.md": {
+    "sha": "b3e69a264050871afcec855e47c40c12bb812eb9e9df792657722a52fc4a7627",
+    "entryId": "DD-0020",
+    "at": "2026-10-18"
+  },
+  "MEMORY-INDEX-ARCHIVE.md": {
+    "sha": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",
+    "entryId": "DD-0002",
+    "at": "2026-10-18"
+  },
+  "MEMORY-INDEX.md": {
+    "sha": "645dafeede2f85425d2e95caaba8423edc96a0e8871199370723c903085832e5",
+    "entryId": "DD-0003",
+    "at": "2026-10-18"
+  },
+  "MEMORY.md": {
+    "sha": "6666f62be3d53c49404e19eee67a0daa00a7b36e274fbc79b3fc826dbb1f70b1",
+    "entryId": "DD-0004",
+    "at": "2026-10-18"
+  },
+  "SESSION.md": {
+    "sha": "61d7720d4d6330e824c0cb168923d604fb85f9acfaeb5344b8e643c27883b2f0",
+    "entryId": "DD-0025",
+    "at": "2026-10-18"
+  }
+}

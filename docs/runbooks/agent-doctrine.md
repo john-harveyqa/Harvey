@@ -1,3 +1,4 @@
+<!-- host-era: mixed -->
 # Agent doctrine
 
 This document preserves the reasoning behind Harvey's always-on agent rules without forcing every Codex run to load the full history. `AGENTS.md` states the binding rules; this file explains why they exist and where to look for current measurements.
