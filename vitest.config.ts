@@ -2,6 +2,10 @@ import { configDefaults, defineConfig } from "vitest/config";
 // HEAVY_CLI_TESTS lives in src/ (#1228) so the CI shard assignment can be DERIVED from it rather
 // than restated in ci.yml — see the note above the list's use below.
 import { HEAVY_CLI_TESTS } from "./src/heavy-cli-tests.js";
+// #1427 — the light suite collects from an ALLOWLIST, not the default glob minus BASE_EXCLUDE.
+// SUITE_INCLUDE lives in src/ for the same reason HEAVY_CLI_TESTS does: so the reconciliation
+// against `git ls-files` in src/suite-scope.test.ts can DERIVE the scope rather than restate it.
+import { SUITE_INCLUDE } from "./src/suite-scope.js";
 
 // M8 (#72 §M8) added targets/calibration/test-quality/ — a real Stryker mutation-testing
 // fixture with its own isolated npm project and, deliberately, one weak test
@@ -164,6 +168,14 @@ export default defineConfig({
     exclude: heavyRun ? BASE_EXCLUDE : [...BASE_EXCLUDE, ...HEAVY_CLI_TESTS],
     // One file at a time: measured above, this set flakes on its own RPC channel when its members
     // run concurrently, with nothing else on the machine.
-    ...(heavyRun ? { include: HEAVY_CLI_TESTS, poolOptions: { forks: { maxForks: 1 } } } : {}),
+    //
+    // Both branches now name what they collect. The light branch used to fall through to vitest's
+    // default include glob, which reached every *.test.ts on disk — 32,640 files against a real
+    // suite of 433 on the tree that found this (#1427). BASE_EXCLUDE still applies on top: it is
+    // what removes HEAVY_CLI_TESTS from the light run, and the fixture/scratch trees that sit
+    // inside a collected root.
+    ...(heavyRun
+      ? { include: HEAVY_CLI_TESTS, poolOptions: { forks: { maxForks: 1 } } }
+      : { include: SUITE_INCLUDE }),
   },
 });
