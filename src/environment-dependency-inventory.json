@@ -398222,7 +398222,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 162,
+        "line": 165,
         "path": "tools/verify-guard.mjs"
       },
       "freshness": {
@@ -398836,8 +398836,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "470567b1d2a46a1659aa7b1b417c5dc66cd29b01",
-    "commitPayload": "dHJlZSAxZjg3MmE4Njc5ZjIxMWQ5MGI5YzIwOGI1MjIyNjA0ZjkxYzlhY2Q0CnBhcmVudCAwNzU1NjYwMjc5NThkMmYxMzNkZDlkNDNmY2I1YWM1NzUzNmM3M2I5CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzY1MjgzIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzY1MjgzIC0wNDAwCgpTZXJpYWxpemUgbG9jYWwgdmVyaWZ5IHJ1bnMgYW5kIHJlY29yZCB0aGUgbG9hZCBldmVyeSBydW4gcmFuIHVuZGVyICgjMTQyOSkKCmBwbnBtIHZlcmlmeWAgcnVucyBvbiB0aGUgbWFjaGluZSB0aGF0IGFsc28gaG9zdHMgdGhpcyBwcm9qZWN0J3MgR2l0TGFiCnJ1bm5lcnMgYW5kIHRoZSBvdGhlciByZXBvcycgdmVyaWZ5IHJ1bnMuIE5vdGhpbmcgYXJiaXRyYXRlZCBiZXR3ZWVuIHRoZW0sIHNvCnZpdGVzdCdzIDMwcyBkZWZhdWx0cyBmaXJlZCBvbiB0ZXN0cyB0aGF0IGFyZSBub3Qgc2xvdyDigJQgYW5kIGEgdGltZW91dCByZWFkcwpleGFjdGx5IGxpa2UgYSBkZWZlY3QuCgpNRUFTVVJFRCAyMDI2LTEwLTE3OiBzZWNyZXQtc3Bhd24tZ3VhcmQudGVzdC50cyB0aW1lZCBvdXQgYXQgMzAwMDBtcyB1bmRlcgpsb2FkIDI5Ljk4ICgzLjAvY29yZSkgd2hpbGUgYW4gQW9QIGBwbnBtIHZlcmlmeWAgcmFuIGluIGFub3RoZXIgY2hlY2tvdXQ7CjQxLjZzIGFuZCA2OC43cyB1bmRlciB0aGF0IGxvYWQsIDYuOXMgZnJlZSwgMTk2LzE5NiBwYXNzaW5nLCBubyBjb2RlIGNoYW5nZS4KTUVBU1VSRUQgMjAyNi0xMC0xODogdGhyZWUgY29uc2VjdXRpdmUgdmVyaWZ5IHJ1bnMgZmFpbGVkIG9uIHRpbWVvdXRzIGFsb25lLAp3b3JzdCBhdCBsb2FkIDIyLjgwICgyLjMvY29yZSkgd2hlcmUgdGhhdCBmaWxlIGlzIDMwOC8zMDggaW4gNTAuNzlzIGlzb2xhdGVkLgpDSSBwYXNzZWQgZXZlcnkgb25lIG9mIHRob3NlIGNvbW1pdHMuCgpUd28gbWVjaGFuaXNtcywgYmVjYXVzZSBvbmUgb2YgdGhlbSBtdXN0IG5vdCBhcHBseSBpbiBDSToKCi0gQSBob3N0LWxldmVsIGxvY2ssIHRha2VuIGJ5IGxvY2FsIHJ1bnMgb25seS4gSXQgbGl2ZXMgb3V0c2lkZSBhbnkgcmVwbwogIGJlY2F1c2UgdGhlIDIwMjYtMTAtMTcgZmFpbHVyZSBjcm9zc2VkIHJlcG9zaXRvcmllcyDigJQgYSBwZXItcmVwbyBsb2NrIHdvdWxkCiAgbm90IGhhdmUgc2VlbiBpdC4gSXQgaXMgU0tJUFBFRCB1bmRlciBDSTogbGlnaHQ6dmVyaWZ5IHJ1bnMgYHBucG0gdmVyaWZ5YCBvbgogIGEgcnVubmVyIG9uIHRoaXMgc2FtZSBob3N0LCBhbmQgYSBDSSBqb2Igd2FpdGluZyBvbiBhIGxvY2sgYSBwZXJzb24gaG9sZHMKICB3b3VsZCBzdGFsbCB0aGUgcGlwZWxpbmUgYmVoaW5kIHRoZW0uIFRoYXQgaXMgd29yc2UgdGhhbiB0aGUgcHJvYmxlbS4KLSBMb2FkIGFubm90YXRpb24gb24gZXZlcnkgcnVuLCBDSSBpbmNsdWRlZCwgYXMgYSBtdWx0aXBsZSBvZiBjb3Jlcy4gTm90aGluZwogIGxvY2FsIGNhbiBhcmJpdHJhdGUgYSBydW5uZXIgam9iLCBzbyB0aGUgcmVtYWluaW5nIGNvbnRlbnRpb24gaXMgcmVjb3JkZWQKICBpbnN0ZWFkLCB3aGljaCBpcyB3aGF0IG1ha2VzIGEgdGltZW91dCBjbGFzc2lmaWFibGUgd2l0aG91dCBhIHJlLXJ1bi4KCldhaXRpbmcgaXMgYm91bmRlZCBhbmQgZmFpbC1vcGVuOiBhIGRlYWQgUElEIGlzIHN0b2xlbiBhdCBvbmNlLCBhbiBhYmFuZG9uZWQKaG9sZCBhZnRlciA5MG0sIGFuZCBhIHdhaXQgcGFzdCB0aGUgYnVkZ2V0IHByb2NlZWRzIGFueXdheS4gRXZlcnkgcGF0aCBpcwphbm5vdW5jZWQg4oCUIHRoZSBydW4gaXMgbmV2ZXIgc2lsZW50bHkgc2VyaWFsaXplZCBvciBzaWxlbnRseSBub3QuCgpEZW1vbnN0cmF0ZWQgb24gZGlzaywgbm90IG9ubHkgaW4gdGVzdHM6IGEgc2Vjb25kIGxvY2FsIHJ1biB3YWl0ZWQgMTBzIGZvciBhCjlzIGhvbGQ7IHRoZSBzYW1lIG92ZXJsYXAgdW5kZXIgQ0k9dHJ1ZSB3YWl0ZWQgMHM7IGRlYWQgYW5kIGFuY2llbnQgbG9ja3Mgd2VyZQp0YWtlbiBvdmVyOyBhbmQgdGhlIHdyYXBwZXIgcmV0dXJucyB0aGUgY2hpbGQncyBleGFjdCBleGl0IGNvZGUsIHNvIGl0IGNhbm5vdAp0dXJuIHRoZSBnYXRlIGludG8gYSBuby1vcC4KCmRvY3MvcnVuYm9va3MvZmxha3ktdGVzdC1wb2xpY3kubWQgZ2FpbnMgdGhlIGFzc2VydGlvbi12cy10aW1lb3V0IGRpc3RpbmN0aW9uCmFuZCB0aGUgcGVyLWNvcmUgYmFuZHMsIGFwcGxpZWQgdGhyb3VnaCB0aGUgYXBwcm92YWwgZ2F0ZSBhcyBERC0wMDMwLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUJKVlJOQnFMazhhWnM3V1ZaMWdkcGMK",
+    "commit": "561589f007281b5c235fcbf66f363d575f05adee",
+    "commitPayload": "dHJlZSAzNTcwNzljMmNjZDQ5NjZjYmFlMTZiZDE1ZDNlNjBhN2QwZjA4ZmU5CnBhcmVudCBjYjQ0MDIzMjBhNmE4NTczZjczMjliZGVmNmI2ZDkyYjRmNzRjMGFkCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzY1NDAzIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzY1NDAzIC0wNDAwCgpJbXBvcnQgdGltZXJzIGV4cGxpY2l0bHkgaW4gdmVyaWZ5LWd1YXJkCgp0b29scy8qLm1qcyBpcyBsaW50ZWQgd2l0aG91dCBub2RlIGdsb2JhbHMsIHNvIGFtYmllbnQgc2V0SW50ZXJ2YWwgYW5kCmZyaWVuZHMgYXJlIG5vLXVuZGVmIGVycm9ycy4gQ2F1Z2h0IGJ5IHRoZSBndWFyZCdzIG93biBmaXJzdCByZWFsIHJ1bi4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDFCSlZSTkJxTGs4YVpzN1dWWjFnZHBjCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -398846,13 +398846,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "eefc72fc1a3c8d25dc12f7ff0868430e8ea794d3",
+        "gitOid": "ef7e076cf396c05f6284f8b2112b0636b25a9899",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "be1d5c154f138add7093de038eaac10f022459bd6dfb22f574a655a5661f8087",
-    "tree": "1f872a8679f211d90b9c208b5222604f91c9acd4"
+    "populationSha256": "6121547340269fd91ddcdab034934bec425cc7bbd6b10bf35521c5e61993655e",
+    "tree": "357079c2ccd4966cbae16bd15d3e60a7d0f08fe9"
   },
   "venues": [
     {
@@ -442716,19 +442716,19 @@
       "sha256": "4fc46c0d17849c6b87062eb1bdda82ab297d89c760de2beb39ba12554c2d0f50"
     },
     {
-      "bytes": 10469,
+      "bytes": 10708,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "78a9eaee6714b4fcb9b97949bad77281156fa335",
+      "gitOid": "998fcfb535940a4df57cbf1816df1e796b1a2b3e",
       "id": "tools/verify-guard.mjs",
       "kind": "source",
-      "literalCount": 89,
-      "literalSha256": "bcc31af370eceab1637e587ccf83165a57ab4c97ecc0eee6abf787e22267d5fb",
+      "literalCount": 90,
+      "literalSha256": "abd49591f6be683c28e96af766571a104176419dd7306bc43f3c938060a16790",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "tools/verify-guard.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "f48f43538a3988a484221d26301e3af5e6104e4c9e956797c8a0a300f87d25ce"
+      "sha256": "ff0a9750d44cfc6ac61f5bd8df5a07d531878d230a74e701151a8f3fc1d34830"
     },
     {
       "bytes": 6752,
