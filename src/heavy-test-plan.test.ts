@@ -49,7 +49,10 @@ function inventorySourceInputs(): string[] {
     const commands = (node: ts.Node): void => {
       if (ts.isStringLiteralLike(node) && (ts.isCallExpression(node.parent) || ts.isArrayLiteralExpression(node.parent))) {
         const command = manifest.scripts[node.text];
-        for (const match of command?.matchAll(/(?:src|tools)\/[\w/.-]+\.[cm]?[jt]sx?\b/g) ?? []) {
+        // A command that hands off to another pnpm script contributes only its WRAPPER path, which
+        // is not part of the inventory closure — see the note on `delegates` below. #1429.
+        const handsOff = command !== undefined && /(?:^|\s)pnpm\s+[A-Za-z0-9:._-]+/.test(command);
+        for (const match of handsOff ? [] : (command?.matchAll(/(?:src|tools)\/[\w/.-]+\.[cm]?[jt]sx?\b/g) ?? [])) {
           if (existsSync(match[0])) pending.push(match[0]);
         }
       }
@@ -68,7 +71,13 @@ function inventorySourceInputs(): string[] {
   }
   for (const command of Object.values(manifest.scripts)) {
     const entry = /^(?:pnpm exec )?(?:node|tsx)\s+((?:src|tools)\/[\w/.-]+\.[cm]?[jt]sx?)(?:\s|$)/.exec(command)?.[1];
-    if (entry && !/(?:&&|\|\||[|;])/.test(command)) inputs.add(entry);
+    // A command that hands off to another pnpm script is a WRAPPER, not an inventory producer, and
+    // the file it names is the wrapper rather than the thing being wrapped. #1429's verify-guard is
+    // the first of these: `node tools/verify-guard.mjs pnpm verify:steps` matched the entry shape
+    // and was then required to own census workloads it has nothing to do with. Shell chaining was
+    // already excluded for the same reason; delegation is the same idea through a different token.
+    const delegates = /(?:^|\s)pnpm\s+[A-Za-z0-9:._-]+/.test(command.slice(entry ? command.indexOf(entry) + entry.length : 0));
+    if (entry && !/(?:&&|\|\||[|;])/.test(command) && !delegates) inputs.add(entry);
   }
   return [...inputs].sort();
 }

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, loadGateInputs, type GateInputs, type ScoredGate } from "./scored-gates.js";
+import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, loadGateInputs, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
 
 const REAL = loadGateInputs();
 
@@ -278,5 +278,46 @@ exit 0
     const ids = discoverValidateClis(new URL("./cli/", import.meta.url).pathname);
     expect(ids).toContain("validate-reasons");
     expect(ids.some((id) => id.endsWith(".test"))).toBe(false);
+  });
+});
+
+describe("the verify cadence survives a wrapper, and still catches a removed step (#1429)", () => {
+  const SCRIPTS = {
+    verify: "node tools/verify-guard.mjs pnpm verify:steps",
+    "verify:steps": "pnpm typecheck && pnpm validate:precision && pnpm validate:doctrine",
+    typecheck: "tsc --noEmit",
+    "validate:precision": "tools/harvey-tsx src/cli/validate-precision.ts",
+    "validate:doctrine": "tools/harvey-tsx src/cli/doctrine.ts check",
+  };
+
+  it("sees through a wrapper to the steps it ultimately runs", () => {
+    const parts = verifyChain(SCRIPTS).parts;
+    expect(parts.some((p) => p.endsWith("validate:precision"))).toBe(true);
+    expect(parts.some((p) => p.endsWith("validate:doctrine"))).toBe(true);
+  });
+
+  // The failing direction. If wrapping had simply been declared benign, removing a step would
+  // also be benign — which is the whole defect #1288 exists to catch.
+  it("still reports a step that was actually removed", () => {
+    const stripped = { ...SCRIPTS, "verify:steps": "pnpm typecheck && pnpm validate:doctrine" };
+    const parts = verifyChain(stripped).parts;
+    expect(parts.some((p) => p.endsWith("validate:precision"))).toBe(false);
+  });
+
+  it("keeps both the written form and the expansion, so either can be matched", () => {
+    const parts = verifyChain(SCRIPTS).parts;
+    expect(parts).toContain("pnpm validate:precision");
+    expect(parts).toContain("tools/harvey-tsx src/cli/validate-precision.ts");
+  });
+
+  // A script chain that refers back to itself must terminate: this gate watches the other gates,
+  // so hanging here would take the watchdog down silently.
+  it("terminates on a self-referential chain instead of hanging", () => {
+    expect(verifyChain({ verify: "pnpm verify" }).parts).toEqual(["pnpm verify"]);
+    expect(verifyChain({ verify: "pnpm a", a: "pnpm b", b: "pnpm a" }).parts.length).toBeLessThan(10);
+  });
+
+  it("reports an absent entry script as an empty chain rather than throwing", () => {
+    expect(verifyChain({}).parts).toEqual([]);
   });
 });
