@@ -1,3 +1,4 @@
+<!-- host-era: github-history -->
 # Runbook: auditing this repo for false declines
 
 Method record for the #1377 / #1378 false-decline audits, written up as #1548. **Read this before

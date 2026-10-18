@@ -26,9 +26,10 @@ These runbooks describe Harvey's own engagement and repository operations:
 - `false-decline-audit.md` — how to audit this repo for false declines (#1548): the populations with the
   commands that measure them, the zero-population finding for PR reviews, why a naive vocabulary grep
   over-counts, and the unaudited remainder.
-- [acceptance-check-recovery.md](acceptance-check-recovery.md) — bounded recovery for an acceptance
-  required check whose raw GitHub rollup remains failed after a valid current-head evaluation (#2204).
-  GitHub-era: the `acceptance` check is not yet translated to GitLab (`ci/gitlab/migration-map.json`, status `blocked`).
+- [acceptance-check-recovery.md](acceptance-check-recovery.md) — **Merge-gate recovery.** GitLab
+  procedure for an MR the pipeline gate refuses, measured against this project but not yet exercised
+  against a stuck merge. Retains the GitHub-era `acceptance` rollup record below a history heading
+  (#2204); that check is still untranslated (`ci/gitlab/migration-map.json`, status `blocked`).
 - `corpus-advisory-refresh.md` — who owns corpus advisory-snapshot freshness and how to refresh it.
 - `engagement-prerequisites.md` — generated engagement capability prerequisites contract.
 - `github-migration-handoff.md` — hosting migration handoff: what was preserved from GitHub, issue-import rules, CI port requirements, and the migration sequence.

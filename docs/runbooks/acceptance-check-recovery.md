@@ -1,11 +1,121 @@
-# Acceptance required-check recovery
+<!-- host-era: mixed -->
+# Merge-gate recovery
 
-Use this runbook when the **acceptance** workflow has evaluated a pull request, but GitHub's
-required-check rollup is still failing because it retains a canceled, stale, or otherwise
-unhelpful check. The aim is to recover a truthful required-check result without changing what the
-gate validates or erasing the history that made the problem diagnosable.
+Use this runbook when a merge request has been evaluated but GitLab still refuses the merge, and
+you need to recover a truthful gate result without changing what the gate validates or erasing the
+history that made the problem diagnosable.
+
+Ported to GitLab 2026-10-17. The GitHub-era incident record it grew from is preserved below, from
+"GitHub-era incident record" onward; it is history, not instructions.
+
+> **Scope, stated plainly.** The GitLab procedure below is assembled from this project's live
+> settings and API, each value measured on 2026-10-17 and named at the point it is used. It has
+> **not yet been exercised against a stuck merge** — no such MR has arisen since the migration. Treat
+> the GitLab half as a documented starting point, not a rehearsed drill, and correct it in place the
+> first time it is used for real.
+
+## What GitLab actually gates on
+
+Measured 2026-10-17 against `harvieux-enterprises-group/Harvey`:
+
+| setting | value |
+|---|---|
+| `only_allow_merge_if_pipeline_succeeds` | `true` |
+| `only_allow_merge_if_all_discussions_are_resolved` | `false` |
+| `merge_method` | `merge` |
+| `merge_trains_enabled` / `merge_pipelines_enabled` | `false` / `false` |
+| protected `main` | push and merge restricted to Maintainers |
+
+```bash
+glab api projects/harvieux-enterprises-group%2FHarvey
+```
+
+**This is the structural difference from the GitHub era, and it removes the original failure mode.**
+GitHub rolled up every check run on a commit, which is how a canceled or stale run could hold a PR
+red while a later green run existed. GitLab does not roll up: a merge request has **one**
+`head_pipeline`, the pipeline for its current head SHA, and `detailed_merge_status` names the single
+reason the merge is refused.
+
+So the GitHub recovery problem — "make the rollup stop selecting a stale check" — has no GitLab
+analogue. What replaces it is narrower and is almost always one of: the head pipeline failed, it is
+still running, or **no pipeline exists for the current head at all**.
 
 ## Evidence to retain before acting
+
+Record these before and after every recovery action:
+
+```bash
+glab api projects/harvieux-enterprises-group%2FHarvey/merge_requests/<iid>
+glab api projects/harvieux-enterprises-group%2FHarvey/merge_requests/<iid>/pipelines
+glab ci get --pipeline-id <id>
+```
+
+- the MR iid, its current `sha`, and `detailed_merge_status`;
+- `head_pipeline.id`, `head_pipeline.sha`, `head_pipeline.status`;
+- the job list for that pipeline, with each job's name, stage and status;
+- for a failed job, its id and the tail of `glab ci trace <job-id>`.
+
+**The one comparison that matters first:** `head_pipeline.sha` against the MR's `sha`. When they
+differ, the MR is being judged by a pipeline for a commit that is no longer its head, and every
+other observation you make is about the wrong revision.
+
+Read `detailed_merge_status` from the API rather than from this table — it is GitLab's enum, it has
+grown over releases, and a value quoted here is a claim about 2026-10-17. Verified on this project:
+a merged MR reports `not_open`. The values commonly seen on an open MR include `mergeable`,
+`ci_must_pass`, `ci_still_running`, `need_rebase`, `not_approved`, `discussions_not_resolved`,
+`draft_status` and `conflict`; confirm the one you actually get before acting on it.
+
+## Bounded recovery procedure
+
+Stop at the first step that resolves it, and re-record the evidence above afterward.
+
+1. **Confirm the gate is judging the current head.** If `head_pipeline.sha != mr.sha`, there is no
+   valid pipeline for what you are merging. Push again, or create one:
+   `glab ci run --branch <source-branch>`. Do not merge on a pipeline for a superseded commit.
+   *(An earlier draft of this runbook treated a canceled pipeline on MR !31 as a same-head stale
+   check. It was not: pipeline `2959370802` ran on `069dc295237a` while the head was
+   `979e7b2fff6b`. A superseded-commit pipeline and a stale head pipeline look identical in a
+   status list and differ in what you must do, so make this comparison explicitly.)*
+
+2. **If a job failed for a reason that is not the change under test** — a runner fault, a network
+   fetch, a timeout — retry that job alone and let the pipeline recompute:
+   `glab ci retry <job-id>`. Record why the failure was judged environmental; "it passed on retry"
+   is the start of that argument, not the whole of it.
+
+3. **If the pipeline is stuck or incomplete**, re-run it whole: `glab ci run --branch <b>`. Prefer
+   this over retrying jobs one at a time when the earlier run's job set is itself in doubt.
+
+4. **If a required job did not run at all**, read `.gitlab-ci.yml`'s `workflow:` and the job's own
+   `rules:` before anything else. A path- or event-filtered job that short-circuits to a green
+   no-op is the documented hazard here: a required context can report success having executed
+   nothing (see `docs/runbooks/agent-doctrine.md`, "Required is not executed"). Confirm the job
+   reached its measuring phase — a gate-liveness receipt in the job log, not the rollup colour.
+
+5. **If the branch is behind `main`**, rebase it — `glab mr rebase <iid>` — and let a fresh pipeline
+   run. Do not merge on a pipeline that never saw the target branch's current state.
+
+### Never, in any step
+
+- Edit `.gitlab-ci.yml` to drop, skip or `allow_failure` the job that is failing.
+- Merge with the pipeline skipped. `allow_merge_on_skipped_pipeline` is unset on this project, and
+  turning it on to clear one MR changes the gate for every future one.
+- Delete a pipeline to clear a red status. The run is the evidence.
+- Preserve intentional failing controls. A job that fails **by design** to prove the gate rejects
+  something is not a candidate for recovery — recovering it destroys the proof.
+
+## GitHub-era incident record
+
+Everything from here is the preserved GitHub-era record: the `acceptance` workflow, `gh pr checks`,
+and GitHub's required-check rollup. That workflow lives in `.github/workflows/`, which no longer
+runs. Retained because the controls it documents are evidence about how the acceptance validator
+behaves, and because the rollup-vs-client-dedup discrepancy it measured is the reason the GitLab
+section above states its single-`head_pipeline` model so explicitly.
+
+The original framing: use this when the **acceptance** workflow has evaluated a pull request, but
+GitHub's required-check rollup is still failing because it retains a canceled, stale, or otherwise
+unhelpful check.
+
+## Evidence to retain before acting (GitHub era)
 
 Record these values both before and after every recovery action:
 
@@ -186,7 +296,7 @@ identify an exclusive GitHub selection algorithm. Before merge, replace the temp
 control body with the final #2204 dispositions, validate the actual closing references and
 source/body inputs, and measure every current required check.
 
-## Bounded recovery procedure
+## Bounded recovery procedure (GitHub era)
 
 1. Repair the PR body or source only if the current validation actually fails. Re-read and record
    the source SHA, body SHA, closing set, event identity, and gate receipt afterward.
