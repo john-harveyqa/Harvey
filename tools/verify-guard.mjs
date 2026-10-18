@@ -33,10 +33,13 @@
 // stderr: the point is that the run is never silently serialized or silently not serialized.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, writeSync, closeSync, readFileSync, unlinkSync } from "node:fs";
+import { mkdirSync, openSync, writeSync, closeSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { cpus, loadavg } from "node:os";
+// Imported explicitly rather than relied on as ambient globals: tools/*.mjs is linted without
+// browser/node global presets, so an ambient `setInterval` is a no-undef error here.
+import { setInterval, clearInterval, setTimeout } from "node:timers";
 
 /** Host-level, deliberately outside any repo: the contention this guards crosses repositories. */
 export const LOCK_PATH = join(homedir(), ".cache", "harvieux-dev", "verify.lock");
