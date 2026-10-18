@@ -1,9 +1,18 @@
 // The supervised-write rule, made mechanical.
 //
-// CLAUDE.md states it as prose: "The primary supervisor is the sole writer of `MEMORY.md`,
-// `MEMORY-INDEX.md`, `MEMORY-INDEX-ARCHIVE.md`, `SESSION.md`, `CLAUDE.md`, and `docs/runbooks/**`:
-// delegated agents return a proposal ... and do not edit them." Nothing re-tested that sentence, so
-// it held exactly as well as each agent's memory of having read it.
+// CLAUDE.md states it as prose: "The approval gate covers `MEMORY.md`, `MEMORY-INDEX.md`,
+// `MEMORY-INDEX-ARCHIVE.md`, `CLAUDE.md`, and `docs/runbooks/**`: the supervisor proposes the exact
+// replacement wording, the operator approves it, and only then is it written." Nothing re-tested
+// that sentence, so it held exactly as well as each agent's memory of having read it.
+//
+// TWO RULES, TWO SENTENCES, read from the right one. CLAUDE.md also says the supervisor is the
+// "sole writer" of those files PLUS `SESSION.md` — that is the delegation ban (no executor edits
+// them; see .claude/agents/sweep-executor.md), and it is a wider set than this gate. Until
+// 2026-10-18 one sentence carried both rules and this parser read it, which made the two
+// inseparable: `SESSION.md` could not leave the approval gate without also losing its protection
+// from concurrent executors. Operator ruling 2026-10-18 split them, so the parser keys on "approval
+// gate covers" and `SESSION.md` is deliberately absent from it (#1428). Widening the sole-writer
+// sentence no longer silently widens what needs approval.
 //
 // WHY A GATE AND NOT A RULE. The repo already learned this shape twice. A disclosure row that only
 // an instruction asked for reached the client PDF with its reason replaced by boilerplate (#1433); a
@@ -36,16 +45,20 @@ const QUEUE_PATH = "doctrine/queue.json";
 const BASELINE_PATH = "doctrine/baseline.json";
 
 /**
- * The supervised set, DECLARED here and cross-checked against the sentence in CLAUDE.md that states
- * it (see `supervisedPathsFromProse`). Two readings of one rule that disagree is itself the defect —
- * editing the prose without the registry, or the registry without the prose, fails loud rather than
- * leaving the gate quietly scoped to something other than what the file promises.
+ * The approval-gated set, DECLARED here and cross-checked against CLAUDE.md's "approval gate covers"
+ * sentence (see `supervisedPathsFromProse`). Two readings of one rule that disagree is itself the
+ * defect — editing the prose without the registry, or the registry without the prose, fails loud
+ * rather than leaving the gate quietly scoped to something other than what the file promises.
+ *
+ * `SESSION.md` is NOT here and that is deliberate: it is supervisor-written but ungated, because it
+ * is last-write-wins handoff state refreshed at every milestone and an approval round-trip per
+ * refresh buys nothing. Its protection from delegated writers comes from the sole-writer sentence,
+ * which this parser no longer reads.
  */
 export const DECLARED_SUPERVISED = [
   "MEMORY.md",
   "MEMORY-INDEX.md",
   "MEMORY-INDEX-ARCHIVE.md",
-  "SESSION.md",
   "CLAUDE.md",
   "docs/runbooks/**",
 ] as const;
@@ -90,12 +103,15 @@ export function sha256(text: string): string {
 }
 
 /**
- * The supervised paths as CLAUDE.md's own sentence spells them. Returns an empty list when the
- * sentence is absent or reworded past recognition, which `supervisedRegistryDrift` reports as a
- * divergence rather than silently narrowing the gate to nothing.
+ * The gated paths as CLAUDE.md's own sentence spells them. Returns an empty list when the sentence
+ * is absent or reworded past recognition, which `supervisedRegistryDrift` reports as a divergence
+ * rather than silently narrowing the gate to nothing.
+ *
+ * Keyed on "approval gate covers", not "sole writer of": the two sentences name different sets on
+ * purpose, and reading the wrong one would pull `SESSION.md` back under approval.
  */
 export function supervisedPathsFromProse(claudeMd: string): string[] {
-  const sentence = /sole writer of\s+([^:]+):/i.exec(claudeMd);
+  const sentence = /approval gate covers\s+([^:]+):/i.exec(claudeMd);
   if (!sentence?.[1]) return [];
   return [...sentence[1].matchAll(/`([^`]+)`/g)].map((m) => m[1] as string);
 }

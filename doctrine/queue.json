@@ -426,5 +426,21 @@
     "approvedAt": "2026-10-18",
     "appliedAt": "2026-10-18",
     "appliedHash": "94f46b04ee3b75d61c97dd0147fa37f1cde26ce5d89cc39e0e46dc325d840f96"
+  },
+  {
+    "id": "DD-0029",
+    "file": "CLAUDE.md",
+    "anchor": "The primary supervisor is the sole writer of `MEMORY.md`, `MEMORY-INDEX.md`, `MEMORY-INDEX-ARCHIVE.md`, `SESSION.md`, `CLAUDE.md`, and `docs/runbooks/**`: delegated agents return a proposal (including any sentence they falsified here) and do not edit them. `SESSION.md` is last-write-wins handoff state, refreshed at milestones; it never authorizes work or overrides the user's current request.",
+    "recommended": "The primary supervisor is the sole writer of `MEMORY.md`, `MEMORY-INDEX.md`, `MEMORY-INDEX-ARCHIVE.md`, `SESSION.md`, `CLAUDE.md`, and `docs/runbooks/**`: delegated agents return a proposal (including any sentence they falsified here) and do not edit them. The approval gate covers `MEMORY.md`, `MEMORY-INDEX.md`, `MEMORY-INDEX-ARCHIVE.md`, `CLAUDE.md`, and `docs/runbooks/**`: the supervisor proposes the exact replacement wording, the operator approves it, and only then is it written (`pnpm doctrine`, enforced by `pnpm verify`). `SESSION.md` is supervisor-written but deliberately outside that gate: it is last-write-wins handoff state, refreshed at milestones, and it never authorizes work or overrides the user's current request.",
+    "claim": "the sole-writer sentence is the gate's only registry, so it conflates 'no delegated agent writes this' with 'this needs operator approval'; SESSION.md needs the first but the operator ruled it should not carry the second",
+    "provenance": "MEASURED 2026-10-18 — operator ruling this session; src/doctrine.ts:98 parses /sole writer of ([^:]+):/ as the sole source of DECLARED_SUPERVISED, and .claude/agents/sweep-executor.md:18 cites the same sentence for the delegation ban",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-10-18",
+    "status": "applied",
+    "approvedWording": "The primary supervisor is the sole writer of `MEMORY.md`, `MEMORY-INDEX.md`, `MEMORY-INDEX-ARCHIVE.md`, `SESSION.md`, `CLAUDE.md`, and `docs/runbooks/**`: delegated agents return a proposal (including any sentence they falsified here) and do not edit them. The approval gate covers `MEMORY.md`, `MEMORY-INDEX.md`, `MEMORY-INDEX-ARCHIVE.md`, `CLAUDE.md`, and `docs/runbooks/**`: the supervisor proposes the exact replacement wording, the operator approves it, and only then is it written (`pnpm doctrine`, enforced by `pnpm verify`). `SESSION.md` is supervisor-written but deliberately outside that gate: it is last-write-wins handoff state, refreshed at milestones, and it never authorizes work or overrides the user's current request.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-10-18",
+    "appliedAt": "2026-10-18",
+    "appliedHash": "ed8f86b25228970e5fe3e466d513cb51da2b59f0688f9105ebf7043358d31329"
   }
 ]

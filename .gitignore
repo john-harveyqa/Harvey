@@ -45,9 +45,9 @@ stryker.probe.config.json
 audit-runs/
 harvey-readiness-e2e-*/
 
-# Sweep working state: 9.8 MB, never committed, recorded in SESSION.md as a known leftover.
-# Ignoring it stops the environment-dependency census writing rows for it into a committed artifact.
-# NOTE a discrepancy worth resolving separately: SESSION.md and this file's own `instructions`
-# fields both name `.git/issue-sweep-ledger.json` as its location, and MEASURED 2026-10-17 no such
-# file exists — the root copy is the only one. Ignoring it does not delete or move it.
+# The sweep ledger's canonical home (operator ruling 2026-10-18, #1428): repository root, not
+# `.git/`, which a clone does not carry. Ignored rather than committed — it is working state, and
+# ignoring it also stops the environment-dependency census writing rows for it into a committed
+# artifact. The DURABLE record of a finished sweep is the committed digest under sweeps/; see
+# sweeps/README.md. Do not move this file into `.git/`: the last copy kept there was deleted.
 /issue-sweep-ledger.json

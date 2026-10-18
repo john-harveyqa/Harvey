@@ -1,7 +1,7 @@
 {
   "CLAUDE.md": {
-    "sha": "b41ae764610e99ff34563dfb4c5a011bc8d00a0e80f6598286b1110bf2a1930a",
-    "entryId": "DD-0001",
+    "sha": "ed8f86b25228970e5fe3e466d513cb51da2b59f0688f9105ebf7043358d31329",
+    "entryId": "DD-0029",
     "at": "2026-10-18"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
@@ -92,11 +92,6 @@
   "MEMORY.md": {
     "sha": "6666f62be3d53c49404e19eee67a0daa00a7b36e274fbc79b3fc826dbb1f70b1",
     "entryId": "DD-0004",
-    "at": "2026-10-18"
-  },
-  "SESSION.md": {
-    "sha": "61d7720d4d6330e824c0cb168923d604fb85f9acfaeb5344b8e643c27883b2f0",
-    "entryId": "DD-0025",
     "at": "2026-10-18"
   }
 }
