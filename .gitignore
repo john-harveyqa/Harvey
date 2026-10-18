@@ -34,3 +34,20 @@ __pycache__/
 .stryker-tmp/
 reports/guard-mutation/
 stryker.probe.config.json
+
+# #1427 — scratch trees that live in the working directory but are not part of the repository.
+# Untracked and unignored, they were walked by five separate tools: eslint (44,719 errors), vitest
+# (32,203 foreign test files collected), the environment-dependency census, the heavy-test planner
+# (`git status` output of 5.3 MB against a 1 MiB buffer) and the vitest event-loop probe.
+# `migration-handoff/` already self-ignores with its own `.gitignore` containing a single `*`.
+# audit-runs/ holds engagement output, so ignoring it also keeps client data out of a commit.
+.pnpm-store/
+audit-runs/
+harvey-readiness-e2e-*/
+
+# Sweep working state: 9.8 MB, never committed, recorded in SESSION.md as a known leftover.
+# Ignoring it stops the environment-dependency census writing rows for it into a committed artifact.
+# NOTE a discrepancy worth resolving separately: SESSION.md and this file's own `instructions`
+# fields both name `.git/issue-sweep-ledger.json` as its location, and MEASURED 2026-10-17 no such
+# file exists — the root copy is the only one. Ignoring it does not delete or move it.
+/issue-sweep-ledger.json

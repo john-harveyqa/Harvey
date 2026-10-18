@@ -2,6 +2,7 @@
   "files": [
     "src/fix/acceptance.ts",
     "src/pentest/calibration-fixture.ts",
+    "src/suite-scope.ts",
     "src/vitest-event-loop-probe.ts"
   ],
   "exports": [

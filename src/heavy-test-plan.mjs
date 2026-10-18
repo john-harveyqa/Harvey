@@ -231,7 +231,17 @@ function main() {
   }
   const plan = buildHeavyPlan(registry, paths, { forceFull, maxShards, reason: `${event} events run the full heavy suite` });
   const exactHead = execFileSync("git", ["rev-parse", head], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
-  const dirty = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" }).trim().length > 0;
+  // #1427 — this answers a BOOLEAN, so it must not depend on the size of the listing. With
+  // `--untracked-files=all` it enumerated every untracked file individually: MEASURED 2026-10-17 on
+  // a working tree carrying a local pnpm store, 34,921 lines / 5,350,630 bytes, against
+  // execFileSync's 1 MiB default maxBuffer. The planner died with `spawnSync git ENOBUFS` and took
+  // four "budgets the complete <event> population" tests with it.
+  //
+  // `--untracked-files=normal` collapses an untracked directory to one entry and gives the same
+  // answer in 215 bytes. maxBuffer is still set explicitly: the default is a cliff this already
+  // fell off once, and a planner that cannot read git should say so rather than throw ENOBUFS.
+  const dirty =
+    execFileSync("git", ["status", "--porcelain", "--untracked-files=normal"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).trim().length > 0;
   const evidence = weightEvidenceStatus(registry, exactHead, { dirty });
   const summary = `heavy plan: ${plan.mode}; ${plan.selected.length}/${registry.workloads.length} workload(s); ${plan.matrix.include.length} runner(s); digest ${plan.digest.slice(0, 12)}`;
   console.log(summary);

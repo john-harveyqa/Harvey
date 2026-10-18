@@ -13,7 +13,38 @@ export default tseslint.config(
   // when the deploy started uploading from here. Without this entry, `pnpm verify` fails with ~33
   // errors in generated launcher/chunk files the moment anyone runs `vercel build` locally
   // (MEASURED 2026-07-30 — that is exactly how this line was found).
-  { ignores: ["node_modules", "report-template/out", "coverage", "targets", "epic-builder-web", "site", ".claude", ".vercel"] },
+  // #1427 — scratch and engagement trees that live in the working directory but are not part of
+  // the repository. Git agrees they are not: `migration-handoff/.gitignore` is a single `*`, so
+  // every file under it is ignored and `git status` reports nothing. eslint has no such view and
+  // walked all of it. MEASURED 2026-10-17 on a tree carrying them: `pnpm exec eslint .` produced
+  // **44,719 errors, none in tracked source** — 44,625 from migration-handoff alone. A developer
+  // who sees 44k errors on every `pnpm verify` stops reading the output, which is how a real lint
+  // regression gets through; that is the cost this entry buys back.
+  //
+  // These are a deny-list on purpose, unlike the vitest allowlist that #1427 also introduced. The
+  // failure modes are opposite: a missed scratch directory here is LOUD (errors appear), while a
+  // missed one in a collection allowlist is silent. The silent direction is the one that needs the
+  // allowlist; this one needs `src/lint-scope.test.ts`, which asserts no TRACKED file is ignored —
+  // so this list can only ever remove things git already considers outside the repo.
+  //
+  // `harvey-readiness-e2e-*` carries a random suffix per run, hence the glob.
+  {
+    ignores: [
+      "node_modules",
+      "report-template/out",
+      "coverage",
+      "targets",
+      "epic-builder-web",
+      "site",
+      ".claude",
+      ".vercel",
+      "migration-handoff",
+      "audit-runs",
+      "harvey-readiness-e2e-*",
+      ".pnpm-store",
+      ".stryker-tmp",
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

@@ -45,49 +45,49 @@
     "authoritativeDeclaredIdentities": 316,
     "authoritativeDynamic": 473,
     "authoritativeObservedIdentities": 272,
-    "authoritativeRecords": 2293,
-    "authoritativeUnresolved": 1570,
+    "authoritativeRecords": 2295,
+    "authoritativeUnresolved": 1572,
     "authoritativeVenues": 109,
-    "candidateVenues": 2805,
+    "candidateVenues": 2808,
     "classes": [
       {
         "accepted": 0,
-        "authoritativeRecords": 326,
-        "candidateRows": 641,
+        "authoritativeRecords": 327,
+        "candidateRows": 644,
         "dependencyClass": "tool",
         "dynamic": 191,
         "emptyReason": null,
         "pinned": 12,
         "recorded": 222,
-        "rows": 967,
-        "unresolved": 728,
-        "whollyUnbound": 733
+        "rows": 971,
+        "unresolved": 732,
+        "whollyUnbound": 737
       },
       {
         "accepted": 0,
         "authoritativeRecords": 260,
-        "candidateRows": 998,
+        "candidateRows": 1001,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1258,
-        "unresolved": 1252,
-        "whollyUnbound": 1253
+        "rows": 1261,
+        "unresolved": 1255,
+        "whollyUnbound": 1256
       },
       {
         "accepted": 0,
-        "authoritativeRecords": 70,
-        "candidateRows": 638,
+        "authoritativeRecords": 71,
+        "candidateRows": 643,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 708,
-        "unresolved": 697,
-        "whollyUnbound": 705
+        "rows": 714,
+        "unresolved": 703,
+        "whollyUnbound": 711
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1142,
-        "candidateRows": 2918,
+        "candidateRows": 2921,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4060,
-        "unresolved": 4060,
-        "whollyUnbound": 4060
+        "rows": 4063,
+        "unresolved": 4063,
+        "whollyUnbound": 4063
       }
     ],
-    "environmentAssertions": 1133,
+    "environmentAssertions": 1135,
     "integrityAssertions": 21,
-    "noAssertions": 8217,
+    "noAssertions": 8231,
     "opaqueVenues": 4,
-    "residualRows": 2918,
-    "rows": 9381,
+    "residualRows": 2921,
+    "rows": 9397,
     "schemaAssertions": 10,
-    "venues": 2918,
-    "vocabularyCandidates": 4170
+    "venues": 2921,
+    "vocabularyCandidates": 4181
   },
   "reconciliations": [
     {
@@ -17050,6 +17050,19 @@
         },
         {
           "evidence": {
+            "anchor": "REASON@27",
+            "line": 27,
+            "path": "src/suite-scope.ts"
+          },
+          "key": "src/suite-scope.ts:27",
+          "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
+          "rowIds": [
+            "src/suite-scope.ts#REASON@27:tool:empirical-falsifier",
+            "src/suite-scope.ts#REASON@27:package-manager:empirical-falsifier"
+          ]
+        },
+        {
+          "evidence": {
             "anchor": "REASON@32",
             "line": 32,
             "path": "src/test-only-exports.ts"
@@ -17088,26 +17101,26 @@
         },
         {
           "evidence": {
-            "anchor": "REASON@93",
-            "line": 93,
+            "anchor": "REASON@102",
+            "line": 102,
             "path": "vitest.config.ts"
           },
-          "key": "vitest.config.ts:93",
+          "key": "vitest.config.ts:102",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "vitest.config.ts#REASON@93:unresolved:empirical-falsifier"
+            "vitest.config.ts#REASON@102:unresolved:recorded-decision"
           ]
         },
         {
           "evidence": {
-            "anchor": "REASON@98",
-            "line": 98,
+            "anchor": "REASON@97",
+            "line": 97,
             "path": "vitest.config.ts"
           },
-          "key": "vitest.config.ts:98",
+          "key": "vitest.config.ts:97",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "vitest.config.ts#REASON@98:unresolved:recorded-decision"
+            "vitest.config.ts#REASON@97:unresolved:empirical-falsifier"
           ]
         }
       ],
@@ -42432,6 +42445,43 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": ".github/workflows/supervised-declines.yml"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 44,
+        "path": ".gitignore"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": ".gitignore#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": ".gitignore"
     },
     {
       "assertionVenue": null,
@@ -181520,6 +181570,43 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 236,
+        "path": "src/heavy-test-plan.mjs"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/heavy-test-plan.mjs#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/heavy-test-plan.mjs"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -184245,6 +184332,154 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/lighthouse.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 67,
+        "path": "src/lint-scope.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/lint-scope.test.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/lint-scope.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "src/lint-scope.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/lint-scope.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/lint-scope.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 68,
+        "path": "src/lint-scope.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/lint-scope.test.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/lint-scope.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/lint-scope.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/lint-scope.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/lint-scope.test.ts"
     },
     {
       "assertionVenue": null,
@@ -347021,6 +347256,414 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 79,
+        "path": "src/suite-scope.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/suite-scope.test.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "src/suite-scope.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/suite-scope.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 80,
+        "path": "src/suite-scope.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/suite-scope.test.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/suite-scope.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/suite-scope.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.test.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; test -f src/suite-scope.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"src/suite-scope.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@27",
+        "line": 27,
+        "path": "src/suite-scope.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-17",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/suite-scope.ts#REASON@27:package-manager:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. src/suite-scope.ts's exports have no production caller and are listed by the test-only-exports gate, because its only callers are `include` in vitest.config.ts — a test-runner entry, which knip.production.json deliberately does not treat as production (`\"vitest\": false`) — and src/suite-scope.test.ts. This is the same shape as src/vitest-event-loop-probe.ts, already on that baseline for the same reason.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; test -f src/suite-scope.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"src/suite-scope.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@27",
+        "line": 27,
+        "path": "src/suite-scope.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-17",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/suite-scope.ts#REASON@27:tool:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. src/suite-scope.ts's exports have no production caller and are listed by the test-only-exports gate, because its only callers are `include` in vitest.config.ts — a test-runner entry, which knip.production.json deliberately does not treat as production (`\"vitest\": false`) — and src/suite-scope.test.ts. This is the same shape as src/vitest-event-loop-probe.ts, already on that baseline for the same reason.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 29,
+        "path": "src/suite-scope.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/suite-scope.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 8,
+        "path": "src/suite-scope.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/suite-scope.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 27,
+        "path": "src/suite-scope.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/suite-scope.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/suite-scope.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/suite-scope.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/suite-scope.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "database",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -397083,6 +397726,59 @@
       "venue": "tsconfig.json"
     },
     {
+      "assertionVenue": null,
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": {
+        "disposition": "unverified",
+        "location": {
+          "anchor": "REASON@102",
+          "line": 102,
+          "path": "vitest.config.ts"
+        },
+        "owner": "Harvey doctrine",
+        "reference": "CLAUDE.md — \"Fail loud\": a suite that cannot report an unhandled rejection is a silent omission, which the doctrine ranks as worse than a wrong status."
+      },
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "recorded-decision",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "Harvey doctrine",
+      "evidence": {
+        "anchor": "REASON@102",
+        "line": 102,
+        "path": "vitest.config.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-07-26",
+        "requirement": "Operator decision; no empirical revalidation is inferred."
+      },
+      "id": "vitest.config.ts#REASON@102:unresolved:recorded-decision",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "Harvey doctrine",
+      "pinSource": null,
+      "reason": "Decisional record; acceptance is unverified because OWNER/DECISION fields can name a pending operator question. `dangerouslyIgnoreUnhandledErrors` is not an acceptable fix for this flake even though it would silence it, because it is all-or-nothing and would equally swallow a genuine unhandled rejection thrown by code under test.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.config.ts"
+    },
+    {
       "assertionVenue": {
         "claim": "Declared falsifier, not executed by the offline census: test -d node_modules/vitest/dist/chunks || exit 127; grep -rq \"DEFAULT_TIMEOUT = 6e4\" node_modules/vitest/dist/chunks && exit 1 || exit 0",
         "location": {
@@ -397109,8 +397805,8 @@
       "dependencyClass": "unresolved",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@93",
-        "line": 93,
+        "anchor": "REASON@97",
+        "line": 97,
         "path": "vitest.config.ts"
       },
       "freshness": {
@@ -397123,7 +397819,7 @@
         "observedAt": "2026-07-26",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "vitest.config.ts#REASON@93:unresolved:empirical-falsifier",
+      "id": "vitest.config.ts#REASON@97:unresolved:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -397133,59 +397829,6 @@
       "owner": "src/recorded-reasons.ts reason policy",
       "pinSource": null,
       "reason": "Empirical reason with environment/tool identities not supplied by the reason format. vitest exposes no configuration knob for the worker→main birpc ack window, so a blocking call that outlasts it cannot be waited out — only the load that makes calls that slow can be reduced.",
-      "resolution": "unresolved",
-      "schemaOwner": null,
-      "state": "wholly-unbound",
-      "venue": "vitest.config.ts"
-    },
-    {
-      "assertionVenue": null,
-      "classification": "authoritative-record",
-      "consumer": {
-        "location": {
-          "anchor": "parseRecordedReasons",
-          "line": 97,
-          "path": "src/recorded-reasons.ts"
-        },
-        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
-        "resolution": "authoritative"
-      },
-      "decision": {
-        "disposition": "unverified",
-        "location": {
-          "anchor": "REASON@98",
-          "line": 98,
-          "path": "vitest.config.ts"
-        },
-        "owner": "Harvey doctrine",
-        "reference": "CLAUDE.md — \"Fail loud\": a suite that cannot report an unhandled rejection is a silent omission, which the doctrine ranks as worse than a wrong status."
-      },
-      "declarationSource": null,
-      "declaredIdentity": null,
-      "dependency": "recorded-decision",
-      "dependencyClass": "unresolved",
-      "environmentOwner": "Harvey doctrine",
-      "evidence": {
-        "anchor": "REASON@98",
-        "line": 98,
-        "path": "vitest.config.ts"
-      },
-      "freshness": {
-        "enforcedBy": null,
-        "expiresAt": null,
-        "observedAt": "2026-07-26",
-        "requirement": "Operator decision; no empirical revalidation is inferred."
-      },
-      "id": "vitest.config.ts#REASON@98:unresolved:recorded-decision",
-      "identitySource": null,
-      "links": [
-        "src/cli/validate-reasons.ts",
-        "#1909"
-      ],
-      "observedIdentity": null,
-      "owner": "Harvey doctrine",
-      "pinSource": null,
-      "reason": "Decisional record; acceptance is unverified because OWNER/DECISION fields can name a pending operator question. `dangerouslyIgnoreUnhandledErrors` is not an acceptable fix for this flake even though it would silence it, because it is all-or-nothing and would equally swallow a genuine unhandled rejection thrown by code under test.",
       "resolution": "unresolved",
       "schemaOwner": null,
       "state": "wholly-unbound",
@@ -397207,7 +397850,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 22,
+        "line": 26,
         "path": "vitest.config.ts"
       },
       "freshness": {
@@ -397244,7 +397887,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 7,
+        "line": 11,
         "path": "vitest.config.ts"
       },
       "freshness": {
@@ -397281,7 +397924,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 31,
+        "line": 35,
         "path": "vitest.config.ts"
       },
       "freshness": {
@@ -397318,7 +397961,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 6,
+        "line": 10,
         "path": "vitest.config.ts"
       },
       "freshness": {
@@ -397379,8 +398022,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "163415784f73cf924e268acc11bb5b35046a3ad7",
-    "commitPayload": "dHJlZSAzMGI5NzI4NGMzNWY2NjBhNTQ5YTQ1Y2YwZTJlNjBiN2RkYzI3MDI1CnBhcmVudCBiNDBjN2U4ZmQxY2ExMTkzMTFiYjMyMzc3NmM4NTVhMjM5ZTNjYjE2CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjkzMTgwIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjkzMTgwIC0wNDAwCgpEcm9wIHRocmVlIHVudXNlZCBleHBvcnRzIGZyb20gZG9jdHJpbmUudHMgYW5kIHJlLWFuY2hvciBpdHMgcG9saWN5IHJvd3MKCmtuaXAgcmVmdXNlZCBWaW9sYXRpb25LaW5kLCBWaW9sYXRpb24gYW5kIEVSQV9NQVJLRVI6IGV4cG9ydGVkIGJ1dCBjb25zdW1lZApvbmx5IGluc2lkZSB0aGVpciBvd24gbW9kdWxlLiBOYXJyb3dpbmcgdGhlbSBjaGFuZ2VzIHRoZSBmaWxlLCB3aGljaCBpcyB3aGF0CnRoZSBzcGF3biBwb2xpY3kgYW5jaG9ycyBvbiwgc28gYm90aCBzcmMvZG9jdHJpbmUudHMgcm93cyBtb3ZlIHRvIHRoZSBuZXcKcmV2aWV3ZWRTb3VyY2VTaGEyNTYg4oCUIHRoZSByZS1hdWRpdC1vbi1jaGFuZ2UgdGhlIGdhdGUgaXMgZm9yLgoKTUVBU1VSRUQgMjAyNi0xMC0xNzoga25pcCBleGl0IDAsIHRzYyBleGl0IDAsIGRvY3RyaW5lIDI3LzI3LApzZWNyZXQtc3Bhd24tZ3VhcmQgMTk2LzE5Ni4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDFCSlZSTkJxTGs4YVpzN1dWWjFnZHBjCg==",
+    "commit": "e5e4983cbbc24b2e10f2603e882d93e3b5d1f2e0",
+    "commitPayload": "dHJlZSAwYjk4MjkzNDExNTY1NjYzMjU1MDE3MGM5Zjg0NjU3NjI4ZTNjNjRmCnBhcmVudCA2YTU1MDQ1OWNkMDFjMTU4MmU3Y2UxNzljZTcxZTRmMzcwN2EzOTlkCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjk2MjMxIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMjk2ODI5IC0wNDAwCgpSZS1ydW4gdGhlIGVudmlyb25tZW50IGNlbnN1cyBhZnRlciB0aGUgcmVjb3JkZWQgcmVhc29uCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxQkpWUk5CcUxrOGFaczdXVloxZ2RwYwo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -397389,13 +398032,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "4ae04ed62584f98348516de74e2cd187af110f8a",
+        "gitOid": "d8aadb0f10e0fa637b0d8a2e2336b32aca1e88e3",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "604342b27c83a389bc7fa467999bd36aabe2f57c5533645df0c7317012e10e3f",
-    "tree": "30b97284c35f660a549a45cf0e2e60b7ddc27025"
+    "populationSha256": "74878ff60a7f2eda9c8df12582761c0c5bf7752e00c46a8cc783eacf6927f3e7",
+    "tree": "0b982934115656632550170c9f84657628e3c64f"
   },
   "venues": [
     {
@@ -398044,11 +398687,11 @@
       "sha256": "4cca6d3d4e9bde0f0cf85608c5f4de75f9f5816e3773029294c23d6b6d7dbd7c"
     },
     {
-      "bytes": 1005,
+      "bytes": 2131,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "ad9249f2b782ca5115fc0bef94fbd148e468e232",
+      "gitOid": "554334878466f395b6a2f1cc68eb582b08f4a7c7",
       "id": ".gitignore",
       "kind": "document",
       "literalCount": 0,
@@ -398056,7 +398699,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".gitignore",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "103061952b00a8f1263881a2770dd30ae397955176ba9443c8f3d9f53c37bbfd"
+      "sha256": "4f01bc3e6874c0e83e4ce2d0646b781ee211509a975d47b3a5805c39a8b1e890"
     },
     {
       "bytes": 11942,
@@ -401899,19 +402542,19 @@
       "sha256": "f2baa1394e5a98ed8904d8d444061df3418ed65a59193a9e234c0e823e0191c4"
     },
     {
-      "bytes": 1447,
+      "bytes": 2865,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "7cebfc5e78a58b5ebf3d1fb959dfb54cac2375bf",
+      "gitOid": "38970179a0eac47682f00a480f3c52f1981d3c41",
       "id": "eslint.config.mjs",
       "kind": "source",
-      "literalCount": 14,
-      "literalSha256": "ddd1ac4c4f5d3d07cfeab38a924e1f576c00ddc4d7b8e2391264dabe804b4019",
+      "literalCount": 19,
+      "literalSha256": "b2244de6f71f1a26091ca1e9f1fe364463477c6d72ac98e5893a833bb5c000b2",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "eslint.config.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "f32e7bca0f038e169d860309714d30eccd3aee0ce55337615373341ab3de3b76"
+      "sha256": "3338a1e5dc29ba5c07999581a2ccd5e6d835ebaee75700c01c5bfce9e6298c31"
     },
     {
       "bytes": 2601151,
@@ -418864,19 +419507,19 @@
       "sha256": "3cf568470e74163a8448210ed96fba355c2079ab587e0706136675a48e323fae"
     },
     {
-      "bytes": 13021,
+      "bytes": 13803,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "bdc08483c797dd667bc16d55b63c619cc63397bf",
+      "gitOid": "867f1ed524b4bece24450044ac065a6bf79aecac",
       "id": "src/heavy-test-plan.mjs",
       "kind": "source",
-      "literalCount": 132,
-      "literalSha256": "1e11fd505b3d5db58ef155c7f6a27651be87dc8d13e779b5f41f03f6b249f617",
+      "literalCount": 135,
+      "literalSha256": "5a6182449b57d9cac310a76df3f92f2450747777642ece32860ad1f94d7dbd8d",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/heavy-test-plan.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4af156a5697c00250736082faae3d799914d6373ae8e7a01531efd41f7f8f69a"
+      "sha256": "1b6b4bdee57900630b91736bef68d1ecde5c7218c2693a33e22bae6227be8e7d"
     },
     {
       "bytes": 29134,
@@ -419207,6 +419850,21 @@
       "path": "src/lighthouse.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "43feaea9797f8fe508e9e9c992e84bfd4f53944ec0ad0cf4734a05fedb71224f"
+    },
+    {
+      "bytes": 4657,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "fabdcefac154c48ea73b86956fc19a32a0a276e2",
+      "id": "src/lint-scope.test.ts",
+      "kind": "source",
+      "literalCount": 40,
+      "literalSha256": "650b319104f49293c9357a9dd2de66edd8e63d8152a921f6f8bc484ed5c76c7a",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/lint-scope.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "0787a13bd39b51d66bcbc7da4df5fc9df7aa782f3271cf11c018be72c84fa702"
     },
     {
       "bytes": 8368,
@@ -427519,11 +428177,11 @@
       "sha256": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1"
     },
     {
-      "bytes": 529501,
+      "bytes": 529884,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "0cdfde744e4e5b6578c2f313eae29bd15ae780ab",
+      "gitOid": "ac1c826c5179957ff6f40ce20965b6a32d0f4881",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -427531,7 +428189,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "322da4adb68b93c1b0ae9c60dbd352118f9c18b7243d2a71dfa3c1348e1f8775"
+      "sha256": "4a71e1e851ece77f72cde3be87de35b8bf3552865f4bf0a2ce375ea38693aa87"
     },
     {
       "bytes": 10289,
@@ -427802,6 +428460,36 @@
       "path": "src/stub-worktree.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "51c62aa399fc3fdf49bf02bc82e43e443d2720bdfdc954874a7c51d3adaf255d"
+    },
+    {
+      "bytes": 4850,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "5c36d481f1c96559ecacf6c5859faf6659059ca9",
+      "id": "src/suite-scope.test.ts",
+      "kind": "source",
+      "literalCount": 58,
+      "literalSha256": "ec4fb78a6e5e40a04bfdb6e9e356f5355bb301cdca7f92f13d7d2627bdea2dce",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/suite-scope.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "428e8b6420af66e011c769c7e77feb395280e762476949922a517430bdf0687c"
+    },
+    {
+      "bytes": 6437,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "6f4b496063b61b5d1f8abac072a5f264b18a1cd9",
+      "id": "src/suite-scope.ts",
+      "kind": "source",
+      "literalCount": 19,
+      "literalSha256": "7e681816b84cfc875a3e4fb1c7fe2a52df01e3119abc095ea8feed72658bc969",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/suite-scope.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "1df6b66b7968b8c678b5a64ea550adc7030c289dcfb7c2d78a2a01dc49ccc700"
     },
     {
       "bytes": 2983,
@@ -440914,11 +441602,11 @@
       "sha256": "c65882fe072b1c8fbe8bdee2dabcbd5995a0ecd8a5abeccbe13228f2eddcbbba"
     },
     {
-      "bytes": 609,
+      "bytes": 635,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "c01218011a2a08e3682bed2642a4b6b9a52d81db",
+      "gitOid": "e51c7b3a4f52951dbb41584031c7713693ec0455",
       "id": "test-only-exports.baseline.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -440926,7 +441614,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "test-only-exports.baseline.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9ca3cb1695107514b70036d752a623cedfae3350552bac6d536ca5d19a543abf"
+      "sha256": "269eba44e18ff6619c34a0a41ba9f08050303a07bca2cc415ce3a619e3fe2a0a"
     },
     {
       "bytes": 21576,
@@ -441154,19 +441842,19 @@
       "sha256": "c5260b2b1487631561903a84c20dced0f381646755f0cd13af4e32e5fa3b65aa"
     },
     {
-      "bytes": 12637,
+      "bytes": 13448,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "59c9950a75ec7ecc04175f9a5f1b3081e4e4da43",
+      "gitOid": "d44e3d98d888dcb045262bdd7b354057433dd623",
       "id": "vitest.config.ts",
       "kind": "source",
-      "literalCount": 19,
-      "literalSha256": "b71eb4915ce19e96a4ddc481e88220c147f37ac34dab9eb43a1a90da103ee411",
+      "literalCount": 20,
+      "literalSha256": "69cee13c7ef1d13b9e9e0e42e17bcce3f33210e44fe80e9ae81750b5db3409d1",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "vitest.config.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "453435f066189cc9b8d6aab7caf493a2d014351b3b6a3385b989bc0f5955abc5"
+      "sha256": "059f461b0f9db6574c63d1656decd2adb6a53f925d45878373095b9ef9cfc5af"
     }
   ]
 }
