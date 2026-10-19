@@ -458,5 +458,27 @@
     "approvedAt": "2026-10-18",
     "appliedAt": "2026-10-18",
     "appliedHash": "440a2fd0a72778399adaebf82320c9d73eacf6b876ff73a7777fd8129c549cf1"
+  },
+  {
+    "id": "DD-0031",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "A test that fails on **time** and a test that fails on an **assertion** are\ndifferent findings, and only the second one is about the code. A timeout is\nabsence of evidence; a failed assertion is evidence of a defect. Classify\nbefore you investigate, because the obvious response to a timeout — go\nhunting in the code under test — is wasted work when the machine was simply\nbusy.",
+    "recommended": "Classify a suspect failure by **what it asserts about**, not by whether an\nassertion is attached. The shared key lives in ci-infrastructure's\n[`docs/LOCK-CONTRACT.md`](https://gitlab.com/harvieux-enterprises-group/ci-infrastructure/-/blob/v1.0.1/docs/LOCK-CONTRACT.md)\n(\"Triage key\"); in short:\n\n- **Load-sensitive — re-run the file isolated before concluding anything.**\n  An assertion about a process's **liveness** (`status: null`, a timeout, a\n  bare exit code with no diagnostic — a killed child surfaces as an assertion\n  on its exit status, so there *is* an assertion attached), an assertion over\n  a **measurement of the machine** (elapsed time, CPU progress, throughput),\n  or a **worker RPC timeout with zero failed tests**\n  (`[vitest-worker]: Timeout calling \"onTaskUpdate\"`, #1431).\n- **Evidence of a defect at any load.** An assertion about a process's\n  **output** or a computed value.\n\n\"A timeout with no assertion attached\" is NOT the key, and neither is \"a\nfailed assertion is evidence of a defect\": both misclassify. Classify before\nyou investigate, because the obvious response to a load timeout — go hunting\nin the code under test — is wasted work when the machine was simply busy.\n",
+    "claim": "the runbook classifies a failure as 'time vs assertion' and calls a timeout absence of evidence; the shared LOCK-CONTRACT triage key (liveness assertions such as status null are load-sensitive) supersedes it, and the old key discards the cases it was built for",
+    "provenance": "MEASURED 2026-10-19 — ci-infrastructure docs/LOCK-CONTRACT.md v1.0.1 Triage key; ATC#586 expected null to be +0; Harvey#1432 acceptance",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-10-19",
+    "status": "proposed"
+  },
+  {
+    "id": "DD-0032",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "`pnpm verify` now runs through `tools/verify-guard.mjs`, which prints the\nload every run started, peaked and ended at, as a multiple of cores. Read\nthat line first:",
+    "recommended": "`pnpm verify` now runs through the shared `verify-guard` bin from\n`@harvieux/verify-guard` (ci-infrastructure#2), which prints the\nload every run started, peaked and ended at, as a multiple of cores. Read\nthat line first:\n",
+    "claim": "the runbook names tools/verify-guard.mjs, which #1432 deletes in favour of the shared verify-guard bin",
+    "provenance": "MEASURED 2026-10-19 — package.json verify script after the #1432 swap",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-10-19",
+    "status": "proposed"
   }
 ]

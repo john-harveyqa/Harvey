@@ -283,7 +283,7 @@ exit 0
 
 describe("the verify cadence survives a wrapper, and still catches a removed step (#1429)", () => {
   const SCRIPTS = {
-    verify: "node tools/verify-guard.mjs pnpm verify:steps",
+    verify: "verify-guard pnpm verify:steps",
     "verify:steps": "pnpm typecheck && pnpm validate:precision && pnpm validate:doctrine",
     typecheck: "tsc --noEmit",
     "validate:precision": "tools/harvey-tsx src/cli/validate-precision.ts",

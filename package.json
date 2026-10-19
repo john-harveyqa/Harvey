@@ -78,12 +78,13 @@
     "doctrine": "tools/harvey-tsx src/cli/doctrine.ts",
     "sweep-digest": "tools/harvey-tsx src/cli/sweep-digest.ts",
     "validate:doctrine": "tools/harvey-tsx src/cli/doctrine.ts check",
-    "verify": "node tools/verify-guard.mjs pnpm verify:steps",
+    "verify": "verify-guard pnpm verify:steps",
     "verify:steps": "pnpm typecheck && pnpm lint && pnpm test && pnpm knip && pnpm test-only-exports && pnpm validate:precision && pnpm validate:doctrine",
     "guard-mutation-census": "tools/harvey-tsx src/cli/guard-mutation-census.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.30.0",
+    "@harvieux/verify-guard": "git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.1",
     "@puppeteer/browsers": "^3.0.6",
     "@stryker-mutator/core": "^9.6.1",
     "@stryker-mutator/vitest-runner": "^9.6.1",
