@@ -19,12 +19,26 @@ flaky.
 
 ### A timeout under load is not a flaky test (#1429)
 
-A test that fails on **time** and a test that fails on an **assertion** are
-different findings, and only the second one is about the code. A timeout is
-absence of evidence; a failed assertion is evidence of a defect. Classify
-before you investigate, because the obvious response to a timeout — go
-hunting in the code under test — is wasted work when the machine was simply
-busy.
+Classify a suspect failure by **what it asserts about**, not by whether an
+assertion is attached. The shared key lives in ci-infrastructure's
+[`docs/LOCK-CONTRACT.md`](https://gitlab.com/harvieux-enterprises-group/ci-infrastructure/-/blob/v1.0.1/docs/LOCK-CONTRACT.md)
+("Triage key"); in short:
+
+- **Load-sensitive — re-run the file isolated before concluding anything.**
+  An assertion about a process's **liveness** (`status: null`, a timeout, a
+  bare exit code with no diagnostic — a killed child surfaces as an assertion
+  on its exit status, so there *is* an assertion attached), an assertion over
+  a **measurement of the machine** (elapsed time, CPU progress, throughput),
+  or a **worker RPC timeout with zero failed tests**
+  (`[vitest-worker]: Timeout calling "onTaskUpdate"`, #1431).
+- **Evidence of a defect at any load.** An assertion about a process's
+  **output** or a computed value.
+
+"A timeout with no assertion attached" is NOT the key, and neither is "a
+failed assertion is evidence of a defect": both misclassify. Classify before
+you investigate, because the obvious response to a load timeout — go hunting
+in the code under test — is wasted work when the machine was simply busy.
+
 
 This host runs the GitLab runners, local `pnpm verify` runs, and concurrent
 sessions across repositories, all on 10 cores. MEASURED 2026-10-17:
@@ -35,9 +49,11 @@ between runs. MEASURED 2026-10-18: three consecutive verify runs failed on
 timeouts alone, the worst at load **22.80**, where the same file is 308/308
 in 50.79s isolated. CI passed every one of those commits.
 
-`pnpm verify` now runs through `tools/verify-guard.mjs`, which prints the
+`pnpm verify` now runs through the shared `verify-guard` bin from
+`@harvieux/verify-guard` (ci-infrastructure#2), which prints the
 load every run started, peaked and ended at, as a multiple of cores. Read
 that line first:
+
 
 - **below 1.0 per core** — the machine was quiet. A timeout here is a real
   finding; treat it as you would any other failure.
