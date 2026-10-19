@@ -38,6 +38,10 @@ default:
     - test "$(yarn --version)" = 1.22.22
     - ci/gitlab/prepare-unprivileged.sh
     - ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"
+    # @harvieux/verify-guard is a git dependency on the private ci-infrastructure project; its job-token
+    # allowlist admits Harvey. Scoped to that one repo URL so no other gitlab.com URL gets the token.
+    # Run as the unprivileged user: that is the user whose `pnpm install` performs the git fetch.
+    - ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
     - ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
   cache:
     key:
@@ -102,6 +106,10 @@ light:delivery:
     - test "$(yarn --version)" = 1.22.22
     - ci/gitlab/prepare-unprivileged.sh
     - ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"
+    # @harvieux/verify-guard is a git dependency on the private ci-infrastructure project; its job-token
+    # allowlist admits Harvey. Scoped to that one repo URL so no other gitlab.com URL gets the token.
+    # Run as the unprivileged user: that is the user whose `pnpm install` performs the git fetch.
+    - ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
     - ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
     - pnpm exec playwright install-deps chromium
 

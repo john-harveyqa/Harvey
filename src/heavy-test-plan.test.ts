@@ -74,7 +74,7 @@ function inventorySourceInputs(): string[] {
     // A command that hands off to another pnpm script is a WRAPPER, not an inventory producer, and
     // the file it names is the wrapper rather than the thing being wrapped. #1429's verify-guard is
     // the first of these: `node tools/verify-guard.mjs pnpm verify:steps` matched the entry shape
-    // and was then required to own census workloads it has nothing to do with. Shell chaining was
+    // (it is now the shared `verify-guard` bin, which does not) and was then required to own census workloads it has nothing to do with. Shell chaining was
     // already excluded for the same reason; delegation is the same idea through a different token.
     const delegates = /(?:^|\s)pnpm\s+[A-Za-z0-9:._-]+/.test(command.slice(entry ? command.indexOf(entry) + entry.length : 0));
     if (entry && !/(?:&&|\|\||[|;])/.test(command) && !delegates) inputs.add(entry);

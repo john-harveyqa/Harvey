@@ -516,7 +516,7 @@ function invokes(yml: string, gate: ScoredGate): boolean | undefined {
 /**
  * Every command the `verify` script ultimately runs, following `pnpm <script>` indirection.
  *
- * #1429 wrapped `verify` as `node tools/verify-guard.mjs pnpm verify:steps` and moved the chain
+ * #1429 wrapped `verify` as `verify-guard pnpm verify:steps` and moved the chain
  * into `verify:steps`. A checker that string-matched the literal `verify` text then reported that
  * `validate:precision` had lost its cadence, when it ran exactly as before. #1288 asks whether a
  * declared cadence ACTUALLY RUNS, so resolving one layer of indirection is the question it meant to
