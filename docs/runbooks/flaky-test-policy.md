@@ -17,6 +17,46 @@ A test that fails once on `main` and then passes the next run is **not
 yet flaky** — but log the failure and watch for repeat. Three repeats =
 flaky.
 
+### A timeout under load is not a flaky test (#1429)
+
+A test that fails on **time** and a test that fails on an **assertion** are
+different findings, and only the second one is about the code. A timeout is
+absence of evidence; a failed assertion is evidence of a defect. Classify
+before you investigate, because the obvious response to a timeout — go
+hunting in the code under test — is wasted work when the machine was simply
+busy.
+
+This host runs the GitLab runners, local `pnpm verify` runs, and concurrent
+sessions across repositories, all on 10 cores. MEASURED 2026-10-17:
+`secret-spawn-guard.test.ts` timed out at 30000ms under load **29.98** while
+an AoP `pnpm verify` ran in another checkout — 41.6s and 68.7s under that
+load, **6.9s** with the machine free, 196/196 passing, no code change
+between runs. MEASURED 2026-10-18: three consecutive verify runs failed on
+timeouts alone, the worst at load **22.80**, where the same file is 308/308
+in 50.79s isolated. CI passed every one of those commits.
+
+`pnpm verify` now runs through `tools/verify-guard.mjs`, which prints the
+load every run started, peaked and ended at, as a multiple of cores. Read
+that line first:
+
+- **below 1.0 per core** — the machine was quiet. A timeout here is a real
+  finding; treat it as you would any other failure.
+- **1.0 to 2.0 per core** — busy, but below the range where the false
+  failures above were measured.
+- **2.0 per core or above** — the measured range. Re-run the failing files
+  isolated before concluding anything.
+
+The guard serializes local verify runs against each other through a
+host-level lock, so the cross-repository case above is arbitrated rather
+than left to chance. It deliberately does **not** lock under CI: `light:verify`
+runs on a runner on this same host, and a CI job waiting on a lock a person
+holds would stall the pipeline. CI annotates and proceeds.
+
+Report the distinction in whatever you write. "Timed out under load 22.80,
+passes isolated in 50.79s" is a different claim from "this test fails", and
+collapsing the two is how a real defect gets dismissed as contention later.
+
+
 ## When a flaky test is detected
 
 The engineer who notices it (during PR review, CI failure investigation,

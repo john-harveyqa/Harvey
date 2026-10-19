@@ -513,6 +513,42 @@ function invokes(yml: string, gate: ScoredGate): boolean | undefined {
   return runs.some((script) => shellCommands(script)?.some((command) => commandInvokesGate(command, gate)) === true);
 }
 
+/**
+ * Every command the `verify` script ultimately runs, following `pnpm <script>` indirection.
+ *
+ * #1429 wrapped `verify` as `node tools/verify-guard.mjs pnpm verify:steps` and moved the chain
+ * into `verify:steps`. A checker that string-matched the literal `verify` text then reported that
+ * `validate:precision` had lost its cadence, when it ran exactly as before. #1288 asks whether a
+ * declared cadence ACTUALLY RUNS, so resolving one layer of indirection is the question it meant to
+ * ask; matching the top-level string was a proxy that a wrapper invalidates.
+ *
+ * Depth is bounded and visited scripts are not re-expanded, so a script chain that refers back to
+ * itself terminates rather than hanging the gate that is meant to be watching it.
+ */
+export function verifyChain(scripts: Record<string, string>, entry = "verify", maxDepth = 5): { parts: string[]; expanded: string } {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const walk = (name: string, depth: number): void => {
+    if (depth > maxDepth || seen.has(name)) return;
+    seen.add(name);
+    const body = scripts[name];
+    if (body === undefined) return;
+    for (const raw of body.split("&&")) {
+      const part = raw.trim();
+      if (!part) continue;
+      // Keep the part AS WRITTEN and also expand it. A cadence is declared by script name
+      // (`pnpm validate:precision`), so expanding to the body alone would lose the very token the
+      // check matches on — trading one blind spot for another.
+      parts.push(part);
+      // `pnpm <script>` anywhere in the part, so a wrapper command in front of it still resolves.
+      const ref = /(?:^|\s)pnpm\s+([A-Za-z0-9:._-]+)/.exec(part)?.[1];
+      if (ref !== undefined && scripts[ref] !== undefined) walk(ref, depth + 1);
+    }
+  };
+  walk(entry, 0);
+  return { parts, expanded: parts.join(" && ") };
+}
+
 export function checkScoredGates(
   inputs: GateInputs,
   gates: readonly ScoredGate[] = SCORED_GATES,
@@ -553,9 +589,9 @@ export function checkScoredGates(
     }
 
     if (gate.cadence.kind === "verify") {
-      const verify = inputs.scripts["verify"] ?? "";
-      if (!verify.split("&&").some((part) => part.trim().endsWith(gate.script))) {
-        violations.push(`${gate.id}: declares the \`verify\` cadence but the verify script (\`${verify}\`) does not run \`pnpm ${gate.script}\`.`);
+      const chain = verifyChain(inputs.scripts);
+      if (!chain.parts.some((part) => part.endsWith(gate.script))) {
+        violations.push(`${gate.id}: declares the \`verify\` cadence but the verify chain (\`${chain.expanded}\`) does not run \`pnpm ${gate.script}\`.`);
       }
     } else if (gate.cadence.kind === "workflow") {
       const text = inputs.workflows[gate.cadence.file];
