@@ -75356,7 +75356,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 126,
+        "line": 142,
         "path": "docs/runbooks/flaky-test-policy.md"
       },
       "freshness": {
@@ -75393,7 +75393,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 128,
+        "line": 144,
         "path": "docs/runbooks/flaky-test-policy.md"
       },
       "freshness": {
@@ -75430,7 +75430,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 128,
+        "line": 144,
         "path": "docs/runbooks/flaky-test-policy.md"
       },
       "freshness": {
@@ -75467,7 +75467,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 29,
+        "line": 43,
         "path": "docs/runbooks/flaky-test-policy.md"
       },
       "freshness": {
@@ -75504,7 +75504,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 130,
+        "line": 146,
         "path": "docs/runbooks/flaky-test-policy.md"
       },
       "freshness": {
@@ -398614,8 +398614,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "e52645bfa303d8344e4566a8d49237f8dbca07cb",
-    "commitPayload": "dHJlZSBjNjFiOWY1YjFkNGI0ZDQxMTA0MTM4OTVlNzYwOTExY2U4YzVlMWI3CnBhcmVudCA4MzY4OGJjNzFhNmI3YWIyMTUxM2QwY2JlNjJiNDc5YjkxY2M5MGE2CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzg4MDM5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzg4MDM5IC0wNDAwCgpBZG9wdCBzaGFyZWQgQGhhcnZpZXV4L3ZlcmlmeS1ndWFyZCB2MS4wLjEgaW4gcGxhY2Ugb2YgdG9vbHMvdmVyaWZ5LWd1YXJkLm1qcwoKUmVmcyAjMTQzMiwgY2ktaW5mcmFzdHJ1Y3R1cmUjMi4KCi0gdmVyaWZ5IC0+IGB2ZXJpZnktZ3VhcmQgcG5wbSB2ZXJpZnk6c3RlcHNgIChiaW4gZnJvbSBAaGFydmlldXgvdmVyaWZ5LWd1YXJkLCBwaW5uZWQgdG8gdGhlCiAgdjEuMC4xIGNvbW1pdCBpbiBwbnBtLWxvY2sueWFtbCk7IGRlbGV0ZSB0b29scy92ZXJpZnktZ3VhcmQubWpzIGFuZCBpdHMgdGVzdHMgKHVwc3RyZWFtIG5vdykuCi0gQ0k6IHNjb3BlZCBpbnN0ZWFkT2YgbWFwcGluZyBmb3IgdGhlIHByaXZhdGUgY2ktaW5mcmFzdHJ1Y3R1cmUgZ2l0IGRlcGVuZGVuY3ksIHJ1biBhcyB0aGUKICB1bnByaXZpbGVnZWQgdXNlciB0aGF0IHBlcmZvcm1zIGBwbnBtIGluc3RhbGxgOyBwaXBlbGluZS1zZW1hbnRpY3MgY29udHJhY3QgdXBkYXRlZCB0byBtYXRjaC4KLSBzY29yZWQtZ2F0ZXMgLyBoZWF2eS10ZXN0LXBsYW4gZml4dHVyZXMgYW5kIGNvbW1lbnRzIGZvbGxvdyB0aGUgbmV3IGludm9jYXRpb24uCi0gUHJvcG9zZSBERC0wMDMxL0RELTAwMzIgKGZsYWt5LXRlc3QtcG9saWN5Lm1kIGxpdmVuZXNzIGtleSwgYmluIHJlbmFtZSk6IHBlbmRpbmcgb3BlcmF0b3IKICBhcHByb3ZhbCwgcnVuYm9vayB0ZXh0IG5vdCB5ZXQgY2hhbmdlZC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgRmFibGUgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxQWhHdEdtcEhIZVRhMUVCc1VZSnV2Mgo=",
+    "commit": "33368475f62c06f1066c43008b58a879f2d8a2e7",
+    "commitPayload": "dHJlZSAxMWRjMTA2OWFmYTE3ODMzNDNhMzMzZTBjNjY2MDNlMzdkZGU1OTg1CnBhcmVudCA2ZGM2MDgwYTM0ZTgzMmQxY2RmODYxYWI5ZTZlMmYxY2ZjNzU3N2UwCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNDI5MjU0IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNDI5MjU0IC0wNDAwCgpBcHBseSBERC0wMDMxIGFuZCBERC0wMDMyIHRvIHRoZSBmbGFreS10ZXN0IHBvbGljeQoKREQtMDAzMSByZXBsYWNlcyB0aGUgInRpbWUgdnMgYXNzZXJ0aW9uIiB0cmlhZ2UgcnVsZSB3aXRoIHRoZSBzaGFyZWQKTE9DSy1DT05UUkFDVCBrZXk6IGNsYXNzaWZ5IGJ5IHdoYXQgYSBmYWlsdXJlIGFzc2VydHMgYWJvdXQsIG5vdCBieQp3aGV0aGVyIGFuIGFzc2VydGlvbiBpcyBhdHRhY2hlZC4gQSBraWxsZWQgY2hpbGQgc3VyZmFjZXMgYXMgYW4KYXNzZXJ0aW9uIG9uIGl0cyBleGl0IHN0YXR1cywgc28gdGhlIG9sZCBrZXkgZGlzY2FyZGVkIHRoZSBjYXNlcyBpdAp3YXMgYnVpbHQgZm9yLgoKREQtMDAzMiByZW5hbWVzIHRvb2xzL3ZlcmlmeS1ndWFyZC5tanMgdG8gdGhlIHNoYXJlZCB2ZXJpZnktZ3VhcmQgYmluCmZyb20gQGhhcnZpZXV4L3ZlcmlmeS1ndWFyZCwgd2hpY2ggIzE0MzIgc3dhcHBlZCBpbi4KCkJvdGggYXBwcm92ZWQgYnkgdGhlIG9wZXJhdG9yIGF0IHRoZSBkb2N0cmluZSBnYXRlIGFuZCBhcHBsaWVkIHdpdGgKcG5wbSBkb2N0cmluZSBhcHBseTsgYmFzZWxpbmUgcmUtcGlubmVkIHRvIHRoZSBhcHBsaWVkIGNvbnRlbnQuCgpSZWZzICMxNDMyLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4K",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -398624,13 +398624,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "5b5fb4e1c980f34aeea7c2d72f2a0c32e7f5a0da",
+        "gitOid": "b4e0801eae790b49356a00b7a000fae4be1e4de1",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "ccc5f5eb7fe0b3c7d7b9b633637651c9997de1de34efe001aaec1c6b39bff386",
-    "tree": "c61b9f5b1d4b4d4110413895e760911ce8c5e1b7"
+    "populationSha256": "72860687d0419b11a150f775087307bbbc845302dec58e2083a784b56501c0dd",
+    "tree": "11dc1069afa1783343a333e0c66603e37dde5985"
   },
   "venues": [
     {
@@ -402294,11 +402294,11 @@
       "sha256": "96e8a46f7c71fa04fcef5b86cc9f5d8cf84694c0187d8778911598b791dce286"
     },
     {
-      "bytes": 7393,
+      "bytes": 8280,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "394e0aa0ad23f9c4ea5b218b8b3d10f086d2cb34",
+      "gitOid": "a76c4587c4182d25319f90160b8a5c575447bbde",
       "id": "docs/runbooks/flaky-test-policy.md",
       "kind": "document",
       "literalCount": 0,
@@ -402306,7 +402306,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/runbooks/flaky-test-policy.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "440a2fd0a72778399adaebf82320c9d73eacf6b876ff73a7777fd8129c549cf1"
+      "sha256": "22207379eeb74b0add5fc3cdbbb39baa88cd311269f23cb0b7c4075e4fd016a2"
     },
     {
       "bytes": 30841,
@@ -402478,7 +402478,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "e1ee7b2b5652b47779692173b6dcf50b07b7da1d",
+      "gitOid": "7ff3d061655e8e1f31bc5796a22a0d933f73ac0b",
       "id": "doctrine/baseline.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -402486,14 +402486,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "doctrine/baseline.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "1873127634c74544d51325ed43e668eaae6b8947b3f14fd677e3be2b5e9151bb"
+      "sha256": "cc983a1f40e955540c665d3a481c1a56df6203ed59b5167a091c48f85e673034"
     },
     {
-      "bytes": 49649,
+      "bytes": 51525,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "88fc0ea82055f5e0b52a06839240223107000de1",
+      "gitOid": "1db6d1494032c5e8f3cfc84cd1084fdd49b6793c",
       "id": "doctrine/queue.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -402501,7 +402501,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "doctrine/queue.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "74860de5fdadc094c4a20a3edf86ffaaff67db7637c8a8751257540ae614d266"
+      "sha256": "cbe995d70d2074d6d650e4e61798ebe672335980937a33c77f47c70d99a80b1d"
     },
     {
       "bytes": 2995409,
