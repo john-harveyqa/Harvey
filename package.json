@@ -76,6 +76,7 @@
     "validate-entries-headers": "tools/harvey-tsx src/cli/validate-entries-headers.ts",
     "validate-scored-gates": "tools/harvey-tsx src/cli/validate-scored-gates.ts",
     "doctrine": "tools/harvey-tsx src/cli/doctrine.ts",
+    "sweep-digest": "tools/harvey-tsx src/cli/sweep-digest.ts",
     "validate:doctrine": "tools/harvey-tsx src/cli/doctrine.ts check",
     "verify": "node tools/verify-guard.mjs pnpm verify:steps",
     "verify:steps": "pnpm typecheck && pnpm lint && pnpm test && pnpm knip && pnpm test-only-exports && pnpm validate:precision && pnpm validate:doctrine",
