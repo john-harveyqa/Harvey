@@ -79,15 +79,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 71,
-        "candidateRows": 647,
+        "candidateRows": 648,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 718,
-        "unresolved": 707,
-        "whollyUnbound": 715
+        "rows": 719,
+        "unresolved": 708,
+        "whollyUnbound": 716
       },
       {
         "accepted": 0,
@@ -209,13 +209,13 @@
     ],
     "environmentAssertions": 1135,
     "integrityAssertions": 21,
-    "noAssertions": 8253,
+    "noAssertions": 8254,
     "opaqueVenues": 4,
     "residualRows": 2928,
-    "rows": 9419,
+    "rows": 9420,
     "schemaAssertions": 10,
     "venues": 2928,
-    "vocabularyCandidates": 4196
+    "vocabularyCandidates": 4197
   },
   "reconciliations": [
     {
@@ -352795,6 +352795,43 @@
     },
     {
       "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 39,
+        "path": "sweeps/README.md"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/README.md#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/README.md"
+    },
+    {
+      "assertionVenue": null,
       "classification": "residual-unresolved",
       "consumer": {
         "location": null,
@@ -398836,8 +398873,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "5c7c8340bc38df58a8f647b145855b9589e7ec59",
-    "commitPayload": "dHJlZSAyMjVkMDA3ZGNmMjQ1MDI5NTNiM2E2MmZjMzc5YTgxZWUxMTk2YTY3CnBhcmVudCA4NTEyNGRmOWFkYTU4ZmI5NTVhMWVmMTk0MDEzZjYyYzIxNzA4M2I1CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzcxNjkzIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzcxNjkzIC0wNDAwCgpSZWNvcmQgdGhlIGNvbnRlbnRpb24gc2Vzc2lvbiBhbmQgd2hhdCAjMTQyOSBkb2VzIG5vdCBjb3ZlcgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUJKVlJOQnFMazhhWnM3V1ZaMWdkcGMK",
+    "commit": "d7168e446ca8df8098805633ae0e532b5ff9b123",
+    "commitPayload": "dHJlZSAyMjE1YTkyZTY0N2UzNTBiNmM3YjdjZmVjZDc0NDhhZjgwMmZjMjQ0CnBhcmVudCBkMDBiYTY4ZjViZWMxMmMwNzJkNDY3YmNhMjk1MWM4MWY0ZWZhZmFjCnBhcmVudCBjZjQ3MDA3M2IwNGE1NTgxYmJmMDlmNjUyZGM3NTY1MTg0NWExYzg1CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzc0NzE1IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzc0NzE1IC0wNDAwCgpNZXJnZSBtYWluIGludG8gdGhlIHZlcmlmeS1jb250ZW50aW9uIGd1YXJkIGJyYW5jaAoKcGFja2FnZS5qc29uIGF1dG8tbWVyZ2VkOiAhMzUncyBzd2VlcC1kaWdlc3QgZW50cnkgYW5kIHRoaXMgYnJhbmNoJ3MgdmVyaWZ5CndyYXBwZXIgc2l0IHNpZGUgYnkgc2lkZS4gVGhlIGVudmlyb25tZW50IGNlbnN1cyBpcyByZWdlbmVyYXRlZCBpbiB0aGUgbmV4dApjb21taXQgcmF0aGVyIHRoYW4gcmVzb2x2ZWQgYnkgdGFraW5nIGEgc2lkZSwgcGVyIENMQVVERS5tZC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDFCSlZSTkJxTGs4YVpzN1dWWjFnZHBjCg==",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -398846,13 +398883,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "aa2f0bca9d380e00879ac51165d011069a59165d",
+        "gitOid": "3071b7df073733f34c502c7ca179d776e5bec93f",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "f8cb69ff7d5bed31fe0eb5f13c145b33047d4a6773c464236ba1ef42ffbb5cc7",
-    "tree": "225d007dcf24502953b3a62fc379a81ee1196a67"
+    "populationSha256": "a476f5a6cc9959bd787ceecf975268c5c2453853d8629e75467b5dd4421f7965",
+    "tree": "2215a92e647e350b6c7b7cfecd7448af802fc244"
   },
   "venues": [
     {
@@ -403461,11 +403498,11 @@
       "sha256": "4850dd12cf72e7b8c79b2dda2cdea6741f26a5d99211ccbf2b667c19659b410a"
     },
     {
-      "bytes": 6203,
+      "bytes": 6267,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "00c5b6606c9db3ffd3fe150a830dc6c5283422f8",
+      "gitOid": "2d3845ab5a3c0a6ebc85569ee75a45512c4365ed",
       "id": "package.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -403473,7 +403510,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "package.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "d4036493118197cc0ee24e6f7ab6af71b825616f104ea1b5941edd1a32a13a2f"
+      "sha256": "d949bef6078c7a3fb9adcbe585a0702fe438731be9c3bd458a216d48aef2a96c"
     },
     {
       "bytes": 277732,
@@ -430116,11 +430153,11 @@
       "sha256": "85809b3f170973cdf59f3d1dd34e3885f8f068f8058ceb3a6999177c686d1f88"
     },
     {
-      "bytes": 2659,
+      "bytes": 2987,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "1fe155c63951583c790b3cd7f2c1b0bff33903a0",
+      "gitOid": "3469731db7dbd41371528e827e3ea2af3cf1d3f9",
       "id": "sweeps/README.md",
       "kind": "document",
       "literalCount": 0,
@@ -430128,7 +430165,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "sweeps/README.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "c6a67169e74c8c00b5e0055e0f51e74c16b13f5d6132865ef48b80b6f1f3e84a"
+      "sha256": "c90354a14b143ed593a70e7228b801cdebb1686e3b280f2b2a9f2b44f0b1eba8"
     },
     {
       "bytes": 153,
