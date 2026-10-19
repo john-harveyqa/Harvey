@@ -44053,7 +44053,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 228,
+        "line": 32,
         "path": "SESSION.md"
       },
       "freshness": {
@@ -44090,7 +44090,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 14,
+        "line": 9,
         "path": "SESSION.md"
       },
       "freshness": {
@@ -44127,7 +44127,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 127,
+        "line": 27,
         "path": "SESSION.md"
       },
       "freshness": {
@@ -44164,7 +44164,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 150,
+        "line": 222,
         "path": "SESSION.md"
       },
       "freshness": {
@@ -398836,8 +398836,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "8ab40dc288bbb8b9556b444b7f34c90474dea1c5",
-    "commitPayload": "dHJlZSBjNWNlODI1MGVhNGU5NDY4NTNkYmVlMzgzNjFhZmI4ZWQwYzI0NDA2CnBhcmVudCAzYTE2NmNhZWI5YzAwMzhiNGNiMzE1ODFhODIxZDhkOTQ4ZDRjNzg1CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzY2MTk2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzY2MTk2IC0wNDAwCgpLZWVwIHR3byBnYXRlcyBhYmxlIHRvIHNlZSB3aGF0IHZlcmlmeSBydW5zIGFmdGVyIHRoZSB3cmFwcGVyICgjMTQyOSkKCldyYXBwaW5nIGB2ZXJpZnlgIGFzIGBub2RlIHRvb2xzL3ZlcmlmeS1ndWFyZC5tanMgcG5wbSB2ZXJpZnk6c3RlcHNgIGJyb2tlIHR3bwpndWFyZHMgdGhhdCByZWFkIHRoZSBzY3JpcHQgdGV4dCwgYW5kIGJvdGggY2F1Z2h0IGl0OgoKLSAjMTI4OCdzIHNjb3JlZC1nYXRlIGNhZGVuY2UgY2hlY2sgc3BsaXQgdGhlIGxpdGVyYWwgYHZlcmlmeWAgc3RyaW5nIG9uIGAmJmAsCiAgc28gbW92aW5nIHRoZSBjaGFpbiBpbnRvIGB2ZXJpZnk6c3RlcHNgIG1hZGUgaXQgcmVwb3J0IHRoYXQgdmFsaWRhdGUtcHJlY2lzaW9uCiAgaGFkIGxvc3QgaXRzIGNhZGVuY2Ugd2hlbiBpdCByYW4gZXhhY3RseSBhcyBiZWZvcmUuIGB2ZXJpZnlDaGFpbmAgbm93IGZvbGxvd3MKICBgcG5wbSA8c2NyaXB0PmAgaW5kaXJlY3Rpb24sIGtlZXBpbmcgQk9USCB0aGUgd3JpdHRlbiBmb3JtIChgcG5wbQogIHZhbGlkYXRlOnByZWNpc2lvbmAsIHRoZSB0b2tlbiBhIGNhZGVuY2UgaXMgZGVjbGFyZWQgd2l0aCkgYW5kIHRoZSBleHBhbnNpb24uCiAgQm91bmRlZCBkZXB0aCB3aXRoIGEgdmlzaXRlZCBzZXQsIGJlY2F1c2UgdGhpcyBnYXRlIHdhdGNoZXMgdGhlIG90aGVyIGdhdGVzCiAgYW5kIGhhbmdpbmcgaGVyZSB3b3VsZCB0YWtlIHRoZSB3YXRjaGRvZyBkb3duIHF1aWV0bHkuIFRoZSBmYWlsaW5nIGRpcmVjdGlvbgogIGlzIHRlc3RlZDogcmVtb3ZpbmcgYSBzdGVwIGZyb20gdmVyaWZ5OnN0ZXBzIHN0aWxsIHJlcG9ydHMgaXQuCgotIFRoZSBoZWF2eSBQUiBpbXBhY3QgcGxhbm5lciB0cmVhdGVkIGBub2RlIHRvb2xzL3ZlcmlmeS1ndWFyZC5tanMgLi4uYCBhcyBhbgogIGludmVudG9yeSBzb3VyY2UgYW5kIHJlcXVpcmVkIGl0IHRvIG93biBjZW5zdXMgd29ya2xvYWRzIGl0IGhhcyBub3RoaW5nIHRvIGRvCiAgd2l0aC4gQSBjb21tYW5kIHRoYXQgaGFuZHMgb2ZmIHRvIGFub3RoZXIgcG5wbSBzY3JpcHQgaXMgYSB3cmFwcGVyLCBub3QgYQogIHByb2R1Y2VyOyBzaGVsbCBjaGFpbmluZyB3YXMgYWxyZWFkeSBleGNsdWRlZCBmb3IgdGhlIHNhbWUgcmVhc29uLiBBcHBsaWVkIGluCiAgYm90aCBkaXNjb3ZlcnkgcGF0aHMg4oCUIHRoZSBzY3JpcHQgc2NhbiBhbmQgdGhlIGltcG9ydCBjbG9zdXJlLgoKTUVBU1VSRUQ6IGV4YWN0bHkgb25lIHNjcmlwdCBpbiBwYWNrYWdlLmpzb24gYm90aCBkZWxlZ2F0ZXMgYW5kIG5hbWVzIGEgcGF0aCwKYW5kIHRoYXQgcGF0aCBpcyB0aGUgd3JhcHBlciBpdHNlbGYsIHNvIHRoZSBleGNsdXNpb24gcmVtb3ZlcyB0aGUgZmFsc2UgcG9zaXRpdmUKYW5kIGhpZGVzIG5vIHJlYWwgaW52ZW50b3J5IHNvdXJjZS4KCkZvdW5kIGJ5IHRoZSBndWFyZCdzIG93biBydW46IGl0IHJlcG9ydGVkIHBlYWsgbG9hZCA3Ljc2L2NvcmUgYW5kIHNhaWQgdG8KY2xhc3NpZnkgYmVmb3JlIGludmVzdGlnYXRpbmcuIEZvdXIgb2YgdGhlIGZpdmUgZmFpbHVyZXMgd2VyZSB0aW1lb3V0czsgdGhlc2UKdHdvIHdlcmUgYXNzZXJ0aW9ucywgYW5kIHJlYWwuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxQkpWUk5CcUxrOGFaczdXVloxZ2RwYwo=",
+    "commit": "5c7c8340bc38df58a8f647b145855b9589e7ec59",
+    "commitPayload": "dHJlZSAyMjVkMDA3ZGNmMjQ1MDI5NTNiM2E2MmZjMzc5YTgxZWUxMTk2YTY3CnBhcmVudCA4NTEyNGRmOWFkYTU4ZmI5NTVhMWVmMTk0MDEzZjYyYzIxNzA4M2I1CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzcxNjkzIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyMzcxNjkzIC0wNDAwCgpSZWNvcmQgdGhlIGNvbnRlbnRpb24gc2Vzc2lvbiBhbmQgd2hhdCAjMTQyOSBkb2VzIG5vdCBjb3ZlcgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUJKVlJOQnFMazhhWnM3V1ZaMWdkcGMK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -398846,13 +398846,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "8e5f7dd66405457e6fec85cb251adcd5d6169d86",
+        "gitOid": "aa2f0bca9d380e00879ac51165d011069a59165d",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "3c11629fd88ab7ce5155c7ba7230685361bbdc4da299df4b762191cf245bae30",
-    "tree": "c5ce8250ea4e946853dbee38361afb8ed0c24406"
+    "populationSha256": "f8cb69ff7d5bed31fe0eb5f13c145b33047d4a6773c464236ba1ef42ffbb5cc7",
+    "tree": "225d007dcf24502953b3a62fc379a81ee1196a67"
   },
   "venues": [
     {
@@ -399711,11 +399711,11 @@
       "sha256": "66719276d1dfede8676cee2ed88dd3428392ebc6df2402d22ec98e4c9275169b"
     },
     {
-      "bytes": 22979,
+      "bytes": 28244,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "0d07d53685a8cf40e951d886a6372e107462c58e",
+      "gitOid": "f7245b73fa0d4e704377fa988ef4d901864427ed",
       "id": "SESSION.md",
       "kind": "document",
       "literalCount": 0,
@@ -399723,7 +399723,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "SESSION.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "bef18f2fcb55a77dd8957c731bd0117c23b09a569d2d01c31eb914a7093531d7"
+      "sha256": "01309c25f28210d4693a6ca4c63466a3860e2e9c1b2555d483fe2bcf43158102"
     },
     {
       "bytes": 2928,
