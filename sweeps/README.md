@@ -36,6 +36,14 @@ an archived body is a byte comparison rather than a judgement call.
 From the repository root, against the live ledger:
 
 ```
+pnpm sweep-digest --ledger issue-sweep-ledger.json --out sweeps/<date>-round-<n>.json
+```
+
+**In an environment carrying secrets** (engagement credentials, `HARVEY_*` tokens), use the
+guarded launcher instead — `pnpm` prints the inherited environment under
+`NODE_DEBUG=child_process` before any guard runs (GitLab #1359):
+
+```
 tools/harvey-tsx src/cli/sweep-digest.ts --ledger issue-sweep-ledger.json --out sweeps/<date>-round-<n>.json
 ```
 
