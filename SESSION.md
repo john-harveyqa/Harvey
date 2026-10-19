@@ -4,6 +4,78 @@
 _Last updated: 2026-10-18 America/New_York. This records terminal state only;
 it does not authorize a future task to resume paused work._
 
+## 2026-10-18 (evening) — host contention: #1429 shipped, and the half it does not cover
+
+**`tools/verify-guard.mjs` wraps `pnpm verify`.** Two mechanisms, deliberately separable: a
+host-level lock at `~/.cache/harvieux-dev/verify.lock` taken by local runs only, and load annotation
+printed on **every** run including CI. The original chain moved verbatim to `verify:steps`; exit code
+and signals pass through. 25 tests in `tools/verify-guard.test.ts`.
+
+The lock is skipped under `CI`/`GITLAB_CI`/`GITHUB_ACTIONS`, because `light:verify` runs on a runner
+on this same host and a job waiting behind a person is worse than the failure being fixed. Waiting is
+bounded and fail-open: a dead holder is stolen at once, a hold past 90 minutes is stolen with a
+warning, and a wait past 45 minutes proceeds anyway and says so on stderr. It never refuses to run.
+
+**The guard caught two defects in its own change**, both the same shape — the wrapper hid what
+`verify` runs from gates that read the script string. `src/scored-gates.ts` gained `verifyChain`,
+which follows `pnpm <script>` indirection and keeps both the written form and the expansion;
+`src/heavy-test-plan.test.ts` now excludes delegating wrappers from both discovery paths. Exactly one
+script in `package.json` both delegates and names a path, and that path is the wrapper itself, so the
+exclusion removes a false positive without shrinking discovery.
+
+**ATC reached the same shape independently.** atc!25 is merged on `dev` at `5b286d0a`:
+`"verify": "node scripts/verify-load-profile.mjs pnpm run verify:steps"` — annotation only. ATC
+declined the lock on purpose and recorded why on atc#600 (closed): it is host state no repo owns.
+
+### What is measured and NOT covered by anything shipped
+
+- **Runner-versus-runner contention, now in two repos.** aop#311: `supabase-migrations` — a required
+  merge gate — failed twice on Supabase container health deadlines (318s and 348s, passing on retry
+  at 282s and 227s with no code change, load 14.08 on 10 cores). Harvey: !35's `light:delivery` failed
+  with 16 failures in one file at 1732s against an ~860s baseline while `light:verify` passed on the
+  same commit (recorded on #1395, attribution hedged as consistent-with).
+- **The lock has one participant.** It arbitrates processes that take it, and only Harvey takes it.
+  The cross-repo incident that motivated #1429 had AoP's verify as the load **source**, so AoP
+  adopting it is what makes it function — which makes the lock path and record format a shared
+  contract rather than a Harvey detail. `HARVEY_VERIFY_NO_LOCK` / `HARVEY_VERIFY_WAIT_MS` are the
+  wrong names outside Harvey.
+- **A new signature, measured on this branch's own pre-push verify.** 431 test files passed, 7
+  skipped, **0 failures**, and the run still exited 1: `[vitest-worker]: Timeout calling
+  "onTaskUpdate"` — vitest's own reporter RPC starving, at 20.59 peak (2.06 per core) while this was
+  the only local run holding the lock. The guard annotated it correctly as a timeout rather than an
+  assertion, which is the whole point of the annotation. A verify that reports no failed test and
+  exits 1 is the same misattribution class as the rest of #1429, with a signature nobody had seen.
+- **Runner tagging.** aop#311 measured `queued_duration` of 2463s on a job needing no Docker, against
+  an idle runner carrying only `owned-light` while every AoP job requires `owned-linux`. A
+  registration change rather than code, under `~/.gitlab-runner/` — the operator's machine. On the
+  numbers it is the largest single measured cost found in this investigation.
+
+Coordination lives in **ci-infrastructure#2**, which stays open. aop#311 offered to close it as
+superseded; answered there that it is not — two repos have independently routed the shared half out
+of their own trees.
+
+### Also this session
+
+- **#1430 — six defects in the issue-sweep skill, five of them introduced earlier the same session.**
+  Fixed in both copies (`~/.claude/commands/issue-sweep.md`, sync-token 7 -> 8, and the ATC
+  `source-command-issue-sweep` skill): re-entrancy rules ordered with the approval check first,
+  migration renames rather than leaves a resurrectable `.git/` copy, a `git check-ignore`
+  precondition, a four-point durability checklist, explicit `phase: wrap-up`, checkpoint below the
+  delete, and `ledger_retained` declared in the ledger shape block it was already read from.
+- **Dead-remote branch cleanup: 407 -> 347.** 60 of 70 branches proven merged by `git patch-id
+  --stable` matching a squash commit's combined diff where ancestry could not resolve it. Manifest
+  archived, 60 backup refs pinned.
+- **`sweeps/` digests.** `pnpm sweep-digest` commits a per-sweep digest so a sweep's record no longer
+  depends on an untracked ledger file surviving.
+
+### Open at session end
+
+- `feature/1429-verify-contention-guard` — 6 commits. See the MR for landing state.
+- **atc!22** — the operator runs the two audit agents from an ATC session, retries `audit_marker_gate`,
+  squash-merges, and closes atc#599 by hand. Markers are self-posted by the reviewer agents; posting
+  them by hand is forbidden.
+- **!35** — `light:delivery` retried as job 17269935315 after the #1395-class failure; auto-merge set.
+
 ## 2026-10-18 — supervised-write gate, tool scoping, ledger ruling
 
 `main` is **`f7277b37`**, post-merge pipeline `2959731149` **SUCCESS on all 5 jobs** (watched to
