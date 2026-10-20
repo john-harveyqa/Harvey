@@ -1,0 +1,4 @@
+import { defineConfig } from 'playwright/test';
+
+// Harvey-owned fixture (GitLab #1159): one of two workspaces run as sibling tasks in a single run.
+export default defineConfig({ testDir: './e2e', reporter: 'list', workers: 1 });

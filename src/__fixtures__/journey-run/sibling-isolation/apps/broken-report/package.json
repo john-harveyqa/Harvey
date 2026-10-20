@@ -1,0 +1,11 @@
+{
+  "name": "@harvey/journey-fixture-broken-report",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test:e2e": "node run-and-replace-report.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.61.1"
+  }
+}

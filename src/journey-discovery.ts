@@ -57,7 +57,7 @@ const GENERATED_BANNER = /(?:@generated|generated file|do not edit)/i;
 const EXCLUDED_DIRECTORY = /^(node_modules|\.git|\.next|dist|build|coverage|out|\.turbo|\.vercel|\.svelte-kit|\.nuxt|\.output)$/;
 const CI_PATH = /(^|\/)(\.github\/workflows\/[^/]+\.(ya?ml)|\.circleci\/config\.ya?ml|\.gitlab-ci\.ya?ml|azure-pipelines\.ya?ml|Jenkinsfile|\.buildkite\/[^/]+\.ya?ml)$/i;
 
-type StaticValue = null | boolean | number | string | StaticValue[] | { [key: string]: StaticValue };
+export type StaticValue = null | boolean | number | string | StaticValue[] | { [key: string]: StaticValue };
 
 interface StaticConfigResult {
   status: "dynamic" | "malformed" | "static";
@@ -307,7 +307,8 @@ function staticValue(
   return { dynamic: true };
 }
 
-function parseStaticConfig(path: string, text: string): StaticConfigResult {
+/** Static-literal view of a framework config; shared with the execution planner (#1159) so it never grows a second config grammar. */
+export function parseStaticConfig(path: string, text: string): StaticConfigResult {
   if (path.endsWith(".json")) {
     try { return { status: "static", value: JSON.parse(text) as StaticValue }; }
     catch { return { status: "malformed" }; }
