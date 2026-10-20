@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { readEntriesLstatSafe } from "./fs-walk.js";
 import { GUARD_SET, guardSetIsFullyAccounted } from "./guard-mutation-census.js";
 import { guardMutationDigest, normalizeGuardMutationCensus, type GuardMutationReceipt, type NormalizedGuardCensus } from "./guard-mutation-baseline.js";
 import type { GuardCommandResult } from "./guard-mutation-process.js";
@@ -163,10 +164,10 @@ export function guardExclusionCheck(shard: GuardShard, result: GuardCommandResul
 
 async function artifactPaths(bundleDir: string, directory: string): Promise<string[]> {
   const result: string[] = [];
-  for (const entry of await readdir(join(bundleDir, directory), { withFileTypes: true })) {
+  for (const entry of readEntriesLstatSafe(join(bundleDir, directory))) {
     const path = `${directory}/${entry.name}`;
-    if (entry.isDirectory()) result.push(...await artifactPaths(bundleDir, path));
-    else { assert(entry.isFile(), `nonregular bundle artifact: ${path}`); result.push(path); }
+    if (entry.isDirectory) result.push(...await artifactPaths(bundleDir, path));
+    else { assert(entry.isFile, `nonregular bundle artifact: ${path}`); result.push(path); }
   }
   return result;
 }
@@ -229,7 +230,7 @@ export async function readGuardMutationBundle(bundleDir: string): Promise<{ mani
   });
   same(m, expected, "manifest does not exactly partition the live guard set");
   const manifest = expected;
-  same((await readdir(join(bundleDir, "shards"))).sort(), manifest.shards.map((shard) => shard.id).sort(), "missing or duplicate shard directory");
+  same(readEntriesLstatSafe(join(bundleDir, "shards")).map(({ name }) => name).sort(), manifest.shards.map((shard) => shard.id).sort(), "missing or duplicate shard directory");
   const files: Record<string, unknown> = {};
   const testFiles: Record<string, { tests: unknown[] }> = {};
   const exclusionChecks: GuardMutationReceipt["exclusionChecks"] = [];

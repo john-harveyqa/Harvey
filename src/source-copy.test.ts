@@ -127,7 +127,7 @@ describe("verified source projections", () => {
       sha256: createHash("sha256").update("source-byte-canary").digest("hex"),
     });
     expect(Object.isFrozen(receipt)).toBe(true);
-    expect(receipt.limits).toEqual({ maxEntries: 200_000, maxDepth: 128, maxFileBytes: 64 * 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 * 1024 });
+    expect(receipt.limits).toEqual({ maxEntries: 200_000, maxDepth: 128, maxFileBytes: 64 * 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 * 1024, maxDirectoryEntries: 100_000 });
     expect(Object.isFrozen(receipt.limits)).toBe(true);
     expect(Object.isFrozen(receipt.files[0])).toBe(true);
     expect(Object.isFrozen(receipt.selection.decisions)).toBe(true);

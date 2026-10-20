@@ -4,7 +4,7 @@ import {
   readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { readEntriesLstatSafe } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, readEntriesLstatSafe, readNamesBounded } from "./fs-walk.js";
 
 export class SourceCopyError extends Error {}
 
@@ -116,6 +116,8 @@ export interface VerifiedSourceCopyLimits {
   readonly maxDepth: number;
   readonly maxFileBytes: number;
   readonly maxTotalBytes: number;
+  /** Per-directory enumeration bound (#1375), checked while a listing is read, before maxEntries can see it. */
+  readonly maxDirectoryEntries: number;
 }
 
 export interface VerifiedSourceRootIdentity {
@@ -166,6 +168,8 @@ export interface VerifiedSourceProjectionReceipt {
 }
 
 const comparePath = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
+const wideDirectory = (path: string): SourceCopyError =>
+  new SourceCopyError(`Verified source projection directory exceeds its per-directory enumeration limit; reading stopped at the limit: ${path || "."}`);
 const digest = (domain: string, value: unknown): string => createHash("sha256").update(domain).update("\0").update(JSON.stringify(value)).digest("hex");
 const identity = (path: string, info: BigIntStats): VerifiedSourceRootIdentity => Object.freeze({
   realPath: path, device: String(info.dev), inode: String(info.ino), birthtimeNs: String(info.birthtimeNs),
@@ -177,7 +181,7 @@ const sameEntry = (left: BigIntStats, right: BigIntStats): boolean => sameObject
 
 function verifiedLimits(overrides: Partial<VerifiedSourceCopyLimits>): VerifiedSourceCopyLimits {
   const limits = {
-    maxEntries: 200_000, maxDepth: 128, maxFileBytes: 64 * 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 * 1024,
+    maxEntries: 200_000, maxDepth: 128, maxFileBytes: 64 * 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 * 1024, maxDirectoryEntries: DIRECTORY_ENTRY_LIMIT,
     ...overrides,
   };
   for (const [name, value] of Object.entries(limits)) {
@@ -363,8 +367,8 @@ function sourceProjectionPlan(root: string, include: (path: string) => boolean, 
     } else if (info.isDirectory()) {
       if (selected && path !== "") throw new SourceCopyError(`Tracked directory has no exact regular-file membership: ${path}`);
       nodes.set(path, { path, info, kind: "directory" });
-      for (const entry of readEntriesLstatSafe(join(root, path)).sort((a, b) => comparePath(a.name, b.name))) {
-        visit(path ? `${path}/${entry.name}` : entry.name);
+      for (const name of readNamesBounded(join(root, path), limits.maxDirectoryEntries, () => wideDirectory(path)).sort(comparePath)) {
+        visit(path ? `${path}/${name}` : name);
       }
       observe(path);
     } else throw new SourceCopyError(`Selected source has an unsupported special-file type: ${path}`);
@@ -500,9 +504,9 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
     observations.set(path, info);
     if (info.isDirectory()) {
       actualDirectories.push(path);
-      const children = readEntriesLstatSafe(absolute).sort((a, b) => comparePath(a.name, b.name));
-      observedChildren.set(path, children.map((entry) => entry.name));
-      for (const entry of children) visit(path ? `${path}/${entry.name}` : entry.name);
+      const children = readNamesBounded(absolute, receipt.limits.maxDirectoryEntries, () => wideDirectory(path)).sort(comparePath);
+      observedChildren.set(path, children);
+      for (const name of children) visit(path ? `${path}/${name}` : name);
       if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection directory changed: ${path}`);
     } else if (info.isSymbolicLink()) {
       const expected = expectedAliases.get(path);
@@ -530,11 +534,11 @@ export function assertVerifiedSourceProjection(receipt: VerifiedSourceProjection
     assertChain(parentChain);
     if (!sameEntry(info, lstatSync(absolute, { bigint: true }))) throw new SourceCopyError(`Verified projection changed during validation: ${path}`);
     if (info.isDirectory()) {
-      const children = readEntriesLstatSafe(absolute).map((entry) => entry.name).sort(comparePath);
+      // Read no further than the population already admitted: one name more is already a change.
+      const changed = (): SourceCopyError => new SourceCopyError(`Verified projection directory population changed during validation: ${path}`);
       const observed = observedChildren.get(path)!;
-      if (children.length !== observed.length || children.some((name, index) => name !== observed[index])) {
-        throw new SourceCopyError(`Verified projection directory population changed during validation: ${path}`);
-      }
+      const children = readNamesBounded(absolute, observed.length, changed).sort(comparePath);
+      if (children.length !== observed.length || children.some((name, index) => name !== observed[index])) throw changed();
     } else if (info.isSymbolicLink()) {
       const expected = expectedAliases.get(path)!;
       if (readlinkSync(absolute) !== expected.linkTarget || !inside(root, realpathSync(absolute))) {
@@ -576,7 +580,7 @@ export function copyFilteredSourceTreeVerified(source: string, destination: stri
   const sourceChain = directoryChain(root), destChain = directoryChain(dest);
   const sourceRoot = identity(root, lstatSync(root, { bigint: true }));
   const destinationRoot = identity(dest, lstatSync(dest, { bigint: true }));
-  if (readEntriesLstatSafe(dest).length !== 0) throw new SourceCopyError("Verified source destination must be an empty owned directory");
+  readNamesBounded(dest, 0, () => new SourceCopyError("Verified source destination must be an empty owned directory"));
   const selected = tracked === undefined ? undefined : [...tracked].sort(comparePath);
   if (selected) {
     if (selected.length > limits.maxEntries || new Set(selected).size !== selected.length) throw new SourceCopyError("Invalid tracked source membership");

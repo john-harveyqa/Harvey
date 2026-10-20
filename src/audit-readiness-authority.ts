@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { isDirectorySafe } from "./fs-walk.js";
 import { type ReadinessPlanV1, type ReadinessStageV1, serializeReadinessPlanV1, validateReadinessPlanV1 } from "./audit-readiness.js";
 import { type DisposableTarget, type SourceSentinelV1, verifyRunRoot } from "./disposable-target.js";
 import { SecretRegistry } from "./secret-argv.js";
@@ -284,7 +285,7 @@ export async function admitReadinessStage(context: ReadinessAdmissionContext, st
     // Host realpath would either reject them or accidentally certify a different filesystem.
     toolchain = state.toolchainImageId ? [...state.toolchainDirs] : await Promise.all(state.toolchainDirs.map(async (path) => {
       const resolved = await realpath(path);
-      if (!(await stat(resolved)).isDirectory()) throw new Error("not a toolchain directory");
+      if (!isDirectorySafe(resolved)) throw new Error("not a toolchain directory");
       return resolved;
     }));
     if (toolchain.some((path) => within(target.sourceRoot, path) || within(target.root, path))) throw new Error("untrusted toolchain directory");
