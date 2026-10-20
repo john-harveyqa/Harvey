@@ -1,14 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, fstatSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, rmdirSync, type BigIntStats } from "node:fs";
-import { lstat, mkdtemp, open, readdir, readlink, realpath, rename, symlink, type FileHandle } from "node:fs/promises";
+import { lstat, mkdtemp, open, readlink, realpath, rename, symlink, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { debuglog, promisify } from "node:util";
-import { readEntriesLstatSafe } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
 
 const execFileAsync = promisify(execFile);
-const DEFAULT_LIMITS = { maxEntries: 250_000, maxBytes: 2 * 1024 ** 3, maxDepth: 100 } as const;
+const DEFAULT_LIMITS = { maxEntries: 250_000, maxBytes: 2 * 1024 ** 3, maxDepth: 100, maxDirectoryEntries: DIRECTORY_ENTRY_LIMIT } as const;
 const EXCLUDED_NAMES = new Set([
   ".git", ".hg", ".svn", ".bzr", "node_modules", ".pnpm-store", ".next", ".nuxt",
   ".output", ".svelte-kit", ".astro", ".turbo", ".cache", ".parcel-cache", ".vite",
@@ -20,6 +20,8 @@ interface DisposableTargetLimits {
   maxEntries?: number;
   maxBytes?: number;
   maxDepth?: number;
+  /** Per-directory enumeration bound (#1375), checked while a listing is read, before maxEntries can see it. */
+  maxDirectoryEntries?: number;
 }
 
 type Limits = Required<DisposableTargetLimits>;
@@ -85,6 +87,10 @@ const sourceObservations = new WeakMap<SourceSentinelV1, SourceObservation>();
 class BoundaryError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
+const wideDirectory = (code: string) => (): BoundaryError =>
+  new BoundaryError(code, "A directory holds more entries than the per-directory enumeration bound; reading stopped at the bound instead of listing the rest.");
+// Revalidation reads no further than the admitted child count: one name more is already a change.
+const heldEntryChanged = (): BoundaryError => new BoundaryError("source-changed", "A held filesystem entry changed during observation.");
 
 function limitsFor(value: DisposableTargetLimits = {}): Limits {
   const limits = { ...DEFAULT_LIMITS, ...value };
@@ -136,8 +142,8 @@ function assertEntries(entries: readonly EntryObservation[]): void {
   for (const entry of entries) {
     if (!unchanged(entry.info, lstatSync(entry.path, { bigint: true }))
       || (entry.link !== undefined && readlinkSync(entry.path) !== entry.link)
-      || (entry.children && JSON.stringify(readEntriesLstatSafe(entry.path).map(({ name }) => name).sort()) !== JSON.stringify(entry.children))) {
-      throw new BoundaryError("source-changed", "A held filesystem entry changed during observation.");
+      || (entry.children && JSON.stringify(readNamesBounded(entry.path, entry.children.length, heldEntryChanged).sort()) !== JSON.stringify(entry.children))) {
+      throw heldEntryChanged();
     }
   }
 }
@@ -597,7 +603,7 @@ async function gitSentinel(sourceRoot: string): Promise<{ git: SourceSentinelV1[
     if (!headText.startsWith("ref: ") && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headText)) throw new BoundaryError("git-control-unsupported", "Git HEAD is not a supported object identity.");
     const index = await readControl(join(gitDir, "index"), GIT_CONTROL_MAX_BYTES, true);
     if (index) await putFile(owner, join(owner.root, "index"), index, observations.find((entry) => entry.path === join(gitDir, "index"))!.info.mtimeNs);
-    const sharedIndexes = (): string[] => readEntriesLstatSafe(gitDir).map(({ name }) => name).filter((name) => /^sharedindex\.(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(name)).sort();
+    const sharedIndexes = (): string[] => readNamesBounded(gitDir, DIRECTORY_ENTRY_LIMIT, wideDirectory("source-limit")).filter((name) => /^sharedindex\.(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(name)).sort();
     const shared = sharedIndexes();
     extraChecks.push(() => { if (JSON.stringify(sharedIndexes()) !== JSON.stringify(shared)) throw new BoundaryError("source-changed", "Git shared-index dependencies changed during observation."); });
     for (const name of shared) {
@@ -654,7 +660,7 @@ export async function captureSourceSentinel(source: string, requestedLimits: Dis
       await assertDirectory(path, sourceRoot, info);
       // Git status and HEAD cover repository state without hashing mutable Git caches/locks.
       if (rel.split("/").at(-1) !== ".git") {
-        observation.children = (await readdir(path)).sort();
+        observation.children = readNamesBounded(path, limits.maxDirectoryEntries, wideDirectory("source-limit")).sort();
         for (const name of observation.children) await visit(join(path, name), rel === "." ? name : `${rel}/${name}`, depth + 1);
       }
     } else if (info.isFile()) {
@@ -746,7 +752,7 @@ export async function createDisposableTarget(source: string, options: { tempPare
         await assertDirectory(from, before.sourceRoot, info);
         assertChain(sourceObservation.chain);
         makeDirectory(destination, to);
-        for (const name of (await readdir(from)).sort()) await copyEntry(join(from, name), join(to, name), rel === "." ? name : `${rel}/${name}`);
+        for (const name of readNamesBounded(from, limits.maxDirectoryEntries, wideDirectory("copy-limit")).sort()) await copyEntry(join(from, name), join(to, name), rel === "." ? name : `${rel}/${name}`);
       } else if (info.isFile()) {
         if (!within(before.sourceRoot, await realpath(from))) throw new BoundaryError("source-escape", "A copied source file resolves outside the original root.");
         if (info.size > BigInt(limits.maxBytes - copy.bytes)) throw new BoundaryError("copy-limit", "Disposable copy byte bound was exceeded.");
@@ -764,7 +770,7 @@ export async function createDisposableTarget(source: string, options: { tempPare
       assertChain(sourceObservation.chain);
       assertDestination(destination, to);
     };
-    for (const name of (await readdir(before.sourceRoot)).sort()) await copyEntry(join(before.sourceRoot, name), join(target.targetRoot, name), name);
+    for (const name of readNamesBounded(before.sourceRoot, limits.maxDirectoryEntries, wideDirectory("copy-limit")).sort()) await copyEntry(join(before.sourceRoot, name), join(target.targetRoot, name), name);
     const sourceCheck = await preservation(target, limits);
     if (sourceCheck.status !== "passed") throw new BoundaryError("source-changed", "The original source changed while the disposable copy was created.");
     const runCheck = await verifyRunRoot(target);
@@ -816,7 +822,7 @@ export async function verifyRunRoot(target: DisposableTarget, relativeCwd = ".")
         if (!within(target.root, await realpath(path))) throw new BoundaryError("run-link-escape", "A disposable link resolves outside the disposable root.");
       } else if (info.isDirectory()) {
         await assertDirectory(path, target.root, info);
-        observation.children = (await readdir(path)).sort();
+        observation.children = readNamesBounded(path, state.limits.maxDirectoryEntries, wideDirectory("run-root-limit")).sort();
         for (const name of observation.children) await visit(join(path, name), depth + 1);
       } else if (info.isFile()) {
         const key = `${info.dev}:${info.ino}`;

@@ -45,7 +45,7 @@ function request(): { sourceRoot: string; limits: Partial<VerifiedSourceCopyLimi
       || !row.limits || typeof row.limits !== "object" || Array.isArray(row.limits)) throw new Error("invalid worker request");
     const limits = row.limits as Record<string, unknown>;
     for (const [name, value] of Object.entries(limits)) {
-      if (!["maxEntries", "maxDepth", "maxFileBytes", "maxTotalBytes"].includes(name) || !Number.isSafeInteger(value) || Number(value) <= 0) throw new Error("invalid worker limits");
+      if (!["maxEntries", "maxDepth", "maxFileBytes", "maxTotalBytes", "maxDirectoryEntries"].includes(name) || !Number.isSafeInteger(value) || Number(value) <= 0) throw new Error("invalid worker limits");
     }
     return { sourceRoot: realpathSync(row.sourceRoot), limits: limits as Partial<VerifiedSourceCopyLimits> };
   } finally { buffer.fill(0); }

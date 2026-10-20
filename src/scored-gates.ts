@@ -226,7 +226,7 @@ export const NOT_SCORED: readonly StructuralGate[] = [
   { id: "validate-disclosure-venue", why: "structural — checks a rule's recorded bound reaches its own message" },
   { id: "validate-entries-headers", why: "structural — checks a *.entries.ts header's tier and count claims against its own rows (#1827); a violation count plus a disclosed unread-token ratchet, not a recall number. The standing gate is src/entries-header-drift.test.ts inside `pnpm verify`; this CLI is the human-readable venue for the same check" },
   { id: "validate-findings", why: "schema validation of a findings file" },
-  { id: "validate-fs-walk", why: "structural — bans raw statSync/readdirSync outside src/fs-walk.ts; a violation count, not a recall number" },
+  { id: "validate-fs-walk", why: "structural — bans raw link-following stats and directory enumerators outside src/fs-walk.ts and re-derives each unbanned token's claimed population; a violation count, not a recall number" },
   {
     id: "validate-m9-taxonomy-docs",
     why: "structural — compares the source-derived M9 taxonomy registry bidirectionally with docs/m9-app-router.md Checks headers (#1640)",

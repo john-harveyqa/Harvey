@@ -5,13 +5,18 @@
 // client directory to is called against a tree containing the exact shapes found in the wild.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { Dir, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "./findings.js";
-import { isDirectorySafe, readEntriesSafe, statSafe } from "./fs-walk.js";
-import { BANNED, GUARD_MODULE, discoverSourceFiles, findBannedStatSites, readSourceFiles } from "./fs-walk-guard.js";
+import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesSafe, readNamesBounded, statSafe } from "./fs-walk.js";
+import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSites, populationDrift, readSourceFiles, unbannedPopulations } from "./fs-walk-guard.js";
+import { buildResidualScopeInventory } from "./residual-scope.js";
+import { planMutationWorkspaces } from "./mutation-workspace.js";
+import { discoverJourneyInventory } from "./journey-discovery.js";
+import { captureSourceSentinel, createDisposableTarget } from "./disposable-target.js";
+import { copyFilteredSourceTreeVerified } from "./source-copy.js";
 import { walkSourceFiles } from "./scan/common.js";
 import { measureCodebaseSize } from "./scan/codebase-size.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
@@ -158,6 +163,88 @@ describe("every walker survives a committed dangling symlink (#1451)", () => {
   });
 });
 
+// The realpathSync row of UNBANNED rests on these: the walkers that call realpathSync on what a
+// listing handed them guard the throw. This is that row's FALSIFIER target in src/fs-walk-guard.ts.
+const REALPATH_WALKERS: [name: string, run: (dir: string) => unknown][] = [
+  ["residual-scope.ts buildResidualScopeInventory", (d) => buildResidualScopeInventory(d, { revision: "fixture", generatedAt: "2026-10-20T00:00:00.000Z" })],
+  ["mutation-workspace.ts planMutationWorkspaces", (d) => planMutationWorkspaces(d)],
+  ["journey-discovery.ts discoverJourneyInventory", (d) => discoverJourneyInventory(d)],
+];
+
+describe("realpathSync walkers survive a committed dangling symlink (#1418)", () => {
+  for (const [name, run] of REALPATH_WALKERS) {
+    it(name, () => {
+      const dir = plantTarget();
+      expect(() => run(dir)).not.toThrow();
+    });
+  }
+});
+
+describe("realpath boundary refuses a committed dangling symlink rather than crashing (#1418)", () => {
+  it("createDisposableTarget resolves to a disclosed not-assessed receipt", async () => {
+    const dir = plantTarget();
+    const scratch = mkdtempSync(join(tmpdir(), "harvey-dangling-scratch-"));
+    dirs.push(scratch);
+    const result = await createDisposableTarget(dir, { tempParent: scratch });
+    expect(result.status).toBe("not-assessed");
+    if (result.status === "not-assessed") expect(result.reason.length).toBeGreaterThan(0);
+  });
+});
+
+describe("readNamesBounded — the per-directory enumeration bound (#1375)", () => {
+  afterEach(() => vi.restoreAllMocks());
+  // 5,000 names is 50x the limit used here; it is the measured fixture for "wider than the bound".
+  const WIDTH = 5_000;
+  const LIMIT = 100;
+  const wide = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-wide-"));
+    dirs.push(dir);
+    for (let i = 0; i < WIDTH; i++) writeFileSync(join(dir, `f${i}`), "");
+    return dir;
+  };
+
+  it("stops reading at limit+1 names: the bound lands before the listing exists", () => {
+    const dir = wide();
+    const reads = vi.spyOn(Dir.prototype, "readSync");
+    expect(() => readNamesBounded(dir, LIMIT, () => new Error("too wide"))).toThrow("too wide");
+    // Exactly limit+1 entries pulled. Removing the bound reads all 5,000 (+1 end-of-stream); a
+    // materialise-then-check rewrite (readdirSync, then .length) pulls zero through Dir — both fail.
+    expect(reads).toHaveBeenCalledTimes(LIMIT + 1);
+  });
+
+  it("returns the whole population, in readdirSync's byte order, when it fits", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-order-"));
+    dirs.push(dir);
+    const names = ["zeta", "Alpha", "beta", "éclair", "10", "9", "_x", "\u{1F600}", "Ａ"];
+    for (const n of names) writeFileSync(join(dir, n), "");
+    // Byte order puts U+FF21 before U+1F600; UTF-16 code-unit order (a bare .sort()) does not.
+    expect(readNamesBounded(dir, names.length, () => new Error("too wide"))).toEqual(["10", "9", "Alpha", "_x", "beta", "zeta", "éclair", "Ａ", "\u{1F600}"]);
+  });
+
+  it("keeps dangling links as names and follows nothing", () => {
+    const dir = plantTarget();
+    expect(readNamesBounded(join(dir, "src"), DIRECTORY_ENTRY_LIMIT, () => new Error("too wide"))).toEqual(
+      ["cycle-a", "cycle-b", "missing.env", "missing.ts", "real.ts", "through-a-file"],
+    );
+  });
+
+  it("refuses a wide directory at every readiness boundary, with that boundary's reason", async () => {
+    const dir = wide();
+    await expect(captureSourceSentinel(dir, { maxDirectoryEntries: LIMIT })).rejects.toMatchObject({ code: "source-limit" });
+    const scratch = mkdtempSync(join(tmpdir(), "harvey-wide-dest-"));
+    dirs.push(scratch);
+    expect(() => copyFilteredSourceTreeVerified(dir, scratch, () => true, undefined, { maxDirectoryEntries: LIMIT })).toThrow(/per-directory enumeration limit/);
+    // The ordinary shape still passes under the same small bound.
+    const narrow = mkdtempSync(join(tmpdir(), "harvey-narrow-"));
+    dirs.push(narrow);
+    writeFileSync(join(narrow, "a.ts"), "export const a = 1;\n");
+    await expect(captureSourceSentinel(narrow, { maxDirectoryEntries: LIMIT })).resolves.toMatchObject({ entries: 2 });
+    const dest = mkdtempSync(join(tmpdir(), "harvey-narrow-dest-"));
+    dirs.push(dest);
+    expect(copyFilteredSourceTreeVerified(narrow, dest, () => true, undefined, { maxDirectoryEntries: LIMIT }).fileCount).toBe(1);
+  });
+});
+
 describe("M1-EXT-00 counts the links every walk now skips (#1451 residual)", () => {
   it("names a source-extension dangling link rather than letting it vanish between present and loaded", () => {
     const dir = plantTarget();
@@ -191,11 +278,27 @@ describe("the gate (#1451)", () => {
     ]);
   });
 
-  it("does not fire on lstatSync, on a mention in a comment, or on the guard module itself", () => {
+  // #1418: the shapes that were outside the ban while its comment said none existed.
+  it("reports every async/enumerator shape newly in the ban, including a renamed import", () => {
+    const planted = [
+      { path: "src/a.ts", text: "import { readdir } from \"node:fs/promises\";\nconst n = (await readdir(d)).sort();\n" },
+      { path: "src/b.ts", text: "import fs from \"node:fs\";\nfs.readdir(d, cb); await fs.promises.readdir(d);\n" },
+      { path: "src/c.ts", text: "import { opendirSync, opendir } from \"node:fs\";\nopendirSync(d); await opendir(d);\n" },
+      { path: "src/d.ts", text: "import { stat } from \"node:fs/promises\";\nif ((await stat(p)).isDirectory()) walk(p);\n" },
+      { path: "src/e.ts", text: "import * as fsp from \"node:fs/promises\";\nawait fsp.stat(p); await fsp.readdir(d);\n" },
+      { path: "src/f.ts", text: "import { readdir as list } from \"node:fs/promises\";\nawait list(d);\n" },
+    ];
+    expect(findBannedStatSites(planted).map((h) => `${h.file}:${h.line}`)).toEqual([
+      "src/a.ts:2", "src/b.ts:2", "src/b.ts:2", "src/c.ts:2", "src/c.ts:2", "src/d.ts:2", "src/e.ts:2", "src/e.ts:2", "src/f.ts:2",
+    ]);
+  });
+
+  it("does not fire on lstatSync, on a mention in a comment, on an open FileHandle's stat, or on the guard module itself", () => {
     const benign = [
       { path: "src/scan/a.ts", text: "if (lstatSync(p).isSymbolicLink()) skip(p);\n" },
       { path: "src/scan/b.ts", text: "// a bare statSync(p).isDirectory() throws on a dangling link\nconst s = \"statSync(x)\";\n" },
-      { path: GUARD_MODULE, text: "export const s = statSync(p, { throwIfNoEntry: false });\n" },
+      { path: "src/scan/c.ts", text: "const handle = await open(p, O_NOFOLLOW); const info = await handle.stat();\n" },
+      { path: GUARD_MODULE, text: "export const s = statSync(p, { throwIfNoEntry: false });\nopendirSync(d);\n" },
     ];
     expect(findBannedStatSites(benign)).toEqual([]);
   });
@@ -208,6 +311,24 @@ describe("the gate (#1451)", () => {
   });
 
   it("bans the tokens it says it bans, and not lstatSync", () => {
-    expect([...BANNED]).toEqual(["statSync", "readdirSync"]);
+    expect([...BANNED]).toEqual(["statSync", "stat", "readdirSync", "readdir", "opendirSync", "opendir"]);
+  });
+
+  // The check that replaces the prose population that decayed: every UNBANNED row's claim is
+  // re-derived from the tree on every run.
+  it("every UNBANNED row's claimed population matches the real tree", () => {
+    const files = readSourceFiles(REPO_ROOT, discoverSourceFiles(REPO_ROOT));
+    expect(populationDrift(files)).toEqual([]);
+  });
+
+  it("population drift fires in both directions", () => {
+    const zeroGained = [{ path: "src/x.ts", text: "import { statfsSync } from \"node:fs\";\nstatfsSync(p);\nrealpathSync(p); await realpath(p);\n" }];
+    expect(populationDrift(zeroGained).map((row) => row.token)).toEqual(["statfsSync"]);
+    const nonzeroLost = [{ path: "src/x.ts", text: "export const a = 1;\n" }];
+    expect(populationDrift(nonzeroLost).map((row) => row.token)).toEqual(["realpathSync", "realpath"]);
+    // realpathSync.native counts as realpathSync.
+    const native = [{ path: "src/x.ts", text: "realpathSync.native(p); await realpath(p);\n" }];
+    expect(populationDrift(native)).toEqual([]);
+    expect(unbannedPopulations(native).map((row) => [row.token, row.measured])).toEqual(UNBANNED.map((row) => [row.token, row.token.startsWith("realpath") ? 1 : 0]));
   });
 });

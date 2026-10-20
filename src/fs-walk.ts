@@ -1,5 +1,5 @@
-// The one place in Harvey allowed to call `statSync` or `readdirSync`. Every directory read routes
-// through here.
+// The one place in Harvey allowed to call a link-following stat or a directory enumerator. Every
+// directory read routes through here.
 //
 // WHY A BAN AND NOT JUST A HELPER: `statSync(p).isDirectory()` FOLLOWS symlinks and throws on one
 // that does not resolve. Committed dangling links are routine in real repos — a link into a
@@ -8,7 +8,7 @@
 // one day later. #766 had already extracted `walkSourceFiles` "so a fix/hardening lands once, not
 // three times" and it drifted anyway: an extracted helper is an AVAILABILITY, and nothing obliges
 // new code to reach for it. What changes here is that the raw primitive is a CONSTRAINT —
-// `src/fs-walk.test.ts` fails `pnpm verify` on any `statSync`/`readdirSync` token outside this file, over a
+// `src/fs-walk.test.ts` fails `pnpm verify` on any banned token (BOUND below) outside this file, over a
 // discovery-backed sweep of src/ and tools/. A walker written next month is in scope the day it is
 // written, so landing one unguarded takes deleting a gate rather than forgetting a helper.
 //
@@ -17,14 +17,21 @@
 // went 336→10 (liam), 1625→9 (dub), 1951→0 (cal-diy) after 118–235 s of semgrep, secret and
 // dependency work, with `--findings-out` never written.
 //
-// BOUND (stated because a rule that declares one must say so, #1317): the gate bans the `statSync`
-// and `readdirSync` tokens — the second because the crash has a shape that never stats at all (a
-// names-only walk keeps the unresolvable link, and the readFileSync after it throws; MEASURED
-// 2026-07-28, six live sites of that shape). `fs.promises.stat`, `statfsSync`, `realpathSync`,
-// `opendirSync` and an `await readdir()` are outside it — none is in the tree today, so banning
-// them would be a rule with a population of zero (#1345). Add them here the day one lands.
+// BOUND (stated because a rule that declares one must say so, #1317). The gate in
+// src/fs-walk-guard.ts bans two families of call outside this file:
+//   - the link-following stats, `statSync` and `stat`/`fs.promises.stat`: they throw on a link that
+//     does not resolve;
+//   - the directory enumerators, `readdirSync`, `readdir` (promise and callback) and
+//     `opendir`/`opendirSync`: the crash has a shape that never stats at all (a names-only walk
+//     keeps the unresolvable link, and the readFileSync after it throws; MEASURED 2026-07-28, six
+//     live sites of that shape), and an unbounded listing is the #1375 memory exposure.
+// What is NOT banned, and why, is a per-token table in src/fs-walk-guard.ts (UNBANNED), and the
+// population each row rests on is RE-DERIVED by src/fs-walk.test.ts on every `pnpm verify`. This
+// comment deliberately carries no population figure: the version before it said "none is in the
+// tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
+// 2026-10-20 on 8243a389; GitLab #1418).
 
-import { lstatSync, readdirSync, statSync, type Stats } from "node:fs";
+import { lstatSync, opendirSync, readdirSync, statSync, type Stats } from "node:fs";
 import { join } from "node:path";
 
 export interface SafeDirEntry {
@@ -37,6 +44,36 @@ interface SafeLstatDirEntry extends SafeDirEntry {
   isFile: boolean;
   isSymbolicLink: boolean;
   size: number;
+}
+
+// The per-directory enumeration bound (#1375), independent of every traversal or alias budget. Those
+// budgets count entries as they are VISITED, which is after a directory's whole listing has been
+// allocated, so a single very wide directory cost unbounded memory before any budget could fire.
+// MEASURED 2026-10-20: the widest directory across 91,940 directories in six real trees (ATC, AoP,
+// Errin, this repo with node_modules, ~/.cache/harvey, ~/.cache/harvey-corpus-mirror) holds 3,928
+// entries (lucide-react's icon directory). This default is 25x that, and below both readiness
+// traversal budgets (200,000 and 250,000), so it is the limit a single wide directory trips first.
+export const DIRECTORY_ENTRY_LIMIT = 100_000;
+
+/**
+ * Names in `dir`, read incrementally and stopped when the (limit+1)th name arrives: the bound is
+ * applied BEFORE the listing exists, where `readdirSync(dir).length > limit` applies it after. Nothing is
+ * statted, so a dangling link is still a name here (no-follow, and visible to the caller). Returned
+ * in UTF-8 byte order, the order libuv's `readdirSync` returns: `opendir` yields filesystem order
+ * (hash order on APFS, MEASURED 2026-10-20) and an admitted population must not depend on it.
+ */
+export function readNamesBounded(dir: string, limit: number, exceeded: () => Error): string[] {
+  const handle = opendirSync(dir);
+  const names: string[] = [];
+  try {
+    for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+      if (names.length >= limit) throw exceeded();
+      names.push(entry.name);
+    }
+  } finally {
+    handle.closeSync();
+  }
+  return names.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
 
 /** Read directory entries without following links, for transport/shape validation. */

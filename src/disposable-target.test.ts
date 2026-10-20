@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -8,9 +8,12 @@ import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, retainDisposableTarget, type DisposableTarget, verifyRunRoot } from "./disposable-target.js";
+import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
 import { runGuardCommand } from "./guard-mutation-process.js";
 
 const exec = promisify(execFile);
+// Keeps dangling links visible, unlike readNamesSafe: an "empty" scratch must really be empty.
+const names = (dir: string): string[] => readNamesBounded(dir, DIRECTORY_ENTRY_LIMIT, () => new Error(`test directory wider than ${DIRECTORY_ENTRY_LIMIT}: ${dir}`));
 const owned: string[] = [];
 
 afterEach(async () => {
@@ -105,7 +108,7 @@ describe("disposable source copy", () => {
     for (const file of [".env", ".env.production", ".npmrc", ".yarnrc.yml"]) await writeFile(join(source, file), "CREDENTIAL_CANARY=never-forward");
     const target = await ready(source, scratch);
     expect(target.copy.excluded).toEqual(expect.arrayContaining(["node_modules", "dist", ".next", ".hg", ".yarn/cache", ".env", ".env.production", ".npmrc", ".yarnrc.yml"]));
-    expect(await readdir(target.targetRoot)).not.toContain("node_modules");
+    expect(names(target.targetRoot)).not.toContain("node_modules");
     expect((await lstat(join(target.targetRoot, "source.txt"))).ino).not.toBe((await lstat(join(source, "source.txt"))).ino);
     await exec(process.execPath, ["-e", "require('node:fs').writeFileSync('source.txt','changed only in the copy');require('node:fs').writeFileSync('generated.txt','output')"], { cwd: target.targetRoot, timeout: 10_000 });
     expect(await readFile(join(source, "source.txt"), "utf8")).toBe("original contents\n");
@@ -143,7 +146,7 @@ describe("disposable source copy", () => {
     expect(result.status).toBe("not-assessed");
     if (result.status !== "not-assessed") throw new Error("unexpected ready result");
     expect(result.cleanup.status).toBe("passed");
-    expect(await readdir(scratch)).toEqual([]);
+    expect(names(scratch)).toEqual([]);
     expect(await readFile(join(root, "outside.txt"), "utf8")).toBe("outside-canary");
     expect(await readlink(join(source, "unsafe-link"))).toBe(destination);
   });
@@ -169,7 +172,7 @@ describe("disposable source copy", () => {
       const result = await createDisposableTarget(source, { tempParent });
       expect(result).toMatchObject({ status: "not-assessed", reasonCode: "temp-inside-source", cleanup: { status: "not-required" } });
     }
-    expect(await readdir(join(source, "scratch"))).toEqual([]);
+    expect(names(join(source, "scratch"))).toEqual([]);
   });
 
   it("fails source bounds before allocation instead of copying an unbounded tree", async () => {
@@ -177,7 +180,7 @@ describe("disposable source copy", () => {
     for (const limits of [{ maxEntries: 1 }, { maxBytes: 1 }, { maxDepth: 0 }]) {
       expect(await createDisposableTarget(source, { tempParent: scratch, limits })).toMatchObject({ status: "not-assessed", cleanup: { status: "not-required" } });
     }
-    expect(await readdir(scratch)).toEqual([]);
+    expect(names(scratch)).toEqual([]);
   });
 });
 
@@ -320,7 +323,7 @@ require('node:module').syncBuiltinESMExports();
     });
     expect(JSON.parse(result.stdout)).toMatchObject({ status: "not-assessed", reasonCode: "parent-raw-diagnostics", cleanup: { status: "not-required" } });
     expect(result.stdout + result.stderr).not.toContain(canary);
-    expect(await readdir(scratch)).toEqual([]);
+    expect(names(scratch)).toEqual([]);
   });
 
   it("returns a failed cleanup receipt for an unrecognized handle without removing the authentic run", async () => {
@@ -353,7 +356,7 @@ require('node:module').syncBuiltinESMExports();
     expect(cleanup).toMatchObject({ status: "failed", removal: { status: "failed", reasonCode: "directory-escape" }, source: { status: "passed" } });
     expect(await readlink(target.root)).toBe(source);
     expect(await readFile(join(source, "source.txt"), "utf8")).toBe("original contents\n");
-    expect(await readdir(moved)).toContain("target");
+    expect(names(moved)).toContain("target");
   });
 
   it("records removal failure under actual filesystem permissions", async () => {
@@ -366,13 +369,13 @@ require('node:module').syncBuiltinESMExports();
     await chmod(blocked, 0o500);
     try {
       expect(await cleanupDisposableTarget(target)).toMatchObject({ status: "failed", removal: { status: "failed" }, source: { status: "passed" } });
-      const quarantines = (await readdir(scratch)).filter((name) => name.startsWith("harvey-readiness-quarantine-"));
+      const quarantines = names(scratch).filter((name) => name.startsWith("harvey-readiness-quarantine-"));
       expect(quarantines).toHaveLength(1);
       const retained = join(scratch, quarantines[0]!, "retained", "target", "cannot-remove");
       expect(await readFile(join(retained, "child"), "utf8")).toBe("physical cleanup canary");
       await chmod(retained, 0o700);
     } finally {
-      for (const entry of await readdir(scratch)) {
+      for (const entry of names(scratch)) {
         const retained = join(scratch, entry, "retained", "target", "cannot-remove");
         await chmod(retained, 0o700).catch(() => undefined);
       }

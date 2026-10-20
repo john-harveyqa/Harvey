@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { access, mkdir, readFile, readdir, realpath, stat, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { isDirectorySafe, readEntriesLstatSafe } from "./fs-walk.js";
 import { guardMutationDigest, type GuardMutationReceipt } from "./guard-mutation-baseline.js";
 import { GUARD_SET } from "./guard-mutation-census.js";
 import {
@@ -29,12 +30,12 @@ async function toolchain(root: string, version: string): Promise<GuardMutationRe
  * create their cache and temporary files in this shard's filesystem instead of a sibling's. */
 async function linkDependencies(from: string, to: string): Promise<void> {
   await mkdir(to, { recursive: true });
-  for (const entry of await readdir(from, { withFileTypes: true })) {
+  for (const entry of readEntriesLstatSafe(from)) {
     if (entry.name.startsWith(".") && entry.name !== ".bin") continue;
     const source = join(from, entry.name); const destination = join(to, entry.name);
     if (entry.name === ".bin" || entry.name.startsWith("@")) {
       await mkdir(destination, { recursive: true });
-      for (const name of await readdir(source)) await symlink(await realpath(join(source, name)), join(destination, name));
+      for (const { name } of readEntriesLstatSafe(source)) await symlink(await realpath(join(source, name)), join(destination, name));
     } else await symlink(await realpath(source), destination);
   }
 }
@@ -132,7 +133,7 @@ export async function runGuardMutationShards(options: {
     assert(commandSucceeded(result), `${phase} preflight failed`);
     return (await readGuardArtifact(bundleDir, result.stdout.path)).toString("utf8").trim();
   };
-  assert((await stat(join(root, "node_modules"))).isDirectory(), "installed dependencies are required");
+  assert(isDirectorySafe(join(root, "node_modules")), "installed dependencies are required");
   const status = await preflight("status", ["git", "status", "--porcelain"]);
   assert(!status, "a fresh census requires a clean committed worktree; commit changes first");
   const sourceCommit = await preflight("commit", ["git", "rev-parse", "HEAD"]);

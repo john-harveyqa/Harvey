@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { type ReadinessPlanV1 } from "./audit-readiness.js";
 import { type ReadinessPlanBindingV1 } from "./audit-readiness-authority.js";
 import { parseReadinessArtifactsV1, type ReadinessValidationDescriptorV1 } from "./audit-readiness-artifacts.js";
 import { readinessStageConfigurationSha256, type ReadinessReceiptContext, type StageReceiptV1 } from "./audit-readiness-receipts.js";
 import { verifyRunRoot, type DisposableTarget } from "./disposable-target.js";
+import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
 import type { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { claimMechanicalSourceBinding, type OwnedMechanicalScanSession } from "./scan/mechanical-session.js";
 import {
@@ -272,7 +273,9 @@ async function snapshot(target: DisposableTarget, stageId: string, requested: re
       chain.push({ path: absolute, identity: info });
       if (!within(target.targetRoot, await realpath(absolute))) throw new CaptureError("capture-confinement-failed");
       let count = 0;
-      for (const name of (await readdir(absolute)).sort(compare)) {
+      // Every child costs one traversal entry, so a directory wider than maxEntries can never be
+      // captured: clamping the enumeration bound to it changes no outcome, only when the refusal lands.
+      for (const name of readNamesBounded(absolute, Math.min(DIRECTORY_ENTRY_LIMIT, limits.maxEntries), () => new CaptureError("capture-resource-limit")).sort(compare)) {
         path(name);
         count += await visit(`${rel}/${name}`, depth + 1, reference);
       }

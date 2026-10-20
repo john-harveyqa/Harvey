@@ -7,17 +7,21 @@
 // with nothing to register and nothing to remember.
 //
 // Detection is AST-based, not textual: a `statSync` inside a comment or a string is not a call, and
-// a gate that conflates the two would train people to reword their comments.
+// a gate that conflates the two would train people to reword their comments. A call is matched by
+// the name it IMPORTS as, so `import { readdir as rd } from "node:fs/promises"` is still a `readdir`
+// call to the ban, and `realpathSync.native(...)` counts as `realpathSync`.
 //
 // SCOPE, stated rather than implied:
-//   - The banned tokens are `statSync` and `readdirSync` (bare or as a property, e.g. `fs.statSync`).
-//     `readdirSync` is in the ban because the crash has TWO shapes and only one of them stats: a
-//     names-only walk keeps an unresolvable link (it is not a directory), and the readFileSync that
-//     follows is what throws. MEASURED 2026-07-28 — six live sites of that shape, none containing a
-//     `statSync` at all. `lstatSync` is deliberately NOT banned: it does not follow the link.
-//   - `fs.promises.stat` / `await stat()` / `statfsSync` are outside the ban. They are the same
-//     hazard in principle; none of them appears in the tree today, so banning them would be a rule
-//     with a population of zero (#1345). Add them here the day one lands.
+//   - BANNED below, outside src/fs-walk.ts. `lstatSync` is deliberately NOT banned: it does not
+//     follow the link. `stat` is matched only as a bare call or on an `fs/promises` receiver
+//     (`fs.promises.stat`, `fsp.stat` for a namespace import of it): `handle.stat()` on an open
+//     FileHandle is an fstat of a descriptor already opened no-follow, not a path stat.
+//   - UNBANNED below: every other token in the same hazard family, each with its own reason. The
+//     population a row claims is RE-DERIVED by src/fs-walk.test.ts, so a row that says "zero" fails
+//     `pnpm verify` the day a site lands, and a row that says "nonzero" fails the day the last site
+//     goes — at which point banning it is free. The previous version of this comment recorded
+//     "none appears in the tree today" for `await stat()` and `await readdir()` while 2 and 9 live
+//     sites existed (MEASURED 2026-10-20, GitLab #1418); a prose population is what decayed.
 //   - Fixture directories are skipped: they are scan TARGETS, not Harvey code, and planting a
 //     defective walker in one is sometimes the point.
 
@@ -28,16 +32,45 @@ import ts from "typescript";
 
 export const GUARD_MODULE = "src/fs-walk.ts";
 export const DISCOVERY_ROOTS = ["src", "tools"];
-export const BANNED = ["statSync", "readdirSync"] as const;
-export const SAFE_API = ["readEntriesSafe", "readNamesSafe", "readRecursiveSafe", "isDirectorySafe", "statSafe"];
+export const BANNED = ["statSync", "stat", "readdirSync", "readdir", "opendirSync", "opendir"] as const;
+export const SAFE_API = ["readEntriesSafe", "readEntriesLstatSafe", "readNamesSafe", "readNamesBounded", "readRecursiveSafe", "isDirectorySafe", "statSafe"];
+
+interface UnbannedToken {
+  token: string;
+  population: "zero" | "nonzero";
+  why: string;
+}
+
+// realpathSync (and realpathSync.native):
+// REASON: realpathSync is not banned because it is the canonicalisation primitive every confinement check uses, where throwing on an unresolvable root is the intended fail-closed behaviour, and its walker-shaped call sites (residual-scope, mutation-workspace, journey-discovery, journey-run, tools/funes-memory) already catch the throw, so it does not reproduce the #1451 crash
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-10-20 — AST census over src/ and tools/ on 8243a389 (113 non-test call sites including .native), the five walker-shaped sites read by hand, and three of those walkers run against the planted dangling-link tree in src/fs-walk.test.ts
+// FALSIFIER: pnpm exec vitest run src/fs-walk.test.ts -t "realpathSync walkers survive" > /tmp/harvey-fs-walk-realpathsync.log 2>&1; grep -q " passed" /tmp/harvey-fs-walk-realpathsync.log && ! grep -q " failed" /tmp/harvey-fs-walk-realpathsync.log && exit 1 || { grep -q " failed" /tmp/harvey-fs-walk-realpathsync.log && exit 0 || exit 127; }
+// TOUCHES: src/residual-scope.ts src/mutation-workspace.ts src/journey-discovery.ts src/journey-run.ts tools/funes-memory.ts
+//
+// realpath (promise form):
+// REASON: async realpath is not banned because every call sits at a readiness confinement boundary (disposable-target, audit-readiness-bundles, audit-readiness-authority, guard-mutation-shards) whose throw becomes a disclosed not-assessed refusal rather than a crash that discards a completed pass
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-10-20 — AST census on 8243a389 (23 non-test call sites), each read by hand, and createDisposableTarget run against a source holding a committed dangling link in src/fs-walk.test.ts
+// FALSIFIER: pnpm exec vitest run src/fs-walk.test.ts -t "realpath boundary refuses" > /tmp/harvey-fs-walk-realpath.log 2>&1; grep -q " passed" /tmp/harvey-fs-walk-realpath.log && ! grep -q " failed" /tmp/harvey-fs-walk-realpath.log && exit 1 || { grep -q " failed" /tmp/harvey-fs-walk-realpath.log && exit 0 || exit 127; }
+// TOUCHES: src/disposable-target.ts src/audit-readiness-bundles.ts src/audit-readiness-authority.ts src/guard-mutation-shards.ts
+export const UNBANNED: readonly UnbannedToken[] = [
+  { token: "statfsSync", population: "zero", why: "filesystem-level stat, not a walk primitive; absent, so a ban would be a rule with no population (#1345) — the zero is re-derived, not recalled" },
+  { token: "statfs", population: "zero", why: "promise form of statfsSync; same reason" },
+  { token: "realpathSync", population: "nonzero", why: "confinement canonicalisation; see the REASON block above UNBANNED" },
+  { token: "realpath", population: "nonzero", why: "readiness confinement boundaries; see the REASON block above UNBANNED" },
+];
 
 const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
 const SKIP_DIRS = new Set(["node_modules", ".git", "fixtures", "__fixtures__"]);
+const FS_MODULES = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"]);
+const PROMISE_MODULES = new Set(["fs/promises", "node:fs/promises"]);
 
 interface WalkSite {
   file: string;
   line: number;
   snippet: string;
+  name: string;
 }
 
 export function discoverSourceFiles(repoRoot: string): string[] {
@@ -54,16 +87,51 @@ export function discoverSourceFiles(repoRoot: string): string[] {
   return out.sort();
 }
 
+// Local name -> imported name for `fs` named imports, plus the local names that are the promise API.
+function fsBindings(sf: ts.SourceFile): { renamed: Map<string, string>; promiseApis: Set<string> } {
+  const renamed = new Map<string, string>();
+  const promiseApis = new Set<string>();
+  for (const statement of sf.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    const from = statement.moduleSpecifier.text;
+    if (!FS_MODULES.has(from)) continue;
+    const clause = statement.importClause;
+    if (clause?.name && PROMISE_MODULES.has(from)) promiseApis.add(clause.name.text);
+    const bindings = clause?.namedBindings;
+    if (bindings && ts.isNamespaceImport(bindings) && PROMISE_MODULES.has(from)) promiseApis.add(bindings.name.text);
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const element of bindings.elements) {
+        const imported = (element.propertyName ?? element.name).text;
+        if (imported === "promises") promiseApis.add(element.name.text);
+        else if (element.propertyName) renamed.set(element.name.text, imported);
+      }
+    }
+  }
+  return { renamed, promiseApis };
+}
+
+function calleeName(callee: ts.Expression, bindings: ReturnType<typeof fsBindings>): string | undefined {
+  if (ts.isIdentifier(callee)) return bindings.renamed.get(callee.text) ?? callee.text;
+  if (!ts.isPropertyAccessExpression(callee)) return undefined;
+  const name = callee.name.text;
+  if (name === "native") return calleeName(callee.expression, bindings);
+  if (name !== "stat") return name;
+  const receiver = callee.expression;
+  const promiseReceiver = (ts.isIdentifier(receiver) && bindings.promiseApis.has(receiver.text))
+    || (ts.isPropertyAccessExpression(receiver) && receiver.name.text === "promises");
+  return promiseReceiver ? name : undefined;
+}
+
 function callSites(file: string, text: string, names: readonly string[]): WalkSite[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const bindings = fsBindings(sf);
   const out: WalkSite[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
-      const callee = node.expression;
-      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      const name = calleeName(node.expression, bindings);
       if (name !== undefined && names.includes(name)) {
         const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-        out.push({ file, line: line + 1, snippet: text.split("\n")[line]?.trim() ?? "" });
+        out.push({ file, line: line + 1, snippet: text.split("\n")[line]?.trim() ?? "", name });
       }
     }
     ts.forEachChild(node, visit);
@@ -78,6 +146,17 @@ export function findBannedStatSites(files: { path: string; text: string }[]): Wa
 
 export function findGuardedSites(files: { path: string; text: string }[]): WalkSite[] {
   return files.filter((f) => f.path !== GUARD_MODULE).flatMap((f) => callSites(f.path, f.text, SAFE_API));
+}
+
+/** Each UNBANNED token's measured population outside the guard module, next to what its row claims. */
+export function unbannedPopulations(files: { path: string; text: string }[]): { token: string; claimed: "zero" | "nonzero"; measured: number }[] {
+  const tokens = UNBANNED.map((row) => row.token);
+  const sites = files.filter((f) => f.path !== GUARD_MODULE).flatMap((f) => callSites(f.path, f.text, tokens));
+  return UNBANNED.map(({ token, population }) => ({ token, claimed: population, measured: sites.filter((s) => s.name === token).length }));
+}
+
+export function populationDrift(files: { path: string; text: string }[]): { token: string; claimed: "zero" | "nonzero"; measured: number }[] {
+  return unbannedPopulations(files).filter((row) => (row.claimed === "zero") !== (row.measured === 0));
 }
 
 export function readSourceFiles(repoRoot: string, paths: string[]): { path: string; text: string }[] {
