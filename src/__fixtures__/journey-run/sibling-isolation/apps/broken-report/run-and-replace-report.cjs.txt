@@ -1,0 +1,13 @@
+// Harvey-owned fixture (GitLab #1159): a client wrapper that runs Playwright and then replaces the
+// JSON report Harvey asked for with a DIRECTORY, so reading the report throws inside the runner.
+// The sibling workspace's task must still receive its own verdict.
+const { spawnSync } = require('node:child_process');
+const { existsSync, mkdirSync, rmSync } = require('node:fs');
+
+const result = spawnSync('playwright', ['test', ...process.argv.slice(2)], { stdio: 'inherit', env: process.env });
+const report = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+if (report) {
+  if (existsSync(report)) rmSync(report, { force: true });
+  mkdirSync(report);
+}
+process.exit(result.status ?? 1);

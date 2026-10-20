@@ -1,0 +1,11 @@
+{
+  "name": "harvey-journey-fixture-no-declared-command",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "check": "playwright test"
+  },
+  "devDependencies": {
+    "playwright": "1.61.1"
+  }
+}

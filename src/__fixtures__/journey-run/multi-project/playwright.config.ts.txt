@@ -1,0 +1,5 @@
+import { defineConfig } from 'playwright/test';
+
+// Harvey-owned fixture (GitLab #1159). workers: 1 keeps repeat-each repetitions sequential so the
+// marker-based flaky fixture is deterministic; it is the fixture's own declaration, not a Harvey flag.
+export default defineConfig({ testDir: './e2e', reporter: 'list', workers: 1, projects: [{ name: 'alpha' }, { name: 'beta' }] });
