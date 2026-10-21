@@ -15,6 +15,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   cliTypeScriptFiles,
   discoverExitingCliFiles,
+  hasFirstSyncStdioImport,
   unguardedExitingCliFiles,
 } from "./verify-sync-stdio.js";
 
@@ -156,7 +157,9 @@ describe("every CLI that exits non-zero imports the guard (#1758)", () => {
   // A module imported by other src files is not a program: its entry point already installed the
   // guard before anything could write. `args.ts` is the only one today — it is imported by 10 CLIs
   // and by no test as an entry. A file that STOPS being a library shows up as a failure here.
-  const LIBRARIES = new Set([join(CLI_DIR, "args.ts")]);
+  // `sync-stdio.ts` is the guard itself: it exits 78 on unsafe Node diagnostics (GitLab #1359)
+  // after making its own stdio blocking, and is imported first by every program it protects.
+  const LIBRARIES = new Set([join(CLI_DIR, "args.ts"), join(CLI_DIR, "sync-stdio.ts")]);
 
   it("has no unguarded exiting CLI", () => {
     const files = cliTypeScriptFiles(CLI_DIR);
@@ -171,6 +174,16 @@ describe("every CLI that exits non-zero imports the guard (#1758)", () => {
       unguarded,
       `these CLIs call process.exit() with a non-zero code but do not import ./sync-stdio.js, so whatever they print last can be discarded when stdout is a pipe (#1758). Add the import as the FIRST import, or add the file to LIBRARIES if it is not a program.`,
     ).toEqual([]);
+  });
+
+  // GitLab #1359: sync-stdio also refuses unsafe Node diagnostics before Harvey's first spawn, and a
+  // CLI that never exits non-zero can still spawn (handrolled-frequency clones repositories), so
+  // every program imports it first, not only the exiting ones. Test-support modules are not programs.
+  it("every CLI program, exiting or not, imports sync-stdio first (GitLab #1359)", () => {
+    const programs = cliTypeScriptFiles(CLI_DIR).filter((file) => !LIBRARIES.has(file) && !file.endsWith("-test-support.ts"));
+    expect(programs.length).toBeGreaterThan(20);
+    const unguarded = programs.filter((file) => !hasFirstSyncStdioImport(readFileSync(file, "utf8"), file));
+    expect(unguarded, "add `import \"./sync-stdio.js\";` as the FIRST import of each listed program").toEqual([]);
   });
 
   it("NEGATIVE CONTROL: the sweep would notice an unguarded file", () => {

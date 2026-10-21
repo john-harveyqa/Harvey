@@ -286,7 +286,7 @@ describe("selected Git tree reaches the real close validator and its actions (#2
     mkdirSync(join(history, "src/cli"), { recursive: true });
     // These are the production CLI and its local imports, copied byte-for-byte. No cited evidence
     // file exists until the second real commit; neither fixture code nor dependencies are run by Git.
-    for (const file of ["package.json", "src/cli/validate-acceptance.ts", "src/cli/sync-stdio.ts", "src/acceptance-conservation.ts", "src/fs-walk.ts", "src/ci-liveness.ts", "src/secret-argv.ts"]) {
+    for (const file of ["package.json", "src/cli/validate-acceptance.ts", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/acceptance-conservation.ts", "src/fs-walk.ts", "src/ci-liveness.ts", "src/secret-argv.ts"]) {
       copyFileSync(join(ROOT, file), join(history, file));
     }
     git("init", "-q");

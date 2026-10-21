@@ -66,7 +66,7 @@ export function buildExecutionPlan(env: EngagementEnv): PlanStep[] {
   // from evidence rather than a flag (#416/#448).
   steps.push({
     label: "record + re-derive",
-    command: "pnpm record-pass --module <Mn> … --out <artifacts-dir>  →  pnpm exec tsx src/cli/run-audit.ts <target> --artifacts-dir <artifacts-dir> --findings-out engagement.json",
+    command: "pnpm record-pass --module <Mn> … --out <artifacts-dir>  →  tools/harvey-tsx src/cli/run-audit.ts <target> --artifacts-dir <artifacts-dir> --findings-out engagement.json",
   });
 
   return steps;

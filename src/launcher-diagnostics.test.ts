@@ -11,14 +11,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { unsafeNodeDiagnostic } from "./launch-diagnostics.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const LAUNCHER = join(ROOT, "tools/harvey-tsx");
 const CANARY = "harvey-1359-synthetic-canary-q7v";
 const ENTRY = "PUBLIC_MODULE_ENTRY";
+// Quoted tokens are honoured by Node; an uncaught exception then prints a report whose
+// environmentVariables section carries every inherited value.
+const REPORT_TO_STDERR = '"--report-uncaught-exception" "--report-filename=stderr"';
 const scratch = mkdtempSync(join(tmpdir(), "harvey-launcher-diagnostics-"));
 const fixture = join(scratch, "entry.ts");
 writeFileSync(fixture, `process.stdout.write(${JSON.stringify(ENTRY)} + "\\n"); process.stdout.write(JSON.stringify(process.argv.slice(2)) + "\\n"); process.exitCode = Number(process.argv[2] ?? 0);`);
+const preload = join(scratch, "x_trace.cjs");
+writeFileSync(preload, "");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 interface Outcome { code: number | null; stdout: string; stderr: string }
@@ -53,6 +59,11 @@ describe("guarded launcher tools/harvey-tsx (GitLab #1359)", () => {
     ["NODE_DEBUG_NATIVE", "*"],
     ["NODE_OPTIONS", "--max-old-space-size=4096 --inspect=0"],
     ["NODE_OPTIONS", "--trace-warnings"],
+    // Node strips quotes and backslash escapes and reads `_` as `-`; each once passed the guard.
+    ["NODE_OPTIONS", REPORT_TO_STDERR],
+    ["NODE_OPTIONS", '"\\--trace-warnings"'],
+    ["NODE_OPTIONS", "--cpu_prof"],
+    ["NODE_OPTIONS", "--heapsnapshot-signal=SIGUSR2"],
   ])("refuses %s=%j before any Node process starts, with no canary before or after the entry marker", async (name, value) => {
     // The only file in cwd is named after a safe channel: an unquoted `*` would glob to `module`.
     const globOnly = join(scratch, "glob-only");
@@ -137,5 +148,92 @@ describe("package.json scripts reach tsx only through tools/harvey-tsx (GitLab #
     const outcome = await launch("pnpm", ["run", "--silent", "detector-census"], { NODE_DEBUG: "child_process" }, ROOT);
     expect(outcome.code, outcome.stderr.slice(-400)).toBe(78);
     expect(outcome.stderr).toContain("harvey-tsx: refusing to start: NODE_DEBUG");
+  });
+});
+
+describe("a quoted NODE_OPTIONS report is a real disclosure, not a hypothetical (GitLab #1359)", () => {
+  it("unguarded tsx writes the inherited canary to stderr, and the guarded launcher refuses the same setting", async () => {
+    const throwing = join(scratch, "throws.ts");
+    writeFileSync(throwing, `process.stdout.write(${JSON.stringify(ENTRY)} + "\\n"); throw new Error("fixture uncaught");`);
+    const leaked = await launch(join(ROOT, "node_modules/.bin/tsx"), [throwing], { NODE_OPTIONS: REPORT_TO_STDERR });
+    expect(leaked.stdout).toContain(ENTRY);
+    expect(leaked.stderr).toContain(CANARY);
+    const refused = await launch(LAUNCHER, [throwing], { NODE_OPTIONS: REPORT_TO_STDERR });
+    expect(refused).toMatchObject({ code: 78, stdout: "" });
+    expect(refused.stderr).not.toContain(CANARY);
+  });
+});
+
+// The launcher (sh) and the in-process layer (src/launch-diagnostics.ts) must give one verdict.
+describe("tools/harvey-tsx and src/launch-diagnostics.ts refuse exactly the same settings (GitLab #1359)", () => {
+  it.each<Record<string, string>>([
+    {}, { NODE_DEBUG: "" }, { NODE_DEBUG: "module" }, { NODE_DEBUG: "Timer, MODULE" }, { NODE_DEBUG: "child_process" },
+    { NODE_DEBUG: "module,http" }, { NODE_DEBUG: "*" }, { NODE_DEBUG_NATIVE: "fs" }, { NODE_DEBUG_NATIVE: "" },
+    // A real preload whose path holds `_trace`: normalizing `_` must not refuse a path.
+    { NODE_OPTIONS: `--max-old-space-size=4096 --require=${preload} --enable-source-maps` },
+    { NODE_OPTIONS: "--inspect-brk" }, { NODE_OPTIONS: REPORT_TO_STDERR },
+    { NODE_OPTIONS: '"\\--report-on-signal"' }, { NODE_OPTIONS: "--heap_prof" }, { NODE_OPTIONS: "--diagnostic_dir=/tmp" },
+    { NODE_OPTIONS: "--prof" }, { NODE_OPTIONS: "--debug-port=0" }, { NODE_OPTIONS: "--heapsnapshot-near-heap-limit=1" },
+    { NODE_DEBUG: "module", NODE_OPTIONS: "--trace-uncaught" }, { NODE_DEBUG: "net", NODE_DEBUG_NATIVE: "x" },
+  ])("%j", async (diagnostics) => {
+    const verdict = unsafeNodeDiagnostic(diagnostics);
+    const shell = await launch(LAUNCHER, [fixture, "0"], diagnostics);
+    if (verdict === null) {
+      expect(shell.code, shell.stderr.slice(0, 400)).toBe(0);
+      expect(shell.stdout).toContain(ENTRY);
+    } else {
+      expect(shell.code).toBe(78);
+      expect(shell.stderr).toContain(`refusing to start: ${verdict} can disclose`);
+    }
+  });
+});
+
+// Second layer: a CLI launched around the guard has already lost the INHERITED environment to the
+// launcher (pinned above). Values Harvey builds at runtime were never inherited; the refusal in
+// src/cli/sync-stdio.ts must stop the CLI before its own first spawn can print them.
+describe("every exiting CLI refuses unsafe diagnostics before Harvey's first spawn (GitLab #1359)", () => {
+  const RUNTIME_SECRET = ["harvey", "1359", "runtime", "only", "k4w"].join("-");
+  const tsx = join(ROOT, "node_modules/.bin/tsx");
+  const spawner = (withSyncStdio: boolean): string => {
+    const path = join(scratch, `spawner-${withSyncStdio ? "guarded" : "bare"}.ts`);
+    writeFileSync(path, [
+      withSyncStdio ? `import ${JSON.stringify(join(ROOT, "src/cli/sync-stdio.ts"))};` : "",
+      'import { spawnSync } from "node:child_process";',
+      `process.stdout.write(${JSON.stringify(ENTRY)} + "\\n");`,
+      // Assembled at runtime, so no environment or argv the launcher saw ever held it.
+      `spawnSync(process.execPath, ["-e", "0"], { env: { TOKEN: ${JSON.stringify(RUNTIME_SECRET.split("-"))}.join("-") } });`,
+    ].join("\n"));
+    return path;
+  };
+
+  it("failing direction: without sync-stdio the CLI's own spawn prints a runtime-only secret", async () => {
+    const leaked = await launch(tsx, [spawner(false)], { NODE_DEBUG: "child_process" });
+    expect(leaked.code).toBe(0);
+    expect(leaked.stdout).toContain(ENTRY);
+    expect(leaked.stderr).toContain(RUNTIME_SECRET);
+  });
+
+  it.each([["NODE_DEBUG", "child_process"], ["NODE_OPTIONS", REPORT_TO_STDERR], ["NODE_DEBUG_NATIVE", "*"]])("with sync-stdio first, %s=%j exits 78 before the module body or its spawn", async (name, value) => {
+    const refused = await launch(tsx, [spawner(true)], { [name]: value });
+    expect(refused.code).toBe(78);
+    expect(refused.stdout).toBe("");
+    expect(refused.stderr).toContain(`harvey: refusing to run: ${name} can disclose environment values or child I/O (GitLab #1359).`);
+    expect(refused.stderr).not.toContain(RUNTIME_SECRET);
+  });
+
+  it("ordinary and measured-safe runs are untouched", async () => {
+    for (const diagnostics of [{}, { NODE_DEBUG: "module" }] as Record<string, string>[]) {
+      const ran = await launch(tsx, [spawner(true)], diagnostics);
+      expect(ran.code, ran.stderr.slice(-400)).toBe(0);
+      expect(ran.stdout).toBe(`${ENTRY}\n`);
+      expect(ran.stderr).not.toContain(RUNTIME_SECRET);
+    }
+  });
+
+  it("the engagement CLI run-audit refuses through an unguarded launcher instead of starting", async () => {
+    const refused = await launch(tsx, [join(ROOT, "src/cli/run-audit.ts"), scratch], { NODE_DEBUG: "child_process" }, ROOT);
+    expect(refused.code).toBe(78);
+    expect(refused.stdout).toBe("");
+    expect(refused.stderr).toMatch(/harvey: refusing to run: NODE_DEBUG can disclose environment values or child I\/O \(GitLab #1359\)\. [^\n]*\n$/);
   });
 });

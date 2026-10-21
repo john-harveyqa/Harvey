@@ -6,7 +6,8 @@
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "tsconfig.json",
-    "src/cli/sync-stdio.ts"
+    "src/cli/sync-stdio.ts",
+    "src/launch-diagnostics.ts"
   ],
   "workloads": [
     {

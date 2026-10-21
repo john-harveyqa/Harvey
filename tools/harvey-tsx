@@ -20,8 +20,12 @@
 #   NODE_DEBUG       any channel outside SAFE_NODE_DEBUG. child_process prints spawn env;
 #                    net/stream print raw child-pipe bytes; `*` enables all of them.
 #   NODE_DEBUG_NATIVE  any non-empty value.
-#   NODE_OPTIONS     inspector, trace, report and profiler flags.
+#   NODE_OPTIONS     inspector, trace, report, heap-snapshot and profiler flags, in any spelling
+#                    Node accepts (quoted, backslash-escaped, `_` for `-`).
 # SAFE_NODE_DEBUG lists only channels measured to emit no canary through this launch path.
+# src/launch-diagnostics.ts applies the same rules again inside every CLI that imports
+# src/cli/sync-stdio.ts, so an unguarded launch still stops before Harvey's own first spawn; it
+# cannot retract what the launcher already printed. The test file holds both to one verdict.
 
 SAFE_NODE_DEBUG="module timer"
 
@@ -44,9 +48,12 @@ harvey_launch_guard() {
       if [ "$allowed" = no ]; then refuse NODE_DEBUG; fi
     done
   fi
-  for option in ${NODE_OPTIONS:-}; do
+  # Node strips `"` quoting and `\` escapes from NODE_OPTIONS and reads `_` as `-` in option names:
+  # unnormalized, `"--report-uncaught-exception" "--report-filename=stderr"` passed this guard and
+  # wrote the whole environment to stderr. Normalize the same way before matching.
+  for option in $(printf '%s' "${NODE_OPTIONS:-}" | tr -d '"\\' | tr '_' '-'); do
     case "$option" in
-      --inspect*|--debug*|--trace*|--report*|--diagnostic-dir*|--cpu-prof*|--heap-prof*|--prof*) refuse NODE_OPTIONS ;;
+      --inspect*|--debug*|--trace*|--report*|--diagnostic-dir*|--cpu-prof*|--heap-prof*|--heapsnapshot*|--prof*) refuse NODE_OPTIONS ;;
     esac
   done
   set +f
