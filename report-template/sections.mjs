@@ -602,9 +602,25 @@ export function draftTermsBadge(data) {
 // applicable". The row survived to the deliverable and its content did not. `evidence` is where a
 // not-assessed row states its scope, so it is the fallback; `note` still wins where a hand-authored
 // applicability finding sets one.
+// refs #1417 (operator ruling 2026-10-17, option b): a not-assessed row KEEPS its CWE/OWASP — it is
+// a true grouping signal — but never in the form an assessed finding uses. findingCard labels an
+// assessed row's identifiers "CWE/OWASP"; here the SAME identifiers sit under a label that says, in
+// the same line, that the class was not assessed. Product-copy decision, recorded: "distinct" means
+// (1) never the "CWE/OWASP" label, (2) the words "NOT assessed on this target" adjacent to the ids,
+// (3) only inside this not-assessed section. It is appended after the reason, so it survives every
+// branch of the `note ?? evidence ?? "Not applicable in context."` fallback. SARIF carries the same
+// guarantee structurally (src/sarif.ts, `harveyCweStatus`).
+export const NOT_ASSESSED_CWE_LABEL = "Weakness class, named for reference only — NOT assessed on this target";
+const listOf = (value) => (Array.isArray(value) ? value : value ? [value] : []);
+function notAssessedCweLine(x) {
+  const ids = [...listOf(x.cwe), ...listOf(x.owasp)];
+  if (!ids.length) return "";
+  return `<div class="na-cwe" data-not-assessed-cwe="true">${NOT_ASSESSED_CWE_LABEL}: ${ids.map(esc).join(" · ")}</div>`;
+}
+
 export function notApplicableSection(na) {
   if (!na.length) return "";
-  const rows = na.map((x) => `<div class="na" id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"><span class="fid">${esc(x.id)}</span> <b>${esc(x.title)}</b> — ${esc(x.note ?? x.evidence ?? "Not applicable in context.")}</div>`).join("");
+  const rows = na.map((x) => `<div class="na" id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"><span class="fid">${esc(x.id)}</span> <b>${esc(x.title)}</b> — ${esc(x.note ?? x.evidence ?? "Not applicable in context.")}${notAssessedCweLine(x)}</div>`).join("");
   return `<h2>Checked &amp; ruled out (not applicable)</h2>
     <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Items a checklist would flag, suppressed by the applicability gate (relevant to this app's auth model / architecture), plus every row a module recorded as NOT assessed. Shown for transparency — an item here was not cleared, it was not reached.</div>
     ${rows}`;

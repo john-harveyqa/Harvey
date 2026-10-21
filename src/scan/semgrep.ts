@@ -867,6 +867,13 @@ const DIRECT_RESPONSE_WRITE_FAMILY = "registry-singleton-direct-response-write";
 //   * 2277d17e… — MEASURED 2026-10-15 (#1394), Semgrep 1.164.0. Upstream added only
 //     `metadata.semgrep.dev.rule.path`; paired cold j1 runs of the new object were exact and equal
 //     to the old object's strict output on Carbon@92e19c04, AoP@956f1990 and targets/calibration.
+// Re-pin procedure (refs #1398 — the 2026-10-15 harness lived only in a scratchpad): materialize the
+// current registry, then measure the observed object against the committed one on each target —
+//   pnpm exec tsx src/cli/materialize-current-semgrep.ts --dir .harvey-current-semgrep
+//   tools/harvey-tsx src/cli/semgrep-pin-admission.ts --candidate .harvey-current-semgrep/receipt.json \
+//     --target <dir> [--target <dir> ...] --out pin-admission.json
+// It runs `measurePinnedRuleAdmission` below: the production singleton family, paired cold `-j 1`,
+// for both objects. Exit 0 = admissible; only then add the printed SHA-256 to this list.
 const DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256: readonly string[] = [
   "2720a80865498f7a782b59d616a91789fee17aaa852102bc1430316a25c9f49f",
   "2277d17e1bf83c0eeab62b110efd9d3cd88f77ed703ea84c98c91881c24eac20",
@@ -1094,11 +1101,16 @@ function writeOwnedConfig(root: string, name: string, document: Record<string, u
   return { path, sha256: identity };
 }
 
-function prepareOwnedSemgrepFamilies(registryConfigs: readonly string[], derivedRoot: string, targetRoot: string): OwnedSemgrepFamily[] {
-  return planOwnedSemgrepFamilies(registryConfigs, derivedRoot, targetRoot).families;
-}
-
-function planOwnedSemgrepFamilies(registryConfigs: readonly string[], derivedRoot: string, targetRoot: string): { families: OwnedSemgrepFamily[]; exclusions: SemgrepPinnedRuleExclusion[] } {
+// refs #1398: the ONLY family planner. It returns exclusions beside families on purpose — the old
+// `prepareOwnedSemgrepFamilies` wrapper returned families alone, so any finding producer built on it
+// would have dropped SEM-PIN-00 silently. A caller that does not deliver findings reads `.families`
+// next to a comment saying so; semgrep.test.ts fails if a families-only planner reappears.
+function planOwnedSemgrepFamilies(
+  registryConfigs: readonly string[],
+  derivedRoot: string,
+  targetRoot: string,
+  admit: (semanticSha256: string) => boolean = (semanticSha256) => DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256.includes(semanticSha256),
+): { families: OwnedSemgrepFamily[]; exclusions: SemgrepPinnedRuleExclusion[] } {
   if (registryConfigs.length !== REGISTRY_PACKS.length || registryConfigs.some((path) => !existsSync(path))) {
     throw new Error(`Semgrep global ownership requires ${REGISTRY_PACKS.length} pinned materialized registry files`);
   }
@@ -1125,7 +1137,7 @@ function planOwnedSemgrepFamilies(registryConfigs: readonly string[], derivedRoo
   const exclusions: SemgrepPinnedRuleExclusion[] = [];
   const pinned = occurrences.get(DIRECT_RESPONSE_WRITE_RULE);
   const specialSha = pinned ? sha256(JSON.stringify(pinned[0]!.rule)) : undefined;
-  const special = pinned && DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256.includes(specialSha!) ? pinned : undefined;
+  const special = pinned && admit(specialSha!) ? pinned : undefined;
   if (pinned && !special) {
     exclusions.push({
       ruleId: DIRECT_RESPONSE_WRITE_RULE,
@@ -1428,7 +1440,8 @@ const SEMGREP_ROUTED_FAMILY_TAIL = [
 export function semgrepExecutionPlanReceipt(registryConfigs: readonly string[], targetRoot = process.cwd()): SemgrepPlannedExecutionReceipt {
   const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-plan-"));
   try {
-    return plannedExecutionReceipt(prepareOwnedSemgrepFamilies(registryConfigs, root, targetRoot));
+    // A plan receipt, not a finding producer: SEM-PIN-00 is delivered by runSemgrep/runSemgrepPartitioned.
+    return plannedExecutionReceipt(planOwnedSemgrepFamilies(registryConfigs, root, targetRoot).families);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1437,12 +1450,84 @@ export function semgrepExecutionPlanReceipt(registryConfigs: readonly string[], 
 export function inspectSemgrepFamilySeeds(dir: string, registryConfigs: readonly string[], cache: SemgrepFamilyCacheOptions): CorpusCacheSeedReadiness[] {
   const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-seed-plan-"));
   try {
-    const families = prepareOwnedSemgrepFamilies(registryConfigs, root, dir);
+    // Seed readiness, not a finding producer: SEM-PIN-00 is delivered by runSemgrep/runSemgrepPartitioned.
+    const { families } = planOwnedSemgrepFamilies(registryConfigs, root, dir);
     const planned = plannedExecutionReceipt(families);
     return families.map((family, ordinal) => inspectSemgrepFamilySeed(family, { ...cache, pathRoot: dir }, planned.families[ordinal]!));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+/** #1398: one admission measurement of the pinned singleton's observed object on one target. */
+export interface PinnedRuleAdmissionMeasurement {
+  ruleId: string;
+  semanticSha256: string;
+  alreadyAdmitted: boolean;
+  status: "paired-exact" | "paired-mismatch" | "failed";
+  reason?: string;
+  mismatchFields?: string[];
+  /** check_id/path/start/end/message of every result — metadata-free, so two objects compare. */
+  strictResultsSha256?: string;
+  resultCount?: number;
+  scanned?: number;
+  errors?: number;
+  fixpointTimeoutRecords?: number;
+}
+
+/**
+ * Runs the production `registry-singleton-direct-response-write` family — same planner, same argv,
+ * same paired cold `-j 1` comparison — for whatever object `registryConfigs` carries, admitted or
+ * not. This is the measurement behind DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256; it never
+ * changes that list.
+ */
+export function measurePinnedRuleAdmission(registryConfigs: readonly string[], targetDir: string): PinnedRuleAdmissionMeasurement {
+  const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-pin-admission-"));
+  try {
+    const { families } = planOwnedSemgrepFamilies(registryConfigs, root, targetDir, () => true);
+    const ordinal = families.findIndex((family) => family.id === DIRECT_RESPONSE_WRITE_FAMILY);
+    const family = families[ordinal];
+    if (!family?.semanticObjectSha256) throw new Error(`${DIRECT_RESPONSE_WRITE_RULE} is absent from the registry snapshot — there is no pinned object to measure`);
+    const base = {
+      ruleId: DIRECT_RESPONSE_WRITE_RULE,
+      semanticSha256: family.semanticObjectSha256,
+      alreadyAdmitted: DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256.includes(family.semanticObjectSha256),
+    };
+    const run = runSemgrepFamily(targetDir, family, plannedExecutionReceipt(families).families[ordinal]!);
+    if (run.failure || !run.execution) {
+      const mismatchFields = run.failedExecution?.mismatchFields ?? [];
+      return { ...base, status: mismatchFields.length ? "paired-mismatch" : "failed", reason: run.failure ?? "no execution receipt", ...(mismatchFields.length ? { mismatchFields } : {}) };
+    }
+    const strict = (run.result.results ?? [])
+      .map((result) => ({ check_id: result.check_id.split(".").at(-1), path: relative(resolve(targetDir), resolve(targetDir, result.path)), start: result.start, end: result.end, message: result.extra?.message }))
+      .sort((left, right) => stable(left).localeCompare(stable(right)));
+    const attempt = run.execution.attempts[0]!;
+    return {
+      ...base,
+      status: "paired-exact",
+      strictResultsSha256: sha256(stable(strict)),
+      resultCount: strict.length,
+      scanned: attempt.scanned.length,
+      errors: attempt.errors.length,
+      fixpointTimeoutRecords: attempt.diagnosticCensus.fixpointTimeoutRecords.length,
+    };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** Admissible only when both objects ran paired-exact and produced the same strict output. */
+export function pinnedRuleAdmissionVerdict(baseline: PinnedRuleAdmissionMeasurement, candidate: PinnedRuleAdmissionMeasurement): { admissible: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  for (const [label, row] of [["baseline", baseline], ["candidate", candidate]] as const) {
+    if (row.status !== "paired-exact") reasons.push(`${label} ${row.semanticSha256}: ${row.status}${row.reason ? ` (${row.reason})` : ""}`);
+  }
+  if (reasons.length === 0) {
+    for (const field of ["strictResultsSha256", "resultCount", "scanned", "errors", "fixpointTimeoutRecords"] as const) {
+      if (baseline[field] !== candidate[field]) reasons.push(`${field}: baseline ${String(baseline[field])} != candidate ${String(candidate[field])}`);
+    }
+  }
+  return { admissible: reasons.length === 0, reasons };
 }
 
 function executedRuleIds(family: SemgrepPlannedFamilyReceipt, output: SemgrepOutput): string[] {
@@ -2105,9 +2190,9 @@ export function semgrepPinnedRuleExclusionFindings(exclusions: readonly SemgrepP
     taxonomy: "Next.js/web footgun — coverage not assessed",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `The fetched registry carries a semantic object for these pinned rules that Harvey has not measured, so they were not run against any file on this pass: ${rows.join("; ")}. Every other registry rule and every local harvey-* rule ran.`,
+    evidence: `The fetched registry carries a semantic object for these pinned rules that Harvey has not measured, so they were not run against any file on this pass: ${rows.join("; ")}. This row speaks only for the excluded rule(s); it is not a statement that the rest of the Semgrep pass completed — any other family that did not complete is disclosed in its own row.`,
     impact: "No finding from the excluded rule(s) means the rule was not run, not that the code is clean for the class it covers.",
-    fix: "Re-measure paired cold -j 1 determinism for the observed rule object, then add its SHA-256 to the admitted set in src/scan/semgrep.ts and re-run the scan.",
+    fix: "Re-measure paired cold -j 1 determinism for the observed rule object with src/cli/semgrep-pin-admission.ts (procedure above DIRECT_RESPONSE_WRITE_ADMITTED_SEMANTIC_SHA256 in src/scan/semgrep.ts); if it exits 0, add the printed SHA-256 to that admitted set and re-run the scan.",
     okWhen: "The observed semantic SHA-256 of each pinned rule is in its admitted set, so the rule runs in its paired singleton family.",
     notOkWhen: "A pinned rule's observed semantic SHA-256 is outside its admitted set.",
     value: 1,
