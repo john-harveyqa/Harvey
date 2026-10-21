@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "FunctionalJourneyV1",
+  "journeyId": "prod-class-no-authority",
+  "title": "Journey naming a production-class environment with no mutation authority",
+  "expectedBusinessOutcome": "A customer completes a paid order against the production-class environment.",
+  "personas": [
+    { "id": "customer", "role": "paying customer", "tenant": "acme-co" }
+  ],
+  "setup": { "description": "seed one product", "steps": ["ensure SKU-1 has stock"] },
+  "seedData": { "description": "a product", "records": ["product:SKU-1"] },
+  "auth": {
+    "method": "password-session",
+    "persona": "customer",
+    "loginUrl": "/login",
+    "usernameRef": { "source": "env", "name": "FP_CUSTOMER_EMAIL" },
+    "passwordRef": { "source": "vault", "name": "fp/customer/password" },
+    "sessionCheck": "GET /api/me returns the customer's account id"
+  },
+  "steps": [
+    {
+      "id": "pay",
+      "action": "submit payment",
+      "target": "/checkout",
+      "assertions": [
+        { "kind": "business-outcome", "description": "order recorded as paid", "check": "GET /api/orders/latest returns status === 'paid'" }
+      ]
+    }
+  ],
+  "requiredNegativeState": {
+    "kind": "negative-state",
+    "description": "a declined card does not create a paid order",
+    "check": "paying with tok_declined leaves orders/latest status !== 'paid'"
+  },
+  "cleanup": { "description": "remove the order", "steps": ["delete the created order"] },
+  "allowedEnvironment": {
+    "names": ["production-mirror"],
+    "productionClass": true
+  },
+  "approval": {
+    "businessIntent": {
+      "approvedBy": "client:jane.roe@acme-co.example",
+      "reference": "APPROVAL-2026-10-19-checkout",
+      "approvedAt": "2026-10-19"
+    }
+  },
+  "provenance": {
+    "target": "acme-storefront",
+    "revision": "a1b2c3d",
+    "tenants": ["acme-co"],
+    "mutationScope": "orders",
+    "source": "client plan 2026-10-19",
+    "blockers": [],
+    "falsifier": "if the production-class run proceeds without recorded mutation authority, the gate failed"
+  }
+}

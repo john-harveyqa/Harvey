@@ -248,6 +248,11 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
     implementations: [impl("src/pentest/race-toctou.ts", "runRaceToctouSuite", "probe"), impl("src/pentest/race-toctou.ts", "raceToctouResultsToFindings")],
     findingFamilies: [family("M2", "M2-RACE-TOCTOU-*", "M2 — Race / TOCTOU *")],
   }),
+  artifactBinding({
+    id: "m2:webhook-replay-suite", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
+    implementations: [impl("src/pentest/webhook-replay.ts", "runWebhookReplaySuite", "probe"), impl("src/pentest/webhook-replay.ts", "webhookReplayResultsToFindings")],
+    findingFamilies: [family("M2", "M2-WEBHOOK-REPLAY-*", "M2 — Webhook replay / *")],
+  }),
   artifactBinding({ id: "adapter:m2-verify-replays", modules: ["M2"], tiers: ["dynamic"], populationClass: "adapter", implementations: [impl("src/pentest/verify.ts", "runVerifyReplays", "adapter"), impl("src/pentest/engine.ts", "runVerify", "adapter")] }),
   artifactBinding({ id: "synthesizer:m2-apply-verify-results", modules: ["M2"], tiers: ["dynamic"], populationClass: "synthesizer", implementations: [impl("src/pentest/verify.ts", "applyVerifyResults", "synthesizer")] }),
   artifactBinding({ id: "adapter:m2-effect-oracle", modules: ["M2"], tiers: ["dynamic"], populationClass: "adapter", implementations: [impl("src/pentest/effect-oracle.ts", "assessDuplicateEffects", "adapter")] }),

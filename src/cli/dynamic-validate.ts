@@ -2,6 +2,8 @@
 // M2, and (with --execute) stand it up, pen-test it, and emit the M2 pass artifact (#448).
 //
 //   pnpm dynamic-validate <target-dir | repo-url> [--pin <commit>] [--out <artifacts-dir>] [--execute]
+//                         [--upstream-findings <ActiveExploitInputV1.json>]  (#1158 — seeds active-exploit)
+//                         [--webhook-contracts <{webhookContracts:[...]}.json>]  (#1177 — seeds webhook replay)
 //
 // Default is ASSESS-ONLY: clone (if a URL) + report a go/no-go verdict with its coverage and any
 // limitations — useful for triaging which public repos are dynamic-validation candidates at all.
@@ -27,6 +29,8 @@ import {
   splitLayoutByProject,
 } from "../dynamic-validate.js";
 import { createLiveStandUp } from "../pentest/live-standup.js";
+import { loadUpstreamFindings, upstreamProvenanceReceipt } from "../pentest/active-exploit-input.js";
+import { readWebhookContracts, type WebhookContract } from "../pentest/webhook-replay.js";
 import { detectOrm } from "../scan/framework-detect.js";
 import { assessPrismaStandUp, readPrismaLayout, runPrismaDynamicValidation, selectPrismaMigrateCommand } from "../prisma-dynamic.js";
 import { createPrismaLiveStandUp } from "../pentest/prisma-standup.js";
@@ -128,6 +132,31 @@ if (!out) {
   process.exit(2);
 }
 
+// #1158 — the reviewed, digest-pinned upstream static/semantic findings artifact that seeds active
+// exploitation. Admitted (version/provenance/digest) HERE, before any stand-up, so a swapped or
+// incomplete artifact is refused before the first exploit request. Absent ⇒ active-exploit runs with
+// no seeds and records requires-live-run. Seeds never come from the dynamic explore pass.
+const upstreamFindingsPath = flag("--upstream-findings");
+let upstreamFindings: { path: string; receipt: string } | undefined;
+if (upstreamFindingsPath) {
+  const admission = loadUpstreamFindings(upstreamFindingsPath);
+  if (!admission.admitted) {
+    console.error(`refusing --upstream-findings ${upstreamFindingsPath}: ${admission.reasons.join("; ")}`);
+    process.exit(2);
+  }
+  upstreamFindings = { path: resolve(upstreamFindingsPath), receipt: upstreamProvenanceReceipt(admission.input) };
+  console.log(`  ${upstreamFindings.receipt}`);
+}
+
+// #1177 — reviewed webhook contracts the engagement supplies for this target (the production path for
+// a live-audit webhook replay). Absent ⇒ only discovered route-only receivers run, staying NotAssessed.
+const webhookContractsPath = flag("--webhook-contracts");
+let webhookContracts: WebhookContract[] | undefined;
+if (webhookContractsPath) {
+  webhookContracts = readWebhookContracts(webhookContractsPath);
+  console.log(`  webhook contracts supplied: ${webhookContracts.length}`);
+}
+
 // #610 — a monorepo ships >1 Supabase project (apps/*/supabase/migrations). Stand up + probe EACH in
 // turn, each on its own isolated stack (project-id/ports), and roll the per-DB outcomes into one M2
 // deliverable. A single-project target is exactly one project here.
@@ -154,6 +183,8 @@ const result = runMultiProjectDynamicValidation({
     const { runner, workdir, projectId, ports, customAuth, stop } = createLiveStandUp({
       plan,
       safeScope: { allowDestructive: true, allowNonLocal: false },
+      upstreamFindings,
+      webhookContracts,
     });
     console.log(`  ${tag}live stand-up workdir: ${workdir}`);
     console.log(`  ${tag}isolation: project-id ${projectId} on ports api=${ports.api} db=${ports.db} (#604 — teardown scoped to this project only)`);
