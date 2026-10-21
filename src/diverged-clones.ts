@@ -50,6 +50,7 @@
 import ts from "typescript";
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
+import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
 
 export const M4_DIVERGED_TAXONOMY = "M4 — Diverged security-path clone";
 // #809: the opt-in whole-repo extension's taxonomy — deliberately distinct from the taxonomy
@@ -91,7 +92,16 @@ interface FnTokens {
    *  every one of the O(n^2) comparisons. Precomputing makes them string-compares. */
   rawJoined: string;
   normJoined: string;
+  /** #1400: per-token TYPE_SYNTAX / NESTED_BODY bits, index-aligned with norm (see tokenMarks). */
+  marks: Uint8Array;
 }
+
+// #1400: TypeScript type syntax (an annotation, a type literal, `as T`, `<T>` type arguments) is
+// erased before the code runs: it carries no behaviour, so it is never a check that drifted.
+const TYPE_SYNTAX = 1;
+// #1400: the body of a function nested inside the compared one — a callback's statements are
+// logic in their own right, never "an argument of a different call".
+const NESTED_BODY = 2;
 
 function isTsxPath(path: string): boolean {
   return path.endsWith(".tsx") || path.endsWith(".jsx");
@@ -108,7 +118,7 @@ const LITERAL_KINDS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.RegularExpressionLiteral,
 ]);
 
-function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[] } {
+function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; starts: number[] } {
   const scanner = ts.createScanner(
     ts.ScriptTarget.Latest,
     /* skipTrivia */ true,
@@ -117,13 +127,50 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[] }
   );
   const norm: string[] = [];
   const raw: string[] = [];
+  const starts: number[] = [];
   for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
     if (kind === ts.SyntaxKind.Identifier || kind === ts.SyntaxKind.PrivateIdentifier) norm.push("ID");
     else if (LITERAL_KINDS.has(kind)) norm.push("LIT");
     else norm.push(String(kind));
     raw.push(scanner.getTokenText());
+    starts.push(scanner.getTokenStart());
   }
-  return { norm, raw };
+  return { norm, raw, starts };
+}
+
+// #1400: per-source-position TYPE_SYNTAX / NESTED_BODY bits over `node`'s full span (index 0 is
+// node.pos). A TypeNode covers its own tokens; the `:` that introduces an annotation, the
+// `as`/`satisfies` keyword and the angle brackets of type arguments/parameters sit OUTSIDE any
+// TypeNode, so they are marked explicitly.
+function tokenMarks(node: ts.Node, sf: ts.SourceFile): Uint8Array {
+  const text = sf.text;
+  const marks = new Uint8Array(node.end - node.pos);
+  const mark = (start: number, end: number, bit: number): void => {
+    for (let p = Math.max(start, node.pos); p < Math.min(end, node.end); p++) marks[p - node.pos]! |= bit;
+  };
+  const angle = (list: ts.NodeArray<ts.Node>): void => {
+    const open = text.lastIndexOf("<", list[0]!.getStart(sf));
+    const close = text.indexOf(">", list.end);
+    if (open >= 0 && close >= 0) mark(open, close + 1, TYPE_SYNTAX);
+  };
+  const visit = (n: ts.Node): void => {
+    if (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n)) {
+      mark(n.getStart(sf), n.getEnd(), TYPE_SYNTAX);
+      const parent = n.parent as ts.Node & { type?: ts.Node };
+      if (parent.type === n && !ts.isAsExpression(parent) && !ts.isSatisfiesExpression(parent) && !ts.isTypeAssertionExpression(parent)) {
+        const colon = text.lastIndexOf(":", n.getStart(sf));
+        if (colon >= parent.getStart(sf)) mark(colon, colon + 1, TYPE_SYNTAX);
+      }
+      return;
+    }
+    if (ts.isAsExpression(n) || ts.isSatisfiesExpression(n)) mark(n.expression.getEnd(), n.getEnd(), TYPE_SYNTAX);
+    if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.typeArguments?.length) angle(n.typeArguments);
+    if (ts.isFunctionLike(n) && n.typeParameters?.length) angle(n.typeParameters);
+    if (n !== node && ts.isFunctionLike(n) && "body" in n && n.body) mark(n.body.getStart(sf), n.body.getEnd(), NESTED_BODY);
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return marks;
 }
 
 // #1068: method decorators that only say WHERE/HOW a handler is mounted or documented (NestJS
@@ -153,6 +200,12 @@ const THIRD_PARTY_IDP_STRATEGIES = new Set([
   "microsoft", "azuread-openidconnect", "azure-ad", "saml", "twitter", "linkedin", "auth0", "okta",
   "keycloak", "discord", "slack", "cognito",
 ]);
+
+// #1402: the same third-party IdPs as `provider:` values, plus "azure" — supabase-js's id for
+// Azure AD, the one spelling measured in the corpus that the passport list above lacks (carbon's
+// four login.tsx copies). Local/no-auth values ("email", "credential", "anonymous") and non-IdP
+// providers (AI vendors, mail transports — `provider` is an overloaded key) stay compared.
+const isOAuthProviderId = (id: string): boolean => THIRD_PARTY_IDP_STRATEGIES.has(id) || id === "azure";
 
 function decoratorName(d: ts.Decorator): string | undefined {
   const callee = ts.isCallExpression(d.expression) ? d.expression.expression : d.expression;
@@ -184,9 +237,11 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
   // path is provider parameterisation, so its literal is normalised. A local/no-auth/token/unknown
   // strategy is never normalised, even when the route is named for it: `jwt/charge` AuthGuard('jwt')
   // vs `anonymous/charge` AuthGuard('anonymous') still diverges.
-  const comparedText = (node: ts.Node): string => {
+  // `bodyAt` is where the verbatim source slice starts inside the compared text, and `bodyFrom`
+  // where that slice starts in the file — so a body token's file position is recoverable (#1400).
+  const comparedText = (node: ts.Node): { text: string; bodyAt: number; bodyFrom: number } => {
     const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) ?? [] : [];
-    if (decorators.length === 0) return node.getText(sf);
+    if (decorators.length === 0) return { text: node.getText(sf), bodyAt: 0, bodyFrom: node.getStart(sf) };
     const routeSegments = new Set<string>();
     const kept: string[] = [];
     for (const d of decorators) {
@@ -205,7 +260,8 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
     const keptText = kept
       .map((t) => t.replace(providerLiteral, (whole, _q: string, strategy: string) => (THIRD_PARTY_IDP_STRATEGIES.has(strategy) && routeSegments.has(strategy) ? "AuthGuard('<route-provider>')" : whole)))
       .join("\n");
-    return `${keptText}\n${sf.text.slice(decorators[decorators.length - 1]!.getEnd(), node.getEnd())}`;
+    const bodyFrom = decorators[decorators.length - 1]!.getEnd();
+    return { text: `${keptText}\n${sf.text.slice(bodyFrom, node.getEnd())}`, bodyAt: keptText.length + 1, bodyFrom };
   };
   // #1773: `cookies: { get, set, remove }` is the @supabase/ssr adapter contract (mvp-boilerplate
   // and subscription-payments utils/supabase/middleware.ts). `set` and `remove` are the same
@@ -217,8 +273,15 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
     node.parent.parent.name.text === "cookies";
 
   const record = (name: string, node: ts.Node): void => {
-    const { norm, raw } = tokenize(comparedText(node), tsx);
+    const compared = comparedText(node);
+    const { norm, raw, starts } = tokenize(compared.text, tsx);
     if (norm.length < MIN_FN_TOKENS) return;
+    const sourceMarks = tokenMarks(node, sf);
+    const marks = new Uint8Array(norm.length);
+    for (let i = 0; i < starts.length; i++) {
+      if (starts[i]! < compared.bodyAt) continue; // kept decorator text is compared as-is, never marked
+      marks[i] = sourceMarks[starts[i]! - compared.bodyAt + compared.bodyFrom - node.pos] ?? 0;
+    }
     fns.push({
       path: file.path,
       name,
@@ -228,6 +291,7 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
       raw,
       rawJoined: raw.join(TOKEN_SEP),
       normJoined: norm.join(TOKEN_SEP),
+      marks,
     });
   };
 
@@ -307,17 +371,238 @@ function isNested(a: FnTokens, b: FnTokens): boolean {
   return (a.startLine <= b.startLine && a.endLine >= b.endLine) || (b.startLine <= a.startLine && b.endLine >= a.endLine);
 }
 
+// Token-level LCS alignment as index pairs. Full table, so it runs only on a pair that already
+// cleared the similarity floor — paid per FLAGGED pair, never per compared pair.
+function lcsAlignment(a: string[], b: string[]): [number, number][] {
+  const w = b.length + 1;
+  const dp = new Uint32Array((a.length + 1) * w);
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i * w + j] = a[i - 1] === b[j - 1] ? dp[(i - 1) * w + j - 1]! + 1 : Math.max(dp[(i - 1) * w + j]!, dp[i * w + j - 1]!);
+    }
+  }
+  const pairs: [number, number][] = [];
+  for (let i = a.length, j = b.length; i > 0 && j > 0; ) {
+    if (a[i - 1] === b[j - 1]) pairs.push([--i, --j]);
+    else if (dp[(i - 1) * w + j]! >= dp[i * w + j - 1]!) i--;
+    else j--;
+  }
+  return pairs.reverse();
+}
+
+const WORD = /^[\p{L}_$#][\p{L}\p{N}_$]*$/u;
+
+// Bracket nesting of one function's tokens: `enclosing[i]` is the innermost open bracket around
+// token i (-1 at top level) and `callParen` maps a callee token to the `(` it opens. A template
+// `${` opens a bracket the scanner later closes with a plain `}`.
+interface CallShape {
+  enclosing: Int32Array;
+  callParen: Map<number, number>;
+}
+
+function callShape(fn: FnTokens): CallShape {
+  const enclosing = new Int32Array(fn.raw.length).fill(-1);
+  const callParen = new Map<number, number>();
+  const stack: number[] = [];
+  for (let i = 0; i < fn.raw.length; i++) {
+    const t = fn.raw[i]!;
+    enclosing[i] = stack.at(-1) ?? -1;
+    if (t === ")" || t === "]" || t === "}") {
+      stack.pop();
+    } else if (t === "(") {
+      let k = i - 1;
+      while (k >= 0 && fn.marks[k]! & TYPE_SYNTAX) k--; // `fetch<T>(` — skip the type arguments
+      const member = fn.raw[k - 1] === "." || fn.raw[k - 1] === "?.";
+      // A callee is an identifier — or any word after a dot (`.from(`, `.get(` scan as keywords) —
+      // that is not the compared function's own declaration name or a nested `function name(`.
+      if (k >= 0 && WORD.test(fn.raw[k]!) && (fn.norm[k] === "ID" || member) && (member || (fn.raw[k] !== fn.name && fn.raw[k - 1] !== "function"))) {
+        callParen.set(k, i);
+      }
+      stack.push(i);
+    } else if (t === "[" || t === "{" || (fn.norm[i] === "LIT" && t.endsWith("${"))) {
+      stack.push(i);
+    }
+  }
+  return { enclosing, callParen };
+}
+
+// Round 2 of #1400 (verifier probes on MR !44): a swapped call is only parameterisation when
+// neither side is itself a check. Two families are, and a swap involving either is drift:
+//  - query scoping. Supabase/Knex chains carry the tenant filter as a plain argument of a chained
+//    method, so `.eq("org_id", orgId)` -> `.limit(1)` keeps every object literal identical and
+//    still drops the filter. The names are MEASURED from the builder APIs, not recalled:
+//    @supabase/postgrest-js 2.108.1 PostgrestFilterBuilder declares exactly these 31 filter
+//    methods (plus throwOnError, which filters nothing), and knex 3.1.0's QueryInterface spells
+//    every row filter where*/orWhere*/andWhere*/having*/orHaving*/andHaving* (Kysely's where/having
+//    share the prefix).
+//  - authentication/authorization guards: `await requireOrgMember(user, org)` ->
+//    `await requireUser(user)` is the body-level twin of the jwt->anonymous route downgrade #1068
+//    keeps firing. The vocabulary is the one harvey-route-noauth / harvey-authed-no-role-check
+//    already use (./scan/guard-vocabulary.ts), not a new list.
+const SUPABASE_FILTER_METHODS = new Set([
+  "containedBy", "contains", "eq", "filter", "gt", "gte", "ilike", "ilikeAllOf", "ilikeAnyOf", "in", "is",
+  "isDistinct", "like", "likeAllOf", "likeAnyOf", "lt", "lte", "match", "neq", "not", "notIn", "or", "overlaps",
+  "rangeAdjacent", "rangeGt", "rangeGte", "rangeLt", "rangeLte", "regexIMatch", "regexMatch", "textSearch",
+]);
+const SQL_BUILDER_FILTER = /^(?:and|or)?(?:where|having)/i;
+const isCheckCallee = (name: string): boolean =>
+  SUPABASE_FILTER_METHODS.has(name) ||
+  SQL_BUILDER_FILTER.test(name) ||
+  ROUTE_NOAUTH_GUARD_RE.test(`${name}(`) ||
+  AUTHED_NO_ROLE_CHECK_GUARD_RE.test(name);
+
+const stripQuotes = (lit: string): string => lit.replace(/^['"`]|['"`]$/g, "");
+
+// The literal at i is an OAuth provider id passed as `provider: "<id>"`; returns the index of the
+// `{` of the object literal holding it, or -1.
+function providerObject(fn: FnTokens, shape: CallShape, i: number): number {
+  if (fn.norm[i] !== "LIT" || fn.raw[i - 1] !== ":" || fn.raw[i - 2] !== "provider") return -1;
+  if (!isOAuthProviderId(stripQuotes(fn.raw[i]!))) return -1;
+  const open = shape.enclosing[i]!;
+  return open >= 0 && fn.raw[open] === "{" ? open : -1;
+}
+
+// True when token i sits inside `open` (an open-bracket index) at any depth.
+function within(shape: CallShape, i: number, open: number): boolean {
+  for (let k = shape.enclosing[i]!; k >= 0; k = shape.enclosing[k]!) if (k === open) return true;
+  return false;
+}
+
+// One object property, optionally with its separating comma: `scopes: "email",`.
+function isOneProperty(fn: FnTokens, run: number[]): boolean {
+  const toks = run.map((x) => fn.raw[x]!);
+  if (toks[0] === ",") toks.shift();
+  else if (toks.at(-1) === ",") toks.pop();
+  if (toks.length < 3 || !WORD.test(toks[0]!) || toks[1] !== ":") return false;
+  let depth = 0;
+  for (const t of toks.slice(2)) {
+    if (t === "(" || t === "[" || t === "{") depth++;
+    else if (t === ")" || t === "]" || t === "}") depth--;
+    else if (t === "," && depth === 0) return false;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+// #1400 / #1402: a flagged pair is PARAMETERISATION, not drift, when every difference between the
+// two functions is explained by one of two measured families and nothing else differs:
+//
+//  - #1400 "two callers of different things": at least one aligned call names a different method
+//    (two endpoints in one try/catch-to-403 shell, one awaiting accessTokens.exchangeStaticToken(...)
+//    and the other passkeys.verifyAssertion(...)). That call's own argument list may differ — a
+//    different function takes different inputs — but NOT the contents of an object/array literal
+//    passed to it, nor a callback body: filters, options and logic stay compared. Type syntax may
+//    differ too: it is erased before the code runs. The renamed methods and receivers still go
+//    through the aligned branch's bijection, so ONE call site switched while its siblings were not
+//    is still the inconsistent-mapping drift class, and any added statement is an unexplained gap.
+//    A different receiver alone (`prisma.customer.findMany` vs `prisma.order.findMany`) is not a
+//    different method, so a per-model copy that dropped a scoping filter still fires. A swap where
+//    EITHER method is a query filter or a guard (isCheckCallee) is never explained — which is why
+//    ghostfolio's own accessTokenLogin/verifyAuthentication pair, the shape this rule was filed for,
+//    still fires: `verifyAuthentication` is a guard name in harvey-route-noauth's vocabulary.
+//  - #1402 provider parameterisation: the only substituted literals are two OAuth provider ids in
+//    `provider:` position (carbon's signInWithOAuth({ provider: "google" }) vs "azure"), plus at
+//    most ONE property added inside that provider's own options object (Azure's `scopes: "email"`).
+//
+// What this costs, stated because it is a recall trade: a copy whose ONLY change is which
+// non-check function a call reaches, with different plain arguments, is now spared. Guards
+// (`requireOrgMember(user, org)` -> `requireUser(user)`, M4-P-DIV-GUARD-SWAPPED) and query
+// filters (`.eq("org_id", orgId)` -> `.limit(1)`, M4-P-DIV-FILTER-SWAPPED) are outside that by
+// construction, and a copy that ALSO added, removed or reordered a statement still fires
+// (M4-P-DIV-STATEMENT-ADDED). A guard whose name the vocabulary does not know is the residual gap.
+function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][]): boolean {
+  const shapeA = callShape(a);
+  const shapeB = callShape(b);
+  const subA = new Set<number>(); // `(` of each call whose target differs
+  const subB = new Set<number>();
+  for (const [i, j] of pairs) {
+    const pa = shapeA.callParen.get(i);
+    const pb = shapeB.callParen.get(j);
+    if (pa !== undefined && pb !== undefined && a.raw[i] !== b.raw[j]) {
+      if (isCheckCallee(a.raw[i]!) || isCheckCallee(b.raw[j]!)) return false; // a swapped check is drift
+      subA.add(pa);
+      subB.add(pb);
+    }
+  }
+  // Only the substituted call's own argument list counts, reached through call parentheses alone:
+  // an object or array literal in between (`findFirst({ where: { orgId } })`) is where scoping and
+  // options live, so its contents stay compared — as does a callback body.
+  const inSubstitutedArgs = (fn: FnTokens, shape: CallShape, subs: Set<number>, i: number): boolean => {
+    if (fn.marks[i]! & NESTED_BODY) return false;
+    for (let k = shape.enclosing[i]!; k >= 0; k = shape.enclosing[k]!) {
+      if (subs.has(k)) return true;
+      if (fn.raw[k] !== "(") return false;
+    }
+    return false;
+  };
+
+  const fwd = new Map<string, string>();
+  const rev = new Map<string, string>();
+  const literalMap = new Map<string, string>();
+  const providerObjA = new Set<number>();
+  const providerObjB = new Set<number>();
+  const gapA: number[] = [];
+  const gapB: number[] = [];
+  let nextA = 0;
+  let nextB = 0;
+  const collectGap = (fn: FnTokens, shape: CallShape, subs: Set<number>, from: number, to: number, out: number[]): void => {
+    for (let x = from; x < to; x++) if (!(fn.marks[x]! & TYPE_SYNTAX) && !inSubstitutedArgs(fn, shape, subs, x)) out.push(x);
+  };
+  for (const [i, j] of pairs) {
+    collectGap(a, shapeA, subA, nextA, i, gapA);
+    collectGap(b, shapeB, subB, nextB, j, gapB);
+    nextA = i + 1;
+    nextB = j + 1;
+    const ra = a.raw[i]!;
+    const rb = b.raw[j]!;
+    if (a.marks[i]! & b.marks[j]! & TYPE_SYNTAX) continue;
+    if (inSubstitutedArgs(a, shapeA, subA, i) || inSubstitutedArgs(b, shapeB, subB, j)) continue;
+    if (a.norm[i] === "LIT") {
+      if (ra === rb) continue;
+      const objA = providerObject(a, shapeA, i);
+      const objB = providerObject(b, shapeB, j);
+      if (objA < 0 || objB < 0 || (literalMap.get(ra) ?? rb) !== rb) return false; // literal drift
+      literalMap.set(ra, rb);
+      providerObjA.add(objA);
+      providerObjB.add(objB);
+    } else if (a.norm[i] === "ID") {
+      // The declaration names are the pair's identity, not a reference — kept out of the mapping so
+      // ghostfolio's `verifyAuthentication` method calling `webAuthService.verifyAuthentication`
+      // does not read as one name bound to two.
+      if (ra === a.name && rb === b.name && a.raw[i - 1] !== "." && b.raw[j - 1] !== ".") continue;
+      if ((fwd.get(ra) ?? rb) !== rb || (rev.get(rb) ?? ra) !== ra) return false; // inconsistent mapping
+      fwd.set(ra, rb);
+      rev.set(rb, ra);
+    }
+  }
+  collectGap(a, shapeA, subA, nextA, a.raw.length, gapA);
+  collectGap(b, shapeB, subB, nextB, b.raw.length, gapB);
+
+  if (gapA.length > 0 || gapB.length > 0) {
+    // Only #1402's one added provider option may remain: one side, contiguous, one property, inside
+    // the object literal that carries the provider id.
+    if (gapA.length > 0 && gapB.length > 0) return false;
+    const [fn, shape, gap, objects] = gapA.length > 0 ? [a, shapeA, gapA, providerObjA] : [b, shapeB, gapB, providerObjB];
+    if (objects.size === 0 || gap.at(-1)! - gap[0]! + 1 !== gap.length) return false;
+    if (!gap.every((x) => [...objects].some((open) => within(shape, x, open)))) return false;
+    if (!isOneProperty(fn, gap)) return false;
+  }
+  return subA.size > 0 || literalMap.size > 0;
+}
+
 function compare(a: FnTokens, b: FnTokens): Divergence | null {
   if (isNested(a, b)) return null;
   if (a.rawJoined === b.rawJoined) return null; // Type-1 exact — jscpd's job
   if (a.normJoined === b.normJoined) {
     const diffs = alignedDivergence(a, b);
-    return diffs ? { a, b, diffs } : null; // null = consistent Type-2 rename, skip
+    if (!diffs) return null; // consistent Type-2 rename, skip
+    return explainedVariation(a, b, a.norm.map((_, i) => [i, i])) ? null : { a, b, diffs };
   }
   const [shorter, longer] = a.norm.length <= b.norm.length ? [a.norm, b.norm] : [b.norm, a.norm];
   if (shorter.length / longer.length < MIN_LENGTH_RATIO) return null;
   const similarity = (2 * lcsLength(a.norm, b.norm)) / (a.norm.length + b.norm.length);
-  return similarity >= MIN_SIMILARITY ? { a, b, similarity } : null;
+  if (similarity < MIN_SIMILARITY) return null;
+  return explainedVariation(a, b, lcsAlignment(a.norm, b.norm)) ? null : { a, b, similarity };
 }
 
 const MAX_DIFFS_SHOWN = 4;

@@ -63,6 +63,7 @@ import {
   type SemgrepFamilyOutcomeReceipt,
   type SemgrepFamilyAssessmentReceipt,
 } from "./semgrep-family-cache.js";
+import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./guard-vocabulary.js";
 import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError, type SemgrepFixpointTimeout } from "./semgrep-time.js";
 import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 
@@ -1950,12 +1951,8 @@ export function stripCommentsAndStrings(text: string): string {
 // wrapping a fake guard call (P-NOAUTH-BLOCK-COMMENT-GUARD). Both rules now match unconditionally
 // in the YAML (see auth.yml) and this re-derives the same check itself, over the WHOLE matched
 // function span (comment/string-stripped by the state machine above, not a per-line regex) — the
-// same "re-derive it ourselves" shape partitionMarkerSuppressed already uses for nosem.
-const ROUTE_NOAUTH_GUARD_RE =
-  /\b((assert|require|ensure|authenticate|authorize|guard)[a-z0-9_]*|(?=[a-z0-9_]*(check|verify|with))[a-z0-9_]*(admin|permission|auth|session|tenant|role|access|user|login|signature|jwt|webhook|hmac|token)[a-z0-9_]*|constantTimeEqual|timingSafeEqual|getUser|getSession|getServerSession|getCurrentUser|getAuthUser|getAuthenticatedUser|auth)\s*\(/i;
-const AUTHED_NO_ROLE_CHECK_GUARD_RE =
-  /(is_?admin|hasrole|requirerole|checkrole|assertrole|assertadmin|requireadmin|ensureadmin|\bauthorize|\.role\b|permission|forbidden|\b403\b)/i;
-
+// same "re-derive it ourselves" shape partitionMarkerSuppressed already uses for nosem. The two
+// expressions live in ./guard-vocabulary.ts, shared with the M4 diverged-clone pass (#1400).
 const GUARD_TOKEN_RULES: { ruleId: string; tokenRe: RegExp }[] = [
   { ruleId: "harvey-route-noauth", tokenRe: ROUTE_NOAUTH_GUARD_RE },
   { ruleId: "harvey-authed-no-role-check", tokenRe: AUTHED_NO_ROLE_CHECK_GUARD_RE },
