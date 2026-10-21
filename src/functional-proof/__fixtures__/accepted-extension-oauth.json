@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "FunctionalJourneyV1",
+  "journeyId": "oauth-admin-invite",
+  "title": "OAuth-authenticated admin invites a teammate",
+  "expectedBusinessOutcome": "An admin who signed in via Google OAuth sends a teammate invite and the invite appears as pending.",
+  "personas": [
+    { "id": "admin", "role": "workspace admin", "tenant": "beta-org" }
+  ],
+  "setup": {
+    "description": "Seed an admin account linked to a Google identity.",
+    "steps": ["ensure admin@beta-org is linked to the test Google identity"]
+  },
+  "seedData": {
+    "description": "An admin account and an empty invite list.",
+    "records": ["account:admin@beta-org.test"]
+  },
+  "auth": {
+    "method": "extension",
+    "mechanism": "oauth",
+    "adapterId": "google-oauth-test-idp",
+    "persona": "admin",
+    "params": { "provider": "google", "callbackUrl": "/auth/callback" },
+    "credentialRefs": [{ "source": "client-provided-state", "name": "fp/admin/oauth-session" }]
+  },
+  "steps": [
+    {
+      "id": "send-invite",
+      "action": "invite teammate@beta-org.test",
+      "target": "/team/invite",
+      "assertions": [
+        { "kind": "business-outcome", "description": "invite is pending", "check": "GET /api/invites returns an entry for teammate@beta-org.test with status 'pending'" }
+      ]
+    }
+  ],
+  "requiredNegativeState": {
+    "kind": "negative-state",
+    "description": "a non-admin cannot send an invite",
+    "check": "the same POST as a member persona returns 403 and creates no invite"
+  },
+  "cleanup": {
+    "description": "revoke the created invite",
+    "steps": ["delete the pending invite for teammate@beta-org.test"]
+  },
+  "allowedEnvironment": {
+    "names": ["ephemeral"],
+    "productionClass": false
+  },
+  "approval": {
+    "businessIntent": {
+      "approvedBy": "client:sam.lee@beta-org.example",
+      "reference": "APPROVAL-2026-10-18-invite",
+      "approvedAt": "2026-10-18"
+    }
+  },
+  "provenance": {
+    "target": "beta-collab-app",
+    "revision": "9f8e7d6",
+    "tenants": ["beta-org"],
+    "mutationScope": "invites",
+    "source": "client-approved journey plan 2026-10-18",
+    "blockers": [],
+    "falsifier": "if GET /api/invites never shows a pending invite after a successful POST, the journey cannot pass"
+  }
+}
