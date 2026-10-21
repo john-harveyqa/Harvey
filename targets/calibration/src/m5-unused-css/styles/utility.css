@@ -1,0 +1,14 @@
+/* GitLab #1414: a Tailwind entry sheet. The directives mark a utility framework whose generated
+   classes are outside the source-selector population; the AUTHORED @layer rules stay in scope. */
+@tailwind components;
+@tailwind utilities;
+
+@layer components {
+  .card-utility {
+    @apply rounded p-4;
+  }
+
+  .utility-dead {
+    @apply hidden;
+  }
+}

@@ -48,8 +48,8 @@ function byLanguage(files: readonly SourceInput[], language: SourceLanguage): So
 
 function supportedLanguages(module: SourcePopulationModule): ReadonlySet<SourceLanguage> {
   return module === "M5"
-    ? new Set(["javascript/typescript", "python", "go", "rust"])
-    : new Set(["javascript/typescript"]);
+    ? new Set<SourceLanguage>(["javascript/typescript", ...(Object.keys(M5_POLYGLOT_CLASSIFIERS) as SourceLanguage[])])
+    : new Set<SourceLanguage>(["javascript/typescript"]);
 }
 
 export function sourcePopulationReceipt(module: SourcePopulationModule, files: readonly SourceInput[]): SourcePopulationReceipt {
@@ -200,18 +200,20 @@ function rustFindings(file: SourceInput): Finding[] {
   return rows;
 }
 
-function m5PolyglotQualitySources(files: readonly SourceInput[]): SourceInput[] {
-  return files.filter((file) => ["python", "go", "rust"].includes(sourceLanguage(file.path) ?? ""));
-}
+// GitLab #1419: the ONE list of non-JS languages the M5 classifier examines. The M5 receipt set
+// (supportedLanguages) is derived from it, so a classifier added here is reported by the receipt and
+// fails the scorecard discovery test in src/health-scorecard.test.ts until it has a scorecard case.
+const M5_POLYGLOT_CLASSIFIERS: Partial<Record<SourceLanguage, (file: SourceInput) => Finding[]>> = {
+  python: pythonFindings,
+  go: goFindings,
+  rust: rustFindings,
+};
 
 export function classifyM5PolyglotQualityFindings(files: readonly SourceInput[]): Finding[] {
-  return m5PolyglotQualitySources(files).flatMap((file) => {
-    switch (sourceLanguage(file.path)) {
-      case "python": return pythonFindings(file);
-      case "go": return goFindings(file);
-      case "rust": return rustFindings(file);
-      default: return [];
-    }
+  return files.flatMap((file) => {
+    const language = sourceLanguage(file.path);
+    const classify = language === undefined ? undefined : M5_POLYGLOT_CLASSIFIERS[language];
+    return classify ? classify(file) : [];
   });
 }
 

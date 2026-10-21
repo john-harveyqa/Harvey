@@ -305,7 +305,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     prerequisites: M5_UNUSED_CSS_METADATA.prerequisites,
     fallback: M5_UNUSED_CSS_METADATA.fallback,
     notAssessed: (context) => m5UnusedCssNotAssessed(context.styleSheetFiles),
-    invoke: (context) => detectM5UnusedCssFindings({ stylesheets: context.styleSheetFiles, references: m5UnusedCssReferences(context), framework: context.framework }),
+    invoke: (context) => detectM5UnusedCssFindings({ stylesheets: context.styleSheetFiles, references: m5UnusedCssReferences(context), unreadClassBearing: context.unreadClassBearingFiles, framework: context.framework }),
   }),
   detector({
     id: "m5-polyglot-quality", order: 360, module: "M5",

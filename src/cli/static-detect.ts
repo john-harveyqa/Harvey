@@ -27,7 +27,7 @@ import { scanAssetWeight } from "../detectors/asset-weight.js";
 import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats } from "../detectors/bundle-stats.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { detectHookDepFindings } from "../detectors/hook-deps.js";
-import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSources, loadStyleSheets, NON_PRODUCT } from "../detectors/load-sources.js";
+import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSources, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT } from "../detectors/load-sources.js";
 import { PATH_SCOPE_CLASS_GROUPS, pathScopeNotAssessedRows } from "../scan/path-scope.js";
 import { detectM1ExceptionFlowFindings, detectM5ExceptionFlowFindings } from "../detectors/m5-exception-flow.js";
 import { detectM5HardcodedDeploymentFindings } from "../detectors/m5-hardcoded-deployment.js";
@@ -79,6 +79,7 @@ try {
   // reference text — that no other static detector loads. Same scratch inventory, same scope.
   const styleSheets = loadStyleSheets(scanDir, sourceScope);
   const markupFiles = loadMarkupFiles(scanDir, sourceScope);
+  const unreadClassBearing = loadUnreadClassBearingPaths(scanDir, sourceScope);
   // Product-code detectors skip test/story/fixture files; the M8 test-intent pass reads the
   // full set (test files are its subject; non-test files feed its cross-file resolution).
   const sources = allSources.filter((f) => !NON_PRODUCT.test(f.path));
@@ -147,6 +148,7 @@ try {
     ...detectM5UnusedCssFindings({
       stylesheets: styleSheets,
       references: m5UnusedCssReferences({ envSourceFiles: allSources, identifiedSourceFiles: identifiedSources, markupFiles, styleSheetFiles: styleSheets }),
+      unreadClassBearing,
       framework,
     }),
     ...detectM5PolyglotQualityAndCoverageFindings(productSourceInventory),

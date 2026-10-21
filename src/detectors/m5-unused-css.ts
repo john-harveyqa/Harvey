@@ -2,7 +2,8 @@
 //
 // A selector is reported only when every class/id name it carries is absent, as a whole identifier
 // token (and in its camelCase CSS-Modules form), from EVERY searched reference file — all
-// JavaScript/TypeScript source including tests, markup and single-file components, every other
+// JavaScript/TypeScript source including tests, markup, single-file components and server-side
+// templates (load-sources.ts#MARKUP_EXTENSIONS), every other
 // identified product source language, and the `composes:`/`@extend` values of every stylesheet.
 // The search is over the whole admitted population, not the import graph, so a class used only on a
 // lazily-loaded route still counts as referenced. Anything the model does not decide — an escaped
@@ -18,7 +19,7 @@ import { mechanicalFinding } from "../scan/common.js";
 import type { TargetFramework } from "../scan/framework-detect.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
 import type { SourceInput } from "./common.js";
-import { isGeneratedSource, STYLESHEET_FILE } from "./load-sources.js";
+import { isGeneratedSource, MARKUP_EXTENSIONS, MARKUP_FILE, STYLESHEET_FILE } from "./load-sources.js";
 
 export const M5_UNUSED_CSS_TAXONOMY = "M5 — Unused CSS selector";
 export const M5_UNUSED_CSS_SCOPE_ID = "M5-UNUSED-CSS-SCOPE-00";
@@ -49,6 +50,18 @@ const TEMPLATE_PREFIX = /([A-Za-z_][A-Za-z0-9_-]*[-_])\$\{/g;
 const CONCAT_PREFIX = /["'`]([A-Za-z_][A-Za-z0-9_-]*[-_])["'`]\s*\+/g;
 const TEMPLATE_SUFFIX = /\}([-_][A-Za-z0-9_-]*[A-Za-z0-9_])/g;
 const CONCAT_SUFFIX = /\+\s*["'`]([-_][A-Za-z0-9_-]*[A-Za-z0-9_])["'`]/g;
+// Round 3 of GitLab #1414: once server-side templates are read, a class they build from a literal
+// fragment plus template syntax must count as dynamic too, or reading them creates false reports
+// that the old not-assessed row used to absorb. Openers: `{` (Twig/Jinja/Liquid/Handlebars/Go
+// `{{`/`{%`, Blade `{!!`, Svelte `{v}`, Python f-strings, PHP `"{$v}"`); `<?` (PHP); `<%`
+// (ERB/EJS/JSP/Mako); `<#`/`<@` (FreeMarker); `#` + name/brace (Ruby/Pug/HAML/Slim `#{}`,
+// ColdFusion `#v#`); `$` + optional `!`/brace + name (PHP `"$v"`, Velocity `$v`/`$!v`); `@` +
+// optional paren + name (Razor); `%s`/`%d`/`%(` (Python/Go printf). Closers mirror them; PHP `.`
+// and Twig `~` are the concatenation operators the JS-only `+` forms above do not read.
+const TEMPLATE_SYNTAX_PREFIX = /([A-Za-z_][A-Za-z0-9_-]*[-_])(?:\{|<\?|<%|<[#@]|#[{A-Za-z_]|\$!?\{?[A-Za-z_]|@\(?[A-Za-z_]|%(?:[sd]|\())/g;
+const CONCAT_SYNTAX_PREFIX = /["']([A-Za-z_][A-Za-z0-9_-]*[-_])["']\s*[.~]/g;
+const TEMPLATE_SYNTAX_SUFFIX = /(?:\?>|%>|#)([-_][A-Za-z0-9_-]*[A-Za-z0-9_])/g;
+const CONCAT_SYNTAX_SUFFIX = /[.~]\s*["']([-_][A-Za-z0-9_-]*[A-Za-z0-9_])["']/g;
 // A two-character prefix such as `x-` would suppress most of a stylesheet; anything shorter than
 // three characters (separator included) is recorded as seen but not applied.
 const MIN_DYNAMIC_FRAGMENT = 3;
@@ -62,7 +75,7 @@ interface UnusedCssReferenceInventory {
   envSourceFiles: readonly SourceInput[];
   /** The exact polyglot inventory, so a class named in a Python/Go template helper still counts. */
   identifiedSourceFiles: readonly SourceInput[];
-  /** HTML, single-file components and MDX — where most class references in non-React stacks live. */
+  /** HTML, single-file components, MDX and server-side templates — where most class references in non-React stacks live. */
   markupFiles: readonly SourceInput[];
   /** Every stylesheet; only their composes/@extend values are read as references. */
   styleSheetFiles: readonly SourceInput[];
@@ -72,6 +85,8 @@ interface UnusedCssInput {
   /** The shared stylesheet inventory; the exported selector decides which sheets are admitted. */
   stylesheets: readonly SourceInput[];
   references: readonly SourceInput[];
+  /** Paths of class-bearing files of a type no reference inventory reads (load-sources.ts#unreadClassBearingCandidate). */
+  unreadClassBearing?: readonly string[];
   framework?: TargetFramework;
 }
 
@@ -90,9 +105,9 @@ export const M5_UNUSED_CSS_METADATA = Object.freeze({
   taxonomies: Object.freeze([M5_UNUSED_CSS_TAXONOMY, M5_UNUSED_CSS_SCOPE_TAXONOMY, M5_UNUSED_CSS_NOT_ASSESSED_TAXONOMY]),
   precisionTier: "review" as const,
   applicableFiles: "Plain `.css` stylesheets (CSS Modules included) from the shared stylesheet inventory after vendor/build, generated/minified and fixture paths are excluded; preprocessor sources (.scss/.sass/.less/.styl) are counted and disclosed, not parsed",
-  examinedUnit: "One admitted stylesheet parsed with postcss; each rule's class/id selector tokens are matched as whole identifiers (and camelCase CSS-Modules forms) against every JavaScript/TypeScript, markup/SFC and polyglot source file plus the composes/@extend values of every stylesheet",
+  examinedUnit: `One admitted stylesheet parsed with postcss; each rule's class/id selector tokens are matched as whole identifiers (and camelCase CSS-Modules forms) against the shared JavaScript/TypeScript source inventory, the markup/SFC/template inventory (${MARKUP_EXTENSIONS.map((extension) => `.${extension}`).join(", ")}) and the identified polyglot source inventory, each outside dependency and build-output trees, plus the composes/@extend values of every stylesheet; selectors inside SFC <style> blocks are counted, not parsed`,
   prerequisites: Object.freeze(["shared stylesheet inventory", "shared markup inventory", "shared source inventory", "postcss parser"]),
-  fallback: "Escaped selectors, selectors covered by a recorded dynamic class prefix/suffix, preprocessor, vendor and generated stylesheets, SFC <style> blocks and parse failures make no defect claim and are counted in the M5-UNUSED-CSS-SCOPE-00 disclosure; a non-empty stylesheet inventory with zero admitted sheets, or admitted sheets with no source/markup population to search, emits a typed NotAssessed row",
+  fallback: "Escaped selectors, selectors covered by a recorded dynamic class prefix/suffix, preprocessor, vendor and generated stylesheets, SFC <style> blocks and parse failures make no defect claim and are counted in the M5-UNUSED-CSS-SCOPE-00 disclosure, which is emitted whenever a sheet is admitted and also counts class-bearing files of a type no reference inventory reads; a non-empty stylesheet inventory with zero admitted sheets, or admitted sheets with no source/markup population to search, emits a typed NotAssessed row",
   runtimeCorrelation: `${M7_UNUSED_CSS_RUNTIME_TAXONOMY} measures unused bytes on rendered pages when a live run exists; this static row names that correlation in its note and is never duplicated as M7`,
 });
 
@@ -142,7 +157,9 @@ interface ReferenceIndex {
   markupFiles: number;
   stylesheetFiles: number;
   sfcStyleBlocks: number;
-  utilityFramework: boolean;
+  /** Files whose name (config) or content (directive) shows a utility framework generates classes at build time. */
+  utilityConfigs: SourceInput[];
+  utilityDirectives: SourceInput[];
 }
 
 function addTokens(text: string, tokens: Set<string>): void {
@@ -152,29 +169,29 @@ function addTokens(text: string, tokens: Set<string>): void {
 function indexReferences(references: readonly SourceInput[]): ReferenceIndex {
   const index: ReferenceIndex = {
     tokens: new Set(), prefixes: new Set(), suffixes: new Set(),
-    sourceFiles: 0, markupFiles: 0, stylesheetFiles: 0, sfcStyleBlocks: 0, utilityFramework: false,
+    sourceFiles: 0, markupFiles: 0, stylesheetFiles: 0, sfcStyleBlocks: 0, utilityConfigs: [], utilityDirectives: [],
   };
   for (const file of references) {
     if (STYLESHEET_FILE.test(file.path)) {
       index.stylesheetFiles += 1;
-      if (UTILITY_FRAMEWORK_DIRECTIVE.test(file.text)) index.utilityFramework = true;
+      if (UTILITY_FRAMEWORK_DIRECTIVE.test(file.text)) index.utilityDirectives.push(file);
       for (const pattern of [COMPOSES_VALUE, EXTEND_VALUE]) {
         for (const match of file.text.matchAll(pattern)) addTokens(match[1]!.split(/\bfrom\b/)[0]!, index.tokens);
       }
       continue;
     }
-    if (SFC_FILE.test(file.path) || /\.(?:html?|mdx)$/i.test(file.path)) {
+    if (MARKUP_FILE.test(file.path)) {
       index.markupFiles += 1;
       if (SFC_FILE.test(file.path) && /<style[\s>]/i.test(file.text)) index.sfcStyleBlocks += 1;
     } else {
       index.sourceFiles += 1;
-      if (UTILITY_FRAMEWORK_CONFIG.test(file.path)) index.utilityFramework = true;
+      if (UTILITY_FRAMEWORK_CONFIG.test(file.path)) index.utilityConfigs.push(file);
     }
     addTokens(file.text, index.tokens);
-    for (const pattern of [TEMPLATE_PREFIX, CONCAT_PREFIX]) {
+    for (const pattern of [TEMPLATE_PREFIX, CONCAT_PREFIX, TEMPLATE_SYNTAX_PREFIX, CONCAT_SYNTAX_PREFIX]) {
       for (const match of file.text.matchAll(pattern)) if (match[1]!.length >= MIN_DYNAMIC_FRAGMENT) index.prefixes.add(match[1]!);
     }
-    for (const pattern of [TEMPLATE_SUFFIX, CONCAT_SUFFIX]) {
+    for (const pattern of [TEMPLATE_SUFFIX, CONCAT_SUFFIX, TEMPLATE_SYNTAX_SUFFIX, CONCAT_SYNTAX_SUFFIX]) {
       for (const match of file.text.matchAll(pattern)) if (match[1]!.length >= MIN_DYNAMIC_FRAGMENT) index.suffixes.add(match[1]!);
     }
   }
@@ -236,10 +253,14 @@ function walkStylesheet(file: SourceInput, index: ReferenceIndex): SheetWalk {
 }
 
 function populationSentence(index: ReferenceIndex): string {
-  return `${index.sourceFiles} source file(s), ${index.markupFiles} markup/SFC file(s) and the composes/@extend values of ${index.stylesheetFiles} stylesheet(s)`;
+  return `${index.sourceFiles} source file(s), ${index.markupFiles} markup/SFC/template file(s) and the composes/@extend values of ${index.stylesheetFiles} stylesheet(s)`;
 }
 
-function selectorFinding(id: string, file: SourceInput, row: SheetWalk["rows"][number], index: ReferenceIndex): Finding {
+function unreadSentence(unread: readonly string[]): string {
+  return `${unread.length} file(s) of a type no reference inventory reads carry a class attribute (class=/className=) and were not searched${shownPaths(unread.map((path) => ({ path })))}.`;
+}
+
+function selectorFinding(id: string, file: SourceInput, row: SheetWalk["rows"][number], index: ReferenceIndex, unread: readonly string[]): Finding {
   const names = row.unused.map((token) => `\`${token.kind}${token.name}\``).join(", ");
   const camel = row.unused.filter((token) => /[-_]/.test(token.name)).map((token) => `\`${camelCase(token.name)}\``);
   const moduleNote = CSS_MODULE.test(file.path)
@@ -253,7 +274,7 @@ function selectorFinding(id: string, file: SourceInput, row: SheetWalk["rows"][n
     category: "Maintainability",
     taxonomy: M5_UNUSED_CSS_TAXONOMY,
     location: `${file.path}:${row.rule.source?.start?.line ?? 1}`,
-    evidence: `Rule \`${row.selectorText}\` defines ${names}; ${row.unused.length === 1 ? "this name" : "none of these names"}${camel.length ? ` (nor the camelCase form${camel.length === 1 ? "" : "s"} ${camel.join(", ")})` : ""} appears as a whole identifier in the ${populationSentence(index)} searched, and none of the ${dynamic} recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.${moduleNote}`,
+    evidence: `Rule \`${row.selectorText}\` defines ${names}; ${row.unused.length === 1 ? "this name" : "none of these names"}${camel.length ? ` (nor the camelCase form${camel.length === 1 ? "" : "s"} ${camel.join(", ")})` : ""} appears as a whole identifier in the ${populationSentence(index)} searched, and none of the ${dynamic} recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.${moduleNote}${unread.length ? ` ${unreadSentence(unread)} Check this name against them before deleting the rule.` : ""}`,
     impact: `Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. ${M7_UNUSED_CSS_RUNTIME_TAXONOMY} measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.`,
     fix: "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
     precisionTier: "review",
@@ -279,7 +300,7 @@ function partition(stylesheets: readonly SourceInput[]): Bounds {
   return bounds;
 }
 
-function shownPaths(files: readonly SourceInput[]): string {
+function shownPaths(files: readonly { path: string }[]): string {
   if (files.length === 0) return "";
   const shown = files.slice(0, SHOWN_PATHS).map((file) => file.path).join(", ");
   return ` [${shown}${files.length > SHOWN_PATHS ? `, … ${files.length - SHOWN_PATHS} more` : ""}]`;
@@ -335,24 +356,25 @@ interface ScopeCounts {
   escapedSelectors: number;
   dynamicSuppressed: { name: string; fragment: string }[];
   index: ReferenceIndex;
+  unread: readonly string[];
   framework?: TargetFramework;
 }
 
-function scopeFinding(counts: ScopeCounts): Finding | undefined {
+// Emitted whenever a sheet is admitted (round 2 of GitLab #1414): the reference-population bounds
+// below apply to every run, so a scan with no other bounded population must still state them.
+function scopeFinding(counts: ScopeCounts): Finding {
   const { bounds, index } = counts;
-  const bounded = bounds.preprocessor.length + bounds.excludedPath.length + bounds.generated.length + counts.unparseable.length
-    + counts.escapedSelectors + counts.dynamicSuppressed.length + index.sfcStyleBlocks;
-  if (bounded === 0 && !index.utilityFramework) return undefined;
+  const utilitySignals = index.utilityConfigs.length + index.utilityDirectives.length;
   const fragments = [...index.prefixes].map((prefix) => `${prefix}\${…}`).concat([...index.suffixes].map((suffix) => `\${…}${suffix}`));
   const appliedFragments = [...new Set(counts.dynamicSuppressed.map((row) => row.fragment))];
   const parts = [
     `Admitted ${bounds.admitted.length} plain CSS stylesheet(s) (path-set digest ${digestObservedPaths(bounds.admitted.map((file) => file.path))}) and searched ${populationSentence(index)}${counts.framework ? ` on a ${counts.framework} target` : ""}.`,
-    `Bounded, not assessed: ${bounds.preprocessor.length} preprocessor stylesheet(s) (.scss/.sass/.less/.styl) not parsed${shownPaths(bounds.preprocessor)}; ${bounds.excludedPath.length} vendor/build-path stylesheet(s) excluded${shownPaths(bounds.excludedPath)}; ${bounds.generated.length} generated/minified stylesheet(s) excluded${shownPaths(bounds.generated)}; ${counts.unparseable.length} stylesheet(s) failed to parse${counts.unparseable.length ? ` [${counts.unparseable.slice(0, SHOWN_PATHS).map((row) => `${row.path}: ${row.message}`).join("; ")}]` : ""}; ${counts.escapedSelectors} escaped selector(s) that cannot be token-matched; ${counts.dynamicSuppressed.length} selector(s) suppressed because a recorded dynamic class fragment covers the name (${appliedFragments.length} of ${fragments.length} recorded fragment(s) applied${appliedFragments.length ? `: ${appliedFragments.slice(0, SHOWN_FRAGMENTS).join(", ")}` : ""}); ${index.sfcStyleBlocks} single-file component(s) carry <style> blocks whose selectors were not parsed.`,
-    index.utilityFramework
-      ? "A utility CSS framework is in use: its build-generated utility classes are not source selectors and sit outside this population; authored @layer/@apply rules remain in scope."
+    `Bounded, not assessed: ${bounds.preprocessor.length} preprocessor stylesheet(s) (.scss/.sass/.less/.styl) not parsed${shownPaths(bounds.preprocessor)}; ${bounds.excludedPath.length} vendor/build-path stylesheet(s) excluded${shownPaths(bounds.excludedPath)}; ${bounds.generated.length} generated/minified stylesheet(s) excluded${shownPaths(bounds.generated)}; ${counts.unparseable.length} stylesheet(s) failed to parse${counts.unparseable.length ? ` [${counts.unparseable.slice(0, SHOWN_PATHS).map((row) => `${row.path}: ${row.message}`).join("; ")}]` : ""}; ${counts.escapedSelectors} escaped selector(s) that cannot be token-matched; ${counts.dynamicSuppressed.length} selector(s) suppressed because a recorded dynamic class fragment covers the name (${appliedFragments.length} of ${fragments.length} recorded fragment(s) applied${appliedFragments.length ? `: ${appliedFragments.slice(0, SHOWN_FRAGMENTS).join(", ")}` : ""}); ${index.sfcStyleBlocks} single-file component(s) carry <style> blocks whose selectors were not parsed; ${counts.unread.length ? unreadSentence(counts.unread).replace(/\.$/, "") : "0 file(s) of a type no reference inventory reads carry a class attribute (class=/className=)"}.`,
+    utilitySignals > 0
+      ? `A utility CSS framework is in use (${index.utilityConfigs.length} config file(s)${shownPaths(index.utilityConfigs)}; ${index.utilityDirectives.length} stylesheet(s) with framework directives${shownPaths(index.utilityDirectives)}): its build-generated utility classes are not source selectors and sit outside this population; authored @layer/@apply rules remain in scope.`
       : "",
-    "Known bounds on this model: a class whose name also occurs as an unrelated identifier is treated as referenced (a recall cost, never a false report); a class name computed entirely at runtime with no literal fragment cannot be modelled, so a selector matching only such a name would be reported and must be triaged.",
-    "Provenance: MEASURED by src/detectors/m5-unused-css.ts over the shared stylesheet, markup and source inventories of this scan. Falsifier: compile preprocessor sources to tracked CSS, replace escaped or dynamically built class names with literal references, and rerun — the bounded counts above must fall to zero.",
+    `Known bounds on this model: a class whose name also occurs as an unrelated identifier is treated as referenced (a recall cost, never a false report); a class name computed entirely at runtime with no literal fragment cannot be modelled, so a selector matching only such a name would be reported and must be triaged; a class referenced only from a file type outside the markup extensions read (${MARKUP_EXTENSIONS.map((extension) => `.${extension}`).join(", ")}) is not seen either, so its selector would also be reported and must be triaged — the unread class-bearing count above measures that population on this target.`,
+    "Provenance: MEASURED by src/detectors/m5-unused-css.ts over the shared stylesheet, markup and source inventories of this scan. Falsifier: compile preprocessor sources to tracked CSS, replace escaped or dynamically built class names with literal references, and add each counted unread class-bearing file type to MARKUP_EXTENSIONS (src/detectors/load-sources.ts), then rerun — the bounded counts above, the unread class-bearing count included, must fall to zero.",
   ].filter(Boolean);
   return mechanicalFinding({
     id: M5_UNUSED_CSS_SCOPE_ID,
@@ -377,7 +399,7 @@ export function detectM5UnusedCssFindings(input: UnusedCssInput, options: { enab
   if (bounds.admitted.length === 0) return [];
   const index = indexReferences(input.references);
   const findings: Finding[] = [];
-  const counts: ScopeCounts = { bounds, unparseable: [], escapedSelectors: 0, dynamicSuppressed: [], index, framework: input.framework };
+  const counts: ScopeCounts = { bounds, unparseable: [], escapedSelectors: 0, dynamicSuppressed: [], index, unread: input.unreadClassBearing ?? [], framework: input.framework };
   let id = 0;
   for (const file of bounds.admitted) {
     let walk: SheetWalk;
@@ -389,9 +411,8 @@ export function detectM5UnusedCssFindings(input: UnusedCssInput, options: { enab
     }
     counts.escapedSelectors += walk.escapedSelectors;
     counts.dynamicSuppressed.push(...walk.dynamicSuppressed);
-    for (const row of walk.rows) findings.push(selectorFinding(`M5CSS-${String(++id).padStart(2, "0")}`, file, row, index));
+    for (const row of walk.rows) findings.push(selectorFinding(`M5CSS-${String(++id).padStart(2, "0")}`, file, row, index, counts.unread));
   }
-  const scope = scopeFinding(counts);
-  if (scope) findings.push(scope);
+  findings.push(scopeFinding(counts));
   return findings;
 }

@@ -1,0 +1,25 @@
+/* GitLab #1414: every class here is referenced ONLY from markup, a single-file component or a
+   server-side template, never from JavaScript/TypeScript, so none may be reported unused. */
+.markup-hero {
+  padding: 2rem;
+}
+
+.sfc-card {
+  border: 1px solid #ccc;
+}
+
+.svelte-pill {
+  border-radius: 999px;
+}
+
+.astro-nav {
+  display: flex;
+}
+
+.mdx-callout {
+  border-left: 4px solid #36c;
+}
+
+.template-row {
+  line-height: 1.5;
+}
