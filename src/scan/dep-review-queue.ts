@@ -21,7 +21,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
-import type { Finding } from "../findings.js";
+import type { DependencyReviewQueueEvidence, Finding } from "../findings.js";
 import { loadScannableSources, type SourceFile } from "./dep-reachability.js";
 
 export type Scope = "production" | "build" | "test";
@@ -56,6 +56,8 @@ export interface AdvisoryGroup {
   advisories: string[];
   instances: AdvisoryInstance[];
   scopes: Record<Scope, ScopeVerdict>;
+  /** The recorded vulnerable-function data the verdicts could use; undefined = none recorded. */
+  trigger?: TriggerSpec;
 }
 
 const SCOPES: Scope[] = ["production", "build", "test"];
@@ -495,11 +497,30 @@ export function buildDependencyReviewQueue(findings: readonly Finding[], sources
     const packages = [...new Set(instances.map((i) => i.package))];
     const symbolsFor = TRIGGER_SPECS.find((s) => s.ids.some((id) => advisories.includes(id)) && packages.includes(s.package));
     const scopes = Object.fromEntries(SCOPES.map((scope) => [scope, traceScope(scope, packages, instances, symbolsFor, sources, key)])) as Record<Scope, ScopeVerdict>;
-    return { key, advisories, instances, scopes };
+    return { key, advisories, instances, scopes, ...(symbolsFor ? { trigger: symbolsFor } : {}) };
   }).sort((a, b) => a.key.localeCompare(b.key));
 }
 
 const STATE_ORDER: Record<ScopeState, number> = { "proven-reachable": 0, unresolved: 1, "proven-out-of-scope": 2 };
+
+/** refs #1412: the queue as structured data, carried on DEP-REVIEW-00 into findings JSON and SARIF. */
+function reviewQueueExport(groups: readonly AdvisoryGroup[]): DependencyReviewQueueEvidence {
+  return {
+    schemaVersion: 1,
+    functionDataCoverage: { advisoryGroupsWithFunctionData: groups.filter((g) => g.trigger).length, advisoryGroups: groups.length, source: "harvey-curated-trigger-specs" },
+    groups: groups.map((g) => ({
+      id: g.key,
+      aliases: g.advisories,
+      packages: [...new Set(g.instances.map((i) => i.package))],
+      instances: g.instances.map((i) => ({ findingId: i.findingId, package: i.package, version: i.version, source: i.source, devOnly: i.devOnly })),
+      functionData: g.trigger ? { source: "harvey-curated-trigger-specs" as const, symbols: g.trigger.symbols.map((symbol) => `${g.trigger!.package}.${symbol}`), trigger: g.trigger.trigger } : { source: "none" as const },
+      scopes: Object.fromEntries(SCOPES.map((scope) => {
+        const v = g.scopes[scope];
+        return [scope, { state: v.state, reason: v.reason, importers: v.importers, ...(v.missingEvidence ? { missingEvidence: v.missingEvidence } : {}), ...(v.test ? { test: v.test } : {}) }];
+      })) as DependencyReviewQueueEvidence["groups"][number]["scopes"],
+    })),
+  };
+}
 
 export function dependencyReviewQueueFinding(findings: readonly Finding[], scanDir: string): Finding | undefined {
   const groups = buildDependencyReviewQueue(findings, loadScannableSources(scanDir), (path) => {
@@ -525,6 +546,8 @@ export function dependencyReviewQueueFinding(findings: readonly Finding[], scanD
   const queued = ordered.filter((g) => g.scopes.production.state !== "proven-out-of-scope");
   const outText = outOfScope.length > 0 ? ` | PROVEN OUT OF PRODUCTION SCOPE (lockfile dev-only, no production importer; build/test still unresolved): ${outOfScope.map((g) => `${g.key} — ${instanceText(g)}`).join("; ")}` : "";
   const unresolved = count("production", "unresolved");
+  const queue = reviewQueueExport(groups);
+  const coverage = queue.functionDataCoverage;
   return {
     id: "DEP-REVIEW-00",
     title: `Dependency advisory review queue: ${unresolved} of ${groups.length} advisory group(s) unresolved in production`,
@@ -534,7 +557,8 @@ export function dependencyReviewQueueFinding(findings: readonly Finding[], scanD
     taxonomy: "Known-vulnerable dependency — reachability review coverage",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${instances} advisory/package instance(s) in ${groups.length} advisory group(s), every instance kept. ${tally}. ${queued.map(line).join(" | ")}${outText}`,
+    evidence: `${instances} advisory/package instance(s) in ${groups.length} advisory group(s), every instance kept. ${tally}. Vulnerable-function data recorded for ${coverage.advisoryGroupsWithFunctionData} of ${coverage.advisoryGroups} advisory group(s) (Harvey's curated trigger specs); only those groups can be proven reachable, every other group stays unresolved or out of scope by construction. ${queued.map(line).join(" | ")}${outText}`,
+    dependencyReviewQueue: queue,
     impact: "Unresolved rows are not cleared and not confirmed: a version match plus transitive presence is not exploitation, and an import is not a call. Proven-reachable requires a recorded vulnerable entry point called with request-derived input in the advisory's trigger argument and without its mitigating option; proven-out-of-scope (production only) requires the lockfile to record every instance as dev-only.",
     fix: "Work the queue in order: for each unresolved group, gather the named missing evidence and add the named test, then upgrade to the fixed boundary and re-run it.",
     value: 2,

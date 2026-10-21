@@ -129,7 +129,36 @@ interface SarifRule {
   fullDescription?: { text: string };
   help?: { text: string };
   defaultConfiguration: { level: SarifLevel };
-  properties: { tags: string[]; "security-severity": string; category: string };
+  properties: { tags: string[]; "security-severity": string; category: string } & Partial<NotAssessedCwe>;
+}
+
+// refs #1417 (operator ruling 2026-10-17, option b): a not-assessed row keeps its CWE/OWASP, but a
+// SARIF consumer has no notion of Harvey's `confidence`, indexes `external/cwe/cwe-N` mechanically,
+// and groups by rule. So such a row gets (1) its OWN rule, `<taxonomy> [not assessed]` — rules are
+// shared by taxonomy, and an asserted occurrence of the same taxonomy (SB-AUTH-OTP-EXPIRY-SMS beside
+// a not-assessed -EMAIL) would otherwise lend it its machine tag; (2) no `external/cwe/*` tag and no
+// bare "CWE-N: …" string, only `harvey/not-assessed`, `harvey/not-assessed-cwe/cwe-N` and
+// "Not assessed — CWE-N: …"; (3) the identifiers in `harveyNotAssessedCwe`/`harveyNotAssessedOwasp`
+// with `harveyCweStatus: "not-assessed"`, on both the rule and the result.
+export const SARIF_NOT_ASSESSED_TAG = "harvey/not-assessed";
+const NOT_ASSESSED_RULE_SUFFIX = " [not assessed]";
+interface NotAssessedCwe { harveyCweStatus: "not-assessed"; harveyNotAssessedCwe: string[]; harveyNotAssessedOwasp: string[] }
+
+function notAssessedCwe(f: Finding & { assessment: { disposition: string } }): NotAssessedCwe | undefined {
+  const cwe = asArray(f.cwe);
+  const owasp = asArray(f.owasp);
+  if (f.assessment.disposition !== "not-applicable" || cwe.length + owasp.length === 0) return undefined;
+  return { harveyCweStatus: "not-assessed", harveyNotAssessedCwe: cwe, harveyNotAssessedOwasp: owasp };
+}
+
+function ruleTags(f: Finding, notAssessed: NotAssessedCwe | undefined): string[] {
+  if (!notAssessed) return [f.category, ...cweTags(f.cwe), ...asArray(f.cwe), ...asArray(f.owasp)].filter(Boolean);
+  return [
+    f.category,
+    SARIF_NOT_ASSESSED_TAG,
+    ...cweTags(notAssessed.harveyNotAssessedCwe).map((tag) => tag.replace("external/cwe/", "harvey/not-assessed-cwe/")),
+    ...[...notAssessed.harveyNotAssessedCwe, ...notAssessed.harveyNotAssessedOwasp].map((id) => `Not assessed — ${id}`),
+  ].filter(Boolean);
 }
 
 interface SarifNotification {
@@ -279,7 +308,8 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
   const occurrences = new Map<string, number>();
 
   const results = prepareFindings(findings).map((f) => {
-    const ruleId = ruleIdOf(f);
+    const notAssessed = notAssessedCwe(f);
+    const ruleId = notAssessed ? `${ruleIdOf(f)}${NOT_ASSESSED_RULE_SUFFIX}` : ruleIdOf(f);
     const asserted = ["confirmed", "actionable"].includes(f.assessment.disposition);
     // SARIF 2.1.0 §3.27.9–10 requires level=none for review/informational results.
     const level: SarifLevel = asserted ? LEVEL[f.severity] : "none";
@@ -290,7 +320,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
       rules.set(ruleId, {
         id: ruleId,
         name: ruleId,
-        shortDescription: { text: f.title },
+        shortDescription: { text: notAssessed ? `Not assessed: ${f.title}` : f.title },
         ...(f.impact ? { fullDescription: { text: f.impact } } : {}),
         ...(f.fix ? { help: { text: f.fix } } : {}),
         defaultConfiguration: { level },
@@ -298,9 +328,11 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
           // #975: alongside the human-readable CWE/OWASP strings, emit the machine tag GitHub code
           // scanning and CWE-indexed ASPMs key on — `external/cwe/cwe-89` — so a CWE-tagged finding
           // lands in the right bucket instead of reading as uncategorized.
-          tags: [f.category, ...cweTags(f.cwe), ...asArray(f.cwe), ...asArray(f.owasp)].filter(Boolean),
+          // #1417: a not-assessed row's identifiers are re-labelled, never emitted as these tags.
+          tags: ruleTags(f, notAssessed),
           "security-severity": asserted ? SECURITY_SEVERITY[f.severity] : "0.0",
           category: f.category,
+          ...notAssessed,
         },
       });
     }
@@ -354,6 +386,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
         ...(f.fix ? { fix: f.fix } : {}),
         ...(f.dependencyRangeEvidence ? { dependencyRangeEvidence: f.dependencyRangeEvidence } : {}),
         ...(f.dependencyMetadataEvidence ? { dependencyMetadataEvidence: f.dependencyMetadataEvidence } : {}),
+        ...(f.dependencyReviewQueue ? { dependencyReviewQueue: f.dependencyReviewQueue } : {}),
         ...(f.note ? { note: f.note } : {}),
         ...(f.precisionTier ? { precisionTier: f.precisionTier } : {}),
         ...(f.baselineStatus ? { baselineStatus: f.baselineStatus } : {}),
@@ -362,6 +395,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
         // #874: reachability ordering travels with the export, so an ASPM ingesting Harvey's CVEs
         // can sort them the way the report does instead of receiving a flat list.
         ...(f.reachability ? { reachability: f.reachability.status, reachabilityJustification: f.reachability.justification } : {}),
+        ...notAssessed,
       },
     };
   });

@@ -21,7 +21,7 @@ import {
   type CurrentMechanicalExecutionArtifact,
 } from "./corpus-mechanical-readiness.js";
 import { digestParts, MECHANICAL_PHASES, mechanicalExaminedUnitDigest } from "./scan/mechanical-phase-cache.js";
-import type { SemgrepCommandSemanticReceipt, SemgrepPartitionSemanticReceipt } from "./scan/semgrep-family-cache.js";
+import { assertSemgrepExecutionOutcomeReceipt, type SemgrepCommandSemanticReceipt, type SemgrepPartitionSemanticReceipt } from "./scan/semgrep-family-cache.js";
 import type { SemgrepFixpointTimeout } from "./scan/semgrep-time.js";
 import { shardTargets } from "./scan/corpus-shards.js";
 import { REGISTRY_PACK_FETCH_POLICY, REGISTRY_PACKS, registryPackIdentity, semgrepTaintNotAssessedFindings } from "./scan/semgrep.js";
@@ -530,6 +530,37 @@ describe("fresh current mechanical producer ↔ replay readiness", () => {
       family.taintCoverage = family.attempts[0]!.taintCoverage;
       expect(() => mergeCurrentMechanicalShards([value], "malformed timeout receipt")).toThrow(/timeout|coverage/);
     }
+  });
+
+  // #1368: the readiness consumer, held to the SHARED boundary. Readiness runs
+  // assertSemgrepExecutionOutcomeReceipt before its own timeout projection, so these assert the
+  // shared validator's reason — removing the shared validation turns every row red even where the
+  // readiness-local check would still reject the receipt for a different reason.
+  it.each([
+    ["parent: empty message", (attempt: SemgrepCommandSemanticReceipt) => { attempt.diagnosticCensus.fixpointTimeoutRecords[0]!.message = ""; }, /timeout record is malformed/],
+    ["parent: zero-line span", (attempt: SemgrepCommandSemanticReceipt) => { attempt.diagnosticCensus.fixpointTimeoutRecords[0]!.location.start.line = 0; }, /timeout record is malformed/],
+    ["component: unknown key", (attempt: SemgrepCommandSemanticReceipt) => { Object.assign(attempt.components![0]!.diagnosticCensus.fixpointTimeoutRecords[0]!, { unexpected: "unclassified" }); }, /timeout record is malformed/],
+    ["component: zero-offset end column", (attempt: SemgrepCommandSemanticReceipt) => { attempt.components![0]!.diagnosticCensus.fixpointTimeoutRecords[0]!.location.end.col = 0; }, /timeout record is malformed/],
+    ["parent rows declared complete", (attempt: SemgrepCommandSemanticReceipt) => { attempt.taintCoverage = "no-timeout-observed"; }, /timeout census differs from its declared taint coverage assessment/],
+    ["component rows dropped under a parent that keeps them", (attempt: SemgrepCommandSemanticReceipt) => { setTimeoutEvidence(attempt.components![0]!, []); }, /routed timeout census differs from the sum of its components/],
+  ] as const)("the shared receipt boundary rejects a rehashed malformed or contradictory timeout census before comparison: %s", (_label, mutate, reason) => {
+    const value = partialArtifactWithTimeouts("independent-replay");
+    const family = value.targets.target!.executionPlan.semgrep.families[1]!;
+    for (const attempt of family.attempts) {
+      mutate(attempt);
+      attempt.components!.forEach(rehashAttempt);
+      rehashAttempt(attempt);
+    }
+    family.taintCoverage = family.attempts[0]!.taintCoverage;
+    expect(() => assertSemgrepExecutionOutcomeReceipt(value.targets.target!.executionPlan.semgrep)).toThrow(reason);
+    expect(() => mergeCurrentMechanicalShards([value], "malformed timeout receipt")).toThrow(reason);
+    expect(() => compareCurrentMechanicalExecutions(partialArtifactWithTimeouts("hosted-producer"), value)).toThrow(reason);
+  });
+
+  it("CONTROL: valid generated partial receipts still pass the shared boundary and readiness merge", () => {
+    const value = partialArtifactWithTimeouts("independent-replay");
+    expect(() => assertSemgrepExecutionOutcomeReceipt(value.targets.target!.executionPlan.semgrep)).not.toThrow();
+    expect(() => mergeCurrentMechanicalShards([value], "valid partial timeout receipt")).not.toThrow();
   });
 
   it("rejects material execution and partial-disclosure changes even with valid rebuilt receipt hashes", () => {

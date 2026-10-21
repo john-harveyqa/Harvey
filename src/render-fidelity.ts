@@ -45,16 +45,21 @@
 // suites. `reviewFlagSection` IS covered, at the granularity that section renders: location plus
 // each flagged column, because it deliberately does not restate evidence.
 
-import { esc } from "../report-template/sections.mjs";
+import { esc, NOT_ASSESSED_CWE_LABEL } from "../report-template/sections.mjs";
+import { SARIF_NOT_ASSESSED_TAG } from "./sarif.js";
 import { findingIdAttribute } from "../report-template/navigation.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { assessmentFor, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 
 interface FidelityBreach {
   id: string;
-  kind: "reason-dropped" | "undisclosed-omission" | "miscounted-rollup" | "fix-diff-dropped" | "coverage-text-dropped" | "population-misclassified";
+  kind: "reason-dropped" | "undisclosed-omission" | "miscounted-rollup" | "fix-diff-dropped" | "coverage-text-dropped" | "population-misclassified" | "not-assessed-cwe-unmarked";
   detail: string;
 }
+
+const listOf = (value: string[] | string | undefined): string[] => Array.isArray(value) ? value : value ? [value] : [];
+/** #1417: the CWE/OWASP identifiers a not-assessed row carries — kept, but only in a not-assessed form. */
+const notAssessedIds = (f: Finding): string[] => assessmentFor(f).disposition === "not-applicable" ? [...listOf(f.cwe), ...listOf(f.owasp)] : [];
 
 const shapeKey = (f: Finding): string => `${f.taxonomy} ${f.severity} ${assessmentFor(f).disposition}`;
 
@@ -170,6 +175,15 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
         detail: `not-assessed row rendered without its own reason. The report says WHAT was not assessed and not WHY, which reads as a clean bill of health for the thing it could not reach. Expected in report.html: "${reason.slice(0, 120)}"`,
       });
     }
+    // #1417 (ruling b): the CWE stays, in a form that does not read to a client as an assessed weakness.
+    const ids = notAssessedIds(f);
+    if (ids.length > 0 && (!rendered(region(f), `${NOT_ASSESSED_CWE_LABEL}: ${ids.join(" · ")}`) || region(f).includes("<b>CWE/OWASP</b>"))) {
+      breaches.push({
+        id: f.id,
+        kind: "not-assessed-cwe-unmarked",
+        detail: `not-assessed row carries ${ids.join(", ")} but the report does not render them under "${NOT_ASSESSED_CWE_LABEL}" (or renders them under the assessed-finding "CWE/OWASP" label). A bare CWE on a row that was not assessed reads as "we checked this weakness class".`,
+      });
+    }
   }
 
   // The renderer's own partition (buildHtml): reviewFlagOnly rows leave the findings body for the
@@ -231,5 +245,34 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
     }
   }
 
+  return breaches;
+}
+
+/**
+ * #1417 — the SARIF half of the same guarantee. A SARIF consumer reads only structured fields, so
+ * for every not-assessed row carrying a CWE/OWASP its result and its rule must both say
+ * `harveyCweStatus: "not-assessed"`, the identifiers must survive in `harveyNotAssessedCwe` /
+ * `harveyNotAssessedOwasp`, and the rule may carry no `external/cwe/*` tag and no bare identifier
+ * string — the forms CWE-indexing consumers bucket as an assessed weakness. Empty array = pass.
+ */
+export function sarifNotAssessedCweBreaches(doc: FindingsDocument, sarif: unknown): FidelityBreach[] {
+  const run = (sarif as { runs?: Array<{ results?: Array<{ ruleId?: string; properties?: Record<string, unknown> }>; tool?: { driver?: { rules?: Array<{ id?: string; properties?: Record<string, unknown> & { tags?: string[] } }> } } }> }).runs?.[0];
+  const breaches: FidelityBreach[] = [];
+  for (const f of prepareFindings(doc.findings)) {
+    const ids = notAssessedIds(f);
+    if (ids.length === 0) continue;
+    const result = run?.results?.find((r) => r.properties?.harveyId === f.id);
+    const rule = run?.tool?.driver?.rules?.find((r) => r.id === result?.ruleId);
+    const tags = rule?.properties?.tags ?? [];
+    const problems = [
+      ...(!result ? ["no SARIF result"] : []),
+      ...(result?.properties?.harveyCweStatus !== "not-assessed" ? ["result lacks harveyCweStatus=not-assessed"] : []),
+      ...(JSON.stringify(result?.properties?.harveyNotAssessedCwe) !== JSON.stringify(listOf(f.cwe)) ? ["result harveyNotAssessedCwe does not carry the row's CWE"] : []),
+      ...(rule?.properties?.harveyCweStatus !== "not-assessed" ? ["rule lacks harveyCweStatus=not-assessed (shared with an assessed occurrence?)"] : []),
+      ...(!tags.includes(SARIF_NOT_ASSESSED_TAG) ? [`rule lacks the ${SARIF_NOT_ASSESSED_TAG} tag`] : []),
+      ...tags.filter((tag) => tag.startsWith("external/cwe/") || ids.includes(tag)).map((tag) => `rule carries the assessed-form tag "${tag}"`),
+    ];
+    if (problems.length > 0) breaches.push({ id: f.id, kind: "not-assessed-cwe-unmarked", detail: `SARIF: ${problems.join("; ")}.` });
+  }
   return breaches;
 }

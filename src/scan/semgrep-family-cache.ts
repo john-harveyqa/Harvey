@@ -410,6 +410,18 @@ function assertDiagnosticCensus(receipt: Partial<SemgrepCommandSemanticReceipt>)
     || census.ruleAttribution !== "unavailable-family-candidates-only") {
     throw new Error("artifact diagnostic census is missing or malformed");
   }
+  // refs #1368: retained rows get the producer's strict raw timeout schema (exact keys, non-empty
+  // type/severity/message, positive spans). A rebuilt receipt hash proves only that the hash matches
+  // the bytes, so before this a malformed row with a recomputed hash reached cache reuse and replay.
+  let validated: SemgrepFixpointTimeout[];
+  try {
+    validated = canonicalizeSemgrepTime({ rules: [], fixpoint_timeouts: census.fixpointTimeoutRecords }).fixpoint_timeouts;
+  } catch (error) {
+    throw new SemgrepTimeoutTelemetryError(`artifact diagnostic census timeout record is malformed: ${error instanceof Error ? error.message : String(error)}`, census.fixpointTimeoutRecords);
+  }
+  if (stable(validated) !== stable(census.fixpointTimeoutRecords)) {
+    throw new SemgrepTimeoutTelemetryError("artifact diagnostic census timeout record differs from its schema-validated form", census.fixpointTimeoutRecords);
+  }
   const errorPaths = [...new Set(census.errorRecords.flatMap((row) => row.path ? [row.path] : []))].sort();
   const skippedPaths = [...new Set(census.skippedRecords.flatMap((row) => row.path ? [row.path] : []))].sort();
   const timeoutPaths = [...new Set(census.fixpointTimeoutRecords.map((row) => row.location.path))].sort();
@@ -460,6 +472,20 @@ function assertSemanticReceipt(receipt: Partial<SemgrepCommandSemanticReceipt>, 
     || !/^[a-f0-9]{64}$/.test(receipt.semanticSha256 ?? "")
     || receipt.semanticSha256 !== digest(semanticReceiptPayload(receipt as SemgrepCommandSemanticReceipt))) {
     throw new Error("artifact successful semantic execution receipt is missing, failed, or malformed");
+  }
+  // refs #1368: the builder's timeout/coverage binding, re-applied to retained receipts. Timeout rows
+  // present <=> taint coverage "not-assessed" (never upgraded to complete), which needs a loaded taint
+  // candidate; a routed parent carries exactly its components' rows.
+  if (!partition) {
+    const timeouts = receipt.diagnosticCensus!.fixpointTimeoutRecords.length;
+    if ((timeouts > 0) !== (receipt.taintCoverage === "not-assessed")
+      || (receipt.taintCoverage === "not-assessed" && receipt.loadedTaintRuleIds!.length === 0)) {
+      throw new SemgrepTimeoutTelemetryError("artifact timeout census differs from its declared taint coverage assessment", receipt.diagnosticCensus!.fixpointTimeoutRecords);
+    }
+    if (receipt.components !== undefined
+      && receipt.components.reduce((total, component) => total + (component.diagnosticCensus?.fixpointTimeoutRecords?.length ?? 0), 0) !== timeouts) {
+      throw new SemgrepTimeoutTelemetryError("artifact routed timeout census differs from the sum of its components", receipt.diagnosticCensus!.fixpointTimeoutRecords);
+    }
   }
   if (receipt.applicability.status === "examined" && (receipt.loadedRuleIds.length === 0 || receipt.scanned.length === 0)) {
     throw new Error("artifact examined applicability receipt lacks loaded rules or scanned paths");

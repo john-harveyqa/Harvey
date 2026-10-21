@@ -13,7 +13,9 @@ import {
   CI_PIPELINE_CATEGORY,
   CORS_BARE_WILDCARD_TAXONOMY,
   materializeRegistryPacks,
+  measurePinnedRuleAdmission,
   parseSemgrepFindings,
+  pinnedRuleAdmissionVerdict,
   partitionGuardTokenSuppressed,
   partitionMarkerSuppressed,
   POSTMESSAGE_WILDCARD_TAXONOMY,
@@ -2468,10 +2470,74 @@ describe("a changed pinned special-case registry rule is excluded and disclosed,
     expect(disclosure[0]).toMatchObject({ confidence: "N/A", severity: "Info", category: "Coverage", title: "1 pinned Semgrep registry rule was excluded because the upstream rule changed" });
     for (const hash of [...ADMITTED, observed]) expect(disclosure[0]!.evidence).toContain(hash);
     expect(disclosure[0]!.evidence).toContain("p/typescript, p/owasp-top-ten");
+    // #1398: the row may not vouch for the rest of the pass — a sibling family that failed on the
+    // same pass would make an unconditional "everything else ran" false.
+    expect(disclosure[0]!.evidence).not.toMatch(/every other[^.]*\bran\b/i);
+    expect(disclosure[0]!.evidence).toContain("not a statement that the rest of the Semgrep pass completed");
     expect(ran).not.toContain(SPECIAL);
     for (const index of CACHE_REGISTRY_PACKS.keys()) expect(ran).toContain(`fixture-unaffected-${index}`);
     expect(run.executionPlan?.families.map((family) => family.id)).not.toContain("registry-singleton-direct-response-write");
     expect(run.executionPlan?.families.filter((family) => family.sourceKind === "registry-pack" && ["p/typescript", "p/owasp-top-ten"].includes(family.sourceId)).every((family) => family.excludedRuleIds.includes(SPECIAL))).toBe(true);
+  });
+
+  // #1398: the admission measurement is committed code, not a scratchpad harness.
+  function registryWith(dir: string, special: Record<string, unknown>): string[] {
+    return CACHE_REGISTRY_PACKS.map((pack, index) => {
+      const path = join(dir, `${index}-${pack.replaceAll("/", "-")}.yml`);
+      writeFileSync(path, stringifyYaml({ rules: [{ id: `fixture-unaffected-${index}`, message: "fixture", severity: "WARNING", languages: ["typescript"], pattern: "$X" }, ...(index === 0 || index === 3 ? [special] : [])] }));
+      return path;
+    });
+  }
+
+  function measureWith(special: Record<string, unknown>, lineFor: (call: number) => number) {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-pin-admission-"));
+    const target = join(dir, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "a.ts"), "res.send(req.query.name);\n");
+    const calls: string[][] = [];
+    semgrepMock.handler = (argv) => {
+      calls.push(argv);
+      const path = join(argv.at(-1)!, "a.ts");
+      const line = lineFor(calls.length);
+      return JSON.stringify({
+        version: "1.173.0",
+        results: [{ check_id: SPECIAL, path, start: { line, col: 1 }, end: { line, col: 10 }, extra: { message: "direct response write", severity: "WARNING", metadata: { "semgrep.dev": { rule: { path: "fixture" } } } } }],
+        errors: [], skipped_rules: [], paths: { scanned: [path], skipped: [] },
+        time: { rules: [SPECIAL], fixpoint_timeouts: [] },
+      });
+    };
+    try {
+      return { measurement: measurePinnedRuleAdmission(registryWith(dir, special), target), calls };
+    } finally {
+      semgrepMock.handler = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("measures an UNADMITTED object through the production singleton: paired cold -j 1, metadata-free strict output", () => {
+    const mutated = { ...pinnedObject(), metadata: { ...(pinnedObject().metadata as Record<string, unknown>), "semgrep.dev": { rule: { path: "upstream/added" } } } };
+    const candidate = measureWith(mutated, () => 1);
+    expect(candidate.measurement).toMatchObject({ ruleId: SPECIAL, alreadyAdmitted: false, status: "paired-exact", resultCount: 1, scanned: 1, errors: 0, fixpointTimeoutRecords: 0 });
+    expect(candidate.calls).toHaveLength(2);
+    for (const argv of candidate.calls) expect(argv.slice(0, 4)).toEqual(["--x-ignore-semgrepignore-files", "--x-parmap", "-j", "1"]);
+    const baseline = measureWith(pinnedObject(), () => 1);
+    expect(baseline.measurement).toMatchObject({ alreadyAdmitted: true, status: "paired-exact", semanticSha256: ADMITTED[0] });
+    expect(pinnedRuleAdmissionVerdict(baseline.measurement, candidate.measurement)).toEqual({ admissible: true, reasons: [] });
+  });
+
+  it("CONTROL: a pair that disagrees, or an object whose output moved, is not admissible", () => {
+    const flaky = measureWith(pinnedObject(), (call) => call);
+    expect(flaky.measurement.status).toBe("paired-mismatch");
+    const moved = measureWith({ ...pinnedObject(), message: "rewritten" }, () => 2);
+    const baseline = measureWith(pinnedObject(), () => 1);
+    expect(pinnedRuleAdmissionVerdict(baseline.measurement, moved.measurement).reasons).toEqual([expect.stringMatching(/^strictResultsSha256: baseline [a-f0-9]{64} != candidate [a-f0-9]{64}$/)]);
+    expect(pinnedRuleAdmissionVerdict(baseline.measurement, flaky.measurement).admissible).toBe(false);
+  });
+
+  it("no planner returns families without their exclusions — the shape that would drop SEM-PIN-00 (#1398)", () => {
+    const source = readFileSync(new URL("./semgrep.ts", import.meta.url), "utf8");
+    expect(source).not.toMatch(/\)\s*:\s*OwnedSemgrepFamily\[\]\s*\{/);
+    expect(source).toMatch(/function planOwnedSemgrepFamilies\([\s\S]*?\): \{ families: OwnedSemgrepFamily\[\]; exclusions: SemgrepPinnedRuleExclusion\[\] \}/);
   });
 
   it("control: the admitted pinned object still runs in its paired singleton with no disclosure", async () => {

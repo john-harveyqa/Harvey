@@ -518,6 +518,74 @@ describe("Semgrep family cache and reassembly (#1869)", () => {
     expect(afterSidecarDeletion.execution?.taintCoverage).toBe("not-assessed");
   });
 
+  const rehashStoredAttempt = (attempt: Record<string, unknown>): void => {
+    const semantic = Object.fromEntries(Object.entries(attempt).filter(([key]) => !["status", "attempt", "semanticSha256"].includes(key)));
+    attempt.semanticSha256 = createHash("sha256").update(stableFixture(semantic)).digest("hex");
+  };
+
+  // #1368: the cache-reuse consumer. A stored success artifact is tampered, then EVERY hash it carries
+  // is rebuilt (attempt semanticSha256, artifact payloadDigest) so only schema/binding validation can
+  // reject it. Each must be refused before reuse, with the shared validator's own reason.
+  it.each([
+    ["empty timeout message", (row: Record<string, unknown>) => { row.message = ""; }, /timeout record is malformed/],
+    ["zero-line timeout span", (row: Record<string, unknown>) => { (row.location as { start: { line: number } }).start.line = 0; }, /timeout record is malformed/],
+    ["unknown timeout key", (row: Record<string, unknown>) => { row.unexpected = "unclassified evidence"; }, /timeout record is malformed/],
+  ] as const)("refuses a rehashed cached artifact with a malformed retained timeout row: %s", async (_label, mutate, reason) => {
+    const { root, families, options } = fixture();
+    const events: string[] = [];
+    const family = families[0]!;
+    const path = join(root, "src/route.ts");
+    const raw = { error_type: "Fixpoint timeout", severity: "warn", message: "Fixpoint timeout [rules: 1, first: auth]", location: { path, start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } } };
+    const cold = await executeSemgrepFamily(family, { ...options, pathRoot: root }, () => executed(family, { ...output("auth", path), time: { rules: ["auth"], fixpoint_timeouts: [raw] } }));
+    const artifactPath = join(options.dir, "semgrep-families", "auth", `${cold.key}.json`);
+    const artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
+    for (const attempt of artifact.execution.attempts) {
+      mutate(attempt.diagnosticCensus.fixpointTimeoutRecords[0]);
+      rehashStoredAttempt(attempt);
+    }
+    artifact.payloadDigest = createHash("sha256").update(stableFixture({ output: artifact.output, unitsExamined: artifact.unitsExamined, execution: artifact.execution })).digest("hex");
+    writeFileSync(artifactPath, JSON.stringify(artifact));
+    const fresh = await executeSemgrepFamily(family, { ...options, pathRoot: root, onEvent: (event) => events.push(event) }, () => executed(family, { ...output("auth", path), time: { rules: ["auth"], fixpoint_timeouts: [raw] } }));
+    expect(fresh.cache).toBe("miss");
+    expect(events.find((event) => event.startsWith("CACHE REJECT"))).toMatch(reason);
+  });
+
+  it.each([
+    ["timeout rows declared complete", "no-timeout-observed", true],
+    ["no timeout rows declared not-assessed", "not-assessed", false],
+  ] as const)("refuses a rehashed cached artifact whose coverage contradicts its timeout census: %s", async (_label, declared, keepRows) => {
+    const { root, families, options } = fixture();
+    const events: string[] = [];
+    const family = families[0]!;
+    const path = join(root, "src/route.ts");
+    const raw = { error_type: "Fixpoint timeout", severity: "warn", message: "Fixpoint timeout [rules: 1, first: auth]", location: { path, start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } } };
+    const time = keepRows ? { rules: ["auth"], fixpoint_timeouts: [raw] } : { rules: ["auth"], fixpoint_timeouts: [] };
+    const cold = await executeSemgrepFamily(family, { ...options, pathRoot: root }, () => executed(family, { ...output("auth", path), time }));
+    const artifactPath = join(options.dir, "semgrep-families", "auth", `${cold.key}.json`);
+    const artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
+    artifact.execution.taintCoverage = declared;
+    for (const attempt of artifact.execution.attempts) {
+      attempt.taintCoverage = declared;
+      rehashStoredAttempt(attempt);
+    }
+    artifact.payloadDigest = createHash("sha256").update(stableFixture({ output: artifact.output, unitsExamined: artifact.unitsExamined, execution: artifact.execution })).digest("hex");
+    writeFileSync(artifactPath, JSON.stringify(artifact));
+    const fresh = await executeSemgrepFamily(family, { ...options, pathRoot: root, onEvent: (event) => events.push(event) }, () => executed(family, { ...output("auth", path), time }));
+    expect(fresh.cache).toBe("miss");
+    expect(events.find((event) => event.startsWith("CACHE REJECT"))).toMatch(/timeout census differs from its declared taint coverage assessment/);
+  });
+
+  it("CONTROL: the untampered timeout-bearing artifact is still reused (valid partial evidence stays usable)", async () => {
+    const { root, families, options } = fixture();
+    const family = families[0]!;
+    const path = join(root, "src/route.ts");
+    const raw = { error_type: "Fixpoint timeout", severity: "warn", message: "Fixpoint timeout [rules: 1, first: auth]", location: { path, start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } } };
+    await executeSemgrepFamily(family, { ...options, pathRoot: root }, () => executed(family, { ...output("auth", path), time: { rules: ["auth"], fixpoint_timeouts: [raw] } }));
+    const warm = await executeSemgrepFamily(family, { ...options, pathRoot: root }, () => { throw new Error("must be a cache hit"); });
+    expect(warm.cache).toBe("hit");
+    expect(warm.execution?.taintCoverage).toBe("not-assessed");
+  });
+
   it("accepts both-nonempty raw timeout drift while retaining two distinct sidecars", async () => {
     const { root, families, options } = fixture();
     const family = families[0]!;

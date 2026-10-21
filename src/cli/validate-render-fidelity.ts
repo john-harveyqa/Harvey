@@ -15,7 +15,8 @@
 import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
 import { buildHtml } from "../../report-template/render.mjs";
-import { renderFidelityBreaches } from "../render-fidelity.js";
+import { renderFidelityBreaches, sarifNotAssessedCweBreaches } from "../render-fidelity.js";
+import { toSarif } from "../sarif.js";
 import type { FindingsDocument } from "../findings.js";
 
 const path = process.argv[2];
@@ -25,7 +26,9 @@ if (!path) {
 }
 
 const doc = JSON.parse(readFileSync(path, "utf8")) as FindingsDocument;
-const breaches = renderFidelityBreaches(doc, buildHtml(doc));
+// #1417: the SARIF venue gets the same not-assessed-CWE check as the report, from the same document.
+const sarif = toSarif(doc.findings, doc.coverage ? { coverage: doc.coverage } : { coverageAbsent: "validate-render-fidelity: the document carries no coverage ledger" }, { auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation, readiness: doc.readiness, readinessDiff: doc.readinessDiff });
+const breaches = [...renderFidelityBreaches(doc, buildHtml(doc)), ...sarifNotAssessedCweBreaches(doc, sarif)];
 
 console.log(`Render-seam fidelity (#1435) over ${path}: ${doc.findings.length} finding(s), ${doc.findings.filter((f) => f.confidence === "N/A").length} of them not-assessed rows, and ${doc.coverage?.length ?? 0} coverage-ledger row(s) (#1555).`);
 if (breaches.length === 0) {

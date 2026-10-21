@@ -223,6 +223,26 @@ export interface DependencyMetadataEvidence {
   }[];
 }
 
+/**
+ * refs #1412: the dependency advisory review queue (DEP-REVIEW-00) as structured data. The row's
+ * evidence is a ~36 KB prose projection of this; tooling and re-audit diffs read this instead.
+ * `functionDataCoverage` measures the reachability limit: only a group with recorded
+ * vulnerable-function data can ever reach "proven-reachable".
+ */
+export type DependencyReviewScopeState = "proven-reachable" | "proven-out-of-scope" | "unresolved";
+export interface DependencyReviewQueueEvidence {
+  schemaVersion: 1;
+  functionDataCoverage: { advisoryGroupsWithFunctionData: number; advisoryGroups: number; source: "harvey-curated-trigger-specs" };
+  groups: {
+    id: string;
+    aliases: string[];
+    packages: string[];
+    instances: { findingId: string; package: string; version: string; source: string; devOnly: boolean | "unknown" }[];
+    functionData: { source: "harvey-curated-trigger-specs"; symbols: string[]; trigger: string } | { source: "none" };
+    scopes: Record<"production" | "build" | "test", { state: DependencyReviewScopeState; reason: string; importers: string[]; missingEvidence?: string; test?: string }>;
+  }[];
+}
+
 /** Match consumer trimming and WHATWG's removal of URL tabs/newlines and edge C0 controls. */
 export function normalizeDependencyUrlInput(range: string): string {
   const value = range.replace(/[\t\r\n]/g, "").trim();
@@ -305,6 +325,7 @@ export interface Finding {
   fix: string;
   dependencyRangeEvidence?: DependencyRangeEvidence;
   dependencyMetadataEvidence?: DependencyMetadataEvidence;
+  dependencyReviewQueue?: DependencyReviewQueueEvidence;
   // #825: paid-tier applicable diff, surfaced under the prose `fix` in a filed ticket. Absent ⇒
   // prose-only (free tier, or no diff was produced/verified).
   suggestedFix?: SuggestedFix;
@@ -545,6 +566,52 @@ function validateDependencyRangeEvidence(value: unknown, at: string, errors: str
     else if (typeof edge.ownerVersion === "string" && redactDependencyRange(edge.ownerVersion) !== edge.ownerVersion) errors.push(`${path}.ownerVersion: URL credentials/query values must be redacted`);
     if (!["dependencies", "devDependencies", "optionalDependencies"].includes(edge.section as string)) errors.push(`${path}.section: unknown declaration section`);
     if (typeof edge.direct !== "boolean" || typeof edge.redacted !== "boolean") errors.push(`${path}: direct/redacted must be boolean`);
+  }
+}
+
+function validateDependencyReviewQueue(value: unknown, at: string, errors: string[]): void {
+  if (!isRecord(value)) { errors.push(`${at}: expected object`); return; }
+  if (value.schemaVersion !== 1) errors.push(`${at}.schemaVersion: expected 1`);
+  if (!Array.isArray(value.groups)) { errors.push(`${at}.groups: expected array`); return; }
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === "string" && item.length > 0);
+  const states = new Set<DependencyReviewScopeState>(["proven-reachable", "proven-out-of-scope", "unresolved"]);
+  const ids = new Set<string>();
+  let withFunctionData = 0;
+  value.groups.forEach((group: unknown, index: number) => {
+    const where = `${at}.groups[${index}]`;
+    if (!isRecord(group)) { errors.push(`${where}: expected object`); return; }
+    if (typeof group.id !== "string" || group.id.length === 0) errors.push(`${where}.id: expected non-empty string`);
+    else if (ids.has(group.id)) errors.push(`${where}.id: duplicate group id`);
+    else ids.add(group.id);
+    if (!strings(group.aliases) || group.aliases.length === 0 || (typeof group.id === "string" && !group.aliases.includes(group.id))) errors.push(`${where}.aliases: expected non-empty string array containing the group id`);
+    if (!strings(group.packages) || group.packages.length === 0) errors.push(`${where}.packages: expected non-empty string array`);
+    if (!Array.isArray(group.instances) || group.instances.length === 0) errors.push(`${where}.instances: expected non-empty array`);
+    else group.instances.forEach((instance: unknown, n: number) => {
+      if (!isRecord(instance) || ["findingId", "package", "version", "source"].some((key) => typeof instance[key] !== "string" || (instance[key] as string).length === 0)
+        || !(instance.devOnly === true || instance.devOnly === false || instance.devOnly === "unknown")) errors.push(`${where}.instances[${n}]: expected findingId/package/version/source strings and a devOnly verdict`);
+    });
+    const fn = group.functionData;
+    if (!isRecord(fn) || (fn.source !== "none" && !(fn.source === "harvey-curated-trigger-specs" && strings(fn.symbols) && fn.symbols.length > 0 && typeof fn.trigger === "string" && fn.trigger.length > 0))) errors.push(`${where}.functionData: expected {source:"none"} or curated symbols with a trigger`);
+    else if (fn.source !== "none") withFunctionData++;
+    if (!isRecord(group.scopes)) { errors.push(`${where}.scopes: expected object`); return; }
+    for (const scope of ["production", "build", "test"] as const) {
+      const verdict = group.scopes[scope];
+      const w = `${where}.scopes.${scope}`;
+      if (!isRecord(verdict)) { errors.push(`${w}: expected object`); continue; }
+      if (!states.has(verdict.state as DependencyReviewScopeState)) errors.push(`${w}.state: invalid state`);
+      if (typeof verdict.reason !== "string" || verdict.reason.length === 0) errors.push(`${w}.reason: expected non-empty string`);
+      if (!Array.isArray(verdict.importers) || !verdict.importers.every((path) => typeof path === "string")) errors.push(`${w}.importers: expected string array`);
+      // An unresolved verdict is only actionable with its missing evidence and its deciding test.
+      if (verdict.state === "unresolved" && (typeof verdict.missingEvidence !== "string" || !verdict.missingEvidence || typeof verdict.test !== "string" || !verdict.test)) errors.push(`${w}: unresolved verdict requires missingEvidence and test`);
+      // Proven-reachable is strict: it needs recorded vulnerable-function data, never an import alone.
+      if (verdict.state === "proven-reachable" && (!isRecord(fn) || fn.source === "none")) errors.push(`${w}.state: proven-reachable requires recorded vulnerable-function data`);
+      if (verdict.state === "proven-out-of-scope" && scope !== "production") errors.push(`${w}.state: proven-out-of-scope is a production-only verdict`);
+    }
+  });
+  const coverage = value.functionDataCoverage;
+  if (!isRecord(coverage) || coverage.source !== "harvey-curated-trigger-specs"
+    || coverage.advisoryGroups !== value.groups.length || coverage.advisoryGroupsWithFunctionData !== withFunctionData) {
+    errors.push(`${at}.functionDataCoverage: must count ${withFunctionData} of ${value.groups.length} group(s) with function data`);
   }
 }
 
@@ -846,6 +913,7 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     }
     if (f.dependencyRangeEvidence !== undefined) validateDependencyRangeEvidence(f.dependencyRangeEvidence, `${at}.dependencyRangeEvidence`, errors);
     if (f.dependencyMetadataEvidence !== undefined) validateDependencyMetadataEvidence(f.dependencyMetadataEvidence, `${at}.dependencyMetadataEvidence`, errors);
+    if (f.dependencyReviewQueue !== undefined) validateDependencyReviewQueue(f.dependencyReviewQueue, `${at}.dependencyReviewQueue`, errors);
     if (f.exploitabilityVerified !== undefined && typeof f.exploitabilityVerified !== "boolean") {
       errors.push(`${at}.exploitabilityVerified: expected boolean`);
     }

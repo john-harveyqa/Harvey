@@ -485,6 +485,40 @@ describe("content-addressed mechanical phase cache (#1864)", () => {
     expect(events.some((event) => event.includes("successful Semgrep semantic execution receipt is missing"))).toBe(true);
   });
 
+  // #1368: the replay consumer. The retained Semgrep execution receipt inside a phase artifact is
+  // tampered, its attempt hash and the artifact payload digest rebuilt, and the warm read must refuse
+  // it before reuse with the shared validator's reason — not a checksum mismatch.
+  it.each([
+    ["empty timeout message", { message: "" }, "no-timeout-observed", /timeout record is malformed/],
+    ["zero-line timeout span", { location: { path: "<SEMGREP_TARGET_ROOT>/a.ts", start: { line: 0, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } } }, "no-timeout-observed", /timeout record is malformed/],
+    ["unknown timeout key", { unexpected: "unclassified evidence" }, "no-timeout-observed", /timeout record is malformed/],
+    ["timeout rows declared complete", {}, "no-timeout-observed", /timeout census differs from its declared taint coverage assessment/],
+    ["no timeout rows declared not-assessed", null, "not-assessed", /timeout census differs from its declared taint coverage assessment/],
+  ] as const)("refuses a rehashed replay artifact: %s", async (_label, rowPatch, coverage, reason) => {
+    const events: string[] = [];
+    const cache = options({ onEvent: (message) => events.push(message) });
+    cache.semgrepFamilies = { dir: cache.dir, mode: cache.mode, targetRevision: cache.targetRevision, targetTree: cache.targetTree, implementation: "family-implementation", externalInputs: { runtime: "fixture" } };
+    const cold = await run("semgrep", cache);
+    const artifactPath = join(cache.dir, "semgrep", `${cold.key}.json`);
+    const artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
+    const family = artifact.evidence.semgrepExecution.families[0];
+    const attempt = family.attempts[0];
+    const row = { error_type: "Fixpoint timeout", severity: "warn", message: "Fixpoint timeout [rules: 1, first: fixture-rule]", location: { path: "<SEMGREP_TARGET_ROOT>/a.ts", start: { line: 1, col: 1, offset: 0 }, end: { line: 1, col: 2, offset: 1 } }, ...rowPatch };
+    attempt.diagnosticCensus.fixpointTimeoutRecords = rowPatch === null ? [] : [row];
+    attempt.diagnosticCensus.fixpointTimeoutPaths = rowPatch === null ? [] : [row.location.path];
+    attempt.taintCoverage = coverage;
+    family.taintCoverage = coverage;
+    const semantic = Object.fromEntries(Object.entries(attempt).filter(([key]) => !["status", "attempt", "semanticSha256"].includes(key)));
+    const stable = (value: unknown): string => Array.isArray(value) ? `[${value.map(stable).join(",")}]` : value && typeof value === "object" ? `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${stable(item)}`).join(",")}}` : JSON.stringify(value);
+    attempt.semanticSha256 = createHash("sha256").update(stable(semantic)).digest("hex");
+    artifact.payloadDigest = mechanicalPhasePayloadDigest({ findings: artifact.findings, scope: artifact.scope, evidence: artifact.evidence });
+    writeFileSync(artifactPath, JSON.stringify(artifact));
+    const replay = await run("semgrep", cache, "fresh-after-rejected-replay");
+    expect(replay.cache).toBe("miss");
+    expect(replay.findings[0]?.id).toBe("fresh-after-rejected-replay");
+    expect(events.some((event) => reason.test(event))).toBe(true);
+  });
+
   it("retains a partial Semgrep outcome for the client but never writes or reuses a phase artifact", async () => {
     const cache = options();
     cache.semgrepFamilies = { dir: cache.dir, mode: cache.mode, targetRevision: cache.targetRevision, targetTree: cache.targetTree, implementation: "family-implementation", externalInputs: { runtime: "fixture" } };

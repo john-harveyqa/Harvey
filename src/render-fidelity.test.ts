@@ -19,7 +19,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { esc, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
+import { esc, NOT_ASSESSED_CWE_LABEL, notApplicableSection, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
+import { prepareFindings } from "../report-template/dispositions.mjs";
+import { enrichFindingsCwe } from "./cwe-map.js";
+import { checkAuthConfig } from "./scan/supabase-config.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -33,11 +36,11 @@ import {
 import { osvUnavailableFinding } from "./scan/dependencies.js";
 import { truffleHogUnavailableFinding } from "./scan/secrets.js";
 import { checkUnreadSourceExtensions } from "./scan/ext-coverage.js";
-import { parseSemgrepFindings, semgrepUnavailableFinding } from "./scan/semgrep.js";
+import { parseSemgrepFindings, semgrepPinnedRuleExclusionFindings, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { toSarif } from "./sarif.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./scan/mechanical-dependency-registry.js";
-import { renderFidelityBreaches } from "./render-fidelity.js";
+import { renderFidelityBreaches, sarifNotAssessedCweBreaches } from "./render-fidelity.js";
 import type { RunContext } from "./audit-runner.js";
 import type { EngagementEnv, ModuleCoverage } from "./audit-coverage.js";
 import { validateFindings, type CoverageRow, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
@@ -293,6 +296,15 @@ function deliverable(): FindingsDocument {
     // costs the most — the row it replaces is a secret scan, so silence here reads as "no
     // credentials committed" rather than "the scan stopped after 116 of them".
     truffleHogUnavailableFinding("trufflehog run did not complete (killed by signal SIGKILL)"),
+    // #1398: the excluded-pinned-rule disclosure, from its real producer. Its evidence carries the
+    // admitted and observed hashes — the only way a client can tell which rule did not run.
+    ...semgrepPinnedRuleExclusionFindings([{
+      ruleId: "javascript.express.security.audit.xss.direct-response-write.direct-response-write",
+      family: "registry-singleton-direct-response-write",
+      packs: ["p/typescript", "p/owasp-top-ten"],
+      admittedSemanticSha256: ["2720a80865498f7a782b59d616a91789fee17aaa852102bc1430316a25c9f49f"],
+      observedSemanticSha256: "0".repeat(64),
+    }]),
     fixedFinding(),
     ...rolled,
   ];
@@ -599,7 +611,7 @@ describe("#1435 a finding's own words survive the render seam", () => {
   const html = buildHtml(doc);
 
   it("the fixture actually exercises all three places content can be lost", () => {
-    expect(doc.findings.filter((f) => f.confidence === "N/A").map((f) => f.id).sort()).toEqual(["DEP-OSV-00", "M1-EXT-00", "M10-ESCALATION-00", "SEC-TH-00", "SEM-00"]);
+    expect(doc.findings.filter((f) => f.confidence === "N/A").map((f) => f.id).sort()).toEqual(["DEP-OSV-00", "M1-EXT-00", "M10-ESCALATION-00", "SEC-TH-00", "SEM-00", "SEM-PIN-00"]);
     expect(doc.findings.some((f) => f.severity === "Info" && f.confidence !== "N/A")).toBe(true);
     expect(html).toMatch(/not individually rendered/);
   });
@@ -623,7 +635,7 @@ describe("#1435 a finding's own words survive the render seam", () => {
       html,
     );
     const breaches = renderFidelityBreaches(doc, broken);
-    expect(breaches.map((b) => b.id).sort()).toEqual(["DEP-OSV-00", "M1-EXT-00", "M10-ESCALATION-00", "SEC-TH-00", "SEM-00"]);
+    expect(breaches.map((b) => b.id).sort()).toEqual(["DEP-OSV-00", "M1-EXT-00", "M10-ESCALATION-00", "SEC-TH-00", "SEM-00", "SEM-PIN-00"]);
     expect(breaches.every((b) => b.kind === "reason-dropped")).toBe(true);
   });
 
@@ -1055,5 +1067,92 @@ describe("#1661 every CWE a rule declares reaches the assembled deliverable", ()
     const tags = sarif.runs[0]!.tool.driver.rules[0]!.properties.tags;
     expect(tags).not.toContain("external/cwe/cwe-1004");
     expect(tags).not.toContain(declaredCwe[2]);
+  });
+});
+
+// #1417 — operator ruling 2026-10-17, option (b): a not-assessed row KEEPS its CWE, rendered in a
+// form that does not read as an assessed weakness — in the report AND in SARIF, which a consumer reads
+// with no notion of Harvey's `confidence`. The rows come from their real producer (the auth-config
+// gate) through the real CWE enrichment run-audit applies and the real assembler. MEASURED
+// 2026-10-20: with every auth method confirmed off OR unconfirmed, 6 of the 8 auth rows are
+// confidence N/A and carry a CWE (SB-AUTH-AUTOCONFIRM, -HIBP, -OTP-EXPIRY-EMAIL, -OTP-EXPIRY-SMS,
+// SB-ADV-auth_leaked_password_protection, SB-ADV-auth_otp_long_expiry); the targets/calibration
+// dry-run has 31 N/A rows and none carries a CWE.
+describe("#1417 a not-assessed row's CWE is kept but cannot read as an assessment — report and SARIF", () => {
+  type SarifShape = { runs: Array<{ results: Array<{ ruleId: string; properties: Record<string, unknown> }>; tool: { driver: { rules: Array<{ id: string; properties: { tags: string[] } & Record<string, unknown> }> } } }> };
+  // Email off, phone on: SB-AUTH-OTP-EXPIRY-EMAIL is not assessed while -SMS, SAME taxonomy, is
+  // asserted — the case where a rule shared by taxonomy would lend the N/A row its machine CWE tag.
+  const findings = enrichFindingsCwe(checkAuthConfig(
+    { password_hibp_enabled: false, mailer_otp_exp: 86_400, sms_otp_exp: 86_400, external_email_enabled: false, external_phone_enabled: true },
+    { email: false, phone: true },
+  ));
+  const doc = assembleEngagementDocument(RECORDED, ENV, findings, META);
+  const html = buildHtml(doc);
+  const sarif = toSarif(doc.findings, { coverage: doc.coverage! }) as SarifShape;
+  const result = (id: string) => sarif.runs[0]!.results.find((r) => r.properties.harveyId === id)!;
+  const rule = (id: string) => sarif.runs[0]!.tool.driver.rules.find((r) => r.id === result(id).ruleId)!;
+
+  it("the fixture holds not-assessed rows with a CWE beside an asserted row of the same taxonomy", () => {
+    const na = doc.findings.filter((f) => f.confidence === "N/A" && f.cwe?.length).map((f) => f.id).sort();
+    expect(na).toEqual(["SB-AUTH-HIBP", "SB-AUTH-OTP-EXPIRY-EMAIL"]);
+    const sms = doc.findings.find((f) => f.id === "SB-AUTH-OTP-EXPIRY-SMS")!;
+    expect(sms.confidence).not.toBe("N/A");
+    expect(sms.taxonomy).toBe(doc.findings.find((f) => f.id === "SB-AUTH-OTP-EXPIRY-EMAIL")!.taxonomy);
+    expect(sms.cwe).toEqual(["CWE-613: Insufficient Session Expiration"]);
+  });
+
+  it("report: the CWE renders under the not-assessed label in the row's own region, never as CWE/OWASP", () => {
+    expect(renderFidelityBreaches(doc, html)).toEqual([]);
+    const naSection = html.slice(html.indexOf("Checked &amp; ruled out"));
+    const row = /<div class="na" id="[^"]*" data-finding-id="SB-AUTH-HIBP"[\s\S]*?<div class="na-cwe"[^>]*>([^<]*)<\/div><\/div>/.exec(naSection);
+    expect(row?.[1]).toBe(`${esc(NOT_ASSESSED_CWE_LABEL)}: CWE-521: Weak Password Requirements · ${esc("A07:2021 - Identification and Authentication Failures")}`);
+    // The asserted twin keeps the assessed form.
+    const smsCard = html.slice(html.indexOf('data-finding-id="SB-AUTH-OTP-EXPIRY-SMS"'));
+    expect(smsCard.slice(0, smsCard.indexOf("</article>"))).toContain("<b>CWE/OWASP</b> CWE-613: Insufficient Session Expiration");
+  });
+
+  it("SARIF: own rule, no external/cwe tag, identifiers kept under harveyNotAssessedCwe with harveyCweStatus", () => {
+    expect(sarifNotAssessedCweBreaches(doc, sarif)).toEqual([]);
+    expect(result("SB-AUTH-OTP-EXPIRY-EMAIL").ruleId).toBe("Auth config: long OTP expiry [not assessed]");
+    expect(result("SB-AUTH-OTP-EXPIRY-SMS").ruleId).toBe("Auth config: long OTP expiry");
+    expect(result("SB-AUTH-OTP-EXPIRY-EMAIL").properties).toMatchObject({ harveyCweStatus: "not-assessed", harveyNotAssessedCwe: ["CWE-613: Insufficient Session Expiration"], confidence: "N/A" });
+    expect(rule("SB-AUTH-OTP-EXPIRY-EMAIL").properties.tags).toEqual(expect.arrayContaining(["harvey/not-assessed", "harvey/not-assessed-cwe/cwe-613", "Not assessed — CWE-613: Insufficient Session Expiration"]));
+    expect(rule("SB-AUTH-OTP-EXPIRY-EMAIL").properties.tags.filter((tag) => tag.startsWith("external/cwe/") || tag.startsWith("CWE-"))).toEqual([]);
+    expect(rule("SB-AUTH-OTP-EXPIRY-SMS").properties.tags).toContain("external/cwe/cwe-613");
+    expect(result("SB-AUTH-OTP-EXPIRY-SMS").properties.harveyCweStatus).toBeUndefined();
+  });
+
+  it("CONTROL report: the assessed CWE/OWASP form on a not-assessed row goes red", () => {
+    const assessedForm = html.replaceAll(`${esc(NOT_ASSESSED_CWE_LABEL)}: `, "<b>CWE/OWASP</b> ");
+    expect(assessedForm).not.toBe(html);
+    const breaches = renderFidelityBreaches(doc, assessedForm).filter((b) => b.kind === "not-assessed-cwe-unmarked");
+    expect(breaches.map((b) => b.id).sort()).toEqual(["SB-AUTH-HIBP", "SB-AUTH-OTP-EXPIRY-EMAIL"]);
+  });
+
+  it("CONTROL SARIF: the pre-#1417 shape — shared taxonomy rule carrying external/cwe — goes red", () => {
+    const shared = JSON.parse(JSON.stringify(sarif)) as SarifShape;
+    for (const r of shared.runs[0]!.results) {
+      r.ruleId = r.ruleId.replace(" [not assessed]", "");
+      delete r.properties.harveyCweStatus;
+    }
+    const breaches = sarifNotAssessedCweBreaches(doc, shared);
+    expect(breaches.map((b) => b.id).sort()).toEqual(["SB-AUTH-HIBP", "SB-AUTH-OTP-EXPIRY-EMAIL"]);
+    expect(breaches.find((b) => b.id === "SB-AUTH-OTP-EXPIRY-EMAIL")!.detail).toContain('assessed-form tag "external/cwe/cwe-613"');
+  });
+
+  it("survives every branch of the note ?? evidence ?? \"Not applicable in context.\" fallback", () => {
+    const base = doc.findings.find((f) => f.id === "SB-AUTH-HIBP")!;
+    const rows = prepareFindings([
+      { ...base, id: "NA-NOTE", note: "hand-authored applicability note" },
+      { ...base, id: "NA-EVIDENCE", note: undefined },
+      { ...base, id: "NA-NEITHER", note: undefined, evidence: undefined as unknown as string },
+    ]);
+    const section = notApplicableSection(rows);
+    const line = `${esc(NOT_ASSESSED_CWE_LABEL)}: CWE-521: Weak Password Requirements`;
+    for (const [id, reason] of [["NA-NOTE", "hand-authored applicability note"], ["NA-EVIDENCE", esc(base.evidence)], ["NA-NEITHER", "Not applicable in context."]] as const) {
+      const row = section.slice(section.indexOf(`data-finding-id="${id}"`)).split('<div class="na" ')[0]!;
+      expect(row, id).toContain(reason);
+      expect(row, id).toContain(line);
+    }
   });
 });

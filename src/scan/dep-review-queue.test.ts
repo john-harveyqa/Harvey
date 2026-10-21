@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { readRecursiveSafe } from "../fs-walk.js";
 import { assembleEngagementDocument } from "../audit-report.js";
-import type { Finding, ReportMeta } from "../findings.js";
+import { validateFindings, type DependencyReviewQueueEvidence, type Finding, type ReportMeta } from "../findings.js";
 import { toSarif } from "../sarif.js";
 import { buildDependencyReviewQueue, devOnlyIdentities, sourceScope, type AdvisoryGroup } from "./dep-review-queue.js";
 import { checkKnownDependencyCVEs, parseOsvFindings, type OsvVulnerability } from "./dependencies.js";
@@ -286,5 +286,56 @@ describe("#1301: the queue reaches every export", () => {
     const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
     expect(document.findings.map((f) => f.id)).toContain("DEP-REVIEW-00");
     expect(buildHtml(document)).toContain("2 of 4 advisory group(s) unresolved in production");
+  });
+
+  // #1412: the queue as data, not only as a 36 KB sentence.
+  const exported = () => {
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: target(), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    return { findings, row: findings.find((f) => f.id === "DEP-REVIEW-00")! };
+  };
+
+  it("DEP-REVIEW-00 carries a structured per-advisory queue with ids, aliases, packages, verdicts, missing evidence and tests (#1412)", () => {
+    const { row } = exported();
+    const queueData = row.dependencyReviewQueue!;
+    expect(queueData.schemaVersion).toBe(1);
+    expect(queueData.groups.map((g) => g.id).sort()).toEqual(["CVE-2022-23540", "GHSA-5jgf-p345-68v8", "GHSA-jr5f-v2jv-69x6", "GHSA-vfj7-8cjw-p6xm"]);
+    const axios = queueData.groups.find((g) => g.aliases.includes("CVE-2025-27152"))!;
+    expect(axios).toMatchObject({ id: "GHSA-jr5f-v2jv-69x6", aliases: ["CVE-2025-27152", "GHSA-jr5f-v2jv-69x6"], packages: ["axios"], functionData: { source: "harvey-curated-trigger-specs" } });
+    expect(axios.scopes.production).toMatchObject({ state: "proven-reachable", importers: ["app/api/proxy/route.ts"] });
+    expect(axios.scopes.build).toMatchObject({ state: "unresolved", missingEvidence: expect.any(String), test: expect.any(String) });
+    const braces = queueData.groups.find((g) => g.id === "GHSA-vfj7-8cjw-p6xm")!;
+    expect(braces.functionData).toEqual({ source: "none" });
+    expect(braces.instances.map((i) => `${i.package}@${i.version}`).sort()).toEqual(["braces@2.3.2", "braces@3.0.3"]);
+    // Every unresolved verdict names what is missing and the test that would decide it.
+    for (const g of queueData.groups) for (const v of Object.values(g.scopes)) if (v.state === "unresolved") expect(v.missingEvidence && v.test).toBeTruthy();
+    // The reachability limit is measured and disclosed in the row's own words.
+    expect(queueData.functionDataCoverage).toEqual({ advisoryGroupsWithFunctionData: queueData.groups.filter((g) => g.functionData.source !== "none").length, advisoryGroups: 4, source: "harvey-curated-trigger-specs" });
+    expect(row.evidence).toContain(`Vulnerable-function data recorded for ${queueData.functionDataCoverage.advisoryGroupsWithFunctionData} of 4 advisory group(s)`);
+  });
+
+  it("the structured queue survives the findings JSON round trip and validation, and reaches SARIF properties (#1412)", () => {
+    const { findings, row } = exported();
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    const written = JSON.parse(JSON.stringify(document));
+    expect(validateFindings(written).errors ?? []).toEqual([]);
+    expect(written.findings.find((f: Finding) => f.id === "DEP-REVIEW-00").dependencyReviewQueue).toEqual(row.dependencyReviewQueue);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is read as plain JSON, the way a consumer would.
+    const sarif = toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }) as any;
+    const result = sarif.runs[0].results.find((r: { properties: { harveyId: string } }) => r.properties.harveyId === "DEP-REVIEW-00");
+    expect(result.properties.dependencyReviewQueue).toEqual(JSON.parse(JSON.stringify(row.dependencyReviewQueue)));
+  });
+
+  it("the schema rejects a queue that drops a deciding test, miscounts coverage, or proves reachability without function data (#1412)", () => {
+    const { row } = exported();
+    const broken = (mutate: (q: DependencyReviewQueueEvidence) => void): string[] => {
+      const q = structuredClone(row.dependencyReviewQueue!);
+      mutate(q);
+      return validateFindings({ meta, findings: [{ ...row, dependencyReviewQueue: q }] }).errors ?? [];
+    };
+    expect(validateFindings({ meta, findings: [row] }).errors ?? []).toEqual([]);
+    expect(broken((q) => { const v = q.groups.find((g) => g.scopes.build.state === "unresolved")!.scopes.build; delete v.test; })).toEqual([expect.stringMatching(/unresolved verdict requires missingEvidence and test/)]);
+    expect(broken((q) => { q.functionDataCoverage.advisoryGroupsWithFunctionData += 1; })).toEqual([expect.stringMatching(/functionDataCoverage: must count/)]);
+    expect(broken((q) => { const g = q.groups.find((x) => x.functionData.source === "none")!; g.scopes.production = { state: "proven-reachable", reason: "an import", importers: ["a.ts"] }; })).toEqual([expect.stringMatching(/proven-reachable requires recorded vulnerable-function data/)]);
+    expect(broken((q) => { q.groups[0]!.scopes.test = { state: "proven-out-of-scope", reason: "dev", importers: [] }; })).toEqual([expect.stringMatching(/production-only verdict/)]);
   });
 });

@@ -19,6 +19,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { tsImport } from "tsx/esm/api";
 import { chromium } from "playwright";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
@@ -847,7 +848,13 @@ function sevRank(f) {
 
 // #1099: guarded so `import { healthGauge, ... } from "./render.mjs"` (the test file) doesn't also
 // run the CLI (argv parsing, a real Chromium launch) as a side effect of importing the exports.
-const isMain = import.meta.url === `file://${process.argv[1]}`;
+// refs #1377: compare canonical filesystem paths, never `file://${argv[1]}` — import.meta.url is
+// percent-encoded and symlink-resolved, so a space, `#` or `%` in the checkout path made the CLI exit
+// 0 having written nothing.
+function canonicalPath(file) {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+}
+const isMain = Boolean(process.argv[1]) && canonicalPath(fileURLToPath(import.meta.url)) === canonicalPath(process.argv[1]);
 /** Rendering permits only its own Chromium process; remote assets and scripts cannot run. */
 export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {} } = {}) {
   const html = buildHtml(data, validationContext);
