@@ -20,7 +20,8 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // assessment routes and the aggregate calibration disclosure positive (#2033),
 // plus the scheduled venue times (#2002). The optional audit snapshot adds one
 // existing-adapter validation route; declaration reachability is not execution.
-const EXPECTED_INVENTORY_SHA = "3274a8f85b971975aa6ace0039722401f4c4bf551445d4e9b8f04d1b2359d7ec";
+// Both census owners read ONE pin: two hand-kept copies drifted apart (#1406).
+const EXPECTED_INVENTORY_SHA = (JSON.parse(readFileSync(new URL("./__fixtures__/effectiveness-delivery/inventory-digest.json", import.meta.url), "utf8")) as { sha256: string }).sha256;
 const CENSUS_SLICE_MS = 10_000;
 // Both input orders build and validate the complete source graph before emitting JSON.
 // Match the default census's finite 180s window (#2218), while preserving the
@@ -268,9 +269,11 @@ describe("awaited reversed detector-census integration", () => {
     const output = censusRun.stdout;
     const canonical = canonicalCensusOutput(censusRun);
     expect(output).toBe(`${canonical}\n`);
-    expect(createHash("sha256").update(output).digest("hex")).toBe(EXPECTED_INVENTORY_SHA);
+    // Bind the fixture before the pin check: a stale pin fails here alone instead of
+    // skipping every dependent control that needs the inventory (#1406).
     censusInventory = deepFreeze(JSON.parse(output) as EffectivenessInventory);
     validationWorker = new ValidationWorker(REPO_ROOT);
+    expect(createHash("sha256").update(output).digest("hex")).toBe(EXPECTED_INVENTORY_SHA);
   });
 
   it("routes both census owners once and requires their afterAll terminate-and-reap teardown", () => {

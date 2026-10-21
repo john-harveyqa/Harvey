@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -225,4 +225,77 @@ it("preserves older import lineage across a second rebundle without upgrading pi
   expect(third.retainedBuiltBundle?.imports?.map((row) => [row.manifestSha256, row.callerPinned])).toEqual([[first.loaded.retentionIntegrity.manifestSha256, false], [second.retentionIntegrity.manifestSha256, true]]);
   expect(third.receipts[0]!.generatedAt).toBe(owner.generatedAt);
   expect(third.retentionIntegrity.executionAuthenticity).toBe("not-established");
+});
+
+// #1374: a correction names the receipt it retires, so the original belongs to the correction's
+// history. The correction is OLDER here on purpose: if the original were imported without its
+// supersession being honoured, the newer original would wrongly become current.
+function correctionImports() {
+  const root = mkdtempSync(join(tmpdir(), "harvey-correction-import-")); roots.push(root);
+  const target = join(root, "target"); mkdirSync(target); writeFileSync(join(target, "source.ts"), "export const corrected = true;\n");
+  const binding = createAuditReplayBinding(target, {});
+  const start = Date.now() - 5000;
+  const scope: AuditEvidenceScope = { module: "M3", workspace: ".", tier: "source", surface: "ranked-files", wholeModule: false };
+  const unrelatedScope: AuditEvidenceScope = { module: "M4", workspace: ".", tier: "source", surface: "clones", wholeModule: false };
+  const pass = (name: string, at: number, passScope: AuditEvidenceScope, extra: Partial<AuditEvidenceInput> = {}): AuditEvidenceInput => {
+    const raw = join(root, `${name}.txt`); writeFileSync(raw, `${name} output`);
+    return { scope: passScope, generatedAt: new Date(at).toISOString(), producer: { name: `producer:${passScope.module}`, version: name }, rawArtifacts: [raw],
+      result: { kind: "examined", unitsExamined: 1, scope: "ranked files", detail: `${name} observation`, findings: [] }, ...extra };
+  };
+  const original = pass("original", start + 1000, scope);
+  const correction = pass("correction", start, scope, { supersedes: [{ producer: original.producer.name, generatedAt: original.generatedAt }] });
+  const unrelated = pass("unrelated", start + 2000, unrelatedScope);
+  const bundle = join(root, "source-bundle");
+  writeAuditReplayBundle(bundle, { binding, scopes: [scope, unrelatedScope], passes: [original, correction, unrelated] });
+  const loaded = readAuditReplayBundle(bundle, target);
+  const receipt = (version: string) => loaded.receipts.find((row) => row.producer.version === version)!;
+  const recipe = (name: string, versions: readonly string[], scopes: AuditEvidenceScope[]) => {
+    const path = join(root, `${name}.json`);
+    writeFileSync(path, JSON.stringify({ target, expectedRevision: binding.target.revision, effectiveConfig: binding.effectiveConfig, scopes, passes: versions.map((version) => ({ bundle, receiptId: receipt(version).id })) }));
+    return path;
+  };
+  return { root, target, binding, scope, unrelatedScope, correction, receipt, recipe };
+}
+
+it("imports the superseded original with a correction-only selection and reopens with the correction current (#1374)", async () => {
+  const f = correctionImports();
+  const original = f.receipt("original"), correction = f.receipt("correction");
+  for (const [name, versions] of [["correction-only", ["correction"]], ["both-selected", ["original", "correction"]]] as const) {
+    const out = join(f.root, name);
+    await bundleAuditEvidenceRecipe(f.recipe(name, versions, [f.scope]), out);
+    const replay = await replayAuditBundle(out, f.target);
+    expect(replay.evidence.current.map((row) => row.id)).toEqual([correction.id]);
+    expect(replay.evidence.history.map((row) => [row.receipt.id, row.supersededBy, row.reason])).toEqual([[original.id, correction.id, "Explicit correction for exactly the same module/workspace/tier/surface"]]);
+    const reopened = readAuditReplayBundle(out, f.target);
+    expect(reopened.receipts.map((row) => [row.id, row.generatedAt, row.producer.version]).sort()).toEqual([
+      [correction.id, correction.generatedAt, "correction"], [original.id, original.generatedAt, "original"]].sort());
+  }
+});
+
+it("imports only the selected unrelated receipt and none of another scope's correction history (#1374)", async () => {
+  const f = correctionImports();
+  const out = join(f.root, "unrelated-only");
+  await bundleAuditEvidenceRecipe(f.recipe("unrelated-only", ["unrelated"], [f.unrelatedScope]), out);
+  const replay = await replayAuditBundle(out, f.target);
+  expect(replay.evidence.current.map((row) => row.id)).toEqual([f.receipt("unrelated").id]);
+  expect(replay.evidence.history).toEqual([]);
+  expect(readAuditReplayBundle(out, f.target).receipts.map((row) => row.producer.version)).toEqual(["unrelated"]);
+});
+
+it("refuses a dangling supersession before writing any bundle (#1374)", () => {
+  const f = correctionImports();
+  const out = join(f.root, "dangling");
+  expect(() => writeAuditReplayBundle(out, { binding: f.binding, scopes: [f.scope], passes: [f.correction] })).toThrow(/Supersession must name exactly one receipt/);
+  expect(existsSync(out)).toBe(false);
+});
+
+it("still refuses ambiguous simultaneous and cyclic receipts in the shared selection (#1374)", () => {
+  const f = correctionImports();
+  const plain: AuditEvidenceInput = { ...f.correction, supersedes: undefined };
+  const twin = { ...plain, producer: { name: "producer:other", version: "twin" } };
+  expect(() => writeAuditReplayBundle(join(f.root, "ambiguous"), { binding: f.binding, scopes: [f.scope], passes: [plain, twin] })).toThrow(/Ambiguous simultaneous receipts/);
+  const later = { ...plain, generatedAt: new Date(Date.parse(plain.generatedAt) + 1).toISOString() };
+  const cycle = [{ ...plain, supersedes: [{ producer: later.producer.name, generatedAt: later.generatedAt }] }, { ...later, supersedes: [{ producer: plain.producer.name, generatedAt: plain.generatedAt }] }];
+  expect(() => writeAuditReplayBundle(join(f.root, "cyclic"), { binding: f.binding, scopes: [f.scope], passes: cycle })).toThrow(/Cyclic evidence supersession/);
+  expect(existsSync(join(f.root, "ambiguous")) || existsSync(join(f.root, "cyclic"))).toBe(false);
 });

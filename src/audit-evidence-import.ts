@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AUDIT_MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
-import { createAuditReplayBinding, readAuditReplayBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope, type AuditReplayBuiltBundleInputV1, type AuditReplayReadinessInput, type OriginalBundleProvenanceV1 } from "./audit-replay.js";
+import { createAuditReplayBinding, readAuditReplayBundle, supersededHistory, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope, type AuditReplayBuiltBundleInputV1, type AuditReplayReadinessInput, type OriginalBundleProvenanceV1 } from "./audit-replay.js";
 import { type Examined } from "./audit-runner.js";
 import type { FindingsDocument } from "./findings.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
@@ -26,7 +26,7 @@ export async function bundleAuditEvidenceRecipe(recipePath: string, out: string)
   let readiness: AuditReplayReadinessInput | undefined;
   const imports: OriginalBundleProvenanceV1[] = [];
   const origins = new Map<string, OriginalBundleProvenanceV1>();
-  for (const selection of recipe.passes) {
+  const selected = recipe.passes.map((selection) => {
     if (!selection.bundle || !selection.receiptId) throw new Error("Evidence recipes require an original bound bundle and receiptId for every pass; raw result files cannot establish original execution provenance. Use explicit legacy import for unbound historical evidence.");
     const source = from(selection.bundle);
     // This validates the ORIGINAL tree, engine, configuration, timestamp, scope and raw hashes
@@ -35,6 +35,14 @@ export async function bundleAuditEvidenceRecipe(recipePath: string, out: string)
       ...(selection.expectedManifestSha256 === undefined ? {} : { expectedManifestSha256: selection.expectedManifestSha256 }) });
     const receipt = replay.receipts.find((row) => row.id === selection.receiptId);
     if (!receipt) throw new Error(`Original bound receipt not found: ${selection.receiptId}`);
+    return { source, replay, receipt };
+  });
+  // A selected correction carries the original receipts it retires, unchanged, so the new bundle
+  // reopens with the same current selection and supersession history (#1374).
+  const history = selected.flatMap(({ source, replay, receipt }) => supersededHistory(receipt, replay.receipts).map((row) => ({ source, replay, receipt: row })));
+  const importedIds = new Set(selected.map(({ receipt }) => receipt.id));
+  for (const row of history) if (!importedIds.has(row.receipt.id)) { importedIds.add(row.receipt.id); selected.push(row); }
+  for (const { source, replay, receipt } of selected) {
     if (replay.builtBundleOwnership?.ownerReceiptIds.includes(receipt.id)) {
       const retained = replay.retainedBuiltBundle;
       const member = replay.manifest.builtBundle;
