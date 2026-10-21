@@ -82,7 +82,13 @@ export const m8Entries: CorpusEntry[] = [
     id: "M8-P-VACUOUS-STRYKER",
     kind: "positive",
     cls: "Vacuous test (executes code via real Stryker coverage, kills zero mutants)",
-    location: "vacuous.ts",
+    // #1167: the location is the TEST file, because that is where vacuousTestFindings locates the
+    // finding (the defect is the test, not the source it exercises). The row used to say
+    // `vacuous.ts`, which no M8-06 finding's location contains, so it could never be caught —
+    // MEASURED 2026-10-20 by scoring the recorded capture through buildCoverageMatrix
+    // (src/scan/module-corpora.ts#scoreM8CaptureCorpus); the #1100 test asserted the finding
+    // directly and never consulted this row.
+    location: "vacuous.smoke.test.ts",
     match: ["kills zero mutants"],
     expectedTier: "high",
     note: "test-quality/vacuous.ts, covered only by vacuous.smoke.test.ts, which calls gradeScore(85) then asserts expect(true).toBe(true) — never inspecting the return value. Live Stryker 9.6.1 run (its own stryker.vacuous.config.json, kept separate from the discount.ts/authz.ts pair's config so that recorded result stays reproducible): 0/12 mutants Killed (0.0% mutation score) — the covering test appears in coveredBy for all 10 Survived mutants but in killedBy for none of them. vacuousTestFiles/vacuousTestFindings (src/mutation-scan.ts) flags vacuous.smoke.test.ts and emits an M8-06 finding.",

@@ -649,6 +649,16 @@ function discoverSourceVenueEvidence(root: string, scoredGates: readonly ScoredG
   return evidence;
 }
 
+/**
+ * The production producer population WITHOUT the route-graph discovery that binds venues — the
+ * same list `buildEffectivenessInventory` normalizes, exposed for consumers that need the
+ * module/tier denominator inside `pnpm verify` (the full inventory builds a TypeScript route graph
+ * and is heavy-suite only). One list, two depths: nothing here may re-enumerate detectors.
+ */
+export function effectivenessProducerBindings(root = REPO_ROOT): readonly ProductionProducerBinding[] {
+  return producerPopulation(root, AUDIT_RUNNERS, MECHANICAL_REGISTRY, MECHANICAL_DETECTORS, CALIBRATION_PLANTS, REGISTRY_PACKS, {}).bindings;
+}
+
 export function buildEffectivenessInventory(inputs: RegistryInputs = {}): EffectivenessInventory {
   const root = inputs.root ?? REPO_ROOT;
   const auditRunners = inputs.auditRunners ?? AUDIT_RUNNERS;

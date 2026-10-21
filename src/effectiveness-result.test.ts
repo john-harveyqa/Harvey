@@ -1,0 +1,318 @@
+// #1167 — the effectiveness result's `pnpm verify` gate, and the proof that each ratchet can fail.
+//
+// Every scored row here is recomputed from the committed artifact and the live detectors on every
+// run, so this file IS the cadence the result's provenance names. The controls below exercise the
+// failing direction of each ratchet by darkening, planting, dropping, and faking — against the same
+// implementation the clean run uses, so a ratchet softened in production turns a control red.
+
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { AUDIT_MODULES } from "./audit-coverage.js";
+import { effectivenessProducerBindings } from "./effectiveness-registry.js";
+import { PRODUCER_TIERS } from "./effectiveness-schema.js";
+import {
+  buildEffectivenessResult,
+  liveVenueOnlyReason,
+  serializeEffectivenessResult,
+  validateEffectivenessResult,
+  type EffectivenessResult,
+  type NotAssessedObservation,
+  type ScoredObservation,
+} from "./effectiveness-result.js";
+import type { Finding } from "./findings.js";
+import { CORPUS, mechanicalCorpus, type CorpusEntry } from "./scan/calibration.js";
+import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
+
+const NOW = new Date("2026-10-20T12:00:00Z");
+// The bindings are the slow half (≈0.5 s); build them once and hand them to every control.
+const bindings = effectivenessProducerBindings();
+const committed = committedScanFindings();
+const clean = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW });
+
+const scored = (r: EffectivenessResult, id: string): ScoredObservation => {
+  const o = r.observations.find((x) => x.id === id);
+  if (!o || o.state !== "scored") throw new Error(`${id} is not a scored observation (${o?.state ?? "absent"})`);
+  return o;
+};
+const notAssessed = (r: EffectivenessResult, id: string): NotAssessedObservation => {
+  const o = r.observations.find((x) => x.id === id);
+  if (!o || o.state !== "not-assessed") throw new Error(`${id} is not a not-assessed observation (${o?.state ?? "absent"})`);
+  return o;
+};
+
+describe("effectiveness result — the clean build (#1167)", () => {
+  it("is clean on the committed tree, and says so through the same validator the controls use", () => {
+    expect(clean.problems, clean.problems.join("\n")).toEqual([]);
+    expect(clean.ok).toBe(true);
+    expect(validateEffectivenessResult(clean, { bindings })).toEqual([]);
+  });
+
+  it("covers every module × tier cell exactly once, and every populated cell carries a real disposition", () => {
+    expect(clean.cells).toHaveLength(AUDIT_MODULES.length * PRODUCER_TIERS.length);
+    for (const cell of clean.cells) {
+      if (cell.producers > 0) expect(cell.state, `${cell.module}/${cell.tier}`).not.toBe("not-applicable");
+      else expect(cell.observationIds.length, `${cell.module}/${cell.tier} has no producer`).toBeGreaterThan(0);
+    }
+    for (const module of AUDIT_MODULES) {
+      expect(clean.observations.some((o) => o.module === module && o.state !== "not-applicable"), module).toBe(true);
+    }
+  });
+
+  it("scores all ten modules through a paired population somewhere, never through a fixture count (#1118)", () => {
+    const scoredModules = new Set(clean.observations.filter((o) => o.state === "scored").map((o) => o.module));
+    // M2 is the one module whose findings exist only against a running stack; its row is a
+    // disclosed parity exemption with substitute gates, never a number.
+    expect([...scoredModules].sort()).toEqual(AUDIT_MODULES.filter((m) => m !== "M2").sort());
+    const m2 = notAssessed(clean, "M2/dynamic/parity-exemption");
+    expect(m2.reason.kind).toBe("empirical");
+    expect(m2.substituteGates.length).toBeGreaterThan(0);
+    for (const o of clean.observations) {
+      if (o.state !== "scored") continue;
+      expect(o.population.positives + o.population.negatives, o.id).toBeGreaterThan(0);
+      expect(o.confusion.tp + o.confusion.fn, o.id).toBe(o.population.positives);
+      expect(o.confusion.fp + o.confusion.tn, o.id).toBe(o.population.negatives);
+      expect(o.provenance.inputs.length, `${o.id} names its inputs`).toBeGreaterThan(0);
+      for (const input of o.provenance.inputs) expect(input.sha256).toMatch(/^[0-9a-f]{64}$/);
+    }
+  });
+
+  it("keeps the M1 offline artifact row honest about what the artifact cannot reach", () => {
+    const m1 = scored(clean, "M1/free/mechanical-corpus-committed-artifact");
+    const deferred = mechanicalCorpus(CORPUS).filter((e) => liveVenueOnlyReason(e) !== undefined);
+    expect(deferred.length).toBeGreaterThan(0);
+    // Every deferred row is a secondary manifest or the network lookup — nothing else may hide there.
+    for (const e of deferred) expect(/^fixtures\/[^/]+\/package\.json$/.test(e.location) || e.manifest?.startsWith("fixtures/") || e.match?.some((k) => /slopsquat/i.test(k)), e.id).toBe(true);
+    const m1Rows = new Set(m1.rows.map((r) => r.id));
+    for (const e of deferred) expect(m1Rows.has(e.id), `${e.id} must not be scored offline`).toBe(false);
+    const venue = clean.observations.find((o) => o.id === "M1/free/mechanical-corpus-live-venue-only");
+    expect(venue?.state).toBe("scored-by-venue");
+    if (venue?.state === "scored-by-venue") expect([...venue.rowIds].sort()).toEqual(deferred.map((e) => e.id).sort());
+    expect(m1.population.liveNotScored).toBeGreaterThan(0);
+    expect(m1.confusion.fn).toBe(0);
+    expect(m1.confusion.fp).toBe(0);
+  });
+
+  it("keeps tiers apart: no observation pools rows from two tiers, and connected/paid rows carry their own reasons", () => {
+    const connected = notAssessed(clean, "M1/connected/live-tier-corpus");
+    expect(connected.population.positives).toBeGreaterThan(0);
+    expect(connected.reason.falsifier).toContain("validate-connected");
+    const paid = notAssessed(clean, "M1/paid/semantic-recorded-pass");
+    expect(paid.population.positives).toBeGreaterThan(0);
+    expect(paid.reason.claim).toContain("validate-semantic");
+    const m1Free = scored(clean, "M1/free/mechanical-corpus-committed-artifact");
+    for (const id of connected.rowIds) expect(m1Free.rows.find((r) => r.id === id)?.notScored, `${id} is listed but not scored in the free row`).toBe(true);
+  });
+
+  it("discloses the answer-key rows that have no venue at all, with a re-testable reason", () => {
+    const knip = notAssessed(clean, "M5/free/knip-corpus-rows");
+    expect(knip.rowIds).toEqual(expect.arrayContaining(["M5-P-DEAD-EXPORT", "M5-P-DEAD-FILE"]));
+    expect(knip.reason.kind).toBe("empirical");
+    expect(knip.reason.provenance).toMatch(/^MEASURED \d{4}-\d{2}-\d{2}/);
+    expect(knip.reason.falsifier).toContain("exit 127");
+  });
+
+  it("reads every one-sided row only through a structured unpaired reason, and records how each scored row was checked for masking (criterion 3)", () => {
+    for (const id of ["M1/free/module-tagged-rows-committed-artifact", "M6/free/source-coverage-disclosure-committed-artifact", "M7/free/m7-owasp-blocking-loop"]) {
+      const o = scored(clean, id);
+      expect(o.population.negatives, id).toBe(0);
+      expect(o.pairing.unpaired?.kind, id).toBe("structural");
+      expect(o.pairing.unpaired?.side, id).toBe("negatives");
+      expect(o.pairing.unpaired?.provenance, id).toMatch(/^MEASURED \d{4}-\d{2}-\d{2}/);
+      expect(o.pairing.unpaired?.falsifier, id).toContain("exit 127");
+    }
+    for (const o of clean.observations) {
+      if (o.state !== "scored") continue;
+      if (o.population.positives > 0 && o.population.negatives > 0) expect(o.pairing.unpaired, o.id).toBeUndefined();
+      if (o.pairing.masking.state === "checked") expect(o.pairing.masking.positivesExamined, o.id).toBe(o.population.positives);
+      else expect(o.pairing.masking.reason.length, o.id).toBeGreaterThan(40);
+    }
+    // The rows whose scorer hands back its findings are checked; the per-fixture scorers say why not.
+    expect(clean.observations.filter((o) => o.state === "scored" && o.pairing.masking.state === "checked").map((o) => o.id).sort()).toEqual([
+      "M1/free/mechanical-corpus-committed-artifact", "M1/free/module-tagged-rows-committed-artifact", "M3/free/m3-boolean-facts", "M4/free/m4-diverged-clones",
+      "M5/free/static-detectors-committed-artifact", "M6/free/source-coverage-disclosure-committed-artifact", "M7/free/m7-owasp-blocking-loop",
+      "M8/connected/m8-stryker-captures", "M8/free/vacuous-assertion-committed-artifact", "M9/free/app-router-corpus", "M10/free/m10-column-classifier",
+    ].sort());
+  });
+
+  it("serializes deterministically for the same inputs", () => {
+    const again = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW });
+    expect(createHash("sha256").update(serializeEffectivenessResult(again)).digest("hex")).toBe(createHash("sha256").update(serializeEffectivenessResult(clean)).digest("hex"));
+  });
+});
+
+describe("effectiveness result — every ratchet has a failing direction", () => {
+  it("fails on a dark positive: drop every artifact finding that scores a caught M1 row", () => {
+    const victim = scored(clean, "M1/free/mechanical-corpus-committed-artifact").rows.find((r) => r.kind === "positive" && r.pass && !r.notScored && r.expectedTier !== "none")!;
+    const entry = CORPUS.find((e) => e.id === victim.id)!;
+    const darkened = committed.filter((f) => !f.location.toLowerCase().includes(entry.location.toLowerCase()));
+    const result = buildEffectivenessResult({ bindings, committedFindings: darkened, now: NOW });
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.includes("dark positive") && p.includes(victim.id)), result.problems.join("\n")).toBe(true);
+  });
+
+  it("fails on a newly noisy benign twin: plant a free-count finding on an M1 negative", () => {
+    const negative = scored(clean, "M1/free/mechanical-corpus-committed-artifact").rows.find((r) => r.kind === "negative" && r.pass)!;
+    const entry = CORPUS.find((e) => e.id === negative.id)!;
+    const planted: Finding = {
+      id: "CONTROL-1167",
+      status: "Open",
+      category: "Security",
+      title: "planted free-count hit (negative control)",
+      severity: "High",
+      confidence: "Confirmed",
+      precisionTier: "high",
+      taxonomy: `control.1167.${(entry.match ?? ["x"])[0]}`,
+      location: `${entry.location}:1`,
+      evidence: `synthetic — ${(entry.match ?? []).join(" ")}`,
+      impact: "n/a",
+      fix: "n/a",
+      value: 1,
+      ease: 1,
+      safety: 1,
+    };
+    const result = buildEffectivenessResult({ bindings, committedFindings: [...committed, planted], now: NOW });
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.includes("noisy benign twin") && p.includes(negative.id)), result.problems.join("\n")).toBe(true);
+  });
+
+  it("fails when a deferred row is quietly caught offline (a decayed deferral)", () => {
+    const deferred = mechanicalCorpus(CORPUS).find((e) => e.kind === "positive" && liveVenueOnlyReason(e) !== undefined)!;
+    const fake: Finding = {
+      id: "CONTROL-1167-DEFERRED",
+      status: "Open",
+      category: "Security",
+      title: `planted ${(deferred.match ?? []).join(" ")}`,
+      severity: "High",
+      confidence: "Confirmed",
+      precisionTier: "high",
+      taxonomy: "control.1167.deferred",
+      // Dependency findings locate as "<manifest> (<pkg>)" and a manifest-pinned row matches only that shape (#253).
+      location: deferred.manifest ? `${deferred.manifest} (control)` : deferred.location,
+      evidence: `synthetic — ${(deferred.match ?? []).join(" ")}`,
+      impact: "n/a",
+      fix: "n/a",
+      value: 1,
+      ease: 1,
+      safety: 1,
+    };
+    const result = buildEffectivenessResult({ bindings, committedFindings: [...committed, fake], now: NOW });
+    expect(result.problems.some((p) => p.includes("stale deferral") && p.includes(deferred.id)), result.problems.join("\n")).toBe(true);
+  });
+
+  it("fails on a missing tier: a populated cell whose observation was dropped", () => {
+    const victim = clean.cells.find((c) => c.producers > 0 && c.observationIds.length === 1)!;
+    const dropped: EffectivenessResult = {
+      ...clean,
+      observations: clean.observations.filter((o) => !victim.observationIds.includes(o.id)),
+      cells: clean.cells.map((c) => (c === victim ? { ...c, observationIds: [], state: "not-applicable" } : c)),
+    };
+    const problems = validateEffectivenessResult(dropped, { bindings });
+    expect(problems.some((p) => p.startsWith(`${victim.module}/${victim.tier}:`) && p.includes("no observation")), problems.join("\n")).toBe(true);
+  });
+
+  it("fails on a dropped cell and on a producer count that no longer matches the live bindings", () => {
+    const [first, ...rest] = clean.cells;
+    const missing = validateEffectivenessResult({ ...clean, cells: rest }, { bindings });
+    expect(missing.some((p) => p.includes(`${first!.module}/${first!.tier}: cell is missing`))).toBe(true);
+    const drifted = validateEffectivenessResult({ ...clean, cells: [{ ...first!, producerIds: [], producers: 0 }, ...rest] }, { bindings });
+    expect(drifted.some((p) => p.includes("do not match the live producer bindings"))).toBe(true);
+  });
+
+  it("fails on a stale substitute: a not-assessed row whose rows a scored observation now covers", () => {
+    const connected = notAssessed(clean, "M1/connected/live-tier-corpus");
+    const m1 = scored(clean, "M1/free/mechanical-corpus-committed-artifact");
+    const promoted: EffectivenessResult = {
+      ...clean,
+      observations: clean.observations.map((o) => (o.id === m1.id ? { ...m1, rows: m1.rows.map((r) => (connected.rowIds.includes(r.id) ? { id: r.id, kind: r.kind, pass: true, detail: "faked as scored" } : r)) } : o)),
+    };
+    const problems = validateEffectivenessResult(promoted, { bindings });
+    expect(problems.some((p) => p.startsWith(`${connected.id}: stale`)), problems.join("\n")).toBe(true);
+  });
+
+  it("fails on a vanished venue and on a not-assessed reason that lost its falsifier", () => {
+    const venue = clean.observations.find((o) => o.state === "scored-by-venue")!;
+    const gone = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === venue.id && o.state === "scored-by-venue" ? { ...o, venue: { ...o.venue, invokes: "src/does-not-exist.test.ts" } } : o)) }, { bindings });
+    expect(gone.some((p) => p.includes("does not exist in this checkout"))).toBe(true);
+    const knip = notAssessed(clean, "M5/free/knip-corpus-rows");
+    const unfalsifiable = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === knip.id ? { ...knip, reason: { kind: "empirical", claim: knip.reason.claim, provenance: knip.reason.provenance } } : o)) }, { bindings });
+    expect(unfalsifiable.some((p) => p.startsWith(`${knip.id}:`) && p.includes("FALSIFIER"))).toBe(true);
+  });
+
+  it("fails when an answer-key row has no home and when a row is scored twice", () => {
+    const m3 = scored(clean, "M3/free/m3-boolean-facts");
+    const orphaned = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === m3.id ? { ...m3, rows: m3.rows.slice(1) } : o)) }, { bindings });
+    expect(orphaned.some((p) => p.includes("appear in no observation") && p.includes(m3.rows[0]!.id))).toBe(true);
+    const m10 = scored(clean, "M10/free/m10-column-classifier");
+    const pooled = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === m10.id ? { ...m10, rows: [...m10.rows, m3.rows[0]!] } : o)) }, { bindings });
+    expect(pooled.some((p) => p.includes(m3.rows[0]!.id) && p.includes("counts twice"))).toBe(true);
+  });
+
+  it("fails when every benign twin of a module is removed, and when every positive is (criterion 3)", () => {
+    const noTwins = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW, corpus: CORPUS.filter((e) => !(e.module === "M3" && e.kind === "negative")) });
+    expect(noTwins.ok).toBe(false);
+    expect(noTwins.problems.some((p) => p.startsWith("M3/free/m3-boolean-facts:") && p.includes("no benign twin")), noTwins.problems.join("\n")).toBe(true);
+    const noPositives = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW, corpus: CORPUS.filter((e) => !(e.module === "M3" && e.kind === "positive")) });
+    expect(noPositives.problems.some((p) => p.startsWith("M3/free/m3-boolean-facts:") && p.includes("no positive")), noPositives.problems.join("\n")).toBe(true);
+    // The rule reaches the hand-built heuristic rows through the validator, not through observe().
+    const heur = scored(clean, "M7/free/heuristic-corpus");
+    const oneSided = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === heur.id ? { ...heur, population: { ...heur.population, negatives: 0 }, confusion: { ...heur.confusion, fp: 0, tn: 0 }, rows: heur.rows.filter((r) => r.kind === "positive") } : o)) }, { bindings });
+    expect(oneSided.some((p) => p.startsWith(`${heur.id}:`) && p.includes("no benign twin")), oneSided.join("\n")).toBe(true);
+    // A one-sided row stands only with its reason, and a reason on a paired row is a decayed claim.
+    const m1 = scored(clean, "M1/free/module-tagged-rows-committed-artifact");
+    const lost = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === m1.id ? { ...m1, pairing: { masking: m1.pairing.masking } } : o)) }, { bindings });
+    expect(lost.some((p) => p.startsWith(`${m1.id}:`) && p.includes("no benign twin")), lost.join("\n")).toBe(true);
+    const unfalsifiable = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === m1.id ? { ...m1, pairing: { ...m1.pairing, unpaired: { kind: "structural", claim: m1.pairing.unpaired!.claim, provenance: m1.pairing.unpaired!.provenance, side: "negatives" } } } : o)) }, { bindings });
+    expect(unfalsifiable.some((p) => p.startsWith(`${m1.id}: unpaired reason`) && p.includes("retire")), unfalsifiable.join("\n")).toBe(true);
+    const m3 = scored(clean, "M3/free/m3-boolean-facts");
+    const spurious = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === m3.id ? { ...m3, pairing: { ...m3.pairing, unpaired: m1.pairing.unpaired } } : o)) }, { bindings });
+    expect(spurious.some((p) => p.startsWith(`${m3.id}:`) && p.includes("retire the reason")), spurious.join("\n")).toBe(true);
+    // A reason written for the missing twins is not evidence about missing positives.
+    const wrongSide = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === m1.id ? { ...m1, pairing: { ...m1.pairing, unpaired: { ...m1.pairing.unpaired!, side: "positives" } } } : o)) }, { bindings });
+    expect(wrongSide.some((p) => p.startsWith(`${m1.id}:`) && p.includes("speaks for the positives side")), wrongSide.join("\n")).toBe(true);
+  });
+
+  it("fails when one finding satisfies two independent classes, and not when each class has its own (criterion 3's masking shape)", () => {
+    const control = (id: string, evidence: string): Finding => ({
+      id, status: "Open", category: "Security", title: `planted ${evidence}`, severity: "High", confidence: "Confirmed", precisionTier: "high",
+      taxonomy: `control.1167.${id}`, location: "control/masked.ts:1", evidence: `synthetic — ${evidence}`, impact: "n/a", fix: "n/a", value: 1, ease: 1, safety: 1,
+    });
+    const entry = (id: string, cls: string, key: string): CorpusEntry => ({ id, kind: "positive", cls, module: "M1", location: "control/masked.ts", match: [key], expectedTier: "high", note: "criterion 3 control" });
+    const masked = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-MASK", "control masked")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), entry("CONTROL-1167-CLASS-B", "control class B", "control masked")] });
+    expect(masked.ok).toBe(false);
+    expect(masked.problems.some((p) => p.startsWith("M1/free/module-tagged-rows-committed-artifact: masking:") && p.includes("CONTROL-1167-CLASS-A") && p.includes("CONTROL-1167-CLASS-B")), masked.problems.join("\n")).toBe(true);
+    // A location-only row beside a keyed one is masked too: any finding at the location satisfies it.
+    const keyless = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-MASK", "control masked")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), { ...entry("CONTROL-1167-CLASS-B", "control class B", "x"), match: undefined }] });
+    expect(keyless.problems.some((p) => p.includes("masking:") && p.includes("CONTROL-1167-CLASS-B")), keyless.problems.join("\n")).toBe(true);
+    const distinct = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-MASK-A", "control masked"), control("CONTROL-1167-MASK-B", "control other")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), entry("CONTROL-1167-CLASS-B", "control class B", "control other")] });
+    expect(distinct.problems.filter((p) => p.includes("masking")), distinct.problems.join("\n")).toEqual([]);
+    expect(scored(distinct, "M1/free/module-tagged-rows-committed-artifact").pairing.masking).toEqual({ state: "checked", positivesExamined: 5 });
+    // One aggregate finding that enumerates both instances is not masking while each row keys on its
+    // own instance (SUP-UNPINNED-TREE's shape in the real corpus): darkening one instance fails only its row.
+    const aggregate = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-AGG", "control masked, control other")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), entry("CONTROL-1167-CLASS-B", "control class B", "control other")] });
+    expect(aggregate.problems.filter((p) => p.includes("masking")), aggregate.problems.join("\n")).toEqual([]);
+    // The exemption is explicit: each row records the finding and the instance key it holds in it.
+    const aggRows = scored(aggregate, "M1/free/module-tagged-rows-committed-artifact").rows;
+    expect(aggRows.find((r) => r.id === "CONTROL-1167-CLASS-A")?.discriminator).toEqual({ finding: "CONTROL-1167-AGG", key: "control masked" });
+    expect(aggRows.find((r) => r.id === "CONTROL-1167-CLASS-B")?.discriminator).toEqual({ finding: "CONTROL-1167-AGG", key: "control other" });
+    expect(scored(clean, "M1/free/mechanical-corpus-committed-artifact").rows.find((r) => r.id === "P-UNPINNED-LOCK-NATURAL")?.discriminator?.finding).toBe("SUP-UNPINNED-TREE");
+    // The vacuous-key shape (#1062, the verifier's b17 probe): a row keyed on text every finding on
+    // its file carries stays green when its own finding goes dark, so it is flagged — and only it.
+    const vacuous = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-ALPHA", "GENERIC control alpha"), control("CONTROL-1167-BETA", "GENERIC control beta")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "GENERIC"), entry("CONTROL-1167-CLASS-B", "control class B", "control beta")] });
+    const vacuousProblem = vacuous.problems.find((p) => p.startsWith("M1/free/module-tagged-rows-committed-artifact: masking:"));
+    expect(vacuousProblem, vacuous.problems.join("\n")).toBeDefined();
+    expect(vacuousProblem).toContain("CONTROL-1167-CLASS-A key(s) on nothing of its own");
+    expect(vacuousProblem).not.toContain("CONTROL-1167-CLASS-B key(s)");
+    const probe = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-BETA", "GENERIC control beta")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "GENERIC"), entry("CONTROL-1167-CLASS-B", "control class B", "control beta")] });
+    expect(scored(probe, "M1/free/module-tagged-rows-committed-artifact").rows.find((r) => r.id === "CONTROL-1167-CLASS-A")?.pass, "the vacuous row survives the loss of its own finding — the shape the check exists to name").toBe(true);
+    const darkenedB = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-AGG", "control masked")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), entry("CONTROL-1167-CLASS-B", "control class B", "control other")] });
+    expect(darkenedB.problems.some((p) => p.includes("dark positive") && p.includes("CONTROL-1167-CLASS-B") && !p.includes("CONTROL-1167-CLASS-A")), darkenedB.problems.join("\n")).toBe(true);
+  });
+
+  it("fails on a population of zero rather than reporting a perfect rate", () => {
+    const m3 = scored(clean, "M3/free/m3-boolean-facts");
+    const empty = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW, corpus: CORPUS.filter((e) => e.module !== "M3") });
+    const row = empty.observations.find((o) => o.id === m3.id);
+    expect(row?.state).toBe("scored");
+    expect(empty.problems.some((p) => p.startsWith(`${m3.id}:`) && p.includes("population of zero")), empty.problems.join("\n")).toBe(true);
+  });
+});

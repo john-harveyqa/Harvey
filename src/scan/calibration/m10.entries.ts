@@ -17,10 +17,12 @@
 // NOT wired into runMechanicalScan (that's gitleaks/semgrep/OSV/leftover-auth — M1's tools; the
 // PII classifier runs on parsed migration SQL via a separate static path, e.g. src/cli/dry-run.ts
 // M10 phase). So these entries carry `module: "M10"` and are excluded from the CORPUS slice
-// validate-calibration.ts scores against runMechanicalScan output (see its module filter). A
-// Finding-emitting adapter + `pnpm validate:pii-calibration` (spec §M10(e) Layer 2, optional) is
-// a documented follow-up — Layer 1 (this entry file + the extended pii-classify.test.ts, both run
-// in `pnpm verify`) is the gate for this batch.
+// validate-calibration.ts scores against runMechanicalScan output (see its module filter). The
+// column-level Finding adapter this header called "a documented follow-up" since #72 is
+// src/scan/module-corpora.ts#scoreM10ColumnCorpus (#1167): it classifies every column of the fixture
+// migration and scores these rows through the shared buildCoverageMatrix, so M10 carries a measured
+// recall/precision in the effectiveness result (`tools/harvey-tsx src/cli/effectiveness-result.ts`) rather than a fixture
+// count. pii-classify.test.ts remains the classifier's own unit gate.
 
 import type { CorpusEntry } from "./types.js";
 
@@ -53,7 +55,7 @@ export const m10Entries: CorpusEntry[] = [
   { id: "M10-N-EMAIL-CAT", kind: "negative", cls: "descriptor suffix, not the value", module: "M10", location: "email_category", note: `${FIXTURE}.email_category → excluded (DESCRIPTOR_SUFFIX_PATTERN, "categorizes the concept, isn't the value"); classifyColumn returns null.` },
   { id: "M10-N-DOB-FLAG", kind: "negative", cls: "boolean flag naming, not a data value", module: "M10", location: "awaiting_dob_reprompt", note: `${FIXTURE}.awaiting_dob_reprompt (boolean) → excluded (sql type boolean, and BOOLEAN_FLAG_NAME_PATTERN "awaiting_" prefix); classifyColumn returns null.` },
   { id: "M10-N-VENDOR-HEALTH", kind: "negative", cls: "infra/system health, not medical health", module: "M10", location: "vendor_health", note: `${FIXTURE}.vendor_health → excluded (INFRA_HEALTH_PATTERN); classifyColumn returns null despite the HEALTH rule otherwise matching.` },
-  { id: "M10-N-NAME-AMBIG", kind: "negative", cls: "ambiguous NAME?, review-tier only", module: "M10", location: "product_name", note: `${FIXTURE}.product_name → NAME?/PII/low. Not excluded outright, but low confidence keeps it out of the free/high count — an assertion, not a review-tier flag.` },
+  { id: "M10-N-NAME-AMBIG", kind: "negative", cls: "ambiguous NAME?, review-tier only", module: "M10", location: "product_name", reviewTierHits: ["M10 — Data classification"], note: `${FIXTURE}.product_name → NAME?/PII/low. Not excluded outright, but low confidence keeps it out of the free/high count — an assertion, not a review-tier flag. reviewTierHits records exactly that: the column scorer (src/scan/module-corpora.ts) emits the low-confidence classification at review tier, MEASURED 2026-10-20, and a HIGH-tier hit here would still fail the row as a free-count FP.` },
   { id: "M10-N-PINNED-FLAG", kind: "negative", cls: "UI pinned-flag, not a payment-card PIN", module: "M10", location: "is_pinned", note: `is_pinned → null: no bare \`pin\` alternative exists by design (pinned flags, postal PIN codes), only compound card/ATM names match the PIN rule (#376).` },
   { id: "M10-N-HAS-PHOTO", kind: "negative", cls: "boolean photo flag, not an image column", module: "M10", location: "has_photo", note: `has_photo (boolean) → null: BOOLEAN_FLAG_NAME_PATTERN + the boolean-type exclusion keep concept-referencing flags out; only image-bearing compound names (photo_url, avatar_url, …) match PHOTO (#378).` },
   { id: "M10-N-UI-STATE", kind: "negative", cls: "jsonb outside the container vocabulary", module: "M10", location: "ui_state", note: `ui_state (jsonb) → null: the #377 review flag needs a denormalization-container NAME, not just a json type — "any jsonb column" would flood legitimately non-PII settings/state blobs with noise.` },

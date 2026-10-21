@@ -224,7 +224,7 @@ for (const c of census) {
   // #1371: M6 is scored by this gate too, in its own block below (its findings are not in
   // runMechanicalScan's default output, so it is scored outside the matrix above). Saying "own
   // unit suite" here would understate where its rows are actually held to account.
-  const where = c.module === "M1" ? "SCORED BY THIS GATE" : c.module === "M6" ? "SCORED BY THIS GATE — M6 indicator block below" : exemptModules.has(c.module) ? "NO CORPUS — substitute gate named below" : "own unit suite (src/scan/calibration/*.entries.ts)";
+  const where = c.module === "M1" ? "SCORED BY THIS GATE" : c.module === "M6" ? "SCORED BY THIS GATE — M6 indicator block below" : exemptModules.has(c.module) ? "NO CORPUS — substitute gate named below" : "own scorer under `pnpm verify` — numbers in `tools/harvey-tsx src/cli/effectiveness-result.ts`";
   const flag = shortfall ? `  THIN (${shortfall.missing})` : "";
   console.log(`  ${c.module.padEnd(4)} positives=${String(c.positivesStatic).padEnd(3)}${connected.padEnd(14)} negatives=${String(c.negatives).padEnd(3)}  ${where}${flag}`);
 }
@@ -248,9 +248,12 @@ const exemptionErrors = validateParityExemptions(undefined, (p) => existsSync(jo
 if (parity.stale.length) console.log(`  STALE EXEMPTION: ${parity.stale.join(", ")} now meet(s) the minimum on real fixtures — delete the PARITY_EXEMPTIONS row so the corpus, not the substitute gate, is what the module stands on.`);
 // #881: fixture counts are not performance. Name the modules that actually have a scored
 // precision/recall metric, so the M1 metric block below cannot be read as a suite-wide figure.
-const METRIC_GATED_MODULES = ["M1", "M7", "M8"];
+// #1167: the list used to read "M1/M7/M8 only" and decayed while M6, M9, M3, M4 and M10 gained
+// scorers in their own suites; the per-module, per-tier statement now lives in one place that does
+// not go stale the same way (src/effectiveness-result.ts: scored / scored-by-venue / not-assessed,
+// every cell), and this gate prints its own M1/M6/M7/M8 numbers below without claiming the rest.
 console.log(
-  `  scored detection metrics exist for ${METRIC_GATED_MODULES.join("/")} only (printed below); every other module above has FIXTURE COUNTS, which say what the answer key covers and nothing about what fires.`,
+  "  scored detection metrics for M1 (mechanical matrix + tenant-scope heuristic), M6 (indicator block), M7 and M8 (heuristic corpus) are printed below; the census above is FIXTURE COUNTS, which say what the answer key covers and nothing about what fires. Every module's scored/not-assessed state per tier, with denominators: `tools/harvey-tsx src/cli/effectiveness-result.ts` (#1167).",
 );
 
 console.log(
