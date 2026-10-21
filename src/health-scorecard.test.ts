@@ -2,6 +2,14 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildHealthScorecard, densityScore, duplicationScore, riskBandOf, rollupExamples, EXAMPLES_SHOWN, type PiiTableBand, type ScorecardInput } from "./health-scorecard.js";
 import type { Finding } from "./findings.js";
+import { SOURCE_LANGUAGES, sourceLanguage, type SourceLanguage } from "./detectors/load-sources.js";
+import {
+  detectM5PolyglotQualityAndCoverageFindings,
+  M5_GO_LIBRARY_PANIC_TAXONOMY,
+  M5_PYTHON_EMPTY_HANDLER_TAXONOMY,
+  M5_RUST_STUB_TAXONOMY,
+  sourcePopulationReceipt,
+} from "./scan/polyglot-quality.js";
 
 // A target with nothing detectable in it, so each test controls exactly one dimension.
 const EMPTY_SOURCE = [{ path: "app/page.tsx", text: "export default function Page() {\n  return null;\n}\n" }];
@@ -675,5 +683,85 @@ describe("M7 binds to its own product-source input, not the pricing line count (
   it("keeps M7 gradable for a mixed product/test population", () => {
     const s = buildHealthScorecard(input({ sources: [product, ...testsOnly], kloc: 5 }));
     expect(s.dimensions.find((d) => d.module === "M7")).toMatchObject({ status: "graded", count: 0 });
+  });
+});
+
+// GitLab #1419. The M5 row merges two producers: graded JS/TS findings and the review-tier polyglot
+// findings quick-scan passes as `m5SourceAssessment.reviewFindings`. The CLI test that covers the
+// merge end to end (src/cli/quick-scan-python.test.ts) is heavy and binary-gated, so it blocks no
+// merge; these cases drive the REAL polyglot producer into the scorecard inside `pnpm verify`.
+//
+// Scorecard coverage by M5 polyglot language, stated here and enforced by the discovery test below:
+//   covered      python, go, rust     (one positive per language, graded-merge and indicator-only)
+//   not covered  csharp, c, cpp       (M5 has no classifier: each must reach the row as a counted
+//                                      not-assessed disclosure, never as silence)
+const SAMPLE_PATH: Record<SourceLanguage, string> = {
+  "javascript/typescript": "app/sample.ts",
+  python: "app/sample.py",
+  go: "app/sample.go",
+  rust: "app/sample.rs",
+  csharp: "app/Sample.cs",
+  c: "app/sample.c",
+  cpp: "app/sample.cpp",
+};
+const POLYGLOT_SCORECARD_CASES = {
+  python: { path: "worker.py", text: "def work():\n    try:\n        run()\n    except Exception:\n        pass\n", taxonomy: M5_PYTHON_EMPTY_HANDLER_TAXONOMY, location: "worker.py:4" },
+  go: { path: "worker/worker.go", text: "package worker\n\nfunc Work() {\n\tpanic(\"boom\")\n}\n", taxonomy: M5_GO_LIBRARY_PANIC_TAXONOMY, location: "worker/worker.go:4" },
+  rust: { path: "src/worker.rs", text: "pub fn work() -> u32 {\n    todo!()\n}\n", taxonomy: M5_RUST_STUB_TAXONOMY, location: "src/worker.rs:2" },
+} as const;
+const NO_SCORECARD_CLASSIFIER = ["csharp", "c", "cpp"] as const;
+const JS_WITH_SLOP = { path: "app/index.ts", text: "// TODO fix\nexport const ready = true;\n" };
+
+function polyglotScorecard(files: { path: string; text: string }[]) {
+  const js = files.filter((file) => sourceLanguage(file.path) === "javascript/typescript");
+  return buildHealthScorecard(input({
+    sources: js,
+    kloc: 0.002,
+    m5SourceAssessment: {
+      reviewFindings: detectM5PolyglotQualityAndCoverageFindings(files),
+      kloc: js.length ? 0.002 : 0,
+      examinedFiles: files.length,
+      gradedFiles: js.length,
+      scope: "M5 source rules examined the fixture population.",
+    },
+  })).dimensions.find((row) => row.module === "M5")!;
+}
+
+describe("M5 scorecard: polyglot evidence merge per language (GitLab #1419)", () => {
+  it("has a scorecard case for exactly the languages the M5 polyglot classifier examines", () => {
+    const receipt = sourcePopulationReceipt("M5", SOURCE_LANGUAGES.map((language) => ({ path: SAMPLE_PATH[language], text: "" })));
+    const byStatus = (status: string) => receipt.populations.filter((row) => row.status === status).map((row) => row.language).sort();
+    // A language promoted into the M5 classifier lands in `partial` and fails here until it has a case.
+    expect(byStatus("partial")).toEqual(Object.keys(POLYGLOT_SCORECARD_CASES).sort());
+    expect(byStatus("not-assessed")).toEqual([...NO_SCORECARD_CLASSIFIER].sort());
+    expect(byStatus("examined")).toEqual(["javascript/typescript"]);
+  });
+
+  describe.each(Object.entries(POLYGLOT_SCORECARD_CASES))("%s", (language, sample) => {
+    it("merges its review finding with the graded JS/TS findings on a graded M5 row", () => {
+      const m5 = polyglotScorecard([JS_WITH_SLOP, { path: sample.path, text: sample.text }]);
+      expect(m5.status).toBe("graded");
+      expect(m5.count).toBe(2);
+      expect(m5.measure).toContain("1 review-tier signal(s) shown separately from the grade");
+      expect(m5.evidence?.totalFindings).toBe(2);
+      expect(m5.evidence?.examples).toContainEqual(expect.objectContaining({ shape: sample.taxonomy, location: sample.location }));
+      expect(m5.notAssessedRows).toBe(1);
+      expect(m5.reason).toContain(`M5 ${language} source coverage is partial`);
+    });
+
+    it("carries its review finding alone on an indicator-only M5 row", () => {
+      const m5 = polyglotScorecard([{ path: sample.path, text: sample.text }]);
+      expect(m5).toMatchObject({ status: "indicator-only", count: 1 });
+      expect(m5.grade).toBeUndefined();
+      expect(m5.evidence?.examples).toEqual([expect.objectContaining({ shape: sample.taxonomy, location: sample.location })]);
+    });
+  });
+
+  it.each(NO_SCORECARD_CLASSIFIER)("discloses %s on the M5 row as a counted not-assessed population", (language) => {
+    const m5 = polyglotScorecard([JS_WITH_SLOP, { path: SAMPLE_PATH[language], text: "int main(void) { return 0; }\n" }]);
+    expect(m5.status).toBe("graded");
+    expect(m5.count).toBe(1);
+    expect(m5.notAssessedRows).toBe(1);
+    expect(m5.reason).toContain(`M5 ${language} source coverage is not-assessed`);
   });
 });

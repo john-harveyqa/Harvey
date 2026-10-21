@@ -37,7 +37,33 @@ export const IDENTIFIED_SOURCE_FILE = /\.(?:[cm]?[jt]sx?|py|go|rs|cs|c|h|cc|cpp|
 // not a source LANGUAGE the polyglot receipts account for); the detector that reads them states its
 // own population and bounds in its disclosure rows.
 export const STYLESHEET_FILE = /\.(?:css|scss|sass|less|styl|stylus|pcss)$/i;
-export const MARKUP_FILE = /\.(?:html?|vue|svelte|astro|mdx)$/i;
+// GitLab #1414: server-side template languages are where non-JS stacks write their class
+// attributes; leaving them out made a class used only in a `.hbs`/`.erb`/`.twig` template a false
+// "unused selector". Every extension here is read as plain reference text, nothing more. Both are
+// literals because the environment census only evaluates inert import-time data; a test pins the
+// regex source to the list, so any drift between the two fails that test.
+export const MARKUP_EXTENSIONS = [
+  "html", "htm", "vue", "svelte", "astro", "mdx",
+  "hbs", "handlebars", "mustache", "ejs", "pug", "jade", "njk", "liquid", "twig", "erb", "haml", "slim",
+  "jinja", "jinja2", "j2", "tmpl", "gohtml", "tpl", "heex", "eex", "cshtml", "razor", "jsp", "marko",
+  "php", "phtml", "xhtml", "ftl", "vm", "cfm", "mako",
+] as const;
+export const MARKUP_FILE = /\.(?:html|htm|vue|svelte|astro|mdx|hbs|handlebars|mustache|ejs|pug|jade|njk|liquid|twig|erb|haml|slim|jinja|jinja2|j2|tmpl|gohtml|tpl|heex|eex|cshtml|razor|jsp|marko|php|phtml|xhtml|ftl|vm|cfm|mako)$/i;
+// Round 2 of GitLab #1414: the extension list above is a closed set, so a class used only in a file
+// type it omits would still be a false "unused selector". These two predicates make that remainder
+// MEASURED instead of assumed: a text file of a type no reference inventory reads, whose content
+// carries a class attribute, is counted and disclosed by the M5 unused-CSS scope row.
+const NON_TEXT_FILE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|heic|psd|woff2?|ttf|otf|eot|mp[34]|m4a|wav|ogg|webm|mov|avi|zip|gz|tgz|tar|bz2|xz|7z|rar|br|zst|wasm|exe|dll|so|dylib|bin|o|a|class|jar|war|pdf|sqlite3?|db|pyc|map|lock|csv|tsv|parquet)$/i;
+const CLASS_ATTRIBUTE = /\bclass(?:Name)?\s*=\s*["'{]/;
+
+/** A file name no M5 unused-CSS reference inventory reads and that could still be text. */
+export function unreadClassBearingCandidate(name: string): boolean {
+  return !SOURCE_FILE.test(name) && !IDENTIFIED_SOURCE_FILE.test(name) && !STYLESHEET_FILE.test(name) && !MARKUP_FILE.test(name) && !NON_TEXT_FILE.test(name);
+}
+
+export function carriesClassAttribute(text: string): boolean {
+  return !text.includes("\0") && CLASS_ATTRIBUTE.test(text);
+}
 
 export function sourceLanguage(path: string): SourceLanguage | undefined {
   const lower = path.toLowerCase();
@@ -158,4 +184,9 @@ export function loadStyleSheets(root: string, scope?: SourceInventoryScope): Sou
 /** Markup/SFC population searched for class and id references by the M5 unused-CSS pass. */
 export function loadMarkupFiles(root: string, scope?: SourceInventoryScope): SourceInput[] {
   return loadTree(root, (entry) => MARKUP_FILE.test(entry), scope);
+}
+
+/** Paths of files the M5 unused-CSS pass does not read although they carry class attributes. */
+export function loadUnreadClassBearingPaths(root: string, scope?: SourceInventoryScope): string[] {
+  return loadTree(root, unreadClassBearingCandidate, scope).filter((file) => carriesClassAttribute(file.text)).map((file) => file.path);
 }
