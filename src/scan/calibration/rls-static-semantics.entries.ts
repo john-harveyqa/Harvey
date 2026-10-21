@@ -9,8 +9,9 @@
 //
 // Every entry is expectedTier "review" BY DESIGN, not as a hedge: static text shows a policy's
 // SHAPE but never its behavior against real data, so these surface as free-tier INDICATORS (#227)
-// — loud, located, never counted in the grade. The connected-tier entries for the same classes
-// (base.entries.ts P-RLS-DISABLED, b16 P-STORAGE-*) are unaffected and still N/A statically.
+// — loud, located, never counted in the grade. The connected-tier entry for the same class
+// (base.entries.ts P-RLS-DISABLED) is unaffected and still N/A statically; the b16 P-STORAGE-* rows
+// are caught by this same static path and carry their classes alone (see the #1167 note below).
 //
 // Tenancy is inferred PER TABLE (a table declaring tenant_id is per-tenant; one without it is
 // per-user), because a real app mixes both shapes and judging all tables against one model
@@ -21,9 +22,15 @@ import type { CorpusEntry } from "./types.js";
 export const rlsStaticSemanticsEntries: CorpusEntry[] = [
   // --- POSITIVES (must be caught) ---
   { id: "P-RLS-AUTH-ROLE-STATIC", kind: "positive", cls: "policy checks logged-in, not which tenant (read statically from migrations)", location: "20260708000002_rls.sql", match: ["invoices_select_authenticated"], expectedTier: "review", note: "create policy invoices_select_authenticated on public.invoices for select using (auth.role() = 'authenticated') — GROUND-TRUTH bug #2, previously invisible to the source tier. public.invoices declares tenant_id, so it reviews per-tenant: the policy references a caller-identity function but never the tenant key, so any authenticated user reads every tenant's invoices. Static counterpart of the connected-tier semantic pass (RLS-AUTH-ROLE)." },
-  { id: "P-STORAGE-AUTH-NOT-OWNER-STATIC", kind: "positive", cls: "storage.objects read policy checks auth, not ownership (static)", location: "20260710000001_b15_storage_secdef_semantic.sql", match: ["user_files_select_authenticated"], expectedTier: "review", note: "create policy user_files_select_authenticated on storage.objects for select using (bucket_id = 'user-files' and auth.role() = 'authenticated') — every signed-in user reaches every tenant's files. storage.objects is never declared in the app's migrations, so it reviews per-user: the policy references the caller but binds no row value to auth.uid(). The b16 entry of the same name documents this as an LLM/vuln-scan class; #220 now also reaches it mechanically at review tier — both may fire, neither is free-count." },
-
-  { id: "P-STORAGE-UPLOAD-CHECK-TRUE-STATIC", kind: "positive", cls: "storage.objects INSERT policy WITH CHECK (true) (static)", location: "20260710000001_b15_storage_secdef_semantic.sql", match: ["user_files_insert_open"], expectedTier: "review", note: "create policy user_files_insert_open on storage.objects for insert with check (true) — any caller writes any path in any bucket. The #256 tail of #220: every earlier rule keyed off USING, and an INSERT policy has none (Postgres REJECTS USING on INSERT: 'only WITH CHECK expression allowed'), so this fell through clean in both modes. Now caught by the shared reviewer, so the connected tier inherits it. The b16 entry of the same name documents the LLM/vuln-scan path and is no longer a static miss." },
+  // #1167: P-STORAGE-AUTH-NOT-OWNER-STATIC and P-STORAGE-UPLOAD-CHECK-TRUE-STATIC lived here as
+  // #220/#256's markers that two classes b16 documented as LLM-tier had become mechanically
+  // reachable. Each shared its plant, location, key and tier with the b16 row of the same name and
+  // was satisfied by exactly the same findings — one positive credited twice, the masking shape the
+  // effectiveness result's pairing check reports (MEASURED 2026-10-20 on the committed artifact). The
+  // duplicates are retired; the b16 rows, the ids GROUND-TRUTH.md, config.toml and the migration
+  // name, carry the classes. The #256 history those rows held: an INSERT policy has no USING
+  // (Postgres rejects one), so every USING-keyed rule fell through clean in both modes until the
+  // shared reviewer read WITH CHECK.
 
   { id: "P-RLS-USING-TRUE-STATIC", kind: "positive", cls: "SELECT policy USING (true) publishes every row of a tenant-scoped table", location: "20260708000002_rls.sql", match: ["documents_select_all"], expectedTier: "review", note: "create policy documents_select_all on public.documents for select using (true) — GROUND-TRUTH row 1 (Critical), and until now uncaught by every mechanical rule: checkMigrationRlsStatic passes it because documents DOES enable RLS (the absence-check is correct), and checkTrueReview handled only the WRITE side (`WITH CHECK (true)`, #256), bailing on reads at its first line. usingTrueReview is the read-side mirror: public.documents declares tenant_id, so it reviews per-tenant, and a USING of `true` puts every tenant's rows in scope for anyone holding the anon key. Review tier, not free-count: `USING (true)` is unambiguous about its EFFECT but not its INTENT — see the N-RLS-PUBLIC-CATALOG negative for the shape that must stay cleared." },
 

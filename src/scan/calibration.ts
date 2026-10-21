@@ -153,7 +153,7 @@ function manifestOf(location: string): string | undefined {
 // and (if the entry lists keywords) at least one keyword appears anywhere in the finding text.
 // An entry that declares a `manifest` additionally requires an EXACT manifest match, so a bare
 // package name can't cross-match another fixture's manifest (#253).
-function relevantFindings(entry: CorpusEntry, findings: Finding[]): Finding[] {
+export function relevantFindings(entry: CorpusEntry, findings: Finding[]): Finding[] {
   const loc = entry.location.toLowerCase();
   const keys = entry.match?.map((m) => m.toLowerCase());
   const manifest = entry.manifest?.toLowerCase();

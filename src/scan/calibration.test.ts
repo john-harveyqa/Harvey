@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
@@ -21,8 +21,8 @@ import { m9PortEntries } from "./calibration/m9-ports.entries.js";
 import { owaspNodejsEntries } from "./calibration/owasp-nodejs.entries.js";
 import { owaspReactEntries } from "./calibration/owasp-react.entries.js";
 import { detectPerfCodeFindings } from "../detectors/perf-code.js";
-import type { TargetFramework } from "./framework-detect.js";
 import type { SourceInput } from "../detectors/app-router.js";
+import { loadM9Fixture, M9_CHECK_FIXTURES, M9_PORT_CHECKS, M9_PORT_FIXTURES, scoreM9Corpus } from "./m9-corpus.js";
 import { secretsEntries } from "./calibration/secrets.entries.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { detectBolaOwnerFindings } from "./bola-owner.js";
@@ -1284,108 +1284,41 @@ describe("#848 M9 per-check corpus (live detectAppRouterFindings over the commit
   // are loaded from src/detectors/__fixtures__/<dir>/<kind> and path-prefixed to the entry's
   // globally-unique `m9-corpus/<check>/<kind>` location, then scored with the SAME scoreEntry the
   // rest of the corpus uses — so the answer key can't drift from what the scanner emits, and no
-  // file lands in the scanned calibration target.
-  const FIXTURES_ROOT = fileURLToPath(new URL("../detectors/__fixtures__/", import.meta.url));
-  function loadPrefixed(dir: string, prefix: string): SourceInput[] {
-    const root = join(FIXTURES_ROOT, dir);
-    const files: SourceInput[] = [];
-    const walk = (d: string) => {
-      for (const { name: e, path: full, isDirectory } of readEntriesSafe(d).entries) {
-        if (isDirectory) walk(full);
-        else if (e.endsWith(".txt")) files.push({ path: `${prefix}/${relative(root, full).replace(/\.txt$/, "").split(sep).join("/")}`, text: readFileSync(full, "utf8") });
-      }
-    };
-    walk(root);
-    return files;
-  }
+  // file lands in the scanned calibration target. Since #1167 the fixture table and loader live in
+  // src/scan/m9-corpus.ts, because the effectiveness result scores the same rows as data; this
+  // block holds the scorer's output to the assertions it always made, plus the per-check facts a
+  // summary does not carry.
+  const CHECKS = M9_CHECK_FIXTURES;
+  const loadPrefixed = loadM9Fixture;
 
-  const CHECKS: { check: string; dir: string; neg: string; framework?: TargetFramework }[] = [
-    { check: "leak", dir: "server-client-leak", neg: "negative" },
-    { check: "serveronly", dir: "missing-server-only", neg: "negative" },
-    { check: "serveronly-baseurl", dir: "missing-server-only-baseurl", neg: "negative" },
-    { check: "action-auth", dir: "server-action-auth", neg: "negative" },
-    { check: "action-validation", dir: "server-action-validation", neg: "negative" },
-    { check: "cache", dir: "cache-config", neg: "negative" },
-    { check: "waterfall", dir: "waterfall", neg: "negative" },
-    { check: "dynamic", dir: "dynamic-rendering", neg: "negative" },
-    // #1773: the cookies()/headers() branch, with a request-routing page as its boundary negative.
-    { check: "dynamic-redirect", dir: "dynamic-redirect", neg: "negative" },
-    { check: "ssr", dir: "ssr-browser-api", neg: "negative-typeof" },
-    { check: "spa", dir: "spa-error-boundary", neg: "negative-has-boundary", framework: "vite" },
-    { check: "segment", dir: "route-segment-config", neg: "negative" },
-    { check: "segment-conflict", dir: "route-segment-conflict", neg: "negative" },
-    { check: "suspense", dir: "missing-suspense", neg: "negative" },
-    { check: "unbounded", dir: "unbounded-route", neg: "negative" },
-    // #1484 split the bundled cache-bleed pair (three shapes, one match key) into one dir per shape.
-    { check: "cache-bleed-unstable-cache", dir: "cache-bleed-unstable-cache", neg: "negative" },
-    { check: "cache-bleed-use-cache", dir: "cache-bleed-use-cache", neg: "negative" },
-    { check: "cache-bleed-cache-control", dir: "cache-bleed-cache-control", neg: "negative" },
-    // #1263/#1292/#1262. The first three pairs are scored the opposite way round from their #848
-    // siblings: the NEGATIVE carries the shape that used to false-fire, the POSITIVE the
-    // near-identical shape that must still fire, so a fix that over-suppresses fails here.
-    { check: "action-auth-helper", dir: "server-action-helper-gate", neg: "negative" },
-    { check: "action-validation-helper", dir: "server-action-helper-validator", neg: "negative" },
-    { check: "waterfall-guard", dir: "waterfall-guard", neg: "negative" },
-    // #1484 split the bundled uncapped-retry pair (retry loop + fan-out, one match key) in two.
-    { check: "uncapped-retry-loop", dir: "uncapped-retry-loop", neg: "negative" },
-    { check: "uncapped-fanout", dir: "uncapped-fanout", neg: "negative" },
-    // #1293, same inverted scoring: each negative is an FP shape MEASURED on carbon's pinned tree.
-    { check: "ssr-client-route", dir: "ssr-client-route", neg: "negative" },
-    { check: "ssr-shadowed-global", dir: "ssr-shadowed-global", neg: "negative" },
-    { check: "ssr-early-return", dir: "ssr-early-return", neg: "negative" },
-    { check: "leak-narrowed-select", dir: "leak-narrowed-select", neg: "negative" },
-    // #1276, the family a real TanStack Start target produced and no authored fixture contained.
-    { check: "tanstack-client-only", dir: "tanstack-client-only", neg: "negative", framework: "tanstack-start" },
-    // #1438/#1441/#1439/#1440 — the four residuals of the PR that landed the three above. Scored
-    // the same way round: each POSITIVE is a shape the fix must keep (or start) firing on, each
-    // NEGATIVE the neighbouring shape it must not reach.
-    // #1484 split the bundled waterfall-escape/action-gate-strength pairs into one dir per shape.
-    { check: "waterfall-escape-switch", dir: "waterfall-escape-switch", neg: "negative" },
-    { check: "waterfall-escape-loop", dir: "waterfall-escape-loop", neg: "negative" },
-    { check: "waterfall-abort", dir: "waterfall-abort", neg: "negative" },
-    { check: "action-gate-strength-logger", dir: "action-gate-strength-logger", neg: "negative" },
-    { check: "action-gate-strength-discarded", dir: "action-gate-strength-discarded", neg: "negative" },
-    { check: "uncapped-retry-while", dir: "uncapped-retry-while", neg: "negative" },
-    // #1462/#1460/#1461, same inverted scoring — the three residual FP families #1293/#1276 left open.
-    // #1484 criterion 3, second pass: the bundled action-dynamic-gate positive carried four
-    // relevant findings and passed on any one of them — split into one dir per shape, each
-    // regressing at its own code point (see the entries' notes).
-    { check: "action-dynamic-gate-named", dir: "server-action-dynamic-gate-named", neg: "negative" },
-    { check: "action-dynamic-gate-namespace", dir: "server-action-dynamic-gate-namespace", neg: "negative" },
-    { check: "action-dynamic-gate-computed", dir: "server-action-dynamic-gate-computed", neg: "negative" },
-    { check: "action-dynamic-gate-package", dir: "server-action-dynamic-gate-package", neg: "negative" },
-    { check: "ssr-module-helper", dir: "ssr-module-helper", neg: "negative" },
-    { check: "waterfall-helper-exit", dir: "waterfall-helper-exit", neg: "negative" },
-    // #1434, the last raw-text AUTH_PATTERN test in the pass. Same inverted scoring.
-    // #1484 split the bundled owner-id-helper-gate pair (logger + comment shapes) into one dir each.
-    { check: "owner-id-helper-gate-logger", dir: "owner-id-helper-gate-logger", neg: "negative" },
-    { check: "owner-id-helper-gate-comment", dir: "owner-id-helper-gate-comment", neg: "negative" },
-    // #1500, #1462's own residual — same inverted scoring.
-    { check: "action-gate-depth", dir: "server-action-gate-depth", neg: "negative" },
-    // #1502, #1460's own residual — same inverted scoring.
-    { check: "ssr-cross-file-helper", dir: "ssr-cross-file-helper", neg: "negative" },
-  ];
+  it("scoreM9Corpus reads every M9-tagged row through exactly one group and passes all of them (#1167)", () => {
+    const scored = scoreM9Corpus();
+    expect(scored.unassigned.map((e) => e.id), "an M9 answer-key row no group scores is fixture presence, not a measurement").toEqual([]);
+    expect(scored.groups.map((g) => g.id)).toEqual(["per-check", "ports", "authz", "rsc-boundary", "client-render-authz"]);
+    const m9Rows = CORPUS.filter((e) => e.module === "M9");
+    expect(scored.rows).toHaveLength(m9Rows.length);
+    expect(scored.rows.filter((r) => !r.pass).map((r) => `${r.id}: ${r.detail}`)).toEqual([]);
+    expect(scored.ok).toBe(true);
+    // The failing direction, on the shared implementation: an answer-key row whose fixture pair is
+    // missing throws rather than scoring the survivor, and a dropped row is reported unassigned.
+    expect(() => scoreM9Corpus(CORPUS.filter((e) => e.location !== "m9-corpus/leak/negative"))).toThrow(/check "leak" has no negative row/);
+  });
 
   it("catches each check's planted positive at review tier and clears its boundary negative", () => {
     // Every M9 check the corpus names must have exactly one pos + one neg entry backing it.
     expect(m9CheckEntries.filter((e) => e.kind === "positive")).toHaveLength(CHECKS.length);
     expect(m9CheckEntries.filter((e) => e.kind === "negative")).toHaveLength(CHECKS.length);
 
-    for (const { check, dir, neg, framework } of CHECKS) {
-      const posEntry = m9CheckEntries.find((e) => e.location === `m9-corpus/${check}/positive`);
-      const negEntry = m9CheckEntries.find((e) => e.location === `m9-corpus/${check}/negative`);
-      expect(posEntry, `${check} positive entry`).toBeDefined();
-      expect(negEntry, `${check} negative entry`).toBeDefined();
-
-      const posFindings = detectAppRouterFindings(loadPrefixed(`${dir}/positive`, `m9-corpus/${check}/positive`), framework);
-      const posRow = scoreEntry(posEntry!, posFindings);
-      expect(posRow.pass, `${posEntry!.id}: ${posRow.detail}`).toBe(true);
-      expect(posRow.caughtTier, posEntry!.id).toBe("review");
-
-      const negFindings = detectAppRouterFindings(loadPrefixed(`${dir}/${neg}`, `m9-corpus/${check}/negative`), framework);
-      const negRow = scoreEntry(negEntry!, negFindings);
-      expect(negRow.pass, `${negEntry!.id}: ${negRow.detail}`).toBe(true);
-      expect(negRow.highFlagged, `${negEntry!.id} must not be a free-count FP`).toBe(false);
+    const perCheck = scoreM9Corpus().groups.find((g) => g.id === "per-check")!.rows;
+    for (const { check } of CHECKS) {
+      const posRow = perCheck.find((r) => r.id === m9CheckEntries.find((e) => e.location === `m9-corpus/${check}/positive`)?.id);
+      const negRow = perCheck.find((r) => r.id === m9CheckEntries.find((e) => e.location === `m9-corpus/${check}/negative`)?.id);
+      expect(posRow, `${check} positive row`).toBeDefined();
+      expect(negRow, `${check} negative row`).toBeDefined();
+      expect(posRow!.pass, `${posRow!.id}: ${posRow!.detail}`).toBe(true);
+      expect(posRow!.caughtTier, posRow!.id).toBe("review");
+      expect(negRow!.pass, `${negRow!.id}: ${negRow!.detail}`).toBe(true);
+      expect(negRow!.highFlagged, `${negRow!.id} must not be a free-count FP`).toBe(false);
     }
   });
 
@@ -1556,50 +1489,29 @@ describe("#917/#918 M9 port corpus (live detectAppRouterFindings over the Remix/
   // The boundary-model ports (#916) graded: each ported check's fixture (src/detectors/__fixtures__/
   // {remix,tanstack}/<check>/{positive,negative}) is loaded, path-prefixed to the entry's
   // `m9-<fw>-corpus/<check>/<kind>` location, run through detectAppRouterFindings with the framework
-  // flag, and scored with the SAME scoreEntry the rest of the corpus uses.
-  const FIXTURES_ROOT = fileURLToPath(new URL("../detectors/__fixtures__/", import.meta.url));
-  function loadPrefixed(dir: string, prefix: string): SourceInput[] {
-    const root = join(FIXTURES_ROOT, dir);
-    const files: SourceInput[] = [];
-    const walk = (d: string) => {
-      for (const { name: e, path: full, isDirectory } of readEntriesSafe(d).entries) {
-        if (isDirectory) walk(full);
-        else if (e.endsWith(".txt")) files.push({ path: `${prefix}/${relative(root, full).replace(/\.txt$/, "").split(sep).join("/")}`, text: readFileSync(full, "utf8") });
-      }
-    };
-    walk(root);
-    return files;
-  }
-
-  const PORTS: { fw: string; dir: string; framework: TargetFramework }[] = [
-    { fw: "remix", dir: "remix", framework: "remix" },
-    { fw: "tanstack", dir: "tanstack", framework: "tanstack-start" },
-  ];
-  const CHECKS = ["leak", "action-authz", "action-validation"];
+  // flag, and scored with the SAME scoreEntry the rest of the corpus uses — by scoreM9Corpus's
+  // "ports" group (src/scan/m9-corpus.ts) since #1167.
+  const loadPrefixed = loadM9Fixture;
+  const PORTS = M9_PORT_FIXTURES;
+  const CHECKS = M9_PORT_CHECKS;
 
   it("catches each ported check's planted positive at review tier and clears its negative", () => {
     // Every port × check must have exactly one pos + one neg entry backing it.
     expect(m9PortEntries.filter((e) => e.kind === "positive")).toHaveLength(PORTS.length * CHECKS.length);
     expect(m9PortEntries.filter((e) => e.kind === "negative")).toHaveLength(PORTS.length * CHECKS.length);
 
-    for (const { fw, dir, framework } of PORTS) {
+    const ports = scoreM9Corpus().groups.find((g) => g.id === "ports")!.rows;
+    expect(ports).toHaveLength(PORTS.length * CHECKS.length * 2);
+    for (const { fw } of PORTS) {
       for (const check of CHECKS) {
-        const posLoc = `m9-${fw}-corpus/${check}/positive`;
-        const negLoc = `m9-${fw}-corpus/${check}/negative`;
-        const posEntry = m9PortEntries.find((e) => e.location === posLoc);
-        const negEntry = m9PortEntries.find((e) => e.location === negLoc);
-        expect(posEntry, `${fw}/${check} positive entry`).toBeDefined();
-        expect(negEntry, `${fw}/${check} negative entry`).toBeDefined();
-
-        const posFindings = detectAppRouterFindings(loadPrefixed(`${dir}/${check}/positive`, posLoc), framework);
-        const posRow = scoreEntry(posEntry!, posFindings);
-        expect(posRow.pass, `${posEntry!.id}: ${posRow.detail}`).toBe(true);
-        expect(posRow.caughtTier, posEntry!.id).toBe("review");
-
-        const negFindings = detectAppRouterFindings(loadPrefixed(`${dir}/${check}/negative`, negLoc), framework);
-        const negRow = scoreEntry(negEntry!, negFindings);
-        expect(negRow.pass, `${negEntry!.id}: ${negRow.detail}`).toBe(true);
-        expect(negRow.highFlagged, `${negEntry!.id} must not be a free-count FP`).toBe(false);
+        const posRow = ports.find((r) => r.id === m9PortEntries.find((e) => e.location === `m9-${fw}-corpus/${check}/positive`)?.id);
+        const negRow = ports.find((r) => r.id === m9PortEntries.find((e) => e.location === `m9-${fw}-corpus/${check}/negative`)?.id);
+        expect(posRow, `${fw}/${check} positive row`).toBeDefined();
+        expect(negRow, `${fw}/${check} negative row`).toBeDefined();
+        expect(posRow!.pass, `${posRow!.id}: ${posRow!.detail}`).toBe(true);
+        expect(posRow!.caughtTier, posRow!.id).toBe("review");
+        expect(negRow!.pass, `${negRow!.id}: ${negRow!.detail}`).toBe(true);
+        expect(negRow!.highFlagged, `${negRow!.id} must not be a free-count FP`).toBe(false);
       }
     }
   });

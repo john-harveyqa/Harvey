@@ -1,0 +1,996 @@
+// Module- and tier-level effectiveness result (#1167, child of #1118).
+//
+// WHAT THIS IS. One versioned artifact that says, for every module M1–M10 at every producer tier
+// (free / connected / dynamic / paid), what was MEASURED about its detectors — and, where nothing
+// was, why not. It consumes the producer population the effectiveness inventory derives
+// (effectivenessProducerBindings — one list, never a second detector enumeration) and the answer
+// keys the repository already scores, and it reports four states that must never be confused:
+//
+//   scored            numbers computed HERE from reproducible inputs: a paired population (planted
+//                     positives + benign twins) run through the real producer or scored against a
+//                     committed artifact of its real output. Carries TP/FN/FP/TN, every raw row, and
+//                     the digests of what was read.
+//   scored-by-venue   a paired population exists and a named suite scores it on a named cadence, but
+//                     its inputs (a live jscpd child, an executed stub-check, the network) are not
+//                     available to this computation. The population is counted; the verdict is the
+//                     venue's. No number is quoted on its behalf.
+//   not-assessed      producers exist at this module/tier and nothing scores them against a paired
+//                     population. Carries a recorded reason (kind, provenance, falsifier) and the
+//                     substitute gate if one exists. Never a zero.
+//   not-applicable    the inventory registers no true-finding producer at this module/tier.
+//
+// WHAT IT REFUSES TO DO. Fixture counts and detector counts are never inputs to a rate (#1118);
+// populations from different venues, tiers, or tools are never pooled into one number; a row whose
+// inputs never reach it (the 17 dependency-CVE positives the offline artifact never scans) is listed
+// as deferred, never counted as caught OR as missed; and a population of zero reports as a problem,
+// not as 100%.
+//
+// RATCHETS (criterion 6). validateEffectivenessResult fails loud on: a dark positive or a newly noisy
+// benign twin in any scored row; a rule graduating onto a recorded `none` gap; a populated
+// module/tier cell with no observation; a not-assessed row whose rows a scored observation now
+// covers (a stale substitute); a deferral whose row the artifact now catches; a parity exemption the
+// corpus has outgrown; and a venue whose file no longer exists. Both directions are exercised in
+// src/effectiveness-result.test.ts.
+//
+// Consumers: src/cli/effectiveness-result.ts (the artifact), src/cli/validate-calibration.ts (the
+// per-module line beside the M1 matrix), and the delivery work #1168 owns.
+
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
+import { effectivenessProducerBindings } from "./effectiveness-registry.js";
+import { PRODUCER_TIERS, type ProducerTier, type ProductionProducerBinding } from "./effectiveness-schema.js";
+import type { Finding } from "./findings.js";
+import { validateRecordedReason, type ParsedReason } from "./recorded-reasons.js";
+import { buildCoverageMatrix, CORPUS, fatalRecallMisses, isLiveTier, mechanicalCorpus, parityVerdict, relevantFindings, type CorpusEntry, type CoverageMatrix, type MatrixRow, type ParityExemption } from "./scan/calibration.js";
+import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
+import { m6HandrolledEntries } from "./scan/calibration/m6-handrolled.entries.js";
+import { m8VacuousPolyglotEntries } from "./scan/calibration/m8-vacuous-polyglot.entries.js";
+import { detectionMetrics, type DetectionMetrics } from "./scan/detection-metrics.js";
+import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-precision.js";
+import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
+import { scoreM9Corpus } from "./scan/m9-corpus.js";
+import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
+import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
+import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
+import { describeCadence, SCORED_GATES, type Cadence, type ScoredGate } from "./scored-gates.js";
+
+export const EFFECTIVENESS_RESULT_SCHEMA = 1 as const;
+
+const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
+const COMMITTED_ARTIFACT = "dry-run/findings.json";
+const ARTIFACT_FAMILY = "dry-run/artifact-family.json";
+const MIGRATION_MAP = "ci/gitlab/migration-map.json";
+
+export interface EffectivenessRow {
+  readonly id: string;
+  readonly kind: "positive" | "negative";
+  readonly expectedTier?: string;
+  readonly pass: boolean;
+  readonly detail: string;
+  /** Listed for completeness but NOT scored here — its venue is another observation (#1428). */
+  readonly notScored?: true;
+  /** Present when this positive shares its finding with another class and holds its own instance in it (see maskingCheck). */
+  readonly discriminator?: { readonly finding: string; readonly key: string };
+}
+
+export interface EffectivenessProvenance {
+  /** Repo-relative `file#symbol` that produced the findings the rows were scored against. */
+  readonly producer: string;
+  /** The tool identity behind those findings: Harvey's own code at this revision, or a recorded capture. */
+  readonly tool: string;
+  readonly inputs: readonly InputDigest[];
+  /** Reproduces the raw rows. */
+  readonly command: string;
+  /** Where the same observation is re-made on a cadence. */
+  readonly cadence: string;
+}
+
+interface ObservationBase {
+  readonly id: string;
+  readonly module: AuditModule;
+  readonly tier: ProducerTier;
+  /** What was actually observed, in a reader's words. */
+  readonly observation: string;
+  /** What this row must not be read as establishing. */
+  readonly doesNotEstablish: readonly string[];
+}
+
+/**
+ * The one-positive-two-classes check (criterion 3's masking falsifier): two positive rows of
+ * different classes whose relevant-finding sets are identical are one observation wearing two
+ * labels. `checked` names how many positives were examined; `excluded` must say why the shape
+ * has nowhere to occur for this row set (each row scored against its own fixture run).
+ */
+type MaskingCheck =
+  | { readonly state: "checked"; readonly positivesExamined: number }
+  | { readonly state: "excluded"; readonly reason: string };
+
+/** Which side of a population an unpaired reason speaks for. */
+type EmptySide = "negatives" | "positives";
+
+interface ScoredPairing {
+  /**
+   * Present only while exactly one side of the population is empty: why no benign twin (or no
+   * positive) exists, in the recorded-reason form, so a recall-only number is never read as a
+   * precision claim. `side` names the empty side the reason was written for; a reason written
+   * for the missing twins is not evidence about missing positives. Retired automatically the day
+   * the other side gains a row.
+   */
+  readonly unpaired?: NotAssessedReason & { readonly side: EmptySide };
+  readonly masking: MaskingCheck;
+}
+
+export interface ScoredObservation extends ObservationBase {
+  readonly state: "scored";
+  readonly metric: "precision-recall-f1" | "recall-only" | "specificity-only";
+  readonly population: { readonly positives: number; readonly negatives: number; readonly liveNotScored: number; readonly noRuleGaps: number };
+  readonly confusion: DetectionMetrics;
+  readonly rows: readonly EffectivenessRow[];
+  readonly provenance: EffectivenessProvenance;
+  /** Why this population may be read as a pair (criterion 3). */
+  readonly pairing: ScoredPairing;
+  /** Ratchet failures local to this observation — empty on a clean row. */
+  readonly problems: readonly string[];
+}
+
+export interface ScoredByVenueObservation extends ObservationBase {
+  readonly state: "scored-by-venue";
+  readonly venue: { readonly what: string; readonly invokes: string; readonly cadence: string };
+  readonly population: { readonly positives: number; readonly negatives: number };
+  readonly rowIds: readonly string[];
+}
+
+export interface NotAssessedReason {
+  readonly kind: "empirical" | "decisional" | "structural";
+  readonly claim: string;
+  /** "MEASURED|TRIED|ASSUMED YYYY-MM-DD — …", the registry's own form (src/recorded-reasons.ts). */
+  readonly provenance: string;
+  /** Empirical/structural: what retires this row. Exits 0 when the blocker is gone, 127 when uncheckable. */
+  readonly falsifier?: string;
+  readonly owner?: string;
+  readonly decision?: string;
+}
+
+export interface NotAssessedObservation extends ObservationBase {
+  readonly state: "not-assessed";
+  readonly population: { readonly producers: number; readonly positives: number; readonly negatives: number };
+  readonly producerIds: readonly string[];
+  /** Answer-key rows that belong to this population and that nothing scores. */
+  readonly rowIds: readonly string[];
+  readonly reason: NotAssessedReason;
+  readonly substituteGates: readonly { readonly what: string; readonly cadence: string }[];
+  /** A recorded reason that has decayed — the row's own rows are now reachable — fails here. */
+  readonly problems: readonly string[];
+}
+
+export interface NotApplicableObservation extends ObservationBase {
+  readonly state: "not-applicable";
+  readonly reason: string;
+}
+
+export type EffectivenessObservation = ScoredObservation | ScoredByVenueObservation | NotAssessedObservation | NotApplicableObservation;
+
+type EffectivenessCellState = "scored" | "partially-scored" | "scored-by-venue" | "not-assessed" | "not-applicable";
+
+export interface EffectivenessCell {
+  readonly module: AuditModule;
+  readonly tier: ProducerTier;
+  readonly producers: number;
+  readonly producerIds: readonly string[];
+  readonly observationIds: readonly string[];
+  readonly state: EffectivenessCellState;
+}
+
+export interface EffectivenessResult {
+  readonly schema: typeof EFFECTIVENESS_RESULT_SCHEMA;
+  /** ISO date the observations were made. */
+  readonly measuredAt: string;
+  readonly sourceRevision?: string;
+  readonly denominator: {
+    readonly producers: number;
+    readonly trueFindingProducers: number;
+    readonly corpusRows: number;
+    readonly modules: number;
+    readonly tiers: number;
+  };
+  readonly cells: readonly EffectivenessCell[];
+  readonly observations: readonly EffectivenessObservation[];
+  readonly problems: readonly string[];
+  readonly ok: boolean;
+}
+
+interface EffectivenessResultInputs {
+  readonly root?: string;
+  readonly corpus?: readonly CorpusEntry[];
+  /** The committed offline scan, or a substitute (the controls darken and plant into it). */
+  readonly committedFindings?: readonly Finding[];
+  readonly bindings?: readonly ProductionProducerBinding[];
+  readonly scoredGates?: readonly ScoredGate[];
+  readonly now?: Date;
+  readonly sourceRevision?: string;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared vocabulary
+// ---------------------------------------------------------------------------------------------
+
+const CORPUS_NOT_FIELD = "field precision or recall: the corpus plants one instance per class and one benign lookalike per catalogued FP shape, so these rates are properties of the answer key's positive:negative ratio, not of how often each shape occurs in a real repository";
+const NOT_OTHER_TIERS = "anything about the same module at another tier — tiers are reported separately and never pooled";
+const NOT_UNLISTED_PRODUCERS = "coverage of producers in this cell whose finding families no answer-key row exercises — producer-to-venue binding is the effectiveness inventory's claim (src/effectiveness-registry.ts), not this row's";
+
+/**
+ * Criterion 3: a scored row whose population has one empty side is a recall-only (or
+ * specificity-only) number and may not stand without saying why no twin exists. These three are
+ * the rows shipping that way; each reason retires itself when a twin row enters the corpus, and the
+ * per-detector twin gap they point at is #1090's, not something to paper over with an invented twin.
+ */
+const M1_TAGGED_UNPAIRED: NotAssessedReason = {
+  kind: "structural",
+  claim: "the three M1EXC rows are the auth-boundary family of the exception-flow detector and the answer key plants no benign boundary handler tagged M1 — the detector's one negative (M5EXC-N-SAFE-CONTROLS) is an M5 row scored under M5/free, and a row has one disposition. Recall of the family is measured here; its precision is not, and none is quoted (the per-detector twin gap is #1090's)",
+  provenance: "MEASURED 2026-10-20 — src/scan/calibration/m5-exception-type.entries.ts carries three module: \"M1\" rows, all positive; this reason is dropped automatically once a negative M1-tagged row is scored here",
+  falsifier: "test -f src/scan/calibration/m5-exception-type.entries.ts || exit 127; grep -q 'id: \"M1EXC-N' src/scan/calibration/m5-exception-type.entries.ts && exit 0; exit 1",
+};
+const M6_DISCLOSURE_UNPAIRED: NotAssessedReason = {
+  kind: "structural",
+  claim: "a source-coverage disclosure row asserts that a NotAssessed row is DELIVERED for a population the detector does not read (Python); its benign twin is a tree holding no such population and receiving no row, which the single calibration target does not model because it contains Python. Recall of the disclosure is measured here; its specificity needs a second target population (#1090)",
+  provenance: "MEASURED 2026-10-20 — src/scan/calibration/m5-polyglot-quality.entries.ts carries one M6 row (M6-POLY-DISCLOSE-PYTHON), positive; targets/calibration contains Python sources",
+  falsifier: "test -f src/scan/calibration/m5-polyglot-quality.entries.ts || exit 127; grep -q 'id: \"M6-POLY-N' src/scan/calibration/m5-polyglot-quality.entries.ts && exit 0; exit 1",
+};
+const M7_OWASP_UNPAIRED: NotAssessedReason = {
+  kind: "structural",
+  claim: "P-OWASP-NODE-BLOCKING-LOOP is the one row of the OWASP Node batch the perf-code detector owns; the batch's negatives are M1 rows scored in the mechanical matrix, and no M7-tagged negative exists. The class's benign shapes (src/detectors/__fixtures__/perf/sync-io negative, negative-build-script, negative-unreachable) are asserted silent only by the detector's unit test, src/detectors/perf-code.test.ts, which is a gate, not an answer-key population. Recall of this row is measured here; precision for the class is not a corpus number (#1090)",
+  provenance: "MEASURED 2026-10-20 — src/scan/calibration/owasp-nodejs.entries.ts carries one module: \"M7\" row, positive; grep -c sync-io src/scan/heuristic-precision.ts is 0, and src/detectors/perf-code.test.ts asserts the three sync-io negatives",
+  falsifier: "test -f src/scan/calibration/owasp-nodejs.entries.ts || exit 127; grep -q 'id: \"N-OWASP-NODE-BLOCKING' src/scan/calibration/owasp-nodejs.entries.ts && exit 0; exit 1",
+};
+
+const isoDate = (d: Date): string => d.toISOString().slice(0, 10);
+const byText = (a: string, b: string): number => a.localeCompare(b);
+const ids = (rows: readonly { id: string }[]): string[] => rows.map((r) => r.id);
+
+function corpusTier(entry: CorpusEntry): ProducerTier {
+  return isLiveTier(entry.expectedTier) ? "connected" : "free";
+}
+
+function moduleOf(entry: CorpusEntry): AuditModule {
+  return (entry.module ?? "M1") as AuditModule;
+}
+
+function toRow(r: MatrixRow, discriminator?: { readonly finding: string; readonly key: string }): EffectivenessRow {
+  return { id: r.id, kind: r.kind, ...(r.expectedTier ? { expectedTier: r.expectedTier } : {}), pass: r.pass, detail: r.detail, ...(r.notScored ? { notScored: true as const } : {}), ...(discriminator ? { discriminator } : {}) };
+}
+
+/** The same roll-up buildCoverageMatrix applies, over rows that were scored one fixture at a time. */
+function rollUp(rows: readonly MatrixRow[]): Pick<CoverageMatrix, "positivesTotal" | "positivesCaught" | "negativesTotal" | "negativesCleared" | "liveNotScored" | "noRuleTotal" | "metrics"> {
+  const staticPos = rows.filter((r) => r.kind === "positive" && !r.notScored && r.expectedTier !== "none");
+  const staticNeg = rows.filter((r) => r.kind === "negative" && !r.notScored);
+  const positivesCaught = staticPos.filter((r) => r.pass).length;
+  const negativesCleared = staticNeg.filter((r) => r.pass).length;
+  return {
+    positivesTotal: staticPos.length,
+    positivesCaught,
+    negativesTotal: staticNeg.length,
+    negativesCleared,
+    liveNotScored: rows.filter((r) => r.notScored).length,
+    noRuleTotal: rows.filter((r) => r.kind === "positive" && r.expectedTier === "none").length,
+    metrics: detectionMetrics({ tp: positivesCaught, fn: staticPos.length - positivesCaught, fp: staticNeg.length - negativesCleared, tn: negativesCleared }),
+  };
+}
+
+/** The entries of one scoring run and the findings they were scored against. */
+interface MaskingPair {
+  readonly findings: readonly Finding[];
+  readonly entries: readonly CorpusEntry[];
+}
+
+interface PairingSpec {
+  /** Provide the pairs to run the masking check; omit them and say in `excluded` why the shape has nowhere to occur. */
+  readonly pairs?: readonly MaskingPair[];
+  readonly excluded?: string;
+  /** Attached only while the population is one-sided on exactly the side the reason names. */
+  readonly unpaired?: { readonly side: EmptySide; readonly reason: NotAssessedReason };
+}
+
+interface ScoredSpec {
+  readonly id: string;
+  readonly module: AuditModule;
+  readonly tier: ProducerTier;
+  readonly observation: string;
+  readonly rows: readonly MatrixRow[];
+  readonly provenance: EffectivenessProvenance;
+  readonly doesNotEstablish: readonly string[];
+  readonly pairing: PairingSpec;
+  readonly extraProblems?: readonly string[];
+}
+
+const isStaticPositive = (e: CorpusEntry): boolean => e.kind === "positive" && !isLiveTier(e.expectedTier) && e.expectedTier !== "none";
+
+/** The finding and the key by which a row holds its own instance inside a finding another class also scores on. */
+interface RowDiscriminator {
+  readonly finding: string;
+  readonly key: string;
+}
+
+/**
+ * A finding relevant to positives of two or more classes means one planted instance is credited
+ * for another class: the detection one row exists to score could go dark while the sibling's
+ * finding keeps the row green (#1062; the verifier's probe on !45 showed five b17 rows surviving
+ * the removal of their own finding on boilerplate keys). The only accepted shape is an aggregate
+ * finding that enumerates its instances (SUP-UNPINNED-TREE lists every third-party range): a row
+ * passes on it only when that finding is the row's sole relevant finding AND the row keys on an
+ * instance of its own that no other-class row keys on, and that (finding, key) pair is recorded on
+ * the row so the exemption is explicit, never a key-signature proxy.
+ */
+function maskingCheck(pairing: PairingSpec): { check: MaskingCheck; problems: string[]; discriminators: Map<string, RowDiscriminator> } {
+  const discriminators = new Map<string, RowDiscriminator>();
+  if (!pairing.pairs) return { check: { state: "excluded", reason: pairing.excluded ?? "" }, problems: [], discriminators };
+  const problems: string[] = [];
+  let examined = 0;
+  for (const pair of pairing.pairs) {
+    const findings = [...pair.findings];
+    const positives = pair.entries.filter(isStaticPositive);
+    examined += positives.length;
+    const relevant = new Map(positives.map((e) => [e.id, relevantFindings(e, findings)]));
+    const byFinding = new Map<Finding, CorpusEntry[]>();
+    for (const e of positives) for (const f of relevant.get(e.id) ?? []) byFinding.set(f, [...(byFinding.get(f) ?? []), e]);
+    // A row's own instance in f: a key of its own that f carries and that no other-class row here lists.
+    const instanceKey = (row: CorpusEntry, f: Finding, rows: CorpusEntry[]): string | undefined => {
+      if ((relevant.get(row.id) ?? []).length !== 1) return undefined;
+      const foreign = new Set(rows.filter((o) => o.cls !== row.cls).flatMap((o) => (o.match ?? []).map((k) => k.toLowerCase())));
+      return (row.match ?? []).find((k) => !foreign.has(k.toLowerCase()) && relevantFindings({ ...row, match: [k] }, [f]).length === 1);
+    };
+    const reported = new Map<string, { rows: CorpusEntry[]; undiscriminated: Set<string>; findings: Finding[] }>();
+    for (const [f, rows] of byFinding) {
+      if (new Set(rows.map((r) => r.cls)).size < 2) continue;
+      const undiscriminated = rows.filter((r) => instanceKey(r, f, rows) === undefined);
+      if (undiscriminated.length === 0) {
+        for (const r of rows) discriminators.set(r.id, { finding: f.id, key: instanceKey(r, f, rows)! });
+        continue;
+      }
+      const groupKey = rows.map((r) => r.id).sort(byText).join(",");
+      const group = reported.get(groupKey) ?? { rows, undiscriminated: new Set<string>(), findings: [] };
+      for (const r of undiscriminated) group.undiscriminated.add(r.id);
+      group.findings.push(f);
+      reported.set(groupKey, group);
+    }
+    for (const group of reported.values()) {
+      const named = group.findings.slice(0, 3).map((f) => `${f.id}@${f.location}`).join(", ") + (group.findings.length > 3 ? ` and ${group.findings.length - 3} more` : "");
+      problems.push(`masking: ${group.findings.length} finding(s) (${named}) satisfy ${group.rows.map((r) => r.id).join(", ")} (${new Set(group.rows.map((r) => r.cls)).size} classes); ${[...group.undiscriminated].join(", ")} key(s) on nothing of its own there — a positive is credited for another class's finding, so re-key the row to its own instance`);
+    }
+  }
+  return { check: { state: "checked", positivesExamined: examined }, problems, discriminators };
+}
+
+/** Score a row set into an observation, naming every failing direction the ratchet watches. */
+function observe(spec: ScoredSpec): ScoredObservation {
+  const summary = rollUp(spec.rows);
+  const problems = [...(spec.extraProblems ?? [])];
+  const masking = maskingCheck(spec.pairing);
+  problems.push(...masking.problems);
+  const oneSided = (summary.positivesTotal === 0) !== (summary.negativesTotal === 0);
+  const emptySide: EmptySide | undefined = !oneSided ? undefined : summary.negativesTotal === 0 ? "negatives" : "positives";
+  const unpaired = spec.pairing.unpaired && spec.pairing.unpaired.side === emptySide ? { ...spec.pairing.unpaired.reason, side: spec.pairing.unpaired.side } : undefined;
+  const dark = fatalRecallMisses(spec.rows);
+  if (dark.length) problems.push(`dark positive(s): ${dark.map((r) => `${r.id} (${r.detail})`).join("; ")}`);
+  const noisy = spec.rows.filter((r) => r.kind === "negative" && !r.notScored && !r.pass);
+  if (noisy.length) problems.push(`noisy benign twin(s): ${noisy.map((r) => `${r.id} (${r.detail})`).join("; ")}`);
+  const graduated = spec.rows.filter((r) => r.kind === "positive" && r.expectedTier === "none" && !r.pass);
+  if (graduated.length) problems.push(`a rule now fires on a recorded gap: ${graduated.map((r) => `${r.id} (${r.detail})`).join("; ")}`);
+  const misrated = spec.rows.filter((r) => r.severityMismatch);
+  if (misrated.length) problems.push(`severity misrated: ${misrated.map((r) => `${r.id} (${r.detail})`).join("; ")}`);
+  if (summary.positivesTotal === 0 && summary.negativesTotal === 0) problems.push("population of zero — nothing was scored, so no rate may be read off this row");
+  return {
+    state: "scored",
+    id: spec.id,
+    module: spec.module,
+    tier: spec.tier,
+    observation: spec.observation,
+    metric: summary.negativesTotal === 0 ? "recall-only" : summary.positivesTotal === 0 ? "specificity-only" : "precision-recall-f1",
+    population: { positives: summary.positivesTotal, negatives: summary.negativesTotal, liveNotScored: summary.liveNotScored, noRuleGaps: summary.noRuleTotal },
+    confusion: summary.metrics,
+    rows: spec.rows.map((r) => toRow(r, masking.discriminators.get(r.id))),
+    provenance: spec.provenance,
+    pairing: { ...(unpaired ? { unpaired } : {}), masking: masking.check },
+    doesNotEstablish: spec.doesNotEstablish,
+    problems,
+  };
+}
+
+function fromModuleScore(score: ModuleCorpusScore, module: AuditModule, tier: ProducerTier, observation: string, cadence: string, doesNotEstablish: readonly string[], extraProblems?: readonly string[], unpaired?: PairingSpec["unpaired"]): ScoredObservation {
+  return observe({
+    id: `${module}/${tier}/${score.id}`,
+    module,
+    tier,
+    observation,
+    rows: score.matrix.rows,
+    provenance: { producer: score.producer, tool: score.tool, inputs: score.inputs, command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json", cadence },
+    pairing: { pairs: [{ findings: score.findings, entries: score.entries }], ...(unpaired ? { unpaired } : {}) },
+    doesNotEstablish,
+    extraProblems,
+  });
+}
+
+function digestFindings(findings: readonly Finding[]): string {
+  return createHash("sha256").update(JSON.stringify(findings)).digest("hex");
+}
+
+/** The GitLab fate of a legacy-workflow cadence, read from the migration map rather than assumed. */
+function gitlabCadenceNote(root: string, cadence: Cadence): string {
+  if (cadence.kind !== "workflow") return "";
+  const mapPath = join(root, MIGRATION_MAP);
+  if (!existsSync(mapPath)) return " [GitLab status unknown: ci/gitlab/migration-map.json not found]";
+  const map = JSON.parse(readFileSync(mapPath, "utf8")) as { workflows?: { source: string; status: string; replacementJobs: string[] }[] };
+  const row = map.workflows?.find((w) => w.source === cadence.file);
+  if (!row) return ` [GitLab: ${cadence.file} has no migration-map row — see #1420]`;
+  return row.replacementJobs.length > 0
+    ? ` [GitLab: ${row.status} → ${row.replacementJobs.join(", ")}]`
+    : ` [GitLab: ${row.status}, no replacement job — this cadence does not execute on the active forge (#1420)]`;
+}
+
+function gateCadence(root: string, gate: ScoredGate): string {
+  return `${describeCadence(gate.cadence)}${gitlabCadenceNote(root, gate.cadence)}`;
+}
+
+const VERIFY_CADENCE = "pnpm verify — src/effectiveness-result.test.ts recomputes every scored row on every PR and local push";
+
+// ---------------------------------------------------------------------------------------------
+// M1 mechanical corpus against the committed offline artifact, with the rows the artifact does not
+// reach partitioned out and handed to the live venue.
+// ---------------------------------------------------------------------------------------------
+
+const SECONDARY_MANIFEST = /^fixtures\/[^/]+\/package\.json$/;
+
+/**
+ * Why a mechanical-corpus row can be scored only by the live gate. src/cli/dry-run.ts keeps the
+ * committed artifact network-independent (its own notes say so) and does not run
+ * validate-calibration.ts#scanManifestFixtures over the secondary `fixtures/<app>/package.json`
+ * roots, so the dependency-CVE pairs planted there, and the live npm-registry slopsquat lookup,
+ * have no offline observation. MEASURED 2026-10-20: 17 positives and 11 negatives, every one a
+ * secondary-manifest row or P-SLOPSQUAT; the artifact carries SUP-SLOPSQUAT-00 and DEP-REVIEW-00 as
+ * its own disclosures of the two passes that did not run.
+ */
+export function liveVenueOnlyReason(entry: CorpusEntry): string | undefined {
+  if (SECONDARY_MANIFEST.test(entry.location) || entry.manifest?.startsWith("fixtures/")) {
+    return "secondary manifest fixture — scanned by src/cli/validate-calibration.ts#scanManifestFixtures, which the offline dry-run does not run";
+  }
+  if (entry.match?.some((k) => k.toLowerCase().includes("slopsquat"))) {
+    return "live npm-registry lookup — dry-run.ts skips slopsquat to stay network-independent (its SUP-SLOPSQUAT-00 row discloses that)";
+  }
+  return undefined;
+}
+
+function m1Observations(root: string, corpus: readonly CorpusEntry[], committed: readonly Finding[], committedIsDefault: boolean, gates: readonly ScoredGate[]): EffectivenessObservation[] {
+  const mechanical = mechanicalCorpus([...corpus]);
+  const deferred = mechanical.filter((e) => liveVenueOnlyReason(e) !== undefined);
+  const offline = mechanical.filter((e) => liveVenueOnlyReason(e) === undefined);
+  // #1067: a coverage disclosure (no precisionTier) asserts something was NOT assessed; the live gate
+  // never sees these rows either, and assertTiered would refuse them. Excluded, counted, named.
+  const untiered = committed.filter((f) => f.precisionTier === undefined);
+  const tiered = committed.filter((f) => f.precisionTier !== undefined);
+  const matrix = buildCoverageMatrix([...tiered], offline);
+  const problems: string[] = [];
+  // The deferral is a claim about the artifact, so it is re-tested against the artifact: a deferred
+  // positive the artifact now catches means the offline scan grew and the deferral is stale.
+  const deferredCaught = buildCoverageMatrix([...tiered], deferred.filter((e) => e.kind === "positive")).rows.filter((r) => r.pass && !r.notScored);
+  if (deferredCaught.length) problems.push(`stale deferral: ${ids(deferredCaught).join(", ")} now caught by the offline artifact — score them here instead of deferring`);
+  if (deferred.some((e) => liveVenueOnlyReason(e)?.includes("slopsquat")) && !committed.some((f) => f.id === "SUP-SLOPSQUAT-00")) {
+    problems.push("stale deferral: the slopsquat row is deferred on the strength of SUP-SLOPSQUAT-00, and the artifact no longer carries that disclosure");
+  }
+  const inputs: InputDigest[] = committedIsDefault
+    ? [digestFile(COMMITTED_ARTIFACT), ...(existsSync(join(root, ARTIFACT_FAMILY)) ? [digestFile(ARTIFACT_FAMILY)] : [])]
+    : [{ path: `${COMMITTED_ARTIFACT} (substituted in-process: sha256 of the finding array)`, sha256: digestFindings(committed) }];
+  const liveGate = gates.find((g) => g.id === "validate-calibration");
+  const scored = observe({
+    id: "M1/free/mechanical-corpus-committed-artifact",
+    module: "M1",
+    tier: "free",
+    observation: `${offline.length} M1 mechanical-corpus rows scored against the committed offline scan of targets/calibration (${tiered.length} tiered findings; ${untiered.length} untiered coverage disclosures excluded: ${ids(untiered).join(", ")}). ${deferred.length} rows the artifact cannot reach are deferred to the live venue, listed separately, and counted neither as caught nor as missed.`,
+    rows: matrix.rows,
+    pairing: { pairs: [{ findings: tiered, entries: offline }] },
+    provenance: {
+      producer: "src/scan/calibration.ts#buildCoverageMatrix over src/scan/rule-corpus-pairing.ts#committedScanFindings",
+      tool: "committed offline mechanical scan (src/cli/dry-run.ts; scanner identities in dry-run/artifact-family.json), kept honest by heavy:dry-run-drift",
+      inputs,
+      command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json",
+      cadence: `${VERIFY_CADENCE}; the artifact is regenerated by .gitlab-ci.yml heavy:dry-run-drift`,
+    },
+    doesNotEstablish: [
+      CORPUS_NOT_FIELD,
+      `the live gate's verdict on the ${deferred.length} deferred rows — only ${liveGate ? `pnpm ${liveGate.script}` : "validate-calibration"} scores those`,
+      "anything about the 21 live-tier rows, which no static run can score (they are reported under M1/connected)",
+      NOT_OTHER_TIERS,
+    ],
+    extraProblems: problems,
+  });
+  const deferredPositives = deferred.filter((e) => e.kind === "positive");
+  const deferredNegatives = deferred.filter((e) => e.kind === "negative");
+  const byVenue: ScoredByVenueObservation = {
+    state: "scored-by-venue",
+    id: "M1/free/mechanical-corpus-live-venue-only",
+    module: "M1",
+    tier: "free",
+    observation: `${deferredPositives.length} positives and ${deferredNegatives.length} negatives of the M1 mechanical corpus that only the live validate-calibration run can reach: ${[...new Set(deferred.map((e) => liveVenueOnlyReason(e)))].join(" | ")}`,
+    venue: {
+      what: "src/cli/validate-calibration.ts runs the real mechanical scan plus scanManifestFixtures over every fixtures/<app>/package.json and scores all of them with buildCoverageMatrix",
+      invokes: "src/cli/validate-calibration.ts",
+      cadence: liveGate ? gateCadence(root, liveGate) : "validate-calibration is not in SCORED_GATES",
+    },
+    population: { positives: deferredPositives.length, negatives: deferredNegatives.length },
+    rowIds: ids(deferred),
+    doesNotEstablish: ["any rate — this result carries the population, the venue carries the verdict", NOT_OTHER_TIERS],
+  };
+  return [scored, byVenue];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Heuristic corpus (M1 tenant-scope, M7 code tier, M8 test intent) — pure detectors.
+// ---------------------------------------------------------------------------------------------
+
+function heuristicObservations(root: string, gates: readonly ScoredGate[]): ScoredObservation[] {
+  const measured = measureHeuristicPrecision();
+  const gate = gates.find((g) => g.id === "validate-precision");
+  const detectorsFor: Record<string, string> = {
+    M1: "src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings + src/scan/client-supplied-tenant.ts#detectClientSuppliedTenantFindings",
+    M7: "src/detectors/perf-code.ts#detectPerfCodeFindings",
+    M8: "src/detectors/test-intent.ts#detectTestIntentFindings + src/detectors/vitest-intent.ts#detectVitestIntentFindings",
+  };
+  return measured.modules.map((m): ScoredObservation => {
+    const module = m.module as AuditModule;
+    const rows = measured.rows.filter((r) => r.module === m.module);
+    const fixtureRoots = [...new Set(HEURISTIC_CORPUS.filter((e) => e.module === m.module).map((e) => `src/detectors/__fixtures__/${e.dir.split("/")[0]}`))].sort(byText);
+    const failing = rows.filter((r) => !r.pass);
+    return {
+      state: "scored",
+      id: `${module}/free/heuristic-corpus`,
+      module,
+      tier: "free",
+      observation: `${m.positivesTotal} planted ${module} heuristic classes and ${m.negativesTotal} catalogued benign lookalikes run through the live detectors (src/scan/heuristic-precision.ts)`,
+      metric: "precision-recall-f1",
+      population: { positives: m.positivesTotal, negatives: m.negativesTotal, liveNotScored: 0, noRuleGaps: 0 },
+      confusion: m.metrics,
+      rows: rows.map((r) => ({ id: r.id, kind: r.kind, pass: r.pass, detail: r.detail })),
+      // One row per fixture directory, each scored only against the findings its own directory
+      // produced (src/scan/heuristic-precision.ts#scoreHeuristicEntry → runDetectors(entry)), so no
+      // finding is relevant to two rows and the masking shape has nowhere to occur.
+      pairing: { masking: { state: "excluded", reason: "each heuristic row runs the detectors over its own fixture directory and scores only that directory's findings (src/scan/heuristic-precision.ts#scoreHeuristicEntry), so no finding is relevant to two rows" } },
+      provenance: {
+        producer: detectorsFor[module] ?? "src/scan/heuristic-precision.ts#runDetectors",
+        tool: "Harvey heuristic detectors at this revision (pure TypeScript)",
+        inputs: fixtureRoots.map(digestTree),
+        command: `pnpm validate:precision --json`,
+        cadence: gate ? gateCadence(root, gate) : VERIFY_CADENCE,
+      },
+      doesNotEstablish: [
+        CORPUS_NOT_FIELD,
+        ...(module === "M1" ? ["M1 mechanical recall — this is the tenant-scope/BOLA heuristic only; the mechanical corpus is M1/free/mechanical-corpus-committed-artifact"] : []),
+        NOT_OTHER_TIERS,
+        NOT_UNLISTED_PRODUCERS,
+      ],
+      problems: failing.length ? [`${failing.length} heuristic row(s) failing: ${failing.map((r) => `${r.id} (${r.detail})`).join("; ")}`] : [],
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Not-assessed reasons and the venues they wait on
+// ---------------------------------------------------------------------------------------------
+
+function liveRows(corpus: readonly CorpusEntry[], module: AuditModule): CorpusEntry[] {
+  return corpus.filter((e) => moduleOf(e) === module && isLiveTier(e.expectedTier));
+}
+
+function noCadenceFalsifier(gateId: string): string {
+  return `test -f src/scored-gates.ts || exit 127; grep -A12 'id: "${gateId}"' src/scored-gates.ts | grep -q 'kind: "none"' && exit 1; exit 0`;
+}
+
+/** A cell scored by a registered gate: scored-by-venue when the gate runs on a cadence, not-assessed with the gate's own reason when it does not. */
+function gateBoundObservation(root: string, gate: ScoredGate | undefined, gateId: string, spec: { module: AuditModule; tier: ProducerTier; id: string; producerIds: readonly string[]; rows: readonly CorpusEntry[]; what: string; issue: string; measuredAt: string }): EffectivenessObservation {
+  const positives = spec.rows.filter((e) => e.kind === "positive");
+  const negatives = spec.rows.filter((e) => e.kind === "negative");
+  if (gate && gate.cadence.kind !== "none") {
+    return {
+      state: "scored-by-venue",
+      id: spec.id,
+      module: spec.module,
+      tier: spec.tier,
+      observation: `${spec.what}; ${positives.length} positive and ${negatives.length} negative answer-key rows`,
+      venue: { what: `src/cli/${gate.id}.ts — ${gate.measures}`, invokes: `src/cli/${gate.id}.ts`, cadence: gateCadence(root, gate) },
+      population: { positives: positives.length, negatives: negatives.length },
+      rowIds: ids(spec.rows),
+      doesNotEstablish: ["any rate — this result carries the population, the venue carries the verdict", NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS],
+    };
+  }
+  const tracked = gate && gate.cadence.kind === "none" ? `#${gate.cadence.issue}` : spec.issue;
+  return {
+    state: "not-assessed",
+    id: spec.id,
+    module: spec.module,
+    tier: spec.tier,
+    observation: `${spec.what}; ${positives.length} positive and ${negatives.length} negative answer-key rows exist and nothing runs their scorer on a cadence`,
+    population: { producers: spec.producerIds.length, positives: positives.length, negatives: negatives.length },
+    producerIds: spec.producerIds,
+    rowIds: ids(spec.rows),
+    reason: {
+      kind: "empirical",
+      claim: `${gateId} is the only scorer for this population and runs on no CI cadence (${tracked}), so its last verdict is a claim about the past and no rate is quoted here`,
+      provenance: `MEASURED ${spec.measuredAt} — src/scored-gates.ts declares cadence.kind "none" for ${gateId}${gate ? "" : " (gate not registered)"}`,
+      falsifier: noCadenceFalsifier(gateId),
+    },
+    substituteGates: gate ? [{ what: `src/cli/${gate.id}.ts by hand — ${gate.measures}`, cadence: describeCadence(gate.cadence) }] : [],
+    doesNotEstablish: ["any rate — a gate that runs by hand has a last verdict, not a current one", NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS],
+    problems: [],
+  };
+}
+
+function parityExemptionObservation(exemption: ParityExemption, producerIds: readonly string[], tier: ProducerTier): NotAssessedObservation {
+  const r = exemption.reason;
+  return {
+    state: "not-assessed",
+    id: `${exemption.module}/${tier}/parity-exemption`,
+    module: exemption.module as AuditModule,
+    tier,
+    observation: `${exemption.module} has no answer-key rows an offline scan can score; its parity exemption (src/scan/calibration.ts PARITY_EXEMPTIONS) names the substitute gates that stand in`,
+    population: { producers: producerIds.length, positives: 0, negatives: 0 },
+    producerIds,
+    rowIds: [],
+    reason: { kind: r.kind, claim: r.claim, provenance: r.provenance, ...(r.falsifier ? { falsifier: r.falsifier } : {}), ...(r.owner ? { owner: r.owner } : {}), ...(r.decision ? { decision: r.decision } : {}) },
+    substituteGates: exemption.substituteGates.map((g) => ({ what: g.what, cadence: describeCadence(g.cadence) })),
+    doesNotEstablish: ["any rate — the substitute gates prove the probes run and the plant is conserved, not how often a live defect is caught", NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS],
+    problems: [],
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The build
+// ---------------------------------------------------------------------------------------------
+
+function cellProducers(bindings: readonly ProductionProducerBinding[], module: AuditModule, tier: ProducerTier): string[] {
+  return bindings
+    .filter((b) => b.populationClass === "true-finding-producer" && b.modules.includes(module) && b.tiers.includes(tier))
+    .map((b) => b.id)
+    .sort(byText);
+}
+
+function cellState(observations: readonly EffectivenessObservation[]): EffectivenessCellState {
+  const states = new Set(observations.map((o) => o.state).filter((s) => s !== "not-applicable"));
+  if (states.size === 0) return "not-applicable";
+  if (states.has("scored")) return states.size === 1 ? "scored" : "partially-scored";
+  if (states.has("scored-by-venue")) return "scored-by-venue";
+  return "not-assessed";
+}
+
+export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {}): EffectivenessResult {
+  const root = inputs.root ?? REPO_ROOT;
+  const corpus = inputs.corpus ?? CORPUS;
+  const committedIsDefault = inputs.committedFindings === undefined;
+  const committed = inputs.committedFindings ?? committedScanFindings();
+  const tiered = committed.filter((f) => f.precisionTier !== undefined);
+  const bindings = inputs.bindings ?? effectivenessProducerBindings(root);
+  const gates = inputs.scoredGates ?? SCORED_GATES;
+  const measuredAt = isoDate(inputs.now ?? new Date());
+  const producersAt = (module: AuditModule, tier: ProducerTier) => cellProducers(bindings, module, tier);
+  const rowsOf = (module: AuditModule, predicate: (e: CorpusEntry) => boolean = () => true) => corpus.filter((e) => moduleOf(e) === module && predicate(e));
+  const artifactProvenance = (producer: string): EffectivenessProvenance => ({
+    producer,
+    tool: "committed offline scan of targets/calibration (src/cli/dry-run.ts), kept honest by heavy:dry-run-drift",
+    inputs: committedIsDefault ? [digestFile(COMMITTED_ARTIFACT)] : [{ path: `${COMMITTED_ARTIFACT} (substituted in-process: sha256 of the finding array)`, sha256: digestFindings(committed) }],
+    command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json",
+    cadence: `${VERIFY_CADENCE}; the artifact is regenerated by .gitlab-ci.yml heavy:dry-run-drift`,
+  });
+  const artifactRow = (id: string, module: AuditModule, entries: CorpusEntry[], producer: string, observation: string, doesNotEstablish: readonly string[], unpaired?: PairingSpec["unpaired"]): ScoredObservation =>
+    observe({ id, module, tier: "free", observation, rows: buildCoverageMatrix([...tiered], entries).rows, provenance: artifactProvenance(producer), pairing: { pairs: [{ findings: tiered, entries }], ...(unpaired ? { unpaired } : {}) }, doesNotEstablish: [CORPUS_NOT_FIELD, ...doesNotEstablish, NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS] });
+
+  const observations: EffectivenessObservation[] = [];
+
+  // --- M1 ---
+  observations.push(...m1Observations(root, corpus, committed, committedIsDefault, gates));
+  // Rows that carry an EXPLICIT `module: "M1"` (the exception-flow detector's auth-boundary family,
+  // #1929) fall outside mechanicalCorpus()'s `module === undefined` filter, so the live gate never
+  // scores them even though runMechanicalScan emits them. The committed artifact does, so they are
+  // scored here rather than left as fixture presence.
+  const m1Tagged = corpus.filter((e) => e.module === "M1");
+  if (m1Tagged.length) observations.push(artifactRow("M1/free/module-tagged-rows-committed-artifact", "M1", m1Tagged, "src/detectors/m5-exception-flow.ts (M1EXC-* auth-boundary family) via the committed dry-run", `${m1Tagged.length} explicitly M1-tagged answer-key rows, excluded from the live validate-calibration matrix by mechanicalCorpus(), scored against the committed offline scan`, ["the live gate's verdict — mechanicalCorpus() excludes these rows, so validate-calibration does not score them (#1447)", "precision of the auth-boundary family — see the unpaired reason on this row"], { side: "negatives", reason: M1_TAGGED_UNPAIRED }));
+  observations.push(...heuristicObservations(root, gates));
+  observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
+    module: "M1", tier: "connected", id: "M1/connected/live-tier-corpus", producerIds: producersAt("M1", "connected"), rows: liveRows(corpus, "M1"),
+    what: "live-tier M1 rows (local / connected / hosted venues: Postgres state, PostgREST allow-list, GoTrue config) scored only against a running stack by validate-connected", issue: "#887", measuredAt,
+  }));
+  observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-semantic"), "validate-semantic", {
+    module: "M1", tier: "paid", id: "M1/paid/semantic-recorded-pass", producerIds: producersAt("M1", "paid"),
+    rows: SEMANTIC_CORPUS.flatMap((t) => t.entries).map((e): CorpusEntry => ({ id: e.id, kind: e.kind, cls: e.cls, location: e.locations[0] ?? "", match: e.match, note: e.note })),
+    what: "the paid LLM pass is an interactive vuln-scan/triage skill pair with no orchestrated self-emit path; validate-semantic scores its recorded M1.pass.json artifacts against the semantic answer keys", issue: "#1270", measuredAt,
+  }));
+
+  // --- M2 ---
+  const parity = parityVerdict([...corpus]);
+  const m2Exemption = parity.exempt.find((e) => e.module === "M2")?.exemption;
+  if (m2Exemption) observations.push(parityExemptionObservation(m2Exemption, producersAt("M2", "dynamic"), "dynamic"));
+
+  // --- M3 ---
+  observations.push(fromModuleScore(scoreM3FactCorpus(corpus), "M3", "free", "the three deterministic boolean sub-signals (truck-factor-1, co-change coupling edge, AI-provenance + high churn) scored over the committed real vitals capture", `${VERIFY_CADENCE} (src/hotspot-scan.test.ts scores the same rows)`, [CORPUS_NOT_FIELD, "hotspot RANK precision — a rank is an ordering over a continuous score, not a true/false finding, and m3.entries.ts deliberately models none", NOT_OTHER_TIERS]));
+
+  // --- M4 ---
+  const m4 = scoreM4DivergedCorpus(corpus);
+  observations.push(fromModuleScore(m4, "M4", "free", `the #360/#809 diverged-clone passes run over targets/calibration/dup (${m4.entries.filter((e) => e.kind === "positive").length} planted diverged families, every M4 negative)`, `${VERIFY_CADENCE} (src/quality-scan.test.ts scores the same rows beside jscpd)`, [CORPUS_NOT_FIELD, "jscpd exact-match clone recall — those rows need a live jscpd child and are reported under M4/free/jscpd-live-venue", NOT_OTHER_TIERS]));
+  const jscpdRows = m4JscpdRows(corpus);
+  observations.push({
+    state: "scored-by-venue",
+    id: "M4/free/jscpd-live-venue",
+    module: "M4",
+    tier: "free",
+    observation: `${jscpdRows.filter((e) => e.kind === "positive").length} jscpd exact-match clone positives (plus the aggregate disclosure) and ${jscpdRows.filter((e) => e.kind === "negative").length} jscpd-class negatives (generated, boilerplate, sub-floor) scored by running jscpd live over targets/calibration/dup`,
+    venue: { what: "src/quality-scan.test.ts spawns node_modules/.bin/jscpd over targets/calibration/dup, maps the report with jscpdToFindings and scores every M4 row with buildCoverageMatrix", invokes: "src/quality-scan.test.ts", cadence: "pnpm verify (light vitest suite, every PR + every local push)" },
+    population: { positives: jscpdRows.filter((e) => e.kind === "positive").length, negatives: jscpdRows.filter((e) => e.kind === "negative").length },
+    rowIds: ids(jscpdRows),
+    doesNotEstablish: ["any rate — this result carries the population, the venue carries the verdict", NOT_OTHER_TIERS],
+  });
+
+  // --- M5 ---
+  const knipIds = new Set(m4m5Entries.filter((e) => e.module === "M5").map((e) => e.id));
+  const m5Static = rowsOf("M5", (e) => !knipIds.has(e.id));
+  observations.push(artifactRow("M5/free/static-detectors-committed-artifact", "M5", m5Static, "src/scan/mechanical-engine-registry.ts structural-ast M5 detectors (exception flow, type escape, hardcoded deployment, polyglot quality, unused CSS) via the committed dry-run", `${m5Static.length} M5 answer-key rows for the pure-source M5 detectors scored against the committed offline scan`, ["knip dead-code recall — see M5/free/knip-corpus-rows"]));
+  const knipRows = rowsOf("M5", (e) => knipIds.has(e.id));
+  const knipCaught = buildCoverageMatrix([...tiered], knipRows.filter((e) => e.kind === "positive")).rows.filter((r) => r.pass);
+  observations.push({
+    state: "not-assessed",
+    id: "M5/free/knip-corpus-rows",
+    module: "M5",
+    tier: "free",
+    observation: `${knipRows.filter((e) => e.kind === "positive").length} knip positives and ${knipRows.filter((e) => e.kind === "negative").length} knip negatives exist in the answer key (m4-m5.entries.ts) and no venue scores them`,
+    population: { producers: ["quality:knip"].filter((id) => producersAt("M5", "free").includes(id)).length, positives: knipRows.filter((e) => e.kind === "positive").length, negatives: knipRows.filter((e) => e.kind === "negative").length },
+    producerIds: producersAt("M5", "free").filter((id) => id === "quality:knip"),
+    rowIds: ids(knipRows),
+    reason: {
+      kind: "empirical",
+      claim: "src/cli/dry-run.ts runs no knip, so the committed artifact cannot contain the dead/orphan.ts and dead/never-imported.ts findings, and no test suite reads the M5 knip rows — fixture presence is all they have",
+      provenance: `MEASURED ${measuredAt} — buildCoverageMatrix over dry-run/findings.json leaves ${knipRows.filter((e) => e.kind === "positive").length - knipCaught.length} of ${knipRows.filter((e) => e.kind === "positive").length} knip positives uncaught; \`git grep -l M5-P-DEAD-EXPORT -- 'src/*.test.ts'\` is empty; src/cli/quality-scan.test.ts runs knip only over temporary repos`,
+      falsifier: "test -f dry-run/findings.json || exit 127; grep -q 'dead/orphan.ts' dry-run/findings.json && exit 0; git grep -q -e M5-P-DEAD-EXPORT -- ':(glob)src/**/*.test.ts' && exit 0; exit 1",
+    },
+    substituteGates: [{ what: "src/cli/quality-scan.test.ts (heavy suite) executes knip end-to-end over temporary repositories it writes itself — a runner proof, not a scoring of these rows", cadence: "heavy:cli (.gitlab-ci.yml manual controlled-compute job), by changed-path ownership" }],
+    doesNotEstablish: ["knip's dead-code recall — nothing measures it; the rows above are the only honest statement", NOT_OTHER_TIERS],
+    // The claim is re-tested against the artifact every build: a knip row the artifact now catches
+    // means dry-run grew a knip pass and this reason has decayed.
+    problems: knipCaught.length ? [`stale reason: ${ids(knipCaught).join(", ")} now caught by the committed artifact — score them in M5/free/static-detectors-committed-artifact and retire this row`] : [],
+  });
+
+  // --- M6 ---
+  const m6 = scoreM6IndicatorCorpus(corpus.filter((e) => e.module === "M6" && m6HandrolledEntries.some((h) => h.id === e.id)));
+  observations.push(observe({
+    id: "M6/free/indicator-corpus",
+    module: "M6",
+    tier: "free",
+    observation: `${m6.positivesTotal} indicator-class positives and ${m6.negativesTotal} benign twins run through the live detectHandrolledFindings over its committed fixtures; ${m6.classesDeclared} indicator classes declared by src/detectors/handrolled.ts, ${m6.uncovered.length} uncovered`,
+    rows: m6.rows,
+    pairing: { excluded: "each indicator row runs detectHandrolledFindings over its own fixture directory, path-prefixed with the row's location (src/scan/m6-indicator-corpus.ts), so no finding is relevant to two rows" },
+    provenance: { producer: "src/detectors/handrolled.ts#detectHandrolledFindings via src/scan/m6-indicator-corpus.ts#scoreM6IndicatorCorpus", tool: "Harvey M6 indicator detector at this revision (pure TypeScript)", inputs: [digestTree("src/detectors/__fixtures__/handrolled"), digestFile("src/detectors/handrolled.ts")], command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json", cadence: `${VERIFY_CADENCE} (src/scan/m6-indicator-corpus.test.ts) and the live validate-calibration M6 block` },
+    doesNotEstablish: [CORPUS_NOT_FIELD, "paid-tier M6 triage quality — indicators are non-grading free-tier signals", NOT_OTHER_TIERS],
+    extraProblems: m6.uncovered.length ? [`${m6.uncovered.length} declared indicator class(es) with no positive row: ${m6.uncovered.join(", ")}`] : [],
+  }));
+  const m6Disclosure = rowsOf("M6", (e) => !m6HandrolledEntries.some((h) => h.id === e.id));
+  if (m6Disclosure.length) observations.push(artifactRow("M6/free/source-coverage-disclosure-committed-artifact", "M6", m6Disclosure, "src/scan/polyglot-quality.ts#detectM6PolyglotCoverageFindings via the committed dry-run", `${m6Disclosure.length} M6 source-coverage disclosure row(s) — the NotAssessed row a non-JavaScript population must receive — scored against the committed offline scan`, ["indicator recall — see M6/free/indicator-corpus", "specificity of the disclosure — see the unpaired reason on this row"], { side: "negatives", reason: M6_DISCLOSURE_UNPAIRED }));
+
+  // --- M7 ---
+  observations.push(fromModuleScore(scoreM7OwaspCorpus(corpus), "M7", "free", "the OWASP Node blocking-event-loop row run through the live perf-code detector over its committed calibration fixture", `${VERIFY_CADENCE} (calibration.test.ts #1203 scores the same row)`, [CORPUS_NOT_FIELD, "M7 code-tier precision — that is M7/free/heuristic-corpus; this class's benign shapes are asserted only by src/detectors/perf-code.test.ts (see the unpaired reason on this row)", NOT_OTHER_TIERS], undefined, { side: "negatives", reason: M7_OWASP_UNPAIRED }));
+  observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
+    module: "M7", tier: "connected", id: "M7/connected/live-advisor-corpus", producerIds: producersAt("M7", "connected"), rows: m7LiveAdvisorRows(corpus),
+    what: "Splinter performance-advisor rows (unindexed FK, auth_rls_initplan, unused index) fire only against a live Postgres; src/perf-scan.test.ts proves the modelled report maps but marks every positive NOT SCORED", issue: "#887", measuredAt,
+  }));
+
+  // --- M8 ---
+  const vacuousIds = new Set(m8VacuousPolyglotEntries.map((e) => e.id));
+  observations.push(artifactRow("M8/free/vacuous-assertion-committed-artifact", "M8", rowsOf("M8", (e) => vacuousIds.has(e.id)), "src/detectors/m8-vacuous-assertion.ts#detectM8VacuousAssertionFindings via the committed dry-run", "the source-level vacuous-assertion rows (JS/TS and Python) scored against the committed offline scan", ["test-intent precision — see M8/free/heuristic-corpus"]));
+  observations.push(fromModuleScore(scoreM8CaptureCorpus(corpus), "M8", "connected", "the recorded Stryker 9.6.1 captures of targets/calibration/test-quality mapped through the product's survivingMutantFindings / vacuousTestFindings; tiers stamped from each finding's own confidence", `${VERIFY_CADENCE} (src/mutation-scan.test.ts asserts the same captures)`, ["mutation-score accuracy on a live target — the capture is a recording, re-made only by `npx stryker run` over the fixture", "the product's precision tiering — M8 report findings carry no precisionTier, so the scorer stamps one from each finding's confidence (Confirmed → high, else review) to make them scoreable", "deletion-survival — see M8/connected/stub-check-venue", NOT_OTHER_TIERS]));
+  const stubRows = m8StubCheckRows(corpus);
+  observations.push({
+    state: "scored-by-venue",
+    id: "M8/connected/stub-check-venue",
+    module: "M8",
+    tier: "connected",
+    observation: `${stubRows.filter((e) => e.kind === "positive").length} deletion-survival positive and ${stubRows.filter((e) => e.kind === "negative").length} boundary negative, proven by executing the covering suite against a stubbed source`,
+    venue: { what: "src/stub-check.test.ts transpiles and runs the covering suite with the subject's body stubbed to `return undefined` (runStubCheck) and asserts stubSurvivalFindings on both arms", invokes: "src/stub-check.test.ts", cadence: "pnpm verify (light vitest suite, every PR + every local push)" },
+    population: { positives: stubRows.filter((e) => e.kind === "positive").length, negatives: stubRows.filter((e) => e.kind === "negative").length },
+    rowIds: ids(stubRows),
+    doesNotEstablish: ["any rate — this result carries the population, the venue carries the verdict", NOT_OTHER_TIERS],
+  });
+
+  // --- M9 ---
+  const m9 = scoreM9Corpus(corpus);
+  observations.push(observe({
+    id: "M9/free/app-router-corpus",
+    module: "M9",
+    tier: "free",
+    observation: `${m9.positivesTotal} planted M9 positives and ${m9.negativesTotal} benign twins run through the live detectAppRouterFindings in five groups (${m9.groups.map((g) => `${g.id}: ${g.rows.length}`).join(", ")})`,
+    rows: m9.rows,
+    pairing: { pairs: m9.groups.flatMap((g) => g.pairs) },
+    provenance: { producer: "src/detectors/app-router.ts#detectAppRouterFindings via src/scan/m9-corpus.ts#scoreM9Corpus", tool: "Harvey M9 boundary-model detector at this revision (pure TypeScript)", inputs: [{ path: "src/detectors/__fixtures__ + targets/calibration (every M9 fixture file read, path+text)", sha256: m9.inputsSha256 }], command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json", cadence: `${VERIFY_CADENCE} (src/scan/calibration.test.ts M9 blocks assert the same groups)` },
+    doesNotEstablish: [CORPUS_NOT_FIELD, "free-count inclusion — every M9 heuristic is review tier by construction and never enters the security free count", NOT_OTHER_TIERS],
+    extraProblems: m9.unassigned.length ? [`${m9.unassigned.length} M9 answer-key row(s) no scorer group reads: ${ids(m9.unassigned).join(", ")}`] : [],
+  }));
+
+  // --- M10 ---
+  observations.push(fromModuleScore(scoreM10ColumnCorpus(corpus), "M10", "free", "every column of the committed PII calibration migration classified by the name/type classifier and scored column-by-column", `${VERIFY_CADENCE} (tools/pii-classify.test.ts is the classifier's unit gate)`, [CORPUS_NOT_FIELD, "the engagement path's own output — this row runs the production classifier (tools/pii-classify.mjs#classifyColumn) through a column-level scoring adapter (src/scan/module-corpora.ts#m10ColumnFindings), not the table-level adapter the product ships (src/scan/external-corpus.ts#m10FindingsFromSchema)", "value-level classification or protection state — those are connected-tier producers (M10/connected)", NOT_OTHER_TIERS]));
+  observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
+    module: "M10", tier: "connected", id: "M10/connected/live-data-map", producerIds: producersAt("M10", "connected"), rows: liveRows(corpus, "M10"),
+    what: "connected-tier M10 (value sampling, protection review, live data map) reads a running database; the answer key has no live-tier M10 rows yet", issue: "#887", measuredAt,
+  }));
+
+  // --- every remaining populated cell gets a structural disclosure, never silence ---
+  for (const module of AUDIT_MODULES) {
+    for (const tier of PRODUCER_TIERS) {
+      const producerIds = producersAt(module, tier);
+      if (producerIds.length === 0) {
+        if (!observations.some((o) => o.module === module && o.tier === tier)) {
+          observations.push({ state: "not-applicable", id: `${module}/${tier}/no-registered-producer`, module, tier, observation: `the effectiveness inventory registers no true-finding producer for ${module} at the ${tier} tier`, reason: "no producer population; nothing to measure and nothing to disclose", doesNotEstablish: [] });
+        }
+        continue;
+      }
+      if (observations.some((o) => o.module === module && o.tier === tier)) continue;
+      const rows = corpus.filter((e) => moduleOf(e) === module && corpusTier(e) === tier);
+      observations.push({
+        state: "not-assessed",
+        id: `${module}/${tier}/no-scorer`,
+        module,
+        tier,
+        observation: `${producerIds.length} ${module} producer(s) registered at the ${tier} tier and no scorer binds them to a paired population`,
+        population: { producers: producerIds.length, positives: rows.filter((e) => e.kind === "positive").length, negatives: rows.filter((e) => e.kind === "negative").length },
+        producerIds,
+        rowIds: ids(rows),
+        reason: {
+          kind: "structural",
+          claim: `No scorer binds the ${module}/${tier} producer population (${producerIds.join(", ")}) to a labelled positive and a discriminating benign twin; fixture presence and detector count are not substituted for a number`,
+          provenance: `MEASURED ${measuredAt} — src/effectiveness-result.ts enumerates no observation for this cell; producers from effectivenessProducerBindings()`,
+          falsifier: `A calculator in src/effectiveness-result.ts emits a scored or scored-by-venue observation for ${module}/${tier}; this row is then retired automatically`,
+        },
+        substituteGates: [],
+        doesNotEstablish: ["any rate — nothing was measured", NOT_OTHER_TIERS],
+        problems: [],
+      });
+    }
+  }
+
+  const cells: EffectivenessCell[] = AUDIT_MODULES.flatMap((module) => PRODUCER_TIERS.map((tier): EffectivenessCell => {
+    const producerIds = producersAt(module, tier);
+    const mine = observations.filter((o) => o.module === module && o.tier === tier);
+    return { module, tier, producers: producerIds.length, producerIds, observationIds: ids(mine), state: cellState(mine) };
+  }));
+
+  const trueFindingProducers = bindings.filter((b) => b.populationClass === "true-finding-producer").length;
+  const draft: EffectivenessResult = {
+    schema: EFFECTIVENESS_RESULT_SCHEMA,
+    measuredAt,
+    ...(inputs.sourceRevision ? { sourceRevision: inputs.sourceRevision } : {}),
+    denominator: { producers: bindings.length, trueFindingProducers, corpusRows: corpus.length, modules: AUDIT_MODULES.length, tiers: PRODUCER_TIERS.length },
+    cells,
+    observations,
+    problems: [],
+    ok: false,
+  };
+  const problems = validateEffectivenessResult(draft, { root, bindings, corpus });
+  return { ...draft, problems, ok: problems.length === 0 };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Validation — the ratchets, recomputed from the inputs rather than trusted from the result
+// ---------------------------------------------------------------------------------------------
+
+function reasonProblems(id: string, r: NotAssessedReason, exists: (p: string) => boolean): string[] {
+  if (r.kind === "structural") {
+    const out: string[] = [];
+    if (!r.claim.trim()) out.push("structural reason has no claim");
+    if (!/^(MEASURED|TRIED|ASSUMED) \d{4}-\d{2}-\d{2}/.test(r.provenance)) out.push(`structural reason provenance "${r.provenance}" is not "MEASURED|TRIED|ASSUMED YYYY-MM-DD …"`);
+    if (!r.falsifier?.trim()) out.push("structural reason names nothing that would retire it");
+    return out;
+  }
+  const fields: Record<string, string> = { REASON: r.claim, KIND: r.kind, PROVENANCE: r.provenance };
+  if (r.falsifier) fields.FALSIFIER = r.falsifier;
+  if (r.owner) fields.OWNER = r.owner;
+  if (r.decision) fields.DECISION = r.decision;
+  const parsed: ParsedReason = { file: `effectiveness-result (${id})`, line: 0, endLine: 0, fields, parseErrors: [] };
+  return validateRecordedReason(parsed, exists);
+}
+
+export function validateEffectivenessResult(result: EffectivenessResult, inputs: { root?: string; bindings?: readonly ProductionProducerBinding[]; corpus?: readonly CorpusEntry[] } = {}): string[] {
+  const root = inputs.root ?? REPO_ROOT;
+  const bindings = inputs.bindings ?? effectivenessProducerBindings(root);
+  const corpus = inputs.corpus ?? CORPUS;
+  const exists = (p: string) => existsSync(join(root, p));
+  const problems: string[] = [];
+  if (result.schema !== EFFECTIVENESS_RESULT_SCHEMA) problems.push(`schema ${String(result.schema)} is not supported`);
+
+  const observationIds = ids(result.observations);
+  for (const id of new Set(observationIds.filter((id, i) => observationIds.indexOf(id) !== i))) problems.push(`${id}: duplicate observation id`);
+  const byCell = new Map<string, EffectivenessObservation[]>();
+  for (const o of result.observations) {
+    const key = `${o.module}/${o.tier}`;
+    byCell.set(key, [...(byCell.get(key) ?? []), o]);
+    if (!AUDIT_MODULES.includes(o.module)) problems.push(`${o.id}: module ${o.module} is not one of the ten audited modules`);
+    if (!PRODUCER_TIERS.includes(o.tier)) problems.push(`${o.id}: tier ${o.tier} is not a producer tier`);
+  }
+
+  // Every module × tier exactly once, with the producer count the live bindings give it.
+  const expectedCells = AUDIT_MODULES.flatMap((module) => PRODUCER_TIERS.map((tier) => `${module}/${tier}`));
+  const seenCells = result.cells.map((c) => `${c.module}/${c.tier}`);
+  for (const key of expectedCells) if (!seenCells.includes(key)) problems.push(`${key}: cell is missing — a module/tier that disappears reads as clean`);
+  for (const key of new Set(seenCells.filter((k, i) => seenCells.indexOf(k) !== i))) problems.push(`${key}: duplicate cell`);
+  for (const cell of result.cells) {
+    const expectedProducers = cellProducers(bindings, cell.module, cell.tier);
+    if (JSON.stringify(cell.producerIds) !== JSON.stringify(expectedProducers)) problems.push(`${cell.module}/${cell.tier}: cell producers do not match the live producer bindings (${cell.producerIds.length} recorded, ${expectedProducers.length} registered)`);
+    const mine = byCell.get(`${cell.module}/${cell.tier}`) ?? [];
+    if (JSON.stringify([...cell.observationIds].sort(byText)) !== JSON.stringify(ids(mine).sort(byText))) problems.push(`${cell.module}/${cell.tier}: cell observation ids do not match the observations present`);
+    if (expectedProducers.length > 0 && mine.filter((o) => o.state !== "not-applicable").length === 0) problems.push(`${cell.module}/${cell.tier}: ${expectedProducers.length} producer(s) registered and no observation — a missing tier is the silent zero this result exists to prevent`);
+    if (expectedProducers.length === 0 && mine.some((o) => o.state === "scored" || o.state === "scored-by-venue")) problems.push(`${cell.module}/${cell.tier}: scored with no registered producer — a number about nothing`);
+    if (cell.state !== cellState(mine)) problems.push(`${cell.module}/${cell.tier}: cell state ${cell.state} does not follow from its observations (${cellState(mine)})`);
+  }
+  for (const module of AUDIT_MODULES) {
+    if (!result.observations.some((o) => o.module === module && o.state !== "not-applicable")) problems.push(`${module}: no observation at any tier — every module has a registered producer population, so silence here is a dropped row`);
+  }
+
+  // Scored rows: arithmetic closes, no failing direction left unnamed, no population of zero. A row a
+  // scored observation lists as notScored (a live-tier row inside a static matrix) is NOT scored by it.
+  const scoredRowIds = new Set(result.observations.flatMap((o) => (o.state === "scored" ? o.rows.filter((r) => !r.notScored).map((r) => r.id) : [])));
+  for (const o of result.observations) {
+    if (o.state === "scored") {
+      for (const p of o.problems) problems.push(`${o.id}: ${p}`);
+      const { positives, negatives, liveNotScored, noRuleGaps } = o.population;
+      if (o.rows.length !== positives + negatives + liveNotScored + noRuleGaps) problems.push(`${o.id}: ${o.rows.length} rows do not close on positives+negatives+liveNotScored+noRuleGaps (${positives + negatives + liveNotScored + noRuleGaps})`);
+      if (o.confusion.tp + o.confusion.fn !== positives || o.confusion.fp + o.confusion.tn !== negatives) problems.push(`${o.id}: confusion matrix does not close on the population`);
+      if (positives === 0 && negatives === 0 && !o.problems.some((p) => p.startsWith("population of zero"))) problems.push(`${o.id}: population of zero reported without a problem`);
+      if (o.provenance.inputs.length === 0) problems.push(`${o.id}: scored row names no input it was computed from`);
+      // Criterion 3: a one-sided population is not a pair. It stands only with a structured reason,
+      // and a reason on a paired row is a decayed claim.
+      const oneSided = (positives === 0) !== (negatives === 0);
+      if (oneSided && !o.pairing.unpaired) problems.push(`${o.id}: ${negatives === 0 ? "no benign twin" : "no positive"} — a one-sided population is ${negatives === 0 ? "recall" : "specificity"} only and may not stand without a structured unpaired reason (kind, MEASURED|TRIED|ASSUMED provenance, falsifier) or a real twin`);
+      if (oneSided && o.pairing.unpaired) for (const p of reasonProblems(`${o.id} (unpaired)`, o.pairing.unpaired, exists)) problems.push(`${o.id}: unpaired reason — ${p}`);
+      if (oneSided && o.pairing.unpaired && o.pairing.unpaired.side !== (negatives === 0 ? "negatives" : "positives")) problems.push(`${o.id}: unpaired reason speaks for the ${o.pairing.unpaired.side} side but the ${negatives === 0 ? "negatives" : "positives"} side is the empty one — retire or rewrite the reason`);
+      if (!oneSided && o.pairing.unpaired) problems.push(`${o.id}: carries an unpaired reason but both sides of its population are populated — retire the reason`);
+      if (o.pairing.masking.state === "excluded" && !o.pairing.masking.reason.trim()) problems.push(`${o.id}: masking check skipped without a reason`);
+      if (o.pairing.masking.state === "checked" && o.pairing.masking.positivesExamined !== positives) problems.push(`${o.id}: masking check examined ${o.pairing.masking.positivesExamined} positive(s) of ${positives}`);
+    } else if (o.state === "scored-by-venue") {
+      if (!exists(o.venue.invokes)) problems.push(`${o.id}: venue ${o.venue.invokes} does not exist in this checkout — a venue that vanished reads exactly like one that runs`);
+      if (o.population.positives + o.population.negatives === 0) problems.push(`${o.id}: scored-by-venue with a population of zero`);
+      const stale = o.rowIds.filter((id) => scoredRowIds.has(id));
+      if (stale.length) problems.push(`${o.id}: ${stale.length} row(s) are also scored here (${stale.slice(0, 5).join(", ")}) — a row has exactly one disposition`);
+    } else if (o.state === "not-assessed") {
+      for (const p of o.problems) problems.push(`${o.id}: ${p}`);
+      for (const p of reasonProblems(o.id, o.reason, exists)) problems.push(`${o.id}: ${p}`);
+      const stale = o.rowIds.filter((id) => scoredRowIds.has(id));
+      if (stale.length) problems.push(`${o.id}: stale — ${stale.length} of its rows are now scored (${stale.slice(0, 5).join(", ")}); retire the substitute`);
+      if (o.population.producers + o.population.positives + o.population.negatives === 0) problems.push(`${o.id}: not-assessed over an empty population — disclose what exists, not a placeholder`);
+    }
+  }
+
+  // Answer-key rows: every corpus row has exactly one home.
+  const homes = new Map<string, string[]>();
+  for (const o of result.observations) {
+    const rowIds = o.state === "scored" ? o.rows.filter((r) => !r.notScored).map((r) => r.id) : o.state === "not-applicable" ? [] : o.rowIds;
+    for (const id of rowIds) homes.set(id, [...(homes.get(id) ?? []), o.id]);
+  }
+  const homeless = corpus.filter((e) => !homes.has(e.id));
+  if (homeless.length) problems.push(`${homeless.length} answer-key row(s) appear in no observation: ${ids(homeless).slice(0, 8).join(", ")}${homeless.length > 8 ? ", …" : ""} — fixture presence with no venue`);
+  for (const [id, owners] of homes) {
+    const scoredOwners = owners.filter((owner) => result.observations.find((o) => o.id === owner)?.state === "scored");
+    if (scoredOwners.length > 1) problems.push(`${id}: scored by ${scoredOwners.length} observations (${scoredOwners.join(", ")}) — a row pooled across venues counts twice`);
+  }
+
+  // The corpus's own parity exemptions must not have been outgrown.
+  const parity = parityVerdict([...corpus]);
+  if (parity.stale.length) problems.push(`stale parity exemption(s): ${parity.stale.join(", ")} now meet the minimum on real fixtures`);
+
+  return problems;
+}
+
+export function serializeEffectivenessResult(result: EffectivenessResult): string {
+  return `${JSON.stringify(result, null, 2)}\n`;
+}
+
+/** One line per cell, the shape validate-calibration prints beside the M1 matrix. */
+export function formatEffectivenessCells(result: EffectivenessResult): string[] {
+  const byModule = new Map<AuditModule, EffectivenessCell[]>();
+  for (const cell of result.cells) byModule.set(cell.module, [...(byModule.get(cell.module) ?? []), cell]);
+  return AUDIT_MODULES.map((module) => {
+    const cells = byModule.get(module) ?? [];
+    return `${module.padEnd(4)} ${cells.map((c) => `${c.tier}=${c.state}${c.producers ? `(${c.producers})` : ""}`).join("  ")}`;
+  });
+}

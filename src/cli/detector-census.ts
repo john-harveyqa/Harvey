@@ -196,8 +196,9 @@ for (const m of MODULES) {
 }
 console.log(`\n  TOTAL distinct detectors across all modules: ${total}`);
 console.log(
-  "\nThis counts DETECTORS (capable of firing), NOT recall. Only M1 has a scored recall gate\n" +
-    "(pnpm validate:calibration). Re-run this tool after any detector change — never quote a\n" +
-    "stored number.",
+  "\nThis counts DETECTORS (capable of firing), NOT recall or precision. Per-module, per-tier\n" +
+    "effectiveness — scored venues with their denominators, and the not-assessed reasons where no\n" +
+    "paired population exists — is `tools/harvey-tsx src/cli/effectiveness-result.ts` (#1167). Re-run this tool after any\n" +
+    "detector change — never quote a stored number.",
 );
 }
