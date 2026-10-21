@@ -24,6 +24,7 @@
 //
 // NOT part of `pnpm verify` (network: clones the corpus), same stance as corpus-drift.ts.
 
+import "./sync-stdio.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";

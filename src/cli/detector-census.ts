@@ -14,6 +14,7 @@
 // external vitals plugin. Both caveats are printed so the integer is never over-read as recall.
 //
 // Run: pnpm detector-census
+import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CALIBRATION_PLANTS } from "../audit-conservation.js";

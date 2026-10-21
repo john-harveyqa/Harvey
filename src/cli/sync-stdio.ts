@@ -1,3 +1,5 @@
+import { unsafeNodeDiagnostic } from "../launch-diagnostics.js";
+
 // #1758 — a CLI's LAST line before `process.exit()` is the one most likely to be thrown away.
 //
 // Node writes to a FILE synchronously and to a PIPE asynchronously. `process.exit()` terminates
@@ -24,4 +26,12 @@
 for (const stream of [process.stdout, process.stderr]) {
   const handle = (stream as unknown as { _handle?: { setBlocking?: (blocking: boolean) => void } })._handle;
   handle?.setBlocking?.(true);
+}
+
+// GitLab #1359: this module is every exiting CLI's first import, so it runs before any Harvey
+// spawn. Refuse here, after stderr is blocking so the refusal line survives the exit.
+const unsafe = unsafeNodeDiagnostic(process.env);
+if (unsafe !== null) {
+  process.stderr.write(`harvey: refusing to run: ${unsafe} can disclose environment values or child I/O (GitLab #1359). Output above this line, if any, came from the launcher before Harvey ran. Unset ${unsafe} and launch through tools/harvey-tsx.\n`);
+  process.exit(78);
 }
