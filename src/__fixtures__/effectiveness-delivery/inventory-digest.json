@@ -1,0 +1,4 @@
+{
+  "sha256": "e34455a3fb6f1afb5485ec8fb7823d772d2b4e1a38d8cdef04da05281e9e7680",
+  "movedBy": "c7bfde6f (merged 5705a097, refs #1301): the dependencyReviewQueueFinding synthesizer adds one M1 coverage-disclosure family, its normalization-registry call, consumer and route receipts, and that call on three scored venues"
+}

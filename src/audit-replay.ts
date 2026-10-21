@@ -499,6 +499,10 @@ export function writeAuditReplayBundle(dir: string, input: {
   if (existsSync(join(output, "audit-replay.json"))) throw new Error("Replay bundle already exists; use a new directory to preserve accepted evidence");
   input.scopes.forEach(assertScope);
   if (new Set(input.scopes.map(scopeKey)).size !== input.scopes.length) throw new Error("Replay plan repeats a scope identity");
+  for (const scope of input.scopes) {
+    const candidates = input.passes.filter((pass) => scopeKey(pass.scope) === scopeKey(scope));
+    if (candidates.length) selectScope(candidates);
+  }
   mkdirSync(output, { recursive: true });
   const retainedPasses: RetainedPass[] = [];
   const receipts = input.passes.map((pass): FileReceipt => {
@@ -605,25 +609,52 @@ export function readAuditReplayBundle(dir: string, target: string, options: Audi
     retentionIntegrity: { manifestSha256, callerPinned: options.expectedManifestSha256 !== undefined, executionAuthenticity: "not-established" as const }, sbom };
 }
 
+type SupersessionCandidate = Pick<AuditEvidenceInput, "scope" | "producer" | "generatedAt" | "supersedes">;
+
+function supersessionTargets<T extends SupersessionCandidate>(correction: T, pool: readonly T[]): T[] {
+  return (correction.supersedes ?? []).map((ref) => {
+    const matches = pool.filter((receipt) => receipt !== correction && scopeKey(receipt.scope) === scopeKey(correction.scope)
+      && receipt.producer.name === ref.producer && receipt.generatedAt === ref.generatedAt);
+    if (matches.length !== 1) throw new Error("Supersession must name exactly one receipt for the same module/workspace/tier/surface");
+    return matches[0]!;
+  });
+}
+
+/** One scope's selection. Writers run it too, so a plan replay would reject is refused before any byte is written. */
+function selectScope<T extends SupersessionCandidate>(candidates: readonly T[]): { ordered: T[]; superseded: Set<T>; selected: T } {
+  const ordered = [...candidates].sort((a, b) => Date.parse(b.generatedAt) - Date.parse(a.generatedAt));
+  const superseded = new Set(ordered.flatMap((candidate) => supersessionTargets(candidate, ordered)));
+  const eligible = ordered.filter((receipt) => !superseded.has(receipt));
+  if (!eligible.length) throw new Error("Cyclic evidence supersession");
+  if (eligible.length > 1 && eligible[0]!.generatedAt === eligible[1]!.generatedAt) throw new Error(`Ambiguous simultaneous receipts for ${scopeKey(ordered[0]!.scope)}`);
+  return { ordered, superseded, selected: eligible[0]! };
+}
+
+/**
+ * Every receipt a selected correction retires, transitively. Selecting a correction without
+ * this history writes a bundle whose supersession names nothing, so replay rejects it (#1374).
+ */
+export function supersededHistory<T extends SupersessionCandidate>(selected: T, pool: readonly T[]): T[] {
+  const history: T[] = [];
+  const queue = [selected];
+  while (queue.length) {
+    for (const target of supersessionTargets(queue.shift()!, pool)) {
+      if (target !== selected && !history.includes(target)) { history.push(target); queue.push(target); }
+    }
+  }
+  return history;
+}
+
 function selectReceipts(manifest: AuditReplayManifest, receipts: readonly AuditEvidenceReceipt[]) {
   const current: AuditEvidenceReceipt[] = [];
   const history: AuditEvidenceReconciliation["history"] = [];
   const missing: AuditEvidenceScope[] = [];
   for (const scope of manifest.scopes) {
-    const candidates = receipts.filter((receipt) => scopeKey(receipt.scope) === scopeKey(scope)).sort((a, b) => Date.parse(b.generatedAt) - Date.parse(a.generatedAt));
+    const candidates = receipts.filter((receipt) => scopeKey(receipt.scope) === scopeKey(scope));
     if (!candidates.length) { missing.push(scope); continue; }
-    const superseded = new Set<string>();
-    for (const candidate of candidates) for (const ref of candidate.supersedes ?? []) {
-      const matches = candidates.filter((receipt) => receipt.producer.name === ref.producer && receipt.generatedAt === ref.generatedAt && receipt.id !== candidate.id);
-      if (matches.length !== 1) throw new Error("Supersession must name exactly one receipt for the same module/workspace/tier/surface");
-      superseded.add(matches[0]!.id);
-    }
-    const eligible = candidates.filter((receipt) => !superseded.has(receipt.id));
-    if (!eligible.length) throw new Error("Cyclic evidence supersession");
-    if (eligible.length > 1 && eligible[0]!.generatedAt === eligible[1]!.generatedAt) throw new Error(`Ambiguous simultaneous receipts for ${scopeKey(scope)}`);
-    const selected = eligible[0]!;
+    const { ordered, superseded, selected } = selectScope(candidates);
     current.push(selected);
-    history.push(...candidates.filter((receipt) => receipt.id !== selected.id).map((receipt) => ({ receipt, supersededBy: selected.id, reason: superseded.has(receipt.id) ? "Explicit correction for exactly the same module/workspace/tier/surface" : "Newer evidence for exactly the same module/workspace/tier/surface" })));
+    history.push(...ordered.filter((receipt) => receipt.id !== selected.id).map((receipt) => ({ receipt, supersededBy: selected.id, reason: superseded.has(receipt) ? "Explicit correction for exactly the same module/workspace/tier/surface" : "Newer evidence for exactly the same module/workspace/tier/surface" })));
   }
   for (const module of AUDIT_MODULES) {
     if (!manifest.scopes.some((scope) => scope.module === module)) missing.push({ module, workspace: ".", tier: "unrecorded", surface: "module", wholeModule: false });

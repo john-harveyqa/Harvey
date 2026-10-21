@@ -42,6 +42,7 @@ import {
   loadGateInputs,
   SCORED_GATES,
   type ScoredGate,
+  verifyChain,
 } from "./scored-gates.js";
 import {
   MECHANICAL_DETECTORS,
@@ -956,7 +957,8 @@ export function validateEffectivenessInventory(
       }
       if (gate.cadence.kind === "verify") {
         const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts?: Record<string, string> };
-        if (!pkg.scripts?.verify?.includes(gate.script)) problems.push(`${venue.id}: package.json verify no longer invokes ${gate.script}`);
+        // Resolve `verify-guard pnpm verify:steps` indirection (#1429) the same way checkScoredGates does.
+        if (!verifyChain(pkg.scripts ?? {}).parts.some((part) => part.endsWith(gate.script))) problems.push(`${venue.id}: package.json verify no longer invokes ${gate.script}`);
       } else if (gate.cadence.kind === "workflow") {
         const workflow = join(root, gate.cadence.file);
         if (!existsSync(workflow)) problems.push(`${venue.id}: workflow provenance file no longer exists`);

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ValidationWorker, type PendingValidation } from "./__fixtures__/effectiveness-delivery/validation-worker.mjs";
@@ -13,7 +14,8 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // assessment routes and the aggregate calibration disclosure positive (#2033),
 // plus the scheduled venue times (#2002). The optional audit snapshot adds one
 // existing-adapter validation route; declaration reachability is not execution.
-const EXPECTED_INVENTORY_SHA = "446daa6988cdd5de0a837d7b74a3edd9a9d86834f2cdf9f8a9b362b92484e0f8";
+// Both census owners read ONE pin: two hand-kept copies drifted apart (#1406).
+const EXPECTED_INVENTORY_SHA = (JSON.parse(readFileSync(new URL("./__fixtures__/effectiveness-delivery/inventory-digest.json", import.meta.url), "utf8")) as { sha256: string }).sha256;
 const CENSUS_SLICE_MS = 10_000;
 // Route discovery is CPU-bound and emits its canonical JSON only when complete. At this
 // revision CI reached the old 80s bound and a complete child took 146s with concurrent
@@ -199,11 +201,13 @@ describe("awaited detector-census integration", () => {
     const output = censusRun.stdout;
     const canonical = canonicalCensusOutput(censusRun);
     expect(output).toBe(`${canonical}\n`);
-    expect(createHash("sha256").update(output).digest("hex")).toBe(EXPECTED_INVENTORY_SHA);
+    // Bind the fixture before the pin check: a stale pin fails here alone instead of
+    // skipping every dependent control that needs the inventory (#1406).
     censusInventory = deepFreeze(JSON.parse(output) as EffectivenessInventory);
     validationWorker = new ValidationWorker(REPO_ROOT);
     const { inventory, observation } = deliveredFixture();
     coldDelivery = validationWorker.start({ kind: "delivery", inventory, delivered: [observation] });
+    expect(createHash("sha256").update(output).digest("hex")).toBe(EXPECTED_INVENTORY_SHA);
   });
 });
 
