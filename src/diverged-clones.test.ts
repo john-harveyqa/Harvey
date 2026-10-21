@@ -144,6 +144,214 @@ describe("divergedCloneFindings — method decorators (#1068)", () => {
   });
 });
 
+// #1400: two small handlers sharing a try/catch-to-403 template but calling DIFFERENT services
+// (ghostfolio accessTokenLogin/verifyAuthentication) are two callers of different things. Every
+// other shape below must keep firing — the narrowing is only as good as these.
+describe("divergedCloneFindings — call-target parameterisation (#1400)", () => {
+  const handler = (name: string, params: string, call: string, extra = ""): string => `
+  public async ${name}(${params}) {
+    try {
+      this.metrics.increment(LOGIN_ATTEMPTS);
+      ${extra}
+      const sessionToken = await ${call};
+      return { sessionToken };
+    } catch {
+      throw new HttpException("Forbidden", 403);
+    }
+  }`;
+  const controller = (...handlers: string[]): SecurityPathFile => ({
+    path: "auth/login.controller.ts",
+    source: `export class LoginController {${handlers.join("\n")}\n}\n`,
+  });
+  const tokenLogin = handler("loginWithToken", "@Body() body: { token: string }", "this.tokens.exchange(body.token)");
+
+  it("does not flag the planted fixture: same template, different call target and arguments", () => {
+    expect(divergedCloneFindings([fixture("credential-login.controller.ts")])).toEqual([]);
+  });
+
+  it("does not flag the ghostfolio template with non-guard callees (type annotations differ too)", () => {
+    const passkey = handler("loginWithPasskey", "@Body() body: { deviceId: string; assertion: Assertion }", "this.passkeys.verify(body.deviceId, body.assertion)");
+    expect(divergedCloneFindings([controller(tokenLogin, passkey)])).toEqual([]);
+  });
+
+  // Round 2 (verifier probes on MR !44): a swapped CHECK is drift even when it is the only change.
+  it("flags ghostfolio's own callees — verifyAuthentication is a guard name in harvey-route-noauth's vocabulary", () => {
+    const anonymous = handler("accessTokenLogin", "@Body() body: { accessToken: string }", "this.authService.validateAnonymousLogin(body.accessToken)");
+    const webauthn = handler("verifyAuthentication", "@Body() body: { deviceId: string; credential: Credential }", "this.webAuthService.verifyAuthentication(body.deviceId, body.credential)");
+    expect(divergedCloneFindings([controller(anonymous, webauthn)])).toHaveLength(1);
+  });
+
+  it("flags the planted guard swap: requireOrgMember(user, org) -> requireUser(user)", () => {
+    const findings = divergedCloneFindings([fixture("org-records-guard.ts")]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.severity).toBe("High");
+  });
+
+  it.each([
+    ["Supabase .eq -> .limit (the planted fixture shape)", '.eq("org_id", orgId)', ".limit(1)"],
+    ["Supabase .neq -> .range", '.neq("org_id", orgId)', ".range(0, 9)"],
+    ["knex .where -> .limit", '.where("org_id", orgId)', ".limit(1)"],
+    ["knex .orWhereIn -> .offset", '.orWhereIn("org_id", orgIds)', ".offset(10)"],
+  ])("flags a builder chain whose filter was swapped for another chained method (%s)", (_shape, filterA, filterB) => {
+    const query = (name: string, filter: string): string => `
+export async function ${name}(client: Client, orgId: string, orgIds: string[]) {
+  const { data, error } = await client.from("invoices").select("id, total, status")${filter}.single();
+  if (error) throw new HttpError("invoice not found", 404);
+  return { invoice: data, fetchedAt: Date.now() };
+}`;
+    expect(divergedCloneFindings([{ path: "lib/auth/invoices.ts", source: query("readA", filterA) + query("readB", filterB) }])).toHaveLength(1);
+  });
+
+  it("flags the planted filter swap fixture", () => {
+    const findings = divergedCloneFindings([fixture("invoice-tenant-filter.ts")]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.severity).toBe("High");
+  });
+
+  // Type syntax is only explained ALONGSIDE a real reason (a swapped non-check call or a provider
+  // id). A pair whose sole difference is a type annotation is not parameterisation of anything:
+  // it stays a structural-edit finding, so the end-of-function `reason` test is load-bearing.
+  it("flags a pair that differs only by a return-type annotation", () => {
+    const revoke = (name: string, annotation: string): string => `
+export async function ${name}(store: Store, userId: string, tokenId: string)${annotation} {
+  try { await assertTokenOwner(store, userId, tokenId); await store.revoke(tokenId, { revokedBy: userId }); }
+  catch { throw new AuthError("token not revocable by this user", 403); }
+}`;
+    expect(divergedCloneFindings([{ path: "lib/auth/revoke.ts", source: revoke("revokeA", ": Promise<void>") + revoke("revokeB", "") }])).toHaveLength(1);
+  });
+
+  it("flags the planted copy that lost a statement (same size and shell as the negative)", () => {
+    const findings = divergedCloneFindings([fixture("api-token-revoke.ts")]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain("% token-identical");
+  });
+
+  it("flags a copy with one statement added even when the call target ALSO changed", () => {
+    const passkey = handler("loginWithPasskey", "@Body() body: { token: string }", "this.passkeys.verify(body.token)", "await this.audit.assertNotLocked(body.token);");
+    expect(divergedCloneFindings([controller(tokenLogin, passkey)])).toHaveLength(1);
+  });
+
+  // Non-guard, non-filter names on purpose: a guard-named swap fires through isCheckCallee before
+  // the mechanism each of these three tests pins is ever consulted.
+  it("flags one call site switched while its sibling call sites were not (inconsistent target mapping)", () => {
+    const twice = (name: string, second: string): string => `
+  public async ${name}(@Body() body: { token: string; scope: string }) {
+    try {
+      await this.ledger.post(body.scope, "admin");
+      const sessionToken = await this.tokens.exchange(body.token);
+      await this.ledger.${second}(body.scope, "admin");
+      return { sessionToken };
+    } catch {
+      throw new HttpException("Forbidden", 403);
+    }
+  }`;
+    expect(divergedCloneFindings([controller(twice("issueA", "post"), twice("issueB", "postDraft"))])).toHaveLength(1);
+  });
+
+  it("flags a literal drift outside the substituted call's arguments", () => {
+    const passkey = handler("loginWithPasskey", "@Body() body: { deviceId: string }", "this.passkeys.verify(body.deviceId, 1)").replace('"Forbidden", 403', '"Forbidden", 401');
+    expect(divergedCloneFindings([controller(tokenLogin, passkey)])).toHaveLength(1);
+  });
+
+  // The recall hole the corpus census exposed in the first cut of this rule: an object literal
+  // passed to the substituted call is where a scoping filter lives, so its contents stay compared.
+  it.each([
+    ["a different method, same model", "prisma.invoice.findMany", "prisma.invoice.findFirst"],
+    ["a different model, same method", "prisma.invoice.findMany", "prisma.order.findMany"],
+  ])("flags a copy whose scoping filter was dropped inside the call's object argument (%s)", (_shape, callA, callB) => {
+    const query = (name: string, call: string, where: string): string => `
+export async function ${name}(prisma: Db, session: Session, status: string) {
+  try {
+    const rows = await ${call}({ where: { status, ${where} }, take: 50 });
+    return { rows, count: rows.length };
+  } catch {
+    throw new HttpException("Forbidden", 403);
+  }
+}`;
+    const findings = divergedCloneFindings([
+      { path: "lib/auth/queries.ts", source: query("listA", callA, "orgId: session.orgId") + query("listB", callB, "") },
+    ]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it("flags an expression-bodied callback that lost an argument, even as the argument of a substituted call", () => {
+    const read = (name: string, wrapper: string, args: string): string => `
+  public async ${name}(@Body() body: { id: string }) {
+    this.metrics.increment(RECORD_READS);
+    const row = await this.runner.${wrapper}((tx) => tx.records.findFirst(${args}));
+    if (!row) throw new HttpException("Not found", 404);
+    return { row, at: Date.now() };
+  }`;
+    const findings = divergedCloneFindings([controller(read("readA", "runInTransaction", "body.id, tx.tenantScope"), read("readB", "runOnReplica", "body.id"))]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it("flags a callback body that lost a statement, even as the argument of a substituted call", () => {
+    const wrapped = (name: string, wrapper: string, body: string): string => `
+  public async ${name}(@Body() body: { id: string }) {
+    return this.runner.${wrapper}(async (tx) => {
+      ${body}
+      const row = await tx.records.findFirst({ where: { id: body.id } });
+      return { row };
+    });
+  }`;
+    const findings = divergedCloneFindings([
+      controller(wrapped("readA", "runInTransaction", "await tx.assertTenant(body.id);"), wrapped("readB", "runOnReplica", "")),
+    ]);
+    expect(findings).toHaveLength(1);
+  });
+});
+
+// #1402: one call parameterised by the OAuth provider (carbon login.tsx onSignInWithGoogle/Azure).
+describe("divergedCloneFindings — OAuth provider parameterisation (#1402)", () => {
+  const signIn = (name: string, provider: string, extraOption = "", extraStatement = ""): string => `
+export const ${name} = async (returnTo: string) => {
+  ${extraStatement}
+  const { error } = await authClient.auth.signInWithOAuth({
+    provider: ${provider},
+    options: {
+      ${extraOption}
+      redirectTo: window.location.origin + "/auth/callback?returnTo=" + returnTo,
+    },
+  });
+  if (error) {
+    toast.error(error.message);
+  }
+};`;
+  const file = (...fns: string[]): SecurityPathFile => ({ path: "auth/sign-in.ts", source: fns.join("\n") });
+
+  it("does not flag the planted fixture: provider id plus one provider-specific option", () => {
+    expect(divergedCloneFindings([fixture("oauth-sign-in.tsx")])).toEqual([]);
+  });
+
+  it("does not flag two providers differing only in the provider id (aligned branch)", () => {
+    expect(divergedCloneFindings([file(signIn("withGoogle", '"google"'), signIn("withGithub", '"github"'))])).toEqual([]);
+  });
+
+  it("flags an OAuth provider swapped for a local one — 'email' is not an identity provider", () => {
+    expect(divergedCloneFindings([file(signIn("withGoogle", '"google"'), signIn("withEmail", '"email"'))])).toHaveLength(1);
+  });
+
+  it("flags two non-identity providers under the overloaded `provider` key", () => {
+    expect(divergedCloneFindings([file(signIn("withA", '"openai"'), signIn("withB", '"anthropic"'))])).toHaveLength(1);
+  });
+
+  it("flags a provider pair that also added a statement outside the provider's options", () => {
+    const findings = divergedCloneFindings([file(signIn("withGoogle", '"google"'), signIn("withAzure", '"azure"', 'scopes: "email",', "await assertNotBanned(returnTo);"))]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it("flags a provider pair whose options gained TWO properties", () => {
+    const findings = divergedCloneFindings([file(signIn("withGoogle", '"google"'), signIn("withAzure", '"azure"', 'scopes: "email", prompt: "none",'))]);
+    expect(findings).toHaveLength(1);
+  });
+
+  it("flags a provider pair that also drifted a literal elsewhere", () => {
+    const azure = signIn("withAzure", '"azure"').replace('"/auth/callback?returnTo="', '"/callback?next="');
+    expect(divergedCloneFindings([file(signIn("withGoogle", '"google"'), azure)])).toHaveLength(1);
+  });
+});
+
 describe("divergedCloneFindings — divergence classes", () => {
   it("flags an inconsistent identifier mapping (one call site switched a variable, the rest still match)", () => {
     const a = { path: "auth/a.ts", source: guardSource("requireRecord", "tenant_id") };
