@@ -63,6 +63,8 @@ default:
 
 ci:migration-contract:
   extends: .automatic
+  tags:
+    - owned-light
   stage: validate
   script:
     - |-
@@ -115,6 +117,8 @@ light:delivery:
 
 light:site-build:
   extends: .automatic
+  tags:
+    - owned-light
   stage: test
   script:
     - |-
@@ -148,6 +152,8 @@ light:site-build:
 
 policy:disclosure-and-conditional-scans:
   extends: .automatic
+  tags:
+    - owned-light
   stage: test
   script:
     - |-

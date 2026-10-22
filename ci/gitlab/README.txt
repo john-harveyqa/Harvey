@@ -31,8 +31,12 @@ Execution posture
 Merge requests and default-branch pushes automatically run the migration-contract check, the full
 light suite, shipping HTML/PDF acceptance, disclosure/conditional-scan gates with negative controls,
 and the site build when relevant paths change. Git history is complete (GIT_DEPTH=0), Node and pnpm
-match the committed pins, and all automatic Linux jobs require the owned-linux, linux, and docker
-runner tags. Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
+match the committed pins, and automatic Linux jobs require the owned-linux, linux, and docker
+runner tags, except ci:migration-contract, policy:disclosure-and-conditional-scans and light:site-build, which
+require only owned-light (GitLab #1481): that runner takes 2 jobs at a time at 1 CPU / 1200m each,
+unprivileged, so only jobs with no dind service and light compute may move. light:verify and
+light:delivery stay on owned-linux (3 CPU / 3g, one job at a time).
+Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
 and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
 checks the remaining image-provided shell, Git, archive, compiler, and process tools before any
 consumer starts. The pnpm cache lives under node_modules/.cache/pnpm so existing dependency

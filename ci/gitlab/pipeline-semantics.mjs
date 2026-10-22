@@ -19,6 +19,8 @@ const selectors = {
   "macos:arm64-capability-preflight": "macos-arm64-preflight",
 };
 const automatic = new Set(["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"]);
+// Jobs routed to the 1 CPU / 1200m owned-light runner (GitLab #1481); everything else keeps default.tags.
+const lightRunnerJobs = new Set(["ci:migration-contract", "policy:disclosure-and-conditional-scans", "light:site-build"]);
 const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
 const setup = ["ci/gitlab/bootstrap-runtime.sh", "export COREPACK_HOME=/opt/harvey-corepack", "corepack enable pnpm", "corepack prepare pnpm@11.1.3 --activate", 'test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn', 'test "$(yarn --version)" = 1.22.22', "ci/gitlab/prepare-unprivileged.sh", 'ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"', 'ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"', "ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile"];
 const cache = { key: { files: ["pnpm-lock.yaml"] }, paths: ["node_modules/.cache/pnpm/"], policy: "pull-push" };
@@ -219,7 +221,7 @@ export function validateEffectivePipeline(config, scripts) {
   const evaluators = new Map();
   for (const [name, job] of jobs) {
     const expected = {
-      stage: stageFor(name), image: "node:24.19.0-bookworm", tags: ["owned-linux", "linux", "docker"],
+      stage: stageFor(name), image: "node:24.19.0-bookworm", tags: lightRunnerJobs.has(name) ? ["owned-light"] : ["owned-linux", "linux", "docker"],
       interruptible: automatic.has(name) || name === "light:site-build", before_script: setup,
       script: scripts.get(name), after_script: [], cache, variables: globalVariables, ...extras[name],
     };
