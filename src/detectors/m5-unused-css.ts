@@ -221,9 +221,30 @@ function inKeyframes(rule: Rule): boolean {
   return false;
 }
 
+const parseStylesheet = (file: SourceInput) => postcss.parse(file.text, { from: file.path });
+
+function firstLine(error: unknown): string {
+  return (error as Error).message.split("\n")[0]!.slice(0, 160);
+}
+
+// The admitted sheets the detector could not parse. detectM5UnusedCssFindings swallows the parse
+// error into the scope disclosure's prose, so a caller that must know which sheets were NOT judged
+// (fix-verify: no finding in an unparsed sheet is not a fixed sheet) reads them here.
+export function m5UnusedCssUnparseable(stylesheets: readonly SourceInput[]): { path: string; message: string }[] {
+  const failures: { path: string; message: string }[] = [];
+  for (const file of m5UnusedCssStylesheets(stylesheets)) {
+    try {
+      parseStylesheet(file);
+    } catch (error) {
+      failures.push({ path: file.path, message: firstLine(error) });
+    }
+  }
+  return failures;
+}
+
 function walkStylesheet(file: SourceInput, index: ReferenceIndex): SheetWalk {
   const walk: SheetWalk = { rows: [], escapedSelectors: 0, dynamicSuppressed: [] };
-  const root = postcss.parse(file.text, { from: file.path });
+  const root = parseStylesheet(file);
   root.walkRules((rule) => {
     if (inKeyframes(rule)) return;
     const seen = new Set<string>();
@@ -406,7 +427,7 @@ export function detectM5UnusedCssFindings(input: UnusedCssInput, options: { enab
     try {
       walk = walkStylesheet(file, index);
     } catch (error) {
-      counts.unparseable.push({ path: file.path, message: (error as Error).message.split("\n")[0]!.slice(0, 160) });
+      counts.unparseable.push({ path: file.path, message: firstLine(error) });
       continue;
     }
     counts.escapedSelectors += walk.escapedSelectors;

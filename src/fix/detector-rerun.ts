@@ -1,7 +1,9 @@
 // Detector re-run (design §2.3). A fix is not green until the detector that found the problem no
 // longer fires. This resolves a Finding's taxonomy to a runnable detector and re-runs it SCOPED to the
 // fixed file, so an unrelated instance of the same class elsewhere in the target does not keep the fix
-// red forever. Three resolver families: the in-process AST engines (M5/M6/M7/M9); the harvey-* semgrep
+// red forever. Three resolver families: the in-process engines of src/fix/rerun-engines.ts (the M5/M7/M9
+// AST engines plus the M5/M6/M8 producers of the mechanical registry, each re-run only for the taxonomies
+// it can actually emit — #1482); the harvey-* semgrep
 // rules (since #1012), which cover the §8 in-scope M1 classes (open redirect, verbose error, SQLi, …)
 // and are replayed by running the rule directory against the one fixed file; and — since #1368 — the
 // `p/*` registry-pack rules, replayed the same way but requiring a live semgrep run (the registry
@@ -21,38 +23,13 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Finding } from "../findings.js";
 import { loadValidatedSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import type { SourceInput } from "../detectors/common.js";
-import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
-import { detectAppRouterFindings } from "../detectors/app-router.js";
-import { detectHandrolledFindings } from "../detectors/handrolled.js";
-import { detectPerfCodeFindings } from "../detectors/perf-code.js";
-import { detectSlopFindings } from "../detectors/slop.js";
-import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
+import { isGeneratedSource, loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistrySnapshotOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
+import { MechanicalScanContext } from "../scan/mechanical-context.js";
+import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 import { fileOfLocation } from "./produce-plan.js";
+import { PRODUCER_UNEXAMINED, rerunOwner } from "./rerun-engines.js";
 import type { DetectorRun, RegistryReplayReceipt, RegistryReplaySide, RegistryReplaySideStatus } from "./verify.js";
-
-// Each AST engine owns a taxonomy family and knows how to run itself over a source set. The runners
-// take a target dir only to derive framework/orm context — the sources are always passed in, so the
-// re-run reads the FIXED worktree the caller loaded, not a fresh scan of the original checkout.
-interface AstEngine {
-  matches: (taxonomy: string) => boolean;
-  run: (sources: SourceInput[], targetDir: string) => Finding[];
-}
-
-// REASON: AST_ENGINES stay in-process rather than pretending that an async function makes CPU work concurrent.
-// KIND: empirical
-// PROVENANCE: MEASURED 2026-08-11 (#1792) — a setImmediate scheduled before an M5 rerun was still pending when rerunDetector resolved; the same probe over the execFile-backed semgrep branch fired before resolution. `await` yields only after the synchronous engine returns, so overlap needs a worker thread or subprocess, not another Promise wrapper.
-// FALSIFIER: sh -c 'test -f src/fix/detector-rerun.ts || exit 127; pnpm exec tsx -e '\''import { rerunDetector } from "./src/fix/detector-rerun.ts"; void (async()=>{let yielded=false; setImmediate(()=>{yielded=true}); await rerunDetector({taxonomy:"M5 — Unused parameter",location:"x.ts:1"} as never,".",[{path:"x.ts",text:"export async function GET(request: Request) { return new Response() }"}]); process.exit(yielded?0:1)})()'\'''
-// TOUCHES: src/fix/detector-rerun.ts, src/detectors/slop.ts, src/detectors/handrolled.ts, src/detectors/perf-code.ts, src/detectors/app-router.ts
-const AST_ENGINES: AstEngine[] = [
-  { matches: (t) => t.startsWith("M5 —"), run: (s) => detectSlopFindings(s) },
-  { matches: (t) => t.startsWith("M6 —"), run: (s) => detectHandrolledFindings(s) },
-  { matches: (t) => t.startsWith("M7 —"), run: (s, dir) => detectPerfCodeFindings(s, detectTargetFramework(dir)) },
-  {
-    matches: (t) => t.startsWith("M9 —"),
-    run: (s, dir) => detectAppRouterFindings(s, detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir)),
-  },
-];
 
 // A semgrep finding's taxonomy IS its check_id, and semgrep derives that id from how the rules were
 // loaded: a `--config <dir>` run prefixes the rule's own id with the config path
@@ -76,13 +53,16 @@ function looksLikeRegistryRule(taxonomy: string): boolean {
   return REGISTRY_RULE_SHAPE.test(taxonomy) && harveyRuleOf(taxonomy) === undefined;
 }
 
-// A taxonomy has a resolver if an AST engine owns it, it names a harvey-* semgrep rule that still
+// A taxonomy has a resolver if an in-process engine or replayable registry producer OWNS it (#1482:
+// owns means can emit it, not shares a module prefix), it names a harvey-* semgrep rule that still
 // exists in the rule directory, or it has the shape of a registry-pack rule id (#1368), whose
 // existence can only be confirmed live. Whether the semgrep BINARY/network is available is a
 // separate question, answered at re-run time as notRun — an engagement machine without semgrep, or
 // without network for the registry-pack path, must not silently downgrade to "clean".
 export function resolvesToDetector(taxonomy: string): boolean {
-  return AST_ENGINES.some((e) => e.matches(taxonomy)) || harveyRuleOf(taxonomy) !== undefined || looksLikeRegistryRule(taxonomy);
+  const owner = rerunOwner({ taxonomy, category: "" });
+  if (owner.kind === "engine" || owner.kind === "producer") return true;
+  return owner.kind === "unowned" && (harveyRuleOf(taxonomy) !== undefined || looksLikeRegistryRule(taxonomy));
 }
 
 // #1012: replay one harvey-* semgrep rule against the finding's own file in the fixed worktree. The
@@ -123,6 +103,7 @@ export type RegistryReplay =
 
 interface RerunOptions {
   registry?: RegistryReplay;
+  replay?: ProducerReplay;
 }
 
 // #1365: registry-pack findings are re-verified only against the ORIGINAL scan's rule-pack bytes
@@ -225,33 +206,109 @@ export function detectorBefore(finding: Finding): DetectorRun {
   return { detectorId: finding.taxonomy, fired: true, output: finding.evidence };
 }
 
+// What one producer replay judged: its findings, the files it actually examined, and the files in
+// that set it swallowed a failure on (see PRODUCER_UNEXAMINED).
+interface ProducerRun {
+  findings: Finding[];
+  examined: ReadonlySet<string>;
+  unexamined: ReadonlyMap<string, string>;
+}
+
+// #1482: replays the mechanical-registry producers (type escape, exception flow, hardcoded
+// deployment, unused CSS, polyglot, …) over ONE shared MechanicalScanContext of the fixed checkout,
+// each producer at most once however many findings it owns. A gate run creates one and disposes it;
+// a lone rerunDetector call makes its own.
+export class ProducerReplay {
+  readonly #targetDir: string;
+  #context?: MechanicalScanContext;
+  readonly #runs = new Map<string, ProducerRun>();
+
+  constructor(targetDir: string) {
+    this.#targetDir = targetDir;
+  }
+
+  run(producer: MechanicalDetectorDefinition): ProducerRun {
+    const cached = this.#runs.get(producer.id);
+    if (cached) return cached;
+    const context = (this.#context ??= new MechanicalScanContext(this.#targetDir));
+    const run = context.withAstCache((): ProducerRun => {
+      const selected = producer.applicableFiles.select(context);
+      const findings = producer.invoke(context, selected);
+      return { findings, examined: new Set(selected.map((f) => f.path)), unexamined: PRODUCER_UNEXAMINED[producer.id]?.(context, selected, findings) ?? new Map() };
+    });
+    this.#runs.set(producer.id, run);
+    return run;
+  }
+
+  dispose(): void {
+    this.#context?.dispose();
+    this.#context = undefined;
+    this.#runs.clear();
+  }
+}
+
+// "No finding at this file" is a clean verdict only for a file the detector actually looked at. An
+// absent file, a file outside the set the detector examines (wrong target root, generated/minified,
+// test or fixture), and a file the detector examined-then-could-not-parse all read as zero hits too —
+// and scoring any of them `resolved` plans a ticket close for a defect nobody checked. Returns the
+// client-legible reason the file was not examined, or undefined when it was.
+function notExaminedReason(file: string, targetDir: string, examined: ReadonlySet<string>, unexamined: ReadonlyMap<string, string>, scope: string): string | undefined {
+  const abs = isAbsolute(file) ? file : join(targetDir, file);
+  if (!existsSync(abs)) return `${file} does not exist under ${targetDir}, so no detector could have examined it`;
+  const swallowed = unexamined.get(file);
+  if (swallowed !== undefined) return `${file} was not examined: ${swallowed}`;
+  if (examined.has(file)) return undefined;
+  let why = `${file} is outside the files ${scope} examines under ${targetDir}`;
+  try {
+    const text = readFileSync(abs, "utf8");
+    if (isGeneratedSource(file, text)) why = `${file} was skipped as generated or minified source (a file that is mostly very long lines or named .min.js is not examined by ${scope})`;
+    else if (NON_PRODUCT.test(file)) why = `${file} is a test, story or fixture file, which ${scope} does not examine`;
+  } catch {
+    why = `${file} could not be read under ${targetDir}`;
+  }
+  return `${why}; an unexamined file is not a fixed file`;
+}
+
 // Re-run the detector for `finding` against `targetDir` (the fixed worktree), scoped to the finding's
 // own file. `sources` lets a caller that already walked the tree avoid a second read; absent, the tree
 // is loaded here (product-code detectors, so test/story/fixture files are excluded — matching
-// src/cli/static-detect.ts). A taxonomy with no resolver is reported notRun, not clean.
+// src/cli/static-detect.ts). A taxonomy with no resolver — or one whose producer is not re-run here —
+// is reported notRun naming that producer (#1482), never clean.
 export async function rerunDetector(finding: Finding, targetDir: string, sources?: SourceInput[], options: RerunOptions = {}): Promise<DetectorRun> {
-  const noResolver = (): DetectorRun => ({
-    detectorId: finding.taxonomy,
-    fired: false,
-    output: "",
-    notRun: `no detector re-run resolver for taxonomy "${finding.taxonomy}" — fix cannot be scored green`,
-  });
-  if (!resolvesToDetector(finding.taxonomy)) return noResolver();
-  const engine = AST_ENGINES.find((e) => e.matches(finding.taxonomy));
-  if (!engine) {
-    const ruleId = harveyRuleOf(finding.taxonomy);
-    if (ruleId !== undefined) return rerunSemgrep(finding, ruleId, targetDir);
-    if (looksLikeRegistryRule(finding.taxonomy)) return rerunRegistryPack(finding, targetDir, options.registry);
-    return noResolver();
+  const unverifiable = (reason: string): DetectorRun => ({ detectorId: finding.taxonomy, fired: false, output: "", notRun: reason });
+  const owner = rerunOwner(finding);
+  if (owner.kind === "withheld") {
+    return unverifiable(`${finding.taxonomy} cannot be scored fixed: producer ${owner.producer} is not re-run by fix-verify (${owner.why}); the ticket stays open until a re-audit`);
   }
   const file = fileOfLocation(finding.location);
+  if (owner.kind === "producer") {
+    const replay = options.replay ?? new ProducerReplay(targetDir);
+    try {
+      const { findings, examined, unexamined } = replay.run(owner.producer);
+      const hits = findings.filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
+      if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
+      const reason = notExaminedReason(file, targetDir, examined, unexamined, `producer ${owner.producer.id} (${owner.producer.applicableFiles.description})`);
+      if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
+      return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file} (producer ${owner.producer.id} re-run over ${targetDir})` };
+    } catch (error) {
+      return unverifiable(`${finding.taxonomy} cannot be scored fixed: producer ${owner.producer.id} could not be re-run over ${targetDir}: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (options.replay === undefined) replay.dispose();
+    }
+  }
+  if (owner.kind === "unowned") {
+    if (!resolvesToDetector(finding.taxonomy)) {
+      return unverifiable(`no detector re-run resolver for taxonomy "${finding.taxonomy}" — fix cannot be scored green. No producer known to fix-verify owns this taxonomy`);
+    }
+    const ruleId = harveyRuleOf(finding.taxonomy);
+    return ruleId !== undefined ? rerunSemgrep(finding, ruleId, targetDir) : rerunRegistryPack(finding, targetDir, options.registry);
+  }
   const srcs = (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path));
-  const hits = engine
+  const hits = owner.engine
     .run(srcs, targetDir)
     .filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
-  return {
-    detectorId: finding.taxonomy,
-    fired: hits.length > 0,
-    output: hits.length ? `still firing at ${hits.map((h) => h.location).join(", ")}` : `clean at ${file}`,
-  };
+  if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
+  const reason = notExaminedReason(file, targetDir, new Set(srcs.map((f) => f.path)), new Map(), `engine ${owner.engine.id} (${owner.engine.implementation.file})`);
+  if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
+  return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file}` };
 }

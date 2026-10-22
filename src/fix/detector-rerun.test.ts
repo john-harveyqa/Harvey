@@ -83,12 +83,12 @@ describe("rerunDetector — §2.3 against targets/calibration", async () => {
     // Not an AST-engine prefix, not a harvey-* rule id, not shaped like a registry-pack check_id
     // (#1368 gave registry rules a real, if online-only, resolver — see the block below).
     const dir = scratch(PLANTED, planted);
-    const run = await rerunDetector(finding({ taxonomy: "Coverage — some external tool finding", location: "pages/api/redirect.js:9" }), dir);
+    const run = await rerunDetector(finding({ taxonomy: "M5 — A taxonomy no producer emits", location: "pages/api/redirect.js:9" }), dir);
     expect(run.notRun).toContain("no detector re-run resolver");
     expect(run.fired).toBe(false);
     // fail loud: an unrun detector is not clean, so a fix over it can never be green
     expect(detectorHalfClean(run)).toBe(false);
-    expect(resolvesToDetector("Coverage — some external tool finding")).toBe(false);
+    expect(resolvesToDetector("M5 — A taxonomy no producer emits")).toBe(false);
   });
 
   it("a harvey-* rule id that no longer exists in the rule directory does NOT resolve — a deleted rule is not a fixed bug", async () => {
