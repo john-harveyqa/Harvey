@@ -78,8 +78,9 @@
     "doctrine": "tools/harvey-tsx src/cli/doctrine.ts",
     "sweep-digest": "tools/harvey-tsx src/cli/sweep-digest.ts",
     "validate:doctrine": "tools/harvey-tsx src/cli/doctrine.ts check",
+    "validate:env-census": "tools/harvey-tsx src/cli/environment-dependency-census.ts --check",
     "verify": "verify-guard pnpm verify:steps",
-    "verify:steps": "pnpm typecheck && pnpm lint && pnpm test && pnpm knip && pnpm test-only-exports && pnpm validate:precision && pnpm validate:doctrine",
+    "verify:steps": "pnpm typecheck && pnpm lint && pnpm test && pnpm knip && pnpm test-only-exports && pnpm validate:precision && pnpm validate:doctrine && pnpm validate:env-census",
     "guard-mutation-census": "tools/harvey-tsx src/cli/guard-mutation-census.ts"
   },
   "devDependencies": {
