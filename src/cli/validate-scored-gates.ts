@@ -1,4 +1,4 @@
-// pnpm validate-scored-gates [--seed-missing-script | --seed-broken-cadence | --seed-unclassified]
+// pnpm validate-scored-gates [--seed-missing-script | --seed-broken-cadence | --seed-unclassified | --seed-dead-venue]
 //
 // #1288: prints where every SCORED gate runs, and fails when one of them runs nowhere.
 //
@@ -14,10 +14,12 @@ import {
   SCORED_GATES,
   checkScoredGates,
   describeCadence,
+  forgeVenueOnDemand,
   loadGateInputs,
+  type ScoredGate,
 } from "../scored-gates.js";
 
-const SEEDS = ["--seed-missing-script", "--seed-broken-cadence", "--seed-unclassified"] as const;
+const SEEDS = ["--seed-missing-script", "--seed-broken-cadence", "--seed-unclassified", "--seed-dead-venue"] as const;
 assertKnownFlags(SEEDS);
 
 let inputs = loadGateInputs();
@@ -43,12 +45,20 @@ if (process.argv.includes("--seed-unclassified")) {
   inputs = { ...inputs, discovered: [...inputs.discovered, "validate-brand-new-recall"] };
 }
 
+// Negative control 4 (#1420): the venue still names the gate, but the forge stopped running it —
+// the state three venues sat in for three weeks after the GitHub suspension while this printed PASS.
+if (process.argv.includes("--seed-dead-venue")) {
+  const migration = { ...inputs.forge.migration, ".github/workflows/ci.yml": { status: "blocked", replacementJobs: [] } };
+  inputs = { ...inputs, forge: { ...inputs.forge, migration } };
+}
+
 const violations = checkScoredGates(inputs, gates);
+const where = (gate: ScoredGate): string => `${describeCadence(gate.cadence, inputs.forge)}  [pnpm ${gate.script}]`;
 
 console.log(`Scored gates — where each recall/precision number is re-measured:\n`);
 for (const gate of gates) {
   console.log(`  ${gate.id.padEnd(24)} ${gate.measures}`);
-  console.log(`  ${" ".repeat(24)} ${describeCadence(gate.cadence)}  [pnpm ${gate.script}]`);
+  console.log(`  ${" ".repeat(24)} ${where(gate)}`);
 }
 console.log(`\nClassified as not scored (structural or schema checks, no recall/precision number): ${NOT_SCORED.length}`);
 
@@ -58,7 +68,7 @@ console.log(`\nClassified as not scored (structural or schema checks, no recall/
 console.log(`\nSCOPE — this gate discovers \`src/cli/validate-*.ts\`. ${MEASURED_OUTSIDE_DISCOVERY.length} measured-number CLI(s) fall outside that predicate and are disclosed, not skipped:`);
 for (const gate of MEASURED_OUTSIDE_DISCOVERY) {
   console.log(`  ${gate.id.padEnd(24)} ${gate.measures}`);
-  console.log(`  ${" ".repeat(24)} ${describeCadence(gate.cadence)}  [pnpm ${gate.script}]`);
+  console.log(`  ${" ".repeat(24)} ${where(gate)}`);
 }
 
 const noCadence = gates.filter((g) => g.cadence.kind === "none");
@@ -70,9 +80,18 @@ if (noCadence.length) {
   );
 }
 
+// A manual job is a venue, not a cadence (#1416's operator caveat): it runs when a person starts it.
+const onDemand = gates.filter((g) => g.cadence.kind === "workflow" && forgeVenueOnDemand(g.cadence, inputs.forge));
+if (onDemand.length) {
+  console.log(
+    `\nON DEMAND ONLY — ${onDemand.length} of ${gates.length} scored gates have a GitLab job but no automatic cadence; each runs only when a Maintainer starts a web or API pipeline with its HARVEY_RUN_JOB selector: ` +
+      onDemand.map((g) => (g.cadence.kind === "workflow" ? `${g.id} (${g.cadence.gitlabJob})` : g.id)).join(", "),
+  );
+}
+
 if (violations.length) {
   console.log(`\nGATE FAIL — ${violations.length} violation(s):`);
   for (const v of violations) console.log(`  - ${v}`);
   process.exit(1);
 }
-console.log(`\nGATE PASS — every scored gate is discoverable by a script, and every declared cadence venue still invokes it.`);
+console.log(`\nGATE PASS — every scored gate is discoverable by a script, and every declared venue maps to a GitLab job that exists. That is not a claim the jobs ran: the on-demand ones above run only when started.`);

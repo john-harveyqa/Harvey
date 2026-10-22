@@ -45,10 +45,10 @@
     "authoritativeDeclaredIdentities": 316,
     "authoritativeDynamic": 473,
     "authoritativeObservedIdentities": 272,
-    "authoritativeRecords": 2317,
-    "authoritativeUnresolved": 1594,
+    "authoritativeRecords": 2321,
+    "authoritativeUnresolved": 1598,
     "authoritativeVenues": 110,
-    "candidateVenues": 2955,
+    "candidateVenues": 2957,
     "classes": [
       {
         "accepted": 0,
@@ -66,41 +66,41 @@
       {
         "accepted": 0,
         "authoritativeRecords": 261,
-        "candidateRows": 1078,
+        "candidateRows": 1080,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1339,
-        "unresolved": 1333,
-        "whollyUnbound": 1334
+        "rows": 1341,
+        "unresolved": 1335,
+        "whollyUnbound": 1336
       },
       {
         "accepted": 0,
-        "authoritativeRecords": 78,
+        "authoritativeRecords": 76,
         "candidateRows": 676,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 754,
-        "unresolved": 743,
-        "whollyUnbound": 751
+        "rows": 752,
+        "unresolved": 741,
+        "whollyUnbound": 749
       },
       {
         "accepted": 0,
-        "authoritativeRecords": 31,
-        "candidateRows": 826,
+        "authoritativeRecords": 32,
+        "candidateRows": 828,
         "dependencyClass": "database",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 1,
-        "rows": 857,
-        "unresolved": 849,
-        "whollyUnbound": 856
+        "rows": 860,
+        "unresolved": 852,
+        "whollyUnbound": 859
       },
       {
         "accepted": 0,
@@ -118,15 +118,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 163,
-        "candidateRows": 182,
+        "candidateRows": 183,
         "dependencyClass": "shell",
         "dynamic": 163,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 13,
-        "rows": 345,
-        "unresolved": 182,
-        "whollyUnbound": 332
+        "rows": 346,
+        "unresolved": 183,
+        "whollyUnbound": 333
       },
       {
         "accepted": 0,
@@ -157,15 +157,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 26,
-        "candidateRows": 378,
+        "candidateRows": 379,
         "dependencyClass": "mutable-data",
         "dynamic": 25,
         "emptyReason": null,
         "pinned": 17,
         "recorded": 0,
-        "rows": 404,
-        "unresolved": 379,
-        "whollyUnbound": 387
+        "rows": 405,
+        "unresolved": 380,
+        "whollyUnbound": 388
       },
       {
         "accepted": 0,
@@ -195,27 +195,27 @@
       },
       {
         "accepted": 0,
-        "authoritativeRecords": 1158,
-        "candidateRows": 3069,
+        "authoritativeRecords": 1163,
+        "candidateRows": 3071,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4227,
-        "unresolved": 4227,
-        "whollyUnbound": 4227
+        "rows": 4234,
+        "unresolved": 4234,
+        "whollyUnbound": 4234
       }
     ],
-    "environmentAssertions": 1149,
+    "environmentAssertions": 1153,
     "integrityAssertions": 21,
-    "noAssertions": 8566,
+    "noAssertions": 8574,
     "opaqueVenues": 4,
-    "residualRows": 3069,
-    "rows": 9746,
+    "residualRows": 3071,
+    "rows": 9758,
     "schemaAssertions": 10,
-    "venues": 3069,
-    "vocabularyCandidates": 4360
+    "venues": 3071,
+    "vocabularyCandidates": 4366
   },
   "reconciliations": [
     {
@@ -16760,6 +16760,30 @@
         },
         {
           "evidence": {
+            "anchor": "REASON@51",
+            "line": 51,
+            "path": "src/cli/relay-census.ts"
+          },
+          "key": "src/cli/relay-census.ts:51",
+          "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
+          "rowIds": [
+            "src/cli/relay-census.ts#REASON@51:unresolved:empirical-falsifier"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "REASON@47",
+            "line": 47,
+            "path": "src/cli/superseded-acceptance-census.ts"
+          },
+          "key": "src/cli/superseded-acceptance-census.ts:47",
+          "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
+          "rowIds": [
+            "src/cli/superseded-acceptance-census.ts#REASON@47:unresolved:empirical-falsifier"
+          ]
+        },
+        {
+          "evidence": {
             "anchor": "REASON@55",
             "line": 55,
             "path": "src/cli/validate-conservation.test.ts"
@@ -17025,7 +17049,7 @@
           "key": "src/pentest/prisma-v7-cli.test.ts:24",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "src/pentest/prisma-v7-cli.test.ts#REASON@24:package-manager:empirical-falsifier",
+            "src/pentest/prisma-v7-cli.test.ts#REASON@24:database:empirical-falsifier",
             "src/pentest/prisma-v7-cli.test.ts#REASON@24:runner-image:empirical-falsifier"
           ]
         },
@@ -17289,15 +17313,50 @@
         },
         {
           "evidence": {
-            "anchor": "REASON@57",
-            "line": 57,
+            "anchor": "REASON@63",
+            "line": 63,
             "path": "src/scored-gates.ts"
           },
-          "key": "src/scored-gates.ts:57",
+          "key": "src/scored-gates.ts:63",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "src/scored-gates.ts#REASON@57:package-manager:empirical-falsifier",
-            "src/scored-gates.ts#REASON@57:clock:empirical-falsifier"
+            "src/scored-gates.ts#REASON@63:clock:empirical-falsifier"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "REASON@74",
+            "line": 74,
+            "path": "src/scored-gates.ts"
+          },
+          "key": "src/scored-gates.ts:74",
+          "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
+          "rowIds": [
+            "src/scored-gates.ts#REASON@74:unresolved:empirical-falsifier"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "REASON@80",
+            "line": 80,
+            "path": "src/scored-gates.ts"
+          },
+          "key": "src/scored-gates.ts:80",
+          "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
+          "rowIds": [
+            "src/scored-gates.ts#REASON@80:unresolved:empirical-falsifier"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "REASON@86",
+            "line": 86,
+            "path": "src/scored-gates.ts"
+          },
+          "key": "src/scored-gates.ts:86",
+          "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
+          "rowIds": [
+            "src/scored-gates.ts#REASON@86:unresolved:empirical-falsifier"
           ]
         },
         {
@@ -42911,7 +42970,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 280,
+        "line": 310,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -42921,6 +42980,43 @@
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
       "id": ".gitlab-ci.yml#content-hint:clock:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": ".gitlab-ci.yml"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "database",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 280,
+        "path": ".gitlab-ci.yml"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": ".gitlab-ci.yml#content-hint:database:unresolved-reference",
       "identitySource": null,
       "links": [],
       "observedIdentity": null,
@@ -51178,6 +51274,117 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
+        "line": 4,
+        "path": "ci/gitlab/install-docker-cli.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/install-docker-cli.sh#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/install-docker-cli.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "shell",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "ci/gitlab/install-docker-cli.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/install-docker-cli.sh#content-hint:shell:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/install-docker-cli.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "ci/gitlab/install-docker-cli.sh"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "ci/gitlab/install-docker-cli.sh#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "ci/gitlab/install-docker-cli.sh"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
         "line": 16,
         "path": "ci/gitlab/install-mechanical-binaries.sh"
       },
@@ -51696,7 +51903,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 180,
+        "line": 128,
         "path": "ci/gitlab/migration-map.json"
       },
       "freshness": {
@@ -51881,7 +52088,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 13,
+        "line": 14,
         "path": "ci/gitlab/pipeline-semantics.mjs"
       },
       "freshness": {
@@ -51992,7 +52199,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 17,
+        "line": 18,
         "path": "ci/gitlab/pipeline-semantics.mjs"
       },
       "freshness": {
@@ -52732,7 +52939,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 38,
+        "line": 43,
         "path": "ci/gitlab/validate-migration.mjs"
       },
       "freshness": {
@@ -52843,7 +53050,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 39,
+        "line": 44,
         "path": "ci/gitlab/validate-migration.mjs"
       },
       "freshness": {
@@ -127399,6 +127606,62 @@
       "venue": "src/cli/record-pass.ts"
     },
     {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: command -v curl >/dev/null 2>&1 || exit 127; code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://api.github.com/repos/jharvieux/Harvey) || exit 127; case \"$code\" in 200) exit 0 ;; 404) exit 1 ;; *) exit 127 ;; esac",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@51",
+        "line": 51,
+        "path": "src/cli/relay-census.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-21",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/cli/relay-census.ts#REASON@51:unresolved:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. this census reads the GitHub tracker jharvieux/Harvey by default, and that host no longer resolves — the account is suspended — so the census is a historical instrument: every run fails at its first page rather than reporting a count. Re-founding it on GitLab is a separate decision because the population changes (#1423)",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/relay-census.ts"
+    },
+    {
       "assertionVenue": null,
       "classification": "vocabulary-candidate",
       "consumer": {
@@ -130024,6 +130287,62 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/cli/static-detect.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: command -v curl >/dev/null 2>&1 || exit 127; code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://api.github.com/repos/jharvieux/Harvey) || exit 127; case \"$code\" in 200) exit 0 ;; 404) exit 1 ;; *) exit 127 ;; esac",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@47",
+        "line": 47,
+        "path": "src/cli/superseded-acceptance-census.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-21",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/cli/superseded-acceptance-census.ts#REASON@47:unresolved:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. this census reads the GitHub tracker jharvieux/Harvey by default, and that host no longer resolves — the account is suspended — so the census is a historical instrument: every run fails at its first page rather than reporting a count. Re-founding it on GitLab is a separate decision because the population changes (#1423)",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/superseded-acceptance-census.ts"
     },
     {
       "assertionVenue": null,
@@ -137956,7 +138275,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 380,
+        "line": 399,
         "path": "src/corpus-cache-transport.test.ts"
       },
       "freshness": {
@@ -138030,7 +138349,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 194,
+        "line": 213,
         "path": "src/corpus-cache-transport.test.ts"
       },
       "freshness": {
@@ -138067,7 +138386,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 317,
+        "line": 336,
         "path": "src/corpus-cache-transport.test.ts"
       },
       "freshness": {
@@ -176120,7 +176439,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 611,
+        "line": 614,
         "path": "src/effectiveness-registry.test.ts"
       },
       "freshness": {
@@ -176157,7 +176476,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 472,
+        "line": 475,
         "path": "src/effectiveness-registry.test.ts"
       },
       "freshness": {
@@ -176231,7 +176550,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 564,
+        "line": 567,
         "path": "src/effectiveness-registry.test.ts"
       },
       "freshness": {
@@ -178517,6 +178836,43 @@
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
       "id": "src/environment-dependency-census.test.ts#content-hint:clock:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/environment-dependency-census.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "database",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 271,
+        "path": "src/environment-dependency-census.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/environment-dependency-census.test.ts#content-hint:database:unresolved-reference",
       "identitySource": null,
       "links": [],
       "observedIdentity": null,
@@ -185715,6 +186071,80 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/functional-proof/journey-schema.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 20,
+        "path": "src/gh-call-sites.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/gh-call-sites.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/gh-call-sites.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/gh-call-sites.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/gh-call-sites.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/gh-call-sites.test.ts"
     },
     {
       "assertionVenue": null,
@@ -201302,7 +201732,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 133,
+        "line": 199,
         "path": "src/pentest/prisma-standup.test.ts"
       },
       "freshness": {
@@ -201487,7 +201917,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 209,
+        "line": 242,
         "path": "src/pentest/prisma-standup.ts"
       },
       "freshness": {
@@ -201557,11 +201987,48 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "mutable-data",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 66,
+        "path": "src/pentest/prisma-standup.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/pentest/prisma-standup.ts#content-hint:mutable-data:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/pentest/prisma-standup.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "package-manager",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 366,
+        "line": 402,
         "path": "src/pentest/prisma-standup.ts"
       },
       "freshness": {
@@ -201635,7 +202102,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 259,
+        "line": 295,
         "path": "src/pentest/prisma-standup.ts"
       },
       "freshness": {
@@ -201695,7 +202162,7 @@
     },
     {
       "assertionVenue": {
-        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; grep -q HARVEY_PRISMA_CLI_E2E .gitlab-ci.yml",
+        "claim": "Declared falsifier, not executed by the offline census: command -v glab >/dev/null 2>&1 || exit 127; command -v jq >/dev/null 2>&1 || exit 127; p=$(glab api projects/:id 2>/dev/null) || exit 127; printf '%s' \"$p\" | jq -e 'has(\"ci_pipeline_variables_minimum_override_role\")' >/dev/null || exit 127; printf '%s' \"$p\" | jq -e '.ci_pipeline_variables_minimum_override_role != \"no_one_allowed\"' >/dev/null",
         "location": {
           "anchor": "revalidateReasons",
           "line": 700,
@@ -201717,7 +202184,7 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "empirical-falsifier",
-      "dependencyClass": "package-manager",
+      "dependencyClass": "database",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "REASON@24",
@@ -201731,10 +202198,10 @@
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
-        "observedAt": "2026-10-15",
+        "observedAt": "2026-10-21",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "src/pentest/prisma-v7-cli.test.ts#REASON@24:package-manager:empirical-falsifier",
+      "id": "src/pentest/prisma-v7-cli.test.ts#REASON@24:database:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -201743,7 +202210,7 @@
       "observedIdentity": null,
       "owner": "src/recorded-reasons.ts reason policy",
       "pinSource": null,
-      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. this live consumer block runs only when HARVEY_PRISMA_CLI_E2E=1 — it needs Docker, a registry fetch of two pinned Prisma CLIs, and ~1 minute; no CI job sets the variable yet, so it re-measures only when a person or a later CI venue runs it",
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. this live consumer block runs only when HARVEY_PRISMA_CLI_E2E=1 — it needs Docker, a registry fetch of two pinned Prisma CLIs, and a Postgres container. Its CI venue is the manual job heavy:prisma-cli-e2e (HARVEY_RUN_JOB=prisma-cli-e2e), and no one can start that job while the project forbids pipeline variables for every role (#1456), so it re-measures only when a person runs it",
       "resolution": "unresolved",
       "schemaOwner": null,
       "state": "wholly-unbound",
@@ -201751,7 +202218,7 @@
     },
     {
       "assertionVenue": {
-        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; grep -q HARVEY_PRISMA_CLI_E2E .gitlab-ci.yml",
+        "claim": "Declared falsifier, not executed by the offline census: command -v glab >/dev/null 2>&1 || exit 127; command -v jq >/dev/null 2>&1 || exit 127; p=$(glab api projects/:id 2>/dev/null) || exit 127; printf '%s' \"$p\" | jq -e 'has(\"ci_pipeline_variables_minimum_override_role\")' >/dev/null || exit 127; printf '%s' \"$p\" | jq -e '.ci_pipeline_variables_minimum_override_role != \"no_one_allowed\"' >/dev/null",
         "location": {
           "anchor": "revalidateReasons",
           "line": 700,
@@ -201787,7 +202254,7 @@
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
-        "observedAt": "2026-10-15",
+        "observedAt": "2026-10-21",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
       "id": "src/pentest/prisma-v7-cli.test.ts#REASON@24:runner-image:empirical-falsifier",
@@ -201799,7 +202266,7 @@
       "observedIdentity": null,
       "owner": "src/recorded-reasons.ts reason policy",
       "pinSource": null,
-      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. this live consumer block runs only when HARVEY_PRISMA_CLI_E2E=1 — it needs Docker, a registry fetch of two pinned Prisma CLIs, and ~1 minute; no CI job sets the variable yet, so it re-measures only when a person or a later CI venue runs it",
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. this live consumer block runs only when HARVEY_PRISMA_CLI_E2E=1 — it needs Docker, a registry fetch of two pinned Prisma CLIs, and a Postgres container. Its CI venue is the manual job heavy:prisma-cli-e2e (HARVEY_RUN_JOB=prisma-cli-e2e), and no one can start that job while the project forbids pipeline variables for every role (#1456), so it re-measures only when a person runs it",
       "resolution": "unresolved",
       "schemaOwner": null,
       "state": "wholly-unbound",
@@ -201858,7 +202325,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 26,
+        "line": 45,
         "path": "src/pentest/prisma-v7-cli.test.ts"
       },
       "freshness": {
@@ -201969,7 +202436,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 209,
+        "line": 212,
         "path": "src/pentest/prisma-v7-cli.test.ts"
       },
       "freshness": {
@@ -355255,7 +355722,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 13,
+        "line": 21,
         "path": "src/scored-gates.test.ts"
       },
       "freshness": {
@@ -355329,7 +355796,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 185,
+        "line": 194,
         "path": "src/scored-gates.test.ts"
       },
       "freshness": {
@@ -355389,7 +355856,7 @@
     },
     {
       "assertionVenue": {
-        "claim": "Declared falsifier, not executed by the offline census: test -d .github/workflows || exit 127; grep -rq 'validate-connected\\.ts' .github/workflows/ && exit 0 || exit 1",
+        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-connected\\.ts|validate:connected' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
           "line": 700,
@@ -355445,7 +355912,7 @@
     },
     {
       "assertionVenue": {
-        "claim": "Declared falsifier, not executed by the offline census: test -d .github/workflows || exit 127; grep -rq -- '--artifacts-dir' .github/workflows/ && grep -rq 'validate-semantic\\.ts' .github/workflows/ && exit 0 || exit 1",
+        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -q -e '--artifacts-dir' -- .gitlab-ci.yml 'ci/gitlab/*.sh' && git grep -qE 'validate-semantic\\.ts|validate:semantic([^-]|$)' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
           "line": 700,
@@ -355470,8 +355937,8 @@
       "dependencyClass": "clock",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@57",
-        "line": 57,
+        "anchor": "REASON@63",
+        "line": 63,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355481,10 +355948,10 @@
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
-        "observedAt": "2026-07-31",
+        "observedAt": "2026-10-21",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "src/scored-gates.ts#REASON@57:clock:empirical-falsifier",
+      "id": "src/scored-gates.ts#REASON@63:clock:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -355501,7 +355968,7 @@
     },
     {
       "assertionVenue": {
-        "claim": "Declared falsifier, not executed by the offline census: test -d .github/workflows || exit 127; grep -rq -- '--artifacts-dir' .github/workflows/ && grep -rq 'validate-semantic\\.ts' .github/workflows/ && exit 0 || exit 1",
+        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-secbench\\.ts|validate:secbench' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
           "line": 700,
@@ -355523,11 +355990,11 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "empirical-falsifier",
-      "dependencyClass": "package-manager",
+      "dependencyClass": "unresolved",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@57",
-        "line": 57,
+        "anchor": "REASON@74",
+        "line": 74,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355537,10 +356004,10 @@
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
-        "observedAt": "2026-07-31",
+        "observedAt": "2026-10-21",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "src/scored-gates.ts#REASON@57:package-manager:empirical-falsifier",
+      "id": "src/scored-gates.ts#REASON@74:unresolved:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -355549,7 +356016,119 @@
       "observedIdentity": null,
       "owner": "src/recorded-reasons.ts reason policy",
       "pinSource": null,
-      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. validate-semantic scores the paid LLM pass against recorded M1.pass.json artifacts, so no cadence can produce its input — the pass itself is an interactive skill run, and the gate exits 1 when nothing is scored",
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. validate-secbench has no cadence on the active forge — its monthly venue .github/workflows/secbench.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/scored-gates.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-free-recall\\.ts|validate:free-recall' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@80",
+        "line": 80,
+        "path": "src/scored-gates.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-21",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/scored-gates.ts#REASON@80:unresolved:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. validate-free-recall has no cadence on the active forge — its monthly venue .github/workflows/free-recall.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/scored-gates.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -q 'genai-admission-census' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 97,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@86",
+        "line": 86,
+        "path": "src/scored-gates.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 700,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-21",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/scored-gates.ts#REASON@86:unresolved:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. genai-admission-census has no cadence on the active forge — its monthly venue .github/workflows/genai-census.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one",
       "resolution": "unresolved",
       "schemaOwner": null,
       "state": "wholly-unbound",
@@ -355571,7 +356150,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 59,
+        "line": 65,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355645,7 +356224,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 123,
+        "line": 151,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355719,7 +356298,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 69,
+        "line": 92,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355756,7 +356335,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 145,
+        "line": 174,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355782,8 +356361,8 @@
       "classification": "authoritative-record",
       "consumer": {
         "location": {
-          "anchor": "registry-import-boundary/6312",
-          "line": 69,
+          "anchor": "registry-import-boundary/9607",
+          "line": 92,
           "path": "src/scored-gates.ts"
         },
         "reason": "Value-import initialization is reachable from src/scan/calibration.ts#CORPUS, including unused bindings. Every committed relative source dependency passes the finite initializer admission check.",
@@ -355791,8 +356370,8 @@
       },
       "decision": null,
       "declarationSource": {
-        "anchor": "registry-import-boundary/6312",
-        "line": 69,
+        "anchor": "registry-import-boundary/9607",
+        "line": 92,
         "path": "src/scored-gates.ts"
       },
       "declaredIdentity": "node:fs",
@@ -355800,8 +356379,8 @@
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "registry-import-boundary/6312",
-        "line": 69,
+        "anchor": "registry-import-boundary/9607",
+        "line": 92,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355810,7 +356389,7 @@
         "observedAt": null,
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
-      "id": "src/scored-gates.ts#registry-import-boundary/6312:runtime:node:fs",
+      "id": "src/scored-gates.ts#registry-import-boundary/9607:runtime:node:fs",
       "identitySource": null,
       "links": [
         "src/scan/calibration.ts#CORPUS",
@@ -355830,8 +356409,8 @@
       "classification": "authoritative-record",
       "consumer": {
         "location": {
-          "anchor": "registry-import-boundary/6352",
-          "line": 70,
+          "anchor": "registry-import-boundary/9647",
+          "line": 93,
           "path": "src/scored-gates.ts"
         },
         "reason": "Value-import initialization is reachable from src/scan/calibration.ts#CORPUS, including unused bindings. Every committed relative source dependency passes the finite initializer admission check.",
@@ -355839,8 +356418,8 @@
       },
       "decision": null,
       "declarationSource": {
-        "anchor": "registry-import-boundary/6352",
-        "line": 70,
+        "anchor": "registry-import-boundary/9647",
+        "line": 93,
         "path": "src/scored-gates.ts"
       },
       "declaredIdentity": "node:path",
@@ -355848,8 +356427,8 @@
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "registry-import-boundary/6352",
-        "line": 70,
+        "anchor": "registry-import-boundary/9647",
+        "line": 93,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355858,7 +356437,7 @@
         "observedAt": null,
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
-      "id": "src/scored-gates.ts#registry-import-boundary/6352:runtime:node:path",
+      "id": "src/scored-gates.ts#registry-import-boundary/9647:runtime:node:path",
       "identitySource": null,
       "links": [
         "src/scan/calibration.ts#CORPUS",
@@ -355878,8 +356457,8 @@
       "classification": "authoritative-record",
       "consumer": {
         "location": {
-          "anchor": "registry-import-boundary/6404",
-          "line": 71,
+          "anchor": "registry-import-boundary/9699",
+          "line": 94,
           "path": "src/scored-gates.ts"
         },
         "reason": "Value-import initialization is reachable from src/scan/calibration.ts#CORPUS, including unused bindings. Every committed relative source dependency passes the finite initializer admission check.",
@@ -355887,8 +356466,8 @@
       },
       "decision": null,
       "declarationSource": {
-        "anchor": "registry-import-boundary/6404",
-        "line": 71,
+        "anchor": "registry-import-boundary/9699",
+        "line": 94,
         "path": "src/scored-gates.ts"
       },
       "declaredIdentity": "node:url",
@@ -355896,8 +356475,8 @@
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "registry-import-boundary/6404",
-        "line": 71,
+        "anchor": "registry-import-boundary/9699",
+        "line": 94,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355906,7 +356485,7 @@
         "observedAt": null,
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
-      "id": "src/scored-gates.ts#registry-import-boundary/6404:runtime:node:url",
+      "id": "src/scored-gates.ts#registry-import-boundary/9699:runtime:node:url",
       "identitySource": null,
       "links": [
         "src/scan/calibration.ts#CORPUS",
@@ -355926,8 +356505,8 @@
       "classification": "authoritative-record",
       "consumer": {
         "location": {
-          "anchor": "registry-import-boundary/6446",
-          "line": 72,
+          "anchor": "registry-import-boundary/9741",
+          "line": 95,
           "path": "src/scored-gates.ts"
         },
         "reason": "Value-import initialization is reachable from src/scan/calibration.ts#CORPUS, including unused bindings. Every committed relative source dependency passes the finite initializer admission check.",
@@ -355935,8 +356514,8 @@
       },
       "decision": null,
       "declarationSource": {
-        "anchor": "registry-import-boundary/6446",
-        "line": 72,
+        "anchor": "registry-import-boundary/9741",
+        "line": 95,
         "path": "src/scored-gates.ts"
       },
       "declaredIdentity": "yaml",
@@ -355944,8 +356523,8 @@
       "dependencyClass": "tool",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "registry-import-boundary/6446",
-        "line": 72,
+        "anchor": "registry-import-boundary/9741",
+        "line": 95,
         "path": "src/scored-gates.ts"
       },
       "freshness": {
@@ -355954,7 +356533,7 @@
         "observedAt": null,
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
-      "id": "src/scored-gates.ts#registry-import-boundary/6446:tool:yaml",
+      "id": "src/scored-gates.ts#registry-import-boundary/9741:tool:yaml",
       "identitySource": null,
       "links": [
         "src/scan/calibration.ts#CORPUS",
@@ -411528,8 +412107,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "40c75316fc530e4518ae01b987886d3e73e33778",
-    "commitPayload": "dHJlZSAxMGY4NjdhOTEwYWNmOTU4OTBiNThkZTRiOTVkM2M2ZTgwNzAzM2JlCnBhcmVudCA0OWE3NzI3YzliOTcxMjZkYzM2MmExZmQ4N2U3YjkxMGM2ODc5M2UwCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjc5MTc2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjgxMzYxIC0wNDAwCgpSZWdlbmVyYXRlIGRyeS1ydW4gZmFtaWx5IGZvciB0aGUgR1JPVU5ELVRSVVRIIHJvdyBlZGl0IChyZWZzICMxNDk5KQoKT25seSB0aGUgY2FsaWJyYXRpb24gdGFyZ2V0LXRyZWUgaGFzaCBhbmQgdGhlIGRlcGVuZGVudCBkaWdlc3RzIG1vdmVkOwpmaW5kaW5ncy5qc29uIGFuZCBwaWktZGF0YS1tYXAuanNvbiBhcmUgYnl0ZS1pZGVudGljYWwgKG5vIGZpeHR1cmUgcGlucyAxNi4wLjApLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxRDU2ZUR1VzZLdk5VZGNGODloOVh5aQo=",
+    "commit": "fd3cb2778262c821e63f8fc73090504d45d7264e",
+    "commitPayload": "dHJlZSA1NGVjN2ZjYmMxZTZhY2I2NGNiNDkxYmIwMDk5MGI1NTZmNDdmMmQzCnBhcmVudCBjMzk1NzA0MTk2NDAyMjg2ZDgxYThhODdmMDNlNWRlYjg3MTc3Y2U1CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjg4MzM3IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjg4MzM3IC0wNDAwCgpSZS1waW4gZWZmZWN0aXZlbmVzcyBkaWdlc3QgYWZ0ZXIgcmViYXNlIG9udG8gITY0OyBmaXggc3RhbGUgcHJvZHVjZXIgY291bnQgKHJlZnMgIzE0MjApCgpSZS1tZWFzdXJlZCB3aXRoIGRldGVjdG9yLWNlbnN1cyAtLWVmZmVjdGl2ZW5lc3MtanNvbjogbWFpbiBkZWQ5YjMzMyBtZWFzdXJlcwozNzUwMmUwOCAoaXRzIGNvbW1pdHRlZCBwaW4gZGI0N2E4NjkgaXMgc3RhbGU6ICE2NCBtb3ZlZCB0aGUgaW52ZW50b3J5IGFuZCB0aGUKaGVhdnkgc3VpdGUgaXMgbm90IGluIGxpZ2h0IENJKS4gQnJhbmNoIG1lYXN1cmVzIDI3ZTU1YzJiOyByb3cgZGlmZiBhZ2FpbnN0Cm1haW4gaXMgdGhlIGZvdXIgdmVudWUgaHVua3Mgb25seS4gSW5saW5lIGZpeDogZWZmZWN0aXZlbmVzcy1yZWdpc3RyeS50ZXN0LnRzCmV4cGVjdGVkIDc1IG1lY2hhbmljYWwgZGVmaW5pdGlvbnMgYnV0IG1haW4gYWxyZWFkeSBoYXMgNzYgc2luY2UgITY0IGFkZGVkIHRoZQpydW50aW1lLXZlcnNpb24gcHJvZHVjZXIuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIFNvbm5ldCA1LjUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -411538,13 +412117,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "bf5525408a87f58ec421829d315d920ce07cf4bc",
+        "gitOid": "1950b6562c529f42169551c230ca1a1734dd0b06",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "062861d5b641b070ef4c073fc72d3cacbbe7290788e49cc4c994eafd05323638",
-    "tree": "10f867a910acf95890b58de4b95d3c6e807033be"
+    "populationSha256": "06fd7e9d11044a2751c4b9deeeb9fa59f5e68586f0b34935a9cf3e33e4a6f50a",
+    "tree": "54ec7fcbc1e6acb64cb491bb00990b556f47f2d3"
   },
   "venues": [
     {
@@ -412208,11 +412787,11 @@
       "sha256": "bb1e7920a8be3955afd9becb8ff0022f431bee627bb2c24f4f387ea9a76c1e33"
     },
     {
-      "bytes": 13114,
+      "bytes": 14428,
       "disposition": "conservative-candidate",
       "format": "yaml",
       "gitMode": "100644",
-      "gitOid": "3286b2405b19e584e16f4cbc3cfee2710bfb2281",
+      "gitOid": "339cc7c105bcdbfcab3463705a6ef310ca2c474b",
       "id": ".gitlab-ci.yml",
       "kind": "structured-data",
       "literalCount": 0,
@@ -412220,7 +412799,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".gitlab-ci.yml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "d012d5ddedab9ea44f7745729b2b8d3766ae0564e20491fc93f19f10003ee0cb"
+      "sha256": "791c94a4f98878de206cda12de6fb961ac15a68e91c99a3537c1cd435a4e7b9c"
     },
     {
       "bytes": 730,
@@ -412823,6 +413402,21 @@
       "sha256": "5594e4dde9e904a0238b4242e8308c2c2766309f04db1472c6110410e560185d"
     },
     {
+      "bytes": 1665,
+      "disposition": "conservative-candidate",
+      "format": "text",
+      "gitMode": "100755",
+      "gitOid": "473e5b80dcf7e3a223a7c4aec72bfe1e02decd19",
+      "id": "ci/gitlab/install-docker-cli.sh",
+      "kind": "document",
+      "literalCount": 0,
+      "literalSha256": null,
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "ci/gitlab/install-docker-cli.sh",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "6d90aefdb84ba548f190575fa3cd3785a76ddca3461bbacdc7d6d523d1a7d039"
+    },
+    {
       "bytes": 1750,
       "disposition": "conservative-candidate",
       "format": "text",
@@ -412868,11 +413462,11 @@
       "sha256": "15753995f958332ae06a4e29c0eee290f35a10b9f21a57587773922100c7a0c5"
     },
     {
-      "bytes": 13789,
+      "bytes": 14839,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "a7af0910066a033d76de455bcfd7a61b4fcdee23",
+      "gitOid": "2e363548797ca97f64229e665700c8d5e304e1c1",
       "id": "ci/gitlab/migration-map.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -412880,22 +413474,22 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/migration-map.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4b5eec2b5358769b5fc4bd9ab342a385f480676a6d1440904aa3ee2697bc7172"
+      "sha256": "149ba10e4e0e6f06e7eb97553df3c9d31b9d74cbd36ace7506e9f908a2bc3cf4"
     },
     {
-      "bytes": 17316,
+      "bytes": 17800,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "95aab66224ad5079a906cccafb5fc29488e8731f",
+      "gitOid": "ce44add5b82b294c12ed0b18ee5e2bd1e1ebc888",
       "id": "ci/gitlab/pipeline-semantics.mjs",
       "kind": "source",
-      "literalCount": 289,
-      "literalSha256": "dc54ffed65d5790e8b2eb6dbfc7edc419c06f6656e7614faf65a02ba645e0ae5",
+      "literalCount": 301,
+      "literalSha256": "3fde00997706d7abd345ce632a7e21d5fd51ef890e1bddcc228a0476dae91eb6",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/pipeline-semantics.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "42b33ccc0d898e5a4b797e8b0608c501efc49fc23b448e35732d27a36bb07ca9"
+      "sha256": "aa2c01ea00086f0f19a17082757b08d249cbfed50d9a72cf03ae6390eaafea67"
     },
     {
       "bytes": 576,
@@ -412973,19 +413567,19 @@
       "sha256": "f903f2070a65a02602698e60eb27298261b14d6b07c5d6dd74b5fc557723c80d"
     },
     {
-      "bytes": 14258,
+      "bytes": 14634,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "503a99df9aec9b77238ec0569304de6776538222",
+      "gitOid": "e3526932f8e66873d5affd2776d45f67fa75b6b6",
       "id": "ci/gitlab/validate-migration.mjs",
       "kind": "source",
-      "literalCount": 215,
-      "literalSha256": "e5fad333868c43bebf645251c3d75f282476ca9a272e2a564cb0aee5f8aaa96c",
+      "literalCount": 219,
+      "literalSha256": "198744abfea82335023590b6e0d51f7c15fdb6e4c71faa07bd7e0de4f4dde989",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/validate-migration.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "5b72e8a3f8a302048bfb1da206f2223ff9f01b3ec115f36b91a3d843f3225ac7"
+      "sha256": "a07caef95909f62240601dc1c3589bbac8705074d5ac2ff7a52303568fc571ea"
     },
     {
       "bytes": 15340,
@@ -417728,11 +418322,11 @@
       "sha256": "0922d41b2b529f2452cc5a53ecb03c4f93521741041d0eff51b8f5cdcec4435a"
     },
     {
-      "bytes": 3245,
+      "bytes": 4217,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "e00284f45d7c7e9665405c7adae620216d231d1b",
+      "gitOid": "d04eaaf7fb6851e690c45d81a98f7d465c1f2388",
       "id": "src/__fixtures__/effectiveness-delivery/inventory-digest.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -417740,7 +418334,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/__fixtures__/effectiveness-delivery/inventory-digest.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "25450a06af2420c03abfc6699c8b56c8b730a167a367d33619c5933d42e67b27"
+      "sha256": "c2aed9e3d1420d871f8dece2a420b1ddc7949c9d74e53a06d127d2e7c325a069"
     },
     {
       "bytes": 1107,
@@ -420728,11 +421322,11 @@
       "sha256": "ab1a895fc1acb883e5653ff83faf9c46606f20d1b0b9247d5ec2ea9f0ab50bef"
     },
     {
-      "bytes": 2708,
+      "bytes": 2761,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "64f5837ea01f9e95f32e9683db628f812fb75e87",
+      "gitOid": "9c3a98978abb72faa9ca20842e575a003874916a",
       "id": "src/cli/dry-run-drift.ts",
       "kind": "source",
       "literalCount": 44,
@@ -420740,7 +421334,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/dry-run-drift.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "3a98e959d9f4bb24ffcebeccc918bef5e0da887e9df30fb5878638b632af75e8"
+      "sha256": "93a67bb8cb0b0b85c755f4a8532109f40b76dde4f39dd5e6d0046579f46a5629"
     },
     {
       "bytes": 11594,
@@ -421868,11 +422462,11 @@
       "sha256": "5a15fe48bfe9239ded461e01f6ca6672776eb90bc48abc7d8389957d1774cf89"
     },
     {
-      "bytes": 6492,
+      "bytes": 7495,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "fe77cb747bce02268b645f8bbdfcaa2a3e7f5493",
+      "gitOid": "6af15bf86d4c745466548ade8e670d8afd173e9e",
       "id": "src/cli/relay-census.ts",
       "kind": "source",
       "literalCount": 51,
@@ -421880,7 +422474,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/relay-census.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "2da1bca03a1c8965e848a8e04e25865fc15e3d3a1ca71d8c10b65da30fff4192"
+      "sha256": "c458561a43ce1dafb4c9ca9f87e9f2a21e51a6a7ae0ed0a4fe05fcf89b6dd490"
     },
     {
       "bytes": 6107,
@@ -422168,11 +422762,11 @@
       "sha256": "85f13cd108dc0764dd03ffd08076b9d4497847387de5c1fe59c86aad31cfe816"
     },
     {
-      "bytes": 4453,
+      "bytes": 5456,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "83d1380dd46023f2d9a2fa855534a571d5d3f73f",
+      "gitOid": "1969ea7b9b349a8f27584755df8032e2abed9967",
       "id": "src/cli/superseded-acceptance-census.ts",
       "kind": "source",
       "literalCount": 43,
@@ -422180,7 +422774,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/superseded-acceptance-census.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9ecd7d110f1f86487b86260c2e3a807a277342fb7cd8022481097b051b5af344"
+      "sha256": "e29a84e378c55c8a02555fc2b0a8c8fa3e586eaf7aa835751edfe18e07ad78e7"
     },
     {
       "bytes": 2267,
@@ -422588,19 +423182,19 @@
       "sha256": "a7680a0bec03f40b45af23e264e5883aa5352d39702e93d8b7b6d371fcd0c768"
     },
     {
-      "bytes": 3684,
+      "bytes": 4934,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "ea5547a6f131dba98852cfbdb9f5c76e410d93f7",
+      "gitOid": "a353102b6fd9e734e7ca2b0f0bda8d17ae7433be",
       "id": "src/cli/validate-scored-gates.ts",
       "kind": "source",
-      "literalCount": 30,
-      "literalSha256": "fb0d5575a57ade6223ca4b1df502eb298dd56f7758d2457ac482a1acafb387c3",
+      "literalCount": 37,
+      "literalSha256": "9185bd49b32165928dda5df268783a4bf67210d60c85a16d546354565d1e0a23",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/validate-scored-gates.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "144a6f83f3e6f4919382bd38eafae7464724abc7bbe57f09e5d68e17302dd99e"
+      "sha256": "f660055603952cf2e3e4a0e462aa55179435a987b0b27bd414435c4bedfa5d7c"
     },
     {
       "bytes": 5847,
@@ -423023,19 +423617,19 @@
       "sha256": "ece4c288f8d44caa3a5826c9d8d7b71e800771408d6bb5b4200d7abb76683770"
     },
     {
-      "bytes": 27129,
+      "bytes": 28281,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "21d3bd72e1b1987ff7b85f7f67204f45336f4eeb",
+      "gitOid": "a03c7c4e82beefaec3a90dc7e459077e2df643b6",
       "id": "src/corpus-cache-transport.test.ts",
       "kind": "source",
-      "literalCount": 453,
-      "literalSha256": "497c592ebe622735588d2a82c1a3338a23ef4bb82fe9950c01fab6a47f8ef906",
+      "literalCount": 461,
+      "literalSha256": "4c7da5a823967c00546d8a6b36460068fc9ff152582773b839cca5dab5f95ebd",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/corpus-cache-transport.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "aa4b431deb7c3e6c76e219602a3ce8468df8ecb8bc8abb85d48806579a7abcfb"
+      "sha256": "3fdc673e685771d114b2c5764f0d4b7533fc15e554b270b6acb7156c62de861a"
     },
     {
       "bytes": 23786,
@@ -432623,34 +433217,34 @@
       "sha256": "dde7f65cdc024e1f02a1634d71421cad6164c4282ae20173f7ca9d4aa6d3619c"
     },
     {
-      "bytes": 12367,
+      "bytes": 13719,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "c6fe487fd20ad6079cde7593df655451aaf12e74",
+      "gitOid": "40e87526162a84a3322f26fa82a413c4f30c23ca",
       "id": "src/dry-run-drift.test.ts",
       "kind": "source",
-      "literalCount": 224,
-      "literalSha256": "6ade453a46b6003b2f3934f4dbaedfefdc118ab7a77b97518c0e17a4989d8a8c",
+      "literalCount": 239,
+      "literalSha256": "be4798a1c60b041d5552506526d1c60cc927e2b1b3f3afc23ac47f62b97102e5",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/dry-run-drift.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "8055e4a51b37ffc7c34d282a2359b23d63642d689b78c9045cf4a94fc39c24cb"
+      "sha256": "bba13f45a6cf9b632e2f7372f67cf74b625374f901e084192e0452cd1480ea55"
     },
     {
-      "bytes": 14905,
+      "bytes": 15466,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "eac2d44c053285d64f6c7831cb9565adbfbf2886",
+      "gitOid": "27d4a84357f471c263f0ac669a778306587c24fd",
       "id": "src/dry-run-drift.ts",
       "kind": "source",
-      "literalCount": 103,
-      "literalSha256": "3bb6378d21a7dc0b73365141aac49fbc4f81f48a2166c34f66d7d5cab2537959",
+      "literalCount": 104,
+      "literalSha256": "53807e134ccafda6862b99f4db8025d26fbb7e93991fc2269f020b1efa3f77cd",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/dry-run-drift.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "7f7c3f3fa5d7df739421a45a5f03dfe4f3aad07e2f9caa229fe712588051b355"
+      "sha256": "f8d2074d4d60141034767a1459e1770c3d560e2720b04a1a4d967ab0d784b730"
     },
     {
       "bytes": 49483,
@@ -432698,19 +433292,19 @@
       "sha256": "df22659aa65fd7e537c61ce371484ca5614a278c18bbb174969c4c57c6d431c2"
     },
     {
-      "bytes": 54487,
+      "bytes": 55025,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "3bef956ccc151dbb79e832f8458a1733b83f2a42",
+      "gitOid": "79a3d6a65d387c741d0faf05f4f8ba52c4a0f5c6",
       "id": "src/effectiveness-registry.test.ts",
       "kind": "source",
-      "literalCount": 534,
-      "literalSha256": "cee8e21fe813b47a28747faa86c1330454c232268aca6d4116c3b489ed718fbe",
+      "literalCount": 539,
+      "literalSha256": "18407ce67fec6dc78844fd4e68ed4b411cd502f4ef2065ea92aa696cf841fc28",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/effectiveness-registry.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4cdebb2ff7c247212e9dcd0c496cb49e7a6430c843a4ce2190a56f612c988de3"
+      "sha256": "d9efc3eae87bda612a95c114eda362d58dfa897cbc0ef18668286ca1aea5a4d2"
     },
     {
       "bytes": 72134,
@@ -432938,19 +433532,19 @@
       "sha256": "df7cb5588106a16e1f2361b9f91347578cc6842b0fe1a16cbf7024d7b33c32d0"
     },
     {
-      "bytes": 21399,
+      "bytes": 21544,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "2173aeb7791b51dd214593da8b5caa009a5d533a",
+      "gitOid": "09f44e8ea8ec33941e05259db467b49b9461018c",
       "id": "src/environment-dependency-census.test.ts",
       "kind": "source",
-      "literalCount": 343,
-      "literalSha256": "464bfeafd38dee2d82fdc63b7bb98d4338a61ac87e1df5a96943af70f089c0b5",
+      "literalCount": 345,
+      "literalSha256": "7570e9caf4a6b8aaafe79207b6a8859498950bce0ff5ddfbb6d8a76c9bf31a23",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/environment-dependency-census.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "168432d1120b27a2564b87a7a4a5282bfc0b5fbda90205d23afdaad4f042ce68"
+      "sha256": "41a7fbb08a15208c66e4e05b684fc8434afe75eef6d36ae1e5fb749ddb1f9a6b"
     },
     {
       "bytes": 8011,
@@ -433986,6 +434580,21 @@
       "path": "src/functional-proof/journey-schema.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "0a6bd465a240ec0a4a472d0ef11bade016da94b5c6be0e0e8fb2c2af8d81a418"
+    },
+    {
+      "bytes": 8652,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "3b43a52dc0da2a79addf9a3a981c1616a0ae18ec",
+      "id": "src/gh-call-sites.test.ts",
+      "kind": "source",
+      "literalCount": 70,
+      "literalSha256": "f4f45045ca4c5f78ea7a3fb2a42aae1164185805fe3a6c779fd830f05803bf44",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/gh-call-sites.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "b0b8e1ddcbff01c30f54d03a8e69144a1fbdf92caf5a36bd42aa8bad0a046049"
     },
     {
       "bytes": 3240,
@@ -436118,49 +436727,49 @@
       "sha256": "ad36444113a91a834ad72a9aacb36c093fa262e5a6753e1c0525ea3cf23b873f"
     },
     {
-      "bytes": 10143,
+      "bytes": 14174,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "14dd4ff9075364d61d8ffd9b5de1d1299c9e9d0a",
+      "gitOid": "5ac16ac19917ed5924ae4b1d545f7d0fbaf39c07",
       "id": "src/pentest/prisma-standup.test.ts",
       "kind": "source",
-      "literalCount": 180,
-      "literalSha256": "3e70deb1ca3433c0e7dd2ab7ac607d35c2e49ea5fe61ec4d4ff77dedff4e7daf",
+      "literalCount": 239,
+      "literalSha256": "855e96336c993e8b4bb57446483fef3aff0dcbc8c0070d1f47bdd18287855036",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/pentest/prisma-standup.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "47cff06dbf5bb2375f3495c6ee066aa4ee5b09728dfc52de7f0a2c6cf16ff631"
+      "sha256": "a0c78f62ff3b4f4a1222882a49d0d6c0eac98147558a3f3b72a50dd6bde67d30"
     },
     {
-      "bytes": 34614,
+      "bytes": 37575,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "a270958db8a760c2a047ccb48b9d75c7a66d1853",
+      "gitOid": "a30dfd4941dd2e102c0ca3c2231aca0d542ed49f",
       "id": "src/pentest/prisma-standup.ts",
       "kind": "source",
-      "literalCount": 298,
-      "literalSha256": "3e1a5721e2f29b24450d3cb709cf105283b276ab261ed492633383de34787d2e",
+      "literalCount": 317,
+      "literalSha256": "6e85735cacf56213efa915f4515f121e29c120b42775660eb496ae311cc6e242",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/pentest/prisma-standup.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "8975622005a68204442e5df8949fbf628d26419aaaccc5ed27bce550f9722b89"
+      "sha256": "180be1d8f0c92942579953033264e7e8757e7de66378490a9c535d12db80b656"
     },
     {
-      "bytes": 16334,
+      "bytes": 17385,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "e78931f5c5bec78614b2642ef41ac9899177037a",
+      "gitOid": "670552febb2de62ce95293c3e70e624f006d09dd",
       "id": "src/pentest/prisma-v7-cli.test.ts",
       "kind": "source",
-      "literalCount": 246,
-      "literalSha256": "6c33c5bad14f662e0134a8519c671c96226f5d1660c3a139a21c80a4afe4dcfe",
+      "literalCount": 247,
+      "literalSha256": "0f9a5c626c47482bed76ea16a0fdf15da96f0671ed42a68b398cde14100f440a",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/pentest/prisma-v7-cli.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "83de2cf64bfbd1a342b9de3f0fbfa795c057c0bb3cdcfc6938508ec94aa34faf"
+      "sha256": "ec68b71895435bf77d672079c96302c069c473c2a084d4533ea805d24070153e"
     },
     {
       "bytes": 5206,
@@ -439178,19 +439787,19 @@
       "sha256": "ecc8a55028412aba7f7a46ce8c6c1a3eabb7cbb2cf85ce94b5eea7af673f4ce3"
     },
     {
-      "bytes": 50165,
+      "bytes": 50538,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "96774cce8ead0c2b3e8ff165da8dbbaf532ead66",
+      "gitOid": "9c1cc57ab96e5d14b34a9206816e547cd92fcebe",
       "id": "src/scan/calibration.ts",
       "kind": "source",
-      "literalCount": 217,
-      "literalSha256": "7f4cee019c3d294acd560fdd5f785f195e1beac14adc4e3eadb19ffc1b746dd5",
+      "literalCount": 221,
+      "literalSha256": "b7895fe742ecb9e8d90dc6b40a7226352bdb299b811dfa68763296d9f9a77b98",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/calibration.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "61a2d0a1eaf002b6362b3218e5f136fbb6af0ad9c063f5b5af2ddf2a8590ae6d"
+      "sha256": "da5c101c5fa9f56cf629b7f1187a8332d5c99f84ee30dc4df2a9dfb10ed40d5e"
     },
     {
       "bytes": 11863,
@@ -441818,19 +442427,19 @@
       "sha256": "15c700598e7e313dae0cecfe01b3abfb1fb9056e150f6f90de7bbfafde9e640a"
     },
     {
-      "bytes": 12591,
+      "bytes": 14084,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "dfb50bbddc6db26eae19dff2e152a0f263d7a820",
+      "gitOid": "7efb9abac238d33ead2f3373fa9b972ac8d26596",
       "id": "src/scan/parity-exemptions.test.ts",
       "kind": "source",
-      "literalCount": 149,
-      "literalSha256": "9e0b104d8f1500198d0c761ad27417404953f64fc8aae4ba15b8943af0a7ea39",
+      "literalCount": 180,
+      "literalSha256": "50febfe477916acf5671c0a0e78ce2a8087578a90f1bb6be858a3b17642d8395",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/parity-exemptions.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e0f13d1f7a4057f3c9a301e7936d947a5f82d5a307a9ec4a4a7024d8b6a021da"
+      "sha256": "275d17018c796c2b913fff291aad348a2d05865c57e0cdbf545b5547c63d0c45"
     },
     {
       "bytes": 1548,
@@ -443378,34 +443987,34 @@
       "sha256": "31957135aace351874b3bb663900cadf14d985ad89808bfd59443f93c78101fa"
     },
     {
-      "bytes": 19628,
+      "bytes": 24200,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "84332c23ae85e5409fbd0f869eb2c956a9fc6e62",
+      "gitOid": "adc355c056714831cdaef25b595b879701da8a71",
       "id": "src/scored-gates.test.ts",
       "kind": "source",
-      "literalCount": 371,
-      "literalSha256": "e3783f2c816e224dde4486bb85228dee2ea69a81ae2a6478c997cb6c20212a57",
+      "literalCount": 441,
+      "literalSha256": "f56beac3b37b2d95675c5a66b6b535ef418dccc5a57c21aad50f40d33bf2654f",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scored-gates.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "5c0d1ddc1ed68bdde19f092b4c83961ac576578c742e7a5601d5abcdc5c452f3"
+      "sha256": "f2441bf94ad18fa0fa7f7b2307d613b668a69d1db57821540e8a133d300dce6d"
     },
     {
-      "bytes": 35081,
+      "bytes": 46071,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "3d747d54913efbe62b620e30160c5dcf7fe681f6",
+      "gitOid": "c86a5e3499bceae81d0351160880b4ac05074489",
       "id": "src/scored-gates.ts",
       "kind": "source",
-      "literalCount": 262,
-      "literalSha256": "0c675eca02d57cb1da5428138ca34fd57ebeffcac05c5577294df541daecf855",
+      "literalCount": 283,
+      "literalSha256": "8b392979ebfbcfdabd01fa2093d3014f4b80bb31d6934a9586fe660fc5d3fcee",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scored-gates.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "b72d52e3d2af9c2c79bbbd5a974c42abcd1d80331689af47cb4fee3139f6378e"
+      "sha256": "fd88c1d3a61e2aec04e1a44828bca3a78a2d69c2eb8a1d37943bb39f6154c81e"
     },
     {
       "bytes": 19780,
@@ -443472,7 +444081,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "b6d1e6a4128ba71e51d304dd262ebdb4f04c6089",
+      "gitOid": "78cd57b2b2b8a9a31862b46f6787925fe10471be",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -443480,7 +444089,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "da685d336fa196d21b1eb6c5aa1606ae30009b63d9506f2a63ee3c8aa35f0018"
+      "sha256": "5f26d303da347a4417c0ff27cdefc002e627e2c0057ff693fa1207750c9a0f6c"
     },
     {
       "bytes": 10289,
@@ -457553,19 +458162,19 @@
       "sha256": "c5260b2b1487631561903a84c20dced0f381646755f0cd13af4e32e5fa3b65aa"
     },
     {
-      "bytes": 14066,
+      "bytes": 14047,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "19358c1667ed059e94ae2809d2dc177f20a8ced7",
+      "gitOid": "afe757b92c887d69cffdf6b5e597e40db5668a08",
       "id": "vitest.config.ts",
       "kind": "source",
       "literalCount": 23,
-      "literalSha256": "f1e4f1388a3efd7963dbf5e826a7af31f5042e1b0d7fa400adce3853ae3a6f42",
+      "literalSha256": "b5fbffabcfaf7b7a19a12fd1c28d261359efd2fd50bbad274e72586c97d3a0f8",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "vitest.config.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "ecea37646434728c4ea2f7e5f0d1a059ae93e1d81f7c91ec67ac1bc45198b585"
+      "sha256": "a9c199dc4d1caf597d110386aa648beccec5fa5f1a9ed495f87e732300525674"
     },
     {
       "bytes": 4459,

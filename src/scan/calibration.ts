@@ -13,7 +13,7 @@
 
 import { detectionMetrics, type DetectionMetrics } from "./detection-metrics.js";
 import { validateRecordedReason, type ParsedReason } from "../recorded-reasons.js";
-import { executableWorkflowText, type Cadence } from "../scored-gates.js";
+import { executableWorkflowText, forgeVenueProblem, type Cadence, type ForgeVenues } from "../scored-gates.js";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { baseEntries } from "./calibration/base.entries.js";
 import { b2DepsEntries } from "./calibration/b2-deps.entries.js";
@@ -623,12 +623,13 @@ const PARITY_EXEMPTIONS: readonly ParityExemption[] = [
           file: ".github/workflows/ci.yml",
           job: "heavy-cli planned M2-coverage slot",
           when: "mapped/shared-runtime PRs that launch heavy-cli + merge queue/main/daily schedule",
+          gitlabJob: "heavy:calibration-and-recall",
         },
       },
       {
         what: "the M2 conservation plant in src/audit-conservation.ts, asserted by src/cli/validate-conservation.ts (#1155)",
         invokes: "src/cli/validate-conservation.ts",
-        cadence: { kind: "workflow", file: ".github/workflows/conservation.yml", job: "conservation", when: "every PR + daily schedule (a required status check since #1205)" },
+        cadence: { kind: "workflow", file: ".github/workflows/conservation.yml", job: "conservation", when: "every PR + daily schedule (a required status check since #1205)", gitlabJob: "heavy:conservation" },
       },
     ],
     reason: {
@@ -690,6 +691,8 @@ interface ExemptionErrors {
 export interface CadenceVenues {
   readonly scripts: Readonly<Record<string, string>>;
   readonly workflows: Readonly<Record<string, string>>;
+  /** What the active forge runs in place of each workflow (#1420). */
+  readonly forge: ForgeVenues;
 }
 
 // #1483 — "the gate exists" and "the gate runs" are different claims. This checks the second, and
@@ -713,9 +716,11 @@ function cadenceErrors(gate: SubstituteGate, venues: CadenceVenues): string[] {
     // stopped running.
     const executable = executableWorkflowText(text);
     if (executable === undefined) return [`substituteGates: ${cadence.file} does not parse as YAML, so whether it invokes \`${gate.invokes}\` cannot be read — an unreadable venue is not a passing one`];
-    return executable.includes(gate.invokes)
-      ? []
-      : [`substituteGates: declares a cadence in ${cadence.file} (${cadence.job}) but no \`run:\`/\`uses:\` there invokes \`${gate.invokes}\` — the cadence was removed, or never landed. A comment, a step \`name:\` or a \`paths:\` filter naming it does not count (#1702)`];
+    if (!executable.includes(gate.invokes)) {
+      return [`substituteGates: declares a cadence in ${cadence.file} (${cadence.job}) but no \`run:\`/\`uses:\` there invokes \`${gate.invokes}\` — the cadence was removed, or never landed. A comment, a step \`name:\` or a \`paths:\` filter naming it does not count (#1702)`];
+    }
+    const dead = forgeVenueProblem(cadence, venues.forge);
+    return dead ? [`substituteGates: "${gate.what.slice(0, 60)}…" — ${dead}`] : [];
   }
   return cadence.issue > 0
     ? []

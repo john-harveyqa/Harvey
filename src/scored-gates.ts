@@ -45,26 +45,49 @@
 // REASON: validate-connected has no CI cadence because `supabase start` in targets/calibration cannot come up under a current Supabase CLI — config.toml declares [functions.admin-refund] and [functions.user-profile] and neither directory exists in git, so the CLI aborts before the stack the gate scores against exists
 // KIND: empirical
 // PROVENANCE: MEASURED 2026-07-31 — the step ran in ci.yml heavy-cli shard 2 on feature/sweep-ci-1333 and died with `failed to read file: open targets/calibration/supabase/functions/admin-refund/index.ts: no such file or directory`. `git ls-files targets/calibration/supabase/functions` lists only send-billing-email, send-email, send-email-safe, send-welcome-email. The 2.102.0 CLI on the authoring machine tolerates the declaration, which is why the same step passed locally; supabase/setup-cli@v1 at `version: latest` does not. The GATE itself is not the blocker — it scored 16 of 20 live rows on 2026-07-28 against a stack stood up by hand.
-// FALSIFIER: test -d .github/workflows || exit 127; grep -rq 'validate-connected\.ts' .github/workflows/ && exit 0 || exit 1
-// TOUCHES: src/cli/validate-connected.ts targets/calibration/supabase/config.toml .github/workflows
+// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-connected\.ts|validate:connected' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
+// TOUCHES: src/cli/validate-connected.ts targets/calibration/supabase/config.toml .gitlab-ci.yml ci/gitlab
 
 // The falsifier watches the VENUE, not the fixture, deliberately. Two different fixes clear this
 // blocker — commit the two Edge Function directories, or pin the CLI — and a falsifier keyed to
 // either one would keep reporting "still blocked" after the other landed. What makes the reason
-// stale is a workflow invoking the gate, whichever way that became possible; this is the same shape
-// as validate-secbench's retired falsifier, which is what retired that row.
+// stale is a job invoking the gate, whichever way that became possible; this is the same shape as
+// validate-secbench's retired falsifier, which is what retired that row.
+//
+// #1420 moved every falsifier in this header from `.github/workflows/` to `.gitlab-ci.yml` and the
+// `ci/gitlab/*.sh` helpers its jobs call. The GitHub tree is frozen: a falsifier watching it could
+// only ever be answered by an edit to a file that no longer runs. Blocker re-tested 2026-10-21:
+// config.toml lines 418 and 423 still declare both functions, and `git ls-files` still lists only
+// the four send-* directories.
 
 // REASON: validate-semantic scores the paid LLM pass against recorded M1.pass.json artifacts, so no cadence can produce its input — the pass itself is an interactive skill run, and the gate exits 1 when nothing is scored
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-07-31 — `pnpm exec tsx src/cli/validate-semantic.ts --artifacts-dir <empty>` exits 1 with every corpus target NOT SCORED; `git ls-files | grep M1.pass.json` is still empty. The staleness half is no longer outstanding: semantic-freshness.yml alarms daily when the recorded number ages past the 30-day window (#1270), which bounds the gap without closing it.
-// FALSIFIER: test -d .github/workflows || exit 127; grep -rq -- '--artifacts-dir' .github/workflows/ && grep -rq 'validate-semantic\.ts' .github/workflows/ && exit 0 || exit 1
-// TOUCHES: src/cli/validate-semantic.ts .github/workflows
+// PROVENANCE: MEASURED 2026-10-21 — `tools/harvey-tsx src/cli/validate-semantic.ts --artifacts-dir <empty dir>` exits 1 with every corpus target NOT SCORED. Four recorded passes are now committed under reports/semantic-recall (6b679217, 2026-09-04), and scoring them exits 1 too: all four are 47 days old, past the 30-day window. The staleness alarm that bounded this gap was GitHub's semantic-freshness.yml; GitLab's manual:semantic-freshness runs only on demand, so the window lapsed with nothing firing (#1457).
+// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -q -e '--artifacts-dir' -- .gitlab-ci.yml 'ci/gitlab/*.sh' && git grep -qE 'validate-semantic\.ts|validate:semantic([^-]|$)' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
+// TOUCHES: src/cli/validate-semantic.ts .gitlab-ci.yml ci/gitlab
 //
-// The falsifier deliberately requires BOTH the scorer's own file AND an --artifacts-dir: the
-// staleness alarm shipped in the same directory under a name containing `validate-semantic` as a
-// substring, and a bare `grep -rq validate-semantic` would have read that alarm as the scoring
-// cadence it is explicitly NOT — a reason retiring itself on the arrival of its own consolation
-// prize.
+// The falsifier deliberately requires BOTH the scorer itself AND an --artifacts-dir: the staleness
+// alarm ships under a name containing `validate:semantic` as a prefix (`validate:semantic-freshness`),
+// and a bare match would read that alarm as the scoring cadence it is explicitly NOT — a reason
+// retiring itself on the arrival of its own consolation prize.
+
+// REASON: validate-secbench has no cadence on the active forge — its monthly venue .github/workflows/secbench.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-10-21 — `git grep -nE 'secbench' -- .gitlab-ci.yml ci/gitlab` matches only the migration-map row; the pinned input still answers (`curl` of codeload.github.com/cristianstaicu/SecBench.js/tar.gz/bc315621 returned HTTP 200, 3137860 bytes), so what is missing is a job and a cadence decision, not the input (#1455)
+// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-secbench\.ts|validate:secbench' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
+// TOUCHES: src/cli/validate-secbench.ts .gitlab-ci.yml ci/gitlab
+
+// REASON: validate-free-recall has no cadence on the active forge — its monthly venue .github/workflows/free-recall.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-10-21 — `git grep -nE 'free-recall' -- .gitlab-ci.yml ci/gitlab` matches only the migration-map row; all five answer-keyed repos answer `git ls-remote` with no credential (5/5), so what is missing is a job and a cadence decision, not the input (#1455)
+// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-free-recall\.ts|validate:free-recall' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
+// TOUCHES: src/cli/validate-free-recall.ts .gitlab-ci.yml ci/gitlab
+
+// REASON: genai-admission-census has no cadence on the active forge — its monthly venue .github/workflows/genai-census.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-10-21 — `git grep -nE 'genai' -- .gitlab-ci.yml ci/gitlab` matches only the migration-map row; `env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false SSH_AUTH_SOCK= tools/harvey-tsx src/cli/genai-admission-census.ts` exited 0 over all 18 repos with no credential — 16 public fetches, and the two private-mirror rows (flori-web, effective) are captured-history rows that fetch nothing — so the deploy key the GitHub workflow configured is not an input of the census (#1455)
+// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -q 'genai-admission-census' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
+// TOUCHES: src/cli/genai-admission-census.ts .gitlab-ci.yml ci/gitlab
 
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -82,8 +105,12 @@ export type Cadence =
    * rather than assumed: the first three rows all ran on "every PR + daily schedule" and
    * describeCadence hardcoded that phrase, so the monthly SecBench row would have been reported as
    * running daily on every PR — a wrong cadence printed by the gate whose whole job is cadences.
+   *
+   * #1420: `file`, `job` and `when` describe the GitHub workflow, which no longer executes.
+   * `gitlabJob` is the `.gitlab-ci.yml` job that runs the gate now; the check resolves the pair
+   * through ci/gitlab/migration-map.json and prints how that job actually starts.
    */
-  | { readonly kind: "workflow"; readonly file: string; readonly job: string; readonly when: string }
+  | { readonly kind: "workflow"; readonly file: string; readonly job: string; readonly when: string; readonly gitlabJob: string }
   /**
    * No cadence. Carries the issue tracking it; the reason lives in this file's header.
    *
@@ -92,7 +119,7 @@ export type Cadence =
    * has aged out of the window that makes it evidence (#1270). Naming it is the point — "no cadence"
    * and "no cadence and nothing watching" are different facts and used to print identically.
    */
-  | { readonly kind: "none"; readonly issue: number; readonly alarmedBy?: { readonly file: string; readonly when: string } };
+  | { readonly kind: "none"; readonly issue: number; readonly alarmedBy?: { readonly file: string; readonly when: string; readonly gitlabJob: string } };
 
 export interface ScoredGate {
   /** CLI basename without extension — also the discovery key. */
@@ -114,6 +141,7 @@ export const SCORED_GATES: readonly ScoredGate[] = [
       file: ".github/workflows/ci.yml",
       job: "heavy-cli planned calibration slot",
       when: "mapped/shared-runtime PRs that launch heavy-cli + merge queue/main/daily schedule",
+      gitlabJob: "heavy:calibration-and-recall",
     },
   },
   {
@@ -135,6 +163,7 @@ export const SCORED_GATES: readonly ScoredGate[] = [
       file: ".github/workflows/ci.yml",
       job: "heavy-cli planned source-recall slot",
       when: "mapped/shared-runtime PRs that launch heavy-cli + merge queue/main/daily schedule",
+      gitlabJob: "heavy:calibration-and-recall",
     },
   },
   {
@@ -145,8 +174,9 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     // pinned clone, then one generated package-lock per entry before osv-scanner has anything to
     // read (#879). Measured 2026-07-28 on this machine: clone 3s, 594/600 lockfiles in 39s at
     // concurrency 12, osv 3.4s, score 5.5s. Cheap enough to run, too external to run per-PR — what
-    // moves it is OSV's advisory database, which no diff in this repo touches.
-    cadence: { kind: "workflow", file: ".github/workflows/secbench.yml", job: "secbench-recall", when: "monthly (1st, 05:07 UTC) + workflow_dispatch" },
+    // moves it is OSV's advisory database, which no diff in this repo touches. Its monthly venue was
+    // .github/workflows/secbench.yml; that no longer executes (reason in this file's header).
+    cadence: { kind: "none", issue: 1455 },
   },
   {
     id: "validate-free-recall",
@@ -157,29 +187,33 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     // the harness covers. MEASURED 2026-07-30 on the authoring machine: five clones in 12s, then
     // 60s to run quick-scan + detect-static over all five and score them. It is the only gate whose
     // answer keys were written by people outside this repo, so a miss here is evidence in a way a
-    // miss on our own fixtures is not.
-    cadence: { kind: "workflow", file: ".github/workflows/free-recall.yml", job: "free-recall", when: "monthly (2nd, 05:13 UTC) + workflow_dispatch" },
+    // miss on our own fixtures is not. Its monthly venue was .github/workflows/free-recall.yml; that
+    // no longer executes (reason in this file's header).
+    cadence: { kind: "none", issue: 1455 },
   },
   {
     id: "validate-connected",
     script: "validate:connected",
     measures: "live-tier corpus recall against a running Supabase stack (local / connected / hosted venues)",
-    // #1491, still open. Its reason is a REASON block in this file's header, carrying the falsifier
-    // that retires it; that block changed KIND on 2026-07-31, so read it rather than this line.
-    cadence: { kind: "none", issue: 1491 },
+    // GitLab #887 (GitHub #1491), still open. Its reason is a REASON block in this file's header,
+    // carrying the falsifier that retires it; that block changed KIND on 2026-07-31, so read it
+    // rather than this line. Issue numbers here are GitLab iids: a GitHub number printed on GitLab
+    // names an unrelated issue.
+    cadence: { kind: "none", issue: 887 },
   },
   {
     id: "validate-semantic",
     script: "validate:semantic",
     measures: "M1 semantic (paid LLM) recall against the recorded-pass answer key",
     // The SCORE still has no cadence — its input is an interactive LLM pass, and the recorded claim
-    // about that, with its falsifier, is in this file's header. What #1270 shipped is the fallback:
-    // a daily job that fails loud when the recorded number ages out of the 30-day pass-artifact
-    // window, so the tier no longer goes dark unannounced.
+    // about that, with its falsifier, is in this file's header. What #1270 (GitLab #724) shipped is
+    // the fallback: a daily job that failed loud when the recorded number aged out of the 30-day
+    // pass-artifact window. That job was GitHub's; on GitLab it is manual:semantic-freshness, which
+    // runs only on demand, so the tier went dark on ~2026-10-04 with nothing firing (#1457).
     cadence: {
       kind: "none",
-      issue: 1270,
-      alarmedBy: { file: ".github/workflows/semantic-freshness.yml", when: "daily 09:07 UTC + workflow_dispatch" },
+      issue: 1457,
+      alarmedBy: { file: ".github/workflows/semantic-freshness.yml", when: "daily 09:07 UTC + workflow_dispatch", gitlabJob: "manual:semantic-freshness" },
     },
   },
 ];
@@ -202,7 +236,9 @@ export const MEASURED_OUTSIDE_DISCOVERY: readonly ScoredGate[] = [
     id: "genai-admission-census",
     script: "genai-admission-census",
     measures: "POPULATION available to a commit-level self-admitted-GenAI comparison over the pinned corpus (#1600)",
-    cadence: { kind: "workflow", file: ".github/workflows/genai-census.yml", job: "genai-census", when: "monthly (3rd, 05:19 UTC) + workflow_dispatch + PR on the corpus/classifier" },
+    // Its monthly venue was .github/workflows/genai-census.yml; that no longer executes (reason in
+    // this file's header).
+    cadence: { kind: "none", issue: 1455 },
   },
 ];
 
@@ -253,6 +289,31 @@ export function discoverValidateClis(cliDir: string): string[] {
     .sort();
 }
 
+/** One `ci/gitlab/migration-map.json` row: what the active forge runs in place of a GitHub workflow. */
+interface ForgeRow {
+  readonly status: string;
+  readonly replacementJobs: readonly string[];
+}
+
+/** How a `.gitlab-ci.yml` job starts: on every MR/default-branch pipeline, or only when selected. */
+interface ForgeJob {
+  readonly automatic: boolean;
+  /** The `HARVEY_RUN_JOB` value a web/API pipeline must carry to start it, when it has one. */
+  readonly selector?: string;
+}
+
+/**
+ * #1420 — the GitHub account is suspended, so `.github/workflows/` executes nothing. A workflow file
+ * still invoking a gate proves only that its text was not edited; whether the gate runs anywhere is
+ * answered by the migration map and the jobs `.gitlab-ci.yml` actually defines.
+ */
+export interface ForgeVenues {
+  /** Legacy workflow path → its migration-map row. */
+  readonly migration: Readonly<Record<string, ForgeRow>>;
+  /** `.gitlab-ci.yml` job name → how it starts. */
+  readonly jobs: Readonly<Record<string, ForgeJob>>;
+}
+
 export interface GateInputs {
   /** Discovered ids from discoverValidateClis. */
   readonly discovered: readonly string[];
@@ -262,6 +323,49 @@ export interface GateInputs {
   readonly workflows: Readonly<Record<string, string>>;
   /** Test files actually eligible for Vitest's default light-suite discovery. */
   readonly lightTests: readonly string[];
+  readonly forge: ForgeVenues;
+}
+
+/** A legacy GitHub workflow venue and the GitLab job declared to run the same gate in its place. */
+interface LegacyVenue {
+  readonly file: string;
+  readonly gitlabJob: string;
+}
+
+/**
+ * Why a declared `.github/workflows/*` venue does not execute on the active forge, or undefined when
+ * its migration-map row is live and lists the declared GitLab job, and `.gitlab-ci.yml` defines it.
+ *
+ * STATED BOUND: this proves the replacement job EXISTS, not that its script invokes the gate. The
+ * script half is pinned job by job in ci/gitlab/validate-migration.mjs, which `ci:migration-contract`
+ * runs on every pipeline, and the scored-source receipts assert at run time that each gate executed.
+ */
+export function forgeVenueProblem(venue: LegacyVenue, forge: ForgeVenues): string | undefined {
+  const row = forge.migration[venue.file];
+  if (!row) return `${venue.file} has no row in ci/gitlab/migration-map.json, so whether anything runs it on the active forge is unknown. An unmapped venue is not a passing one.`;
+  if (row.status === "blocked" || row.replacementJobs.length === 0) {
+    return `${venue.file} cannot execute on the active forge: ci/gitlab/migration-map.json records it ${row.status} with ${row.replacementJobs.length} replacement job(s). A dead venue is no cadence; declare kind "none" with a recorded REASON, or restore a GitLab job (#1420).`;
+  }
+  if (!row.replacementJobs.includes(venue.gitlabJob)) {
+    return `${venue.file} names GitLab job ${venue.gitlabJob}, which its migration-map row does not list (${row.replacementJobs.join(", ")}).`;
+  }
+  if (!forge.jobs[venue.gitlabJob]) return `${venue.file} names GitLab job ${venue.gitlabJob}, which .gitlab-ci.yml does not define.`;
+  return undefined;
+}
+
+/** How the active forge runs a legacy venue, in a reader's words. */
+function describeForgeVenue(venue: LegacyVenue, forge: ForgeVenues): string {
+  const problem = forgeVenueProblem(venue, forge);
+  if (problem) return `GitLab: DOES NOT RUN — ${problem.replace(/\.$/, "")}`;
+  const job = forge.jobs[venue.gitlabJob]!;
+  return job.automatic
+    ? `GitLab ${venue.gitlabJob} (every MR + default-branch pipeline)`
+    : `GitLab ${venue.gitlabJob} (ON DEMAND ONLY — a Maintainer starts a web or API pipeline${job.selector ? ` with HARVEY_RUN_JOB=${job.selector}` : ""}; no automatic pipeline runs it)`;
+}
+
+/** Whether the GitLab job running a live legacy venue starts only when a person selects it. */
+export function forgeVenueOnDemand(venue: LegacyVenue, forge: ForgeVenues): boolean {
+  return !forgeVenueProblem(venue, forge) && !forge.jobs[venue.gitlabJob]!.automatic;
 }
 
 const EXECUTABLE_KEYS = new Set(["run", "uses"]);
@@ -607,12 +711,19 @@ export function checkScoredGates(
           );
         }
       }
+      // #1420: a workflow file that still names the gate proves nothing once its forge stopped
+      // executing it. GATE PASS is withheld while the declared venue has no live GitLab job.
+      const dead = forgeVenueProblem(gate.cadence, inputs.forge);
+      if (dead) violations.push(`${gate.id}: ${dead}`);
     } else if (!(gate.cadence.issue > 0)) {
       violations.push(`${gate.id}: has no cadence and names no tracking issue. An undisclosed gap never appears in a tally.`);
     } else if (gate.cadence.alarmedBy && inputs.workflows[gate.cadence.alarmedBy.file] === undefined) {
       // Same failing direction the `workflow` cadence has: a substitute alarm that stopped existing
       // is worse than none, because the row still reads as watched.
       violations.push(`${gate.id}: names ${gate.cadence.alarmedBy.file} as its staleness alarm, and that workflow does not exist.`);
+    } else if (gate.cadence.alarmedBy) {
+      const dead = forgeVenueProblem(gate.cadence.alarmedBy, inputs.forge);
+      if (dead) violations.push(`${gate.id}: its staleness alarm ${dead}`);
     }
   }
 
@@ -636,6 +747,7 @@ export function loadGateInputs(root = REPO_ROOT): GateInputs {
     discovered: discoverValidateClis(join(root, "src", "cli")),
     scripts: pkg.scripts ?? {},
     workflows,
+    forge: loadForgeVenues(root),
     lightTests: readRecursiveSafe(join(root, "src"))
       .filter((path) => /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/.test(path))
       .map((path) => `src/${path}`)
@@ -644,15 +756,57 @@ export function loadGateInputs(root = REPO_ROOT): GateInputs {
   };
 }
 
-export function describeCadence(cadence: Cadence): string {
+interface CiJob {
+  readonly extends?: string | readonly string[];
+  readonly rules?: readonly { readonly if?: string; readonly when?: string }[];
+}
+
+/**
+ * How each `.gitlab-ci.yml` job starts. AUTOMATIC means a rule admits merge-request or default-branch
+ * pipelines with no manual step and no `HARVEY_RUN_JOB` selector; everything else is on demand.
+ * Throws when either source is missing or unreadable: an absent register must never read as an
+ * empty one, which would turn every venue into "unmapped" for the wrong reason.
+ */
+function loadForgeVenues(root: string): ForgeVenues {
+  const map = JSON.parse(readFileSync(join(root, "ci", "gitlab", "migration-map.json"), "utf8")) as { workflows: { source: string; status: string; replacementJobs: string[] }[] };
+  const migration = Object.fromEntries(map.workflows.map((row) => [row.source, { status: row.status, replacementJobs: row.replacementJobs }]));
+  const config = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8")) as Record<string, CiJob>;
+  const rulesOf = (job: CiJob): readonly { if?: string; when?: string }[] => {
+    if (job.rules) return job.rules;
+    const parents = job.extends === undefined ? [] : typeof job.extends === "string" ? [job.extends] : job.extends;
+    return parents.flatMap((parent) => (config[parent] ? rulesOf(config[parent]) : []));
+  };
+  const jobs: Record<string, ForgeJob> = {};
+  for (const [name, job] of Object.entries(config)) {
+    if (name.startsWith(".") || ["workflow", "stages", "variables", "default"].includes(name) || job === null || typeof job !== "object") continue;
+    const rules = rulesOf(job);
+    const selector = rules.map((rule) => /\$HARVEY_RUN_JOB == "([^"]+)"/.exec(rule.if ?? "")?.[1]).find((value) => value !== undefined);
+    const automatic = rules.some((rule) => rule.when !== "never" && rule.when !== "manual"
+      && /merge_request_event|\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH/.test(rule.if ?? "")
+      && !/HARVEY_RUN_JOB|HARVEY_DEPLOY|HARVEY_SCHEDULE_KIND/.test(rule.if ?? ""));
+    jobs[name] = selector === undefined ? { automatic } : { automatic, selector };
+  }
+  return { migration, jobs };
+}
+
+/**
+ * `forge` resolves a legacy GitHub venue to what runs it on GitLab. Without it the description is
+ * the GitHub-era text alone, labelled as such so it is never read as the current cadence.
+ */
+export function describeCadence(cadence: Cadence, forge?: ForgeVenues): string {
   switch (cadence.kind) {
     case "verify":
       return "pnpm verify (required context, every PR + every local push)";
     case "workflow":
-      return `${cadence.file} — ${cadence.job} (${cadence.when})`;
-    case "none":
-      return cadence.alarmedBy
-        ? `NO CADENCE for the score — runs only by hand (#${cadence.issue}); its STALENESS is alarmed by ${cadence.alarmedBy.file} (${cadence.alarmedBy.when})`
-        : `NO CADENCE — runs only by hand, tracked by #${cadence.issue}`;
+      return forge
+        ? `${describeForgeVenue(cadence, forge)}; formerly ${cadence.file} — ${cadence.job} (${cadence.when})`
+        : `${cadence.file} — ${cadence.job} (GitHub-era cadence: ${cadence.when}; GitLab job ${cadence.gitlabJob})`;
+    case "none": {
+      if (!cadence.alarmedBy) return `NO CADENCE — runs only by hand, tracked by #${cadence.issue}`;
+      const alarm = forge
+        ? describeForgeVenue(cadence.alarmedBy, forge)
+        : `${cadence.alarmedBy.file} (GitHub-era cadence: ${cadence.alarmedBy.when}; GitLab job ${cadence.alarmedBy.gitlabJob})`;
+      return `NO CADENCE for the score — runs only by hand (#${cadence.issue}); its STALENESS check: ${alarm}`;
+    }
   }
 }

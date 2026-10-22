@@ -167,6 +167,24 @@ describe("complete deterministic dry-run family comparison", () => {
     expect(readFileSync(join(left, "timing.json"), "utf8")).not.toBe(readFileSync(join(right, "timing.json"), "utf8"));
   });
 
+  // GitLab #1223: the failure the operator reads in heavy:dry-run-drift's log is this CLI's stderr.
+  // It must name the owning regeneration command and EVERY family member, or a two-file commit
+  // follows and the family guard rejects it.
+  it("tells the operator to regenerate and commit the complete family when the shipping compare fails", async () => {
+    const committed = mkdtempSync(join(tmpdir(), "dry-run-cli-committed-"));
+    const fresh = mkdtempSync(join(tmpdir(), "dry-run-cli-fresh-"));
+    temporary.push(committed, fresh);
+    family(committed); family(fresh, "F-2");
+    const loader = join(ROOT, "node_modules/tsx/dist/loader.mjs");
+    const failure = await execFileAsync(process.execPath, ["--import", loader, join(ROOT, "src/cli/dry-run-drift.ts"), "compare", "--committed", committed, "--fresh", fresh], { cwd: ROOT, encoding: "utf8" })
+      .then(() => null, (error: { code?: number; stderr?: string }) => error);
+    expect(failure?.code).toBe(1);
+    expect(failure?.stderr).toContain("Dry-run family drift:");
+    expect(failure?.stderr).toContain("`pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run`");
+    for (const member of DETERMINISTIC_DRY_RUN_FILES) expect(failure?.stderr).toContain(`dry-run/${member}`);
+    expect(failure?.stderr).toContain("timing.json remains untracked");
+  });
+
   it("fails on derived-only drift even when raw findings and PII are unchanged", () => {
     const committed = mkdtempSync(join(tmpdir(), "dry-run-committed-"));
     const fresh = mkdtempSync(join(tmpdir(), "dry-run-fresh-"));

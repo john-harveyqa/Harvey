@@ -183,6 +183,25 @@ describe("ownership-bound corpus cache transport", () => {
     expect(() => writeCorpusCacheTransport(dir, { ...manifest, ref: "refs/heads/feature" }, "refs/heads/main")).toThrow(/default-branch push/);
   });
 
+  // A receipt written under another eligibility policy or schema is a claim about a different
+  // boundary; the matching producer and scope must not carry it across (GitLab #1332).
+  it("refuses a completed-scoring receipt from another policy, schema, or without a completion time", () => {
+    for (const mutate of [
+      (receipt: Record<string, unknown>) => { receipt.policy = "completed-scoring-v0"; },
+      (receipt: Record<string, unknown>) => { receipt.schema = 2; },
+      (receipt: Record<string, unknown>) => { receipt.completedAt = "not a timestamp"; },
+    ]) {
+      const dir = temporary("cache-scoring-policy");
+      const manifest = source();
+      writeCorpusCacheScoringReceipt(dir, manifest, manifest.scope, successfulScorecard(manifest.scope));
+      const path = join(dir, "scoring-complete.json");
+      const receipt = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      mutate(receipt);
+      writeFileSync(path, JSON.stringify(receipt));
+      expect(() => writeCorpusCacheTransport(dir, manifest, "refs/heads/main")).toThrow(/receipt policy, producer identity, or ownership disagrees/);
+    }
+  });
+
   it("admits a complete published seed after deterministic late producer cancellation through the shipping CLI", () => {
     const dir = temporary("cache-late-cancellation");
     const restoredDir = temporary("cache-published-snapshot");

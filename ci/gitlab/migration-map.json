@@ -83,15 +83,15 @@
       "source": ".github/workflows/free-recall.yml",
       "status": "blocked",
       "replacementJobs": [],
-      "reason": "The five external answer-keyed targets and their immutable fetch/cache provenance are not yet restored on GitLab runners.",
-      "falsifier": "All target pins are fetched and hash-bound, the real mechanical scan runs with all four binaries, recall floors gate red, and a nonempty report artifact is retained."
+      "reason": "No GitLab job runs the free-recall scorer, and workflow rules admit no schedule but the dependency cadence, so the monthly measurement has no venue (#1455). Re-tested 2026-10-21: the inputs are not the blocker; all five answer-keyed repos answered git ls-remote with no credential (5/5). What is missing is a job, an operator cadence decision, and failure alerting.",
+      "falsifier": "A GitLab job fetches all five pins, runs the real mechanical scan with all four binaries, turns red when a recall floor is raised above the measured value, and retains a nonempty report artifact."
     },
     {
       "source": ".github/workflows/genai-census.yml",
       "status": "blocked",
       "replacementJobs": [],
-      "reason": "The census depends on authenticated private corpus clones and exact pin ownership not yet configured in GitLab.",
-      "falsifier": "Protected mirror credentials fetch every configured pin, the census reconciles the complete population, and a nonempty provenance-bound artifact is retained."
+      "reason": "No GitLab job runs the admission census, and workflow rules admit no schedule but the dependency cadence, so the monthly measurement has no venue (#1455). Re-tested 2026-10-21: the earlier reason, that the census depends on authenticated private corpus clones, is false. The census ran to exit 0 with no credential over all 18 repos: 16 public fetches, plus the two private-mirror rows (flori-web, effective), which are captured-history rows that fetch nothing. What is missing is a job, an operator cadence decision, and failure alerting.",
+      "falsifier": "A GitLab job runs the census over the complete 18-repo population and retains a nonempty provenance-bound artifact, and a planted unreachable pin turns it red."
     },
     {
       "source": ".github/workflows/issue-1799-hosted-preflight.yml",
@@ -125,7 +125,7 @@
       "source": ".github/workflows/secbench.yml",
       "status": "blocked",
       "replacementJobs": [],
-      "reason": "The external SecBench pin, package-registry expansion, scanner artifact chain, and recall report require controlled network compute and have not been rebound as one provenance graph.",
+      "reason": "No GitLab job runs the SecBench chain (pinned fetch, per-entry lockfile generation, osv-scanner, installed-package tree, scoring), and workflow rules admit no schedule but the dependency cadence, so the monthly measurement has no venue (#1455). Re-tested 2026-10-21: the pinned input still answers (codeload.github.com cristianstaicu/SecBench.js at bc315621, HTTP 200, no credential). The scored chain itself was not re-run. What is missing is the job as one provenance graph, an operator cadence decision, and failure alerting.",
       "falsifier": "The pinned source is hash-bound, tree completeness stays within its floor, real scanners run, SCA recall gates red below threshold, and the report artifact is retained."
     },
     {

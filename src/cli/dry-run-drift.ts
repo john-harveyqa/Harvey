@@ -2,7 +2,7 @@ import "./sync-stdio.js";
 import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { classifyDryRunChanges, compareDryRunFamilies } from "../dry-run-drift.js";
+import { classifyDryRunChanges, compareDryRunFamilies, dryRunDriftRemediation } from "../dry-run-drift.js";
 
 function arg(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -41,7 +41,7 @@ function main(): void {
     output("units", comparison.members.length);
     output("timing_excluded", comparison.timingExcluded);
     console.log(`Compared ${comparison.members.length} deterministic members through the dry-run family contract: ${comparison.members.join(", ")}. timing.json excluded because it records wall-clock observations.`);
-    if (!comparison.ok) throw new Error(`Dry-run family drift: ${comparison.differences.join("; ")}`);
+    if (!comparison.ok) throw new Error(`Dry-run family drift: ${comparison.differences.join("; ")}\n${dryRunDriftRemediation()}`);
     return;
   }
   throw new Error("Usage: dry-run-drift.ts relevance [--base REF --head REF | --changed PATH ...] | compare [--committed DIR --fresh DIR]");
