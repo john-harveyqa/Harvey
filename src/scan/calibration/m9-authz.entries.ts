@@ -24,9 +24,6 @@
 //     `expectedTier: "review"` on detectClientRenderOnlyAuthz (src/detectors/app-router.ts).
 //     P-MW-SOLE-AUTHZ is the one member still `expectedTier: "none"` with gapKind "measured-gap" —
 //     planted, scanned, nothing of the class fired — OUTSTANDING WORK tracked on #1679.
-// See docs/design/corpus-roadmap-to-100.md §4a for the original tier rationale; that document has
-// NOT been re-read against the measurement above (docs are supervised for this batch), so treat its
-// §4a as carrying the same superseded claim until someone checks.
 //
 // REASON: the middleware-sole-authorization check has no mechanical rule — P-MW-SOLE-AUTHZ was planted and scanned and nothing of the class fired, and the discriminating signal is cross-file (does a middleware.ts exist, and does its matcher actually cover this route), which nobody has built a pass for yet
 // KIND: empirical
