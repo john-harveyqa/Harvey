@@ -48,7 +48,7 @@
     "authoritativeRecords": 2306,
     "authoritativeUnresolved": 1583,
     "authoritativeVenues": 109,
-    "candidateVenues": 2927,
+    "candidateVenues": 2928,
     "classes": [
       {
         "accepted": 0,
@@ -66,15 +66,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 261,
-        "candidateRows": 1055,
+        "candidateRows": 1058,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1316,
-        "unresolved": 1310,
-        "whollyUnbound": 1311
+        "rows": 1319,
+        "unresolved": 1313,
+        "whollyUnbound": 1314
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1147,
-        "candidateRows": 3040,
+        "candidateRows": 3041,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4187,
-        "unresolved": 4187,
-        "whollyUnbound": 4187
+        "rows": 4188,
+        "unresolved": 4188,
+        "whollyUnbound": 4188
       }
     ],
     "environmentAssertions": 1138,
     "integrityAssertions": 21,
-    "noAssertions": 8472,
+    "noAssertions": 8476,
     "opaqueVenues": 4,
-    "residualRows": 3040,
-    "rows": 9641,
+    "residualRows": 3041,
+    "rows": 9645,
     "schemaAssertions": 10,
-    "venues": 3040,
-    "vocabularyCandidates": 4295
+    "venues": 3041,
+    "vocabularyCandidates": 4298
   },
   "reconciliations": [
     {
@@ -6446,7 +6446,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-AUTHN-OWNER-COMPARED",
-            "line": 146,
+            "line": 143,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
           "key": "N-AUTHN-OWNER-COMPARED",
@@ -6458,7 +6458,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-AUTHN-SESSION-OWNER",
-            "line": 137,
+            "line": 134,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
           "key": "N-AUTHN-SESSION-OWNER",
@@ -9170,7 +9170,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-RLS-CLIENT-BARE-ID",
-            "line": 119,
+            "line": 116,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
           "key": "N-RLS-CLIENT-BARE-ID",
@@ -10274,7 +10274,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-SVC-INSERT-SESSION-OWNER",
-            "line": 128,
+            "line": 125,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
           "key": "N-SVC-INSERT-SESSION-OWNER",
@@ -10766,7 +10766,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-AUTHN-CLIENT-OWNER",
-            "line": 79,
+            "line": 76,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
           "key": "P-AUTHN-CLIENT-OWNER",
@@ -10778,7 +10778,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-AUTHN-CLIENT-OWNER-DELETE",
-            "line": 89,
+            "line": 86,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
           "key": "P-AUTHN-CLIENT-OWNER-DELETE",
@@ -15494,7 +15494,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-SVC-NOAUTH-BARE-ID",
-            "line": 99,
+            "line": 96,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
           "key": "P-SVC-NOAUTH-BARE-ID",
@@ -15506,7 +15506,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-SVC-NOAUTH-INSERT-OWNER",
-            "line": 109,
+            "line": 106,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
           "key": "P-SVC-NOAUTH-INSERT-OWNER",
@@ -16986,14 +16986,14 @@
         },
         {
           "evidence": {
-            "anchor": "REASON@31",
-            "line": 31,
+            "anchor": "REASON@28",
+            "line": 28,
             "path": "src/scan/calibration/m9-authz.entries.ts"
           },
-          "key": "src/scan/calibration/m9-authz.entries.ts:31",
+          "key": "src/scan/calibration/m9-authz.entries.ts:28",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "src/scan/calibration/m9-authz.entries.ts#REASON@31:package-manager:empirical-falsifier"
+            "src/scan/calibration/m9-authz.entries.ts#REASON@28:package-manager:empirical-falsifier"
           ]
         },
         {
@@ -17906,6 +17906,43 @@
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
       "id": ".agents/skills/run-audit/SKILL.md#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": ".agents/skills/run-audit/SKILL.md"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 36,
+        "path": ".agents/skills/run-audit/SKILL.md"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": ".agents/skills/run-audit/SKILL.md#content-hint:runtime:unresolved-reference",
       "identitySource": null,
       "links": [],
       "observedIdentity": null,
@@ -43223,7 +43260,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 181,
+        "line": 75,
         "path": "AGENTS.md"
       },
       "freshness": {
@@ -43260,7 +43297,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 64,
+        "line": 21,
         "path": "AGENTS.md"
       },
       "freshness": {
@@ -43293,11 +43330,48 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 21,
+        "path": "AGENTS.md"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "AGENTS.md#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "AGENTS.md"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "shell",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 133,
+        "line": 127,
         "path": "AGENTS.md"
       },
       "freshness": {
@@ -43334,7 +43408,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 144,
+        "line": 77,
         "path": "AGENTS.md"
       },
       "freshness": {
@@ -187290,6 +187364,80 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "src/instruction-mirror-drift.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/instruction-mirror-drift.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/instruction-mirror-drift.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/instruction-mirror-drift.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/instruction-mirror-drift.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/instruction-mirror-drift.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "mutable-data",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -285704,7 +285852,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-AUTHN-OWNER-COMPARED",
-        "line": 146,
+        "line": 143,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -285750,7 +285898,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-AUTHN-SESSION-OWNER",
-        "line": 137,
+        "line": 134,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -285796,7 +285944,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-RLS-CLIENT-BARE-ID",
-        "line": 119,
+        "line": 116,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -285842,7 +285990,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-SVC-INSERT-SESSION-OWNER",
-        "line": 128,
+        "line": 125,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -285888,7 +286036,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-AUTHN-CLIENT-OWNER-DELETE",
-        "line": 89,
+        "line": 86,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -285934,7 +286082,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-AUTHN-CLIENT-OWNER",
-        "line": 79,
+        "line": 76,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -285980,7 +286128,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-SVC-NOAUTH-BARE-ID",
-        "line": 99,
+        "line": 96,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -286026,7 +286174,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-SVC-NOAUTH-INSERT-OWNER",
-        "line": 109,
+        "line": 106,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -286079,8 +286227,8 @@
       "dependencyClass": "package-manager",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@31",
-        "line": 31,
+        "anchor": "REASON@28",
+        "line": 28,
         "path": "src/scan/calibration/m9-authz.entries.ts"
       },
       "freshness": {
@@ -286093,7 +286241,7 @@
         "observedAt": "2026-08-01",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "src/scan/calibration/m9-authz.entries.ts#REASON@31:package-manager:empirical-falsifier",
+      "id": "src/scan/calibration/m9-authz.entries.ts#REASON@28:package-manager:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -407322,8 +407470,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "e48cef19260735237083afccb6d9d44b9f3ead45",
-    "commitPayload": "dHJlZSA5Y2RiZWU0ZjZlN2IwMzczZmJkYjNiMjc2MmI0YTg1OTdmYjQ1YWRiCnBhcmVudCAyMDNlMzM2ZTE4MGQxYmY0OGM4M2FmYTJlZTNhMzU0MWE5MzBmZjViCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjU0Mjk1IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjU2OTQ4IC0wNDAwCgpSZXdyaXRlIGNvcGllZCByZW5kZXJlcidzIGxvYWRUcyBhbmQgZHluYW1pYyBpbXBvcnRzIGluIFBERiBhY2NlcHRhbmNlCgpUaGUgIzE0MDggcmVuZGVyLWxvYWRlciBvcHRpbWl6YXRpb24gc3dpdGNoZWQgdGhlIHJlbmRlcmVyJ3MgVFMgaW1wb3J0cyBmcm9tCnRzSW1wb3J0KC4uLikgdG8gbG9hZFRzKC4uLikgYW5kIG1hZGUgcGxheXdyaWdodCBhIGxhenkgZHluYW1pYyBpbXBvcnQuIFRoZQpyZXBvcnQtcGRmLWFjY2VwdGFuY2UgaGFybmVzcyBjb3BpZXMgcmVuZGVyLm1qcyBpbnRvIGEgc2NyYXRjaCB0cmVlIGFuZCByZXdyaXRlcwppdHMgaW1wb3J0IHNwZWNpZmllcnMgdG8gaG9zdC1hYnNvbHV0ZSBVUkxzLCBidXQgaXRzIHJld3JpdGUgb25seSBtYXRjaGVkIHRoZQpsaXRlcmFsIG5hbWUgdHNJbXBvcnQgYW5kIHN0YXRpYyBpbXBvcnRzLiBUaGUgY29waWVkIHJlbmRlcmVyIHRoZXJlZm9yZQpyZXNvbHZlZCAuLi9zcmMvYXVkaXQtYnVpbHQtYnVuZGxlLWV2aWRlbmNlLnRzIGFuZCAicGxheXdyaWdodCIgYWdhaW5zdCB0aGUKc2NyYXRjaCBkaXIgKG5vIG5vZGVfbW9kdWxlcyksIGFib3J0aW5nIGxpZ2h0OmRlbGl2ZXJ5IHdpdGggRVJSX01PRFVMRV9OT1RfRk9VTkQuCgpCcm9hZGVuIHRoZSByZXdyaXRlIHRvIG1hdGNoIGxvYWRUcyBhcyB3ZWxsIGFzIHRzSW1wb3J0LCBhbmQgcGluIGR5bmFtaWMgYmFyZQppbXBvcnRzIHRvIHRoZSBob3N0IHJlcG8gbGlrZSB0aGUgc3RhdGljIG9uZXMuIEtlZXBzIHRoZSAjMTQwOCBtb2R1bGUtaW5zdGFuY2UKcmV1c2UgYW5kIGxhenkgcGxheXdyaWdodCBsb2FkIGludGFjdC4gUmVwcm9kdWNlZCB0aGUgZmFpbHVyZSBhbmQgdGhlIGZpeCB3aXRoCm5vZGUgdG9vbHMvcmVwb3J0LXBkZi1hY2NlcHRhbmNlLm1qcyAoZXhpdCAwIGFmdGVyKS4KCnJlZnMgIzE0OTQgIzE0MDgKCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA0LjggPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
+    "commit": "9db70c68ce428cc3273f1e24acbc5f3e240c01c0",
+    "commitPayload": "dHJlZSA2MmIxMzBkOWNiYTJhYzJlODM4OTU5NDQ1ZjhkZjU2ODUxNDBiYjMxCnBhcmVudCA4ZjY5YmQ2Nzg3ZWM3NzM3YTM0MDU4ZDdmZjM4MmVkNzgwNTYyYzc0CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjIwODI5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjYxNDQ0IC0wNDAwCgpSZXN0b3JlIENvZGV4LW9ubHkgZnVuZXMtbWVtb3J5IHBhcmFncmFwaCBpbiBBR0VOVFMubWQgKHJlZnMgIzkzOSkKCkRyb3BwZWQgYnkgdGhlIHJlYnVpbGQ7IGFsbG93LWxpc3RlZCBhcyBBR0VOVFNfT05MWSBpbiB0aGUgZHJpZnQgdGVzdC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgU29ubmV0IDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxRDU2ZUR1VzZLdk5VZGNGODloOVh5aQo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -407332,13 +407480,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "45ef2749125c7ed4855a2490ef6be894b886252c",
+        "gitOid": "4d7f65c11770889a76b993e56ce4fddddfd458b9",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "a91b569b10a79c26f2c9efaad4c4495ff7a32dad9513d305011862be73a86113",
-    "tree": "9cdbee4f6e7b0373fbdb3b2762b4a8597fb45adb"
+    "populationSha256": "0b7784747aafc3ebcab2ab036f8fb577019a11427d440e49ffd6e88b44fc9e33",
+    "tree": "62b130d9cba2ac2e838959445f8df5685140bb31"
   },
   "venues": [
     {
@@ -407357,11 +407505,11 @@
       "sha256": "960ac8a8ddb517813c8dbf2ae4ead76b953c5857764f8db143d712dd695d5e33"
     },
     {
-      "bytes": 10364,
+      "bytes": 11337,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "c182d55c2dd0013de98a54a6be5d5142f4360da1",
+      "gitOid": "41d36b3d6d41e4013dbdedb71bcfde914eaf09a1",
       "id": ".agents/skills/run-audit/SKILL.md",
       "kind": "document",
       "literalCount": 0,
@@ -407369,7 +407517,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".agents/skills/run-audit/SKILL.md",
       "reason": "Structured-looking text did not decode as YAML; its complete bytes remain an unresolved candidate.",
-      "sha256": "46d2f43956eb6d207739c268e06fe7100e3a98aaf2ec03467f663aef8187271c"
+      "sha256": "e8ce2ace076511b317136be4a3cb77ac537d8d37a013cf84fc59ec792adfc67a"
     },
     {
       "bytes": 5122,
@@ -408077,11 +408225,11 @@
       "sha256": "bba5121c9e68446516a0c01552f6928e8c68dac130f8a137c019c6e01bc425bd"
     },
     {
-      "bytes": 13455,
+      "bytes": 19713,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "7fcbcfa93cc0a9f2e862999163c6fbce90b501bc",
+      "gitOid": "da8e462e62192e479aa714fd0ccb13746dd54ae4",
       "id": "AGENTS.md",
       "kind": "document",
       "literalCount": 0,
@@ -408089,7 +408237,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "AGENTS.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "1fa65a9be5c1582afddd23ae527eaf75c6c2254187032f7db38ba4440dd56459"
+      "sha256": "6f63641e8ffe5c89e73d28e22dc6aaa181401d734ebd0be9b6d61d617d77a00d"
     },
     {
       "bytes": 18928,
@@ -409097,11 +409245,11 @@
       "sha256": "3ca153eb63e88a32bc3005491e43bc8685bd86d7387bc23b6dc44f18c30a91b9"
     },
     {
-      "bytes": 22829,
+      "bytes": 23080,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "0c57bf586badfbdca88fd832613e3e2ab530b1c3",
+      "gitOid": "b43df1c6051e4c0163fcea39fd410aa8f873f649",
       "id": "docs/design/corpus-roadmap-to-100.md",
       "kind": "document",
       "literalCount": 0,
@@ -409109,7 +409257,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/corpus-roadmap-to-100.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9ec5fb672de6c673586c8f1d68c6f809802986a42a860fe5a326bab975626933"
+      "sha256": "0ff799e6f4a350d0d71b289f727c97b3df478a2b33d783df65b03ca77e7cc51c"
     },
     {
       "bytes": 15704,
@@ -429977,6 +430125,21 @@
       "sha256": "2535690b52425e7c7c438173e5e98d8428b5cefc8dd5aea04d3651131073d372"
     },
     {
+      "bytes": 9344,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "1427646609abe043c2bacca28ba1d74ff692f893",
+      "id": "src/instruction-mirror-drift.test.ts",
+      "kind": "source",
+      "literalCount": 80,
+      "literalSha256": "3ba40b4ff2bbc6b212cb224db2dc65833abae057e006547ca7cccd7accfba82f",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/instruction-mirror-drift.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "b61bd2898b1cac1745520503b4cb0f614c91369bfa54a5a61745a2d9307f9231"
+    },
+    {
       "bytes": 12956,
       "disposition": "conservative-candidate",
       "format": "source",
@@ -435467,11 +435630,11 @@
       "sha256": "b677bbc94c75725cc963a5f4618be42f635a859064a51cdec3d34adca63a29ae"
     },
     {
-      "bytes": 13378,
+      "bytes": 13109,
       "disposition": "authoritative-adapter",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "94b1ce3fb1718c29d8e8ad5a098f74fd16b3109b",
+      "gitOid": "acd3b99fe00264d2c586356551457a0cf4a85f9d",
       "id": "src/scan/calibration/m9-authz.entries.ts",
       "kind": "source",
       "literalCount": 61,
@@ -435479,7 +435642,7 @@
       "owner": "calibration answer-key registry",
       "path": "src/scan/calibration/m9-authz.entries.ts",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "c8c48deef38cad1d3c2282fc499d515693e49af238b97fe4d3ce381118aec530"
+      "sha256": "9ee4e3f13ef1b2e82901c59d325f39ec62fc627342797b5d91c37309b5abb58e"
     },
     {
       "bytes": 56971,

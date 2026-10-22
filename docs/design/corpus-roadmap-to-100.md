@@ -171,13 +171,14 @@ their product surface.
 |---|---|---|
 | `missing-object-property-level-authz` (BOLA/BFLA, broad) | owasp | object-level authz needs request+identity context |
 | `middleware-matcher-excludes-api-routes` | nextjs | matcher regex vs route inventory — whole-program |
-| `middleware-sole-authz-layer` | nextjs | defense-in-depth reasoning (scan-gaps §2.1) |
+| `middleware-sole-authz-layer` | nextjs | MEASURED GAP — planted and scanned, nothing of the class fired; outstanding work on GitHub #1679 / GitLab #1001 |
 | `draft-mode-enable-missing-secret` | nextjs | control-flow: is the enable path guarded? |
 | `host-header-trusted-in-url-construction` | nextjs | taint from `Host` into reset-link URL |
-| `server-component-conditional-client-auth-gate` | nextjs | authz-by-client-render, control-flow shape |
 | `supabase-storage-rls-ownership-gap` | supabase | policy checks auth not ownership — policy-body semantics |
 | `supabase-storage-unrestricted-upload-policy` | supabase | `WITH CHECK(true)` — policy-body semantics (code-side is `P-UPLOAD-NO-LIMIT`) |
 | `supabase-secdef-function-privileged-write-noauth` | supabase | SECURITY DEFINER + missing `auth.uid()` — semantics |
+
+`server-component-conditional-client-auth-gate` (`P-CLIENT-RENDER-AUTHZ`) no longer belongs in this table: graduated to review tier by GitHub #1811 (absent from `github-issue-map.csv`, so no GitLab number is resolvable) — `detectClientRenderOnlyAuthz` (`src/detectors/app-router.ts`).
 
 ### 4b. Connected (live Supabase — Advisor / Management API, connected tier)
 
