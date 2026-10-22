@@ -19,10 +19,15 @@
 //
 // The two --seed flags are the negative controls. A gate only ever seen passing is indistinguishable
 // from one that cannot fail — which is the exact defect this gate exists to catch.
+//
+// #1480 removed the GitHub tree this gate reads (.github/workflows, .github/alert-paths.json). Its
+// alert transport has no GitLab port (ci/gitlab/migration-map.json: alert-paths.yml blocked), so
+// without the registry it exits 127 = NOT ASSESSED, naming why, rather than crashing or reporting
+// a clean population of zero.
 
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
@@ -45,6 +50,10 @@ export function loadRegistry(root = REPO_ROOT): AlertPathRegistry {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  if (!existsSync(join(REPO_ROOT, ".github", "alert-paths.json"))) {
+    console.error("NOT ASSESSED — .github/alert-paths.json and the GitHub workflows it registers were removed with the dead .github/ tree (#1480). The GitLab alert adapter this gate would check is not ported (ci/gitlab/migration-map.json: .github/workflows/alert-paths.yml is blocked), so there is no alert path to validate. This is not a clean result.");
+    process.exit(127);
+  }
   const registry = loadRegistry();
   let facts = loadFacts();
 

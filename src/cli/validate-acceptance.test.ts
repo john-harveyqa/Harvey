@@ -15,7 +15,6 @@
 // exactly as it would against real GitHub.
 
 import { createHash } from "node:crypto";
-import { parse } from "yaml";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -562,33 +561,13 @@ describe("validate-acceptance comment argv boundary (#1778)", () => {
 });
 
 
-interface AcceptanceWorkflow {
-  on: { pull_request: { types: string[]; paths?: string[]; "paths-ignore"?: string[] } };
-  concurrency?: unknown;
-  permissions: Record<string, string>;
-  jobs: { acceptance: {
-    name: string;
-    concurrency?: unknown;
-    if?: unknown;
-    "continue-on-error"?: unknown;
-    "timeout-minutes": number;
-    permissions: Record<string, string>;
-    steps: { name?: string; uses?: string; run?: string; if?: string; with?: Record<string, unknown>; env?: Record<string, string>; "continue-on-error"?: unknown }[];
-  } };
-}
-
-function acceptanceWorkflow(): AcceptanceWorkflow {
-  return parse(readFileSync(join(REPO_ROOT, ".github/workflows/acceptance.yml"), "utf8")) as AcceptanceWorkflow;
-}
-
-/** Dispatch the shipping command with its actual PR/repository expressions, not a copied argv. */
+/**
+ * The shipping PR-mode argv, as the GitHub acceptance workflow dispatched it (`--pr <number> --repo
+ * <owner/name>`). That workflow went with the GitHub tree (#1480) and has no GitLab port yet
+ * (ci/gitlab/migration-map.json: blocked); the CLI behaviour below is what these tests guard.
+ */
 function workflowArgs(): string[] {
-  const step = acceptanceWorkflow().jobs.acceptance.steps.find((s) => s.name === "Acceptance conservation (must PASS)")!;
-  const command = step.run!.replace(/\$\{\{ github.event.pull_request.number \}\}/g, "950")
-    .replace(/\$\{\{ github.repository \}\}/g, REPO).trim().split(/\s+/);
-  expect(command.slice(0, 4)).toEqual(["pnpm", "exec", "tsx", "src/cli/validate-acceptance.ts"]);
-  expect(command.slice(4)).toEqual(["--pr", "950", "--repo", REPO]);
-  return command.slice(4);
+  return ["--pr", "950", "--repo", REPO];
 }
 
 const VALID_BODY = `Closes #700\n\n${disposition(700, 2)}\n`;
@@ -627,32 +606,7 @@ function releaseScoring(w: ReturnType<typeof world>, runId: string): void {
   writeFileSync(join(w.fixtureDir, `${runId}.release`), "");
 }
 
-describe("acceptance workflow — concurrent events score current PR inputs (#2204)", () => {
-  it("keeps every event runnable without shared pending-slot cancellation or bypassing a required guard", () => {
-    const workflow = acceptanceWorkflow();
-    const job = workflow.jobs.acceptance;
-    expect(workflow.concurrency).toBeUndefined();
-    expect(job.concurrency).toBeUndefined();
-    expect(workflow.on.pull_request.types).toEqual(["opened", "edited", "synchronize", "reopened", "ready_for_review"]);
-    expect(workflow.on.pull_request.paths).toBeUndefined();
-    expect(workflow.on.pull_request["paths-ignore"]).toBeUndefined();
-    expect(job.name).toBe("every closed issue's acceptance criteria are accounted for");
-    expect(job.if).toBeUndefined();
-    expect(job["continue-on-error"]).toBeUndefined();
-    expect(job["timeout-minutes"]).toBe(10);
-    expect(workflow.permissions).toEqual({ contents: "read" });
-    expect(job.permissions).toEqual({ contents: "read", issues: "read", "pull-requests": "read" });
-    const gate = job.steps.find((s) => s.name === "Acceptance conservation (must PASS)")!;
-    expect(gate.if).toBe("github.event_name == 'pull_request' && !inputs.liveness_drill");
-    expect(gate["continue-on-error"]).toBeUndefined();
-    expect(gate.env?.GH_TOKEN).toBe("${{ github.token }}");
-    expect(job.steps.find((s) => s.run?.includes("--selftest"))?.if).toBe("${{ !inputs.liveness_drill }}");
-    const liveness = job.steps.find((s) => s.uses === "./.github/actions/gate-liveness")!;
-    expect(liveness.if).toBe("always()");
-    expect(liveness.with?.expect).toBe("acceptance-selftest ${{ github.event_name == 'pull_request' && 'acceptance-pr' || '' }}");
-    workflowArgs();
-  });
-
+describe("acceptance PR mode — concurrent events score current PR inputs (#2204)", () => {
   it("leaves synchronize and edited runs green for a stable valid body with distinct run provenance", async () => {
     const w = world({ "pr-950": snapshot(), "issue-700": ISSUE_700 });
     const results = await Promise.all(["synchronize", "edited"].map((action, index) =>
@@ -723,7 +677,6 @@ describe("acceptance workflow — concurrent events score current PR inputs (#22
     if (barrierError) throw barrierError;
     expect(results.map((result) => result.code)).toEqual([1, 1, 1, 0]);
     expect(results.map((result) => provenance(result.out).length)).toEqual([2, 2, 2, 2]);
-    expect(acceptanceWorkflow().concurrency).toBeUndefined();
   });
 
   it("fails a source-head change during scoring even when the body and close set are unchanged", async () => {

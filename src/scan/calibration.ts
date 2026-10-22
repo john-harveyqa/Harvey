@@ -13,7 +13,7 @@
 
 import { detectionMetrics, type DetectionMetrics } from "./detection-metrics.js";
 import { validateRecordedReason, type ParsedReason } from "../recorded-reasons.js";
-import { executableWorkflowText, forgeVenueProblem, type Cadence, type ForgeVenues } from "../scored-gates.js";
+import { jobExecutedLines, jobStartProblem, lineRunsPath, type Cadence } from "../scored-gates.js";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { baseEntries } from "./calibration/base.entries.js";
 import { b2DepsEntries } from "./calibration/b2-deps.entries.js";
@@ -612,24 +612,28 @@ const PARITY_EXEMPTIONS: readonly ParityExemption[] = [
       {
         what: "`src/cli/pentest.ts --mode=coverage` reaches assertComplete (src/pentest/targets.ts) and fails loud on any enumerated target `--tested` did not list (#352)",
         invokes: "src/cli/pentest.ts",
-        // WIRED 2026-07-31 (#1483). The disclosure that used to sit here — "wiring it into a venue is
-        // a supervised .github/workflows/ edit, so it is DISCLOSED here and relayed on #1483 rather
-        // than done" — was the #1545 family: true about an executor's edit permission, false about
-        // whether the work could be done. The operator granted workflow edits, the step landed, and
-        // the exemption now names a venue that runs rather than an issue that waits. Both directions
-        // MEASURED the same day: exit 0 on `--tested app:root`, exit 1 on `--tested bogus-id`.
+        // WIRED 2026-07-31 (#1483) in GitHub's ci.yml; since #1480 the venue is the GitLab job that
+        // runs ci/gitlab/run-scored-source-gates.sh. The disclosure that used to sit here — "wiring
+        // it into a venue is a supervised .github/workflows/ edit, so it is DISCLOSED here and
+        // relayed on #1483 rather than done" — was the #1545 family: true about an executor's edit
+        // permission, false about whether the work could be done. Both directions MEASURED
+        // 2026-07-31: exit 0 on `--tested app:root`, exit 1 on `--tested bogus-id`.
         cadence: {
           kind: "workflow",
-          file: ".github/workflows/ci.yml",
-          job: "heavy-cli planned M2-coverage slot",
-          when: "mapped/shared-runtime PRs that launch heavy-cli + merge queue/main/daily schedule",
-          gitlabJob: "heavy:calibration-and-recall",
+          file: ".gitlab-ci.yml",
+          job: "heavy:calibration-and-recall",
+          when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=calibration-recall; no automatic pipeline runs it",
         },
       },
       {
         what: "the M2 conservation plant in src/audit-conservation.ts, asserted by src/cli/validate-conservation.ts (#1155)",
         invokes: "src/cli/validate-conservation.ts",
-        cadence: { kind: "workflow", file: ".github/workflows/conservation.yml", job: "conservation", when: "every PR + daily schedule (a required status check since #1205)", gitlabJob: "heavy:conservation" },
+        cadence: {
+          kind: "workflow",
+          file: ".gitlab-ci.yml",
+          job: "heavy:conservation",
+          when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=conservation; no automatic pipeline runs it",
+        },
       },
     ],
     reason: {
@@ -685,14 +689,13 @@ interface ExemptionErrors {
 }
 
 /**
- * The venues a substitute gate's cadence can be checked against: `package.json` scripts and the
- * workflow texts. Same inputs #1288's gate takes, because it is the same question one level over.
+ * The venues a substitute gate's cadence can be checked against: `package.json` scripts and the CI
+ * venue texts (`.gitlab-ci.yml` and its ci/gitlab helpers). Same inputs #1288's gate takes, because
+ * it is the same question one level over.
  */
 export interface CadenceVenues {
   readonly scripts: Readonly<Record<string, string>>;
   readonly workflows: Readonly<Record<string, string>>;
-  /** What the active forge runs in place of each workflow (#1420). */
-  readonly forge: ForgeVenues;
 }
 
 // #1483 — "the gate exists" and "the gate runs" are different claims. This checks the second, and
@@ -708,19 +711,20 @@ function cadenceErrors(gate: SubstituteGate, venues: CadenceVenues): string[] {
       : [`substituteGates: "${gate.what.slice(0, 60)}…" declares the \`verify\` cadence, but the verify chain (\`${chain}\`) never reaches \`${gate.invokes}\``];
   }
   if (cadence.kind === "workflow") {
-    const text = venues.workflows[cadence.file];
-    if (text === undefined) return [`substituteGates: declares a cadence in ${cadence.file}, which does not exist — the venue was renamed or deleted and this module now stands on nothing`];
-    // #1702: scored against the workflow's EXECUTABLE positions, not its raw text. Raw text was
-    // satisfied by a bare `#` comment mention, and every gate step in ci.yml carries a long comment
-    // above it — deleting the `run:` line while leaving the comment kept this green while the gate
-    // stopped running.
-    const executable = executableWorkflowText(text);
-    if (executable === undefined) return [`substituteGates: ${cadence.file} does not parse as YAML, so whether it invokes \`${gate.invokes}\` cannot be read — an unreadable venue is not a passing one`];
-    if (!executable.includes(gate.invokes)) {
-      return [`substituteGates: declares a cadence in ${cadence.file} (${cadence.job}) but no \`run:\`/\`uses:\` there invokes \`${gate.invokes}\` — the cadence was removed, or never landed. A comment, a step \`name:\` or a \`paths:\` filter naming it does not count (#1702)`];
+    // #1702: scored against the commands the job EXECUTES, not the file's raw text. Raw text was
+    // satisfied by a bare `#` comment mention — deleting the command while leaving the comment kept
+    // this green while the gate stopped running.
+    const lines = jobExecutedLines(venues.workflows, cadence.file, cadence.job);
+    if (lines === "absent") return [`substituteGates: declares a cadence in ${cadence.file}, which does not exist — the venue was renamed or deleted and this module now stands on nothing`];
+    if (lines === "unparseable") return [`substituteGates: ${cadence.file} does not parse as YAML, so whether it invokes \`${gate.invokes}\` cannot be read — an unreadable venue is not a passing one`];
+    if (lines === "no-job") return [`substituteGates: declares a cadence in ${cadence.file} job ${cadence.job}, which that file does not define — this module now stands on nothing`];
+    if (!lines.some((line) => lineRunsPath(line, gate.invokes))) {
+      return [`substituteGates: declares a cadence in ${cadence.file} (${cadence.job}) but no top-level command that job executes runs \`${gate.invokes}\` — the cadence was removed, or never landed. A comment, a job name or a \`rules: changes:\` filter naming it does not count (#1702)`];
     }
-    const dead = forgeVenueProblem(cadence, venues.forge);
-    return dead ? [`substituteGates: "${gate.what.slice(0, 60)}…" — ${dead}`] : [];
+    // #1420: the job still running the gate is not enough when its rules never start it, or start
+    // it other than the row claims.
+    const start = jobStartProblem(venues.workflows, cadence);
+    return start ? [`substituteGates: "${gate.what.slice(0, 60)}…" — ${start}`] : [];
   }
   return cadence.issue > 0
     ? []

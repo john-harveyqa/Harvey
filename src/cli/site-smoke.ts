@@ -11,12 +11,17 @@
 //
 // NOT part of `pnpm verify` — it needs the network and a live deployment, and verify stays offline
 // and deterministic (same posture as osv-staleness). Its arithmetic IS in verify, via
-// src/site-smoke.test.ts. Run on a schedule against production by
-// .github/workflows/site-smoke.yml (#1509) — that is the whole point, and until that workflow
-// existed nothing invoked this file outside a human remembering to run it by hand.
+// src/site-smoke.test.ts. GitHub's site-smoke.yml ran it on a schedule against production (#1509)
+// until that tree was removed (#1480); on GitLab it runs only in the manual:site-smoke job, so
+// nothing invokes it unattended (ci/gitlab/migration-map.json records that venue as partial).
 //
 // It never submits a real lead: the readiness probe is a GET, and the validation probe is a body
 // the handler is required to reject before it sends anything.
+//
+// When a check fails, fix the deployment; do not weaken evaluateSmoke (src/site-smoke.ts) to paper
+// over the failure. A failure shape other than a stale build (5xx, timeout, broken validation, or
+// the site unreachable outright) is a real incident. (Kept from the retired site-smoke.yml header,
+// whose day-one "expected red" exception was stale and went with it, #1016.)
 
 import "./sync-stdio.js";
 import { evaluateSmoke, probeRedirects, smokeFailed, type RedirectDeclaration, type RouteProbe, type SmokeInput } from "../site-smoke.js";

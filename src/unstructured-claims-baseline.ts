@@ -538,9 +538,6 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "// records only the verified half, \"Verified live against real Supabase projects (#815)\", so it is",
     "// whether or not the mutation tier below can proceed (and are kept, not dropped, if it can't).",
   ],
-  "src/ci-liveness.test.ts": [
-    "// it and all five went red on their first real CI run. A drill cannot catch this — the drill",
-  ],
   "src/cli/corpus-drift.ts": [
     "// Anything a target can't run is recorded not-run WITH THE REASON in the manifest and skipped by",
     "// Prisma migrations this parser can't read) is skipped here and stays not-run in the manifest,",

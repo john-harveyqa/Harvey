@@ -89,11 +89,10 @@ const BASE_EXCLUDE = [
 // execFileSync. **The standing constraint for anything in this list: no single blocking window may
 // approach 60s.** The remaining six block ~15s at most, which is why they were left synchronous.
 //
-// They are NOT dropped — .github/workflows/ci.yml's `heavy-cli` job runs the changed-path-owned
-// population on PRs and the full population on merge queue/main/schedule, serialized, with the
-// mechanical binaries actually installed (which the `verify` job deliberately does not do).
-// Unmapped PR paths launch no heavy workload; the full post-merge run detects ownership gaps, and
-// that job remains in the required `verify` gate's needs whenever the planner selects it.
+// They are NOT dropped — GitLab's heavy:cli job runs the full population in three shards
+// (ci/gitlab/run-heavy-shard.sh), with the mechanical binaries actually installed (which the
+// `verify` job deliberately does not do). That job is manual: no automatic pipeline starts it
+// (#1456). The GitHub `heavy-cli` job that ran them on PRs went with the .github/ tree (#1480).
 //
 // REASON: vitest exposes no configuration knob for the worker→main birpc ack window, so a blocking call that outlasts it cannot be waited out — only the load that makes calls that slow can be reduced.
 // KIND: empirical

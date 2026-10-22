@@ -24,6 +24,14 @@
 // either way (its first stage is `echo`) and it still got `set -euo pipefail`, because a suppression
 // entry is indistinguishable from the silence this exists to remove.
 //
+// #1480 PORTED THIS TO GITLAB. The population is now every `script`/`before_script`/`after_script`
+// entry in .gitlab-ci.yml (a `bash … <<'TAG'` heredoc entry is read as the body it feeds, starting
+// guarded when that bash is invoked with pipefail) and every ci/gitlab/*.sh helper, read as one
+// script from its first line. A plain script entry is scored as unguarded until it sets pipefail
+// itself: the runner's own shell flags are not something this file can see, so it over-reports.
+// The GitHub-specific shapes it used to read (`shell: bash` steps, composite actions) went with that tree;
+// the shell-state model is unchanged.
+//
 // THREE BOUNDS THIS FILE ORIGINALLY CLAIMED PAST, closed 2026-07-31 by an acceptance verifier before
 // merge — the same "a bound stated more broadly than what is measured" defect the PR was fixing:
 //   • it read only `.github/workflows/*.yml`, never `.github/actions/*/action.yml`, where two real
@@ -54,25 +62,25 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readNamesSafe } from "./fs-walk.js";
 
-const GITHUB = join(process.cwd(), ".github");
-
 /** A real shell pipeline, as distinct from `case` alternation — see the header. `||` is not one. */
 const PIPELINE = /(?<!\|)\s\|\s(?!\|)/;
 /** `set -o pipefail` in any of its spellings. A shell OPTION: it holds for every later command. */
 const SETS_PIPEFAIL = /\bset\s+-[^\s;]*\s*(?:-o\s+)?pipefail\b|\bset\s+-o\s+pipefail\b/;
+/** A script entry that feeds a heredoc body to bash; group 1 is the bash flags, group 3 the body. */
+const BASH_HEREDOC = /^[^\n]*\bbash\b([^\n<]*)<<-?'(\w+)'\n([\s\S]*?)\n\2\s*$/;
 
-interface PipedStep {
-  workflow: string;
-  job: string;
-  step: string;
+interface PipedLine {
+  file: string;
+  where: string;
   line: string;
 }
 
-interface Step {
-  name?: string;
-  id?: string;
-  shell?: string;
-  run?: string;
+/** A unit of shell the runner executes, and whether pipefail is already in effect when it starts. */
+interface Script {
+  file: string;
+  where: string;
+  text: string;
+  pipefail: boolean;
 }
 
 /** Backslash-continued lines are ONE command; scoring them apart hides the pipe between them. */
@@ -88,14 +96,11 @@ function shellLines(run: string): string[] {
   return joined.map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith("#"));
 }
 
-/** Pipelines in one `run:` whose first stage's exit code is thrown away, scored command by command. */
-function unguardedLines(step: Step): string[] {
-  // Actions invokes an explicit `shell: bash` as `bash --noprofile --norc -eo pipefail {0}`, so the
-  // whole script is covered. A `run:` with no `shell:` key gets `bash -e {0}` and is not.
-  if ((step.shell ?? "").startsWith("bash")) return [];
-  const lines = shellLines(step.run ?? "");
+/** Pipelines in one script whose first stage's exit code is thrown away, scored command by command. */
+function unguardedLines(script: Script): string[] {
+  const lines = shellLines(script.text);
   const unguarded: string[] = [];
-  let pipefail = false;
+  let pipefail = script.pipefail;
   lines.forEach((line, i) => {
     if (PIPELINE.test(line)) {
       const readsStatus = /PIPESTATUS/.test(line) || /PIPESTATUS/.test(lines[i + 1] ?? "");
@@ -106,136 +111,105 @@ function unguardedLines(step: Step): string[] {
   return unguarded;
 }
 
-/** Steps of a workflow (`jobs.<id>.steps`) and of a composite action (`runs.steps`) alike. */
-function stepGroups(text: string): { group: string; steps: Step[] }[] {
-  const doc = parse(text) as {
-    jobs?: Record<string, { steps?: Step[] }>;
-    runs?: { using?: string; steps?: Step[] };
-  };
-  const groups = Object.entries(doc?.jobs ?? {}).map(([job, spec]) => ({ group: job, steps: spec?.steps ?? [] }));
-  if (doc?.runs?.steps) groups.push({ group: `runs.${doc.runs.using ?? "composite"}`, steps: doc.runs.steps });
-  return groups;
+/** Every script entry of every job and template in a .gitlab-ci.yml, heredoc bodies unwrapped. */
+function pipelineScripts(file: string, text: string): Script[] {
+  const doc = parse(text) as Record<string, unknown>;
+  const out: Script[] = [];
+  for (const [job, spec] of Object.entries(doc ?? {})) {
+    if (spec === null || typeof spec !== "object" || Array.isArray(spec)) continue;
+    for (const key of ["before_script", "script", "after_script"] as const) {
+      const entries = (spec as Record<string, unknown>)[key];
+      if (!Array.isArray(entries)) continue;
+      entries.forEach((entry, index) => {
+        if (typeof entry !== "string") return;
+        const heredoc = BASH_HEREDOC.exec(entry);
+        out.push(heredoc
+          ? { file, where: `${job}.${key}[${index}]`, text: heredoc[3]!, pipefail: /pipefail/.test(heredoc[1]!) }
+          : { file, where: `${job}.${key}[${index}]`, text: entry, pipefail: false });
+      });
+    }
+  }
+  return out;
 }
 
-function unguardedPipedSteps(files: { name: string; text: string }[]): PipedStep[] {
-  return files.flatMap(({ name, text }) =>
-    stepGroups(text).flatMap(({ group, steps }) =>
-      steps.flatMap((step) =>
-        typeof step.run !== "string"
-          ? []
-          : unguardedLines(step).map((line) => ({ workflow: name, job: group, step: step.name ?? step.id ?? "(unnamed)", line })),
-      ),
-    ),
-  );
+/** The real GitLab population: .gitlab-ci.yml entries plus every ci/gitlab/*.sh helper. */
+function realScripts(): Script[] {
+  const root = process.cwd();
+  const helpers = join(root, "ci", "gitlab");
+  return [
+    ...pipelineScripts(".gitlab-ci.yml", readFileSync(join(root, ".gitlab-ci.yml"), "utf8")),
+    ...readNamesSafe(helpers)
+      .filter((name) => name.endsWith(".sh"))
+      .map((name) => ({ file: `ci/gitlab/${name}`, where: "(whole script)", text: readFileSync(join(helpers, name), "utf8"), pipefail: false })),
+  ];
 }
 
-/** Every YAML this repo ships that Actions will execute `run:` blocks from. */
-function realWorkflows(): { name: string; text: string }[] {
-  const workflows = readNamesSafe(join(GITHUB, "workflows"))
-    .filter((f) => f.endsWith(".yml") || f.endsWith(".yaml"))
-    .map((name) => ({ name: `workflows/${name}`, text: readFileSync(join(GITHUB, "workflows", name), "utf8") }));
-  const actions = readNamesSafe(join(GITHUB, "actions")).flatMap((dir) =>
-    readNamesSafe(join(GITHUB, "actions", dir))
-      .filter((f) => f === "action.yml" || f === "action.yaml")
-      .map((f) => ({ name: `actions/${dir}/${f}`, text: readFileSync(join(GITHUB, "actions", dir, f), "utf8") })),
-  );
-  return [...workflows, ...actions];
+function unguardedPiped(scripts: Script[]): PipedLine[] {
+  return scripts.flatMap((script) => unguardedLines(script).map((line) => ({ file: script.file, where: script.where, line })));
 }
 
-describe("a piped CI step keeps its first stage's exit code (#1422)", () => {
-  it("keeps the reasons-drift unusable-token control tied to its fail-loud semantic, not a gh subcommand", () => {
-    const workflow = realWorkflows().find((file) => file.name === "workflows/reasons-drift.yml");
-    const control = stepGroups(workflow?.text ?? "")
-      .flatMap(({ steps }) => steps)
-      .find((step) => step.name === "Negative control — an --issues fetch with no usable credential must FAIL, not report zero");
-    expect(control?.run).toContain("pnpm validate-reasons --issues 2>&1");
-    expect(control?.run).toContain("Reporting zero issue-recorded claims here would be the silent pass this gate exists to prevent.");
-    expect(control?.run).not.toContain("grep -qF 'gh issue list'");
-  });
+const helper = (text: string): Script => ({ file: "ci/gitlab/probe.sh", where: "(whole script)", text, pipefail: false });
 
-  it("no workflow or composite-action step pipes a command without pipefail or PIPESTATUS", () => {
-    expect(unguardedPipedSteps(realWorkflows()).map((s) => `${s.workflow} / ${s.job} / ${s.step}: ${s.line}`)).toEqual([]);
+describe("a piped CI command keeps its first stage's exit code (#1422)", () => {
+  it("no .gitlab-ci.yml entry or ci/gitlab helper pipes a command without pipefail or PIPESTATUS", () => {
+    expect(unguardedPiped(realScripts()).map((s) => `${s.file} / ${s.where}: ${s.line}`)).toEqual([]);
   });
 
   // A rule with a population of zero is a guess, not a rule (#1345). If every pipeline were deleted
-  // from the workflows the assertion above would pass while proving nothing, so the population is
-  // asserted too: this repo really does pipe gate output into `tee`, and those steps really are
-  // guarded rather than absent.
-  it("the rule has a live population — piped steps exist and are guarded", () => {
-    const piped = realWorkflows().filter(({ text }) => /pipefail|PIPESTATUS/.test(text));
-    expect(piped.map((w) => w.name)).toContain("workflows/reasons-drift.yml");
+  // the assertion above would pass while proving nothing, so the population is asserted too: the
+  // GitLab scripts really do pipe gate output, and those pipelines really are guarded.
+  it("the rule has a live population — piped commands exist in both venues and are guarded", () => {
+    const piped = realScripts().filter((script) => shellLines(script.text).some((line) => PIPELINE.test(line)));
+    expect(piped.map((s) => s.file)).toEqual(expect.arrayContaining([".gitlab-ci.yml", "ci/gitlab/install-mechanical-binaries.sh"]));
+    expect(piped.find((s) => s.where.startsWith("manual:osv-staleness"))?.text).toContain("pnpm osv-staleness 2>&1 | tee osv-staleness.log");
     expect(piped.length).toBeGreaterThan(3);
   });
 
-  // The reach the header claims, asserted rather than described: composite actions are read, and the
-  // pipelines found there are the line-continuation shape the old trim-then-match could not see.
-  it("reads composite actions, and sees their line-continuation pipelines", () => {
-    const names = realWorkflows().map((f) => f.name);
-    expect(names).toContain("actions/mechanical-binaries/action.yml");
-
-    const action = realWorkflows().find((f) => f.name === "actions/mechanical-binaries/action.yml");
-    const continued = stepGroups(action?.text ?? "")
-      .flatMap(({ steps }) => steps)
-      .flatMap((step) => shellLines(step.run ?? ""))
-      .filter((l) => PIPELINE.test(l));
+  // The reach the header claims, asserted rather than described: helpers are read, and the
+  // pipelines found there are the line-continuation shape a trim-then-match could not see.
+  it("reads the ci/gitlab helpers, and sees their line-continuation pipelines", () => {
+    const installer = realScripts().find((s) => s.file === "ci/gitlab/install-mechanical-binaries.sh");
+    const continued = shellLines(installer?.text ?? "").filter((l) => PIPELINE.test(l));
     expect(continued.filter((l) => l.startsWith("curl ") && l.includes("| tar -xz")).length).toBeGreaterThanOrEqual(2);
   });
 
-  it("fires on an unguarded pipeline inside a composite action", () => {
-    const composite = {
-      name: "actions/probe/action.yml",
-      text: "runs:\n  using: composite\n  steps:\n    - name: fetch\n      shell: sh\n      run: curl -sSfL https://example.test/x.tgz | tar -xz\n",
-    };
-    expect(unguardedPipedSteps([composite])).toEqual([
-      { workflow: "actions/probe/action.yml", job: "runs.composite", step: "fetch", line: "curl -sSfL https://example.test/x.tgz | tar -xz" },
+  it("scores a heredoc entry by the flags of the bash it feeds", () => {
+    const entry = (flags: string): string =>
+      `x:\n  script:\n    - |-\n      ci/gitlab/run-unprivileged.sh bash ${flags} <<'S'\n      pnpm gate 2>&1 | tee gate.log\n      S\n`;
+    expect(unguardedPiped(pipelineScripts("p.yml", entry("-euo pipefail")))).toEqual([]);
+    expect(unguardedPiped(pipelineScripts("p.yml", entry("-eu"))).map((s) => s.line)).toEqual(["pnpm gate 2>&1 | tee gate.log"]);
+  });
+
+  it("fires on an unguarded pipeline in a plain script entry, and in a helper", () => {
+    expect(unguardedPiped(pipelineScripts("p.yml", "x:\n  script:\n    - curl -sSfL https://example.test/x.tgz | tar -xz\n"))).toEqual([
+      { file: "p.yml", where: "x.script[0]", line: "curl -sSfL https://example.test/x.tgz | tar -xz" },
     ]);
+    expect(unguardedLines(helper("#!/usr/bin/env bash\nset -eu\ncurl -sSfL https://example.test/x.tgz | tar -xz\n"))).toHaveLength(1);
   });
 
   it("sees a pipeline split across a line continuation", () => {
-    const continued = {
-      name: "probe.yml",
-      text: 'jobs:\n  g:\n    steps:\n      - name: fetch\n        run: |\n          curl -sSfL https://example.test/x.tgz \\\n            | tar -xz -C "$HOME/bin"\n',
-    };
-    expect(unguardedPipedSteps([continued]).map((s) => s.line)).toEqual([
+    expect(unguardedLines(helper('curl -sSfL https://example.test/x.tgz \\\n  | tar -xz -C "$HOME/bin"\n'))).toEqual([
       'curl -sSfL https://example.test/x.tgz | tar -xz -C "$HOME/bin"',
     ]);
   });
 
   // `PIPESTATUS` guards one pipeline; `set -o pipefail` is a shell option and guards what follows it.
-  // Scoring the whole `run:` as one unit conflated the two and let a guarded pipe excuse its siblings.
-  it("a guarded pipe does not excuse an unguarded sibling in the same step", () => {
-    const siblings = {
-      name: "probe.yml",
-      text: 'jobs:\n  g:\n    steps:\n      - name: gate\n        run: |\n          pnpm a 2>&1 | tee a.log\n          exit "${PIPESTATUS[0]}"\n          pnpm b 2>&1 | tee b.log\n',
-    };
-    expect(unguardedPipedSteps([siblings]).map((s) => s.line)).toEqual(["pnpm b 2>&1 | tee b.log"]);
-
-    const optionSet = {
-      name: "probe.yml",
-      text: "jobs:\n  g:\n    steps:\n      - name: gate\n        run: |\n          set -euo pipefail\n          pnpm a 2>&1 | tee a.log\n          pnpm b 2>&1 | tee b.log\n",
-    };
-    expect(unguardedPipedSteps([optionSet])).toEqual([]);
-
+  // Scoring the whole script as one unit conflated the two and let a guarded pipe excuse its siblings.
+  it("a guarded pipe does not excuse an unguarded sibling in the same script", () => {
+    expect(unguardedLines(helper('pnpm a 2>&1 | tee a.log\nexit "${PIPESTATUS[0]}"\npnpm b 2>&1 | tee b.log\n'))).toEqual(["pnpm b 2>&1 | tee b.log"]);
+    expect(unguardedLines(helper("set -euo pipefail\npnpm a 2>&1 | tee a.log\npnpm b 2>&1 | tee b.log\n"))).toEqual([]);
     // …and only for what FOLLOWS it: a pipe above the `set` is still unguarded when it runs.
-    const setTooLate = {
-      name: "probe.yml",
-      text: "jobs:\n  g:\n    steps:\n      - name: gate\n        run: |\n          pnpm a 2>&1 | tee a.log\n          set -euo pipefail\n          pnpm b 2>&1 | tee b.log\n",
-    };
-    expect(unguardedPipedSteps([setTooLate]).map((s) => s.line)).toEqual(["pnpm a 2>&1 | tee a.log"]);
+    expect(unguardedLines(helper("pnpm a 2>&1 | tee a.log\nset -euo pipefail\npnpm b 2>&1 | tee b.log\n"))).toEqual(["pnpm a 2>&1 | tee a.log"]);
   });
 
-  it("fires on the exact step shape that shipped, and stops firing once it is guarded", () => {
-    const broken = { name: "probe.yml", text: "jobs:\n  g:\n    steps:\n      - name: gate\n        run: pnpm validate-reasons --revalidate 2>&1 | tee out.log\n" };
-    expect(unguardedPipedSteps([broken])).toEqual([
-      { workflow: "probe.yml", job: "g", step: "gate", line: "pnpm validate-reasons --revalidate 2>&1 | tee out.log" },
-    ]);
-
-    const fixed = { name: "probe.yml", text: `${broken.text.trimEnd().replace("run: ", "run: |\n          ")}\n          exit "\${PIPESTATUS[0]}"\n` };
-    expect(unguardedPipedSteps([fixed])).toEqual([]);
+  it("fires on the exact command shape that shipped, and stops firing once it is guarded", () => {
+    const broken = "x:\n  script:\n    - pnpm validate-reasons --revalidate 2>&1 | tee out.log\n";
+    expect(unguardedPiped(pipelineScripts("p.yml", broken)).map((s) => s.line)).toEqual(["pnpm validate-reasons --revalidate 2>&1 | tee out.log"]);
+    const fixed = "x:\n  script:\n    - set -o pipefail; pnpm validate-reasons --revalidate 2>&1 | tee out.log\n";
+    expect(unguardedPiped(pipelineScripts("p.yml", fixed))).toEqual([]);
   });
 
   it("does not fire on `case` alternation, which is not a pipeline", () => {
-    const caseStep = { name: "probe.yml", text: "jobs:\n  g:\n    steps:\n      - name: filter\n        run: |\n          case \"$f\" in\n            docs/*|src/*) relevant=true ;;\n          esac\n" };
-    expect(unguardedPipedSteps([caseStep])).toEqual([]);
+    expect(unguardedLines(helper('case "$f" in\n  docs/*|src/*) relevant=true ;;\nesac\n'))).toEqual([]);
   });
 });

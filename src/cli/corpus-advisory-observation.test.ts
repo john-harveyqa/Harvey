@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { parse } from "yaml";
 import { compareCorpusAdvisoryState, type CorpusAdvisoryObservationArtifact } from "../corpus-advisory-snapshot.js";
 import { semgrepPackReceipt } from "../corpus-mechanical-readiness.js";
 import { partitionTargets } from "../scan/corpus-shards.js";
@@ -17,8 +16,11 @@ import { REGISTRY_PACKS, registryPackIdentity } from "../scan/semgrep.js";
 const root = process.cwd();
 const tsxLoader = createRequire(import.meta.url).resolve("tsx");
 const directories: string[] = [];
-const workflow = parse(readFileSync(join(root, ".github/workflows/corpus-drift.yml"), "utf8")) as { jobs: { drift: { steps: { name?: string; run?: string }[] } } };
-const command = workflow.jobs.drift.steps.find(({ name }) => name === "Merge and validate the complete live advisory population")!.run!;
+// The shipping aggregation invocation, verbatim from the GitHub corpus-drift workflow's "Merge and
+// validate the complete live advisory population" step. That workflow went with the GitHub tree
+// (#1480) and corpus drift has no GitLab job yet (ci/gitlab/migration-map.json: blocked), so the
+// invocation is held here; the CLI it runs is what these tests guard.
+const command = "pnpm exec tsx src/cli/corpus-advisory-observation.ts --parts ../advisory-parts --registry-dir .harvey-current-semgrep --out ../corpus-advisory-observation.json";
 afterEach(() => directories.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
 const MAX_BUFFER_BYTES = 1024 * 1024;
@@ -162,14 +164,14 @@ if (files.length !== 6 || files.some((file) => fs.readFileSync(file, "utf8") !==
     ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, TEST_NODE: process.execPath, TEST_TSX: tsxLoader, TEST_SOURCE: root, GITHUB_SHA: provenance.headSha, GITHUB_RUN_ID: provenance.runId, GITHUB_RUN_ATTEMPT: provenance.runAttempt,
   });
   if (result.error) throw result.error;
-  expect(serviced, "workflow aggregation child work must service the Vitest worker event loop").toBe(true);
+  expect(serviced, "aggregation child work must service the Vitest worker event loop").toBe(true);
   await heartbeat;
   const path = join(dir, "corpus-advisory-observation.json");
   return { result, parts, artifact: existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as CorpusAdvisoryObservationArtifact : undefined };
 }
 
 describe("shipping live observation aggregation command (#2153)", () => {
-  it("bounds combined workflow output and preserves a zero-exit overflow error", async () => {
+  it("bounds combined command output and preserves a zero-exit overflow error", async () => {
     const script = 'process.on("SIGTERM", () => process.exit(0)); setTimeout(() => { process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000)); }, 30); setTimeout(() => process.exit(2), 2000);';
     const result = await runCommand(process.execPath, ["--eval", script], process.cwd(), process.env);
     expect(result).toMatchObject({ status: 0, signal: null, error: { code: "ENOBUFS", status: 0, signal: null } });
@@ -189,7 +191,7 @@ describe("shipping live observation aggregation command (#2153)", () => {
     await expectProcessGone(pid);
   });
 
-  it("assembles the complete pinned population through the actual workflow command", async () => {
+  it("assembles the complete pinned population through the shipping aggregation command", async () => {
     const { result, parts, artifact } = await run("complete");
     expect(result.status, result.stderr).toBe(0);
     expect(artifact?.populationComplete).toBe(true);

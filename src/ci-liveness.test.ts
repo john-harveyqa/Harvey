@@ -2,7 +2,7 @@
 // quietly joining without one. A guard nobody has watched fail is indistinguishable from a guard with
 // no failing direction — so every verdict below is exercised, not asserted about.
 //
-// The assert half is BASH (.github/actions/gate-liveness/gate-liveness.sh), deliberately: the failure
+// The assert half is BASH (ci/gitlab/gate-liveness.sh), deliberately: the failure
 // it exists to catch is a job dying in setup, which is exactly when node/pnpm/tsx are unavailable.
 // These tests execute that script rather than a TypeScript copy of it — a copy would only prove the
 // copy.
@@ -13,25 +13,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
 import { readNamesSafe } from "./fs-walk.js";
 import { recordMeasured } from "./ci-liveness.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SCRIPT = join(REPO_ROOT, ".github", "actions", "gate-liveness", "gate-liveness.sh");
-const WORKFLOWS = join(REPO_ROOT, ".github", "workflows");
-
-interface Registry {
-  gates: {
-    workflow: string;
-    expect: string[];
-    note: string;
-    provenBy?: { run: string; at: string };
-    pendingProof?: { why: string; tracking: number; since: string };
-  }[];
-  exempt: { workflow: string; measures: string; whyDistinguishable: string }[];
-}
-const registry = JSON.parse(readFileSync(join(REPO_ROOT, ".github", "gate-liveness.json"), "utf8")) as Registry;
+const SCRIPT = join(REPO_ROOT, "ci", "gitlab", "gate-liveness.sh");
 
 function run(env: Record<string, string>): { status: number; out: string } {
   const r = spawnSync("bash", [SCRIPT], { env: { PATH: process.env.PATH ?? "", ...env }, encoding: "utf8" });
@@ -168,198 +154,94 @@ describe("gate-liveness.sh — the three verdicts a reader has to tell apart", (
   });
 });
 
-describe("the registry — a new gate job cannot join without a liveness assert", () => {
-  // #1568 replaced a PROXY with the population. The rule used to be "workflows that install the
-  // mechanical binaries", chosen because that is what #1509 broke — and it left nine workflows
-  // outside the registry BY CONSTRUCTION, including two (semantic-freshness, site-ci) that #1568's
-  // own list of nine did not think to name. A proxy does not become exhaustive by being widened; it has
-  // to be replaced by it. Every workflow file is now a row, so a new one can only be CLASSIFIED,
-  // never omitted.
-  const allWorkflows = readNamesSafe(WORKFLOWS)
-    .filter((f) => f.endsWith(".yml"))
-    .map((f) => `.github/workflows/${f}`);
-  const text = (workflow: string): string => readFileSync(join(REPO_ROOT, workflow), "utf8");
+describe("the GitLab venues — every liveness assert is produced, pinned and reachable", () => {
+  // #1480 ported this from the GitHub registry (.github/gate-liveness.json), which classified every
+  // GitHub workflow as a gate or an exemption. That tree no longer exists. The asserts that still
+  // RUN are the ones in ci/gitlab/*.sh helpers, so the population here is DISCOVERED from those
+  // helpers rather than listed: a new helper that asserts liveness joins it by construction.
+  const HELPERS = join(REPO_ROOT, "ci", "gitlab");
+  const helpers = readNamesSafe(HELPERS)
+    .filter((f) => f.endsWith(".sh") && f !== "gate-liveness.sh")
+    .map((f) => ({ path: `ci/gitlab/${f}`, text: readFileSync(join(HELPERS, f), "utf8") }));
+  const pipeline = readFileSync(join(REPO_ROOT, ".gitlab-ci.yml"), "utf8");
 
-  it("every workflow is either a registered gate or exempt with a reason", () => {
-    const known = new Set([...registry.gates.map((g) => g.workflow), ...registry.exempt.map((e) => e.workflow)]);
-    expect(allWorkflows.length).toBeGreaterThan(0);
-    expect(allWorkflows.filter((w) => !known.has(w)), "unregistered workflow(s)").toEqual([]);
-    // And in the other direction: a registry row for a workflow that has been deleted or renamed is
-    // a claim about a job that no longer exists.
-    const onDisk = new Set(allWorkflows);
-    expect([...known].filter((w) => !onDisk.has(w)), "registry row(s) with no workflow").toEqual([]);
-  });
-
-  // An exemption is a CLAIM — "a dead run here is distinguishable without a receipt" — and this is
-  // the half of it a test can settle. A step gated on an in-job filter output or a matrix
-  // conditional is exactly the shape (#1107's filter-moved-in-job) that turns a dead scoring phase
-  // GREEN, so an exempt row over one of those is refused rather than believed.
-  it("refuses an exemption for a workflow whose scoring can be short-circuited to a green no-op", () => {
-    const conditional = registry.exempt.filter((e) =>
-      text(e.workflow).split("\n").some((l) => /^\s*if:/.test(l) && /steps\.[A-Za-z0-9_-]+\.outputs|matrix\./.test(l)),
-    );
-    expect(conditional.map((e) => e.workflow), "exempt but carries a conditional step").toEqual([]);
-  });
-
-  it("an exempt row states BOTH what the job measures and why its death is visible without a receipt", () => {
-    expect(registry.exempt.length).toBeGreaterThan(0);
-    for (const e of registry.exempt) {
-      expect(e.measures?.trim().length, `${e.workflow} measures`).toBeGreaterThan(40);
-      expect(e.whyDistinguishable?.trim().length, `${e.workflow} whyDistinguishable`).toBeGreaterThan(40);
-    }
-  });
-
-  // The commonest `whyDistinguishable` is "it goes red and its alert path raises a tracking issue".
-  // That is checkable, and an exemption resting on an alarm that does not exist is worse than no
-  // exemption at all — it is a reason that reads settled.
-  it("a SCHEDULED exempt workflow really does carry the alert path its exemption rests on", () => {
-    for (const e of registry.exempt) {
-      const yml = text(e.workflow);
-      if (!/^\s*schedule:/m.test(yml)) continue;
-      expect(yml, `${e.workflow} is scheduled and exempt, so it must alert on failure`).toContain("./.github/actions/alert-issue");
-    }
-  });
-
-  // #1716. A gate id is matched as a WHOLE TOKEN, not as a substring. MEASURED 2026-07-31 on the
-  // substring form this replaces: renaming a workflow's `expect: genai-admission-census` to
-  // `…-censuss` left all 17 tests green, while renaming it to an unrelated id went red — so the
-  // check could see the far miss a reviewer catches anyway and not the near miss a typo produces.
-  // The boundary excludes `-` as well as word characters, because every id here is hyphenated:
-  // `corpus-drift-extra` must not satisfy `corpus-drift` either.
-  const declaredIds = (yml: string, key: "expect" | "gate"): Set<string> => {
-    const lines = yml.match(new RegExp(String.raw`^\s*${key}:.*$`, "gm"))?.join("\n") ?? "";
-    return new Set(lines.match(/[A-Za-z0-9][A-Za-z0-9-]*/g) ?? []);
+  /** Each `bash ci/gitlab/gate-liveness.sh` invocation, continuation lines joined, with its env prefix. */
+  const invocations = (text: string): string[] =>
+    text.replace(/\\\n\s*/g, " ").split("\n").filter((line) => /\bbash ci\/gitlab\/gate-liveness\.sh\b/.test(line));
+  /** The ids one VAR= assignment carries — quoted or bare, comma- or space-separated. */
+  const ids = (line: string, key: "EXPECT" | "GATE"): string[] => {
+    const value = new RegExp(String.raw`(?:^|\s)${key}=(?:"([^"]*)"|'([^']*)'|(\S*))`).exec(line);
+    return (value?.[1] ?? value?.[2] ?? value?.[3] ?? "").split(/[\s,]+/).filter(Boolean);
   };
+  const asserting = (text: string): string[] => invocations(text).filter((l) => /(?:^|\s)MODE=assert\b/.test(l));
+  const producers = readNamesSafe(join(REPO_ROOT, "src", "cli"))
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => readFileSync(join(REPO_ROOT, "src", "cli", f), "utf8"))
+    .join("\n");
+  // #1716's whole-token rule, kept: `${id}s` must not satisfy `${id}`, so ids are compared as
+  // members of a parsed set and the CLI producer is matched with its closing quote.
+  const produced = (text: string, id: string, cli = producers): boolean =>
+    invocations(text).some((l) => /(?:^|\s)MODE=record\b/.test(l) && ids(l, "GATE").includes(id)) || cli.includes(`recordMeasured("${id}"`);
 
-  it("every registered gate id is BOTH asserted by its workflow and produced by something", () => {
-    const producers = readNamesSafe(join(REPO_ROOT, "src", "cli"))
-      .filter((f) => f.endsWith(".ts"))
-      .map((f) => readFileSync(join(REPO_ROOT, "src", "cli", f), "utf8"))
-      .join("\n");
-    for (const gate of registry.gates) {
-      const yml = readFileSync(join(REPO_ROOT, gate.workflow), "utf8");
-      const asserted = declaredIds(yml, "expect");
-      const recorded = declaredIds(yml, "gate");
-      for (const id of gate.expect) {
-        expect(asserted.has(id), `${gate.workflow} asserts ${id}`).toBe(true);
-        expect(recorded.has(id) || producers.includes(`recordMeasured("${id}"`), `${gate.workflow}: ${id} is produced by a record step or a gate CLI`).toBe(true);
-      }
+  it("discovers the live population — both GitLab gate helpers assert liveness", () => {
+    const names = helpers.filter((h) => asserting(h.text).length > 0).map((h) => h.path);
+    expect(names).toEqual(expect.arrayContaining(["ci/gitlab/run-heavy-shard.sh", "ci/gitlab/run-scored-source-gates.sh"]));
+  });
+
+  it("every asserting helper is reached by a .gitlab-ci.yml job, so the assert is not dead code", () => {
+    for (const helper of helpers.filter((h) => asserting(h.text).length > 0)) {
+      expect(pipeline, `${helper.path} asserts liveness but no .gitlab-ci.yml job runs it`).toContain(helper.path);
     }
   });
 
-  // The failing direction, over the REAL registry rather than a fixture: extend each id by one
-  // character in a copy of its own workflow and both halves must stop recognising it. Under the
-  // substring form every one of these assertions passed, which is the whole defect.
-  it("a one-character extension of a gate id is not accepted for it", () => {
-    let checkedAsserted = 0;
-    let checkedRecorded = 0;
-    for (const gate of registry.gates) {
-      const yml = readFileSync(join(REPO_ROOT, gate.workflow), "utf8");
-      for (const id of gate.expect) {
-        const typo = yml.replaceAll(id, `${id}s`);
-        expect(declaredIds(typo, "expect").has(id), `${gate.workflow}: ${id}s satisfies expect ${id}`).toBe(false);
-        checkedAsserted++;
-        if (declaredIds(yml, "gate").has(id)) {
-          expect(declaredIds(typo, "gate").has(id), `${gate.workflow}: ${id}s satisfies gate ${id}`).toBe(false);
-          checkedRecorded++;
+  it("every asserted gate id is produced by a record in the same helper or by a gate CLI", () => {
+    let checked = 0;
+    for (const helper of helpers) {
+      for (const line of asserting(helper.text)) {
+        const expected = ids(line, "EXPECT");
+        expect(expected.length, `${helper.path}: an assert that expects nothing passes vacuously`).toBeGreaterThan(0);
+        for (const id of expected) {
+          expect(produced(helper.text, id), `${helper.path}: ${id} is asserted but nothing records it`).toBe(true);
+          checked++;
         }
       }
     }
-    // A control that scored nothing proves nothing — both halves must have had a population.
-    expect(checkedAsserted).toBeGreaterThan(0);
-    expect(checkedRecorded).toBeGreaterThan(0);
+    expect(checked).toBeGreaterThan(4);
   });
 
-  // #1569, mirroring .github/alert-paths.json. A guard nobody has watched fail is indistinguishable
-  // from a guard with no failing direction — this repo shipped five of those in its alert paths and
-  // three marker labels that had never been created were the proof. The drill input is required
-  // FIRST, because scoping the proof rule to "workflows that happen to have a drill" would make
-  // deleting the input the way out.
-  it("every gate is drillable — its workflow declares a `liveness_drill` dispatch input", () => {
-    for (const gate of registry.gates) {
-      const yml = text(gate.workflow);
-      expect(yml, `${gate.workflow} declares liveness_drill`).toMatch(/^\s{6}liveness_drill:/m);
-      expect(yml, `${gate.workflow} has a step gated on liveness_drill`).toMatch(/if:.*liveness_drill/);
+  // The failing direction over the REAL helpers rather than a fixture: extend each asserted id by
+  // one character and it must stop being recognised as produced.
+  it("a one-character extension of a gate id is not accepted as produced", () => {
+    let checked = 0;
+    for (const helper of helpers) {
+      for (const line of asserting(helper.text)) {
+        for (const id of ids(line, "EXPECT")) {
+          const typo = (text: string): string => text.replaceAll(id, `${id}s`);
+          expect(produced(typo(helper.text), id, typo(producers)), `${helper.path}: ${id}s satisfies ${id}`).toBe(false);
+          checked++;
+        }
+      }
     }
+    expect(checked).toBeGreaterThan(0);
   });
 
-  // The producer and the asserter have to agree about WHERE the receipt is. `recordMeasured` writes
-  // nothing when `HARVEY_LIVENESS_RECEIPT` is unset (it is silent off CI by design) while the bash
-  // asserter falls back to `$RUNNER_TEMP` — so a job missing the env var asserts against an empty
-  // file and fails a run that scored perfectly. MEASURED 2026-07-31: five workflows landed without
-  // it and all five went red on their first real CI run. A drill cannot catch this — the drill
-  // expects a red job.
-  // Scoped to the JOB THAT ASSERTS, not to the file. A file-wide `grep` passes when the pin sits on
-  // some OTHER job — corpus-drift.yml already has plan/shard/aggregate jobs, so the shape is present
-  // in this repo today — and the asserting job would still read an empty receipt while this check
-  // stayed green. That is the same "green and executed are different facts" failure the whole
-  // registry exists to close, so it may not sit inside the registry's own guard.
-  it("the job that ASSERTS liveness is the job that pins the receipt path", () => {
-    for (const gate of registry.gates) {
-      const doc = parse(text(gate.workflow)) as { env?: Record<string, unknown>; jobs: Record<string, { env?: Record<string, unknown>; steps?: { uses?: string; with?: { mode?: string } }[] }> };
-      const asserting = Object.entries(doc.jobs).filter(([, job]) => job.steps?.some((s) => s.uses?.includes("gate-liveness") && s.with?.mode === "assert"));
-      expect(asserting.length, `${gate.workflow} has no job running gate-liveness in assert mode`).toBeGreaterThan(0);
-      for (const [name, job] of asserting) {
-        const pinned = job.env?.HARVEY_LIVENESS_RECEIPT ?? doc.env?.HARVEY_LIVENESS_RECEIPT;
-        expect(pinned, `${gate.workflow} job \`${name}\` asserts liveness but does not pin HARVEY_LIVENESS_RECEIPT — it would assert against a file its own recorder never wrote`).toBeTruthy();
+  // The producer and the asserter must agree WHERE the receipt is: recordMeasured writes nothing
+  // when HARVEY_LIVENESS_RECEIPT is unset, while the asserter falls back to a temp path — so an
+  // assert without the pin reads an empty file and fails a run that scored perfectly (MEASURED
+  // 2026-07-31 on five GitHub workflows, all red on their first real run).
+  const pinsReceipt = (text: string, line: string): boolean =>
+    /(?:^|\s)HARVEY_LIVENESS_RECEIPT=/.test(line) || /^\s*export HARVEY_LIVENESS_RECEIPT=/m.test(text);
+  it("every assert runs with the receipt path pinned", () => {
+    for (const helper of helpers) {
+      for (const line of asserting(helper.text)) {
+        expect(pinsReceipt(helper.text, line), `${helper.path} asserts liveness without pinning HARVEY_LIVENESS_RECEIPT`).toBe(true);
       }
     }
   });
 
-  it("every gate carries the run that PROVED it can fail, or a pendingProof hatch with a tracker", () => {
-    for (const gate of registry.gates) {
-      const { provenBy, pendingProof } = gate;
-      expect(!!provenBy && !!pendingProof, `${gate.workflow}: a proven gate with an open exemption re-opens the door the proof closed`).toBe(false);
-      if (pendingProof) {
-        expect(pendingProof.why?.trim().length, `${gate.workflow} pendingProof.why`).toBeGreaterThan(40);
-        expect(pendingProof.tracking, `${gate.workflow} pendingProof.tracking`).toBeGreaterThan(0);
-        expect(pendingProof.since?.trim(), `${gate.workflow} pendingProof.since`).toBeTruthy();
-        continue;
-      }
-      // "PENDING" is refused explicitly: it is what a placeholder looks like, and a placeholder in
-      // this field is a gate recorded as proven by nothing.
-      expect(provenBy?.run, `${gate.workflow} has no recorded drill run — dispatch \`gh workflow run "<name>" -f liveness_drill=true\` and record it`).toMatch(/^https:\/\/github\.com\/.+\/actions\/runs\/\d+$/);
-      expect(provenBy?.at, `${gate.workflow} provenBy.at`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    }
-  });
-
-  it("binds the two newly retired hatches to their exact main liveness drills", () => {
-    const accepted = {
-      ".github/workflows/supervised-declines.yml": "33033969989",
-      ".github/workflows/genai-census.yml": "33033974828",
-    } as const;
-    for (const [workflow, run] of Object.entries(accepted)) {
-      expect(registry.gates.find((gate) => gate.workflow === workflow)?.provenBy).toEqual({
-        run: `https://github.com/jharvieux/Harvey/actions/runs/${run}`,
-        at: "2026-08-27",
-      });
-    }
-  });
-
-  // The liveness drill deliberately fails the job; the alert path fires on a workflow_dispatch
-  // failure. Wired naively, DRILLING THE GUARD OPENS A REAL ALARM — #1586's criterion 4 sat
-  // unproven for exactly that reason. Each drill must switch the other's machinery off.
-  it("a liveness drill cannot open a real alert issue", () => {
-    for (const gate of registry.gates) {
-      const yml = text(gate.workflow);
-      const alertConditions = yml
-        .split("\n")
-        .filter((l) => /^\s*if:.*failure\(\)/.test(l) && /workflow_dispatch/.test(l));
-      for (const c of alertConditions) {
-        expect(c, `${gate.workflow}: an alert step reachable on a liveness drill would raise a false alarm`).toContain("!inputs.liveness_drill");
-      }
-    }
-  });
-
-  it("the assert step runs on always(), or a job that died in setup would skip the thing that names it", () => {
-    for (const gate of registry.gates) {
-      const yml = readFileSync(join(REPO_ROOT, gate.workflow), "utf8");
-      const assertBlocks = yml.split("mode: assert").slice(0, -1);
-      expect(assertBlocks.length, `${gate.workflow} has a gate-liveness assert`).toBeGreaterThan(0);
-      for (const before of assertBlocks) {
-        const ifLine = before.split("\n").reverse().find((l) => l.trim().startsWith("if:")) ?? "";
-        expect(ifLine, `${gate.workflow}: assert step gated on always()`).toContain("always()");
-      }
-    }
+  it("and the pin check fails when the pin is removed", () => {
+    const scored = helpers.find((h) => h.path === "ci/gitlab/run-scored-source-gates.sh")!;
+    const unpinned = scored.text.replace(/^\s*export HARVEY_LIVENESS_RECEIPT=.*$/m, "");
+    expect(asserting(unpinned).some((line) => !pinsReceipt(unpinned, line))).toBe(true);
   });
 });

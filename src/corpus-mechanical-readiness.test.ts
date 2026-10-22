@@ -274,19 +274,12 @@ describe("fresh current mechanical producer ↔ replay readiness", () => {
     expect(() => mergeCurrentMechanicalShards([missing], "missing provenance")).toThrow(/Git materialization provenance is missing/);
   });
 
-  it("wires the required aggregate to shared bytes and two fresh sides without claiming historical proof", () => {
-    const workflow = readFileSync(new URL("../.github/workflows/corpus-drift.yml", import.meta.url), "utf8");
+  // The aggregate's GitHub workflow wiring (prepare/shard/replay jobs, the shared Semgrep pack
+  // artifact) went with that tree (#1480); corpus drift has no GitLab job yet. The producer and
+  // replay CLI halves below hold without a venue.
+  it("keeps the producer and replay CLIs on shared bytes and fresh sides", () => {
     const producer = readFileSync(new URL("./cli/corpus-drift.ts", import.meta.url), "utf8");
     const replay = readFileSync(new URL("./cli/replay-current-mechanical.ts", import.meta.url), "utf8");
-    expect(workflow).toContain("prepare-current-inputs:");
-    expect(workflow).toContain("name: current-mechanical-semgrep-pack");
-    expect(workflow).toContain("HARVEY_SEMGREP_REGISTRY_SNAPSHOT_MODE: reuse");
-    expect(workflow).toContain("current-replay:");
-    expect(workflow).toContain("needs: [prepare-current-inputs, shard, current-replay]");
-    expect(workflow).toContain("Current registry producer ↔ independent replay equivalence/readiness");
-    expect(workflow).toContain("NOT #1851.6/.7 historical manual→registry proof");
-    expect(workflow).not.toContain("Old orchestrator → registry");
-    expect(workflow).not.toContain("validate:mechanical-corpus-parity");
     expect(producer).toContain("const scanDir = prepared.scanDir");
     expect(producer).toContain("targetMechanicalPlan(target, prepared!, targetPhaseCacheDir)");
     expect(producer.match(/scriptArgs: \[options\.targetDir(?:, "--detect-only")?\]/g)).toHaveLength(3);

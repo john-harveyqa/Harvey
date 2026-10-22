@@ -2,8 +2,8 @@
 // multi-tenant-starter a mutation surface at all — shipped with ZERO automated coverage: its write
 // loop sat inline in src/cli/corpus-drift.ts's runMutationScan, deleting it turned nothing red in
 // `pnpm verify`, and the only thing that would ever have noticed was a monthly job that did not
-// score this target either. Both halves are closed here — the write, and the cadence that
-// re-measures what it produces.
+// score this target either. The write is closed here; the cadence half went with the GitHub
+// corpus-m8 workflow (see the last block).
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +14,6 @@ import { buildM8CorpusPlan } from "./m8-corpus-artifacts.js";
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), "harvey-m8-corpus-test-"));
 
-function pullRequestPaths(workflow: string): string[] {
-  const block = workflow.match(/pull_request:\n\s+paths:\n((?:\s+- [^\n]+\n)+)/)?.[1] ?? "";
-  return [...block.matchAll(/- "([^"]+)"/g)].map((match) => match[1]!);
-}
 
 describe("materializeM8Config (#1496/#1693)", () => {
   it("writes every extraFiles entry into the clone, creating the directories it needs", () => {
@@ -78,46 +74,24 @@ describe("materializeM8Config (#1496/#1693)", () => {
   });
 });
 
-// #1692/#1693: the cadence half. multi-tenant-starter gained a real MutationBaseline in #1496 and
-// the monthly job kept scoring the four targets it scored before — so the new 95.7% was a one-time
-// hand measurement that nothing re-checked, which is the same silent shape as having no baseline.
-// Nothing structural stops that recurring for the next target, so this is the gate that does.
-describe("corpus-m8.yml scores every target that has an M8 config (#1692)", () => {
-  const workflow = readFileSync(new URL("../../.github/workflows/corpus-m8.yml", import.meta.url), "utf8");
-
-  it("runs when either production half of the sharded runner changes (#1877 acceptance)", () => {
-    expect(pullRequestPaths(workflow)).toEqual(expect.arrayContaining([
-      "src/cli/corpus-m8.ts",
-      "src/scan/m8-corpus-artifacts.ts",
-    ]));
-
-    // Negative control: a step mentions the CLI outside the extracted pull_request.paths block.
-    const mentionOnly = 'pull_request:\n  paths:\n    - "docs/**"\njobs:\n  run:\n    steps:\n      - run: pnpm exec tsx src/cli/corpus-m8.ts plan\n';
-    expect(pullRequestPaths(mentionOnly)).not.toContain("src/cli/corpus-m8.ts");
-  });
-
-  it("derives one target matrix from M8_CORPUS_CONFIGS and consumes each matrix target once", () => {
-    expect(workflow.match(/corpus-m8\.ts plan/g)).toHaveLength(1);
-    expect(workflow.match(/matrix: \$\{\{ fromJSON\(needs\.plan\.outputs\.matrix\) \}\}/g)).toHaveLength(1);
-    expect(workflow.match(/corpus-m8\.ts target --target "\$\{\{ matrix\.target \}\}"/g)).toHaveLength(1);
+// #1692/#1693: the cadence half was a GitHub corpus-m8.yml contract (one matrix target per
+// M8_CORPUS_CONFIGS entry, sharded mutation, an aggregate). That workflow went with the GitHub tree
+// (#1480) and corpus M8 has no GitLab job yet (ci/gitlab/migration-map.json: blocked), so only the
+// halves that hold without a venue remain here.
+describe("M8 corpus configs and the sharded runner (#1692)", () => {
+  it("derives one plan target per M8_CORPUS_CONFIGS entry", () => {
     expect(buildM8CorpusPlan(EXTERNAL_CORPUS, M8_CORPUS_CONFIGS).configured).toEqual(Object.keys(M8_CORPUS_CONFIGS).sort());
   });
 
   it("and those configs are exactly the manifest entries corpus-drift will accept for --m8", () => {
     // corpus-drift's --m8 branch scores `target.m8` and fails loudly on a target without one, so a
     // config nobody attached (or an attachment with no config) would make the job fail rather than
-    // silently under-score — but it would fail on the FIRST of the month, in a job nobody watches.
+    // silently under-score.
     expect(EXTERNAL_CORPUS.filter((t) => t.m8).map((t) => t.slug).sort()).toEqual(Object.keys(M8_CORPUS_CONFIGS).sort());
   });
 
-  it("keeps mutation real, aggregates every shard, and bounds each target below the old 45-minute timeout", () => {
+  it("keeps mutation real in the per-target runner", () => {
     const targetRunner = readFileSync(new URL("../cli/corpus-m8.ts", import.meta.url), "utf8");
-    expect(workflow).toContain("fail-fast: false");
-    expect(workflow).toContain("needs: [plan, mutation]");
-    expect(workflow).toContain("aggregate --artifacts corpus-m8-artifacts");
-    expect(workflow).not.toContain("mode: save");
-    const targetJob = workflow.slice(workflow.indexOf("  mutation:"), workflow.indexOf("  aggregate:"));
-    expect(targetJob).toContain("timeout-minutes: 20");
     expect(targetRunner).toContain('"--install", "--m8"');
     expect(targetRunner).not.toContain('"--report"');
   });

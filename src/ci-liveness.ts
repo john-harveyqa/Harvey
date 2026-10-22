@@ -1,8 +1,8 @@
-// The producer side of the CI gate-liveness receipt (.github/actions/gate-liveness).
+// The producer side of the CI gate-liveness receipt (ci/gitlab/gate-liveness.sh).
 //
 // A gate CLI calls recordMeasured() AFTER it has scored, with the count it actually scored. The
-// workflow's assert step then refuses to let the job be green unless that record is on the receipt.
-// Rationale and the incident behind it: .github/actions/gate-liveness/action.yml.
+// job's assert step then refuses to let the job be green unless that record is on the receipt.
+// Rationale and the incident behind it (#1509): the header of ci/gitlab/gate-liveness.sh.
 //
 // The zero-units rule is NOT a new idea — it is src/audit-runner.ts's `Examined` contract applied to
 // CI: "a probe that examined nothing did not run, and must say so as NotAssessed". A gate that
@@ -18,7 +18,7 @@ const RECEIPT_ENV = "HARVEY_LIVENESS_RECEIPT";
 // path refuses to claim a zero-unit run measured anything wherever it is called from.
 function assertGateId(gate: string): void {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(gate)) {
-    throw new Error(`gate-liveness: gate id "${gate}" must be lowercase [a-z0-9-] — it is matched literally by .github/actions/gate-liveness/gate-liveness.sh.`);
+    throw new Error(`gate-liveness: gate id "${gate}" must be lowercase [a-z0-9-] — it is matched literally by ci/gitlab/gate-liveness.sh.`);
   }
 }
 

@@ -3,25 +3,25 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { NOT_SCORED, SCORED_GATES, checkScoredGates, describeCadence, discoverValidateClis, forgeVenueOnDemand, loadGateInputs, type ForgeVenues, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
+import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, loadGateInputs, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
 
 const REAL = loadGateInputs();
 
-const FORGE: ForgeVenues = {
-  migration: {
-    ".github/workflows/ci.yml": { status: "translated", replacementJobs: ["x:job"] },
-    ".github/workflows/x.yml": { status: "translated", replacementJobs: ["x:job"] },
-  },
-  jobs: { "x:job": { automatic: true } },
-};
+// #1480: cadence venues are `.gitlab-ci.yml` jobs (and the ci/gitlab helpers they call); the GitHub
+// workflow tree these fixtures were written against is gone. Every fixture below is a one-job
+// pipeline `x` whose script is the lines under test, in GitLab's literal-block form. A job with no
+// `rules` runs in every pipeline, so the fixture row says so: its start mode is checked (#1420).
+const VENUE = ".gitlab-ci.yml";
+const pipeline = (lines: string[], jobKeys = ""): string =>
+  `x:\n${jobKeys}  script:\n    - |\n${lines.map((line) => `      ${line}`).join("\n")}\n`;
+const cadence = { kind: "workflow", file: VENUE, job: "x", when: "every pipeline" } as const;
 
 function inputs(over: Partial<GateInputs> = {}): GateInputs {
   return {
     discovered: ["validate-x"],
     scripts: { "validate:x": "tsx src/cli/validate-x.ts", verify: "pnpm typecheck && pnpm validate:x" },
-    workflows: { ".github/workflows/ci.yml": "run: pnpm exec tsx src/cli/validate-x.ts" },
+    workflows: { [VENUE]: pipeline(["pnpm exec tsx src/cli/validate-x.ts"]) },
     lightTests: ["src/detectors/m9-taxonomy-docs.test.ts"],
-    forge: FORGE,
     ...over,
   };
 }
@@ -67,12 +67,33 @@ describe("#1288 — the scored gates still have the cadence they claim", () => {
     expect(v.join("\n")).toContain("does not run `pnpm validate:x`");
   });
 
-  it("fails when the workflow that claims the cadence no longer invokes the CLI", () => {
-    const v = checkScoredGates(
-      inputs({ workflows: { ".github/workflows/ci.yml": "run: pnpm test" } }),
-      gate({ cadence: { kind: "workflow", file: ".github/workflows/ci.yml", job: "heavy-cli planned slot", when: "every code PR + daily schedule", gitlabJob: "x:job" } }),
-    );
-    expect(v.join("\n")).toContain("no supported shell command");
+  it("fails when the job that claims the cadence no longer invokes the CLI", () => {
+    const v = checkScoredGates(inputs({ workflows: { [VENUE]: pipeline(["pnpm test"]) } }), gate({ cadence }));
+    expect(v.join("\n")).toContain("no supported top-level shell command");
+  });
+
+  it("fails when the named job does not exist in the venue", () => {
+    const v = checkScoredGates(inputs(), gate({ cadence: { ...cadence, job: "heavy:gone" } }));
+    expect(v.join("\n")).toContain("declares cadence in .gitlab-ci.yml job heavy:gone, which that file does not define");
+  });
+
+  // The GitLab jobs run their gates through ci/gitlab helpers, so the check follows a top-level
+  // helper call — and reads only the helper's own TOP level, where a command always runs.
+  it("follows a top-level ci/gitlab helper call, and the bash heredoc a Node job feeds", () => {
+    const helper = "ci/gitlab/run-x.sh";
+    const wrapped = (body: string[]): string =>
+      `x:\n  script:\n    - |-\n      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n${body.map((l) => `      ${l}`).join("\n")}\n      HARVEY_CI_SCRIPT\n`;
+    const accepted = (job: string, helperText?: string) =>
+      checkScoredGates(inputs({ workflows: { [VENUE]: job, ...(helperText === undefined ? {} : { [helper]: helperText }) } }), gate({ cadence }), [], []).length === 0;
+    expect(accepted(wrapped(["pnpm validate:x"]))).toBe(true);
+    expect(accepted(wrapped([helper]), "#!/usr/bin/env bash\nset -euo pipefail\npnpm validate:x\n")).toBe(true);
+    expect(accepted(wrapped([`source ${helper}`]), "pnpm validate:x\n")).toBe(true);
+    // Under a loop, a group or a conditional the command may never run, so it is not a cadence.
+    expect(accepted(wrapped([helper]), "for t in a; do\n  pnpm validate:x\ndone\n")).toBe(false);
+    expect(accepted(wrapped([helper]), "test -n \"$X\" || {\n  pnpm validate:x\n}\n")).toBe(false);
+    // A helper the job never calls, or one that does not exist, proves nothing.
+    expect(accepted(wrapped(["echo hi"]), "pnpm validate:x\n")).toBe(false);
+    expect(accepted(wrapped([helper]))).toBe(false);
   });
 
   it("fails when a new validate-* CLI is classified nowhere", () => {
@@ -100,61 +121,53 @@ describe("#1288 — the scored gates still have the cadence they claim", () => {
   // STALENESS instead. That claim needs the same failing direction the `workflow` cadence has —
   // otherwise a deleted alarm leaves the row still printing "its staleness is alarmed by".
   it("fails when the named staleness alarm no longer exists", () => {
-    const cadence = { kind: "none", issue: 1270, alarmedBy: { file: ".github/workflows/gone.yml", when: "daily", gitlabJob: "x:job" } } as const;
-    expect(checkScoredGates(inputs(), gate({ cadence })).join("\n")).toContain("as its staleness alarm, and that workflow does not exist");
+    const cadence = { kind: "none", issue: 1457, alarmedBy: { file: VENUE, job: "manual:gone", when: "daily" } } as const;
+    expect(checkScoredGates(inputs(), gate({ cadence })).join("\n")).toContain("as its staleness alarm, and that job does not exist");
   });
 
   it("accepts a staleness alarm that does exist, so the check above is not simply always-on", () => {
-    const cadence = { kind: "none", issue: 1270, alarmedBy: { file: ".github/workflows/ci.yml", when: "daily", gitlabJob: "x:job" } } as const;
+    const cadence = { kind: "none", issue: 1457, alarmedBy: { file: VENUE, job: "x", when: "daily" } } as const;
     // The synthetic `inputs()` discovers only validate-x, so every NOT_SCORED row reports stale here
     // by construction; the assertion is scoped to the staleness-alarm violation this pair is about.
     expect(checkScoredGates(inputs(), gate({ cadence })).join("\n")).not.toContain("as its staleness alarm");
   });
 
-  // #1691 — MEASURED 2026-07-31: a workflow naming the CLI ONLY in its PR-trigger `paths:` filter
-  // satisfied the cadence check, so deleting the invocation left this gate green. A path filter says
-  // which diffs START the job; it never says the job runs the tool.
-  it("REFUSES a cadence evidenced only by a PR-trigger paths: filter", () => {
-    const yml = ['on:', '  pull_request:', '    paths:', '      - "src/cli/validate-x.ts"', 'jobs:', '  x:', '    steps:', '      - run: echo hi'].join("\n");
-    const v = checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": yml } }), gate({ cadence: { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } }));
-    expect(v.join("\n")).toContain("no supported shell command");
+  // #1691 — MEASURED 2026-07-31: a venue naming the CLI ONLY in a trigger filter (then a workflow
+  // `paths:`, now a job's `rules: changes:`) satisfied the cadence check, so deleting the invocation
+  // left this gate green. A change filter says which diffs START the job; it never runs the tool.
+  it("REFUSES a cadence evidenced only by a rules: changes: filter", () => {
+    const yml = pipeline(["echo hi"], "  rules:\n    - changes:\n        - src/cli/validate-x.ts\n");
+    expect(checkScoredGates(inputs({ workflows: { [VENUE]: yml } }), gate({ cadence })).join("\n")).toContain("no supported top-level shell command");
   });
 
   it("accepts an invocation by CLI path or by package script, so the check above is not always-on", () => {
-    const base = ['on:', '  pull_request:', '    paths:', '      - "docs/**"', 'jobs:', '  x:', '    steps:'].join("\n");
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
-    for (const step of ["      - run: pnpm exec tsx src/cli/validate-x.ts", "      - run: pnpm validate:x"]) {
-      const v = checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": `${base}\n${step}` } }), gate({ cadence }), [], []);
-      expect(v, step).toEqual([]);
+    for (const line of ["pnpm exec tsx src/cli/validate-x.ts", "pnpm validate:x"]) {
+      const yml = pipeline([line], "  rules:\n    - changes:\n        - docs/**/*\n");
+      expect(checkScoredGates(inputs({ workflows: { [VENUE]: yml } }), gate({ cadence }), [], []), line).toEqual([]);
     }
   });
 
-  // #1702 — the same false pass the `paths:` control above removes, reached through a COMMENT. Every
-  // gate step in this repo's workflows carries a long explanatory comment above it, so deleting the
-  // `run:` line and leaving the comment was the cheapest way to retire a gate silently. A step
-  // `name:` is the same shape: the workflow "mentions" the CLI in a position that never executes.
-  it("REFUSES a cadence evidenced only by a YAML comment or a step name", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
+  // #1702 — the same false pass the filter control above removes, reached through a COMMENT: the
+  // cheapest way to retire a gate silently was to delete its command and leave the explanatory
+  // comment above it. Job metadata is the same shape — it "mentions" the CLI where nothing executes.
+  it("REFUSES a cadence evidenced only by a comment or job metadata", () => {
     const cases = {
-      comment: ["jobs:", "  x:", "    steps:", "      # was: pnpm exec tsx src/cli/validate-x.ts — removed while we chase a flake", "      - run: echo hi"],
-      "step name": ["jobs:", "  x:", "    steps:", "      - name: run src/cli/validate-x.ts", "        run: echo hi"],
-      "trailing comment on a live step": ["jobs:", "  x:", "    steps:", "      - run: echo hi # replaces pnpm validate:x"],
+      comment: pipeline(["# was: pnpm exec tsx src/cli/validate-x.ts — removed while we chase a flake", "echo hi"]),
+      "variables value": pipeline(["echo hi"], "  variables:\n    GATE: pnpm validate:x\n"),
+      "trailing comment on a live line": pipeline(["echo hi # replaces pnpm validate:x"]),
     };
-    for (const [label, lines] of Object.entries(cases)) {
-      const v = checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": lines.join("\n") } }), gate({ cadence }));
-      expect(v.join("\n"), label).toContain("no supported shell command");
+    for (const [label, yml] of Object.entries(cases)) {
+      const v = checkScoredGates(inputs({ workflows: { [VENUE]: yml } }), gate({ cadence }));
+      expect(v.join("\n"), label).toContain("no supported top-level shell command");
     }
   });
 
-  it("accepts an invocation in a multiline run block", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
-    const lines = ["jobs:", "  x:", "    steps:", "      - run: |", "          set -e", "          pnpm validate:x"];
-    const v = checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": lines.join("\n") } }), gate({ cadence }));
-    expect(v.join("\n")).not.toContain("no supported shell command");
+  it("accepts an invocation in a multiline script block", () => {
+    const v = checkScoredGates(inputs({ workflows: { [VENUE]: pipeline(["set -e", "pnpm validate:x"]) } }), gate({ cadence }));
+    expect(v.join("\n")).not.toContain("no supported top-level shell command");
   });
 
   it("recognizes exact shell commands and rejects comments, echoes, longer tokens and absence", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
     const cases = {
       exact: { run: "pnpm validate:x", accepted: true },
       comment: { run: "# pnpm validate:x\necho disabled", accepted: false },
@@ -163,15 +176,12 @@ describe("#1288 — the scored gates still have the cadence they claim", () => {
       absent: { run: "echo disabled", accepted: false },
     };
     for (const [name, testCase] of Object.entries(cases)) {
-      const indented = testCase.run.split("\n").map((line) => `          ${line}`).join("\n");
-      const yml = `jobs:\n  x:\n    steps:\n      - run: |\n${indented}`;
-      const violations = checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": yml } }), gate({ cadence }));
-      expect(violations.join("\n").includes("no supported shell command"), name).toBe(!testCase.accepted);
+      const violations = checkScoredGates(inputs({ workflows: { [VENUE]: pipeline(testCase.run.split("\n")) } }), gate({ cadence }));
+      expect(violations.join("\n").includes("no supported top-level shell command"), name).toBe(!testCase.accepted);
     }
   });
 
   it("supports quoted tokens, trailing arguments and explicit transparent wrappers", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
     const commands = [
       "pnpm 'validate:x' --json",
       'env CI=1 pnpm run "validate:x" -- --json',
@@ -180,9 +190,8 @@ describe("#1288 — the scored gates still have the cadence they claim", () => {
       "pnpm validate:x \\\n+  --json",
     ];
     for (const command of commands) {
-      const yml = `jobs:\n  x:\n    steps:\n      - run: |\n${command.split("\n").map((line) => `          ${line}`).join("\n")}`;
-      const violations = checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": yml } }), gate({ cadence }));
-      expect(violations.join("\n"), command).not.toContain("no supported shell command");
+      const violations = checkScoredGates(inputs({ workflows: { [VENUE]: pipeline(command.split("\n")) } }), gate({ cadence }));
+      expect(violations.join("\n"), command).not.toContain("no supported top-level shell command");
     }
   });
 
@@ -199,7 +208,6 @@ exit 0
 `);
     chmodSync(join(bin, "pnpm"), 0o755);
     symlinkSync("/usr/bin/env", join(bin, "env"));
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
     const cases = {
       direct: { script: "pnpm validate:x", expected: true },
       quoted: { script: "pnpm 'validate:x' --json", expected: true },
@@ -228,10 +236,8 @@ exit 0
         });
         const executed = existsSync(marker);
         expect(executed, `${name}: Bash marker`).toBe(expected);
-        const indented = script.split("\n").map((line) => `          ${line}`).join("\n");
-        const yml = `jobs:\n  x:\n    steps:\n      - run: |\n${indented}`;
         const accepted = checkScoredGates(
-          inputs({ workflows: { ".github/workflows/x.yml": yml } }),
+          inputs({ workflows: { [VENUE]: pipeline(script.split("\n")) } }),
           gate({ cadence }),
           [],
           [],
@@ -243,44 +249,41 @@ exit 0
     }
   });
 
-  it("fails closed for indirect shell shapes and arbitrary uses/with metadata", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
-    const workflows = {
-      eval: ["jobs:", "  x:", "    steps:", "      - run: eval 'pnpm validate:x'"],
-      "nested shell": ["jobs:", "  x:", "    steps:", "      - run: bash -c 'pnpm validate:x'"],
-      substitution: ["jobs:", "  x:", "    steps:", "      - run: echo $(pnpm validate:x)"],
-      uses: ["jobs:", "  x:", "    steps:", "      - uses: ./src/cli/validate-x.ts"],
-      with: ["jobs:", "  x:", "    steps:", "      - uses: ./action", "        with:", "          command: pnpm validate:x"],
-      "with run key": ["jobs:", "  x:", "    steps:", "      - uses: ./action", "        with:", "          run: pnpm validate:x"],
+  it("fails closed for indirect shell shapes and job metadata that never executes", () => {
+    const venues = {
+      eval: pipeline(["eval 'pnpm validate:x'"]),
+      "nested shell": pipeline(["bash -c 'pnpm validate:x'"]),
+      substitution: pipeline(["echo $(pnpm validate:x)"]),
+      "negative control only": pipeline(["ci/gitlab/expect-failure.sh 'seeded' pnpm validate:x"]),
+      "rules if": pipeline(["echo hi"], "  rules:\n    - if: '$X == \"pnpm validate:x\"'\n"),
+      "before_script (a stated bound: not read, so this fails closed)": `x:\n  before_script:\n    - pnpm validate:x\n  script:\n    - echo hi\n`,
     };
-    for (const [name, lines] of Object.entries(workflows)) {
-      const violations = checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": lines.join("\n") } }), gate({ cadence }));
-      expect(violations.join("\n"), name).toContain("no supported shell command");
+    for (const [name, yml] of Object.entries(venues)) {
+      const violations = checkScoredGates(inputs({ workflows: { [VENUE]: yml } }), gate({ cadence }));
+      expect(violations.join("\n"), name).toContain("no supported top-level shell command");
     }
   });
 
   it("fails when a real invocation is removed but its comment and echo remain", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
-    const live = "jobs:\n  x:\n    steps:\n      - run: |\n          # pnpm validate:x\n          echo 'pnpm validate:x'\n          pnpm validate:x";
-    const removed = live.replace("\n          pnpm validate:x", "");
-    expect(checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": live } }), gate({ cadence })).join("\n")).not.toContain("no supported shell command");
-    expect(checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": removed } }), gate({ cadence })).join("\n")).toContain("no supported shell command");
+    const live = pipeline(["# pnpm validate:x", "echo 'pnpm validate:x'", "pnpm validate:x"]);
+    const removed = live.replace("\n      pnpm validate:x", "");
+    expect(checkScoredGates(inputs({ workflows: { [VENUE]: live } }), gate({ cadence })).join("\n")).not.toContain("no supported top-level shell command");
+    expect(checkScoredGates(inputs({ workflows: { [VENUE]: removed } }), gate({ cadence })).join("\n")).toContain("no supported top-level shell command");
   });
 
   // A venue that fails to parse is not a venue that passed. Falling back to a raw text match here
-  // would reintroduce exactly the hole above on any workflow with a YAML error.
-  it("refuses a workflow that does not parse rather than falling back to a text match", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
-    const broken = "jobs:\n  x:\n    steps:\n      - run: pnpm exec tsx src/cli/validate-x.ts\n  : : :\n";
-    const v = checkScoredGates(inputs({ workflows: { ".github/workflows/x.yml": broken } }), gate({ cadence }));
+  // would reintroduce exactly the hole above on any pipeline with a YAML error.
+  it("refuses a venue that does not parse rather than falling back to a text match", () => {
+    const broken = "x:\n  script:\n    - pnpm exec tsx src/cli/validate-x.ts\n  : : :\n";
+    const v = checkScoredGates(inputs({ workflows: { [VENUE]: broken } }), gate({ cadence }));
     expect(v.join("\n")).toContain("does not parse as YAML");
   });
 
   // #1691's disclosure row: a measured-number CLI outside the `validate-*` discovery predicate is
   // named rather than skipped, and held to the SAME cadence check — which makes it a disclosure.
   it("holds a MEASURED_OUTSIDE_DISCOVERY row to the cadence check", () => {
-    const outside: ScoredGate[] = [{ id: "some-census", script: "some-census", measures: "a population", cadence: { kind: "workflow", file: ".github/workflows/gone.yml", job: "c", when: "monthly", gitlabJob: "x:job" } }];
-    expect(checkScoredGates(inputs(), gate(), NOT_SCORED, outside).join("\n")).toContain("some-census: declares cadence in .github/workflows/gone.yml, which does not exist");
+    const outside: ScoredGate[] = [{ id: "some-census", script: "some-census", measures: "a population", cadence: { kind: "workflow", file: "gone.gitlab-ci.yml", job: "c", when: "monthly" } }];
+    expect(checkScoredGates(inputs(), gate(), NOT_SCORED, outside).join("\n")).toContain("some-census: declares cadence in gone.gitlab-ci.yml, which does not exist");
   });
 
   it("discovers validate-* CLIs and excludes their test files", () => {
@@ -290,57 +293,59 @@ exit 0
   });
 });
 
-// #1420 — MEASURED 2026-10-17: three venues were GitHub workflows the migration map records as
-// blocked with zero GitLab replacements, and this gate printed GATE PASS over all three, because a
-// workflow FILE still invoking the gate was all it asked. The file is frozen; the forge is gone.
-describe("#1420 — a declared venue must be able to execute on the active forge", () => {
-  const live = { kind: "workflow", file: ".github/workflows/ci.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
-  // A workflow that genuinely invokes the gate, so every refusal below is the forge check's alone.
-  const workflows = { ".github/workflows/ci.yml": "jobs:\n  x:\n    steps:\n      - run: pnpm validate:x\n" };
-  const venue = (forge: ForgeVenues = FORGE): GateInputs => inputs({ workflows, forge });
-  const dead = (row: { status: string; replacementJobs: string[] }): GateInputs =>
-    venue({ ...FORGE, migration: { ...FORGE.migration, ".github/workflows/ci.yml": row } });
+// #1420 — MEASURED 2026-10-17: three venues were GitHub workflows the forge no longer ran, and this
+// gate printed GATE PASS over all three, because a file still invoking the gate was all it asked.
+// On GitLab the same hole is a job that names the gate but whose rules never start it, or a row
+// whose `when` claims a start the rules do not produce (#1416: a manual job is not a cadence).
+describe("#1420 — a declared venue must start the way its row says", () => {
+  const ON_DEMAND = `  rules:\n    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "x"'\n`;
+  const AUTOMATIC = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "schedule"'\n      when: never\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n`;
+  const DEAD = `  rules:\n    - when: never\n`;
+  const manual = { ...cadence, when: "on demand only — HARVEY_RUN_JOB=x" } as const;
+  // Every fixture genuinely invokes the gate, so each refusal below is the start check's alone.
+  const venue = (rules: string): GateInputs => inputs({ workflows: { [VENUE]: pipeline(["pnpm validate:x"], rules) } });
 
-  it("accepts a venue whose migration-map row is live and names a defined GitLab job", () => {
-    expect(checkScoredGates(venue(), gate({ cadence: live }), [], [])).toEqual([]);
+  it("accepts a row whose start mode and selector match the job's rules", () => {
+    expect(checkScoredGates(venue(ON_DEMAND), gate({ cadence: manual }), [], [])).toEqual([]);
+    expect(checkScoredGates(venue(AUTOMATIC), gate({ cadence }), [], [])).toEqual([]);
   });
 
-  it("refuses a venue the migration map records as blocked with zero replacement jobs", () => {
-    expect(checkScoredGates(dead({ status: "blocked", replacementJobs: [] }), gate({ cadence: live }), [], []).join("\n"))
-      .toContain("cannot execute on the active forge: ci/gitlab/migration-map.json records it blocked with 0 replacement job(s)");
+  it("refuses a job whose rules admit no pipeline, though its script still runs the gate", () => {
+    expect(checkScoredGates(venue(DEAD), gate({ cadence }), [], []).join("\n")).toContain("has rules that admit no pipeline, so it never runs");
   });
 
-  it("refuses a venue with no migration-map row rather than reading silence as a pass", () => {
-    expect(checkScoredGates(venue({ ...FORGE, migration: {} }), gate({ cadence: live }), [], []).join("\n")).toContain("has no row in ci/gitlab/migration-map.json");
+  it("refuses a row whose `when` claims a start the rules do not produce, in both directions", () => {
+    expect(checkScoredGates(venue(ON_DEMAND), gate({ cadence }), [], []).join("\n")).toContain("runs only on demand (HARVEY_RUN_JOB=x), but its row says \"every pipeline\"");
+    expect(checkScoredGates(venue(AUTOMATIC), gate({ cadence: manual }), [], []).join("\n")).toContain("starts automatically on merge-request and default-branch pipelines");
   });
 
-  it("refuses a GitLab job the row does not list, and one .gitlab-ci.yml does not define", () => {
-    expect(checkScoredGates(venue(), gate({ cadence: { ...live, gitlabJob: "other:job" } }), [], []).join("\n")).toContain("which its migration-map row does not list");
-    expect(checkScoredGates(venue({ ...FORGE, jobs: {} }), gate({ cadence: live }), [], []).join("\n")).toContain("which .gitlab-ci.yml does not define");
+  it("refuses a row that tells a Maintainer the wrong HARVEY_RUN_JOB selector", () => {
+    const wrong = { ...manual, when: "on demand only — HARVEY_RUN_JOB=y" };
+    expect(checkScoredGates(venue(ON_DEMAND), gate({ cadence: wrong }), [], []).join("\n")).toContain("is selected by HARVEY_RUN_JOB=x, but its row tells a Maintainer HARVEY_RUN_JOB=y");
   });
 
-  it("holds a staleness alarm to the same forge check", () => {
-    const cadence = { kind: "none", issue: 887, alarmedBy: { file: ".github/workflows/ci.yml", when: "daily", gitlabJob: "x:job" } } as const;
-    expect(checkScoredGates(venue(), gate({ cadence }), [], [])).toEqual([]);
-    expect(checkScoredGates(dead({ status: "blocked", replacementJobs: [] }), gate({ cadence }), [], []).join("\n")).toContain("its staleness alarm .github/workflows/ci.yml cannot execute");
+  it("holds a staleness alarm to the same start check", () => {
+    const alarm = { kind: "none", issue: 1457, alarmedBy: { file: VENUE, job: "x", when: "on demand only — HARVEY_RUN_JOB=x" } } as const;
+    expect(checkScoredGates(venue(ON_DEMAND), gate({ cadence: alarm }), [], [])).toEqual([]);
+    expect(checkScoredGates(venue(DEAD), gate({ cadence: alarm }), [], []).join("\n")).toContain("its staleness alarm .gitlab-ci.yml job x has rules that admit no pipeline");
   });
 
-  it("describes the GitLab job and says when it only runs on demand", () => {
-    const manual = inputs({ forge: { ...FORGE, jobs: { "x:job": { automatic: false, selector: "x" } } } });
-    expect(describeCadence(live, manual.forge)).toContain("GitLab x:job (ON DEMAND ONLY — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=x; no automatic pipeline runs it)");
-    expect(forgeVenueOnDemand(live, manual.forge)).toBe(true);
-    expect(forgeVenueOnDemand(live, FORGE)).toBe(false);
+  it("derives on-demand from the rules, not from the row", () => {
+    expect(startsOnDemand(venue(ON_DEMAND).workflows, cadence)).toBe(true);
+    expect(startsOnDemand(venue(AUTOMATIC).workflows, manual)).toBe(false);
+    expect(startsOnDemand(venue(DEAD).workflows, manual)).toBe(false);
   });
 
-  // The shipping CLI's own negative control, run as the operator runs it: flipping the real ci.yml
-  // migration row to blocked must turn the real registry red, and the unseeded run must stay green.
+  // The shipping CLI's own negative control, run as the operator runs it: turning the real
+  // calibration job's one admitting rule into `when: never` must turn the real registry red.
   it("the shipping CLI goes red under --seed-dead-venue and green without it", () => {
     const run = (args: string[]) => spawnSync(process.execPath, ["--import", "tsx", "src/cli/validate-scored-gates.ts", ...args], { encoding: "utf8" });
     const green = run([]);
     expect(green.status, green.stdout + green.stderr).toBe(0);
+    expect(green.stdout).toContain("ON DEMAND ONLY — 2 of 7 scored gates");
     const red = run(["--seed-dead-venue"]);
     expect(red.status).toBe(1);
-    expect(red.stdout).toContain("validate-calibration: .github/workflows/ci.yml cannot execute on the active forge");
+    expect(red.stdout).toContain("validate-calibration: .gitlab-ci.yml job heavy:calibration-and-recall has rules that admit no pipeline");
   });
 });
 

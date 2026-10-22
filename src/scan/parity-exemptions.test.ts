@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { describeCadence, loadGateInputs, type ForgeVenues } from "../scored-gates.js";
+import { describeCadence, loadGateInputs } from "../scored-gates.js";
 import { CORPUS, parityExemptionReasons, parityVerdict, validateParityExemptions, type CadenceVenues, type ParityExemption, type SubstituteGate } from "./calibration.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -111,26 +111,23 @@ describe("#1454 a parity exemption is held to the recorded-reasons registry", ()
 
 // #1483 — the half the check above does NOT reach: a path that EXISTS and a gate that RUNS are
 // different claims, and re-validating M2 for #1454 found them apart. `pentest.ts --mode=coverage`
-// works in both directions and is invoked by no workflow and no script, so an exemption could cite
+// works in both directions and was invoked by no workflow and no script, so an exemption could cite
 // a gate nothing ever runs while the census printed EXEMPT.
+//
+// #1480: venues are `.gitlab-ci.yml` jobs and the ci/gitlab helpers they call (the GitHub workflows
+// these controls were first written against are gone). Each fixture is a one-job pipeline `x`.
 describe("#1483 a substitute gate declares a cadence, and the cadence is checked", () => {
-  const FORGE: ForgeVenues = {
-    migration: {
-      ".github/workflows/ci.yml": { status: "translated", replacementJobs: ["x:job"] },
-      ".github/workflows/x.yml": { status: "translated", replacementJobs: ["x:job"] },
-    },
-    jobs: { "x:job": { automatic: true } },
-  };
+  const job = (lines: string[], jobKeys = ""): string =>
+    `x:\n${jobKeys}  script:\n    - |\n${lines.map((line) => `      ${line}`).join("\n")}\n`;
   const VENUES: CadenceVenues = {
     scripts: { verify: "pnpm typecheck && pnpm test", test: "vitest run" },
-    workflows: { ".github/workflows/ci.yml": "run: pnpm exec tsx src/cli/corpus-drift.ts" },
-    forge: FORGE,
+    workflows: { ".gitlab-ci.yml": job(["pnpm exec tsx src/cli/corpus-drift.ts"]) },
   };
   const withGate = (gate: SubstituteGate): ParityExemption => modify({ substituteGates: [gate] });
   const cadenceErrorsFor = (gate: SubstituteGate): string =>
     (validateParityExemptions([withGate(gate)], inRepo, VENUES)[0]?.errors ?? []).join(" ");
 
-  it("every COMMITTED exemption's cadence holds against the real package.json and workflows", () => {
+  it("every COMMITTED exemption's cadence holds against the real package.json and .gitlab-ci.yml", () => {
     expect(validateParityExemptions(undefined, inRepo, loadGateInputs())).toEqual([]);
   });
 
@@ -138,71 +135,59 @@ describe("#1483 a substitute gate declares a cadence, and the cadence is checked
   // gate gets wired into a venue, this test goes red and the row has to be re-declared with its new
   // cadence". It went red on 2026-07-31 when #1483 wired it, which is the mechanism working. What it
   // asserts now is the same claim from the other side, and it is still checked in both directions:
-  // the workflow really does invoke the CLI, and the row really does name that venue.
-  it("MEASURED 2026-07-31 — M2's pentest --mode=coverage gate now runs in heavy-cli, and the row names that venue (#1483)", () => {
+  // the job really does invoke the CLI, and the row really does name that venue — including that it
+  // starts only on demand, which #1480 made true when the GitHub heavy-cli venue went away.
+  it("M2's pentest --mode=coverage gate runs in the GitLab heavy:calibration-and-recall job, and the row names that venue (#1483, #1480)", () => {
     const real = loadGateInputs();
-    expect(Object.values(real.workflows).some((w) => w.includes("mode=coverage"))).toBe(true);
+    expect(real.workflows["ci/gitlab/run-scored-source-gates.sh"]).toContain("src/cli/pentest.ts --mode=coverage");
     const m2 = parityVerdict(CORPUS).exempt.find((e) => e.module === "M2")?.exemption as ParityExemption;
     const pentest = m2.substituteGates.find((g) => g.invokes === "src/cli/pentest.ts") as SubstituteGate;
-    expect(pentest.cadence).toEqual({
-      kind: "workflow",
-      file: ".github/workflows/ci.yml",
-      job: "heavy-cli planned M2-coverage slot",
-      when: "mapped/shared-runtime PRs that launch heavy-cli + merge queue/main/daily schedule",
-      gitlabJob: "heavy:calibration-and-recall",
-    });
-    expect(describeCadence(pentest.cadence)).not.toContain("NO CADENCE");
+    expect(pentest.cadence).toMatchObject({ kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:calibration-and-recall" });
+    expect(describeCadence(pentest.cadence)).toContain("on demand only");
   });
 
-  // #1420 — the workflow text still invoking the CLI is not enough once its forge stopped running it.
-  it("CONTROL — a live `run:` step in a workflow the active forge no longer runs is refused", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
-    const lines = ["jobs:", "  x:", "    steps:", "      - run: pnpm exec tsx src/cli/pentest.ts --mode=coverage"];
-    const dead: ForgeVenues = { ...FORGE, migration: { ...FORGE.migration, ".github/workflows/x.yml": { status: "blocked", replacementJobs: [] } } };
-    const errors = (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".github/workflows/x.yml": lines.join("\n") }, forge: dead })[0]?.errors ?? []).join(" ");
-    expect(errors).toMatch(/cannot execute on the active forge: ci\/gitlab\/migration-map\.json records it blocked with 0 replacement job/);
-  });
-
-  it("CONTROL — a gate declaring a workflow cadence that workflow no longer invokes is refused", () => {
+  it("CONTROL — a gate declaring a job cadence that job no longer invokes is refused", () => {
     const errors = cadenceErrorsFor({
       what: "the #483 baselines in src/scan/external-corpus.ts",
       invokes: "src/cli/dry-run.ts",
-      cadence: { kind: "workflow", file: ".github/workflows/ci.yml", job: "ci", when: "every PR", gitlabJob: "x:job" },
+      cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "x", when: "every MR" },
     });
-    expect(errors).toMatch(/there invokes `src\/cli\/dry-run\.ts` — the cadence was removed, or never landed/);
+    expect(errors).toMatch(/no top-level command that job executes runs `src\/cli\/dry-run\.ts` — the cadence was removed, or never landed/);
   });
 
-  // #1702 — the check used to score `gate.invokes` against the workflow's RAW text, so any mention
+  // #1702 — the check used to score `gate.invokes` against the venue's RAW text, so any mention
   // anywhere satisfied it. Found by the acceptance verifier on PR #1701: the control above passed by
   // an accident of wording (`dry-run.ts` happens not to appear in the fixture at all), so it proved
-  // nothing about a workflow that DOES name the CLI in a dead position. These three do.
-  it("CONTROL — a mention only a reader executes (comment, step name, paths: filter) is refused", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
+  // nothing about a venue that DOES name the CLI in a dead position. These do.
+  const cadence = { kind: "workflow", file: ".gitlab-ci.yml", job: "x", when: "MR" } as const;
+  const errorsWith = (venue: string): string =>
+    (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".gitlab-ci.yml": venue } })[0]?.errors ?? []).join(" ");
+  it("CONTROL — a mention only a reader executes (comment, rules: changes: filter, negative control, conditional) is refused", () => {
     const cases = {
-      comment: ["jobs:", "  x:", "    steps:", "      # M2 coverage gate — src/cli/pentest.ts --mode=coverage; disabled while the stack is flaky", "      - run: echo hi"],
-      "step name": ["jobs:", "  x:", "    steps:", "      - name: M2 target-coverage gate (src/cli/pentest.ts)", "        run: echo hi"],
-      "paths filter": ["on:", "  pull_request:", "    paths:", '      - "src/cli/pentest.ts"', "jobs:", "  x:", "    steps:", "      - run: echo hi"],
+      comment: job(["# M2 coverage gate — src/cli/pentest.ts --mode=coverage; disabled while the stack is flaky", "echo hi"]),
+      "changes filter": job(["echo hi"], "  rules:\n    - changes:\n        - src/cli/pentest.ts\n"),
+      "negative control only": job(["ci/gitlab/expect-failure.sh 'seeded' pnpm exec tsx src/cli/pentest.ts --tested bogus"]),
+      "under a conditional": job(["if false; then", "  pnpm exec tsx src/cli/pentest.ts --mode=coverage", "fi"]),
     };
-    for (const [label, lines] of Object.entries(cases)) {
-      const errors = (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".github/workflows/x.yml": lines.join("\n") }, forge: FORGE })[0]?.errors ?? []).join(" ");
-      expect(errors, label).toMatch(/there invokes `src\/cli\/pentest\.ts`/);
-    }
+    for (const [label, venue] of Object.entries(cases)) expect(errorsWith(venue), label).toMatch(/runs `src\/cli\/pentest\.ts`/);
   });
 
-  it("CONTROL — the same file with a live `run:` step passes, so the check above is not always-on", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
-    const lines = ["jobs:", "  x:", "    steps:", "      # M2 coverage gate", "      - run: pnpm exec tsx src/cli/pentest.ts --mode=coverage"];
-    const errors = (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".github/workflows/x.yml": lines.join("\n") }, forge: FORGE })[0]?.errors ?? []).join(" ");
-    expect(errors).toBe("");
+  it("CONTROL — the same job with a live top-level command passes, so the check above is not always-on", () => {
+    expect(errorsWith(job(["# M2 coverage gate", "pnpm exec tsx src/cli/pentest.ts --mode=coverage"]))).toBe("");
   });
 
-  it("CONTROL — a gate declaring a workflow that does not exist is refused", () => {
-    const errors = cadenceErrorsFor({
-      what: "the #483 baselines in src/scan/external-corpus.ts",
-      invokes: "src/cli/corpus-drift.ts",
-      cadence: { kind: "workflow", file: ".github/workflows/gone.yml", job: "gone", when: "never", gitlabJob: "x:job" },
-    });
-    expect(errors).toMatch(/which does not exist — the venue was renamed or deleted/);
+  // #1420 — the job still running the gate is not enough once nothing starts it, or once it starts
+  // other than the row claims: three venues sat in that state while the census printed EXEMPT.
+  it("CONTROL — a live command in a job whose rules admit no pipeline, or start it other than the row says, is refused", () => {
+    const live = ["pnpm exec tsx src/cli/pentest.ts --mode=coverage"];
+    expect(errorsWith(job(live, "  rules:\n    - when: never\n"))).toMatch(/has rules that admit no pipeline, so it never runs/);
+    expect(errorsWith(job(live, `  rules:\n    - if: '$HARVEY_RUN_JOB == "x"'\n`))).toMatch(/runs only on demand \(HARVEY_RUN_JOB=x\), but its row says "MR"/);
+  });
+
+  it("CONTROL — a gate declaring a venue or a job that does not exist is refused", () => {
+    const gate = { what: "the #483 baselines in src/scan/external-corpus.ts", invokes: "src/cli/corpus-drift.ts" };
+    expect(cadenceErrorsFor({ ...gate, cadence: { kind: "workflow", file: "gone.gitlab-ci.yml", job: "gone", when: "never" } })).toMatch(/which does not exist — the venue was renamed or deleted/);
+    expect(cadenceErrorsFor({ ...gate, cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "gone", when: "never" } })).toMatch(/job gone, which that file does not define/);
   });
 
   it("CONTROL — a gate claiming the `verify` cadence the verify chain never reaches is refused", () => {

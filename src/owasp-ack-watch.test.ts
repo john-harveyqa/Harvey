@@ -94,11 +94,4 @@ describe("OWASP acknowledgement actionability", () => {
     expect(first.notify).toBe(true);
     expect(repeated.notify).toBe(false);
   });
-
-  it("the workflow invokes this shipping decision path and searches closed receipts", () => {
-    const workflow = readFileSync(resolve(import.meta.dirname, "../.github/workflows/owasp-ack-watch.yml"), "utf8");
-    expect(workflow).toContain("src/owasp-ack-watch.ts");
-    expect(workflow).toContain("gh issue list --state all");
-    expect(workflow).toContain("owasp-ack-receipt:");
-  });
 });

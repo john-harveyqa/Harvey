@@ -242,34 +242,24 @@ process.stdout.write("o".repeat(600000)); process.stderr.write("e".repeat(600000
 });
 
 describe("corpus-drift immutable runtime closure", () => {
-  it("keeps the live manifest, baseline, schema, taxonomy, and mechanical implementation in runtime closure", async () => {
+  // #1480 removed .github/workflows/corpus-drift.yml, the closure root this router reads, and corpus
+  // drift has no GitLab job yet. Against this repository the router must therefore fail open to a
+  // full scan (and its discovery must refuse, naming the missing root) rather than certify a closure
+  // whose root is missing — a declared no-op here would be a silent pass. Porting or retiring the router
+  // is #1500; when it lands, this test is replaced by the live-closure assertions it used to make
+  // (git history: the "keeps the live manifest, baseline, schema, taxonomy…" test).
+  it("fails open on this repository while its corpus-drift closure root is absent (#1480, #1500)", async () => {
     const sourceRoot = fileURLToPath(new URL("..", import.meta.url));
     const root = mkdtempSync(join(tmpdir(), "harvey-corpus-live-closure-"));
     disposable.push(root);
     await cloneRepository(sourceRoot, root);
     const head = await git(root, ["rev-parse", "HEAD"]);
-    const liveOwnership = defaultCorpusInputOwnership(["fixture"]);
-    const receipt = classifyCorpusDriftRelevance({ repoRoot: root, base: head, ownership: liveOwnership });
-    const runtimePaths = receipt.closure?.head.runtimeRootClosure.files.map((file) => file.path) ?? [];
-    const discoveredPaths = discoverCorpusNonImportInputs({ repoRoot: root, pinnedTargets: ["fixture"] }).map((input) => input.path);
-
-    expect(receipt.decision).toBe("declared-no-op");
-    expect(runtimePaths).toEqual(expect.arrayContaining([
-      "src/scan/external-corpus.ts",
-      "src/findings.ts",
-      "src/scan/mechanical.ts",
-      "src/scan/mechanical-engine-registry.ts",
-      "src/scan/mechanical-detector-registry.ts",
-      "src/scan/secrets.ts",
-      "src/scan/semgrep.ts",
-    ]));
-    expect(discoveredPaths).not.toEqual(expect.arrayContaining([
-      "src/scan/external-corpus.ts",
-      "src/findings.ts",
-      "src/scan/mechanical.ts",
-      "src/scan/mechanical-engine-registry.ts",
-      "src/scan/mechanical-detector-registry.ts",
-    ]));
+    const missingRoot = /required \.github\/workflows\/corpus-drift\.yml is absent/;
+    const receipt = classifyCorpusDriftRelevance({ repoRoot: root, base: head, ownership: defaultCorpusInputOwnership(["fixture"]) });
+    // Fails open to a full scan, never to a declared no-op, and says why.
+    expect(receipt.decision).toBe("full-scan");
+    expect(receipt.reasons.map((reason) => reason.code)).toContain("workflow-command-missing");
+    expect(() => discoverCorpusNonImportInputs({ repoRoot: root, pinnedTargets: ["fixture"] })).toThrow(missingRoot);
   });
 
   it("discovers every live non-import path class and newly referenced members automatically", async () => {

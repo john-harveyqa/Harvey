@@ -6,14 +6,12 @@
 // launcher's positional as an entry, so every harvey-tsx target must match an `entry` glob in BOTH
 // knip configs. Add the file to `entry` there; do not weaken this check.
 //
-// The same rule covers CI-script targets (`node --experimental-strip-types src/x.ts` in a workflow
-// or .gitlab-ci.yml). knip's GitHub Actions plugin does find those, but turns them into ABSOLUTE
-// globs and filters them through the repo .gitignore, so in any checkout whose own path matches a
-// .gitignore line (every `.claude/worktrees/agent-*` worktree, #1390) they were dropped and their
-// exports read as unused while CI (`/builds/...`) passed on the same sha. Relative user `entry`
-// globs are not filtered that way, and a GitLab-only pipeline has no knip plugin at all. knip
-// prints "Remove redundant entry pattern" for these wherever its plugin DOES see them: that hint is
-// expected and is the path-dependent behaviour this check exists to stop depending on.
+// The same rule covers CI-script targets: a `src/x.ts` launched by `node`, `tsx` or tools/harvey-tsx
+// from .gitlab-ci.yml or a ci/gitlab/*.sh helper. knip has no GitLab plugin, so nothing else makes
+// those files entries. (Its GitHub Actions plugin did see workflow targets, but turned them into
+// ABSOLUTE globs filtered through the repo .gitignore, so every `.claude/worktrees/agent-*` checkout
+// dropped them, #1390. The GitHub tree is gone since #1480; relative user `entry` globs are the
+// rule either way.)
 
 import { readFileSync } from "node:fs";
 import { dirname, join, matchesGlob, resolve } from "node:path";
@@ -36,17 +34,19 @@ function rootEntryGlobs(config: { workspaces: Record<string, { entry: string[] }
 
 const targets = launcherTargets(readJson("package.json").scripts);
 
-const NODE_SCRIPT = /\bnode\s+(?:--\S+\s+)*(src\/\S+\.ts)\b/g;
+const CI_SCRIPT = /(?:\bnode\s+(?:--\S+\s+)*|\btsx\s+|(?:^|[\s;&|(])tools\/harvey-tsx\s+)(src\/\S+\.ts)\b/gm;
+
+function scriptTargets(text: string): string[] {
+  return [...text.matchAll(CI_SCRIPT)].map((m) => m[1]!);
+}
 
 function ciScriptTargets(): string[] {
-  const workflowDir = join(REPO_ROOT, ".github/workflows");
+  const helpers = join(REPO_ROOT, "ci", "gitlab");
   const files = [
-    ...readNamesSafe(workflowDir)
-      .filter((name) => /\.ya?ml$/.test(name))
-      .map((name) => join(workflowDir, name)),
     join(REPO_ROOT, ".gitlab-ci.yml"),
+    ...readNamesSafe(helpers).filter((name) => name.endsWith(".sh")).map((name) => join(helpers, name)),
   ];
-  const found = files.flatMap((file) => [...readFileSync(file, "utf8").matchAll(NODE_SCRIPT)].map((m) => m[1]!));
+  const found = files.flatMap((file) => scriptTargets(readFileSync(file, "utf8")));
   return [...new Set(found)].sort();
 }
 
@@ -65,8 +65,13 @@ describe.each(["knip.json", "knip.production.json"])("%s covers every harvey-tsx
     expect(uncovered(targets)).toEqual([]);
   });
 
-  it("reads the node CI-script targets out of the pipeline definitions", () => {
-    expect(ciTargets).toEqual(expect.arrayContaining(["src/owasp-ack-watch.ts", "src/workflow-alert.ts"]));
+  it("reads the CI-script targets out of .gitlab-ci.yml and the ci/gitlab helpers", () => {
+    expect(ciTargets).toEqual(expect.arrayContaining(["src/cli/validate-conservation.ts", "src/cli/heavy-shard.ts", "src/cli/pentest.ts"]));
+  });
+
+  it("recognises each launcher shape a CI script uses", () => {
+    expect(scriptTargets("node --experimental-strip-types src/a.ts\npnpm exec tsx src/b.ts --x\n  tools/harvey-tsx src/c.ts\nexpect-failure.sh x tools/harvey-tsx src/d.ts"))
+      .toEqual(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]);
   });
 
   it("has an entry glob matching each CI-script target (#1390)", () => {
