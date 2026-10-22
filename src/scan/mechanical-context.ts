@@ -30,6 +30,7 @@ import { readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import { resolvedTree } from "./dependencies.js";
 import { detectTargetFramework, type TargetFramework } from "./framework-detect.js";
+import { targetPathIdentityProblem } from "./target-path-identity.js";
 
 const WALK_SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 const SQL_FILE = /\.sql$/;
@@ -165,6 +166,8 @@ export class MechanicalScanContext {
   readonly schemas: SchemaInventory;
   readonly framework: TargetFramework;
   readonly paths: readonly string[];
+  /** Regular files present in the target whose path the identity contract refuses (target-path-identity.ts). */
+  readonly unadmittedPaths: readonly string[];
   readonly pathAliases: ReturnType<typeof collectPathAliases>;
 
   readonly #metrics: MutableMetrics;
@@ -177,8 +180,12 @@ export class MechanicalScanContext {
 
   constructor(root: string) {
     const started = performance.now();
-    const paths = readRecursiveSafe(root);
+    const present = readRecursiveSafe(root);
+    // Admission enforces the same identity contract phase evidence validates (GitLab #1373). A
+    // refused path is declined here, never read by a detector, and disclosed by path-identity-coverage.
+    const paths = present.filter((path) => !targetPathIdentityProblem(path));
     this.paths = Object.freeze([...paths]);
+    this.unadmittedPaths = Object.freeze(present.filter((path) => targetPathIdentityProblem(path) && statSafe(join(root, path))?.isFile()));
     const inventory: SourceInput[] = [];
     const identityInputs: SourceInput[] = [];
     const unreadClassBearing: string[] = [];
@@ -236,7 +243,7 @@ export class MechanicalScanContext {
       invalidation: "dispose-after-scan-or-content-digest-change",
     });
     this.#metrics = {
-      filesPresent: paths.length,
+      filesPresent: present.length,
       filesRead: inventory.length,
       filesParsed: 0,
       astsBuilt: 0,

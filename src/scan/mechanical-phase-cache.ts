@@ -6,6 +6,7 @@ import { validateFindings, type Finding, type ReportMeta } from "../findings.js"
 import { readEntriesSafe, readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { inspectCorpusCacheSeed, type CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 import { assertSemgrepExecutionOutcomeReceipt, type SemgrepDiagnosticEvidence, type SemgrepExecutionOutcomeReceipt, type SemgrepFamilyCacheOptions } from "./semgrep-family-cache.js";
+import { targetPathIdentityProblem } from "./target-path-identity.js";
 
 export const MECHANICAL_PHASES = [
   "secrets-history",
@@ -147,12 +148,6 @@ function stable(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function canonicalTargetRelativePath(path: string): boolean {
-  if (path.length === 0 || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.includes("\\")) return false;
-  const segments = path.split("/");
-  return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
-}
-
 function examinedUnitProblems(detector: string, units: unknown): string[] {
   if (!Array.isArray(units)) return ["examined-unit identities are missing or malformed"];
   const problems: string[] = [];
@@ -169,8 +164,10 @@ function examinedUnitProblems(detector: string, units: unknown): string[] {
       problems.push(`examined-unit identity ${index} is empty or contains control characters`);
       continue;
     }
-    if (row.kind === "target-path" && !canonicalTargetRelativePath(row.identity)) problems.push(`examined-unit identity ${index} is not a canonical target-relative path`);
-    if (row.kind !== "target-path" && (row.identity.includes("\\") || /(?:^|[=:])\/(?:Users|home|private|tmp|var\/folders)\//.test(row.identity))) {
+    if (row.kind === "target-path" && targetPathIdentityProblem(row.identity)) problems.push(`examined-unit identity ${index} is not a canonical target-relative path`);
+    // A backslash alone is a literal filename byte (#1373: a finding at `src/a\b.ts` names it);
+    // Windows checkouts are still refused by their drive-letter and UNC shapes.
+    if (row.kind !== "target-path" && (/(?:^|[=:@\s])(?:[A-Za-z]:[\\/]|\\\\[^\\])/.test(row.identity) || /(?:^|[=:])\/(?:Users|home|private|tmp|var\/folders)\//.test(row.identity))) {
       problems.push(`examined-unit identity ${index} contains a checkout-local path`);
     }
     const key = stable(row);

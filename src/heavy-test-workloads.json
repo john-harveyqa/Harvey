@@ -360,7 +360,9 @@
         "src/secret-redact.ts",
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
-        "src/readiness-conservation.ts"
+        "src/readiness-conservation.ts",
+        "src/captured-output-paths.ts",
+        "src/findings-boundary.ts"
       ]
     },
     {
@@ -451,7 +453,9 @@
         "src/secret-redact.ts",
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
-        "src/readiness-conservation.ts"
+        "src/readiness-conservation.ts",
+        "src/captured-output-paths.ts",
+        "src/findings-boundary.ts"
       ]
     },
     {

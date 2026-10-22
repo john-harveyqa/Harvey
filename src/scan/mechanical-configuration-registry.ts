@@ -9,7 +9,9 @@ import {
   type MechanicalProducerRecord,
 } from "./mechanical-phase-cache.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
+import { checkUnadmittedTargetPaths } from "./path-identity-coverage.js";
 import { checkUnassessedSfcFiles } from "./sfc-coverage.js";
+import { encodedTargetPath } from "./target-path-identity.js";
 import {
   checkEdgeFunctionVerifyJwt,
   checkMigrationDefinerAnonGrant,
@@ -65,6 +67,7 @@ const fixtureFor = (file: string): string | undefined => ({
   "src/scan/supabase-static.ts": "src/scan/supabase-static.test.ts",
   "src/scan/language-coverage.ts": "src/scan/language-coverage.test.ts",
   "src/scan/sfc-coverage.ts": "src/scan/sfc-coverage.test.ts",
+  "src/scan/path-identity-coverage.ts": "src/scan/path-identity-coverage.test.ts",
   "src/scan/infra-scope.ts": "src/scan/infra-scope.test.ts",
   "src/scan/gha-permissions.ts": "src/scan/gha-permissions.test.ts",
   "src/scan/mechanical-architecture.ts": "src/scan/mechanical-architecture.test.ts",
@@ -121,6 +124,9 @@ export const CONFIGURATION_DETECTORS: readonly MechanicalEngineDefinition<Config
   definition({ id: "web-extension-manifest", order: 140, implementation: { file: "src/scan/webext-manifest.ts", exportName: "checkWebExtensionManifest" }, taxonomies: ["Over-broad WebExtension permissions"], applicableFiles: surface("WebExtension manifest files", ({ context }) => context.paths.filter((path) => /(^|\/)manifest\.json$/.test(path))), invoke: ({ scanDir }) => checkWebExtensionManifest(scanDir) }),
   definition({ id: "language-coverage", order: 150, implementation: { file: "src/scan/language-coverage.ts", exportName: "checkUnanalysedLanguages" }, taxonomies: ["Coverage — non-JS/TS source not analysed for tenant isolation"], applicableFiles: surface("source-like files outside the JavaScript/TypeScript analyzer", ({ context }) => context.paths.filter((path) => /\.(py|go|rb|rs|java|kt|php|cs)$/.test(path))), invoke: ({ scanDir }) => checkUnanalysedLanguages(scanDir) }),
   definition({ id: "sfc-coverage", order: 160, implementation: { file: "src/scan/sfc-coverage.ts", exportName: "checkUnassessedSfcFiles" }, taxonomies: ["Coverage — single-file-component (.svelte/.vue/.astro) source not analysed"], applicableFiles: surface("Svelte, Vue, and Astro single-file components", ({ context }) => context.paths.filter((path) => /\.(svelte|vue|astro)$/.test(path))), invoke: ({ scanDir }) => checkUnassessedSfcFiles(scanDir) }),
+  // #1373: files admission declined under the target-path identity contract. Their identities are
+  // exactly what target-path evidence refuses, so they are counted in a percent-encoded kind.
+  definition({ id: "path-identity-coverage", order: 165, implementation: { file: "src/scan/path-identity-coverage.ts", exportName: "checkUnadmittedTargetPaths" }, taxonomies: ["Coverage — file path outside the target-relative identity contract not assessed"], applicableFiles: surface("regular files whose target-relative path the identity contract refuses", ({ context }) => context.unadmittedPaths), examinedUnitIdentities: (_input, selected) => selected.map((path) => ({ producer: "path-identity-coverage", kind: "encoded-target-path", identity: encodedTargetPath(configurationUnitPath(path)) })), invoke: ({ context }) => checkUnadmittedTargetPaths(context.unadmittedPaths) }),
   definition({ id: "infrastructure-scope", order: 170, implementation: { file: "src/scan/infra-scope.ts", exportName: "checkInfrastructureScope" }, taxonomies: ["Coverage — infrastructure/IaC out of scope"], applicableFiles: surface("Docker, Terraform, Kubernetes, Helm, and Compose files", ({ context }) => context.paths.filter((path) => /(^|\/)(Dockerfile|docker-compose[^/]*|.*\.(tf|tfvars)|Chart\.yaml|values\.ya?ml)$/.test(path) || /(^|\/)(k8s|kubernetes|helm)\//.test(path))), invoke: ({ scanDir }) => checkInfrastructureScope(scanDir) }),
   definition({ id: "workflow-permissions", order: 180, implementation: { file: "src/scan/gha-permissions.ts", exportName: "checkWorkflowPermissions" }, taxonomies: ["GitHub Actions workflow grants write-all token permissions", "GitHub Actions workflow declares no token permissions"], applicableFiles: surface("GitHub Actions workflow YAML files", ({ context }) => context.paths.filter((path) => /^\.github\/workflows\/.*\.ya?ml$/.test(path))), invoke: ({ scanDir }) => checkWorkflowPermissions(scanDir) }),
 ]);

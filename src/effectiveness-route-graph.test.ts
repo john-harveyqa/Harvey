@@ -488,6 +488,50 @@ export function unrelatedOuter(command: string, args: string[]) {
     expect(graph.calls.filter((call) => call.id === "command:src/cli/run-audit.ts->src/child.ts")).toHaveLength(executed ? 1 : 0);
   });
 
+  // GitLab #1367: a requested child proves nothing about a wrapper that does not forward it. The
+  // native oracle runs each fixture; `routed` is what the static graph may claim. Every unrouted
+  // case must carry its concrete reason instead of vanishing.
+  const argvForwardingCases = [
+    { name: "forwarded executable and argv", executed: true, routed: true, source: "export function runner(command: string, args: string[]) { return execFileSync(command, args); }" },
+    { name: "renamed parameters", executed: true, routed: true, source: "export function runner(bin: string, argv: string[]) { return execFileSync(bin, argv); }" },
+    { name: "swapped parameter order", executed: true, routed: true, call: 'runner(["src/child.ts"], "node")', source: "export function runner(args: string[], command: string) { return execFileSync(command, args); }" },
+    { name: "defensive spread copy", executed: true, routed: true, source: "export function runner(command: string, args: string[]) { const copy = [...args]; return execFileSync(command, copy); }" },
+    { name: "forwarding call beside an unrelated literal command", executed: true, routed: true, source: 'export function runner(command: string, args: string[]) { execFileSync("echo", ["probe"]); return execFileSync(command, args); }' },
+    { name: "two-hop forwarding chain", executed: true, routed: true, source: "function inner(bin: string, argv: string[]) { return execFileSync(bin, argv); } export function runner(command: string, args: string[]) { return inner(command, [...args]); }" },
+    { name: "declared entrypoint-preserving transform", executed: true, routed: true, source: "\n/** @preservesCommandEntrypoint */\nfunction keep(argv: string[]) { return [...argv]; } export function runner(command: string, args: string[]) { return execFileSync(command, keep(args)); }" },
+    { name: "undeclared transform", executed: true, routed: false, reason: "does not forward a parameter unchanged as its argv (`keep(args)`)", source: "function keep(argv: string[]) { return [...argv]; } export function runner(command: string, args: string[]) { return execFileSync(command, keep(args)); }" },
+    { name: "ignored executable and argv", executed: false, routed: false, reason: "does not forward a parameter as its executable (`process.execPath`)", source: 'export function runner(_command: string, _args: string[]) { return execFileSync(process.execPath, ["-e", "console.log(123)"]); }' },
+    { name: "ignored executable", executed: false, routed: false, reason: "does not forward a parameter as its executable (`\"echo\"`)", source: 'export function runner(_command: string, args: string[]) { return execFileSync("echo", args); }' },
+    { name: "replaced argv", executed: false, routed: false, reason: "does not forward a parameter unchanged as its argv", source: 'export function runner(command: string, _args: string[]) { return execFileSync(command, ["-e", "console.log(123)"]); }' },
+    { name: "reordered argv copy", executed: false, routed: false, reason: "(`args.slice().reverse()`)", source: "export function runner(command: string, args: string[]) { return execFileSync(command, args.slice().reverse()); }" },
+    { name: "argv reordered in place", executed: false, routed: false, reason: "does not forward a parameter unchanged as its argv (`args`)", source: "export function runner(command: string, args: string[]) { args.reverse(); return execFileSync(command, args); }" },
+    { name: "filtered argv", executed: false, routed: false, reason: "does not forward a parameter unchanged as its argv", source: 'export function runner(command: string, args: string[]) { return execFileSync(command, args.filter((arg) => !arg.endsWith(".ts"))); }' },
+    { name: "element-picked argv", executed: false, routed: false, reason: "does not forward a parameter unchanged as its argv (`[args[1]!]`)", source: "export function runner(command: string, args: string[]) { return execFileSync(command, [args[1]!]); }" },
+    { name: "chain through a non-forwarding inner wrapper", executed: false, routed: false, reason: "calls an executor whose forwarding is unproven", source: 'function inner(_bin: string, _argv: string[]) { return execFileSync("echo", ["inner"]); } export function runner(command: string, args: string[]) { return inner(command, args); }' },
+  ];
+
+  it.each(argvForwardingCases)("attributes a command route only through proven argv forwarding: $name", ({ source, call, executed, routed, reason }) => {
+    const root = fixture("export {};\n");
+    mkdirSync(join(root, "src", "cli"));
+    writeFileSync(join(root, "src", "producer.ts"), "export function produce() { return []; }\n");
+    writeFileSync(join(root, "src", "child.ts"), 'import { produce } from "./producer.ts"; produce(); console.log("PRODUCER_EXECUTED");\n');
+    writeFileSync(join(root, "src", "runner.ts"), `import { execFileSync } from "node:child_process"; ${source}\n`);
+    // `--version` after the entrypoint is the child's own argument; moved first, node prints its version.
+    writeFileSync(join(root, "src", "cli", "run-audit.ts"), `import { runner } from "../runner.ts"; console.log(String(${call ?? 'runner("node", ["src/child.ts", "--version"])'}));\n`);
+
+    expect(runNode(root, ["src/cli/run-audit.ts"]).executed).toBe(executed);
+    const graph = discoverEffectivenessRouteGraph(root, [implementation]);
+    expect(graph.routes).toHaveLength(routed ? 1 : 0);
+    expect(graph.calls.filter((item) => item.id === "command:src/cli/run-audit.ts->src/child.ts")).toHaveLength(routed ? 1 : 0);
+    if (routed) {
+      expect(graph.unresolvedFindingDispatches).toEqual([]);
+    } else {
+      expect(graph.unresolvedFindingDispatches).toEqual([expect.stringContaining("src/cli/run-audit.ts#runner: command route to src/child.ts is unproven: ")]);
+      expect(graph.unresolvedFindingDispatches[0]).toContain(reason);
+      expect(graph.examinedFiles).not.toContain("src/child.ts");
+    }
+  });
+
   const transparentWrappers = [
     { name: "parenthesized", wrap: (body: string) => `(${body})` },
     { name: "as expression", wrap: (body: string) => `(${body}) as Context["exec"]` },

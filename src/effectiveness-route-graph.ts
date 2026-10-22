@@ -97,6 +97,8 @@ interface ReachableSources {
   readonly resolutionCandidates: Set<string>;
   readonly rootsByFile: ReadonlyMap<string, readonly string[]>;
   readonly commandReceiptsByFile: ReadonlyMap<string, readonly EffectivenessCallReceipt[]>;
+  /** Executor calls naming a repo entrypoint through a wrapper not proven to forward it (#1367). */
+  readonly unprovenCommands: ReadonlySet<string>;
 }
 
 interface PackageManifest {
@@ -187,17 +189,138 @@ function provenAnonymousInvocation(
     && intrinsicPromiseConstructor(program, checker, parent.expression);
 }
 
-function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker): Set<string> {
-  const result = new Set<string>();
-  const add = (symbol: ts.Symbol | undefined): boolean => {
+/**
+ * Which operands of a call reach the native child_process executable and argv. A wrapper earns a
+ * forwarding mapping only when it hands its own parameters, unchanged, to an already-mapped
+ * executor (GitLab #1367): a caller's requested `("node", ["src/child.ts"])` proves nothing about a
+ * wrapper that ignores, replaces, rebuilds, reorders or filters them before the native call.
+ */
+type CommandForwarding =
+  | { readonly kind: "forwarded"; readonly executable: number; readonly argv: number }
+  | { readonly kind: "unproven"; readonly reason: string };
+
+const NATIVE_FORWARDING: CommandForwarding = { kind: "forwarded", executable: 0, argv: 1 };
+const MUTATING_ARRAY_METHODS = new Set(["copyWithin", "fill", "pop", "push", "reverse", "shift", "sort", "splice", "unshift"]);
+
+function joinForwarding(current: CommandForwarding | undefined, next: CommandForwarding): CommandForwarding {
+  if (!current) return next;
+  if (current.kind === "unproven") return current;
+  if (next.kind === "unproven") return next;
+  return current.executable === next.executable && current.argv === next.argv
+    ? current
+    : { kind: "unproven", reason: `conflicting forwarding (executable/argv parameters ${current.executable}/${current.argv} vs ${next.executable}/${next.argv})` };
+}
+
+function sameForwarding(a: CommandForwarding | undefined, b: CommandForwarding): boolean {
+  if (!a || a.kind !== b.kind) return false;
+  return a.kind === "unproven" || (b.kind === "forwarded" && a.executable === b.executable && a.argv === b.argv);
+}
+
+/** True when `symbol` is reassigned, element-assigned or mutated in place anywhere inside `scope`. */
+function bindingMutated(checker: ts.TypeChecker, scope: ts.Node, symbol: ts.Symbol): boolean {
+  let mutated = false;
+  const refersTo = (node: ts.Node): boolean => ts.isIdentifier(node) && canonicalSymbol(checker, checker.getSymbolAtLocation(node)) === symbol;
+  const visit = (node: ts.Node): void => {
+    if (mutated) return;
+    if (ts.isBinaryExpression(node)
+      && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+      && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+      const left = transparentExpressionOperand(node.left) ?? node.left;
+      if (refersTo(left) || ((ts.isElementAccessExpression(left) || ts.isPropertyAccessExpression(left)) && refersTo(left.expression))) {
+        mutated = true;
+        return;
+      }
+    }
+    if (ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && MUTATING_ARRAY_METHODS.has(node.expression.name.text)
+      && refersTo(transparentExpressionOperand(node.expression.expression) ?? node.expression.expression)) {
+      mutated = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(scope);
+  return mutated;
+}
+
+/**
+ * Resolve an operand to the index of the owner's own parameter it carries unchanged. `copy` also
+ * admits `[...param]`, the defensive snapshot production takes of argv. Const local aliases are
+ * followed within the shared hop limit; anything else (a literal, a computed value, a call such
+ * as `args.filter(...)`, an element pick, or a mutated binding) is not a forward.
+ */
+function forwardedParameter(
+  checker: ts.TypeChecker,
+  owner: ts.FunctionLikeDeclaration,
+  operand: ts.Expression,
+  copy: boolean,
+  remainingAliasHops = MAX_LOCAL_ALIAS_HOPS,
+): number | undefined {
+  const inner = transparentExpressionOperand(operand);
+  if (inner) return forwardedParameter(checker, owner, inner, copy, remainingAliasHops);
+  if (copy && ts.isArrayLiteralExpression(operand)) {
+    const [only] = operand.elements;
+    return operand.elements.length === 1 && only && ts.isSpreadElement(only)
+      ? forwardedParameter(checker, owner, only.expression, false, remainingAliasHops)
+      : undefined;
+  }
+  // A rewrite is opaque to this analysis. Only a transform that declares, and tests, that it keeps
+  // every non-output operand in place may stand between a wrapper's argv and its native call.
+  if (copy && ts.isCallExpression(operand)) {
+    const transform = canonicalSymbol(checker, checker.getSymbolAtLocation(operand.expression));
+    const declared = transform?.declarations?.some((declaration) => ts.isFunctionDeclaration(declaration)
+      && ts.getJSDocTags(declaration).some((tag) => tag.tagName.text === "preservesCommandEntrypoint")) === true;
+    return declared && operand.arguments[0]
+      ? forwardedParameter(checker, owner, operand.arguments[0], true, remainingAliasHops)
+      : undefined;
+  }
+  if (!ts.isIdentifier(operand) || !owner.body) return undefined;
+  const symbol = canonicalSymbol(checker, checker.getSymbolAtLocation(operand));
+  const declaration = symbol?.declarations?.[0];
+  if (!symbol || !declaration || symbol.declarations!.length !== 1 || bindingMutated(checker, owner.body, symbol)) return undefined;
+  if (ts.isParameter(declaration)) {
+    const index = owner.parameters.indexOf(declaration);
+    return index >= 0 && !declaration.dotDotDotToken && ts.isIdentifier(declaration.name) ? index : undefined;
+  }
+  if (ts.isVariableDeclaration(declaration) && declaration.initializer && isConstVariable(declaration) && remainingAliasHops > 0) {
+    return forwardedParameter(checker, owner, declaration.initializer, copy, remainingAliasHops - 1);
+  }
+  return undefined;
+}
+
+function deriveForwarding(
+  checker: ts.TypeChecker,
+  owner: ts.FunctionLikeDeclaration,
+  call: ts.CallExpression,
+  callee: CommandForwarding,
+): CommandForwarding {
+  if (callee.kind === "unproven") return { kind: "unproven", reason: `calls an executor whose forwarding is unproven (${callee.reason})` };
+  const executableOperand = call.arguments[callee.executable];
+  const argvOperand = call.arguments[callee.argv];
+  const sourceFile = call.getSourceFile();
+  const at = `${slash(sourceFile.fileName).split("/").at(-1)}:${sourceFile.getLineAndCharacterOfPosition(call.getStart()).line + 1}`;
+  if (!executableOperand || !argvOperand) return { kind: "unproven", reason: `executor call at ${at} omits its executable or argv operand` };
+  const executable = forwardedParameter(checker, owner, executableOperand, false);
+  if (executable === undefined) return { kind: "unproven", reason: `executor call at ${at} does not forward a parameter as its executable (\`${executableOperand.getText()}\`)` };
+  const argv = forwardedParameter(checker, owner, argvOperand, true);
+  if (argv === undefined) return { kind: "unproven", reason: `executor call at ${at} does not forward a parameter unchanged as its argv (\`${argvOperand.getText()}\`)` };
+  return { kind: "forwarded", executable, argv };
+}
+
+function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker): Map<string, CommandForwarding> {
+  const result = new Map<string, CommandForwarding>();
+  const add = (symbol: ts.Symbol | undefined, forwarding: CommandForwarding): boolean => {
     const key = symbolKey(checker, symbol);
-    if (!key || result.has(key)) return false;
-    result.add(key);
+    if (!key) return false;
+    const joined = joinForwarding(result.get(key), forwarding);
+    if (sameForwarding(result.get(key), joined)) return false;
+    result.set(key, joined);
     return true;
   };
-  const has = (symbol: ts.Symbol | undefined): boolean => {
+  const get = (symbol: ts.Symbol | undefined): CommandForwarding | undefined => {
     const key = symbolKey(checker, symbol);
-    return key !== undefined && result.has(key);
+    return key === undefined ? undefined : result.get(key);
   };
   for (const source of program.getSourceFiles()) {
     if (source.isDeclarationFile) continue;
@@ -208,7 +331,7 @@ function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker):
         const bindings = node.importClause?.namedBindings;
         if (bindings && ts.isNamedImports(bindings)) {
           for (const binding of bindings.elements) {
-            add(checker.getSymbolAtLocation(binding.name));
+            add(checker.getSymbolAtLocation(binding.name), NATIVE_FORWARDING);
           }
         }
       }
@@ -220,24 +343,27 @@ function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker):
   let changed = true;
   while (changed) {
     changed = false;
+    // A wrapper's mapping is judged over every executor call in its body: one forwarding call
+    // proves the route even beside unrelated literal commands, and none leaves it unproven.
+    const owners = new Map<ts.FunctionLikeDeclaration, { symbols: ts.Symbol[]; forwarded?: CommandForwarding; unproven?: CommandForwarding }>();
     for (const source of program.getSourceFiles()) {
       if (source.isDeclarationFile) continue;
       const visit = (node: ts.Node): void => {
         if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)) {
-          const initializer = expressionSymbol(checker, node.initializer);
-          if (has(initializer)) changed = add(checker.getSymbolAtLocation(node.name)) || changed;
+          const initializer = get(expressionSymbol(checker, node.initializer));
+          if (initializer) changed = add(checker.getSymbolAtLocation(node.name), initializer) || changed;
         }
         if (ts.isPropertyAssignment(node)) {
-          const initializer = expressionSymbol(checker, node.initializer);
-          if (has(initializer)) {
+          const initializer = get(expressionSymbol(checker, node.initializer));
+          if (initializer) {
             for (const symbol of objectMemberSymbols(checker, node)) {
-              changed = add(symbol) || changed;
+              changed = add(symbol, initializer) || changed;
             }
           }
         }
         if (ts.isCallExpression(node)) {
-          const called = expressionSymbol(checker, node.expression);
-          if (has(called)) {
+          const called = get(expressionSymbol(checker, node.expression));
+          if (called) {
             let functionOwner: ts.Node | undefined = node.parent;
             while (functionOwner) {
               while (functionOwner && !ts.isFunctionLike(functionOwner)) functionOwner = functionOwner.parent;
@@ -278,9 +404,11 @@ function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker):
                 functionOwner = functionOwner.parent;
                 continue;
               }
-              for (const symbol of named) {
-                changed = add(symbol) || changed;
-              }
+              const forwarding = deriveForwarding(checker, declaration, node, called);
+              const entry = owners.get(declaration) ?? { symbols: named };
+              if (forwarding.kind === "forwarded") entry.forwarded = joinForwarding(entry.forwarded, forwarding);
+              else entry.unproven ??= forwarding;
+              owners.set(declaration, entry);
               break;
             }
           }
@@ -288,6 +416,9 @@ function importedExecutionSymbols(program: ts.Program, checker: ts.TypeChecker):
         ts.forEachChild(node, visit);
       };
       visit(source);
+    }
+    for (const { symbols, forwarded, unproven } of owners.values()) {
+      for (const symbol of symbols) changed = add(symbol, (forwarded ?? unproven)!) || changed;
     }
   }
   return result;
@@ -391,19 +522,33 @@ function commandTargets(
   root: string,
   source: ts.SourceFile,
   checker: ts.TypeChecker,
-  executionSymbols: ReadonlySet<string>,
+  executionSymbols: ReadonlyMap<string, CommandForwarding>,
   manifest: PackageManifest,
   candidates: Set<string>,
+  unproven: Set<string>,
 ): string[] {
   const result = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
-      const called = symbolKey(checker, expressionSymbol(checker, node.expression));
-      if (called && executionSymbols.has(called) && node.arguments[0] && node.arguments[1]) {
-        const bin = literalString(checker, node.arguments[0]);
-        const args = literalArray(checker, node.arguments[1]);
+      const calledSymbol = expressionSymbol(checker, node.expression);
+      const forwarding = executionSymbols.get(symbolKey(checker, calledSymbol) ?? "");
+      if (forwarding?.kind === "forwarded") {
+        const binOperand = node.arguments[forwarding.executable];
+        const argsOperand = node.arguments[forwarding.argv];
+        const bin = binOperand && literalString(checker, binOperand);
+        const args = argsOperand && literalArray(checker, argsOperand);
         const target = bin && args ? invocationTarget(root, manifest, bin, args, new Set(), candidates) : undefined;
         if (target) result.add(target);
+      } else if (forwarding?.kind === "unproven" && node.arguments[0] && node.arguments[1]) {
+        // Keep the requested entrypoint out of the examined population: nothing proves it runs.
+        const bin = literalString(checker, node.arguments[0]);
+        const args = literalArray(checker, node.arguments[1]);
+        const requested = bin && args ? invocationTarget(root, manifest, bin, args, new Set(), new Set()) : undefined;
+        const consumerFile = repoRelative(root, source.fileName);
+        const targetFile = requested && repoRelative(root, requested);
+        if (consumerFile && targetFile) {
+          unproven.add(`${consumerFile}#${calledSymbol?.getName() ?? "<executor>"}: command route to ${targetFile} is unproven: ${forwarding.reason}`);
+        }
       }
     }
     ts.forEachChild(node, visit);
@@ -430,6 +575,7 @@ function reachableSourcesWithProgram(root: string, roots: readonly string[], pro
   const resolutionCandidates = new Set<string>(roots);
   const rootsByFile = new Map<string, Set<string>>();
   const commandReceiptsByFile = new Map<string, readonly EffectivenessCallReceipt[]>();
+  const unprovenCommands = new Set<string>();
   const checker = program.getTypeChecker();
   const executionSymbols = importedExecutionSymbols(program, checker);
   const pending = roots.map((file) => ({ file, root: file, commands: [] as readonly EffectivenessCallReceipt[] }));
@@ -457,7 +603,7 @@ function reachableSourcesWithProgram(root: string, roots: readonly string[], pro
       const resolved = resolveLocalModule(root, repoRelative(root, file) ?? file, specifier);
       if (resolved) pending.push({ file: resolved, root: routeRoot, commands });
     }
-    for (const target of commandTargets(root, source, checker, executionSymbols, manifest, resolutionCandidates)) {
+    for (const target of commandTargets(root, source, checker, executionSymbols, manifest, resolutionCandidates, unprovenCommands)) {
       const consumerFile = repoRelative(root, file);
       const targetFile = repoRelative(root, target);
       if (!consumerFile || !targetFile) continue;
@@ -476,6 +622,7 @@ function reachableSourcesWithProgram(root: string, roots: readonly string[], pro
     resolutionCandidates,
     rootsByFile: new Map([...rootsByFile].map(([file, fileRoots]) => [file, [...fileRoots].sort(byText)])),
     commandReceiptsByFile,
+    unprovenCommands,
   };
 }
 
@@ -839,7 +986,8 @@ function routeGraphForReachability(
     for (const receipt of receipts) calls.set(receipt.id, receipt);
   }
   const live = new Map<string, { rootId: string; receiptId: string; callReceiptIds: readonly string[]; kind: "call" | "registry" }[]>();
-  const unresolved = new Set<string>();
+  // Like alias ambiguity, an unproven command route is disclosed in every graph, venues included.
+  const unresolved = new Set<string>(reachability.unprovenCommands);
   const unresolvedCandidates: { message: string; consumerFile: string; targetFile?: string }[] = [];
   const corpusIds = new Set<string>();
   const rootIds = new Set(roots.map((entry) => repoRelative(root, entry)).filter((entry): entry is string => !!entry));

@@ -589,13 +589,15 @@ describe("effectiveness producer inventory (#1910)", () => {
   it("closes the production registries and preserves the current exact populations", async () => {
     const inventory = freshInventory();
     expect(await validateEffectivenessInventory(inventory)).toEqual([]);
+    // 75: GitLab #1373 added configuration:path-identity-coverage (M1-PATH-00).
     expect(inventory.receipt).toMatchObject({
-      mechanicalDefinitions: 74,
+      mechanicalDefinitions: 75,
       localSemgrepFamilies: 10,
       localSemgrepRuleIds: 118,
       registrySemgrepPacks: 6,
     });
-    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(74);
+    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(75);
+    expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:path-identity-coverage");
     expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
     expect(inventory.receipt.localSemgrepRules).toHaveLength(118);
     expect(inventory.receipt.registrySemgrepPackIds).toEqual([
