@@ -104,6 +104,111 @@ const RSC_RCE_FIXED_BY_MINOR: Record<string, string> = {
   "16.0": "16.0.7",
 };
 
+// GitLab #1499 — the 2026-10-14 Next.js security release (fixed in 15.5.28 and 16.4.1, both
+// published to npm that day). The primary record is the GitHub REPOSITORY advisory each `source`
+// names: MEASURED 2026-10-22, none of the three was yet in the reviewed GitHub Advisory Database
+// (github.com/advisories/<id> 404) or in OSV (api.osv.dev/v1/vulns/<id> 404), so the ranges below
+// are transcribed from api.github.com/repos/vercel/next.js/security-advisories, not from OSV. Each
+// range is the advisory's own `vulnerable_version_range`, kept literal: an inclusive `<=` last
+// affected version (not a `<` fixed bound), and GHSA-2464-fhr4-w9xw's 16.x range opens EXCLUSIVELY
+// at `> 16.0.0` while its two siblings open at `>= 16.0.0`. The vendor range stays transcribed
+// as written; next@16.0.0 is flagged through `beyondVendorRange` instead, because the flaw is in
+// sharp and 16.0.0 pins the same vulnerable sharp as 16.0.1 (see that entry's evidence).
+// CURATED_CLAIMS carries `repoAdvisory` for each, so the staleness check verifies them against
+// the repository advisory until OSV ingests them.
+interface NextAdvisoryRange {
+  introduced: string;
+  introducedExclusive?: true;
+  lastAffected: string;
+  fixed: string;
+}
+
+// An exact version the vendor range omits but Harvey flags on its own derivation. Always review
+// tier: the vendor has not asserted it. A vendor range that later covers the version wins, since
+// ranges are matched first, so a corrected advisory retires the entry without a code change.
+interface NextAdvisoryBeyondRange {
+  version: string;
+  fixed: string;
+  evidence: string;
+}
+
+interface NextAdvisory {
+  id: string;
+  ghsa: string;
+  name: string;
+  severity: Severity;
+  cvss: string;
+  ranges: NextAdvisoryRange[];
+  beyondVendorRange?: NextAdvisoryBeyondRange[];
+  impact: string;
+  fixNote: string;
+  source: string;
+}
+
+const NEXT_OCTOBER_2026_ADVISORIES: NextAdvisory[] = [
+  {
+    id: "CVE-2026-96889",
+    ghsa: "GHSA-2464-fhr4-w9xw",
+    name: "Image Optimization API RCE via SVG",
+    severity: "Critical",
+    cvss: "CVSS v4 9.5",
+    ranges: [
+      { introduced: "10.0.0", lastAffected: "15.5.27", fixed: "15.5.28" },
+      { introduced: "16.0.0", introducedExclusive: true, lastAffected: "16.4.0", fixed: "16.4.1" },
+    ],
+    // MEASURED 2026-10-22: registry.npmjs.org/next/16.0.0 and /16.0.1 both declare optional
+    // `sharp: ^0.34.4` (so < 0.35.0), and api.github.com/repos/lovell/sharp/security-advisories/
+    // GHSA-wq5f-xc86-pv6w covers sharp `< 0.35.5` for this same librsvg flaw.
+    beyondVendorRange: [
+      {
+        version: "16.0.0",
+        fixed: "16.4.1",
+        evidence:
+          "is outside the vendor advisory's range, which starts above 16.0.0 (> 16.0.0 <= 16.4.0, per https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw). It is flagged anyway: next@16.0.0 declares the same vulnerable optional dependency sharp ^0.34.4 as next@16.0.1, which that advisory does cover, and sharp's own advisory GHSA-wq5f-xc86-pv6w (https://github.com/lovell/sharp/security/advisories/GHSA-wq5f-xc86-pv6w) covers every sharp release below 0.35.5 for this librsvg flaw",
+      },
+    ],
+    impact: "Unauthenticated remote code execution through the Image Optimization API when SVG files are used: a memory-related flaw in the upstream image library Next.js uses, exploitable when Next.js runs on glibc-based Linux.",
+    // Worded without ">=": the dependency review queue reads every ">= x.y.z" in `fix` as a fixed
+    // boundary of the finding's own package (src/scan/dep-review-queue.ts), and 0.35.5 is sharp's.
+    fixNote: " (the advisory's stated workaround is making sure the sharp package Next.js resolves is version 0.35.5 or later; upgrading next makes package managers provide it)",
+    source: "https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw",
+  },
+  {
+    id: "GHSA-673q-mjm6-r5xr",
+    ghsa: "GHSA-673q-mjm6-r5xr",
+    name: "`use cache` function RCE",
+    severity: "Critical",
+    cvss: "CVSS v4 9.5",
+    ranges: [{ introduced: "16.0.0", lastAffected: "16.4.0", fixed: "16.4.1" }],
+    impact: "Unauthenticated remote code execution in App Router applications using Cache Components with a `use cache` function that returns multiple typed arrays. The advisory names no workaround and advises upgrading even without such functions.",
+    fixNote: "",
+    source: "https://github.com/vercel/next.js/security/advisories/GHSA-673q-mjm6-r5xr",
+  },
+  {
+    id: "GHSA-p3m5-59mp-jv5r",
+    ghsa: "GHSA-p3m5-59mp-jv5r",
+    name: "Server Actions denial of service",
+    severity: "High",
+    cvss: "CVSS v4 8.2",
+    ranges: [
+      { introduced: "13.0.0", lastAffected: "15.5.27", fixed: "15.5.28" },
+      { introduced: "16.0.0", lastAffected: "16.4.0", fixed: "16.4.1" },
+    ],
+    impact: "Crafted requests to an App Router application with at least one Server Action drive CPU usage high enough to block further requests in the same process. Pages Router applications, and apps with no Server Action, are not affected; there is no workaround besides upgrading.",
+    fixNote: "",
+    source: "https://github.com/vercel/next.js/security/advisories/GHSA-p3m5-59mp-jv5r",
+  },
+];
+
+function nextRangeContains(range: NextAdvisoryRange, version: string): boolean {
+  const opened = range.introducedExclusive ? cmp(version, range.introduced) > 0 : gte(version, range.introduced);
+  return opened && cmp(version, range.lastAffected) <= 0;
+}
+
+function describeNextRange(range: NextAdvisoryRange): string {
+  return `${range.introducedExclusive ? ">" : ">="} ${range.introduced} <= ${range.lastAffected}, fixed in ${range.fixed}`;
+}
+
 // EOL threshold: Next major lines below this no longer receive security patches. Flagged as
 // "review" (not "high") since exact EOL cutoffs shift — confirm against Next's support policy
 // before reporting as a hard fact.
@@ -299,6 +404,27 @@ export function checkNextVersionCVEs(declared: string, manifestPath = "package.j
         impact: "A cross-site request with an absent (null) Origin header bypasses the Server Actions origin check, letting an attacker invoke authenticated Server Actions cross-site (CSRF).",
         fix: `Upgrade next to >= 16.1.7.${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
         precisionTier: tierFor(claim, "high"),
+      }),
+    );
+  }
+
+  for (const advisory of NEXT_OCTOBER_2026_ADVISORIES) {
+    const hit = advisory.ranges.find((r) => nextRangeContains(r, installedVersion));
+    const beyond = hit ? undefined : advisory.beyondVendorRange?.find((b) => b.version === installedVersion);
+    if (!hit && !beyond) continue;
+    findings.push(
+      mechanicalFinding({
+        id: `DEP-${advisory.id}`,
+        title: titleFor(claim, "next", `${advisory.id} (${advisory.name})`),
+        severity: advisory.severity,
+        category: "Dependency CVE",
+        taxonomy: "Known-vulnerable dependency",
+        location: nextLocation,
+        dependency: "next",
+        evidence: evidenceFor(claim, "next", hit ? `falls in the ${advisory.id} affected range ${describeNextRange(hit)} (${advisory.cvss}), per ${advisory.source}.` : `${beyond!.evidence} (${advisory.cvss}). Review tier: the vendor advisory does not name this version.`),
+        impact: advisory.impact,
+        fix: `Upgrade next to >= ${(hit ?? beyond!).fixed}${advisory.fixNote}.${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
+        precisionTier: hit ? tierFor(claim, "high") : "review",
       }),
     );
   }
@@ -557,6 +683,10 @@ export interface CuratedClaim {
   pkg: string;
   fixed: string; // first patched version; OSV must list this as a `fixed` event for `pkg`
   note: string;
+  // GitHub repository advisory URL the claim was transcribed from when OSV did not yet carry the
+  // advisory (#1499). osv-staleness falls back to it ONLY on an OSV 404, and requires the advisory
+  // there to list `fixed` as a patched version of `pkg`.
+  repoAdvisory?: string;
 }
 
 export const CURATED_CLAIMS: CuratedClaim[] = [
@@ -575,6 +705,9 @@ export const CURATED_CLAIMS: CuratedClaim[] = [
   { advisory: "GHSA-mq59-m269-xvcx", pkg: "next", fixed: "16.1.7", note: "CVE-2026-27978 Server Actions null-origin CSRF" },
   { advisory: "GHSA-c4j6-fc7j-m34r", pkg: "next", fixed: "15.5.16", note: "CVE-2026-44578 WebSocket-upgrade SSRF, 13.4-15.5 line" },
   { advisory: "GHSA-c4j6-fc7j-m34r", pkg: "next", fixed: "16.2.5", note: "CVE-2026-44578 WebSocket-upgrade SSRF, 16.x line" },
+  ...NEXT_OCTOBER_2026_ADVISORIES.flatMap((a) =>
+    a.ranges.map((r) => ({ advisory: a.ghsa, pkg: "next", fixed: r.fixed, note: `${a.id} ${a.name}, fixed ${r.fixed}`, repoAdvisory: a.source })),
+  ),
   // One claim per range: a multi-range advisory asserts a fix boundary per line, and each must be
   // verified against OSV independently — restating only the first would leave the rest unchecked.
   ...CURATED_DEP_CVES.flatMap((c) =>

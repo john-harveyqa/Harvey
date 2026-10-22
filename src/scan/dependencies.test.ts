@@ -106,15 +106,15 @@ describe("checkNextVersionCVEs", () => {
   });
 
   it("flags nothing extra for a current, fully-patched version", () => {
-    const findings = checkNextVersionCVEs("15.5.16");
-    expect(findings).toEqual([]);
+    // 15.5.16 was this row until #1499: the 2026-10-14 release put it inside two new ranges.
+    expect(checkNextVersionCVEs("15.5.28")).toEqual([]);
   });
 
-  it("EOL is the only finding for a major that sits at/above its curated fixes (12.3.5)", () => {
-    // The P-NEXT-EOL fixture version: EOL fires, but 12.3.5 isn't below any curated fixed version
-    // for major 12, and major 12 is outside the WS-SSRF / RSC ranges — so nothing else fires.
+  it("a major at/above its other curated fixes (12.3.5) draws EOL plus only the image-optimizer RCE", () => {
+    // The P-NEXT-EOL fixture version: 12.3.5 isn't below any middleware/RSC/WS-SSRF fix for major
+    // 12, but CVE-2026-96889's range opens at 10.0.0 (#1499) — an EOL line gets no 15.5.28 backport.
     const ids = checkNextVersionCVEs("12.3.5").map((f) => f.id);
-    expect(ids).toEqual(["DEP-NEXT-EOL"]);
+    expect(ids).toEqual(["DEP-CVE-2026-96889", "DEP-NEXT-EOL"]);
   });
 
   it("encodes the manifest path into the finding location", () => {
@@ -137,8 +137,101 @@ describe("checkNextVersionCVEs", () => {
     expect(checkNextVersionCVEs("16.2.5").map((f) => f.id)).not.toContain("DEP-CVE-2026-27978");
   });
 
-  it("16.2.5 is the fully-clean patched next-16 (no null-origin, RSC, or WS-SSRF)", () => {
-    expect(checkNextVersionCVEs("16.2.5")).toEqual([]);
+  it("16.4.1 is the fully-clean patched next-16 (no null-origin, RSC, WS-SSRF, or October-2026 row)", () => {
+    expect(checkNextVersionCVEs("16.4.1")).toEqual([]);
+    // 16.2.5 held this title until #1499; it now draws exactly the three October-2026 rows.
+    expect(checkNextVersionCVEs("16.2.5").map((f) => f.id)).toEqual(["DEP-CVE-2026-96889", "DEP-GHSA-673q-mjm6-r5xr", "DEP-GHSA-p3m5-59mp-jv5r"]);
+  });
+});
+
+// GitLab #1499 — the 2026-10-14 Next.js security release. Boundaries are the repository advisories'
+// own ranges (see NEXT_OCTOBER_2026_ADVISORIES). Each case names the id it expects, so deleting a
+// table entry or narrowing one of its ranges fails the matching row here.
+describe("checkNextVersionCVEs — 2026-10-14 advisories (#1499)", () => {
+  const ADVISORIES = [
+    { id: "DEP-CVE-2026-96889", severity: "Critical", inRange: ["10.0.0", "14.2.35", "15.5.27", "16.0.1", "16.4.0"], outOfRange: ["9.5.5", "15.5.28", "16.4.1", "16.4.2"] },
+    { id: "DEP-GHSA-673q-mjm6-r5xr", severity: "Critical", inRange: ["16.0.0", "16.3.8", "16.4.0"], outOfRange: ["15.5.27", "16.4.1", "16.4.2"] },
+    { id: "DEP-GHSA-p3m5-59mp-jv5r", severity: "High", inRange: ["13.0.0", "15.5.27", "16.0.0", "16.4.0"], outOfRange: ["12.3.7", "15.5.28", "16.4.1"] },
+  ] as const;
+  const tree = (version: string): ResolvedTree => ({ versions: new Map([["next", version]]), source: "pnpm-lock.yaml" });
+
+  for (const advisory of ADVISORIES) {
+    it(`${advisory.id}: an exact DECLARED pin in range is a high-tier finding citing the repository advisory`, () => {
+      for (const version of advisory.inRange) {
+        const finding = checkNextVersionCVEs(version).find((f) => f.id === advisory.id);
+        expect(finding, version).toBeDefined();
+        expect(finding?.severity, version).toBe(advisory.severity);
+        expect(finding?.precisionTier, version).toBe("high");
+        expect(finding?.evidence, version).toContain(`Installed next@${version} falls in the`);
+        expect(finding?.evidence, version).toMatch(/per https:\/\/github\.com\/vercel\/next\.js\/security\/advisories\/GHSA-/);
+      }
+    });
+
+    it(`${advisory.id}: a LOCKFILE-resolved version in range is flagged even under a patched-looking declared range`, () => {
+      for (const version of advisory.inRange) {
+        const finding = checkNextVersionCVEs("^16.4.1", "package.json", tree(version)).find((f) => f.id === advisory.id);
+        expect(finding, version).toBeDefined();
+        expect(finding?.evidence, version).toContain(`Installed next@${version} (resolved from pnpm-lock.yaml)`);
+        expect(finding?.precisionTier, version).toBe("high");
+      }
+    });
+
+    it(`${advisory.id}: fixed and out-of-range versions draw nothing, declared or resolved`, () => {
+      for (const version of advisory.outOfRange) {
+        expect(checkNextVersionCVEs(version).map((f) => f.id), version).not.toContain(advisory.id);
+        expect(checkNextVersionCVEs("^13.0.0", "package.json", tree(version)).map((f) => f.id), version).not.toContain(advisory.id);
+      }
+    });
+  }
+
+  // The vendor range opens at `> 16.0.0`, but 16.0.0 declares the same optional sharp ^0.34.4 as
+  // 16.0.1 and sharp's GHSA-wq5f-xc86-pv6w covers sharp < 0.35.5. Omitting it dropped a Critical RCE.
+  it("DEP-CVE-2026-96889: next@16.0.0 is flagged at REVIEW tier, citing the sharp advisory, declared or resolved", () => {
+    for (const findings of [checkNextVersionCVEs("16.0.0"), checkNextVersionCVEs("^16.4.1", "package.json", tree("16.0.0"))]) {
+      const finding = findings.find((f) => f.id === "DEP-CVE-2026-96889");
+      expect(finding).toBeDefined();
+      expect(finding?.severity).toBe("Critical");
+      expect(finding?.precisionTier).toBe("review");
+      expect(finding?.evidence).toContain("outside the vendor advisory's range, which starts above 16.0.0");
+      expect(finding?.evidence).toContain("same vulnerable optional dependency sharp ^0.34.4 as next@16.0.1");
+      expect(finding?.evidence).toContain("GHSA-wq5f-xc86-pv6w");
+      expect(finding?.fix).toMatch(/^Upgrade next to >= 16\.4\.1 /);
+    }
+    // The beyond-range entry is that one exact version, not a widened range.
+    expect(checkNextVersionCVEs("15.9.9").map((f) => f.id)).not.toContain("DEP-CVE-2026-96889");
+  });
+
+  it("a declared RANGE whose floor is in range is a review-tier conditional, never 'installed'", () => {
+    const findings = checkNextVersionCVEs("^16.3.0");
+    for (const id of ["DEP-CVE-2026-96889", "DEP-GHSA-673q-mjm6-r5xr", "DEP-GHSA-p3m5-59mp-jv5r"]) {
+      const finding = findings.find((f) => f.id === id);
+      expect(finding, id).toBeDefined();
+      expect(finding?.precisionTier, id).toBe("review");
+      expect(finding?.evidence, id).toContain("declares next@^16.3.0, whose range floor 16.3.0");
+      expect(finding?.evidence, id).not.toContain("Installed");
+    }
+    // A declared range whose floor is the fix stays silent: the provenance never invents a hit.
+    expect(checkNextVersionCVEs("^16.4.1")).toEqual([]);
+    expect(checkNextVersionCVEs("~15.5.28")).toEqual([]);
+  });
+
+  // The dependency review queue reads every ">= x.y.z" in `fix` as a fixed boundary of `next`
+  // (dep-review-queue.ts). The sharp workaround version once leaked in as "15.5.28 / 0.35.5".
+  it("names only next's own fixed boundaries in a >= clause of the fix text", () => {
+    for (const version of ["14.2.35", "16.3.0"]) {
+      for (const finding of checkNextVersionCVEs(version).filter((f) => /96889|673q|p3m5/.test(f.id))) {
+        const boundaries = [...finding.fix.matchAll(/>=\s*v?(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+        expect(boundaries, `${finding.id}@${version}`).toEqual([version.startsWith("16.") ? "16.4.1" : "15.5.28"]);
+      }
+    }
+  });
+
+  it("restates every October fix boundary as a staleness claim pinned to its repository advisory", () => {
+    const october = CURATED_CLAIMS.filter((claim) => claim.repoAdvisory);
+    expect(october.map((claim) => `${claim.advisory}@${claim.fixed}`).sort()).toEqual([
+      "GHSA-2464-fhr4-w9xw@15.5.28", "GHSA-2464-fhr4-w9xw@16.4.1", "GHSA-673q-mjm6-r5xr@16.4.1", "GHSA-p3m5-59mp-jv5r@15.5.28", "GHSA-p3m5-59mp-jv5r@16.4.1",
+    ]);
+    for (const claim of october) expect(claim.repoAdvisory).toBe(`https://github.com/vercel/next.js/security/advisories/${claim.advisory}`);
   });
 });
 
@@ -628,7 +721,10 @@ describe("curated + OSV dedup (issue #73)", () => {
       ],
     };
     const merged = [...curated, ...parseOsvFindings(osvResult, represented(curated))];
-    expect(merged).toHaveLength(1);
+    // 14.2.35 also draws the 2026-10-14 curated rows (#1499), which OSV here does not report; the
+    // dedup claim is that the OSV twin of the WS-SSRF row adds NOTHING beyond the curated set.
+    expect(merged).toHaveLength(curated.length);
+    expect(merged.filter((f) => /44578|c4j6/.test(f.id))).toHaveLength(1);
     expect(merged[0]?.id).toBe("DEP-CVE-2026-44578");
     expect(merged[0]?.evidence).toContain("npm:next@14.2.35 from package-lock.json");
     expect(merged[0]?.evidence).toContain("duplicate OSV row is not delivered separately");
@@ -658,7 +754,7 @@ describe("curated + OSV dedup (issue #73)", () => {
     const ids = merged.map((f) => f.id);
     expect(ids).toContain("DEP-CVE-2026-44578");
     expect(ids).toContain("DEP-OSV-GHSA-aaaa-bbbb-cccc-next@14.2.35");
-    expect(merged).toHaveLength(2);
+    expect(merged).toHaveLength(curated.length + 1);
   });
 });
 

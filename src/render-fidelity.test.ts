@@ -40,6 +40,7 @@ import { parseSemgrepFindings, semgrepPinnedRuleExclusionFindings, semgrepUnavai
 import { toSarif } from "./sarif.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./scan/mechanical-dependency-registry.js";
+import { runRegisteredConfigurationDetectors } from "./scan/mechanical-configuration-registry.js";
 import { renderFidelityBreaches, sarifNotAssessedCweBreaches } from "./render-fidelity.js";
 import type { RunContext } from "./audit-runner.js";
 import type { EngagementEnv, ModuleCoverage } from "./audit-coverage.js";
@@ -361,6 +362,38 @@ describe("fresh audit context delivery (#2136)", () => {
 
   it("keeps legacy reports without audit context compatible", () => {
     expect(buildHtml(deliverable())).not.toContain("Audit evidence context");
+  });
+});
+
+// GitLab #1498 — the runtime-interpreter rows, from the committed calibration fixtures through the
+// real configuration registry, the real assembler and the real renderer. The no-pin row is the one
+// most at risk: an Info / N/A disclosure is exactly what the last seam used to reduce to a title.
+describe("runtime interpreter rows reach the rendered report (#1498)", () => {
+  const produce = (fixture: string): Finding[] => {
+    const dir = fileURLToPath(new URL(`../targets/calibration/fixtures/${fixture}`, import.meta.url));
+    const context = new MechanicalScanContext(dir);
+    try {
+      return runRegisteredConfigurationDetectors({ context, scanDir: dir }).findings.filter((finding) => finding.id.startsWith("RUNTIME-"));
+    } finally {
+      context.dispose();
+    }
+  };
+
+  it.each([
+    ["b28-runtime-no-pin", "RUNTIME-VERSION-00", "No PHP or Node.js runtime pin was found"],
+    ["b28-php-vulnerable-pin", "RUNTIME-PHP-CVE", ".php-version pins PHP 8.4.20"],
+    ["b28-node-eol-pin", "RUNTIME-NODE-EOL", ".nvmrc pins Node.js 20.11.1"],
+  ])("%s: %s and its own evidence are in the HTML", (fixture, id, words) => {
+    const rows = produce(fixture);
+    expect(rows.map((row) => row.id)).toEqual([id]);
+    expect(rows[0]!.evidence).toContain(words);
+    const doc = assembleEngagementDocument(RECORDED, ENV, rows, META);
+    expect(doc.findings.map((finding) => finding.id)).toContain(id);
+    const html = buildHtml(doc);
+    expect(html).toContain(esc(rows[0]!.evidence));
+    expect(renderFidelityBreaches(doc, html)).toEqual([]);
+    // Control: the gate goes red when this row's words are dropped from the page.
+    expect(renderFidelityBreaches(doc, html.split(esc(rows[0]!.evidence)).join("Not applicable in context."))).not.toEqual([]);
   });
 });
 

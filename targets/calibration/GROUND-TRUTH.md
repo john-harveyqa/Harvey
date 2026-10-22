@@ -280,7 +280,7 @@ name, so slopsquat stays silent while `checkNonRegistryDependencies` fires).
 | P-NEXT-CVE-CACHE | `package-lock.json` (`next@14.2.35`) | OSV-Scanner — May-2026 cache-poisoning advisories (e.g. GHSA-wfc6-r584-vfw7); `parseOsvFindings` tiers every non-curated hit review | review |
 | P-TYPOSQUAT | `package.json` (`expres`) | `checkTyposquat` — Levenshtein-1 from `express` (offline corpus match) | review |
 | P-NONREGISTRY-DEP | `package.json` (`left-pad@git+https…`) | `checkNonRegistryDependencies` (new) — git/url/file dependency source | review |
-| P-NEXT-EOL | `fixtures/legacy-app/package.json` (`next@12.3.5`) | `checkNextVersionCVEs` — EOL major (< 14.x); 12.3.5 sits at/above every curated fix for its major, so EOL is the sole finding | review |
+| P-NEXT-EOL | `fixtures/legacy-app/package.json` (`next@12.3.5`) | `checkNextVersionCVEs` — EOL major (< 14.x); 12.3.5 sits at/above every curated middleware/RSC/WS-SSRF fix for its major. Since GitLab #1499 it also draws DEP-CVE-2026-96889 (range opens at 10.0.0), which carries no `end-of-life` text | review |
 | P-REACT-DOM-CVE | `fixtures/legacy-app/package.json` (`react-dom@16.4.0`) | `checkKnownDependencyCVEs` (new) — CVE-2018-6341 range (>=16.0.0 <16.4.2); approximate range (backported patches inside it) → review | review |
 | P-DEP-CVE-CRITICAL | `fixtures/legacy-app/package.json` (`minimist@1.2.5`) | `checkKnownDependencyCVEs` (new) — CVE-2021-44906 (< 1.2.6, CVSS 9.8); crisp single-boundary range → the curated critical-CVE promotion path OSV lacked | high |
 | P-MISSING-LOCKFILE | `fixtures/legacy-app` (no lockfile) | `checkLockfilePresence` — standalone project root shipping no lockfile | high |
@@ -451,7 +451,7 @@ pnpm/yarn target instead of silently reporting zero.
 | N-IOC-TRANSITIVE-CLEAN | `package-lock.json` (`crypto-browserify@3.12.1`) | An ordinary transitive dependency sitting beside the `crossenv` plant, on no malware feed and not edit-distance 1 from any popular package — the FP a "the transitive tree is unreviewed, flag it" rule throws once #1231 widened `checkKnownIoc`/`checkTyposquat` from ~11 manifest names to the whole resolved tree. Doubles as the typosquat boundary for that widening. |
 | N-DEP-PINNED | `package.json` (`lodash@4.17.11`) | Exact-pinned, registry-sourced — never appears in the SUP-UNPINNED or SUP-NON-REGISTRY evidence. The pinned-dep FP a naive "any dependency is unpinned" rule throws. Doubles as the registry-source negative for `P-NONREGISTRY-DEP`. Its OSV CVE finding lives at the lockfile location (not `package.json`), so it can't be mis-attributed here. |
 | N-SLOPSQUAT-REAL | `package.json` (`@supabase/supabase-js`) | A real, popular, scoped package (exact-match in the typosquat popular set; a 200 from the slopsquat registry HEAD) — the FP a name-shape heuristic throws on a legitimate scoped dep. Draws no slopsquat/typosquat finding. |
-| N-NEXT-SUPPORTED | `fixtures/supported-app/package.json` (`next@15.5.16`) | A current, fully-patched Next version — `checkNextVersionCVEs` draws nothing (no EOL, no 29927/RSC/WS-SSRF). The supported-version half of the EOL pair, resolved by living in its own fixture root. |
+| N-NEXT-SUPPORTED | `fixtures/supported-app/package.json` (`next@15.5.28`) | A current, fully-patched Next version — `checkNextVersionCVEs` draws nothing (no EOL, no 29927/RSC/WS-SSRF, no 2026-10-14 row). Pinned 15.5.16 until GitLab #1499 put that version inside two new ranges. Companion negative `N-NEXT-OCT2026-15X-PATCHED` (same manifest, keys `96889`/`p3m5`) asserts 15.5.28, the first fixed 15.x release, draws neither October-2026 row. The supported-version half of the EOL pair, resolved by living in its own fixture root. |
 | N-INSTALL-SCRIPT-DEP-CLEAN | `package-lock.json` (`crypto-browserify@3.12.1`) | Sits equally transitively as the `fsevents` plant and carries no `hasInstallScript` field — the FP a "the resolved tree is unreviewed, flag it" rule would throw. `checkDependencyInstallScripts`'s evidence names only packages whose lockfile entry sets the flag, so it never appears. |
 | N-POSTINSTALL-KNOWN | `fixtures/supported-app/package.json` (`esbuild@0.21.5`) | A hugely-popular package that famously runs a postinstall to fetch its native binary — exactly the trait a "has install scripts = suspicious" heuristic false-positives on. `checkKnownIoc` keys on the curated malware-name feed, not install-script presence, so esbuild clears. |
 
@@ -924,12 +924,16 @@ declared as DATA ONLY and never installed.
 | P-COOKIE-PKG-CVE | `fixtures/b10-vuln-deps/package.json` (`cookie@0.5.0`) | `checkKnownDependencyCVEs` — CVE-2024-47764 (<0.7.0, out-of-bounds chars → field injection) | high |
 | P-WS-REDOS-CVE | `fixtures/b10-vuln-deps/package.json` (`ws@7.4.5`) | `checkKnownDependencyCVEs` — CVE-2021-32640 (7.x line <7.4.6, `Sec-WebSocket-Protocol` ReDoS, GHSA-6fc8-4gx4-v693). Matched by CVE id (not `ws`, a substring of the co-firing next WS-SSRF finding) | high |
 | P-SHARP-LIBWEBP-CVE | `fixtures/b10-vuln-deps/package.json` (`sharp@0.31.3`) | `checkKnownDependencyCVEs` — CVE-2023-4863 (<0.32.6, bundled libwebp <1.3.2 heap overflow, GHSA-54xq-cgqr-rpm3) | high |
+| P-NEXT-CVE-IMAGE-SVG-RCE | `fixtures/b10-vuln-deps/package.json` (`next@16.0.5`) | `checkNextVersionCVEs` — CVE-2026-96889 Image Optimization API RCE via SVG (16.x range `> 16.0.0 <= 16.4.0`, fixed 16.4.1; GHSA-2464-fhr4-w9xw repository advisory, CVSS v4 9.5). next@16.0.0, which the vendor range omits, is flagged at review tier: it declares the same optional `sharp ^0.34.4` as 16.0.1, and sharp's GHSA-wq5f-xc86-pv6w covers sharp `< 0.35.5` (unit-tested in `src/scan/dependencies.test.ts`; no fixture pins 16.0.0). GitLab #1499 | high |
+| P-NEXT-CVE-USE-CACHE-RCE | `fixtures/b10-vuln-deps/package.json` (`next@16.0.5`) | `checkNextVersionCVEs` — GHSA-673q-mjm6-r5xr `use cache` typed-array RCE (`>= 16.0.0 <= 16.4.0`, fixed 16.4.1, CVSS v4 9.5). GitLab #1499 | high |
+| P-NEXT-CVE-SERVER-ACTIONS-DOS | `fixtures/b10-vuln-deps/package.json` (`next@16.0.5`) | `checkNextVersionCVEs` — GHSA-p3m5-59mp-jv5r Server Actions CPU DoS (16.x range `>= 16.0.0 <= 16.4.0`, fixed 16.4.1, CVSS v4 8.2). GitLab #1499 | high |
 
 ### B10 negatives — patched-version pins (must NOT be flagged in the free count)
 
 | id | location | why benign / suppression |
 |---|---|---|
-| N-NEXT-NULLORIGIN-PATCHED | `fixtures/b10-patched-deps/package.json` (`next@16.2.5`) | Above the CVE-2026-27978 null-origin fix (16.1.7) AND the overlapping WS-SSRF range (<16.2.5), so `checkNextVersionCVEs` draws nothing — the truly-clean patched next-16. A bare 16.1.7 would still carry a WS-SSRF high, so 16.2.5 is the correct clean negative for the whole next-16 CVE set. |
+| N-NEXT-NULLORIGIN-PATCHED | `fixtures/b10-patched-deps/package.json` (`next@16.4.1`) | Above the CVE-2026-27978 null-origin fix (16.1.7), the overlapping WS-SSRF range (<16.2.5) and the 2026-10-14 advisories (fixed 16.4.1), so `checkNextVersionCVEs` draws nothing — the truly-clean patched next-16. Pinned 16.2.5 until GitLab #1499 put that version inside three new ranges. |
+| N-NEXT-OCT2026-PATCHED | `fixtures/b10-patched-deps/package.json` (`next@16.4.1`) | GitLab #1499: the first fixed 16.x release for CVE-2026-96889, GHSA-673q-mjm6-r5xr and GHSA-p3m5-59mp-jv5r. Guards an off-by-one on the advisories' inclusive `<= 16.4.0` bound. |
 | N-NEXT-RSC-14X-UNAFFECTED | `fixtures/b10-next14-rsc/package.json` (`next@14.2.35`) | **The #212 regression guard.** GHSA-9qr9-h5gf-34mp's ranges open at `14.3.0-canary.77`, so no RELEASED 14.x is affected by the RSC RCE. This shipped inverted — as base-batch positive `P-NEXT-CVE-RSC` at `high`, against a fabricated `14.2.35` fix — so every `next@14.2.x` target took a Critical FP. Needs its own fixture root: the root target's `next@^14.2.5` shares the bare location `next` with the B10 manifests' genuine RSC findings, which a substring match can't separate. 14.2.35 still (correctly) draws the WS-SSRF high; the `55182` keyword isolates the retired class. |
 | N-JSONWEBTOKEN-PATCHED | `…/package.json` (`jsonwebtoken@9.0.2`) | At/above the 9.0.0 fix — outside the CVE-2022-23540 range. |
 | N-NEXTAUTH-PATCHED | `…/package.json` (`next-auth@4.24.12`) | At/above both fixes (4.20.1 OAuth-CSRF, 4.24.12 email) — clears both classes with one patched pin. |
@@ -2822,3 +2826,38 @@ The answer key here is the database, not our reading of the SQL. After `supabase
 
 The positive is a true positive confirmed by exploitation with only the publishable key, and the
 negative is a true negative under the identical request.
+
+## Batch B28 (GitLab #1498) — runtime interpreter version
+
+OSV-Scanner reads lockfiles, and no lockfile records the PHP or Node.js interpreter version, so an
+interpreter-level CVE (PHP2Shell, CVE-2026-109618/109619; the Node.js October 2026 security release)
+was invisible. `checkRuntimeVersions` (`src/scan/runtime-version.ts`, configuration producer
+`runtime-interpreter-version`) reads runtime pins and compares them to a dated, curated table
+(`RUNTIME_TABLE_AS_OF`, gated to at most 60 days old by `src/scan/runtime-version.test.ts`). An exact
+pin "pins" a version (high); a range, partial version or floating image tag only "allows" one
+(review). A repo with no PHP/Node.js pin gets `RUNTIME-VERSION-00`, never silence.
+
+Each pin fixture root holds one inert pin file and nothing else.
+
+| id | location | detection | tier |
+|---|---|---|---|
+| P-RUNTIME-PHP-VULN-PIN | `.php-version` — fires only in `fixtures/b28-php-vulnerable-pin/` (`8.4.20`) | `RUNTIME-PHP-CVE` — below 8.4.27, the 8.4 fix for CVE-2026-109618/109619 (PHP CNA, CVSS v4 9.2) | high |
+| P-RUNTIME-NODE-EOL-PIN | `.nvmrc` — fires only in `fixtures/b28-node-eol-pin/` (`20.11.1`) | `RUNTIME-NODE-EOL` — Node.js 20 ended 2026-04-30; no fix in the 2026-10-21 release | high |
+| P-RUNTIME-UNRESOLVED-PIN | `(repo-wide)`, evidence names `fixtures/b28-runtime-unresolved-pin/.nvmrc` (`lts/*`) | `RUNTIME-VERSION-00` — a moving alias is found-but-unassessed, not "no pin" | high (coverage fact) |
+
+| id | location | why benign |
+|---|---|---|
+| N-RUNTIME-PHP-PATCHED-PIN | `fixtures/b28-php-patched-pin/.php-version` (`8.4.27`) | The fixed 8.4 release: no CVE row, no EOL row. |
+| N-RUNTIME-NODE-SUPPORTED-PIN | `fixtures/b28-node-supported-pin/.nvmrc` (`24.22.1`) | The fixed 24.x LTS release: no CVE row, no EOL row. |
+
+The positives use the pin FILE NAME as their location (`.php-version`, `.nvmrc`) because the
+benign-twin half (`src/scan/calibration/runtime-pairings.ts`) executes each fixture root alone through
+the real configuration registry, where locations are root-relative, and the same entry must score
+both runs. Executed twins: vulnerable PHP pin against the patched PHP root; EOL Node.js pin and the
+unresolved `lts/*` pin against the supported Node.js root. Each negative needs a completed receipt with
+a nonzero examination.
+
+`fixtures/b28-runtime-no-pin/` pins nothing. It cannot be scored by the root scan, which always sees
+the other fixtures' pins, so `src/scan/runtime-version.test.ts` and `src/render-fidelity.test.ts` run
+the producer on that root alone and assert `RUNTIME-VERSION-00` ("No PHP or Node.js runtime pin was
+found") reaches the rendered HTML.

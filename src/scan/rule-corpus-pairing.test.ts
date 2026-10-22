@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { observeDependencyCorpusPairs } from "./calibration/dependency-pairings.js";
+import { observeRuntimeCorpusPairs } from "./calibration/runtime-pairings.js";
 import { selectFreeFindings, selectGradedFindings } from "../quick-scan.js";
 
 const provider = vi.hoisted(() => ({ mode: "complete" as "complete" | "missing-source" | "missing-package" | "empty-packages" }));
@@ -147,10 +148,12 @@ describe("#1414 free-count coverage of the pairing gate, and the per-rule gate p
 describe("#1676 outside-engine pairing, and the twin ratchet", () => {
   const targetDir = fileURLToPath(new URL("../../targets/calibration/", import.meta.url));
   let executedPairs: Awaited<ReturnType<typeof observeDependencyCorpusPairs>>;
+  let runtimePairs: ReturnType<typeof observeRuntimeCorpusPairs>;
   beforeAll(async () => {
     executedPairs = await observeDependencyCorpusPairs(targetDir);
+    runtimePairs = observeRuntimeCorpusPairs(targetDir);
   });
-  const outside = (): ReturnType<typeof pairUnits> => pairUnits(freeCountOutsideUnits(), committedScanFindings(), CORPUS, executedPairs);
+  const outside = (): ReturnType<typeof pairUnits> => pairUnits(freeCountOutsideUnits(), committedScanFindings(), CORPUS, [...executedPairs, ...runtimePairs]);
 
   it("proves dependency disclosure and missing-lockfile presence against executed existing roots", () => {
     const rows = outside();
@@ -175,10 +178,23 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
     expect(selectGradedFindings([disclosure])).toEqual([]);
   });
 
+  // GitLab #1498: the runtime producer's three taxonomies twin against executed fixture roots too.
+  it("proves the runtime-interpreter units against executed positive and benign roots", () => {
+    const rows = outside();
+    expect(runtimePairs.map((pair) => pair.unit).sort()).toEqual(["Coverage — runtime interpreter version not assessed", "EOL runtime interpreter", "Known-vulnerable runtime interpreter"]);
+    for (const pair of runtimePairs) {
+      expect(freeCountOutsideUnits().some((unit) => unit.id === pair.unit), pair.unit).toBe(true);
+      expect(rows.find((row) => row.rule === pair.unit)?.twin?.fixture, pair.unit).toBe(pair.negative.fixture);
+      expect(pair.positive.receipt).toMatchObject({ detector: "runtime-interpreter-version", status: "ran" });
+      expect(pair.negative.receipt).toMatchObject({ detector: "runtime-interpreter-version", status: "ran", findings: 0 });
+      expect(pair.negative.receipt.unitsExamined).toBeGreaterThan(0);
+    }
+  });
+
   it("rejects a vanished production positive, a false fire on the benign root, and an unexamined negative", () => {
     const findings = committedScanFindings();
     const units = freeCountOutsideUnits(findings);
-    for (const original of executedPairs) {
+    for (const original of [...executedPairs, ...runtimePairs]) {
       const omitted = structuredClone(original);
       omitted.positive.findings = omitted.positive.findings.filter((finding) => finding.taxonomy !== omitted.unit);
       omitted.positive.receipt.findings = omitted.positive.findings.length;

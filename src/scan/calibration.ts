@@ -42,6 +42,7 @@ import { b24ConnectedPostgrestRealtimeEntries } from "./calibration/b24-connecte
 import { b25DepProvenanceEntries } from "./calibration/b25-dep-provenance.entries.js";
 import { b26ClientTrustedValueEntries } from "./calibration/b26-client-trusted-value.entries.js";
 import { b27HeaderTrustEntries } from "./calibration/b27-header-trust.entries.js";
+import { b28RuntimeVersionEntries } from "./calibration/b28-runtime-version.entries.js";
 import { knownPublicCredsEntries } from "./calibration/known-public-creds.entries.js";
 import { owaspMultiTenantEntries } from "./calibration/owasp-multitenant.entries.js";
 import { owaspNodejsEntries } from "./calibration/owasp-nodejs.entries.js";
@@ -102,6 +103,7 @@ export const CORPUS: CorpusEntry[] = [
   ...b25DepProvenanceEntries,
   ...b26ClientTrustedValueEntries,
   ...b27HeaderTrustEntries,
+  ...b28RuntimeVersionEntries,
   ...knownPublicCredsEntries,
   ...owaspMultiTenantEntries,
   ...owaspNodejsEntries,
