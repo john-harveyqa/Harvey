@@ -39,7 +39,6 @@ failed assertion is evidence of a defect": both misclassify. Classify before
 you investigate, because the obvious response to a load timeout — go hunting
 in the code under test — is wasted work when the machine was simply busy.
 
-
 This host runs the GitLab runners, local `pnpm verify` runs, and concurrent
 sessions across repositories, all on 10 cores. MEASURED 2026-10-17:
 `secret-spawn-guard.test.ts` timed out at 30000ms under load **29.98** while
@@ -53,7 +52,6 @@ in 50.79s isolated. CI passed every one of those commits.
 `@harvieux/verify-guard` (ci-infrastructure#2), which prints the
 load every run started, peaked and ended at, as a multiple of cores. Read
 that line first:
-
 
 - **below 1.0 per core** — the machine was quiet. A timeout here is a real
   finding; treat it as you would any other failure.

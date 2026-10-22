@@ -39,7 +39,7 @@ const baselineFor = (path: string, content: string, entryId = "DD-0001"): Baseli
   [path]: { sha: sha256(content), entryId, at: "2026-10-17" },
 });
 
-const appliedEntry = (id = "DD-0001"): DoctrineEntry => approved({ id, status: "applied", appliedHash: "x", appliedAt: "2026-10-17" });
+const appliedEntry = (id = "DD-0001", appliedHash = sha256("# doctrine\n")): DoctrineEntry => approved({ id, status: "applied", appliedHash, appliedAt: "2026-10-17" });
 
 /** The OTHER sentence: the delegation ban, which names a wider set than the gate. */
 const soleWriterPaths = (claudeMd: string): string[] => {
@@ -120,6 +120,21 @@ describe("the gate", () => {
     expect(violations.map((v) => v.kind)).toEqual(["orphan-baseline"]);
   });
 
+  // The 2026-10-21 hole: a hand-edited row kept its entryId and only had its sha swapped to match edited
+  // content, and the gate passed because it never compared the sha with what the entry recorded.
+  it("fails when the baseline sha is not the hash the cited entry recorded", () => {
+    const edited = [{ path: "CLAUDE.md", content: "# doctrine\nsnuck in\n" }];
+    const violations = auditSupervised(edited, baselineFor("CLAUDE.md", "# doctrine\nsnuck in\n"), [appliedEntry()], undefined);
+    expect(violations.map((v) => v.kind)).toEqual(["orphan-baseline"]);
+    expect(violations[0]?.detail).toContain("appliedHash");
+  });
+
+  it("fails when the cited entry records no appliedHash at all", () => {
+    const entry = { ...appliedEntry(), appliedHash: undefined };
+    const violations = auditSupervised(files, baselineFor("CLAUDE.md", "# doctrine\n"), [entry], undefined);
+    expect(violations[0]?.detail).toContain("(none)");
+  });
+
   it("fails when the baseline cites an entry that was never applied", () => {
     const violations = auditSupervised(files, baselineFor("CLAUDE.md", "# doctrine\n"), [approved()], undefined);
     expect(violations.map((v) => v.kind)).toEqual(["orphan-baseline"]);
@@ -161,6 +176,18 @@ describe("approval pins exact wording (operator ruling 2026-10-17)", () => {
 
   it("refuses an anchor that matches more than once", () => {
     expect(applyRefusal(approved(), "four required checks and four required checks")).toMatch(/more than once/);
+  });
+
+  // #1433: the anchor excludes its own trailing newline, so a block ending in one used to add a blank line per apply.
+  it("adds no blank line when the recommended block ends in a newline", () => {
+    const doc = "intro\n\nOLD\n\nouter\n";
+    expect(applyToContent(approved({ anchor: "OLD", recommended: "NEW\n" }), doc)).toBe("intro\n\nNEW\n\nouter\n");
+    expect(applyToContent(approved({ anchor: "OLD", recommended: "NEW" }), doc)).toBe("intro\n\nNEW\n\nouter\n");
+    expect(applyToContent(approved({ anchor: "OLD", recommended: "A\n\nB\n" }), doc)).toBe("intro\n\nA\n\nB\n\nouter\n");
+  });
+
+  it("keeps replacement patterns in the wording literal", () => {
+    expect(applyToContent(approved({ anchor: "OLD", recommended: "x $& y" }), "a OLD b")).toBe("a x $& y b");
   });
 
   it("appends when the entry carries no anchor", () => {
