@@ -25,7 +25,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import type { ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import type { SemgrepPackReceipt } from "../corpus-mechanical-readiness.js";
-import { registryReplayFromFlags, rerunDetector } from "./detector-rerun.js";
+import { ProducerReplay, registryReplayFromFlags, rerunDetector } from "./detector-rerun.js";
 import { detectorHalfClean } from "./verify.js";
 
 // #1365: a test may script semgrep's stdout per invocation (keyed on its argv) to drive the replay's
@@ -245,5 +245,54 @@ describe("registryReplayFromFlags turns every unusable binding into a stated rea
   it("refuses a snapshot directory that cannot be admitted", () => {
     const missing = join(tmpdir(), "harvey-no-such-registry-snapshot");
     expect(registryReplayFromFlags(missing, "a".repeat(64), "/baseline")).toEqual({ unavailable: expect.stringContaining("could not be admitted") });
+  });
+});
+
+// A producer replay that throws is the one path where "no finding came back" is a lie: nothing ran.
+// The catch must turn the throw into an unverifiable row naming the producer and the error, never a
+// clean one (and never let the exception escape and abort the whole gate run).
+describe("rerunDetector — a producer replay that throws is unverifiable, never clean", () => {
+  class ExplodingReplay extends ProducerReplay {
+    override run(): never {
+      throw new Error("parser exploded");
+    }
+  }
+  const emptyCatch = (): Finding => ({
+    id: "M5EXC-01", title: "Empty catch", severity: "Low", confidence: "Confirmed", category: "Maintainability",
+    taxonomy: "M5 — Empty catch", location: "src/a.ts:3", status: "Open", evidence: "empty catch", impact: "swallowed", fix: "handle it", value: 3, ease: 5, safety: 5,
+  });
+
+  it("returns a notRun naming the producer, the target and the error", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-replay-throws-"));
+    try {
+      writeFileSync(join(dir, "a.ts"), "export const a = 1;\n");
+      const run = await rerunDetector(emptyCatch(), dir, undefined, { replay: new ExplodingReplay(dir) });
+      expect(run.notRun).toContain("producer m5-exception-flow could not be re-run");
+      expect(run.notRun).toContain("parser exploded");
+      expect(run.notRun).not.toContain("no detector re-run resolver"); // one sentence, not two contradictory ones
+      expect(run.fired).toBe(false);
+      expect(detectorHalfClean(run)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("rerunDetector — a withheld disclosure row states one coherent reason", () => {
+  it("names the producer that withholds it and does not also claim there is no resolver", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-withheld-"));
+    try {
+      const f: Finding = {
+        id: "COV-1", title: "Source coverage", severity: "Info", confidence: "N/A", category: "Coverage",
+        taxonomy: "Coverage — some external tool finding", location: "(repo-wide)", status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 1, safety: 5,
+      };
+      const run = await rerunDetector(f, dir);
+      expect(run.notRun).toContain("producer path-scope-disclosure");
+      expect(run.notRun).toContain("the ticket stays open until a re-audit");
+      expect(run.notRun).not.toContain("no detector re-run resolver");
+      expect(detectorHalfClean(run)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

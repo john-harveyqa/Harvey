@@ -6,8 +6,9 @@
 //   resolved     — the detector that produced the finding no longer fires at its location.
 //   persistent   — it still fires. The ticket stays open; nothing is written back.
 //   regressed    — a prior gate run verified it resolved and it fires again (reintroduced).
-//   unverifiable — the detector could not be re-run (no resolver for its taxonomy, engine
-//                  unavailable). NEVER treated as resolved: an unrun detector is not a clean
+//   unverifiable — the detector could not be re-run (no resolver owns its taxonomy, its producer
+//                  is one fix-verify does not re-run, engine unavailable). NEVER treated as
+//                  resolved: an unrun detector is not a clean
 //                  detector (src/fix/verify.ts computeGreen), and a ticket is never closed on
 //                  faith — the row is disclosed with its reason instead (coverage doctrine:
 //                  silent omission is worse than a wrong status).
@@ -24,7 +25,7 @@ import type { SourceInput } from "../detectors/common.js";
 import { loadSources } from "../detectors/load-sources.js";
 import { findingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
 import { findingMarker } from "../trackers/findings-to-tickets.js";
-import { rerunDetector, type RegistryReplay } from "./detector-rerun.js";
+import { ProducerReplay, rerunDetector, type RegistryReplay } from "./detector-rerun.js";
 import type { DetectorRun, RegistryReplayReceipt } from "./verify.js";
 
 export type GateStatus = "resolved" | "persistent" | "regressed" | "unverifiable";
@@ -75,7 +76,9 @@ function targetCommit(targetDir: string): string {
 
 export async function runGate(findings: Finding[], targetDir: string, opts: GateOptions = {}): Promise<GateReport> {
   const engagement = opts.engagement ?? "harvey";
-  const rerun = opts.rerun ?? ((f: Finding, dir: string, s?: SourceInput[]) => rerunDetector(f, dir, s, { registry: opts.registry }));
+  // #1482: registry producers are replayed over one shared scan context for the whole run.
+  const replay = new ProducerReplay(targetDir);
+  const rerun = opts.rerun ?? ((f: Finding, dir: string, s?: SourceInput[]) => rerunDetector(f, dir, s, { registry: opts.registry, replay }));
   const sources = opts.sources ?? loadSources(targetDir);
   const priorByIdentity = new Map<string, GateStatus>();
   for (const r of opts.prior?.results ?? []) priorByIdentity.set(r.identity, r.status);
@@ -108,6 +111,7 @@ export async function runGate(findings: Finding[], targetDir: string, opts: Gate
       ...(previousStatus !== undefined ? { previousStatus } : {}),
     });
   }
+  replay.dispose();
 
   return {
     engagement,

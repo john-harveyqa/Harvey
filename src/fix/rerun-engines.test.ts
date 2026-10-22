@@ -1,0 +1,161 @@
+// #1482: ownership is the guard against scoring an unrun detector as clean. Every assertion here
+// pins one direction of "an engine may only speak for taxonomies it can emit":
+//   • declared taxonomies == the taxonomy literals in the engine's implementation file (both ways),
+//   • everything an engine emits over the calibration target is declared (catches dynamic taxonomies
+//     the literal scan does not see),
+//   • every taxonomy of the discovery-backed producer registry resolves to a replayed producer or a
+//     named withheld reason — never to "unowned" and never to the wrong producer.
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
+import { MechanicalScanContext } from "../scan/mechanical-context.js";
+import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
+import { AST_ENGINES, globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner } from "./rerun-engines.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+// Every `M<n> — …` string in a `taxonomy:` expression (a ternary names two). `${…}` becomes `*`.
+function taxonomyLiterals(file: string): string[] {
+  const text = readFileSync(join(REPO_ROOT, file), "utf8");
+  const out = new Set<string>();
+  for (const line of text.matchAll(/taxonomy:\s*([^\n]*)/g)) {
+    for (const lit of line[1]!.matchAll(/["`](M\d+ — [^"`]*)["`]/g)) out.add(lit[1]!.replace(/\$\{[^}]*\}/g, "*"));
+  }
+  return [...out];
+}
+
+const modulesOf = (taxonomies: readonly string[]): Set<string> => new Set(taxonomies.map((t) => /^(M\d+) — /.exec(t)?.[1] ?? ""));
+
+describe("AST engine taxonomy ownership (#1482)", () => {
+  for (const engine of AST_ENGINES) {
+    it(`${engine.id}: every taxonomy literal in ${engine.implementation.file} is declared`, () => {
+      const owned = modulesOf(engine.taxonomies);
+      const undeclared = taxonomyLiterals(engine.implementation.file)
+        .filter((t) => owned.has(/^(M\d+) — /.exec(t)![1]!))
+        .filter((t) => !engine.taxonomies.some((p) => globMatch(p, t)));
+      expect(undeclared).toEqual([]);
+    });
+
+    it(`${engine.id}: every declared literal taxonomy still exists in ${engine.implementation.file}`, () => {
+      const text = readFileSync(join(REPO_ROOT, engine.implementation.file), "utf8");
+      const stale = engine.taxonomies.filter((p) => !p.includes("*") && !text.includes(p));
+      expect(stale).toEqual([]);
+    });
+
+    it(`${engine.id}: every declared disclosure is also a declared taxonomy`, () => {
+      expect(engine.disclosures.filter((d) => !engine.taxonomies.includes(d))).toEqual([]);
+    });
+
+    it(`${engine.id}: the exported function the table names is the one that exists`, () => {
+      const text = readFileSync(join(REPO_ROOT, engine.implementation.file), "utf8");
+      expect(text).toMatch(new RegExp(`export (?:async )?function ${engine.implementation.exportName}\\b`));
+    });
+  }
+
+  it("everything the engines emit over the calibration target is owned by the engine that emitted it", () => {
+    const target = join(REPO_ROOT, "targets/calibration");
+    const sources = loadSources(target).filter((f) => !NON_PRODUCT.test(f.path));
+    for (const engine of AST_ENGINES) {
+      const emitted = [...new Set(engine.run(sources, target).map((f) => f.taxonomy))];
+      const owned = modulesOf(engine.taxonomies);
+      const foreign = emitted
+        .filter((t) => owned.has(/^(M\d+) — /.exec(t)?.[1] ?? ""))
+        .filter((t) => !engine.taxonomies.some((p) => globMatch(p, t)));
+      expect(foreign, engine.id).toEqual([]);
+    }
+  });
+
+  it("a taxonomy the engines cannot emit is unowned even when it shares their module prefix", () => {
+    // The pre-#1482 resolver claimed every `M5 —` taxonomy for the slop detector.
+    expect(rerunOwner({ taxonomy: "M5 — Type escape (`as any`)", category: "Maintainability" }).kind).toBe("producer");
+    expect(rerunOwner({ taxonomy: "M5 — A taxonomy no producer emits", category: "Maintainability" }).kind).toBe("unowned");
+    expect(rerunOwner({ taxonomy: "M7 — Prisma query inside a loop", category: "Performance" }).kind).toBe("unowned");
+    expect(rerunOwner({ taxonomy: "M9 — Something only an adapter emits", category: "Performance" }).kind).toBe("unowned");
+  });
+
+  it("M9 scope and not-assessed rows are withheld, never replayed", () => {
+    for (const taxonomy of ["M9 — Cross-user cache bleed — not assessed", "M9 — Data-fetching waterfall — scope", "M9 — Not applicable (non-Next SPA)"]) {
+      expect(rerunOwner({ taxonomy, category: "Performance" }).kind, taxonomy).toBe("withheld");
+    }
+    expect(rerunOwner({ taxonomy: "M9 — Cross-user cache bleed", category: "Security" }).kind).toBe("engine");
+  });
+});
+
+describe("mechanical producer registry ownership (#1482)", () => {
+  const sample = (pattern: string): string => pattern.replace(/\*/g, "x");
+
+  it("every taxonomy a registered producer can emit resolves to that producer or a named withheld reason", () => {
+    for (const definition of MECHANICAL_DETECTORS) {
+      for (const pattern of definition.taxonomies) {
+        const owner = rerunOwner({ taxonomy: sample(pattern), category: "Maintainability" });
+        expect(owner.kind, `${definition.id}: ${pattern}`).not.toBe("unowned");
+        if (owner.kind === "producer") expect(owner.producer.id, `${definition.id}: ${pattern}`).toBe(definition.id);
+      }
+    }
+  });
+
+  it("only M5, M6 and M8 producers are replayed; every M1 producer is withheld with its name", () => {
+    for (const definition of MECHANICAL_DETECTORS) {
+      for (const pattern of definition.taxonomies) {
+        const owner = rerunOwner({ taxonomy: sample(pattern), category: "Maintainability" });
+        if (owner.kind === "producer") expect(["M5", "M6", "M8"], definition.id).toContain(definition.module);
+        if (definition.module === "M1" && owner.kind === "withheld") expect(owner.producer).toContain(definition.id);
+      }
+    }
+  });
+
+  it("coverage rows are withheld whichever producer emits them", () => {
+    const owner = rerunOwner({ taxonomy: "M5 — Source coverage partial: python", category: "Coverage" });
+    expect(owner).toMatchObject({ kind: "withheld" });
+    if (owner.kind === "withheld") expect(owner.producer).toContain("m5-polyglot-quality");
+  });
+});
+
+// Withholding must not depend on a row carrying `category: "Coverage"`: the producer declares which of
+// its taxonomies are disclosure rows, and the table is held to the producers' own taxonomy lists.
+describe("producer disclosure taxonomies are declared, not inferred from the category (#1482)", () => {
+  const sample = (pattern: string): string => pattern.replace(/\*/g, "x");
+  const byId = new Map(MECHANICAL_DETECTORS.map((d) => [d.id, d]));
+
+  it("every declared disclosure names a registered producer and one of its own taxonomies", () => {
+    for (const [id, patterns] of Object.entries(PRODUCER_DISCLOSURE_TAXONOMIES)) {
+      const producer = byId.get(id);
+      expect(producer, id).toBeDefined();
+      for (const pattern of patterns) expect(producer!.taxonomies, `${id}: ${pattern}`).toContain(pattern);
+    }
+    for (const id of Object.keys(PRODUCER_UNEXAMINED)) expect(byId.has(id), `unexamined hook for unregistered producer ${id}`).toBe(true);
+  });
+
+  it("a declared disclosure is withheld even when its row claims an ordinary defect category", () => {
+    const declared = Object.entries(PRODUCER_DISCLOSURE_TAXONOMIES).flatMap(([id, patterns]) => patterns.map((p) => [id, p] as const));
+    expect(declared.length).toBeGreaterThan(0);
+    for (const [id, pattern] of declared) {
+      const owner = rerunOwner({ taxonomy: sample(pattern), category: "Maintainability" });
+      expect(owner.kind, pattern).toBe("withheld");
+      if (owner.kind === "withheld") expect(owner.producer, pattern).toContain(id);
+    }
+  });
+
+  it("a replayed producer taxonomy that reads as a disclosure is declared one (a new scope row forces a decision here)", () => {
+    const disclosureShaped = /coverage|not[- ]assessed|bounded|scope/i;
+    for (const definition of MECHANICAL_DETECTORS) {
+      if (definition.populationClass === "disclosure-only" || !["M5", "M6", "M8"].includes(definition.module)) continue;
+      for (const pattern of definition.taxonomies.filter((t) => disclosureShaped.test(t))) {
+        expect(PRODUCER_DISCLOSURE_TAXONOMIES[definition.id] ?? [], `${definition.id}: ${pattern}`).toContain(pattern);
+      }
+    }
+  });
+
+  it("every Coverage row the real registry emits over the calibration target is withheld by declaration alone", () => {
+    const context = new MechanicalScanContext(join(REPO_ROOT, "targets/calibration"));
+    try {
+      const rows = runRegisteredMechanicalDetectors(context).findings.filter((f) => f.category === "Coverage" && /^M[568] — /.test(f.taxonomy));
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(rerunOwner({ taxonomy: row.taxonomy, category: "Maintainability" }).kind, `${row.id} ${row.taxonomy}`).toBe("withheld");
+    } finally {
+      context.dispose();
+    }
+  });
+});

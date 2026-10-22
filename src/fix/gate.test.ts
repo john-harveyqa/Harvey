@@ -68,7 +68,7 @@ describe("runGate — a fix is not closed until the re-audit stops detecting it"
     // Not an AST-engine prefix, not a harvey-* rule id, and not shaped like a registry-pack check_id
     // (src/fix/detector-rerun.ts's REGISTRY_RULE_SHAPE) — no resolver exists for this taxonomy at all.
     const dir = scratch(PLANTED, planted);
-    const f = finding({ taxonomy: "Coverage — some external tool finding", location: "pages/api/redirect.js:9" });
+    const f = finding({ taxonomy: "M5 — A taxonomy no producer emits", location: "pages/api/redirect.js:9" });
     const report = await runGate([f], dir);
     expect(report.results[0]?.status).toBe("unverifiable");
     expect(report.results[0]?.detail).toContain("no detector re-run resolver");

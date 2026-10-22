@@ -1,0 +1,150 @@
+// Who may re-run a finding's detector, and what it is allowed to say about the result (GitLab #1482).
+//
+// A fix-verification run turns "the detector no longer fires" into a ticket CLOSE. That is only
+// honest if the engine that produced the "no longer fires" is the engine that could have produced
+// the finding. Before #1482 every `M5 —` taxonomy was assigned to the slop detector alone, so a type
+// escape, an empty catch or a hardcoded endpoint (all produced elsewhere) came back "clean" from an
+// engine that never emits them, and the write-back closed the ticket on an UNFIXED target.
+//
+// Ownership is therefore explicit and checked in both directions:
+//   • AST_ENGINES — the in-process engines that are NOT in the mechanical producer registry. Each
+//     declares the exact taxonomies it can emit (src/fix/rerun-engines.test.ts compares them with the
+//     taxonomy literals in the implementation file and with what the engine emits over the calibration
+//     target), and which of those are disclosure rows.
+//   • MECHANICAL_DETECTORS — the discovery-backed producer registry. Its M5/M6/M8 producers are
+//     replayed through the shared MechanicalScanContext, exactly as a scan runs them.
+// A taxonomy that neither owns, an M1 producer (not replayed here), and a disclosure row are all
+// withheld with the producer named — `unverifiable`, never `resolved`.
+import type { Finding } from "../findings.js";
+import type { SourceInput } from "../detectors/common.js";
+import { detectAppRouterFindings } from "../detectors/app-router.js";
+import { detectPerfCodeFindings } from "../detectors/perf-code.js";
+import { detectSlopFindings } from "../detectors/slop.js";
+import { M5_UNUSED_CSS_NOT_ASSESSED_ID, m5UnusedCssUnparseable } from "../detectors/m5-unused-css.js";
+import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
+import type { MechanicalScanContext } from "../scan/mechanical-context.js";
+import { MECHANICAL_DETECTORS, type MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
+
+interface AstEngine {
+  id: string;
+  implementation: { file: string; exportName: string };
+  /** Every taxonomy this engine can emit; `*` matches any run of characters. */
+  taxonomies: readonly string[];
+  /** Subset of `taxonomies` that state a scope/coverage limit rather than a defect a fix can clear. */
+  disclosures: readonly string[];
+  run: (sources: SourceInput[], targetDir: string) => Finding[];
+}
+
+// REASON: AST_ENGINES stay in-process rather than pretending that an async function makes CPU work concurrent.
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-08-11 (#1792) — a setImmediate scheduled before an M5 rerun was still pending when rerunDetector resolved; the same probe over the execFile-backed semgrep branch fired before resolution. `await` yields only after the synchronous engine returns, so overlap needs a worker thread or subprocess, not another Promise wrapper.
+// FALSIFIER: sh -c 'test -f src/fix/detector-rerun.ts || exit 127; pnpm exec tsx -e '\''import { rerunDetector } from "./src/fix/detector-rerun.ts"; void (async()=>{let yielded=false; setImmediate(()=>{yielded=true}); await rerunDetector({taxonomy:"M5 — Unused parameter",location:"x.ts:1"} as never,".",[{path:"x.ts",text:"export async function GET(request: Request) { return new Response() }"}]); process.exit(yielded?0:1)})()'\'''
+// TOUCHES: src/fix/rerun-engines.ts, src/fix/detector-rerun.ts, src/detectors/slop.ts, src/detectors/perf-code.ts, src/detectors/app-router.ts
+export const AST_ENGINES: readonly AstEngine[] = [
+  {
+    id: "slop",
+    implementation: { file: "src/detectors/slop.ts", exportName: "detectSlopFindings" },
+    taxonomies: [
+      "M5 — Orphan TODO", "M5 — Narrating comment", "M5 — Rethrow catch", "M5 — Single-call wrapper", "M5 — Placeholder stub",
+      "M5 — Elision placeholder", "M5 — AI comment phrasing", "M5 — Redundant boolean", "M5 — Else after return", "M5 — Decorative emoji",
+      "M5 — Redundant JSDoc", "M5 — Unused parameter", "M5 — Unused import", "M5 — Single-use helper", "M5 — Unreachable branch",
+    ],
+    disclosures: [],
+    run: (s) => detectSlopFindings(s),
+  },
+  {
+    id: "perf-code",
+    implementation: { file: "src/detectors/perf-code.ts", exportName: "detectPerfCodeFindings" },
+    taxonomies: [
+      "M7 — React Compiler flag unresolvable", "M7 — Context value recreated every render", "M7 — Inline literal prop",
+      "M7 — Raw <img> without dimensions or lazy-loading", "M7 — Raw <img> instead of next/image", "M7 — Index used as list key",
+      "M7 — Sort in render body", "M7 — State sprawl", "M7 — Await in loop (N+1)", "M7 — Unbounded select", "M7 — Client fetch in useEffect",
+      "M7 — Whole-library import", "M7 — Heavy import in client bundle", "M7 — Unoptimized barrel import", "M7 — Manual font stylesheet",
+      "M7 — Fetch in middleware hot path", "M7 — Blocking sync I/O in request handler", "M7 — JSON deep-clone", "M7 — Nested-loop join",
+      "M7 — Eager import.meta.glob", "M7 — Route not code-split",
+    ],
+    disclosures: [],
+    run: (s, dir) => detectPerfCodeFindings(s, detectTargetFramework(dir)),
+  },
+  {
+    id: "app-router",
+    implementation: { file: "src/detectors/app-router.ts", exportName: "detectAppRouterFindings" },
+    taxonomies: [
+      "M9 — Server→client data leak", "M9 — Missing server-only guard", "M9 — * missing input validation", "M9 — Unsafe/missing cache config",
+      "M9 — Cross-user cache bleed", "M9 — Data-fetching waterfall", "M9 — Accidental dynamic rendering", "M9 — SSR-only API misuse",
+      "M9 — SPA missing root error boundary", "M9 — Unbounded/self-calling route or edge fn", "M9 — Uncapped retry/fan-out",
+      "M9 — Unsafe route segment config", "M9 — Conflicting route segment config", "M9 — Missing Suspense boundary",
+      "M9 — * — not assessed", "M9 — * — scope", "M9 — Not applicable (non-Next SPA)", "M9 — Not assessed (framework unsupported)",
+    ],
+    disclosures: ["M9 — * — not assessed", "M9 — * — scope", "M9 — Not applicable (non-Next SPA)", "M9 — Not assessed (framework unsupported)"],
+    run: (s, dir) => detectAppRouterFindings(s, detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir)),
+  },
+];
+
+// Registry producers fix-verify replays in process. M1 producers (tenant scope, auth, SSRF …) are
+// deliberately not here: their findings are ticketed security rows whose fix is often in a different
+// file from the reported one, and no evidence yet shows a whole-tree replay scores that correctly.
+const REPLAYED_REGISTRY_MODULES: ReadonlySet<string> = new Set(["M5", "M6", "M8"]);
+
+// Disclosure taxonomies of registry producers that are otherwise true-finding producers: rows that
+// state a scope or coverage limit, which no code change clears. Declared per producer so withholding
+// does not depend on a finding carrying `category: "Coverage"` (a finding rewritten, re-categorised
+// or hand-assembled in a findings file must not turn a disclosure into a closable defect).
+// src/fix/rerun-engines.test.ts checks this table against the producers' taxonomies and against the
+// Coverage rows the real registry emits over the calibration target.
+export const PRODUCER_DISCLOSURE_TAXONOMIES: Readonly<Record<string, readonly string[]>> = {
+  "m5-hardcoded-deployment": ["M5 — Hardcoded deployment source coverage not-assessed"],
+  "m5-unused-css": ["M5 — Unused CSS selector coverage bounded", "M5 — Unused CSS selector not-assessed"],
+  "m5-polyglot-quality": ["M5 — Source coverage *"],
+};
+
+// Files a producer's applicable set contains but which it did not actually judge on this run, with
+// the reason. fix-verify scores "no finding at this file" as fixed only for a file the producer
+// examined, so a producer that swallows a per-file failure must say so here. Keyed by producer id;
+// a producer with no entry examines every file in its applicable set.
+type Unexamined = (context: MechanicalScanContext, selected: readonly SourceInput[], emitted: readonly Finding[]) => ReadonlyMap<string, string>;
+export const PRODUCER_UNEXAMINED: Readonly<Record<string, Unexamined>> = {
+  "m5-unused-css": (context, selected, emitted) => {
+    const gap = emitted.find((f) => f.id === M5_UNUSED_CSS_NOT_ASSESSED_ID);
+    if (gap) return new Map(selected.map((f) => [f.path, "the producer admitted it but had no source or markup to judge its selectors against (it emitted its not-assessed row)"]));
+    return new Map(m5UnusedCssUnparseable(context.styleSheetFiles).map((f) => [f.path, `the stylesheet could not be parsed (${f.message})`]));
+  },
+};
+
+export function globMatch(pattern: string, value: string): boolean {
+  const source = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+  return new RegExp(`^${source}$`).test(value);
+}
+
+type RerunOwner =
+  | { kind: "engine"; engine: AstEngine }
+  | { kind: "producer"; producer: MechanicalDetectorDefinition }
+  | { kind: "withheld"; producer: string; why: string }
+  | { kind: "unowned" };
+
+const producerName = (p: MechanicalDetectorDefinition): string => `${p.id} (${p.implementation.file}#${p.implementation.exportName})`;
+
+export function rerunOwner(finding: Pick<Finding, "taxonomy" | "category">): RerunOwner {
+  const { taxonomy } = finding;
+  const engine = AST_ENGINES.find((e) => e.taxonomies.some((p) => globMatch(p, taxonomy)));
+  if (engine) {
+    const name = `${engine.id} (${engine.implementation.file}#${engine.implementation.exportName})`;
+    return engine.disclosures.some((p) => globMatch(p, taxonomy))
+      ? { kind: "withheld", producer: name, why: "a scope/coverage disclosure row, not a defect that a code change clears" }
+      : { kind: "engine", engine };
+  }
+  const owners = MECHANICAL_DETECTORS.filter((p) => p.taxonomies.some((t) => globMatch(t, taxonomy)));
+  if (owners.length === 0) return { kind: "unowned" };
+  const [first] = owners;
+  if (owners.length > 1 || first === undefined) {
+    return { kind: "withheld", producer: owners.map(producerName).join(" | "), why: "more than one producer claims this taxonomy, so no single re-run can speak for it" };
+  }
+  const declaredDisclosure = (PRODUCER_DISCLOSURE_TAXONOMIES[first.id] ?? []).some((p) => globMatch(p, taxonomy));
+  if (first.populationClass === "disclosure-only" || declaredDisclosure || finding.category === "Coverage") {
+    return { kind: "withheld", producer: producerName(first), why: "a scope/coverage disclosure row, not a defect that a code change clears" };
+  }
+  if (!REPLAYED_REGISTRY_MODULES.has(first.module)) {
+    return { kind: "withheld", producer: producerName(first), why: `${first.module} producers are not replayed by fix-verify yet` };
+  }
+  return { kind: "producer", producer: first };
+}
