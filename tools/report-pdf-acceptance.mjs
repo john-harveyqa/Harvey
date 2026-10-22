@@ -163,8 +163,16 @@ for (const [name, confirmed, pending, inventory, historical, total] of [["ATC", 
       const dependency = specifier.startsWith(".")
         ? pathToFileURL(resolve(root, "report-template", specifier)).href : import.meta.resolve(specifier);
       return `${prefix}${JSON.stringify(dependency)};`;
-    }).replace(/tsImport\("(\.\.?\/[^"]+)", import\.meta\.url\)/g,
-      (_match, specifier) => `tsImport(${JSON.stringify(pathToFileURL(resolve(root, "report-template", specifier)).href)}, import.meta.url)`);
+    }).replace(/(tsImport|loadTs)\("(\.\.?\/[^"]+)", import\.meta\.url\)/g,
+      (_match, call, specifier) => `${call}(${JSON.stringify(pathToFileURL(resolve(root, "report-template", specifier)).href)}, import.meta.url)`)
+      // Dynamic bare imports (e.g. the lazily loaded playwright) resolve against the copy's own
+      // directory, which has no node_modules; pin them to the host repo like the static imports above.
+      .replace(/\bimport\("([^"]+)"\)/g, (match, specifier) => {
+        if (specifier.startsWith("node:")) return match;
+        const dependency = specifier.startsWith(".")
+          ? pathToFileURL(resolve(root, "report-template", specifier)).href : import.meta.resolve(specifier);
+        return `import(${JSON.stringify(dependency)})`;
+      });
     const rendererPath = join(controlDir, "render.mjs");
     writeFileSync(rendererPath, executable);
     const exported = await run(process.execPath, [rendererPath, inputPath, controlDir]);

@@ -341,7 +341,15 @@ describe("versioned receipt closure", () => {
     const stderr = test.execution.process.stderr;
     expect(stderr.head + stderr.tail).toContain(mode === "timeout" ? "FINAL-TIMEOUT-TAIL" : "FINAL-STDERR-TAIL");
     if (mode === "truncated") expect(stderr).toMatchObject({ truncated: true, complete: true });
-    if (mode === "timeout") expect(test.execution.process).toMatchObject({ state: "timed-out", termination: { reason: "timeout", attempts: [{ signal: "SIGTERM", status: "sent" }] } });
+    if (mode === "timeout") {
+      // The timeout must open with SIGTERM. Whether the 100 ms grace then escalates to SIGKILL depends on
+      // when the host schedules the child's exit, so escalation is allowed but bounded (GitLab #1408:
+      // main pipeline 2955549944 appended the SIGKILL under runner load).
+      const { termination } = test.execution.process;
+      expect(test.execution.process).toMatchObject({ state: "timed-out", termination: { reason: "timeout" } });
+      expect(termination.attempts[0]).toMatchObject({ signal: "SIGTERM", status: "sent" });
+      expect(termination.attempts.slice(1).map((attempt) => attempt.signal)).toEqual(termination.attempts.length > 1 ? ["SIGKILL"] : []);
+    }
     if (mode === "failure") expect(test.execution.process.exit?.code).toBe(19);
     expect(serializeReadinessExecutionV1(f.context, execution)).not.toContain(secret);
   });

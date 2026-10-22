@@ -96,7 +96,7 @@ export function buildDryRunFamily(findings: Finding[], dataMap: unknown, source:
   const plantedTotal = Object.values(summary).reduce((sum, n) => sum + n, 0);
   const report: DryRunFamily["findings-report.json"] = {
     meta: {
-      client: "Calibration target (internal dry run — issue #34)",
+      client: "Calibration target (internal dry run — GitLab #31)",
       subtitle: "PARTIAL — mechanical scan + M1 detect-deeper only; no live DB/Docker in this pass",
       // Wall-clock time belongs in timing.json, not a deterministically regenerated artifact.
       date: "Undated calibration snapshot",

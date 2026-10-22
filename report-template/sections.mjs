@@ -10,18 +10,18 @@
 // types from sections.d.mts.
 
 import { createHash } from "node:crypto";
-import { tsImport } from "tsx/esm/api";
+import { loadTs } from "./load-ts.mjs";
 import { findingAnchor, findingIdAttribute } from "./navigation.mjs";
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
 // installed public loader API instead of maintaining another readiness validator.
-const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await tsImport("../src/audit-readiness-delivery.ts", import.meta.url);
-const { READINESS_POPULATIONS, readinessConservationLedger } = await tsImport("../src/readiness-conservation.ts", import.meta.url);
-const { validateReadinessDiffV1 } = await tsImport("../src/audit-diff.ts", import.meta.url);
-const { BUILT_BUNDLE_POPULATION_NAMES, validateReadinessBuiltBundleDeliveryV1 } = await tsImport("../src/audit-built-bundle-delivery.ts", import.meta.url);
-const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1 } = await tsImport("../src/audit-built-bundle-evidence.ts", import.meta.url);
-const { parseReadinessBuiltBundleAssessmentV1 } = await tsImport("../src/audit-readiness-bundles.ts", import.meta.url);
-const { BUILT_BUNDLE_SCAN_LIMITS } = await tsImport("../src/scan/built-bundle-secrets.ts", import.meta.url);
+const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await loadTs("../src/audit-readiness-delivery.ts", import.meta.url);
+const { READINESS_POPULATIONS, readinessConservationLedger } = await loadTs("../src/readiness-conservation.ts", import.meta.url);
+const { validateReadinessDiffV1 } = await loadTs("../src/audit-diff.ts", import.meta.url);
+const { BUILT_BUNDLE_POPULATION_NAMES, validateReadinessBuiltBundleDeliveryV1 } = await loadTs("../src/audit-built-bundle-delivery.ts", import.meta.url);
+const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
+const { parseReadinessBuiltBundleAssessmentV1 } = await loadTs("../src/audit-readiness-bundles.ts", import.meta.url);
+const { BUILT_BUNDLE_SCAN_LIMITS } = await loadTs("../src/scan/built-bundle-secrets.ts", import.meta.url);
 
 export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
 

@@ -120,8 +120,17 @@ export function readCensusSnapshot(root: string, ref: string | undefined, workin
 }
 
 export function censusLocation(file: CensusFile, anchor: string, needle?: string): EvidenceLocation {
-  const offset = needle ? (file.text ?? "").indexOf(needle) : 0;
-  return { path: file.path, anchor, line: offset < 0 ? 1 : (file.text ?? "").slice(0, offset).split("\n").length };
+  const text = file.text ?? "";
+  const offset = needle ? text.indexOf(needle) : 0;
+  return { path: file.path, anchor, line: offset < 0 ? 1 : lineAt(text, offset) };
+}
+
+// 1-based line of `offset`, counted in place. The census locates a hint in every file it scans, and
+// slicing then splitting the prefix allocated a large file's lines once per hit (GitLab #1408).
+function lineAt(text: string, offset: number): number {
+  let line = 1;
+  for (let at = text.indexOf("\n"); at !== -1 && at < offset; at = text.indexOf("\n", at + 1)) line++;
+  return line;
 }
 
 export function discoverCensusVenue(file: CensusFile): EvidenceVenue {

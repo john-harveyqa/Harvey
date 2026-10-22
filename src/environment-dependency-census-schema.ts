@@ -192,7 +192,11 @@ export function validateEnvironmentInventory(value: unknown): asserts value is E
     for (const key of ["observedAt", "expiresAt"] as const) if (freshness[key] !== null && (typeof freshness[key] !== "string" || !Number.isFinite(Date.parse(String(freshness[key]))))) fail(`invalid ${key} ${row.id}`);
     if (!Array.isArray(row.links)) fail(`row links missing ${row.id}`);
   }
-  for (const venue of venues) if (inventory.rows.filter((row) => row.venue === venue && row.classification === "residual-unresolved").length !== 1) fail(`venue needs exactly one residual owned row/reason ${venue}`);
+  // Counted in one pass: filtering every row once per venue was quadratic in the repository and ran on
+  // every validation, three per `--check` (GitLab #1408).
+  const residuals = new Map<string, number>();
+  for (const row of inventory.rows) if (row.classification === "residual-unresolved") residuals.set(row.venue, (residuals.get(row.venue) ?? 0) + 1);
+  for (const venue of venues) if (residuals.get(venue) !== 1) fail(`venue needs exactly one residual owned row/reason ${venue}`);
   for (const r of inventory.reconciliations) {
     text(r.registry, "registry"); text(r.owner, "registry.owner"); text(r.reason, "registry.reason");
     for (const member of r.members) { location(member.evidence, "registry.evidence"); text(member.key, "registry.key"); text(member.reason, "registry.member.reason"); if (!member.rowIds.length || member.rowIds.some((id) => !ids.has(id))) fail(`registry orphan ${member.key}`); }

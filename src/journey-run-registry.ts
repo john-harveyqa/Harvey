@@ -29,8 +29,8 @@ export interface JourneyExecutionProfile {
 
 const PLAYWRIGHT_SHUFFLE_FALSIFIER = "test -x node_modules/.bin/playwright || exit 127; node_modules/.bin/playwright test --help 2>/dev/null | grep -q -- '--shuffle'";
 const VITEST_REPEAT_FALSIFIER = "test -x node_modules/.bin/vitest || exit 127; node_modules/.bin/vitest --help 2>/dev/null | grep -qiE -- '--repeat'";
-const CYPRESS_CONTROL_FALSIFIER = "test -d node_modules/cypress/dist || exit 127; grep -rqiE -- '--(repeat|shuffle)' node_modules/cypress/dist";
-const WDIO_SHUFFLE_FALSIFIER = "test -f node_modules/@wdio/cli/build/index.js || exit 127; grep -qi shuffle node_modules/@wdio/cli/build/index.js";
+const CYPRESS_CONTROL_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" cypress 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -d "$d/package/dist" || exit 127; grep -rqiE -- '--(repeat|shuffle)' "$d/package/dist"; r=$?; rm -rf "$d"; exit $r`;
+const WDIO_SHUFFLE_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" @wdio/cli 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -f "$d/package/build/index.js" || exit 127; grep -qi shuffle "$d/package/build/index.js"; r=$?; rm -rf "$d"; exit $r`;
 const VITEST_PARSER_FALSIFIER = "grep -q 'vitest-json' src/journey-run-report.ts && grep -q 'parser: \"implemented\"' src/journey-run-registry.ts";
 const NO_REPORT_FALSIFIER = (adapter: string): string => `grep -q '${adapter}' src/journey-run-report.ts`;
 
@@ -102,8 +102,8 @@ const vitestBrowser: JourneyExecutionProfile = {
 
 // REASON: The Cypress CLI has no repeat or shuffle option, so both controls are recorded as unsupported for Cypress suites.
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-10-20 — option strings read from the published cypress@16.2.0 tarball (package/dist/cli-*.js): --spec, --reporter, --reporter-options, --browser, --headless, --quiet, --pass-with-no-tests; zero matches for repeat or shuffle. The package was read, not executed.
-// FALSIFIER: test -d node_modules/cypress/dist || exit 127; grep -rqiE -- '--(repeat|shuffle)' node_modules/cypress/dist
+// PROVENANCE: MEASURED 2026-10-20 — option strings read from the published cypress@16.2.0 tarball (package/dist/cli-*.js): --spec, --reporter, --reporter-options, --browser, --headless, --quiet, --pass-with-no-tests; zero matches for repeat or shuffle. The package was read, not executed. Falsifier re-run 2026-10-21 against the published tarball (cypress@16.2.0, exit 1): it reads `npm pack` output because Cypress is not a Harvey dependency, so the earlier node_modules form exited 127 on every run (GitLab #1421).
+// FALSIFIER: d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" cypress 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -d "$d/package/dist" || exit 127; grep -rqiE -- '--(repeat|shuffle)' "$d/package/dist"; r=$?; rm -rf "$d"; exit $r
 // TOUCHES: src/journey-run-registry.ts
 const cypress: JourneyExecutionProfile = {
   adapterId: "cypress",
@@ -126,8 +126,8 @@ const cypress: JourneyExecutionProfile = {
 
 // REASON: @wdio/cli's run command has --repeat ("Repeat specific specs and/or suites N times") and no shuffle option; Harvey's full-suite task passes no --spec/--suite, so repetition is recorded as not applied for a full run rather than assumed to work.
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-10-20 — option table read from the published @wdio/cli@10.1.0 tarball (package/build/index.js); the --repeat/full-run interaction itself was not exercised this round.
-// FALSIFIER: test -f node_modules/@wdio/cli/build/index.js || exit 127; grep -qi shuffle node_modules/@wdio/cli/build/index.js
+// PROVENANCE: MEASURED 2026-10-20 — option table read from the published @wdio/cli@10.1.0 tarball (package/build/index.js); the --repeat/full-run interaction itself was not exercised this round. Falsifier re-run 2026-10-21 against the published tarball (@wdio/cli@10.1.0, exit 1): it reads `npm pack` output because @wdio/cli is not a Harvey dependency, so the earlier node_modules form exited 127 on every run (GitLab #1421).
+// FALSIFIER: d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" @wdio/cli 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -f "$d/package/build/index.js" || exit 127; grep -qi shuffle "$d/package/build/index.js"; r=$?; rm -rf "$d"; exit $r
 // TOUCHES: src/journey-run-registry.ts
 const webdriverio: JourneyExecutionProfile = {
   adapterId: "webdriverio",

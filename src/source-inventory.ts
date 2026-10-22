@@ -4,9 +4,21 @@
 
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, normalize, relative, resolve, sep } from "node:path";
-import ts from "typescript";
+import { createRequire } from "node:module";
+import type * as TS from "typescript";
 import { readEntriesSafe } from "./fs-walk.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
+
+// GitLab #1408: the compiler is loaded on first use, not at import. Only a target's TypeScript or
+// JavaScript config files need it, while every verified scan scope imports this module through two
+// policy children; loading typescript under tsx cost each child ~0.7 s of CPU (MEASURED 2026-10-21,
+// TSX_DISABLE_CACHE=1 as the policy child runs: 0.85 s for this module, 0.7 s of it typescript).
+// A const holder and a function, not a module-level `let` or a Proxy: the environment census
+// evaluates module declarations of files a registry imports and models neither.
+const compilerModule: { loaded?: typeof TS } = {};
+function typescript(): typeof TS {
+  return compilerModule.loaded ??= createRequire(import.meta.url)("typescript") as typeof TS;
+}
 
 export interface SourceExclusion {
   path: string;
@@ -48,8 +60,10 @@ function posix(path: string): string {
 
 function readJsonc(path: string): { value?: Record<string, unknown>; error?: string } {
   try {
-    const parsed = ts.parseConfigFileTextToJson(path, readFileSync(path, "utf8"));
-    if (parsed.error) return { error: ts.flattenDiagnosticMessageText(parsed.error.messageText, " ") };
+    // Read before touching `ts`: an absent file (most ancestor package.json probes) must not load the compiler.
+    const text = readFileSync(path, "utf8");
+    const parsed = typescript().parseConfigFileTextToJson(path, text);
+    if (parsed.error) return { error: typescript().flattenDiagnosticMessageText(parsed.error.messageText, " ") };
     return typeof parsed.config === "object" && parsed.config !== null
       ? { value: parsed.config as Record<string, unknown> }
       : { error: "configuration root is not an object" };
@@ -62,45 +76,45 @@ function readJson(path: string): Record<string, unknown> | undefined {
   return readJsonc(path).value;
 }
 
-function unwrapExpression(node: ts.Expression): ts.Expression {
+function unwrapExpression(node: TS.Expression): TS.Expression {
   let current = node;
   while (
-    ts.isParenthesizedExpression(current)
-    || ts.isAsExpression(current)
-    || ts.isSatisfiesExpression(current)
-    || ts.isTypeAssertionExpression(current)
+    typescript().isParenthesizedExpression(current)
+    || typescript().isAsExpression(current)
+    || typescript().isSatisfiesExpression(current)
+    || typescript().isTypeAssertionExpression(current)
   ) current = current.expression;
   if (
-    ts.isCallExpression(current)
+    typescript().isCallExpression(current)
     && current.arguments.length === 1
-    && ((ts.isIdentifier(current.expression) && current.expression.text === "defineConfig")
-      || (ts.isPropertyAccessExpression(current.expression) && current.expression.name.text === "defineConfig"))
+    && ((typescript().isIdentifier(current.expression) && current.expression.text === "defineConfig")
+      || (typescript().isPropertyAccessExpression(current.expression) && current.expression.name.text === "defineConfig"))
   ) return unwrapExpression(current.arguments[0]!);
   return current;
 }
 
-function staticValue(node: ts.Expression): unknown | undefined {
+function staticValue(node: TS.Expression): unknown | undefined {
   const value = unwrapExpression(node);
-  if (ts.isStringLiteralLike(value)) return value.text;
-  if (ts.isNumericLiteral(value)) return Number(value.text);
-  if (value.kind === ts.SyntaxKind.TrueKeyword) return true;
-  if (value.kind === ts.SyntaxKind.FalseKeyword) return false;
-  if (value.kind === ts.SyntaxKind.NullKeyword) return null;
-  if (ts.isArrayLiteralExpression(value)) {
+  if (typescript().isStringLiteralLike(value)) return value.text;
+  if (typescript().isNumericLiteral(value)) return Number(value.text);
+  if (value.kind === typescript().SyntaxKind.TrueKeyword) return true;
+  if (value.kind === typescript().SyntaxKind.FalseKeyword) return false;
+  if (value.kind === typescript().SyntaxKind.NullKeyword) return null;
+  if (typescript().isArrayLiteralExpression(value)) {
     const items: unknown[] = [];
     for (const element of value.elements) {
-      if (ts.isSpreadElement(element)) return undefined;
-      const item = staticValue(element as ts.Expression);
+      if (typescript().isSpreadElement(element)) return undefined;
+      const item = staticValue(element as TS.Expression);
       if (item === undefined) return undefined;
       items.push(item);
     }
     return items;
   }
-  if (!ts.isObjectLiteralExpression(value)) return undefined;
+  if (!typescript().isObjectLiteralExpression(value)) return undefined;
   const object: Record<string, unknown> = {};
   for (const property of value.properties) {
-    if (!ts.isPropertyAssignment(property)) return undefined;
-    const name = ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name) || ts.isNumericLiteral(property.name)
+    if (!typescript().isPropertyAssignment(property)) return undefined;
+    const name = typescript().isIdentifier(property.name) || typescript().isStringLiteralLike(property.name) || typescript().isNumericLiteral(property.name)
       ? property.name.text
       : undefined;
     if (name === undefined) return undefined;
@@ -112,21 +126,21 @@ function staticValue(node: ts.Expression): unknown | undefined {
 }
 
 /** Read only a literal exported object. Imports, spreads, identifiers and computed values stay unresolved. */
-function readConfigExportExpression(path: string): { expression?: ts.Expression; error?: string; executable?: boolean } {
+function readConfigExportExpression(path: string): { expression?: TS.Expression; error?: string; executable?: boolean } {
   try {
-    const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true,
-      path.endsWith(".ts") || path.endsWith(".mts") || path.endsWith(".cts") ? ts.ScriptKind.TS : ts.ScriptKind.JS);
-    let expression: ts.Expression | undefined;
+    const source = typescript().createSourceFile(path, readFileSync(path, "utf8"), typescript().ScriptTarget.Latest, true,
+      path.endsWith(".ts") || path.endsWith(".mts") || path.endsWith(".cts") ? typescript().ScriptKind.TS : typescript().ScriptKind.JS);
+    let expression: TS.Expression | undefined;
     let executable = false;
     for (const statement of source.statements) {
-      if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      if (typescript().isExportAssignment(statement) && !statement.isExportEquals) {
         expression = statement.expression;
         continue;
       }
       if (
-        ts.isExpressionStatement(statement)
-        && ts.isBinaryExpression(statement.expression)
-        && statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
+        typescript().isExpressionStatement(statement)
+        && typescript().isBinaryExpression(statement.expression)
+        && statement.expression.operatorToken.kind === typescript().SyntaxKind.EqualsToken
         && statement.expression.left.getText(source) === "module.exports"
       ) {
         expression = statement.expression.right;
@@ -135,7 +149,7 @@ function readConfigExportExpression(path: string): { expression?: ts.Expression;
       // Even an import used only to wrap the object can execute module initialization. Consumers
       // that replace a JS/TS config must preserve that behavior through a wrapper rather than
       // serializing the literal object and silently dropping the import.
-      if (!(ts.isImportDeclaration(statement) && statement.importClause?.isTypeOnly)) executable = true;
+      if (!(typescript().isImportDeclaration(statement) && statement.importClause?.isTypeOnly)) executable = true;
     }
     return expression ? { expression, executable } : { error: "no static default/module.exports object" };
   } catch (err) {
@@ -157,18 +171,18 @@ export function readStaticConfigObject(path: string): { value?: Record<string, u
   }
 }
 
-function objectProperty(expression: ts.Expression, name: string): { expression?: ts.Expression; unresolved?: boolean } {
+function objectProperty(expression: TS.Expression, name: string): { expression?: TS.Expression; unresolved?: boolean } {
   const object = unwrapExpression(expression);
-  if (!ts.isObjectLiteralExpression(object)) return { unresolved: true };
-  let found: ts.Expression | undefined;
+  if (!typescript().isObjectLiteralExpression(object)) return { unresolved: true };
+  let found: TS.Expression | undefined;
   let unresolved = false;
   for (const property of object.properties) {
-    if (ts.isSpreadAssignment(property)) {
+    if (typescript().isSpreadAssignment(property)) {
       unresolved = true;
       continue;
     }
     const propertyName = "name" in property && property.name
-      && (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name) || ts.isNumericLiteral(property.name))
+      && (typescript().isIdentifier(property.name) || typescript().isStringLiteralLike(property.name) || typescript().isNumericLiteral(property.name))
       ? property.name.text
       : undefined;
     if (propertyName === undefined) {
@@ -176,7 +190,7 @@ function objectProperty(expression: ts.Expression, name: string): { expression?:
       continue;
     }
     if (propertyName !== name) continue;
-    if (ts.isPropertyAssignment(property)) found = property.initializer;
+    if (typescript().isPropertyAssignment(property)) found = property.initializer;
     else unresolved = true;
   }
   return { ...(found ? { expression: found } : {}), ...(unresolved ? { unresolved: true } : {}) };
@@ -245,15 +259,15 @@ interface TypeScriptOutputPlan {
 // request, so workspace rebasing reuses work without retaining Programs or stale source state.
 type TypeScriptOutputPlans = Map<string, TypeScriptOutputPlan>;
 
-function compilerEmittedFiles(program: ts.Program, options: ts.CompilerOptions): string[] | undefined {
+function compilerEmittedFiles(program: TS.Program, options: TS.CompilerOptions): string[] | undefined {
   if (options.noEmit || options.noEmitOnError || options.declaration || options.composite || options.emitDeclarationOnly) return undefined;
   // This compiler-native enumerator uses the same input closure, project-reference redirects,
   // common source directory and output paths as emit, without creating its type/transform graph.
   // Its internal contract is verified against this exact version; upgrades use real emit until
   // parity is re-established. Option diagnostics must already be empty (including collisions).
-  const compiler = ts as typeof ts & {
+  const compiler = typescript() as typeof TS & {
     forEachEmittedFile?: (
-      host: ts.Program,
+      host: TS.Program,
       action: (paths: Record<string, unknown>) => void,
       sourceFile: undefined,
       forceDtsEmit: false,
@@ -261,7 +275,7 @@ function compilerEmittedFiles(program: ts.Program, options: ts.CompilerOptions):
       includeBuildInfo: true,
     ) => unknown;
   };
-  if (ts.version !== "5.9.3" || typeof compiler.forEachEmittedFile !== "function") return undefined;
+  if (typescript().version !== "5.9.3" || typeof compiler.forEachEmittedFile !== "function") return undefined;
   const emittedFiles: string[] = [];
   const pathKeys = new Set(["jsFilePath", "sourceMapFilePath", "declarationFilePath", "declarationMapPath", "buildInfoPath"]);
   try {
@@ -284,9 +298,9 @@ function pathIsInside(parent: string, child: string): boolean {
 }
 
 function typescriptOutputPlan(configPath: string): TypeScriptOutputPlan {
-  const diagnostics: ts.Diagnostic[] = [];
-  const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, {
-    ...ts.sys,
+  const diagnostics: TS.Diagnostic[] = [];
+  const parsed = typescript().getParsedCommandLineOfConfigFile(configPath, {}, {
+    ...typescript().sys,
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
   });
   if (!parsed) {
@@ -297,7 +311,7 @@ function typescriptOutputPlan(configPath: string): TypeScriptOutputPlan {
       emittedFiles: [],
       referencedConfigs: [],
       error: diagnostics.length > 0
-        ? diagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")).join("; ")
+        ? diagnostics.map((diagnostic) => typescript().flattenDiagnosticMessageText(diagnostic.messageText, " ")).join("; ")
         : "TypeScript could not resolve the effective configuration",
     };
   }
@@ -308,7 +322,7 @@ function typescriptOutputPlan(configPath: string): TypeScriptOutputPlan {
   const emittedFiles: string[] = [];
   // Config fileNames are entry points, not the compiler's complete input population. Resolve
   // imports, triple-slash references and project references before classifying any output path.
-  const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences });
+  const program = typescript().createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences });
   const inputFiles = program.getSourceFiles()
     .filter((file) => !program.isSourceFileDefaultLibrary(file))
     .map((file) => resolve(file.fileName));
@@ -329,11 +343,11 @@ function typescriptOutputPlan(configPath: string): TypeScriptOutputPlan {
     ...(declared.declaredAt ? { outputDeclaredAt: declared.declaredAt } : {}),
     inputFiles,
     emittedFiles: [...new Set(emittedFiles)],
-    referencedConfigs: (parsed.projectReferences ?? []).map(ts.resolveProjectReferencePath),
+    referencedConfigs: (parsed.projectReferences ?? []).map(typescript().resolveProjectReferencePath),
     ...(parsed.options.noEmit ? { emissionDisabled: "noEmit is enabled" }
       : emission.emitSkipped && emittedFiles.length === 0 ? { emissionDisabled: "the compiler blocked emission" } : {}),
     ...(errors.length > 0 ? {
-      error: errors.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")).join("; "),
+      error: errors.map((diagnostic) => typescript().flattenDiagnosticMessageText(diagnostic.messageText, " ")).join("; "),
     } : {}),
   };
 }

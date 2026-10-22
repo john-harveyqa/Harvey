@@ -10,7 +10,7 @@
       "id": "RLS-USING-TRUE",
       "severity": "Critical",
       "location": "supabase/migrations/20260708000002_rls.sql:31-32",
-      "expectedModule": "usingTrueReview (src/rls-policy-review.ts, #337) via checkMigrationPolicySemantics — reviews documents_select_all's USING (true), surfaced for adjudication at review tier.",
+      "expectedModule": "usingTrueReview (src/rls-policy-review.ts, GitLab #192) via checkMigrationPolicySemantics — reviews documents_select_all's USING (true), surfaced for adjudication at review tier.",
       "status": "caught",
       "tier": "review",
       "note": "Detected via gated corpus P-RLS-USING-TRUE-STATIC at review tier (caught at review)."
@@ -19,7 +19,7 @@
       "id": "RLS-AUTH-ROLE",
       "severity": "Critical",
       "location": "supabase/migrations/20260708000002_rls.sql:38-39",
-      "expectedModule": "checkMigrationPolicySemantics (src/scan/supabase-static.ts, #220) — reviews invoices_select_authenticated's predicate at review tier.",
+      "expectedModule": "checkMigrationPolicySemantics (src/scan/supabase-static.ts, GitLab #110) — reviews invoices_select_authenticated's predicate at review tier.",
       "status": "caught",
       "tier": "review",
       "note": "Detected via gated corpus P-RLS-AUTH-ROLE-STATIC at review tier (caught at review)."
@@ -46,7 +46,7 @@
       "id": "WEBHOOK-REPLAY",
       "severity": "Medium",
       "location": "pages/api/webhook.js:20-24",
-      "expectedModule": "No mechanical rule by design (measured LLM-tier, #353): proving a replay guard's absence is whole-handler+callee reasoning no FP-safe grep/AST can do — corpus P-WEBHOOK-REPLAY-NO-RULE ('none' tier).",
+      "expectedModule": "No mechanical rule by design (measured LLM-tier, GitLab #206): proving a replay guard's absence is whole-handler+callee reasoning no FP-safe grep/AST can do — corpus P-WEBHOOK-REPLAY-NO-RULE ('none' tier).",
       "status": "missed",
       "note": "Accepted gap — no mechanical rule reaches this class by design (measured LLM-tier); gated corpus P-WEBHOOK-REPLAY-NO-RULE scores it an intended gap."
     },
@@ -54,7 +54,7 @@
       "id": "COUNTER-RACE",
       "severity": "Medium",
       "location": "pages/api/counter/increment.js:11-31",
-      "expectedModule": "detectCounterRaceFindings (src/scan/counter-race.ts, #353) matched the non-atomic read-modify-write on counters, at review tier.",
+      "expectedModule": "detectCounterRaceFindings (src/scan/counter-race.ts, GitLab #206) matched the non-atomic read-modify-write on counters, at review tier.",
       "status": "caught",
       "tier": "review",
       "note": "Detected via gated corpus P-COUNTER-RACE at review tier (caught at review)."
@@ -63,7 +63,7 @@
       "id": "UPDATE-UNSCOPED",
       "severity": "High",
       "location": "pages/api/profile/update.js:11-14",
-      "expectedModule": "scanLeftoverAuth (src/scan/leftover-auth.ts, #353) matched the raw UPDATE with no WHERE in this route handler, at review tier.",
+      "expectedModule": "scanLeftoverAuth (src/scan/leftover-auth.ts, GitLab #206) matched the raw UPDATE with no WHERE in this route handler, at review tier.",
       "status": "caught",
       "tier": "review",
       "note": "Detected via gated corpus P-UPDATE-UNSCOPED at review tier (caught at review)."
@@ -99,7 +99,7 @@
       "id": "CACHE-CROSS-USER",
       "severity": "High",
       "location": "pages/api/me/summary.js",
-      "expectedModule": "CACHE-CROSS-USER (src/pentest/verify.ts) — M2 dynamic pen-test replay: reads the route as Tenant A and again as anon, proving the bug only when the two bodies differ (the response is per-identity) AND it carries a shared-cache directive with no Vary on the credential — or, where a cache really is in front, when anon is served A's tenant_id outright (#1669). Requires a running app plus a local `supabase start` stack seeded with two tenants (`pnpm exec tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
+      "expectedModule": "CACHE-CROSS-USER (src/pentest/verify.ts) — M2 dynamic pen-test replay: reads the route as Tenant A and again as anon, proving the bug only when the two bodies differ (the response is per-identity) AND it carries a shared-cache directive with no Vary on the credential — or, where a cache really is in front, when anon is served A's tenant_id outright (GitLab #992). Requires a running app plus a local `supabase start` stack seeded with two tenants (`pnpm exec tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
       "status": "caught",
       "tier": "high",
       "note": "M2 replay CACHE-CROSS-USER scored \"caught\" against http://127.0.0.1:3000 in the pen-test scorecard generated 2026-07-31T17:45:10.781Z: /api/me/summary returns a per-identity body under a shared-cache directive (Cache-Control: public, s-maxage=60) with no Vary on the credential (Vary: Accept-Encoding): the authenticated and anon bodies differ, so the response is per-identity; no shared cache sits in front of this origin in the harness, so the leak is proven from the origin's own directives rather than from a captured hit. Any CDN/proxy in front of this origin will store Tenant A's personalized response under the path and replay it to every later visitor."
@@ -116,7 +116,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "b968efb7da9839a2b82b87b96807163dc352a8918031f38402d10d04551ca08c",
+    "rawSha256": "9c4d4854fb62ad5b2fcc3a6b6a2e344f7d10be24ef2409178e4348b1487b27b4",
     "targetTree": "3b111cb8ca04706ed6099a72d1cc1ca1025238ce",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"

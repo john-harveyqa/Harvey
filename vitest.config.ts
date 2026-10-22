@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 // HEAVY_CLI_TESTS lives in src/ (#1228) so the CI shard assignment can be DERIVED from it rather
 // than restated in ci.yml — see the note above the list's use below.
@@ -163,6 +164,12 @@ export default defineConfig({
     // was running, so the next `Timeout calling "onTaskUpdate"` attributes itself instead of naming
     // nothing. Runs in every worker on every run; see the file for why it is not behind a flag.
     setupFiles: ["./src/vitest-event-loop-probe.ts"],
+    // GitLab #1431 — after the summary, a run whose only failure is vitest's own reporter-channel
+    // timeout says so (no test failed, nothing to bisect). The exit code is unchanged.
+    // Absolute path (not "./…"): a config that merges this base from another directory
+    // (tools/site-forms.vitest.config.ts) would otherwise carry a relative reporter path that
+    // resolves against the WRONG dir, which knip flags as an unresolved import (GitLab #1431).
+    reporters: ["default", fileURLToPath(new URL("./vitest.infrastructure-errors.ts", import.meta.url))],
     testTimeout: TIMEOUT_MS,
     hookTimeout: TIMEOUT_MS,
     exclude: heavyRun ? BASE_EXCLUDE : [...BASE_EXCLUDE, ...HEAVY_CLI_TESTS],

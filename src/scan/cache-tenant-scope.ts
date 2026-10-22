@@ -229,7 +229,7 @@ function cacheScopeDisclosure(census: CacheScopeCensus): Finding[] {
         `tenant/org/workspace-named identifier in scope — as a parameter, a local binding, or a property such as ` +
         `\`session.tenantId\` — so the heuristic cannot tell an intentionally global cache from one whose tenant ` +
         `context is reached through a name it does not recognise. ${census.writeOnly} cache write${census.writeOnly === 1 ? " has" : "s have"} ` +
-        `no paired read on the same key, which #1196 deliberately leaves alone as a weaker signal.`,
+        `no paired read on the same key, which GitLab #680 deliberately leaves alone as a weaker signal.`,
       impact:
         "Cross-tenant cache poisoning in these sites was neither confirmed nor ruled out. Zero CACHE-key-no-tenant findings on this codebase is not a statement that every cache is correctly scoped.",
       fix: "Review these cache sites by hand for a tenant discriminator in the key, or declare the app's tenant identifier naming so the heuristic can recognise it.",

@@ -125,11 +125,17 @@ function genericRows(ctx: AdapterContext): void {
     const text = file.text;
     if (!text) continue;
     const hinted = new Set<EnvironmentClass>();
-    for (const [kind, hint] of CLASS_HINTS) if (hint.test(text)) { hinted.add(kind); row(ctx, file, "content-hint", kind, "unresolved-reference", {
-      classification: "vocabulary-candidate",
-      evidence: censusLocation(file, "content-hint", text.match(hint)?.[0]),
-      reason: "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
-    }); }
+    for (const [kind, hint] of CLASS_HINTS) {
+      // One scan per hint: these patterns are not global, so the first match is both the hit and its location.
+      const match = hint.exec(text);
+      if (!match) continue;
+      hinted.add(kind);
+      row(ctx, file, "content-hint", kind, "unresolved-reference", {
+        classification: "vocabulary-candidate",
+        evidence: censusLocation(file, "content-hint", match[0]),
+        reason: "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      });
+    }
     // Check explicit class declarations in decoded content, including extensionless data.
     const visited = new Set<unknown>();
     const checkDeclared = (value: unknown): void => {

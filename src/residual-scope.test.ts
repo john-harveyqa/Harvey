@@ -44,12 +44,12 @@ describe("residual scope inventory (#2142)", () => {
     expect(inventory.rows.find((row) => row.id === "vitals-complete-population")?.population.files).toEqual(["src/a.ts", "src/b.ts"]);
     const doc: FindingsDocument = { meta, findings: [finding({ id: "CACHE-SCOPE-00" }), finding({ id: "M9-01" })], residualScope: inventory };
     expect(validateFindings(doc)).toEqual({ ok: true, errors: [] });
-    const html = buildHtml(doc); expect(html).toContain("Residual assessment scope"); expect(html).toContain("cache-alias-and-unpaired"); expect(html).toContain("Falsifier:"); expect(html).toContain("#1196");
+    const html = buildHtml(doc); expect(html).toContain("Residual assessment scope"); expect(html).toContain("cache-alias-and-unpaired"); expect(html).toContain("Falsifier:"); expect(html).toContain("GitLab #680");
   });
   it("fails both directions when an unresolved row loses its owner or counts drift", () => {
     const inventory = buildResidualScopeInventory(fixture(), { revision: "fixture", generatedAt: "2026-09-25T00:00:00.000Z" });
     const cache = inventory.rows.find((row) => row.id === "cache-alias-and-unpaired")!; cache.status = "manual-review"; delete cache.owner;
-    expect(residualScopeErrors(inventory).join("\n")).toContain("owner: required"); cache.owner = "#1196"; inventory.summary.unresolved += 1;
+    expect(residualScopeErrors(inventory).join("\n")).toContain("owner: required"); cache.owner = "GitLab #680"; inventory.summary.unresolved += 1;
     expect(residualScopeErrors(inventory)).toContain("residualScope.summary: row and unresolved populations must reconcile");
   });
   it("rejects truncated Vitals populations in the canonical document validator", () => {
@@ -65,7 +65,7 @@ describe("residual scope inventory (#2142)", () => {
       expect(() => buildResidualScopeInventory(fixture(), { revision: meta.commit, vitalsArtifact })).toThrow("population: invalid");
     } else {
       const inventory = buildResidualScopeInventory(fixture(), { revision: meta.commit, vitalsArtifact });
-      expect(inventory.rows.find((row) => row.domain === "vitals")).toMatchObject({ status: "owned-follow-up", owner: "#2206", population: { examined: 0, unresolved: 1 } });
+      expect(inventory.rows.find((row) => row.domain === "vitals")).toMatchObject({ status: "owned-follow-up", owner: "GitLab #1347", population: { examined: 0, unresolved: 1 } });
     }
   });
   it("ships the CLI inventory into the same document the report renderer consumes", () => {
@@ -187,7 +187,7 @@ describe("residual scope evidence boundaries", () => {
   ])("does not certify an unbound or incomplete Vitals export %j", vitalsArtifact => {
     const root = fixture(); add(root, "src/a.ts", "export {}"); add(root, "src/b.ts", "export {}");
     const inventory = buildResidualScopeInventory(root, { revision: meta.commit, vitalsArtifact });
-    const row = inventory.rows.find(row => row.domain === "vitals")!; expect(row).toMatchObject({ status: "owned-follow-up", owner: "#2206", population: { unresolved: 1 } });
+    const row = inventory.rows.find(row => row.domain === "vitals")!; expect(row).toMatchObject({ status: "owned-follow-up", owner: "GitLab #1347", population: { unresolved: 1 } });
     const html = buildHtml({ meta, findings: [], residualScope: inventory }); expect(html).toContain(row.coverage);
   });
   it("certifies a revision/count/path-bound Vitals population and rejects later truncation", () => {

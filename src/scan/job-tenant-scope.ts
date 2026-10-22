@@ -159,7 +159,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
         location: locations[0]!,
         evidence: `Heuristic "job-tenant-scope": a service-role \`.${verbList}()\` on \`.from("${table}")\` in a background-job path (${path}) carries no tenant-scoping predicate (\`.eq\`/\`.in\`/\`.filter\`/\`.match\` on a tenant/owner column).${siteCount} Annotate a site \`// ${ALLOW_ANNOTATION}\` if a wrapper or RPC enforces scoping the AST can't see.`,
         impact:
-          "A background job runs with no request or session, so the service-role client bypasses RLS and this query reads (or writes) rows across every tenant. With no explicit tenant filter, one tenant's job can expose or mutate another tenant's data — exactly the class of ATC finding #2003." +
+          "A background job runs with no request or session, so the service-role client bypasses RLS and this query reads (or writes) rows across every tenant. With no explicit tenant filter, one tenant's job can expose or mutate another tenant's data — exactly the class of the ATC finding tracked as ATC GitLab #517." +
           (locations.length > 1 ? ` Every one of the ${locations.length} call sites above needs the same fix — patching only the cited line leaves the rest exposed.` : ""),
         fix: `Scope the query to the job's tenant (e.g. \`.eq("tenant_id", tenantId)\` from the job payload/context) at every cited call site, or if a wrapper/RPC already enforces tenancy, annotate each site \`// ${ALLOW_ANNOTATION}\`.`,
         precisionTier: "review",

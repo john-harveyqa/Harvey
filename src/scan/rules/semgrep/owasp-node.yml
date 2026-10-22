@@ -48,7 +48,7 @@ rules:
       A body-parsing middleware has no `limit` option — the framework default applies and one
       request body can exhaust process memory. Set an explicit size limit (e.g.
       express.json({ limit: "100kb" })) sized to what the route legitimately needs.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reads this middleware call only — a presence check, not a certainty. A body-size limit
       enforced by a reverse proxy, an ingress, or the hosting platform in front of the app is
       invisible to a source scan; confirm none applies before treating the route as unbounded.
@@ -191,7 +191,7 @@ rules:
     message: >
       Regex literal with a nested quantifier ((x+)+ / (x*)* style) — catastrophic backtracking
       (ReDoS) on adversarial input. Rewrite without nested quantifiers, or bound input length.
-      SCOPE OF THIS CHECK (#1201), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #684), so its silence elsewhere is not read as a clean bill of health:
       it matches the nested-quantifier motif in a regex LITERAL written in the source. A regex
       ASSEMBLED AT RUNTIME — built by concatenation, interpolated from a variable or config, or
       compiled from user input — is NOT assessed by this rule, and neither is a catastrophic
