@@ -25,8 +25,23 @@ import type { Finding } from "./findings.js";
 import { SUPABASE_ADVISOR_ID_PREFIX, supabaseAdvisorCweDecision } from "./scan/supabase-advisor-cwe.js";
 
 const CWE: Record<string, string> = {
+  "22": "CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')",
+  "78": "CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')",
   "200": "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor",
+  "203": "CWE-203: Observable Discrepancy",
   "248": "CWE-248: Uncaught Exception",
+  "294": "CWE-294: Authentication Bypass by Capture-replay",
+  "347": "CWE-347: Improper Verification of Cryptographic Signature",
+  "384": "CWE-384: Session Fixation",
+  "459": "CWE-459: Incomplete Cleanup",
+  "522": "CWE-522: Insufficiently Protected Credentials",
+  "285": "CWE-285: Improper Authorization",
+  "288": "CWE-288: Authentication Bypass Using an Alternate Path or Channel",
+  "306": "CWE-306: Missing Authentication for Critical Function",
+  "352": "CWE-352: Cross-Site Request Forgery (CSRF)",
+  "524": "CWE-524: Use of Cache Containing Sensitive Information",
+  "799": "CWE-799: Improper Control of Interaction Frequency",
+  "915": "CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes",
   "250": "CWE-250: Execution with Unnecessary Privileges",
   "269": "CWE-269: Improper Privilege Management",
   "287": "CWE-287: Improper Authentication",
@@ -62,6 +77,7 @@ const CWE: Record<string, string> = {
 
 const OWASP: Record<string, string> = {
   A01: "A01:2021 - Broken Access Control",
+  A02: "A02:2021 - Cryptographic Failures",
   A03: "A03:2021 - Injection",
   A04: "A04:2021 - Insecure Design",
   A07: "A07:2021 - Identification and Authentication Failures",
@@ -278,6 +294,73 @@ const SECURITY: Record<string, [string, string | null]> = {
   // hard-coded credential as "Committed credential"; the lower confidence is carried by severity and
   // precision tier, exactly as the docs/example-context row above keeps 798.
   "Possible committed credential": ["798", "A07"],
+  // GitLab #1411 — the M2 live/dynamic pen-test producers (src/pentest/**, src/dynamic-validate.ts).
+  // The CWE-decision guard only read src/detectors + src/scan before #1411, so these shipped to
+  // SARIF with no CWE. Each is a confirmed dynamic weakness; its CWE matches the static sibling above
+  // where one exists. Per-class app-route/seam replay rows are classified by APP_ROUTE_REPLAY_CWE
+  // below; the disclosure taxonomies (scope, provisioning, read-failure, tenant-isolation summary) are
+  // recorded in NO_CWE with a reason instead.
+  // Active exploitation (active-exploit.ts).
+  "M2 — Active exploitation / SSRF (out-of-band confirmed)": ["918", "A10"],
+  "M2 — Active exploitation / reflected XSS (unsanitized reflection confirmed)": ["79", "A03"],
+  "M2 — Active exploitation / stored XSS (unsanitized render confirmed)": ["79", "A03"],
+  "M2 — Active exploitation / command injection (confirmed)": ["78", "A03"],
+  "M2 — Active exploitation / SQL injection (confirmed)": ["89", "A03"],
+  // Cross-tenant object access confirmed through an app route or ORM (BOLA) — the user-controlled-key
+  // class, same as the static "Object-level authorization gap" rows.
+  "M2 — App-route / cross-tenant (BOLA)": ["639", "A01"],
+  "M2 — Guest / cross-org collaborator identity / cross-tenant": ["639", "A01"],
+  "M2 — Non-role identity / invitation BOLA": ["639", "A01"],
+  "M2 — Non-role identity / share-link BOLA": ["639", "A01"],
+  "M2 — Storage / object authorization (BOLA)": ["639", "A01"],
+  "M2 — Token-vs-session authorization reach": ["639", "A01"],
+  // Service-account/API-token credential material readable by the wrong identity.
+  // MEASURED 2026-10-21 against cwe.mitre.org/data/definitions/522.html: Memberships list A04:2021.
+  "M2 — Non-role identity / service-account credential exposure": ["522", "A04"],
+  // Auth attacks (auth-attack.ts, session-lifecycle.ts).
+  "M2 — Auth attack / JWT signature bypass": ["347", "A02"],
+  "M2 — Auth attack / account enumeration": ["203", null],
+  "M2 — Auth attack / missing auth rate limit": ["307", "A07"],
+  // MEASURED 2026-10-21 against cwe.mitre.org/data/definitions/807.html: Memberships list only
+  // A04:2021. The static "Host header trusted in URL construction" row keeps its recorded A01
+  // rationale; reconciling the static 807/269 pairs moves the dry-run family (GitLab #1465).
+  "M2 — Auth attack / password-reset host-header poisoning": ["807", "A04"],
+  "M2 — Auth attack / password-reset token exposure": ["640", "A07"],
+  "M2 — Auth attack / session fixation": ["384", "A07"],
+  "M2 — Auth attack / session lifecycle": ["613", "A07"],
+  // Business-logic abuse (business-logic.ts). CWE-840 is a MITRE Category, not a mappable weakness,
+  // so each class takes the weakness it actually proves: a client-supplied value the server trusts is
+  // the static "Client-supplied payment amount trusted by server" row's 602; a per-user cap or
+  // coupon that can be exceeded/stacked fails to enforce a single, unique action (837, OWASP omitted
+  // as for the static 837 rows). The workflow bypass matches the static 841 row; the
+  // actor-from-a-business-field bypass is 639.
+  "M2 — Business logic / value manipulation": ["602", "A04"],
+  "M2 — Business logic / quantity & limit abuse": ["837", null],
+  "M2 — Business logic / workflow state-machine bypass": ["841", "A04"],
+  "M2 — Business logic / authorization-boundary bypass": ["639", "A01"],
+  // Data residue (data-residue.ts). Soft-deleted rows still readable = exposure; a restored row
+  // regaining non-owner visibility = authorization; orphaned rows surviving teardown = incomplete cleanup.
+  "M2 — Data residue / soft delete": ["200", "A01"],
+  "M2 — Data residue / restore": ["639", "A01"],
+  "M2 — Data residue / tenant teardown": ["459", null],
+  // File upload (upload-attack.ts).
+  "M2 — File-upload / content-type & magic-byte bypass": ["434", "A04"],
+  "M2 — File-upload / missing size limit": ["770", null],
+  "M2 — File-upload / path traversal in filename": ["22", "A01"],
+  "M2 — File-upload / stored XSS served inline": ["79", "A03"],
+  // A bucket readable by anyone = resource exposed to the wrong sphere, same as the static public-bucket rows.
+  "M2 — Storage / public bucket": ["668", "A01"],
+  // Realtime channel with no authorization = missing authorization, same as the static realtime row.
+  "M2 — Realtime channel authorization / cross-tenant": ["862", "A01"],
+  // Cross-tenant PostgREST/GraphQL reads and writes = RLS not enforced = missing authorization.
+  "Tenant isolation / RLS": ["862", "A01"],
+  "Tenant isolation / RLS (write)": ["862", "A01"],
+  "Tenant isolation / RLS (GraphQL)": ["862", "A01"],
+  // Replayed signed webhook re-applying its effect = capture-replay authentication bypass.
+  // MEASURED 2026-10-21 against cwe.mitre.org/data/definitions/294.html: Memberships list A07:2021.
+  "M2 — Webhook replay / missing idempotency": ["294", "A07"],
+  // Privileged key shipped in a client-only bundle = hard-coded credential, exposed to every visitor.
+  "Client-only surface / embedded secret": ["798", "A07"],
 };
 
 // #1362: taxonomies whose text carries a per-finding value (a field name, a variable), so no exact
@@ -294,6 +377,13 @@ const SECURITY_PATTERNS: { match: RegExp; class: [string, string | null] }[] = [
   // the client. No sensitive field is named, so the producer grades it Medium, but the weakness is
   // the same exposure of the unprojected row.
   { match: /^Excessive data exposure: res\.json\(\.\.\.\) .+ \(pg-resjson-exposure-select-star\)$/, class: ["200", "A01"] },
+  // GitLab #1411 — race/TOCTOU label carries the concurrency bucket (double-spend, code-reuse, …),
+  // all the same weakness as the static "Non-atomic read-modify-write race condition" (362). OWASP
+  // omitted, as that static row does. (race-toctou.ts `taxonomyFor`.)
+  { match: /^M2 — Race condition \/ TOCTOU \(.+\)$/, class: ["362", null] },
+  // The realtime template carries the channel kind (Broadcast / Presence); either way the channel
+  // layer performed no authorization — missing authorization, as the static realtime row.
+  { match: /^M2 — Realtime .+ channel authorization \/ cross-identity$/, class: ["862", "A01"] },
 ];
 
 // Non-security taxonomies: recorded as no-clean-CWE WITH A REASON rather than left unclassified.
@@ -305,6 +395,24 @@ const NO_CWE: { match: (t: string) => boolean; reason: string }[] = [
   { match: (t) => t === "Column-level privilege inventory", reason: "Column grants inventory; supported row policies still apply and an intentional grant is not an authorization bypass" },
   { match: (t) => t === "Effective database authorization", reason: "Mixed denied, conditional and unrestricted access inventory; the actual state and intended visibility require per-row review, so the taxonomy does not establish one shared weakness" },
   { match: (t) => t === "SECURITY DEFINER effective authorization context", reason: "Function owner and caller context inventory; actual statements and caller restrictions require review before identifying a weakness" },
+  // GitLab #1411 — the quality/maintainability modules reached by widening the guard to every
+  // producer. M3 (hotspot/vitals), M4 (duplication/diverged-clone) and M10 (data-classification)
+  // are non-security signals, recorded as no-CWE-with-reason exactly as M5–M9 already are.
+  { match: (t) => t.startsWith("M3 —"), reason: "M3 hotspot / knowledge-risk / churn maintainability signal — not a security weakness class" },
+  { match: (t) => t.startsWith("M4 —"), reason: "M4 duplication / diverged-clone maintainability signal — not a security weakness class" },
+  { match: (t) => t.startsWith("M10 —"), reason: "M10 data-classification / data-sensitivity label (PII/PHI/PCI inventory and escalation state) — a data-sensitivity row, not a vulnerability CWE" },
+  // GitLab #1411 — src/hotspot-scan.ts emits these non-prefixed maintainability labels.
+  { match: (t) => t === "AI provenance (AI-authored, high-churn)" || t === "Codebase health trend (degrading)" || t === "Coupling (co-change)" || t === "Knowledge risk (truck-factor-1)", reason: "hotspot maintainability/ownership signal (churn, coupling, truck-factor, AI provenance) — not a security weakness class" },
+  // GitLab #1411 — src/perf-scan.ts Supabase-advisor performance rows (M7 overlap). Same basis as the
+  // existing `auth_rls_initplan (static)` row; the `Advisor: <name>` fallback label is the same class.
+  { match: (t) => ["Missing index", "Redundant index", "Index hygiene", "Redundant RLS policies", "auth_rls_initplan"].includes(t) || t.startsWith("Advisor:"), reason: "Supabase performance advisor row (M7 overlap: index/RLS-initplan hygiene) — a performance signal, not a vulnerability" },
+  // GitLab #1411 — M2 disclosure taxonomies: the scope/provisioning/read-failure/suite-summary rows
+  // state what the dynamic run covered, not weakness classes a caller exercises.
+  { match: (t) => t === "M2 — Scope disclosure", reason: "M2 scope disclosure — states what the dynamic pass did or could not assess, not a weakness found (mirrors the Coverage — / M9 — scope rows)" },
+  { match: (t) => t === "M2 — Provisioning / reproducibility", reason: "M2 stand-up provisioning/reproducibility disclosure — an operational record of how the target was stood up, not a weakness class" },
+  { match: (t) => t === "M2 — Route discovery / read failure", reason: "M2 route-discovery read-failure disclosure — names source the probe could not read and therefore did not assess, not a weakness found" },
+  { match: (t) => t === "M2 — Tenant isolation", reason: "M2 summary row for the client's own cross-tenant/security suite result — a roll-up of the client suite's own pass/fail, not a single weakness class this map can name" },
+  { match: (t) => t === "Client-only surface / read failure", reason: "client-surface scan read/parse-failure disclosure — names files that could not be scanned for embedded secrets, not a weakness found" },
   { match: (t) => t.startsWith("M5 —"), reason: "M5 slop / dead-code signal — a maintainability issue, not a security weakness class" },
   { match: (t) => t.startsWith("M6 —"), reason: "M6 maintainability / hand-rolled-reinvention indicator — not a security weakness class" },
   { match: (t) => t.startsWith("M7 —"), reason: "M7 performance signal — not a security weakness class" },
@@ -343,6 +451,54 @@ const NO_CWE: { match: (t: string) => boolean; reason: string }[] = [
   { match: (t) => t === "M10 — Data classification", reason: "data-classification (PII/PHI/PCI) label — a data-sensitivity row, not a vulnerability CWE" },
 ];
 
+// GitLab #1411 (round 2) — a proven app-route/seam replay is emitted as its OWN deliverable row
+// (verifyResultToFinding, src/pentest/live-standup.ts; externalFinding, src/pentest/external-target.ts)
+// with the taxonomy `M2 — App-route / <CLASS>` or `M2 — External-target app-route / <CLASS>`. That
+// row has no M1 sibling unless --findings-doc is passed, so it must carry the class's CWE itself.
+// Keyed on every REPLAYS class in src/pentest/verify.ts; cwe-map.test.ts fails if a class is missing.
+// OWASP pairs for the CWEs new in this table were read from each cwe.mitre.org definition page's
+// Memberships section 2026-10-21 (285/352 A01, 288/306 A07, 799 A04, 915 A08, 524 none); the rest
+// reuse the pairing this file already carries for the static sibling.
+const APP_ROUTE_REPLAY_CWE: Record<string, [string, string | null]> = {
+  // Anon reads a tenant table: no authorization on the rows, as the static RLS rows.
+  "RLS-USING-TRUE": ["862", "A01"],
+  "RLS-DISABLED": ["862", "A01"],
+  // An authenticated tenant reads another tenant's rows: the tenant key is not enforced.
+  "RLS-AUTH-ROLE": ["639", "A01"],
+  "OPEN-REDIRECT": ["601", "A01"],
+  "SQLI-SERVICE": ["89", "A03"],
+  // Same class as the static "Unscoped service-role UPDATE/DELETE (no WHERE)" row.
+  "UPDATE-UNSCOPED": ["639", "A01"],
+  // Same class as the M2 webhook-replay suite row above.
+  "WEBHOOK-REPLAY": ["294", "A07"],
+  "COUNTER-RACE": ["362", null],
+  // A deprecated route left live answers anon with data the current route gates: no authorization on it.
+  "SHADOW-API-VERSION": ["862", "A01"],
+  // A high-value flow repeated with no cap is the interaction-frequency weakness, not raw resource
+  // allocation (770): the harm is the repeated business action, not exhausting the server.
+  "NO-RATE-LIMIT": ["799", "A04"],
+  // A per-user response stored under a shared-cache directive with no credential Vary.
+  "CACHE-CROSS-USER": ["524", null],
+  // Same class as the static "SECURITY DEFINER granted to anon (static)" row, and kept identical to it.
+  // MITRE lists CWE-269 under A04:2021 (measured 2026-10-21), but the static 269 rows are split
+  // between A01 and null and appear in the committed dry-run, so they are reconciled together (GitLab #1465).
+  "ANON-PRIVILEGED-RPC": ["269", null],
+  // The internal service is reachable directly, bypassing the gateway that authenticates callers.
+  "DIRECT-SERVICE-CALL": ["288", "A07"],
+  // The service JWT is decoded with no signature check: same class as the M2 JWT-signature-bypass row.
+  "SERVICE-JWT-UNVERIFIED": ["347", "A02"],
+  // Same class as the static unsigned-webhook rows.
+  "CROSS-SERVICE-WEBHOOK": ["345", "A08"],
+  "IDOR-OBJECT": ["639", "A01"],
+  "CSRF": ["352", "A01"],
+  // A route that runs with no authentication check at all.
+  "MISSING-AUTH-SWEEP": ["306", "A07"],
+  "MASS-ASSIGNMENT": ["915", "A08"],
+  // A member reaches an admin-only function: function-level authorization is wrong, not object-level.
+  "BFLA-ADMIN": ["285", "A01"],
+};
+const APP_ROUTE_REPLAY_TAXONOMY = /^M2 — (?:App-route|External-target app-route) \/ ([A-Z][A-Z-]*)$/;
+
 type CweClassification =
   | { kind: "cwe"; cwe: string[]; owasp?: string[] }
   | { kind: "none"; reason: string }
@@ -352,7 +508,8 @@ type CweClassification =
 // `{kind:"none"}` records a deliberate no-CWE with its reason; `undefined` means unclassified —
 // a state the enumeration test forbids for any shipped detector taxonomy.
 function classifyTaxonomyCwe(taxonomy: string): CweClassification {
-  const sec = SECURITY[taxonomy] ?? SECURITY_PATTERNS.find((p) => p.match.test(taxonomy))?.class;
+  const replayClass = APP_ROUTE_REPLAY_TAXONOMY.exec(taxonomy)?.[1];
+  const sec = SECURITY[taxonomy] ?? (replayClass ? APP_ROUTE_REPLAY_CWE[replayClass] : undefined) ?? SECURITY_PATTERNS.find((p) => p.match.test(taxonomy))?.class;
   if (sec) {
     const [cweId, owaspId] = sec;
     return { kind: "cwe", cwe: [CWE[cweId]!], ...(owaspId ? { owasp: [OWASP[owaspId]!] } : {}) };
