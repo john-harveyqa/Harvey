@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { formatGuardCensus, GUARD_SET, guardMutationCensus, guardSetIsFullyAccounted } from "./guard-mutation-census.js";
 import { buildGuardShardManifest, DEFAULT_GUARD_SHARD_BOUNDS } from "./guard-mutation-bundle.js";
+import { GUARD_SHARD_EXCLUDED_TESTS, GUARD_SHARD_VITEST_CONFIG } from "./guard-shard-vitest.js";
 import { parseRecordedReasons, validateRecordedReason } from "./recorded-reasons.js";
 import type { StrykerMutant, StrykerReport } from "./mutation-scan.js";
 
@@ -149,5 +150,48 @@ describe("instrumentation leaves the guards' source-walk inputs intact (#1236)",
     const text = "const open = { file, fields: { REASON: value }, parseErrors: [] };";
     expect(population(text, "x.ts")).toEqual([]);
     expect(population(reprint(text), "x.ts")).toHaveLength(1);
+  });
+});
+
+// #1403 — operator ruling 2026-10-17, option 1. The census test fails on an instrumented tree, so the
+// shards run without it; these controls hold that the exclusion is applied by the named config, refused
+// under any other, recorded in the manifest, and printed beside the scores it changes.
+describe("guard shards run without the tests an instrumented tree breaks, and say so (#1403)", () => {
+  const strykerConfig = JSON.parse(readFileSync(new URL("../stryker.guards.config.json", import.meta.url), "utf8")) as Record<string, unknown>;
+  const identity = { createdAt: "2026-10-21T00:00:00.000Z", sourceCommit: "a".repeat(40), sourceSha256: {}, toolchain: {} as never, configSha256: "b".repeat(64), launcherSha256: "c".repeat(64), bounds: DEFAULT_GUARD_SHARD_BOUNDS };
+  type LoadedConfig = { default: { test: { include: string[]; exclude: string[] } } };
+  // A computed specifier keeps the root config files out of the src-only typecheck program.
+  const load = async (file: string) => ((await import(new URL(`../${file}`, import.meta.url).href)) as LoadedConfig).default.test;
+
+  it("excludes exactly the listed tests from the committed light suite, and nothing else", async () => {
+    expect(GUARD_SHARD_EXCLUDED_TESTS.map((test) => test.path)).toEqual(["src/environment-dependency-census.test.ts"]);
+    const committed = await load("vitest.config.ts");
+    const guards = await load(GUARD_SHARD_VITEST_CONFIG);
+    expect(guards.include).toEqual(committed.include);
+    for (const { path } of GUARD_SHARD_EXCLUDED_TESTS) {
+      expect(committed.exclude, `${path} is not excluded from the committed suite`).not.toContain(path);
+      expect(guards.exclude, `${GUARD_SHARD_VITEST_CONFIG} does not exclude ${path}`).toContain(path);
+    }
+    expect(guards.exclude.filter((pattern) => !committed.exclude.includes(pattern))).toEqual(GUARD_SHARD_EXCLUDED_TESTS.map((test) => test.path));
+  });
+
+  it("records the exclusion in the shard manifest, and refuses a shard config that names any other Vitest file", () => {
+    expect(strykerConfig.vitest).toEqual({ configFile: GUARD_SHARD_VITEST_CONFIG });
+    expect(buildGuardShardManifest(strykerConfig, identity).excludedTests).toEqual(GUARD_SHARD_EXCLUDED_TESTS);
+    expect(() => buildGuardShardManifest({ ...strykerConfig, vitest: { configFile: "vitest.config.ts" } }, identity)).toThrow(`guard shards require ${GUARD_SHARD_VITEST_CONFIG}`);
+  });
+
+  it("gives the census-free initial run a budget that stays inside the shard deadline", () => {
+    expect(strykerConfig.dryRunTimeoutMinutes).toBe(20);
+    expect(() => buildGuardShardManifest({ ...strykerConfig, dryRunTimeoutMinutes: DEFAULT_GUARD_SHARD_BOUNDS.shardTimeoutMs / 60_000 + 1 }, identity)).toThrow("Stryker dry-run timeout (minutes) is outside its finite bounds");
+  });
+
+  it("prints the excluded tests and their reason beside the scores, and never reads a missing record as none", () => {
+    const census = guardMutationCensus(capture("stryker-9.6.1-m8-calibration.json"));
+    const disclosed = formatGuardCensus(census, GUARD_SHARD_EXCLUDED_TESTS);
+    expect(disclosed).toContain("MEASURED WITHOUT 1 TEST FILE(S) — their kills are not in these scores (#1403):");
+    expect(disclosed).toContain(`  src/environment-dependency-census.test.ts: ${GUARD_SHARD_EXCLUDED_TESTS[0]!.reason}`);
+    expect(formatGuardCensus(census)).toContain("MEASURED WITH AN UNRECORDED TEST POPULATION");
+    expect(formatGuardCensus(census, [])).toContain("MEASURED WITH THE WHOLE LIGHT SUITE");
   });
 });

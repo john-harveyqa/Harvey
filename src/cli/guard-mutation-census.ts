@@ -14,6 +14,7 @@ import {
 } from "../guard-mutation-baseline.js";
 import { DEFAULT_GUARD_SHARD_BOUNDS, guardShardBounds, readGuardMutationBundle } from "../guard-mutation-bundle.js";
 import { runGuardMutationShards } from "../guard-mutation-shards.js";
+import { GUARD_SHARD_VITEST_CONFIG } from "../guard-shard-vitest.js";
 import type { StrykerReport } from "../mutation-scan.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -170,7 +171,7 @@ async function main(): Promise<void> {
     if (current !== baselineSha256) throw new Error("baseline changed during the census; retain this capture and compare again against the intended baseline");
   };
   const receiptPath = resolve(receiptOption ?? join(REPO_ROOT, "reports", "guard-mutation", "mutation.receipt.json"));
-  const sourceInputs = [configPath, ...[...GUARD_SET, "package.json", "pnpm-lock.yaml", "vitest.config.ts"].map((file) => join(REPO_ROOT, file))];
+  const sourceInputs = [configPath, ...[...GUARD_SET, "package.json", "pnpm-lock.yaml", "vitest.config.ts", GUARD_SHARD_VITEST_CONFIG, "src/guard-shard-vitest.ts"].map((file) => join(REPO_ROOT, file))];
   if (normalizedPath) separateOutput(normalizedPath, [...sourceInputs, baselinePath, receiptPath, ...(supplied ? [resolve(supplied)] : []), ...(reviewsOption ? [resolve(reviewsOption)] : [])]);
   const protectedPaths = [...sourceInputs, baselinePath, ...(normalizedPath ? [normalizedPath] : []), ...(reviewsOption ? [resolve(reviewsOption)] : [])];
   if (bundle) outsideBundle(resolve(bundle), [...protectedPaths, configPath, receiptPath]);
@@ -180,7 +181,7 @@ async function main(): Promise<void> {
   const report = JSON.parse(reportBytes.toString("utf8")) as unknown;
   const census = normalizeGuardMutationCensus(report, replay?.receipt ?? captured!.receipt, guardMutationDigest(reportBytes));
   if (normalizedPath) writeJson(normalizedPath, census);
-  console.log(formatGuardCensus(guardMutationCensus(report as StrykerReport)));
+  console.log(formatGuardCensus(guardMutationCensus(report as StrykerReport), census.receipt.excludedTests));
   if (replay || captured?.bundleDir) console.log("Test counts in sharded captures are execution records: a test that ran in several shards is counted once per shard.");
   console.log("\nDECLARED GUARD POPULATIONS (attempted = generated mutant records; Timeout counts as killed):");
   for (const g of census.guards) console.log(`  ${g.file}: ${g.state}; ${JSON.stringify(g.population)}${g.exclusion ? `; fresh exclusion probe ${g.exclusion.outcome}, ${g.exclusion.attempted} generated, exit ${g.exclusion.exitCode}` : ""}`);

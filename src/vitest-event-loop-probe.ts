@@ -38,6 +38,8 @@ const ENFORCED_FILE_SUFFIXES = [
   "src/cli/brief-freshness.test.ts",
   "src/cli/fix-verify-cli.test.ts",
   "src/fix/detector-rerun.test.ts",
+  // #1361: compiler-bound rather than child-bound; enforced once its per-test yield was proven.
+  "src/source-inventory.test.ts",
 ];
 
 // Below this a gap is scheduling noise on a loaded machine, and printing it would bury the signal.
@@ -122,8 +124,10 @@ afterEach(() => {
 });
 
 // Freeze #1813's measured population below 25% of Vitest's 60s worker-RPC acknowledgement
-// window. The short await lets the heartbeat observe a block ending in the last test without
-// inserting a yield between tests, which would hide the file-spanning synchronous failure mode.
+// window. The short await lets the heartbeat observe a block ending in the last test. The probe
+// itself inserts no yield between tests: that is vitest.test-boundary-yield.ts's job (#1361),
+// kept separate so this file only measures, and so a file-spanning window reappears here if that
+// setup file is ever dropped.
 afterAll(async () => {
   const file = currentFile;
   const limit = enforcedBlockLimit(file);

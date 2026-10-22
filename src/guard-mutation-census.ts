@@ -99,9 +99,17 @@ export function guardMutationCensus(report: StrykerReport): GuardCensus {
   };
 }
 
-export function formatGuardCensus(census: GuardCensus): string {
+/** `excludedTests` is the capture receipt's record; undefined means the receipt predates it (#1403). */
+export function formatGuardCensus(census: GuardCensus, excludedTests?: readonly { path: string; reason: string }[]): string {
   const out: string[] = [];
   out.push(`GUARD MUTATION CENSUS (#1738) — ${census.rows.length} guard file(s), ${census.totalMutants} mutants, ${census.totalKilled} killed`);
+  // #1403: the scores below are over the suite this capture actually ran, which is printed with them.
+  if (excludedTests === undefined) out.push("MEASURED WITH AN UNRECORDED TEST POPULATION — this capture's receipt predates the excluded-test record (#1403).");
+  else if (excludedTests.length === 0) out.push("MEASURED WITH THE WHOLE LIGHT SUITE — this capture excluded no test file.");
+  else {
+    out.push(`MEASURED WITHOUT ${excludedTests.length} TEST FILE(S) — their kills are not in these scores (#1403):`);
+    for (const test of excludedTests) out.push(`  ${test.path}: ${test.reason}`);
+  }
   out.push("");
   out.push(`  ${"score".padStart(7)}  ${"mut".padStart(5)}  ${"kill".padStart(5)}  ${"surv".padStart(5)}  ${"no-cov".padStart(6)}  file`);
   for (const r of census.rows) {

@@ -35,6 +35,8 @@ export interface GuardMutationReceipt {
     packages: Record<string, { version: string; packageJsonSha256: string }>;
   };
   exclusionChecks: ExclusionCheck[];
+  /** #1403: tests the capture ran without. Absent on a receipt that predates the record — not empty. */
+  excludedTests?: { path: string; reason: string }[];
 }
 
 type Guard = {
@@ -177,6 +179,10 @@ function parseGuardMutationReceipt(value: unknown, expectedGuards: readonly stri
     reportSha256: hash(x.reportSha256, "capture reportSha256"), configSha256: hash(x.configSha256, "capture configSha256"), sourceSha256,
     toolchain: { node, packageManager, packages, packageJsonSha256: hash(t.packageJsonSha256, "packageJsonSha256"), lockfileSha256: hash(t.lockfileSha256, "lockfileSha256") },
     exclusionChecks: unique(list(x.exclusionChecks, "exclusionChecks").map(exclusionCheck), (entry) => entry.file, "exclusion check").sort((a, b) => a.file.localeCompare(b.file)),
+    ...(own(x, "excludedTests") ? { excludedTests: unique(list(x.excludedTests, "excludedTests").map((value) => {
+      const test = record(value, "excluded test");
+      return { path: text(test.path, "excluded test path"), reason: text(test.reason, "excluded test reason") };
+    }), (test) => test.path, "excluded test") } : {}),
   };
 }
 
@@ -416,6 +422,9 @@ export function compareGuardMutationCensus(census: NormalizedGuardCensus, baseli
   }
   if (JSON.stringify(census.receipt.toolchain) !== JSON.stringify(baseline.census.receipt.toolchain)) delta.push(`TOOLCHAIN ${JSON.stringify(baseline.census.receipt.toolchain)} -> ${JSON.stringify(census.receipt.toolchain)}`);
   if (census.receipt.configSha256 !== baseline.census.receipt.configSha256) delta.push(`CONFIG ${baseline.census.receipt.configSha256} -> ${census.receipt.configSha256}`);
+  // #1403: a different test population moves kills without any guard changing; say so in the delta.
+  const excludedPaths = (receipt: GuardMutationReceipt) => receipt.excludedTests ? JSON.stringify(receipt.excludedTests.map((test) => test.path)) : "unrecorded";
+  if (excludedPaths(census.receipt) !== excludedPaths(baseline.census.receipt)) delta.push(`EXCLUDED-TESTS ${excludedPaths(baseline.census.receipt)} -> ${excludedPaths(census.receipt)}`);
   return { ok: problems.length === 0, problems: [...new Set(problems)].sort(), delta: delta.sort() };
 }
 

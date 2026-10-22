@@ -433,14 +433,41 @@ describe("revalidateReasons — seeded proof that the gate fires on a reason who
       expect(rows[0]?.detail).toContain("HARVEY_FALSIFIER_SOME_CLONE");
     });
 
-    it("substitutes the binding and runs the resolved command", () => {
+    // #1260: the value travels as environment data and the program expands it quoted, so the shell
+    // never parses the value. The row still shows the bound command a person would type.
+    it("binds the value as environment data the program expands quoted, never as program text", () => {
       let ran = "";
-      const rows = revalidateReasons([one(PLACEHOLDER_FALSIFIER)], (c) => {
-        ran = c;
+      let env: Record<string, string> = {};
+      const value = "/clones/super red$hat`x`'q'";
+      const rows = revalidateReasons([one(PLACEHOLDER_FALSIFIER)], (program, bindings) => {
+        ran = program;
+        env = bindings;
         return { code: 1, output: "" };
-      }, available, () => "/clones/superredhat");
-      expect(ran).toBe("pnpm quick-scan --dir /clones/superredhat | grep -q csrf");
+      }, available, () => value);
+      expect(ran).toBe('pnpm quick-scan --dir "$HARVEY_FALSIFIER_SOME_CLONE" | grep -q csrf');
+      expect(env).toEqual({ HARVEY_FALSIFIER_SOME_CLONE: value });
       expect(statuses(rows)).toEqual(["holds"]);
+      expect(rows[0]?.detail).toContain(String.raw`--dir '/clones/super red$hat` + "`x`" + String.raw`'\''q'\''' | grep -q csrf`);
+    });
+
+    it("leaves a plain value unquoted in the shown command and reads `$&` in a value literally", () => {
+      const plain = revalidateReasons([one(PLACEHOLDER_FALSIFIER)], () => ({ code: 1, output: "" }), available, () => "/clones/plain");
+      expect(plain[0]?.detail).toContain("pnpm quick-scan --dir /clones/plain | grep -q csrf");
+      const pattern = revalidateReasons([one(PLACEHOLDER_FALSIFIER)], () => ({ code: 1, output: "" }), available, () => "a$&b");
+      expect(pattern[0]?.detail).toContain("--dir 'a$&b' |");
+    });
+
+    it("refuses to run a placeholder the author quoted, in either quote style", () => {
+      for (const quoted of ['"<some-clone>"', "'<some-clone>'"]) {
+        const reason = one([CLAIM, EMPIRICAL_KIND, PROVENANCE, `FALSIFIER: test -d ${quoted}`, FALSIFIER_TIER]);
+        expect(validateRecordedReason(reason).join()).toContain("stand inside quotes (#1260)");
+        const rows = revalidateReasons([reason], () => {
+          throw new Error("a quoted placeholder must not reach the shell");
+        }, available, () => "/clones/x");
+        expect(statuses(rows)).toEqual(["UNVERIFIABLE"]);
+      }
+      // A quote that closes before the placeholder, or an escaped quote, leaves it bare.
+      expect(validateRecordedReason(one([CLAIM, EMPIRICAL_KIND, PROVENANCE, String.raw`FALSIFIER: grep -q "x" <some-clone> && echo \"ok`, FALSIFIER_TIER]))).toEqual([]);
     });
 
     it("names the bindings the live run will need when the tier is unavailable", () => {

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import ts from "typescript";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSourceInventory, loadSources } from "./detectors/load-sources.js";
 import { measureCodebaseSize } from "./scan/codebase-size.js";
 import { resolveScanScope } from "./scan/scan-scope.js";
@@ -35,6 +35,24 @@ afterEach(() => {
   compilerAdapter.version = compilerVersion;
   compilerAdapter.forEachEmittedFile = emittedFileEnumerator;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+// #1361 — every test here builds real TypeScript programs synchronously and none awaits anything,
+// so without a turn of the event loop between tests the whole file ran as ONE uninterrupted window
+// that the worker's RPC ack had to outlast: 9.4s at load 7 and 26.2s inside the verify pool (!18).
+// MEASURED 2026-10-21 (CPU profile of the worker, TypeScript 5.9.3, Node v24.19.0): 76.8% compiler,
+// 11.5% GC, ~4% filesystem, ~2% child_process — the window is compiler CPU, which the tests must keep
+// running for real. vitest.test-boundary-yield.ts yields once per test suite-wide, which bounds
+// this file's window at its slowest single test instead of the sum, without touching the compiler
+// work, any assertion, or the timeout.
+//
+// The guard is load-independent on purpose: it asserts that the loop was SERVICED between tests,
+// not how long anything took. Drop that setup file and the second test's beforeEach fails.
+let loopServiced = true;
+beforeEach(() => {
+  expect(loopServiced, "the event loop did not turn since the previous test, so this file is one blocking window again (#1361)").toBe(true);
+  loopServiced = false;
+  setImmediate(() => { loopServiced = true; });
 });
 
 function observeCompiler() {

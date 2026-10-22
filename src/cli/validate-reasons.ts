@@ -101,15 +101,17 @@ function flagValues(flag: string): string[] {
   });
 }
 
-function runFalsifier(command: string): FalsifierResult {
+function runFalsifier(program: string, bound: Record<string, string>): FalsifierResult {
   // Keep command-string semantics and stdin EOF while moving the expanded program out of argv.
   // This bounds Harvey's shell launch; commands inside the operator's program own their children.
+  // A bound placeholder value is environment data the program expands as "$HARVEY_FALSIFIER_<NAME>",
+  // never program text, so it stays one literal word whatever it contains (#1260).
   const shellArgs = ["-c", 'eval "$HARVEY_RECORDED_FALSIFIER_PROGRAM"'];
   const bindings = Object.entries(process.env).filter(([name]) => name.startsWith("HARVEY_FALSIFIER_")).map(([, value]) => value);
-  assertNoSecretInArgv("validate-reasons falsifier", shellArgs, [command, ...bindings]);
+  assertNoSecretInArgv("validate-reasons falsifier", shellArgs, [program, ...bindings, ...Object.values(bound)]);
   const r = spawnSync("sh", shellArgs, {
     cwd: REPO_ROOT, encoding: "utf8", timeout: FALSIFIER_TIMEOUT_MS,
-    env: { ...process.env, HARVEY_RECORDED_FALSIFIER_PROGRAM: command },
+    env: { ...process.env, ...bound, HARVEY_RECORDED_FALSIFIER_PROGRAM: program },
   });
   return { code: r.status, output: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
@@ -521,6 +523,9 @@ if (process.argv.includes("--revalidate")) {
   for (const row of skippedLive) {
     console.log(`\nℹ SKIPPED-LIVE  ${row.file}:${row.line}\n    ${row.claim.slice(0, 120)}\n    ${row.detail}`);
   }
+  // Each held reason names the command and the exit status that kept it standing (#1260): a count
+  // alone leaves a reader guessing which predicate ran on which path.
+  for (const row of rows.filter((r) => r.status === "holds")) console.log(`  holds  ${row.file}:${row.line} — ${row.detail}`);
   for (const row of broken) {
     failed = true;
     console.error(`\n✗ ${row.status}  ${row.file}:${row.line}\n    ${row.claim.slice(0, 120)}\n    ${row.detail}`);
