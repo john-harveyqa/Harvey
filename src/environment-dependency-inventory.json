@@ -53338,7 +53338,7 @@
     },
     {
       "assertionVenue": {
-        "claim": "Declared falsifier, not executed by the offline census: test -f src/cli/measure-pnpm-evidence.ts || exit 127; command -v gh >/dev/null 2>&1 || exit 127; gh pr list --repo jharvieux/Harvey --state merged --limit 200 --json number,body > /tmp/harvey-pnpm-evidence.json 2>/dev/null || exit 127; pnpm exec tsx src/cli/measure-pnpm-evidence.ts < /tmp/harvey-pnpm-evidence.json",
+        "claim": "Declared falsifier, not executed by the offline census: test -f src/cli/measure-pnpm-evidence.ts || exit 127; command -v glab >/dev/null 2>&1 || exit 127; glab api 'projects/:id/merge_requests?state=merged&per_page=100' 2>/dev/null | jq '[.[] | {number: .iid, body: .description}]' > /tmp/harvey-pnpm-evidence.json 2>/dev/null || exit 127; pnpm exec tsx src/cli/measure-pnpm-evidence.ts < /tmp/harvey-pnpm-evidence.json",
         "location": {
           "anchor": "revalidateReasons",
           "line": 700,
@@ -53374,7 +53374,7 @@
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
-        "observedAt": "2026-09-12",
+        "observedAt": "2026-10-21",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
       "id": "docs/design/acceptance-conservation.md#REASON@150:package-manager:empirical-falsifier",
@@ -406354,8 +406354,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "b78ffbdfb7924ce61be7faec0b3a01c5e953ba78",
-    "commitPayload": "dHJlZSBkZWYyMTYxODZjYmU1MzU0YzRlNDQwNzEzM2IyYzBmNzg1M2NkM2UxCnBhcmVudCAwNDU1NGJjZjhlZTA0MDAxMjI0YzMxZTNlNTE5ZDc0Y2I2YzY0ZGY0CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNTgzMTExIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNTg5MTE5IC0wNDAwCgpNYXAgdGhlIE0yIGhvc3QtaGVhZGVyIHJvdydzIENXRS04MDcgdG8gTUlUUkUncyBBMDQ6MjAyMQoKTUVBU1VSRUQgMjAyNi0xMC0yMSAoY3dlLm1pdHJlLm9yZy9kYXRhL2RlZmluaXRpb25zLzgwNy5odG1sKTogQ1dFLTgwNydzIG9ubHkgT1dBU1AgVG9wIFRlbiAyMDIxIG1lbWJlcnNoaXAgaXMgQTA0LiBBTk9OLVBSSVZJTEVHRUQtUlBDIGtlZXBzIFsyNjksIG51bGxdIHRvIG1hdGNoIGl0cyBkaXJlY3Qgc3RhdGljIHNpYmxpbmc6IE1JVFJFIGxpc3RzIEEwNCBmb3IgMjY5LCBidXQgdGhlIHN0YXRpYyAyNjkgcm93cyBhcmUgc3BsaXQgQTAxL251bGwgYW5kIHNpdCBpbiB0aGUgY29tbWl0dGVkIGRyeS1ydW4sIHNvIHRoZSBzdGF0aWMgODA3LzI2OSBwYWlycyBhcmUgcmVjb25jaWxlZCB0b2dldGhlciBpbiAjMTQ2NS4gQSBwaW5uZWQgdGVzdCBmYWlscyBvbiB0aGUgb2xkIEEwMSAoMSBmYWlsZWQgLyAyIHBhc3NlZCkgYW5kIHBhc3NlcyBvbiBBMDQuCgpyZWZzICMxNDExCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNS41IDxub3JlcGx5QGFudGhyb3BpYy5jb20+Cg==",
+    "commit": "406607bdd1766f009989d2041c6ecb1d7eea34ca",
+    "commitPayload": "dHJlZSAyODk0NDljYjdjMTk3NmIzYWY1NzU0ZDI5OGNlZDJhY2M4YzJhMDRjCnBhcmVudCA5YmQwN2NjMjM2ODBiMjUxNGNmZWVkZDk1MDc0ZDAzOGI1NmFjN2QyCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjMxNjcxIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjMxNjcxIC0wNDAwCgpSZS1mb3VuZCBwbnBtLWV2aWRlbmNlIGZhbHNpZmllciBvbiBHaXRMYWIgTVJzOyBnYXRlIGVudiBjZW5zdXMgaW4gdmVyaWZ5OnN0ZXBzCgojMTQyMSBpdGVtIDI6IHRoZSBwbnBtLWV2aWRlbmNlIHRydXRoLWNoZWNrIGZhbHNpZmllciBpbgpkb2NzL2Rlc2lnbi9hY2NlcHRhbmNlLWNvbnNlcnZhdGlvbi5tZCByZWFkIG1lcmdlZCBQUiBib2RpZXMgdmlhIGBnaCBwcgpsaXN0YCwgZGVhZCBzaW5jZSB0aGUgR2l0SHViIGhvc3Qgd2FzIHN1c3BlbmRlZCwgc28gdGhlIHJvdyB3YXMKVU5WRVJJRklBQkxFIHVuZGVyIGB2YWxpZGF0ZS1yZWFzb25zIC0tcmV2YWxpZGF0ZWAuIFJlLWZvdW5kIGl0IG9uCkdpdExhYiBtZXJnZWQgTVIgZGVzY3JpcHRpb25zIChgZ2xhYiBhcGkgLi4uL21lcmdlX3JlcXVlc3RzP3N0YXRlPW1lcmdlZGAKbWFwcGVkIHRvIHtudW1iZXI6IC5paWQsIGJvZHk6IC5kZXNjcmlwdGlvbn0pLCBrZWVwaW5nIHRoZQpgY29tbWFuZCAtdiBnbGFiIHx8IGV4aXQgMTI3YCBndWFyZCBhbmQgdGhlIHRocmVlLXZhbHVlZCBjb250cmFjdC4KUG9wdWxhdGlvbiByZXN0YXRlZCBpbiB0aGUgUkVBU09OIGJsb2NrOiA0OSBHaXRMYWIgbWVyZ2VkIE1SCmRlc2NyaXB0aW9ucyAoTUVBU1VSRUQgMjAyNi0xMC0yMSksIG5vdCB0aGUgdXAtdG8tMjAwIEdpdEh1YiBQUiBib2RpZXMKb2YgdGhlIDIwMjYtMDktMTIgZmlndXJlOyB0aGUgR2l0SHViLWVyYSBQUiBib2RpZXMgYXJlIHVucmVjb3ZlcmFibGUKKHRoZSBkdXJhYmxlIGlzc3VlIGFyY2hpdmUgaG9sZHMgMCBQUiBjYXB0dXJlcykuCgojMTQ5NDogcnVuIGVudmlyb25tZW50LWRlcGVuZGVuY3ktY2Vuc3VzLnRzIC0tY2hlY2sgYXMgaXRzIG93bgp2ZXJpZnk6c3RlcHMgZ2F0ZSAodmFsaWRhdGU6ZW52LWNlbnN1cykgc28gaXRzIGJ1ZGdldCBubyBsb25nZXIgcmlkZXMKdGhlIHZpdGVzdCAzMHMgdGVzdCB0aW1lb3V0OyB0aGUgdml0ZXN0IGNlbnN1cyB0ZXN0IGtlZXBzIGl0cwphc3NlcnRpb25zIG9uIHRoZSBjb21taXR0ZWQgSlNPTi4gTm8gdGltZW91dCByYWlzZWQuCgpyZWZzICMxNDIxLCAjMTQ5NCwgIzE0MDgKCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA0LjggPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -406364,13 +406364,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "59ebdac400dd8e3bc1a1dc6b0c06597d6601ccd5",
+        "gitOid": "90c8abf3a84298563c99e87ea4b873a8e36bd068",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "b2db87e5c2304292ad0ce5aa2875aac5a8c0b6d622588c88a949428e19e31975",
-    "tree": "def216186cbe5354c4e4407133b2c0f7853cd3e1"
+    "populationSha256": "67f61446305b82bb8f13972d3756d17b433b8e7e9e25fc21d78511b63cd5fe90",
+    "tree": "289449cb7c1976b3af5754d298ced2acc8c2a04c"
   },
   "venues": [
     {
@@ -407874,11 +407874,11 @@
       "sha256": "6680e62224411fee03c61ec12f19047d6391f8dfc16c73347a582a4d00f08fa6"
     },
     {
-      "bytes": 43523,
+      "bytes": 44155,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "63dcaca3e6e0dcf80b06ac1e2d5dbdc129326ce4",
+      "gitOid": "7533ab1fd7491192950dd076800cd6e78df204a2",
       "id": "docs/design/acceptance-conservation.md",
       "kind": "document",
       "literalCount": 0,
@@ -407886,7 +407886,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "docs/design/acceptance-conservation.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "da4191414bbc33d8d6ba58848adcb286a375143cdc2729a21736387e688c2e73"
+      "sha256": "60bb64f9d15b23adbd5e58ff4ebda5c0ad14160622a48a308dbbce58e30e00fa"
     },
     {
       "bytes": 10427,
@@ -410979,11 +410979,11 @@
       "sha256": "4850dd12cf72e7b8c79b2dda2cdea6741f26a5d99211ccbf2b667c19659b410a"
     },
     {
-      "bytes": 6364,
+      "bytes": 6488,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "d52eac08c3c44d5841125e4ca6daeae49cad74f7",
+      "gitOid": "d2d0f7e90c881ca2107add2331d1b5c80766a5e1",
       "id": "package.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -410991,7 +410991,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "package.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "b42893c40e6a4263e1116bc18e4a1ad850b8d50099167a657ef6603c8e887d44"
+      "sha256": "bc500104c150c885fcfdce0f0b381145827a470244f6388d0eff9d9cb0186f88"
     },
     {
       "bytes": 278496,
