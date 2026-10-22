@@ -206,7 +206,7 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   artifactBinding({
     id: "m2:route-result-converters", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
     implementations: [impl("src/pentest/live-standup.ts", "verifyResultToFinding"), impl("src/pentest/external-target.ts", "runExternalTarget", "probe"), impl("src/pentest/external-target.ts", "externalFinding")],
-    findingFamilies: [family("M2", "M2-APP-*", "M2 — App-route / seam probe"), family("M2", "M2-EXT-*", "M2 — External-target app-route probe")],
+    findingFamilies: [family("M2", "M2-APP-*", "M2 — App-route / *"), family("M2", "M2-EXT-*", "M2 — External-target app-route / *")],
   }),
   artifactBinding({
     id: "m2:prisma-cross-tenant-bola", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",

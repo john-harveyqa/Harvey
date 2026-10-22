@@ -1,8 +1,15 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, normalize } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { classifyFindingCwe, enrichFindingsCwe } from "./cwe-map.js";
+import { effectivenessProducerBindings } from "./effectiveness-registry.js";
+import type { ProductionProducerBinding } from "./effectiveness-schema.js";
+import { buildHtml } from "../report-template/render.mjs";
+import { esc } from "../report-template/sections.mjs";
+import { verifyResultToFinding } from "./pentest/live-standup.js";
+import { AUTOMATED_REPLAY_IDS } from "./pentest/verify.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import type { Finding } from "./findings.js";
 import { toSarif } from "./sarif.js";
@@ -35,6 +42,31 @@ function sourceFiles(dir: string): string[] {
     .map((rel) => join(dir, rel));
 }
 
+// GitLab #1411: the scan root is every registered producer — each implementation file the
+// production producer registry binds (AUDIT_RUNNERS + the mechanical registries, via
+// effectivenessProducerBindings) plus every non-test source file those reach through relative
+// imports, since a producer's taxonomy often lives in a helper it calls (pentestFinding's callers,
+// supabase-config's rows). The guard used to read src/detectors + src/scan only, which left the
+// M2, M3, M7 and M10 producers outside it. Those two directories stay in as a floor: the closure
+// misses a few registry-adjacent files there (supabase-advisors.ts, corpus rows), and widening must
+// not narrow what was already guarded.
+function producerSourceFiles(bindings: readonly ProductionProducerBinding[] = effectivenessProducerBindings()): string[] {
+  const seeds = bindings.flatMap((b) => b.implementations.map((i) => i.file)).filter((f) => f.endsWith(".ts"));
+  const closure = new Set<string>();
+  const queue = [...seeds];
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (closure.has(file)) continue;
+    closure.add(file);
+    for (const imported of ts.preProcessFile(readFileSync(file, "utf8"), true, true).importedFiles) {
+      if (!imported.fileName.startsWith(".")) continue;
+      const target = normalize(join(dirname(file), imported.fileName)).replace(/\.js$/, ".ts");
+      if (target.endsWith(".ts") && !target.endsWith(".test.ts") && existsSync(target)) queue.push(target);
+    }
+  }
+  return [...new Set([...closure, ...sourceFiles("src/detectors"), ...sourceFiles("src/scan")])].sort();
+}
+
 // #1362: every `taxonomy` property a detector writes, read from the AST rather than grepped as
 // `taxonomy: "…"`. The grep saw only a quoted literal assignment, so a taxonomy built from a
 // constant, a conditional or a template (pg-response-exposure's per-field text) reached the report
@@ -42,9 +74,9 @@ function sourceFiles(dir: string): string[] {
 // conditionals and parentheses resolve to their values; a template keeps HOLE for each span;
 // anything else (a parameter, a property read) is unresolvable and must be registered below.
 // Test files are excluded — their fixtures ("t", "stripe") are not detector taxonomies.
-function detectorTaxonomySites(): TaxonomySite[] {
+function detectorTaxonomySites(files: readonly string[] = producerSourceFiles()): TaxonomySite[] {
   const sites: TaxonomySite[] = [];
-  for (const file of [...sourceFiles("src/detectors"), ...sourceFiles("src/scan")]) {
+  for (const file of files) {
     const sf = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
     const consts = new Map<string, ts.Expression | null>();
     const collect = (node: ts.Node) => {
@@ -101,6 +133,31 @@ const DYNAMIC_TAXONOMY_SITES: Record<string, { samples: string[] } | { passThrou
   "src/detectors/m5-type-escape.ts#names[row.kind].taxonomy": { passThrough: "the `names` record's own `taxonomy:` literals, harvested above" },
   "src/detectors/test-intent.ts#meta.taxonomy": { passThrough: "each caller's `meta` object literal, whose `taxonomy:` is harvested above" },
   "src/scan/common.ts#input.taxonomy": { passThrough: "mechanicalFinding() forwards its caller's taxonomy, harvested at each call site" },
+  // GitLab #1411 — the M2 live-probe producers reached by widening the guard to every producer.
+  // The injection probe builds its taxonomy from a conditional; its two concrete values are
+  // registered as samples (each classified by an exact SECURITY entry).
+  // GitLab #1411 round 2: a proven app-route/seam replay ships as its own row with a per-class
+  // taxonomy; every REPLAYS class is a sample, so a class added without a CWE fails here.
+  "src/pentest/live-standup.ts#`M2 — App-route / ${r.findingId}`": { samples: AUTOMATED_REPLAY_IDS.map((id) => `M2 — App-route / ${id}`) },
+  "src/pentest/external-target.ts#`M2 — External-target app-route / ${r.findingId}`": { samples: AUTOMATED_REPLAY_IDS.map((id) => `M2 — External-target app-route / ${id}`) },
+  "src/pentest/active-exploit.ts#taxonomy": { samples: ["M2 — Active exploitation / command injection (confirmed)", "M2 — Active exploitation / SQL injection (confirmed)"] },
+  // Each probe's result-converter forwards the probe's own `taxonomy`, decided at the const/literal
+  // definitions harvested above (ACTIVE-*, AUTH-*, BIZLOGIC-*, UPLOAD-*, race/webhook TAXONOMY).
+  "src/pentest/active-exploit.ts#r.taxonomy": { passThrough: "each ActiveExploitResult's own taxonomy (the ACTIVE-* consts and the injection template), harvested above" },
+  "src/pentest/auth-attack.ts#RL.taxonomy": { passThrough: "the rate-limit probe's `RL` const taxonomy literal, harvested above" },
+  "src/pentest/auth-attack.ts#r.taxonomy": { passThrough: "each AuthProbeResult's own taxonomy (the AUTH-* consts), harvested above" },
+  "src/pentest/auth-attack.ts#taxonomy": { passThrough: "each probe helper's `taxonomy` parameter, bound to an AUTH-* const at the call site harvested above" },
+  "src/pentest/business-logic.ts#r.taxonomy": { passThrough: "each BusinessLogicResult's own taxonomy (the BIZLOGIC-* consts), harvested above" },
+  "src/pentest/business-logic.ts#taxonomy": { passThrough: "each probe helper's `taxonomy` parameter, bound to a BIZLOGIC-* const at the call site harvested above" },
+  "src/pentest/upload-attack.ts#r.taxonomy": { passThrough: "each UploadProbeResult's own taxonomy (the UPLOAD-* consts), harvested above" },
+  "src/pentest/upload-attack.ts#taxonomy": { passThrough: "each probe helper's `taxonomy` parameter, bound to an UPLOAD-* const at the call site harvested above" },
+  "src/pentest/race-toctou.ts#taxonomy": { passThrough: "the local `taxonomy` bound from taxonomyFor(kind), whose template is classified by the M2 race/TOCTOU SECURITY_PATTERN" },
+  "src/pentest/race-toctou.ts#result.taxonomy": { passThrough: "each RaceToctouResult's own taxonomy (from taxonomyFor), classified by the M2 race/TOCTOU SECURITY_PATTERN" },
+  "src/pentest/race-toctou.ts#taxonomyFor(\"once-only-action\")": { passThrough: "taxonomyFor()'s template, classified by the M2 race/TOCTOU SECURITY_PATTERN" },
+  "src/pentest/webhook-replay.ts#result.taxonomy": { passThrough: "the DuplicateEffectResult's taxonomy, the webhook-replay `TAXONOMY` const literal harvested above" },
+  "src/pentest/report.ts#input.taxonomy": { passThrough: "pentestFinding()/mechanicalFinding() forwards its caller's taxonomy, harvested at each probe call site" },
+  "src/perf-scan.ts#profile.taxonomy": { passThrough: "the LintProfile's taxonomy, one of the perf-advisor literals (or the `Advisor: <name>` fallback) harvested above" },
+  "src/review-tier.ts#r.taxonomy": { passThrough: "reviewFinding() forwards its caller's taxonomy, harvested at each review-request call site" },
   "src/scan/leftover-auth.ts#c.taxonomy": { passThrough: "the B14_CHECKS rows' `taxonomy:` literals, harvested above" },
   "src/scan/semgrep.ts#meta?.harveyTaxonomy ?? r.check_id": { passThrough: "semgrep rule metadata, which carries its own `cwe` onto the finding (src/scan/semgrep.ts); enrichment never overwrites it" },
   "src/scan/supabase-advisors.ts#lint.name": { passThrough: "Supabase Advisor lint names are external input, classified by the adapter's own policy (src/scan/supabase-advisor-cwe.ts, #1364), never by this map" },
@@ -168,6 +225,88 @@ describe("#975/#1362: every detector taxonomy has a CWE decision (fail loud on a
 
   it("every registered dynamic site still exists", () => {
     expect(Object.keys(DYNAMIC_TAXONOMY_SITES).filter((key) => !dynamic.includes(key))).toEqual([]);
+  });
+});
+
+// GitLab #1411: the scan root is the producer registry, not a directory list, and a new producer
+// taxonomy with no decision fails the guard. Both are proven mechanically with a planted producer.
+describe("#1411: the guard scans every registered producer and fails loud on a new undecided taxonomy", () => {
+  it("derives its scan root from the producer registry — not just src/detectors + src/scan", () => {
+    const files = producerSourceFiles();
+    // The M2/M7/M10 producers that live outside the two legacy directories are now in scope.
+    for (const f of ["src/pentest/auth-attack.ts", "src/perf-scan.ts", "src/hotspot-scan.ts", "src/dynamic-validate.ts"]) {
+      expect(files, `${f} must be in the widened scan root`).toContain(f);
+    }
+    // The legacy floor is preserved: nothing that was already guarded drops out.
+    expect(files).toContain("src/detectors/app-router.ts");
+    expect(files).toContain("src/scan/pg-response-exposure.ts");
+  });
+
+  it("a planted producer file is reached through the registry and its undecided taxonomy fails", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cwe-plant-"));
+    try {
+      const planted = join(dir, "planted-producer.ts");
+      writeFileSync(planted, 'export const f = { taxonomy: "PLANTED — undecided weakness (#1411 planted producer)" };\n');
+      // 1) The registry-driven scan root reaches a file a producer binding names, even outside
+      //    src/detectors + src/scan — the old directory-list root never would have.
+      const fakeBinding = { implementations: [{ file: planted, symbol: "f", kind: "function" }] } as unknown as ProductionProducerBinding;
+      expect(producerSourceFiles([fakeBinding])).toContain(planted);
+      // 2) The harvester finds the planted taxonomy and it has NO decision, so the it.each assertion
+      //    would fail (both directions: a classified taxonomy passes, this one throws).
+      const sites = detectorTaxonomySites([planted]);
+      const shapes = sites.flatMap((s) => s.shapes ?? []);
+      expect(shapes).toContain("PLANTED — undecided weakness (#1411 planted producer)");
+      expect(classifyFindingCwe({ id: "x", taxonomy: shapes[0]!, category: "c" })).toBeUndefined();
+      expect(() => expectClassified(shapes[0]!, "planted")).toThrow();
+      // Control: a real decided taxonomy does not throw.
+      expect(() => expectClassified("M2 — Auth attack / JWT signature bypass", "planted-control")).not.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// GitLab #1411 round 2: a proven app-route/seam replay is a standalone deliverable row (no M1 sibling
+// unless --findings-doc is passed), so each class's CWE must reach SARIF and the rendered report from
+// the real producer. One class losing its mapping fails its own row here.
+describe("#1411: every app-route replay class carries its CWE to SARIF and the rendered report", () => {
+  const meta = {
+    client: "c", subtitle: "s", date: "2026-10-21", commit: "c", auditor: "a", confidential: true,
+    overallHealth: 5, tenantIsolation: "t", authModel: "a", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+
+  // OWASP pairs read from MITRE's Memberships section (2026-10-21), pinned so a regression to the
+  // earlier hand-recalled category fails here.
+  it.each([
+    ["M2 — Auth attack / password-reset host-header poisoning", "A04:2021 - Insecure Design"],
+    ["M2 — Webhook replay / missing idempotency", "A07:2021 - Identification and Authentication Failures"],
+    ["M2 — Non-role identity / service-account credential exposure", "A04:2021 - Insecure Design"],
+  ])("%s carries MITRE's OWASP 2021 category", (taxonomy, owasp) => {
+    expect(classifyFindingCwe({ id: "x", taxonomy, category: "c" })).toMatchObject({ kind: "cwe", owasp: [owasp] });
+  });
+
+  it("covers the whole replay registry", () => {
+    expect(AUTOMATED_REPLAY_IDS.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it.each(AUTOMATED_REPLAY_IDS)("%s: verifyResultToFinding → enrichment → SARIF tag and report CWE line", (findingId) => {
+    const produced = verifyResultToFinding({
+      findingId, verdict: "proven", severity: "High", evidence: "proven by the replay",
+      repro: { request: { method: "GET", url: "http://127.0.0.1:3000/api/x", headers: {} }, expected: "denied", actual: "200" },
+    });
+    expect(produced.taxonomy).toBe(`M2 — App-route / ${findingId}`);
+    const [f] = enrichFindingsCwe([produced]);
+    expect(f!.cwe, `${findingId} reached the deliverable with no CWE`).toHaveLength(1);
+    const cweNumber = /^CWE-(\d+):/.exec(f!.cwe![0]!)![1];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is read as plain JSON, the way a consumer would.
+    const log = toSarif([f!], { coverage: [{ module: "M2", name: "Dynamic pen-test", status: "ran" }] }) as any;
+    const tags = log.runs[0].tool.driver.rules.flatMap((rule: { properties?: { tags?: string[] } }) => rule.properties?.tags ?? []);
+    expect(tags).toContain(`external/cwe/cwe-${cweNumber}`);
+    const html = buildHtml({ meta, findings: [f!] });
+    expect(html).toContain("CWE/OWASP");
+    expect(html).toContain(esc(f!.cwe![0]!));
+    // The external-target twin shares the class mapping.
+    expect(classifyFindingCwe({ id: `M2-EXT-${findingId}`, taxonomy: `M2 — External-target app-route / ${findingId}`, category: "c" })).toEqual(classifyFindingCwe(f!));
   });
 });
 
