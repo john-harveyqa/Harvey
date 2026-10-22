@@ -64,7 +64,7 @@ export const CALIBRATION_PLANTS: ModulePlant[] = [
   // reduced tier (#807, vitals absent) computes a churn×complexity ranking with no knowledge-risk at
   // all. So a run without vitals reports GONE M3 — correctly, since M3 really did not run in full.
   // That is a toolchain prerequisite to install, never a plant to weaken: the runner installs vitals
-  // at a pinned commit (.github/workflows/conservation.yml).
+  // at a pinned commit (GitLab heavy:conservation, ci/gitlab/install-vitals.sh).
   //
   // #1112 asked whether this plant DECAYS — it does, but on a two-year clock, not the 90-day churn
   // window the issue was filed on. MEASURED 2026-07-26 against a throwaway repo with a fully

@@ -21,6 +21,7 @@ import {
 } from "./effectiveness-result.js";
 import type { Finding } from "./findings.js";
 import { CORPUS, mechanicalCorpus, type CorpusEntry } from "./scan/calibration.js";
+import { SCORED_GATES } from "./scored-gates.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 
 const NOW = new Date("2026-10-20T12:00:00Z");
@@ -90,6 +91,22 @@ describe("effectiveness result — the clean build (#1167)", () => {
     expect(m1.population.liveNotScored).toBeGreaterThan(0);
     expect(m1.confusion.fn).toBe(0);
     expect(m1.confusion.fp).toBe(0);
+  });
+
+  // #1480: the venue is the .gitlab-ci.yml job itself. The note used to look the cadence's file up
+  // in the migration map, keyed on .github/workflows paths, and printed "[GitLab: .gitlab-ci.yml has
+  // no migration-map row]" over a live venue. It now reads the job, and speaks only when the job does
+  // not run the way its row says.
+  it("names the live venue's GitLab job without a false note, and notes a venue whose job does not start as its row says", () => {
+    const cadenceOf = (r: EffectivenessResult): string => {
+      const venue = r.observations.find((o) => o.id === "M1/free/mechanical-corpus-live-venue-only");
+      return venue?.state === "scored-by-venue" ? venue.venue.cadence : "";
+    };
+    expect(cadenceOf(clean)).toContain(".gitlab-ci.yml job heavy:calibration-and-recall (on demand only");
+    expect(cadenceOf(clean)).not.toContain("[GitLab");
+    const claimsAutomatic = SCORED_GATES.map((g) => (g.id === "validate-calibration" && g.cadence.kind === "workflow" ? { ...g, cadence: { ...g.cadence, when: "every MR pipeline" } } : g));
+    const wrong = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW, scoredGates: claimsAutomatic });
+    expect(cadenceOf(wrong)).toContain("[GitLab: .gitlab-ci.yml job heavy:calibration-and-recall runs only on demand (HARVEY_RUN_JOB=calibration-recall)");
   });
 
   it("keeps tiers apart: no observation pools rows from two tiers, and connected/paid rows carry their own reasons", () => {

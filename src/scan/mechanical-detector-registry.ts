@@ -116,7 +116,7 @@ function assurance(id: string, file: string, exportName: string): Pick<Mechanica
     benignTwin: fixture ?? registryException(`${id}: no producer-specific benign twin has been verified for ${file}#${exportName}; absence of a generic false positive is not evidence.`),
     conservation: registryException(`${id}: no producer-specific conservation plant exists; the M1/M6 module plant conserves output but does not prove this producer can fire.`),
     corpus: registryEvidence("src/cli/corpus-drift.ts", `${id}: every selected pinned-corpus target serializes this producer's execution record, including zero-finding and not-applicable populations.`),
-    cadence: registryEvidence(".github/workflows/corpus-drift.yml", `${id}: the pinned-corpus workflow executes this producer on pull requests and its scheduled cadence.`),
+    cadence: registryException(`${id}: no pinned-corpus cadence runs on the active forge: GitHub's corpus-drift workflow, which executed this producer on pull requests and a schedule, was removed with .github/ (#1480), and corpus drift has no GitLab job (ci/gitlab/migration-map.json: blocked, #1320), so src/cli/corpus-drift.ts runs only by hand.`),
   };
 }
 

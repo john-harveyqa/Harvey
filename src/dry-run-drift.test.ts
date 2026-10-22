@@ -6,7 +6,6 @@ import { setImmediate } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { parse } from "yaml";
 import { buildDryRunFamily, DETERMINISTIC_DRY_RUN_FILES, publishDryRunFamily } from "./dry-run-artifacts.js";
 import { classifyDryRunChanges, compareDryRunFamilies, discoverDryRunDependencies } from "./dry-run-drift.js";
 import type { Finding } from "./findings.js";
@@ -112,7 +111,7 @@ describe("dry-run PR relevance", () => {
 async function runShippingFilter(source: string, changed: string, executeProducer = false): Promise<{ output: string; before?: string; after?: string }> {
   const repo = mkdtempSync(join(tmpdir(), "dry-run-shipping-filter-"));
   temporary.push(repo);
-  for (const directory of ["src/cli", "tools", "docs", "bin"]) mkdirSync(join(repo, directory), { recursive: true });
+  for (const directory of ["src/cli", "tools", "docs"]) mkdirSync(join(repo, directory), { recursive: true });
   writeFileSync(join(repo, "package.json"), '{"type":"module"}');
   writeFileSync(join(repo, "src/cli/dry-run.ts"), source);
   writeFileSync(join(repo, "src/producer.ts"), "export {};\n");
@@ -131,19 +130,15 @@ async function runShippingFilter(source: string, changed: string, executeProduce
   writeFileSync(join(repo, changed), changed.endsWith(".ts") ? "export const changed = true;\n" : "after\n");
   await git(["add", "."]); await git(["commit", "-qm", "change"]);
   const after = executeProducer ? await producer() : undefined;
-  const workflow = parse(readFileSync(join(ROOT, ".github/workflows/dry-run-drift.yml"), "utf8")) as { jobs: { drift: { steps: { id?: string; run?: string }[] } } };
-  const script = workflow.jobs.drift.steps.find((step) => step.id === "filter")?.run;
-  if (!script) throw new Error("Shipping dry-run filter step is missing");
-  const outputs = join(repo, "outputs");
-  writeFileSync(outputs, "");
-  writeFileSync(join(repo, "bin/pnpm"), '#!/bin/sh\nset -eu\n[ "$1" = exec ] && [ "$2" = tsx ] && [ "$3" = src/cli/dry-run-drift.ts ]\nshift 3\nexec "$HARVEY_FILTER_NODE" --import "$HARVEY_FILTER_LOADER" "$HARVEY_FILTER_CLI" "$@"\n', { mode: 0o755 });
-  await execFileAsync("bash", ["-e", "-o", "pipefail", "-c", script.replaceAll("${{ github.event_name }}", "pull_request").replaceAll("${{ github.event.pull_request.base.sha }}", base)], {
-    cwd: repo, encoding: "utf8", env: {
-      ...process.env, PATH: `${join(repo, "bin")}:${process.env.PATH}`, GITHUB_OUTPUT: outputs,
-      HARVEY_FILTER_NODE: process.execPath, HARVEY_FILTER_LOADER: loader, HARVEY_FILTER_CLI: join(ROOT, "src/cli/dry-run-drift.ts"),
-    },
+  // #1480: the selector is the shipping CLI's `relevance` command, run as the GitHub dry-run-drift
+  // workflow's filter step ran it (`--base <PR base> --head HEAD`); that workflow went with the
+  // GitHub tree. With no GITHUB_OUTPUT the CLI prints its `key=value` outputs on stdout.
+  const env = { ...process.env };
+  delete env.GITHUB_OUTPUT;
+  const { stdout } = await execFileAsync(process.execPath, ["--import", loader, join(ROOT, "src/cli/dry-run-drift.ts"), "relevance", "--base", base, "--head", "HEAD"], {
+    cwd: repo, encoding: "utf8", env,
   });
-  return { output: readFileSync(outputs, "utf8"), before, after };
+  return { output: stdout, before, after };
 }
 
 function family(dir: string, id = "F-1"): void {

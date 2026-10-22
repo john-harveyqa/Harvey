@@ -18,7 +18,7 @@
 // command's and that is the only status the enclosing assignment can see. A single-command
 // substitution is safe and is the overwhelmingly common form in this repo.
 //
-// The live instance was `.github/workflows/owasp-ack-watch.yml`'s idempotence read, which captured
+// The live instance was the GitHub owasp-ack-watch workflow's idempotence read, which captured
 // two `gh issue view` calls in one substitution. With a stub `gh` whose first call exits 1, the step
 // ran to completion with exit 0 and `last` holding only the SECOND call's output — silently losing
 // the body-stamped state that the same block writes on its first report, so it re-announced a change
@@ -28,51 +28,40 @@
 // textual, not a shell parser: it finds `$(`, walks to the matching `)` counting nesting, and asks
 // whether the body contains a top-level `;` or newline. It deliberately does NOT track quoting, so a
 // `;` inside a quoted argument (`jq -r '.a; .b'`) would be reported. That is over-reporting, which is
-// the safe direction here and is measured to cost nothing today: the population of such cases across
-// `.github` is currently ZERO, so the check runs with no exemption list. `$'…'`, backtick
-// substitution and `${ …; }` command substitution (bash 5.3) are not modelled; backticks appear
-// nowhere in `.github` and are their own defect if they do.
+// the safe direction here; the check runs with no exemption list. `$'…'`, backtick substitution and
+// `${ …; }` command substitution (bash 5.3) are not modelled.
+//
+// #1480 PORTED THIS TO GITLAB: the population is every script entry in .gitlab-ci.yml and every
+// ci/gitlab/*.sh helper. The GitHub `run:` blocks and composite actions it first read are gone.
 
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { readNamesSafe } from "./fs-walk.js";
 
-const GITHUB = join(process.cwd(), ".github");
+/** Comments are not code: the #1402 fix documents the bad shape in a comment above the good one. */
+const uncommented = (text: string): string => text.split("\n").map((l) => (/^\s*#/.test(l) ? "" : l)).join("\n");
 
-/** Every `run:` script body in the workflows and the composite actions, with its source location. */
-function runBlocks(): { file: string; line: number; script: string }[] {
-  const files = [
-    ...readNamesSafe(join(GITHUB, "workflows"))
-      .filter((f) => f.endsWith(".yml"))
-      .map((f) => join(GITHUB, "workflows", f)),
-    ...readNamesSafe(join(GITHUB, "actions")).map((d) => join(GITHUB, "actions", d, "action.yml")),
-  ];
-
-  const out: { file: string; line: number; script: string }[] = [];
-  for (const file of files) {
-    let text: string;
-    try {
-      text = readFileSync(file, "utf8");
-    } catch {
-      continue; // an `actions/` entry that is a file, or has no action.yml
+/** Every script the GitLab venues execute — .gitlab-ci.yml entries and ci/gitlab helpers. */
+function runBlocks(): { file: string; where: string; script: string }[] {
+  const root = process.cwd();
+  const out: { file: string; where: string; script: string }[] = [];
+  const doc = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8")) as Record<string, unknown>;
+  for (const [job, spec] of Object.entries(doc)) {
+    if (spec === null || typeof spec !== "object" || Array.isArray(spec)) continue;
+    for (const key of ["before_script", "script", "after_script"]) {
+      const entries = (spec as Record<string, unknown>)[key];
+      if (!Array.isArray(entries)) continue;
+      entries.forEach((entry, index) => {
+        if (typeof entry === "string") out.push({ file: ".gitlab-ci.yml", where: `${job}.${key}[${index}]`, script: uncommented(entry) });
+      });
     }
-    const lines = text.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const m = /^(\s*)(?:- )?run: \|?\s*$/.exec(lines[i] as string);
-      if (!m) continue;
-      const indent = (m[1] as string).length + 2;
-      const body: string[] = [];
-      for (let j = i + 1; j < lines.length; j++) {
-        const l = lines[j] as string;
-        if (l.trim() !== "" && (l.length - l.trimStart().length) < indent) break;
-        // Comments are not code. The fix for #1402 documents the bad shape in a comment directly
-        // above the good one, so a check blind to that difference flags its own remediation.
-        body.push(/^\s*#/.test(l) ? "" : l);
-      }
-      out.push({ file: file.replace(process.cwd() + "/", ""), line: i + 1, script: body.join("\n") });
-    }
+  }
+  const helpers = join(root, "ci", "gitlab");
+  for (const name of readNamesSafe(helpers).filter((f) => f.endsWith(".sh"))) {
+    out.push({ file: `ci/gitlab/${name}`, where: "(whole script)", script: uncommented(readFileSync(join(helpers, name), "utf8")) });
   }
   return out;
 }
@@ -114,8 +103,9 @@ export function commandSubstitutions(script: string): string[] {
  * Compound constructs whose own `;` separators sit at brace/paren depth 0, so the flat splitter
  * below reads one `while … do … done` as several commands.
  *
- * This is the check's ONE exclusion and its population is ONE: `.github/workflows/corpus-drift.yml`'s
- * slug reader, a single pipeline ending `| while read -r ln; do … done | sort -u`. Modelling `do`/
+ * This is the check's ONE exclusion. Its population was ONE in the GitHub tree (corpus-drift.yml's
+ * slug reader, a pipeline ending `| while read -r ln; do … done | sort -u`) and is ZERO in the
+ * GitLab scripts today; the exclusion is kept for the shape, not the file. Modelling `do`/
  * `done`/`then`/`fi` as depth would make this a shell parser; excluding them costs the ability to see
  * a genuine two-command capture that also happens to contain a loop, which has never occurred here.
  */
@@ -201,22 +191,22 @@ describe("#1402 a multi-command $( … ) hides its first command's failure from 
 
   // The ratchet. No exemption list on purpose: the population is zero today, and a suppression entry
   // is indistinguishable from the silence this exists to remove.
-  it("no `run:` in .github captures more than one command in a single $( … )", () => {
-    const offenders = runBlocks().flatMap(({ file, line, script }) =>
+  it("no .gitlab-ci.yml entry or ci/gitlab helper captures more than one command in a single $( … )", () => {
+    const offenders = runBlocks().flatMap(({ file, where, script }) =>
       commandSubstitutions(script)
         .filter(runsMoreThanOneCommand)
-        .map((body) => `${file}:${line} — $(${body.trim().slice(0, 120)})`),
+        .map((body) => `${file} ${where} — $(${body.trim().slice(0, 120)})`),
     );
     expect(offenders).toEqual([]);
   });
 
   // Proof the ratchet reaches real files rather than an empty list — the #1065 shape, where a zero
   // from a scan that read nothing is indistinguishable from a clean one.
-  it("actually read the workflows and their composite actions", () => {
+  it("actually read the pipeline and its helpers", () => {
     const blocks = runBlocks();
     expect(blocks.length).toBeGreaterThan(20);
-    expect(blocks.some((b) => b.file.includes("owasp-ack-watch.yml"))).toBe(true);
-    expect(blocks.some((b) => b.file.includes(".github/actions/"))).toBe(true);
+    expect(blocks.some((b) => b.file === ".gitlab-ci.yml")).toBe(true);
+    expect(blocks.some((b) => b.file === "ci/gitlab/run-heavy-shard.sh")).toBe(true);
     expect(blocks.flatMap((b) => commandSubstitutions(b.script)).length).toBeGreaterThan(5);
   });
 });

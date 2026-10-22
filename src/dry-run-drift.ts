@@ -196,12 +196,13 @@ export function discoverDryRunDependencies(repoRoot: string): DryRunDependencyCl
 
   // These are runtime-selected inputs rather than imports: the calibration target copied into the
   // scan, retained dynamic evidence, the binary installer, and the generated family being checked.
-  // Their roots come from the shipping dry-run invocation/workflow contract, while source modules
-  // (including tools/pii-classify.mjs) are discovered recursively above.
+  // Their roots come from the shipping dry-run invocation and the GitLab heavy:dry-run-drift job
+  // that runs it (#1480 — they named the GitHub workflow and composite action before that tree was
+  // removed), while source modules (including tools/pii-classify.mjs) are discovered recursively above.
   closure.trees.add("targets/calibration");
-  closure.trees.add(".github/actions/mechanical-binaries");
+  closure.files.add("ci/gitlab/install-mechanical-binaries.sh");
   closure.files.add("dry-run/dynamic-scorecard.json");
-  closure.files.add(".github/workflows/dry-run-drift.yml");
+  closure.files.add(".gitlab-ci.yml");
   closure.files.add("package.json");
   closure.files.add("pnpm-lock.yaml");
   for (const member of DETERMINISTIC_DRY_RUN_FILES) closure.files.add(`dry-run/${member}`);

@@ -32,6 +32,6 @@ jq -n --arg sourceHead "$source_head" --arg sourceTree "$source_tree" --argjson 
 
 MODE=record GATE=shared-source-match UNITS="$shared_ran" STATUS=measured \
   SCOPE="assertions executed at $source_head against the canonical request-source block with real Semgrep" \
-  JOB="GitLab heavy:calibration-and-recall" bash .github/actions/gate-liveness/gate-liveness.sh
+  JOB="GitLab heavy:calibration-and-recall" bash ci/gitlab/gate-liveness.sh
 MODE=assert EXPECT="calibration-gate source-recall-gate m2-coverage-gate shared-source-match" \
-  JOB="GitLab heavy:calibration-and-recall" bash .github/actions/gate-liveness/gate-liveness.sh
+  JOB="GitLab heavy:calibration-and-recall" bash ci/gitlab/gate-liveness.sh

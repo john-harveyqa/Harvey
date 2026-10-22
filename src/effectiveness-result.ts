@@ -36,7 +36,7 @@
 // per-module line beside the M1 matrix), and the delivery work #1168 owns.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
@@ -55,14 +55,13 @@ import { scoreM9Corpus } from "./scan/m9-corpus.js";
 import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
-import { describeCadence, SCORED_GATES, type Cadence, type ScoredGate } from "./scored-gates.js";
+import { describeCadence, jobExecutedLines, jobStartProblem, loadGateInputs, SCORED_GATES, type Cadence, type ScoredGate } from "./scored-gates.js";
 
 export const EFFECTIVENESS_RESULT_SCHEMA = 1 as const;
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const COMMITTED_ARTIFACT = "dry-run/findings.json";
 const ARTIFACT_FAMILY = "dry-run/artifact-family.json";
-const MIGRATION_MAP = "ci/gitlab/migration-map.json";
 
 export interface EffectivenessRow {
   readonly id: string;
@@ -416,17 +415,18 @@ function digestFindings(findings: readonly Finding[]): string {
   return createHash("sha256").update(JSON.stringify(findings)).digest("hex");
 }
 
-/** The GitLab fate of a legacy-workflow cadence, read from the migration map rather than assumed. */
+/**
+ * Whether a CI cadence's job still runs the way its row says, read from the tree rather than assumed
+ * (#1420). Since #1480 the venue IS the `.gitlab-ci.yml` job, so the old migration-map lookup keyed on
+ * a `.github/workflows` path would report every live venue as unmapped.
+ */
 function gitlabCadenceNote(root: string, cadence: Cadence): string {
   if (cadence.kind !== "workflow") return "";
-  const mapPath = join(root, MIGRATION_MAP);
-  if (!existsSync(mapPath)) return " [GitLab status unknown: ci/gitlab/migration-map.json not found]";
-  const map = JSON.parse(readFileSync(mapPath, "utf8")) as { workflows?: { source: string; status: string; replacementJobs: string[] }[] };
-  const row = map.workflows?.find((w) => w.source === cadence.file);
-  if (!row) return ` [GitLab: ${cadence.file} has no migration-map row — see #1420]`;
-  return row.replacementJobs.length > 0
-    ? ` [GitLab: ${row.status} → ${row.replacementJobs.join(", ")}]`
-    : ` [GitLab: ${row.status}, no replacement job — this cadence does not execute on the active forge (#1420)]`;
+  const venues = loadGateInputs(root).workflows;
+  const lines = jobExecutedLines(venues, cadence.file, cadence.job);
+  if (typeof lines === "string") return ` [GitLab: ${cadence.file} job ${cadence.job} is ${lines} — this cadence does not run (#1420)]`;
+  const problem = jobStartProblem(venues, cadence);
+  return problem ? ` [GitLab: ${problem}]` : "";
 }
 
 function gateCadence(root: string, gate: ScoredGate): string {

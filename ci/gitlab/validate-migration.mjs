@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
@@ -152,7 +152,15 @@ const document = parseDocument(readFileSync(args[1] ?? ".gitlab-ci.yml", "utf8")
 if (document.errors.length) fail(document.errors.map((error) => error.message).join("\n"));
 const config = document.toJS();
 const map = JSON.parse(readFileSync("ci/gitlab/migration-map.json", "utf8"));
-const sourceWorkflows = readdirSync(".github/workflows").filter((name) => name.endsWith(".yml")).map((name) => `.github/workflows/${name}`).sort();
+// The GitHub workflow tree this map ports from was removed after the migration (#1480), so the
+// source population is the inventory frozen at `frozenCommit`, not a directory read. Recorded as
+// provenance strings: `git ls-tree --name-only <frozenCommit> .github/workflows/` reproduces it.
+const sourceWorkflows = [
+  "acceptance-close", "acceptance", "alert-paths", "ci", "conservation", "corpus-drift", "corpus-m8",
+  "disclosure-venue", "dry-run-drift", "free-recall", "genai-census", "issue-1799-hosted-preflight",
+  "osv-staleness", "owasp-ack-watch", "reasons-drift", "secbench", "semantic-freshness", "site-ci",
+  "site-smoke", "supervised-declines",
+].map((name) => `.github/workflows/${name}.yml`).sort();
 const scenarios = validate(config, map, sourceWorkflows);
 expectRejected("comment-only command", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["# pnpm verify"]; });
 expectRejected("echoed command", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["true", "echo pnpm verify"]; });

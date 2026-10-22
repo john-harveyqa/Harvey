@@ -30,6 +30,6 @@ export function producerAssurance(id: string, implementation: { file: string; ex
     benignTwin: fixtureEvidence("benign twin"),
     conservation: exception(`${id}: no producer-specific conservation plant exists; the M1 module plant conserves output but does not prove this producer can fire.`),
     corpus: covered("src/cli/corpus-drift.ts", `${id}: every selected pinned-corpus target serializes this producer's execution record, including zero-finding and not-applicable populations.`),
-    cadence: covered(".github/workflows/corpus-drift.yml", `${id}: the pinned-corpus workflow executes this producer on pull requests and its scheduled cadence.`),
+    cadence: exception(`${id}: no pinned-corpus cadence runs on the active forge: GitHub's corpus-drift workflow, which executed this producer on pull requests and a schedule, was removed with .github/ (#1480), and corpus drift has no GitLab job (ci/gitlab/migration-map.json: blocked, #1320), so src/cli/corpus-drift.ts runs only by hand.`),
   };
 }

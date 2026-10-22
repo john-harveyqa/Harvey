@@ -1,7 +1,7 @@
 {
   "version": 1,
   "globalPaths": [
-    ".github/actions/mechanical-binaries/",
+    "ci/gitlab/install-mechanical-binaries.sh",
     "package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
@@ -277,11 +277,8 @@
       "testFile": "src/effectiveness-registry.test.ts",
       "weightSeconds": 113,
       "paths": [
-        ".github/workflows/ci.yml",
-        ".github/workflows/free-recall.yml",
-        ".github/workflows/genai-census.yml",
-        ".github/workflows/secbench.yml",
-        ".github/workflows/semantic-freshness.yml",
+        ".gitlab-ci.yml",
+        "ci/gitlab/run-scored-source-gates.sh",
         "src/__fixtures__/effectiveness-delivery/",
         "src/audit-",
         "src/bounded-process.ts",
@@ -370,11 +367,8 @@
       "testFile": "src/effectiveness-delivery.test.ts",
       "weightSeconds": 69,
       "paths": [
-        ".github/workflows/ci.yml",
-        ".github/workflows/free-recall.yml",
-        ".github/workflows/genai-census.yml",
-        ".github/workflows/secbench.yml",
-        ".github/workflows/semantic-freshness.yml",
+        ".gitlab-ci.yml",
+        "ci/gitlab/run-scored-source-gates.sh",
         "src/__fixtures__/effectiveness-delivery/",
         "src/audit-",
         "src/bounded-process.ts",
@@ -463,7 +457,6 @@
       "testFile": "src/corpus-cache-preflight.test.ts",
       "weightSeconds": 214,
       "paths": [
-        ".github/workflows/corpus-drift.yml",
         "src/__fixtures__/corpus-cache-preflight/",
         "src/corpus-",
         "src/cli/corpus-drift.ts",

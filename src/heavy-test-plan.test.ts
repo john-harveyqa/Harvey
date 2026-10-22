@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
+import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 import { HEAVY_CLI_TESTS, shardHeavyTests } from "./heavy-cli-tests.js";
 import { buildHeavyPlan, loadHeavyRegistry, selectHeavyWorkloads, shardSelectedWorkloads, weightEvidenceStatus } from "./heavy-test-plan.mjs";
@@ -120,7 +121,6 @@ describe("heavy PR impact planner", () => {
       "src/corpus-cache-preflight.test.ts", "src/__fixtures__/corpus-cache-preflight/binary.mjs",
       "src/cli/corpus-drift.ts", "src/corpus-scanner-runner.ts", "src/corpus-scanner-cache.ts",
       "src/scan/semgrep.ts", "src/scan/semgrep-family-cache.ts", "src/scan/mechanical-phase-cache.ts",
-      ".github/workflows/corpus-drift.yml",
     ]) {
       const plan = buildHeavyPlan(registry, [path]);
       expect(plan.selected, path).toContain("corpus-cache-preflight");
@@ -184,15 +184,14 @@ describe("heavy PR impact planner", () => {
   it("skips empty, non-venue workflow, docs, planner, and otherwise unmapped PRs", () => {
     for (const paths of [
       [],
-      [".github/workflows/conservation.yml"],
-      [".github/workflows/acceptance-close.yml"],
+      ["ci/gitlab/deploy-production.sh"],
       ["docs/design/heavy-routing.md"],
       ["src/heavy-test-plan.mjs"],
       ["src/unmapped-local-helper.ts"],
     ]) {
       expect(selectHeavyWorkloads(registry, paths)).toMatchObject({ mode: "skipped", selected: [] });
     }
-    expect(buildHeavyPlan(registry, [".github/workflows/conservation.yml"])).toMatchObject({
+    expect(buildHeavyPlan(registry, ["docs/design/heavy-routing.md"])).toMatchObject({
       mode: "skipped",
       selected: [],
       matrix: { include: [] },
@@ -289,10 +288,6 @@ describe("heavy PR impact planner", () => {
   it("keeps small scoped plans unchanged when four runners are available", () => {
     expect(buildHeavyPlan(registry, ["src/mutation-scan.test.ts"], { maxShards: 4 }).matrix)
       .toEqual(buildHeavyPlan(registry, ["src/mutation-scan.test.ts"], { maxShards: 3 }).matrix);
-    const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
-    expect(workflow).toContain("--max-shards 4");
-    expect(workflow).toContain("timeout-minutes: 30");
-    expect(workflow).toContain("--reporter=verbose --reporter=json");
   });
 
   it("discovers every quick-scan heavy file and routes all shared inputs to every owner", () => {
@@ -436,7 +431,7 @@ describe("heavy PR impact planner", () => {
     { name: "independent test", paths: ["src/lighthouse.test.ts"], selected: ["lighthouse-scan"] },
     { name: "SBOM producer input", paths: ["src/sbom.ts"], selected: censusOwners },
     { name: "new corpus batch", paths: ["src/scan/calibration/new-batch.entries.ts"], selected: ["validate-calibration", ...censusOwners] },
-    { name: "scored workflow", paths: [".github/workflows/ci.yml"], selected: censusOwners },
+    { name: "scored-gate venue", paths: [".gitlab-ci.yml"], selected: censusOwners },
     {
       name: "dependency-range PR",
       paths: [
@@ -494,26 +489,33 @@ describe("heavy PR impact planner", () => {
   });
 });
 
-describe("heavy planner workflow contract", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+// #1480: the GitHub planner contract this block used to hold (ci.yml's dynamic matrix fed by
+// src/heavy-test-plan.mjs) went with the GitHub tree. The heavy venue that runs is GitLab's
+// heavy:cli: a fixed matrix of shards, each running ci/gitlab/run-heavy-shard.sh, which takes its
+// files from src/cli/heavy-shard.ts. The planner above has no GitLab consumer.
+describe("GitLab heavy:cli shard contract", () => {
+  const pipeline = parse(readFileSync(".gitlab-ci.yml", "utf8")) as Record<string, { timeout?: string; parallel?: { matrix?: { SHARD?: string[] }[] }; script?: string[] }>;
+  const job = pipeline["heavy:cli"]!;
+  const helper = readFileSync("ci/gitlab/run-heavy-shard.sh", "utf8");
+  const shards = job.parallel?.matrix?.[0]?.SHARD ?? [];
 
-  it("will be wired to the shipped planner and a dynamic matrix", () => {
-    expect(workflow).toContain("node src/heavy-test-plan.mjs");
-    expect(workflow).toContain("matrix: ${{ fromJSON(needs.changes.outputs.heavy_matrix) }}");
-    expect(workflow).toContain("HARVEY_HEAVY_FILES_JSON: ${{ toJSON(matrix.files) }}");
+  it("runs one shard per matrix entry, and every shard is told the same total the matrix has", () => {
+    expect(shards).toEqual(shards.map((_, index) => String(index + 1)));
+    expect(shards.length).toBeGreaterThan(1);
+    const call = /ci\/gitlab\/run-heavy-shard\.sh "\$SHARD" (\d+)/.exec(job.script?.join("\n") ?? "");
+    expect(Number(call?.[1])).toBe(shards.length);
   });
 
-  it("assigns scored gates from the plan and keeps every non-PR run full", () => {
-    expect(workflow).toContain("--event '${{ github.event_name }}'");
-    for (const gate of ["calibration", "source-recall", "m2-coverage", "shared-source-match"]) {
-      expect(workflow).toContain(`contains(matrix.gates, '${gate}')`);
-    }
+  it("the helper takes its files from the shared sharder and keeps the JSON reporter its receipt reads", () => {
+    expect(helper).toContain('pnpm exec tsx src/cli/heavy-shard.ts --shard "$shard" --of "$total"');
+    expect(helper).toContain("--reporter=verbose --reporter=json");
   });
 
-  it("launches heavy runners only when the planner selected at least one workload", () => {
-    const heavyJobCondition = "if: needs.changes.outputs.heavy_run == 'true'";
-    expect(workflow).toMatch(new RegExp(`\\n  heavy-cli:[\\s\\S]*?\\n    ${heavyJobCondition.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}\\n`));
-    expect(workflow).toMatch(/\n {2}build:[\s\S]*?\n {4}if: needs\.changes\.outputs\.code == 'true'\n/);
-    expect(workflow).toContain("heavy_run: ${{ steps.heavy-plan.outputs.run }}");
+  it("the matrix width partitions every heavy file exactly once, inside the job timeout", () => {
+    const groups = shardHeavyTests(shards.length);
+    expect(groups.flat().sort()).toEqual([...HEAVY_CLI_TESTS].sort());
+    expect(groups.every((group) => group.length > 0)).toBe(true);
+    expect(job.timeout).toBe("30m");
+    assertRunnerBudget(buildHeavyPlan(registry, [], { forceFull: true, maxShards: shards.length }).matrix);
   });
 });

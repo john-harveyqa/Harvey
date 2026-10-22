@@ -32,21 +32,22 @@
 // handrolled-frequency.ts. The classification it depends on IS covered by verify, via
 // src/scan/genai-admission.test.ts.
 //
-// CADENCE. This tool now has one: .github/workflows/genai-census.yml, monthly on the 3rd, plus a PR
-// trigger on the corpus and the classifier. That closes the specific failure mode #1600 was opened
-// about — the withdrawn ~3.4x ratio survived a 3x growth of the corpus precisely because
-// src/cli/handrolled-frequency.ts is invoked by no test and no workflow, so nothing re-measured it.
+// CADENCE. This tool had one: GitHub's genai-census.yml, monthly on the 3rd, plus a PR trigger on the
+// corpus and the classifier — which closed the failure mode #1600 was opened about (the withdrawn
+// ~3.4x ratio survived a 3x growth of the corpus because nothing re-measured it). That workflow
+// stopped executing with the GitHub suspension and was removed with .github/ (#1480); GitLab has
+// no job for it yet. The census's own no-cadence reason lives in src/scored-gates.ts (#1455).
 //
 // The block below used to record NO CADENCE as decisional, blocked on `.github/workflows/` being a
 // supervised path. #1691 called that a false decline and it was: supervision stops the EDIT, never
 // the CRITERION, and workflow edits are granted routinely. What remains empirical is the SCOPE of
 // the cadence, and that is what the reason records now.
 //
-// REASON: the monthly re-measure covers the CENSUS only — `--density`, the arm-vs-arm ratio, is not on any cadence, because it needs a FULL-history clone plus a per-file `git blame` of every product source in each two-armed repo rather than the blobless fetch the census uses
+// REASON: no cadence re-measures `--density`, the arm-vs-arm ratio — even the census's former monthly run left it out, because it needs a FULL-history clone plus a per-file `git blame` of every product source in each two-armed repo rather than the blobless fetch the census uses
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-07-31 — the workflow runs `pnpm genai-admission-census` without `--density`; the density half re-clones each usable repo at full depth (`git fetch` with no `--filter`) and blames every product file, which is why it is opt-in in the tool and off the schedule. Any ratio quoted from it is POINT-IN-TIME: quote it with its date and the corpus base commit, never as a standing fact.
-// FALSIFIER: test -f .github/workflows/genai-census.yml || exit 127; git grep -qF 'genai-admission-census.ts --density' -- '.github/workflows/genai-census.yml' && exit 0 || exit 1
-// TOUCHES: src/cli/genai-admission-census.ts .github/workflows/genai-census.yml
+// PROVENANCE: MEASURED 2026-07-31 — the GitHub workflow ran `pnpm genai-admission-census` without `--density`; the density half re-clones each usable repo at full depth (`git fetch` with no `--filter`) and blames every product file, which is why it is opt-in in the tool and off any schedule. Re-checked 2026-10-22 for #1480: no .gitlab-ci.yml job or ci/gitlab helper names the tool at all. Any ratio quoted from it is POINT-IN-TIME: quote it with its date and the corpus base commit, never as a standing fact.
+// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -qF -e '--density' -- .gitlab-ci.yml 'ci/gitlab/*.sh' && git grep -qF 'genai-admission-census' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
+// TOUCHES: src/cli/genai-admission-census.ts .gitlab-ci.yml ci/gitlab
 
 import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";

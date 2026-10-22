@@ -243,7 +243,9 @@ describe("committed environment population and existing owner seams (#1906)", ()
     expect(truffle.every((r) => r.pinSource?.identity === "3.97.0" && r.observedIdentity === "3.96.0" && r.state === "recorded" && r.assertionVenue?.scope === "output-schema" && r.schemaOwner?.includes("#1901"))).toBe(true);
     expect(inventory.rows.find((r) => r.venue === "src/__fixtures__/current-mechanical-run-32334325227.json" && r.dependency === "semgrep")).toMatchObject({ observedIdentity: "1.164.0", state: "recorded", pinSource: null });
     expect(inventory.rows.find((r) => r.dependency === "historical-M2-stack")).toMatchObject({ state: "recorded", resolution: "dynamic", freshness: { enforcedBy: null } });
-    expect(inventory.rows.some((r) => r.venue === ".github/workflows/issue-1799-hosted-preflight.yml" && r.dependencyClass === "locale" && r.declaredIdentity === "UTC" && r.observedIdentity === null)).toBe(true);
+    // #1480 removed the GitHub tree; its hosted-preflight locale row went with it. A census still
+    // holding a .github venue was regenerated before the removal, not after.
+    expect(inventory.venues.filter((venue) => venue.path.startsWith(".github/")).map((venue) => venue.path)).toEqual([]);
     expect(inventory.rows.filter((r) => r.venue === "docs/tier1-runbook.md" && r.decision?.reference.includes("#1367")).every((r) => r.state === "wholly-unbound" && r.decision?.disposition === "unverified")).toBe(true);
     expect(inventory.rows.some((r) => r.venue === "reports/atc/captures/m8-mutation-broad.json" && r.dependency === "historical-audit-environment")).toBe(true);
     const gitLabVenues = inventory.venues.filter((venue) => venue.path === ".gitlab-ci.yml" || venue.path.startsWith("ci/gitlab/")).map((venue) => venue.path);
@@ -253,6 +255,7 @@ describe("committed environment population and existing owner seams (#1906)", ()
       "ci/gitlab/bootstrap-runtime.sh",
       "ci/gitlab/deploy-production.sh",
       "ci/gitlab/expect-failure.sh",
+      "ci/gitlab/gate-liveness.sh",
       "ci/gitlab/install-docker-cli.sh",
       "ci/gitlab/install-mechanical-binaries.sh",
       "ci/gitlab/install-vitals.sh",

@@ -52,11 +52,11 @@ function hasBinary(name: string): boolean {
   }
 }
 
-// REASON: this end-to-end block cannot run under the CI `verify` job — it needs HARVEY_CONSERVATION_E2E=1 plus the mechanical tier and the vitals plugin, and no verify-gated ci.yml job sets that env var or runs this file (heavy-cli installs the binaries but its include list excludes this file); it is exercised by .github/workflows/conservation.yml instead
+// REASON: this end-to-end block cannot run under the CI `verify` job — it needs HARVEY_CONSERVATION_E2E=1 plus the mechanical tier and the vitals plugin, and GitLab's light:verify job sets none of them; it is exercised by the heavy:conservation job instead, which sets the variable after installing both
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-07-26 (#1072: the old falsifier grepped ci.yml for the scanner binary names as a proxy for "verify installs them"; #1120's heavy-cli job now installs them for a DIFFERENT set of files, so that grep went stale while the claim held. Re-read ci.yml + vitest.config.ts: the block gates on HARVEY_CONSERVATION_E2E, which only conservation.yml:135 sets)
-// FALSIFIER: test -f .github/workflows/ci.yml || exit 127; grep -q HARVEY_CONSERVATION_E2E .github/workflows/ci.yml
-// TOUCHES: .github/workflows/ci.yml
+// PROVENANCE: MEASURED 2026-10-22 — light:verify in .gitlab-ci.yml runs only `pnpm verify`, and HARVEY_CONSERVATION_E2E=1 appears only in heavy:conservation's script, after its install-mechanical-binaries.sh and install-vitals.sh lines. The venue moved from GitHub's conservation.yml with the .github/ removal (#1480); the claim was first MEASURED 2026-07-26 there (#1072).
+// FALSIFIER: test -f .gitlab-ci.yml || exit 127; awk '/^light:verify:/{f=1;next} /^[^ ]/{f=0} f && /HARVEY_CONSERVATION_E2E/{hit=1} END{exit !hit}' .gitlab-ci.yml
+// TOUCHES: .gitlab-ci.yml
 const MECHANICAL_BINARIES_PRESENT = ["semgrep", "trufflehog", "gitleaks", "osv-scanner"].every(hasBinary);
 
 // M3's plant is a truck-factor-1 row, which only vitals' FULL tier produces — without the plugin
@@ -75,8 +75,8 @@ function vitalsAvailable(): boolean {
 // REASON: this end-to-end block cannot run under the CI `verify` job — beyond the mechanical tier it asserts M3's plant, and M3's truck-factor-1 signal comes from the `vitals` plugin, which is a Claude Code plugin rather than a package `pnpm install` brings in
 // KIND: empirical
 // PROVENANCE: MEASURED 2026-07-26 (ran `HOME=<empty dir> pnpm exec tsx src/cli/hotspot-scan.ts targets/calibration`: "M3 REDUCED TIER", 0 rows, no Knowledge-risk findings; with the plugin resolvable, 2× truck-factor-1)
-// FALSIFIER: test -f .github/workflows/ci.yml || exit 127; grep -q vitals .github/workflows/ci.yml
-// TOUCHES: .github/workflows/ci.yml .github/workflows/conservation.yml
+// FALSIFIER: test -f .gitlab-ci.yml || exit 127; awk '/^light:verify:/{f=1;next} /^[^ ]/{f=0} f && /vitals/{hit=1} END{exit !hit}' .gitlab-ci.yml
+// TOUCHES: .gitlab-ci.yml ci/gitlab/install-vitals.sh
 const VITALS_PRESENT = vitalsAvailable();
 
 // REASON: this block is unset (and the end-to-end test skipped) under `pnpm verify` and any plain local run — it exists only so the isolated CI step can opt in without a second vitest config file

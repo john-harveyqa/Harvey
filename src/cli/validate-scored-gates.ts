@@ -14,8 +14,8 @@ import {
   SCORED_GATES,
   checkScoredGates,
   describeCadence,
-  forgeVenueOnDemand,
   loadGateInputs,
+  startsOnDemand,
   type ScoredGate,
 } from "../scored-gates.js";
 
@@ -33,10 +33,12 @@ if (process.argv.includes("--seed-missing-script")) {
   inputs = { ...inputs, scripts };
 }
 
-// Negative control 2: the cadence silently removed again — the calibration step deleted from ci.yml.
+// Negative control 2: the cadence silently removed again — the calibration step deleted from the
+// helper the GitLab heavy:calibration-and-recall job runs.
 if (process.argv.includes("--seed-broken-cadence")) {
   const workflows = { ...inputs.workflows };
-  workflows[".github/workflows/ci.yml"] = (workflows[".github/workflows/ci.yml"] ?? "").replaceAll("src/cli/validate-calibration.ts", "");
+  const helper = "ci/gitlab/run-scored-source-gates.sh";
+  workflows[helper] = (workflows[helper] ?? "").replace(/^pnpm validate:calibration$/m, "");
   inputs = { ...inputs, workflows };
 }
 
@@ -45,15 +47,17 @@ if (process.argv.includes("--seed-unclassified")) {
   inputs = { ...inputs, discovered: [...inputs.discovered, "validate-brand-new-recall"] };
 }
 
-// Negative control 4 (#1420): the venue still names the gate, but the forge stopped running it —
-// the state three venues sat in for three weeks after the GitHub suspension while this printed PASS.
+// Negative control 4 (#1420): the job still names the gate, but nothing starts it — the state three
+// venues sat in for three weeks after the GitHub suspension while this printed PASS. The job's one
+// admitting rule becomes `when: never`.
 if (process.argv.includes("--seed-dead-venue")) {
-  const migration = { ...inputs.forge.migration, ".github/workflows/ci.yml": { status: "blocked", replacementJobs: [] } };
-  inputs = { ...inputs, forge: { ...inputs.forge, migration } };
+  const pipeline = ".gitlab-ci.yml";
+  const rule = `- if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "calibration-recall"'`;
+  inputs = { ...inputs, workflows: { ...inputs.workflows, [pipeline]: (inputs.workflows[pipeline] ?? "").replace(rule, "- when: never") } };
 }
 
 const violations = checkScoredGates(inputs, gates);
-const where = (gate: ScoredGate): string => `${describeCadence(gate.cadence, inputs.forge)}  [pnpm ${gate.script}]`;
+const where = (gate: ScoredGate): string => `${describeCadence(gate.cadence)}  [pnpm ${gate.script}]`;
 
 console.log(`Scored gates — where each recall/precision number is re-measured:\n`);
 for (const gate of gates) {
@@ -81,11 +85,12 @@ if (noCadence.length) {
 }
 
 // A manual job is a venue, not a cadence (#1416's operator caveat): it runs when a person starts it.
-const onDemand = gates.filter((g) => g.cadence.kind === "workflow" && forgeVenueOnDemand(g.cadence, inputs.forge));
+// Derived from each job's rules, not from the row's own `when`.
+const onDemand = gates.filter((g) => g.cadence.kind === "workflow" && startsOnDemand(inputs.workflows, g.cadence));
 if (onDemand.length) {
   console.log(
     `\nON DEMAND ONLY — ${onDemand.length} of ${gates.length} scored gates have a GitLab job but no automatic cadence; each runs only when a Maintainer starts a web or API pipeline with its HARVEY_RUN_JOB selector: ` +
-      onDemand.map((g) => (g.cadence.kind === "workflow" ? `${g.id} (${g.cadence.gitlabJob})` : g.id)).join(", "),
+      onDemand.map((g) => (g.cadence.kind === "workflow" ? `${g.id} (${g.cadence.job})` : g.id)).join(", "),
   );
 }
 
@@ -94,4 +99,4 @@ if (violations.length) {
   for (const v of violations) console.log(`  - ${v}`);
   process.exit(1);
 }
-console.log(`\nGATE PASS — every scored gate is discoverable by a script, and every declared venue maps to a GitLab job that exists. That is not a claim the jobs ran: the on-demand ones above run only when started.`);
+console.log(`\nGATE PASS — every scored gate is discoverable by a script, every declared cadence venue is a GitLab job that still invokes it, and each row's start mode matches the job's rules. That is not a claim the jobs ran: the on-demand ones above run only when started.`);

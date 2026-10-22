@@ -464,10 +464,9 @@ describe("literal taxonomy source facts", () => {
       const repo = process.cwd();
       cpSync(join(repo, "src"), join(root, "src"), { recursive: true });
       cpSync(join(repo, "tools"), join(root, "tools"), { recursive: true });
-      cpSync(join(repo, ".github", "workflows"), join(root, ".github", "workflows"), { recursive: true });
-      // Scored-gate venues resolve through the GitLab config and migration map (#1420).
-      cpSync(join(repo, "ci"), join(root, "ci"), { recursive: true });
+      // The scored-gate cadence venues (#1480): .gitlab-ci.yml and the ci/gitlab helpers its jobs call.
       cpSync(join(repo, ".gitlab-ci.yml"), join(root, ".gitlab-ci.yml"));
+      cpSync(join(repo, "ci", "gitlab"), join(root, "ci", "gitlab"), { recursive: true });
       for (const id of ["run-audit", ...SCORED_GATES.map(gate => gate.id)]) {
         rmSync(join(root, "src", "cli", id + ".ts"), { force: true });
       }
@@ -1044,10 +1043,6 @@ describe("effectiveness producer inventory (#1910)", () => {
       const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { packageManager: string; scripts: Record<string, string> };
       manifest.scripts["boundary-worker"] = "node --import tsx src/cli/unobserved-boundary/new-worker.ts";
       writeFileSync(join(root, "package.json"), JSON.stringify(manifest));
-      mkdirSync(join(root, ".github", "workflows"), { recursive: true });
-      // Scored-gate venues resolve through the GitLab config and migration map (#1420).
-      cpSync(join(REPO_ROOT, "ci"), join(root, "ci"), { recursive: true });
-      cpSync(join(REPO_ROOT, ".gitlab-ci.yml"), join(root, ".gitlab-ci.yml"));
       symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"), "dir");
       const absentDirectory = join(root, "src", "cli", "unobserved-boundary");
       mkdirSync(absentDirectory);

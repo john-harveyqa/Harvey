@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { checkAlertPaths, checkDisclosureTracking, expectedLabels, retrying, seedClosedTrackingPopulation, staleProofs, SYNTHETIC_HATCH, workflowFacts, type AlertPathRegistry, type WorkflowFacts } from "./alert-paths.js";
-import { loadFacts, loadRegistry } from "./cli/validate-alert-paths.js";
 
 const PROVEN = { run: "https://github.com/o/r/actions/runs/1", issue: 7, at: "2026-07-27" };
 
@@ -232,56 +231,5 @@ describe("staleProofs — a shared-script change invalidates every OTHER marker'
   // script) — reporting it stale would be a false positive, not a stricter check.
   it("silently skips a path with no recorded sourceSha at all", () => {
     expect(staleProofs(withShas("abc123", undefined), "zzz999")).toEqual([{ marker: "m-a", recordedSha: "abc123" }]);
-  });
-});
-
-describe("this repo's own alert paths (the gate `pnpm verify` enforces)", () => {
-  const facts_ = loadFacts();
-  const reg = loadRegistry();
-
-  it("has every alert path dispatch-provable, registered, and carrying a proof run or a disclosed hatch", () => {
-    expect(checkAlertPaths(facts_, reg)).toEqual([]);
-  });
-
-  // The count is derived, never written down: a new alert path added without a registry entry
-  // fails the assertion above rather than quietly joining an unchecked population.
-  it("finds exactly the registered alert paths in the workflows themselves", () => {
-    expect(facts_.flatMap((f) => f.alertSteps.map((s) => s.marker)).sort()).toEqual(reg.paths.map((p) => p.marker).sort());
-  });
-
-  // The two remaining hatches were retired only after their workflow files landed on main and the
-  // hosted drills exercised the shared production find-or-update path under the real job token.
-  // `pendingProof` itself remains covered by the fixture tests above; this assertion keeps the live
-  // registry honest when the named temporary population reaches zero.
-  it("has no current unproven alert path after the supervised-declines and genai drills", () => {
-    expect(reg.paths.filter((p) => p.pendingProof).map((p) => p.marker)).toEqual([]);
-    expect(reg.paths.filter((p) => !p.pendingProof).every((p) => p.provenBy?.run)).toBe(true);
-  });
-
-  it("binds the ten accepted current-action drill results to their exact hosted runs and issues", () => {
-    const accepted = {
-      "ci-conservation-alert": [33043551990, 2000, "2026-08-27"],
-      "ci-corpus-drift-alert": [33735786918, 2027, "2026-09-03"],
-      "ci-reasons-alert": [33033169720, 1989, "2026-08-27"],
-      "ci-heavy-cli-alert": [33040858858, 1997, "2026-08-27"],
-      "ci-owasp-watch-alert": [33033172907, 1990, "2026-08-27"],
-      "ci-secbench-alert": [33033175943, 1991, "2026-08-27"],
-      "site-smoke-alert": [33033178730, 1992, "2026-08-27"],
-      "ci-main-red-alert": [33040858858, 1998, "2026-08-27"],
-      "ci-supervised-declines-alert": [33033182089, 1993, "2026-08-27"],
-      "ci-genai-census-alert": [33033184981, 1994, "2026-08-27"],
-    } as const;
-    for (const [marker, [run, issue, at]] of Object.entries(accepted)) {
-      expect(reg.paths.find((p) => p.marker === marker)?.provenBy).toEqual({
-        run: `https://github.com/jharvieux/Harvey/actions/runs/${run}`,
-        issue,
-        at,
-        sourceSha: "28592aadd7ca1fac693fd60a1e920af5b53eddee",
-      });
-    }
-  });
-
-  it("expects a marker label for the inlined owasp-ack path too, not only the drilled ones", () => {
-    expect(expectedLabels(reg)).toContain("owasp-ack-alert");
   });
 });

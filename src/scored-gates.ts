@@ -8,8 +8,9 @@
 //
 // Wiring them up is a one-time fix that decays. This module is the part that does not: it derives
 // the set of scored gates from the filesystem, and asserts for each one that the venue it CLAIMS to
-// run in actually invokes it. Delete the calibration step from ci.yml and `pnpm verify` goes red, so
-// a cadence removed later fails loud instead of going unremarked the way its absence did.
+// run in actually invokes it. Delete the calibration step from the GitLab job that runs it and
+// `pnpm verify` goes red, so a cadence removed later fails loud instead of going unremarked the way
+// its absence did.
 //
 // DISCOVERY-BACKED, not merely enumerated (the #1330 shape): every `src/cli/validate-*.ts` must be
 // classified — as a SCORED gate with a cadence, or in NOT_SCORED with the reason it produces no
@@ -17,10 +18,18 @@
 // are checked, so a stale registry row fails too.
 //
 // SCOPE OF THIS GATE, stated so its own silence is not read as coverage. It checks that the venue
-// INVOKES the gate — the workflow text names the CLI, or the `verify` chain runs its script. It does
-// not check that the invocation is reached: a step behind a false `if:`, or a job whose `needs`
-// never resolves, still satisfies it. What it removes is the state #1288 found — a gate wired to
-// nothing at all — not every way a wired gate can fail to run.
+// INVOKES the gate — a top-level command in the named .gitlab-ci.yml job (or a ci/gitlab/*.sh helper
+// that job calls) runs the CLI, or the `verify` chain runs its script. It does not check that a
+// command inside the job is reached once the job starts. What it removes is the state #1288 found —
+// a gate wired to nothing at all — not every way a wired gate can fail to run.
+//
+// How the job STARTS is derived from its `rules`, not taken from the row (#1420, #1416): a job whose
+// rules admit no pipeline is a dead venue and fails, and a row whose `when` says automatic over an
+// on-demand job (or the reverse) fails. A manual job is a venue, not a cadence, so the CLI lists
+// every gate that runs only when a Maintainer starts it.
+//
+// #1480 moved every venue here from `.github/workflows/` to `.gitlab-ci.yml`. The GitHub tree no
+// longer exists; while it did, it executed nothing after the account was suspended (#1420).
 //
 // validate-secbench's "no cadence" reason block used to live here. It was RETIRED on 2026-07-28,
 // not edited: the operator authorised the monthly workflow, secbench.yml landed, and the reason's
@@ -94,23 +103,22 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
-import { readNamesSafe, readRecursiveSafe } from "./fs-walk.js";
+import { readNamesSafe, readRecursiveSafe, statSafe } from "./fs-walk.js";
 
 /** Where a gate runs, and the evidence that proves it still does. */
 export type Cadence =
   /** Rides inside the required `verify` context and every local `pnpm verify`. */
   | { readonly kind: "verify" }
   /**
-   * A named workflow invokes the CLI. Checked against that file's text. `when` is written out
-   * rather than assumed: the first three rows all ran on "every PR + daily schedule" and
-   * describeCadence hardcoded that phrase, so the monthly SecBench row would have been reported as
-   * running daily on every PR — a wrong cadence printed by the gate whose whole job is cadences.
-   *
-   * #1420: `file`, `job` and `when` describe the GitHub workflow, which no longer executes.
-   * `gitlabJob` is the `.gitlab-ci.yml` job that runs the gate now; the check resolves the pair
-   * through ci/gitlab/migration-map.json and prints how that job actually starts.
+   * A named CI job invokes the CLI: `file` is `.gitlab-ci.yml` and `job` the job key in it, checked
+   * against the commands that job executes (#1480 — this kind named a GitHub workflow until that
+   * tree was removed). `when` is written out rather than assumed: the first three rows all ran on
+   * "every PR + daily schedule" and describeCadence hardcoded that phrase, so the monthly SecBench
+   * row would have been reported as running daily on every PR — a wrong cadence printed by the gate
+   * whose whole job is cadences. It must say whether the job starts automatically or on demand,
+   * and the check holds that against the job's `rules` (jobStartProblem).
    */
-  | { readonly kind: "workflow"; readonly file: string; readonly job: string; readonly when: string; readonly gitlabJob: string }
+  | { readonly kind: "workflow"; readonly file: string; readonly job: string; readonly when: string }
   /**
    * No cadence. Carries the issue tracking it; the reason lives in this file's header.
    *
@@ -119,7 +127,7 @@ export type Cadence =
    * has aged out of the window that makes it evidence (#1270). Naming it is the point — "no cadence"
    * and "no cadence and nothing watching" are different facts and used to print identically.
    */
-  | { readonly kind: "none"; readonly issue: number; readonly alarmedBy?: { readonly file: string; readonly when: string; readonly gitlabJob: string } };
+  | { readonly kind: "none"; readonly issue: number; readonly alarmedBy?: { readonly file: string; readonly job: string; readonly when: string } };
 
 export interface ScoredGate {
   /** CLI basename without extension — also the discovery key. */
@@ -138,10 +146,9 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     measures: "M1 mechanical recall/FP against the corpus answer key",
     cadence: {
       kind: "workflow",
-      file: ".github/workflows/ci.yml",
-      job: "heavy-cli planned calibration slot",
-      when: "mapped/shared-runtime PRs that launch heavy-cli + merge queue/main/daily schedule",
-      gitlabJob: "heavy:calibration-and-recall",
+      file: ".gitlab-ci.yml",
+      job: "heavy:calibration-and-recall",
+      when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=calibration-recall; no automatic pipeline runs it",
     },
   },
   {
@@ -156,14 +163,12 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     id: "validate-source-recall",
     script: "validate:source-recall",
     measures: "app-layer request→sink source-detector recall (free tier)",
-    // Runs the real mechanical scan, so it needs the binaries only heavy-cli installs. The planner
-    // spreads it away from calibration when multiple runners exist and co-locates it when one does.
+    // Runs the real mechanical scan, so it needs the binaries the heavy job installs.
     cadence: {
       kind: "workflow",
-      file: ".github/workflows/ci.yml",
-      job: "heavy-cli planned source-recall slot",
-      when: "mapped/shared-runtime PRs that launch heavy-cli + merge queue/main/daily schedule",
-      gitlabJob: "heavy:calibration-and-recall",
+      file: ".gitlab-ci.yml",
+      job: "heavy:calibration-and-recall",
+      when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=calibration-recall; no automatic pipeline runs it",
     },
   },
   {
@@ -213,7 +218,11 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     cadence: {
       kind: "none",
       issue: 1457,
-      alarmedBy: { file: ".github/workflows/semantic-freshness.yml", when: "daily 09:07 UTC + workflow_dispatch", gitlabJob: "manual:semantic-freshness" },
+      alarmedBy: {
+        file: ".gitlab-ci.yml",
+        job: "manual:semantic-freshness",
+        when: "on demand only — HARVEY_RUN_JOB=semantic-freshness; GitLab installs no schedule for it, so it alarms only when someone runs it",
+      },
     },
   },
 ];
@@ -289,119 +298,198 @@ export function discoverValidateClis(cliDir: string): string[] {
     .sort();
 }
 
-/** One `ci/gitlab/migration-map.json` row: what the active forge runs in place of a GitHub workflow. */
-interface ForgeRow {
-  readonly status: string;
-  readonly replacementJobs: readonly string[];
-}
-
-/** How a `.gitlab-ci.yml` job starts: on every MR/default-branch pipeline, or only when selected. */
-interface ForgeJob {
-  readonly automatic: boolean;
-  /** The `HARVEY_RUN_JOB` value a web/API pipeline must carry to start it, when it has one. */
-  readonly selector?: string;
-}
-
-/**
- * #1420 — the GitHub account is suspended, so `.github/workflows/` executes nothing. A workflow file
- * still invoking a gate proves only that its text was not edited; whether the gate runs anywhere is
- * answered by the migration map and the jobs `.gitlab-ci.yml` actually defines.
- */
-export interface ForgeVenues {
-  /** Legacy workflow path → its migration-map row. */
-  readonly migration: Readonly<Record<string, ForgeRow>>;
-  /** `.gitlab-ci.yml` job name → how it starts. */
-  readonly jobs: Readonly<Record<string, ForgeJob>>;
-}
-
 export interface GateInputs {
   /** Discovered ids from discoverValidateClis. */
   readonly discovered: readonly string[];
   /** package.json `scripts`. */
   readonly scripts: Readonly<Record<string, string>>;
-  /** Workflow path → file text, for every `.github/workflows/*.yml`. */
+  /** CI venue path → file text: `.gitlab-ci.yml` and every `ci/gitlab/*.sh` helper its jobs call. */
   readonly workflows: Readonly<Record<string, string>>;
   /** Test files actually eligible for Vitest's default light-suite discovery. */
   readonly lightTests: readonly string[];
-  readonly forge: ForgeVenues;
 }
 
-/** A legacy GitHub workflow venue and the GitLab job declared to run the same gate in its place. */
-interface LegacyVenue {
-  readonly file: string;
-  readonly gitlabJob: string;
-}
+/** A first word that opens, continues or closes a shell compound; a command under one may never run. */
+const OPENS = new Set(["if", "for", "while", "until", "case", "select", "{"]);
+const CLOSES = new Set(["fi", "done", "esac", "}"]);
+const CONTINUES = new Set(["then", "else", "elif", "do"]);
 
 /**
- * Why a declared `.github/workflows/*` venue does not execute on the active forge, or undefined when
- * its migration-map row is live and lists the declared GitLab job, and `.gitlab-ci.yml` defines it.
- *
- * STATED BOUND: this proves the replacement job EXISTS, not that its script invokes the gate. The
- * script half is pinned job by job in ci/gitlab/validate-migration.mjs, which `ci:migration-contract`
- * runs on every pipeline, and the scored-source receipts assert at run time that each gate executed.
+ * The simple commands a shell script runs at its top level, one per line: comments dropped,
+ * backslash continuations joined, and every line that opens, sits inside or closes a compound (an
+ * `if`/`for`/`while`/`until`/`case`/`select`, a `{ … }` group or function body) or a heredoc body
+ * excluded. A command inside a compound may never run, so it is not evidence that the script runs
+ * it. Quoted text is blanked before the words are read, so a message mentioning "if" does not open
+ * anything; a compound word this misreads only ever EXCLUDES lines, which fails closed.
  */
-export function forgeVenueProblem(venue: LegacyVenue, forge: ForgeVenues): string | undefined {
-  const row = forge.migration[venue.file];
-  if (!row) return `${venue.file} has no row in ci/gitlab/migration-map.json, so whether anything runs it on the active forge is unknown. An unmapped venue is not a passing one.`;
-  if (row.status === "blocked" || row.replacementJobs.length === 0) {
-    return `${venue.file} cannot execute on the active forge: ci/gitlab/migration-map.json records it ${row.status} with ${row.replacementJobs.length} replacement job(s). A dead venue is no cadence; declare kind "none" with a recorded REASON, or restore a GitLab job (#1420).`;
-  }
-  if (!row.replacementJobs.includes(venue.gitlabJob)) {
-    return `${venue.file} names GitLab job ${venue.gitlabJob}, which its migration-map row does not list (${row.replacementJobs.join(", ")}).`;
-  }
-  if (!forge.jobs[venue.gitlabJob]) return `${venue.file} names GitLab job ${venue.gitlabJob}, which .gitlab-ci.yml does not define.`;
-  return undefined;
-}
-
-/** How the active forge runs a legacy venue, in a reader's words. */
-function describeForgeVenue(venue: LegacyVenue, forge: ForgeVenues): string {
-  const problem = forgeVenueProblem(venue, forge);
-  if (problem) return `GitLab: DOES NOT RUN — ${problem.replace(/\.$/, "")}`;
-  const job = forge.jobs[venue.gitlabJob]!;
-  return job.automatic
-    ? `GitLab ${venue.gitlabJob} (every MR + default-branch pipeline)`
-    : `GitLab ${venue.gitlabJob} (ON DEMAND ONLY — a Maintainer starts a web or API pipeline${job.selector ? ` with HARVEY_RUN_JOB=${job.selector}` : ""}; no automatic pipeline runs it)`;
-}
-
-/** Whether the GitLab job running a live legacy venue starts only when a person selects it. */
-export function forgeVenueOnDemand(venue: LegacyVenue, forge: ForgeVenues): boolean {
-  return !forgeVenueProblem(venue, forge) && !forge.jobs[venue.gitlabJob]!.automatic;
-}
-
-const EXECUTABLE_KEYS = new Set(["run", "uses"]);
-
-function collectExecutable(node: unknown, out: string[], underWith: boolean): void {
-  if (typeof node === "string") {
-    if (underWith) out.push(node);
-    return;
-  }
-  if (Array.isArray(node)) {
-    for (const item of node) collectExecutable(item, out, underWith);
-    return;
-  }
-  if (node === null || typeof node !== "object") return;
-  for (const [key, value] of Object.entries(node)) {
-    if (EXECUTABLE_KEYS.has(key) && typeof value === "string") out.push(value);
-    else collectExecutable(value, out, underWith || key === "with");
-  }
-}
-
-function collectRunScripts(doc: unknown): string[] {
-  if (doc === null || typeof doc !== "object") return [];
-  const jobs = (doc as { readonly jobs?: unknown }).jobs;
-  if (jobs === null || typeof jobs !== "object" || Array.isArray(jobs)) return [];
+function topLevelLines(script: string): string[] {
   const out: string[] = [];
-  for (const job of Object.values(jobs)) {
-    if (job === null || typeof job !== "object" || Array.isArray(job)) continue;
-    const steps = (job as { readonly steps?: unknown }).steps;
-    if (!Array.isArray(steps)) continue;
-    for (const step of steps) {
-      if (step === null || typeof step !== "object" || Array.isArray(step)) continue;
-      const run = (step as { readonly run?: unknown }).run;
-      if (typeof run === "string") out.push(run);
+  let depth = 0;
+  let heredoc: string | undefined;
+  for (const raw of script.replace(/\\\n/g, " ").split("\n")) {
+    const line = raw.trim();
+    if (heredoc !== undefined) {
+      if (line === heredoc) heredoc = undefined;
+      continue;
+    }
+    if (!line || line.startsWith("#")) continue;
+    const words = line.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").split(/[\s;&|()]+/).filter(Boolean);
+    const opens = words.filter((w) => OPENS.has(w)).length;
+    const closes = words.filter((w) => CLOSES.has(w)).length;
+    if (depth === 0 && opens + closes === 0 && !words.some((w) => CONTINUES.has(w))) out.push(line);
+    depth = Math.max(0, depth + opens - closes);
+    const here = /<<-?\s*['"]?(\w+)['"]?/.exec(line);
+    if (here) heredoc = here[1];
+  }
+  return out;
+}
+
+/** `script` entry shape every Node job uses: one body piped into a non-root `bash` as a heredoc. */
+const BASH_HEREDOC = /^[^\n]*\bbash\b[^\n]*<<-?'(\w+)'\n([\s\S]*?)\n\1\s*$/;
+/** A top-level line that runs (or sources) a ci/gitlab helper, whose own top level runs too. */
+const HELPER_CALL = /^(?:(?:source|\.)\s+)?(ci\/gitlab\/[\w.-]+\.sh)(?:\s|$)/;
+
+function executedLines(script: string, venues: Readonly<Record<string, string>>, seen: Set<string>): string[] {
+  const out: string[] = [];
+  for (const line of topLevelLines(BASH_HEREDOC.exec(script)?.[2] ?? script)) {
+    out.push(line);
+    const helper = HELPER_CALL.exec(line)?.[1];
+    if (helper && !seen.has(helper) && venues[helper] !== undefined) {
+      seen.add(helper);
+      out.push(...executedLines(venues[helper], venues, seen));
     }
   }
   return out;
+}
+
+/** Why a job's commands are unavailable to the check, in the words a violation prints. */
+type JobProblem = "absent" | "unparseable" | "no-job";
+
+/**
+ * Every top-level command line a CI job executes: its `script` entries (a `bash` heredoc read as
+ * the body it feeds), plus the top level of each ci/gitlab/*.sh helper those lines call. A problem
+ * string when the venue is missing, unreadable, or does not define the job — an unreadable venue
+ * must fail loud at the caller, never fall back to a text match.
+ *
+ * What it does NOT read, stated because an unstated bound reads as coverage: `before_script`,
+ * `after_script`, `extends`/anchor inheritance of `script`, and whether the job's `rules` ever admit
+ * a pipeline. A gate invoked only there reads as absent — the fail-closed direction.
+ *
+ * Two false passes the GitHub-era reader removed stay removed: a path named only in a trigger
+ * filter (`rules: changes:` here, `paths:` there — #1691) and a bare `#` comment above a removed
+ * command (#1702) are not executed lines.
+ */
+export function jobExecutedLines(venues: Readonly<Record<string, string>>, file: string, job: string): string[] | JobProblem {
+  const found = jobDefinition(venues, file, job);
+  if (typeof found === "string") return found;
+  const script = found.definition.script;
+  const entries = Array.isArray(script) ? script.filter((entry): entry is string => typeof entry === "string") : [];
+  return entries.flatMap((entry) => executedLines(entry, venues, new Set()));
+}
+
+interface CiRule {
+  readonly if?: string;
+  readonly when?: string;
+}
+
+interface CiJob {
+  readonly script?: unknown;
+  readonly extends?: string | readonly string[];
+  readonly rules?: readonly CiRule[];
+}
+
+function jobDefinition(venues: Readonly<Record<string, string>>, file: string, job: string): { config: Record<string, CiJob>; definition: CiJob } | JobProblem {
+  const text = venues[file];
+  if (text === undefined) return "absent";
+  let doc: unknown;
+  try {
+    doc = parse(text);
+  } catch {
+    return "unparseable";
+  }
+  if (doc === null || typeof doc !== "object") return "no-job";
+  const config = doc as Record<string, CiJob>;
+  const definition = config[job];
+  if (definition === null || typeof definition !== "object" || Array.isArray(definition)) return "no-job";
+  return { config, definition };
+}
+
+/** How a `.gitlab-ci.yml` job starts, read from the `rules` it declares or inherits through `extends`. */
+interface JobStart {
+  /** A rule admits merge-request or default-branch pipelines with no manual step and no selector. */
+  readonly automatic: boolean;
+  /** The `HARVEY_RUN_JOB` value a web/API pipeline must carry to start it, when it has one. */
+  readonly selector?: string;
+  /** Some rule admits a pipeline at all. False when every rule is `when: never`: a dead venue. */
+  readonly admitted: boolean;
+}
+
+/**
+ * #1420/#1416 — how the job a cadence names actually starts, derived from its rules rather than
+ * taken from the row's hand-written `when`. A job with no rules at all runs in every pipeline the
+ * workflow admits, which is automatic. A schedule-only rule reads as on demand: the workflow admits
+ * no schedule but the dependency one, so no other schedule starts anything.
+ */
+function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
+  const found = jobDefinition(venues, file, job);
+  if (typeof found === "string") return found;
+  const { config } = found;
+  const rulesOf = (definition: CiJob, seen: ReadonlySet<CiJob>): readonly CiRule[] => {
+    if (definition.rules) return definition.rules;
+    const parents = definition.extends === undefined ? [] : typeof definition.extends === "string" ? [definition.extends] : definition.extends;
+    return parents.flatMap((parent) => {
+      const inherited = config[parent];
+      return inherited && typeof inherited === "object" && !seen.has(inherited) ? rulesOf(inherited, new Set([...seen, inherited])) : [];
+    });
+  };
+  const rules = rulesOf(found.definition, new Set([found.definition]));
+  if (rules.length === 0) return { automatic: true, admitted: true };
+  const selector = rules.map((rule) => /\$HARVEY_RUN_JOB == "([^"]+)"/.exec(rule.if ?? "")?.[1]).find((value) => value !== undefined);
+  // A rule with no `if` (a bare `changes:` or `when: always`) applies to every pipeline the
+  // workflow admits, merge-request and default-branch ones included.
+  const automatic = rules.some((rule) => rule.when !== "never" && rule.when !== "manual"
+    && (rule.if === undefined || /merge_request_event|\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH/.test(rule.if))
+    && !/HARVEY_RUN_JOB|HARVEY_DEPLOY|HARVEY_SCHEDULE_KIND/.test(rule.if ?? ""));
+  const admitted = rules.some((rule) => rule.when !== "never");
+  return selector === undefined ? { automatic, admitted } : { automatic, selector, admitted };
+}
+
+/** A CI venue as a cadence row names it: the job, and the start the row claims for it. */
+interface JobVenue {
+  readonly file: string;
+  readonly job: string;
+  readonly when: string;
+}
+
+/**
+ * Why a CI venue does not start the way its row says, or never starts at all; undefined when its
+ * rules agree with the row (or the job is missing or unreadable, which the executed-lines check reports).
+ * The row's `when` exists so a wrong cadence is never printed; this is what keeps it true.
+ */
+export function jobStartProblem(venues: Readonly<Record<string, string>>, venue: JobVenue): string | undefined {
+  const start = jobStart(venues, venue.file, venue.job);
+  if (typeof start === "string") return undefined;
+  if (!start.admitted) {
+    return `${venue.file} job ${venue.job} has rules that admit no pipeline, so it never runs. A dead venue is no cadence; declare kind "none" with a recorded REASON, or restore the job's rules (#1420).`;
+  }
+  const saysOnDemand = /\bon demand\b/i.test(venue.when);
+  if (start.automatic && saysOnDemand) {
+    return `${venue.file} job ${venue.job} starts automatically on merge-request and default-branch pipelines, but its row says "${venue.when}".`;
+  }
+  if (!start.automatic && !saysOnDemand) {
+    return `${venue.file} job ${venue.job} runs only on demand${start.selector ? ` (HARVEY_RUN_JOB=${start.selector})` : ""}, but its row says "${venue.when}". A manual job is a venue, not a cadence (#1416): the row must say "on demand".`;
+  }
+  const named = /HARVEY_RUN_JOB=([\w-]+)/.exec(venue.when)?.[1];
+  if (named !== undefined && named !== start.selector) {
+    return `${venue.file} job ${venue.job} is selected by HARVEY_RUN_JOB=${start.selector ?? "(none)"}, but its row tells a Maintainer HARVEY_RUN_JOB=${named}.`;
+  }
+  return undefined;
+}
+
+/** Whether a CI venue's job is live but starts only when a person selects it (#1416). */
+export function startsOnDemand(venues: Readonly<Record<string, string>>, venue: JobVenue): boolean {
+  const start = jobStart(venues, venue.file, venue.job);
+  return typeof start !== "string" && start.admitted && !start.automatic;
 }
 
 interface ShellCommand {
@@ -566,55 +654,21 @@ function commandInvokesGate(command: ShellCommand, gate: ScoredGate): boolean {
     && tokens[3]?.value === `src/cli/${gate.id}.ts`;
 }
 
-function workflowRunScripts(yml: string): string[] | undefined {
-  let doc: unknown;
-  try {
-    doc = parse(yml);
-  } catch {
-    return undefined;
-  }
-  return collectRunScripts(doc);
+/**
+ * Whether one executed line runs `path` — as an unambiguous command naming it as a whole token. A
+ * command under ci/gitlab/expect-failure.sh is a negative control that MUST fail, so it is not the
+ * gate running; counting it would let a job that only runs the control read as a cadence.
+ */
+export function lineRunsPath(line: string, path: string): boolean {
+  return shellCommands(line)?.some((command) => {
+    const words = command.tokens.filter((token) => !token.assignment).map((token) => token.value);
+    return !command.ambiguous && words[0] !== "ci/gitlab/expect-failure.sh" && words.includes(path);
+  }) === true;
 }
 
-/**
- * The parts of a workflow that can actually EXECUTE: every `run:` and `uses:` value anywhere in the
- * document, plus the `with:` inputs handed to a `uses:`. `undefined` when the YAML will not parse —
- * an unreadable workflow must fail loud at the caller, never fall back to a text match.
- *
- * Two false passes it removes, both MEASURED on real files rather than imagined:
- *   • #1691, 2026-07-31 — a workflow naming `src/cli/<gate>.ts` ONLY in its PR `paths:` trigger
- *     filter satisfied the cadence check. A path filter says which diffs START the job, never that
- *     the job runs the tool. (The old fix stripped `paths:` blocks by indentation; a `paths:` entry
- *     is not a `run:` value, so this subsumes it.)
- *   • #1702, 2026-07-31 — a bare `#` COMMENT mention satisfied it too, and every gate step in this
- *     repo's workflows carries a long explanatory comment above it. Deleting the `run:` line while
- *     leaving the comment kept both cadence checks green while the gate stopped running. A step
- *     `name:` had the same effect.
- *
- * STATED BOUND: it reads the workflow file only. A gate invoked from inside a composite action
- * (`uses: ./.github/actions/...`) is not visible here — none is today, and the `uses:` value itself
- * is collected, so such a cadence would fail rather than pass silently.
- */
-export function executableWorkflowText(yml: string): string | undefined {
-  let doc: unknown;
-  try {
-    doc = parse(yml);
-  } catch {
-    return undefined;
-  }
-  const out: string[] = [];
-  collectExecutable(doc, out, false);
-  return out.join("\n");
-}
-
-/**
- * Whether the workflow invokes the gate — by CLI path, or through the package script, which is how
- * secbench.yml and free-recall.yml do it.
- */
-function invokes(yml: string, gate: ScoredGate): boolean | undefined {
-  const runs = workflowRunScripts(yml);
-  if (runs === undefined) return undefined;
-  return runs.some((script) => shellCommands(script)?.some((command) => commandInvokesGate(command, gate)) === true);
+/** Whether a job's executed lines invoke the gate — by CLI path, or through the package script. */
+function invokes(lines: readonly string[], gate: ScoredGate): boolean {
+  return lines.some((line) => shellCommands(line)?.some((command) => commandInvokesGate(command, gate)) === true);
 }
 
 /**
@@ -698,32 +752,32 @@ export function checkScoredGates(
         violations.push(`${gate.id}: declares the \`verify\` cadence but the verify chain (\`${chain.expanded}\`) does not run \`pnpm ${gate.script}\`.`);
       }
     } else if (gate.cadence.kind === "workflow") {
-      const text = inputs.workflows[gate.cadence.file];
-      if (text === undefined) {
+      const lines = jobExecutedLines(inputs.workflows, gate.cadence.file, gate.cadence.job);
+      if (lines === "absent") {
         violations.push(`${gate.id}: declares cadence in ${gate.cadence.file}, which does not exist.`);
+      } else if (lines === "unparseable") {
+        violations.push(`${gate.id}: ${gate.cadence.file} does not parse as YAML, so whether it invokes src/cli/${gate.id}.ts cannot be read. An unreadable venue is not a passing one.`);
+      } else if (lines === "no-job") {
+        violations.push(`${gate.id}: declares cadence in ${gate.cadence.file} job ${gate.cadence.job}, which that file does not define.`);
+      } else if (!invokes(lines, gate)) {
+        violations.push(
+          `${gate.id}: declares cadence in ${gate.cadence.file} (${gate.cadence.job}) but no supported top-level shell command that job executes invokes src/cli/${gate.id}.ts — the cadence was removed, or never landed. Comments, echoes, longer command tokens, commands inside a compound and pipeline metadata do not prove execution (#1691/#1702/#2085).`,
+        );
       } else {
-        const reached = invokes(text, gate);
-        if (reached === undefined) {
-          violations.push(`${gate.id}: ${gate.cadence.file} does not parse as YAML, so whether it invokes src/cli/${gate.id}.ts cannot be read. An unreadable venue is not a passing one.`);
-        } else if (!reached) {
-          violations.push(
-            `${gate.id}: declares cadence in ${gate.cadence.file} (${gate.cadence.job}) but no supported shell command in a \`run:\` step invokes src/cli/${gate.id}.ts — the cadence was removed, or never landed. Comments, echoes, longer command tokens and workflow metadata do not prove execution (#1691/#1702/#2085).`,
-          );
-        }
+        // #1420: a job that names the gate but never starts, or starts other than its row says, is
+        // the state three venues sat in after the GitHub suspension while this printed PASS.
+        const start = jobStartProblem(inputs.workflows, gate.cadence);
+        if (start) violations.push(`${gate.id}: ${start}`);
       }
-      // #1420: a workflow file that still names the gate proves nothing once its forge stopped
-      // executing it. GATE PASS is withheld while the declared venue has no live GitLab job.
-      const dead = forgeVenueProblem(gate.cadence, inputs.forge);
-      if (dead) violations.push(`${gate.id}: ${dead}`);
     } else if (!(gate.cadence.issue > 0)) {
       violations.push(`${gate.id}: has no cadence and names no tracking issue. An undisclosed gap never appears in a tally.`);
-    } else if (gate.cadence.alarmedBy && inputs.workflows[gate.cadence.alarmedBy.file] === undefined) {
+    } else if (gate.cadence.alarmedBy && typeof jobExecutedLines(inputs.workflows, gate.cadence.alarmedBy.file, gate.cadence.alarmedBy.job) === "string") {
       // Same failing direction the `workflow` cadence has: a substitute alarm that stopped existing
       // is worse than none, because the row still reads as watched.
-      violations.push(`${gate.id}: names ${gate.cadence.alarmedBy.file} as its staleness alarm, and that workflow does not exist.`);
+      violations.push(`${gate.id}: names ${gate.cadence.alarmedBy.file} job ${gate.cadence.alarmedBy.job} as its staleness alarm, and that job does not exist.`);
     } else if (gate.cadence.alarmedBy) {
-      const dead = forgeVenueProblem(gate.cadence.alarmedBy, inputs.forge);
-      if (dead) violations.push(`${gate.id}: its staleness alarm ${dead}`);
+      const start = jobStartProblem(inputs.workflows, gate.cadence.alarmedBy);
+      if (start) violations.push(`${gate.id}: its staleness alarm ${start}`);
     }
   }
 
@@ -736,10 +790,13 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // gate and can `process.exit(1)` at module load, so importing it to reach this loader made one
 // gate able to abort another; src/scan/calibration.ts now needs the same venues.
 export function loadGateInputs(root = REPO_ROOT): GateInputs {
-  const workflowDir = join(root, ".github", "workflows");
   const workflows: Record<string, string> = {};
-  for (const f of readNamesSafe(workflowDir).filter((f) => f.endsWith(".yml"))) {
-    workflows[`.github/workflows/${f}`] = readFileSync(join(workflowDir, f), "utf8");
+  const pipeline = join(root, ".gitlab-ci.yml");
+  if (statSafe(pipeline)?.isFile()) workflows[".gitlab-ci.yml"] = readFileSync(pipeline, "utf8");
+  const helperDir = join(root, "ci", "gitlab");
+  const helpers = statSafe(helperDir)?.isDirectory() ? readNamesSafe(helperDir) : [];
+  for (const f of helpers.filter((f) => f.endsWith(".sh"))) {
+    workflows[`ci/gitlab/${f}`] = readFileSync(join(helperDir, f), "utf8");
   }
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts?: Record<string, string> };
   const heavy = new Set<string>(HEAVY_CLI_TESTS);
@@ -747,7 +804,6 @@ export function loadGateInputs(root = REPO_ROOT): GateInputs {
     discovered: discoverValidateClis(join(root, "src", "cli")),
     scripts: pkg.scripts ?? {},
     workflows,
-    forge: loadForgeVenues(root),
     lightTests: readRecursiveSafe(join(root, "src"))
       .filter((path) => /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/.test(path))
       .map((path) => `src/${path}`)
@@ -756,57 +812,15 @@ export function loadGateInputs(root = REPO_ROOT): GateInputs {
   };
 }
 
-interface CiJob {
-  readonly extends?: string | readonly string[];
-  readonly rules?: readonly { readonly if?: string; readonly when?: string }[];
-}
-
-/**
- * How each `.gitlab-ci.yml` job starts. AUTOMATIC means a rule admits merge-request or default-branch
- * pipelines with no manual step and no `HARVEY_RUN_JOB` selector; everything else is on demand.
- * Throws when either source is missing or unreadable: an absent register must never read as an
- * empty one, which would turn every venue into "unmapped" for the wrong reason.
- */
-function loadForgeVenues(root: string): ForgeVenues {
-  const map = JSON.parse(readFileSync(join(root, "ci", "gitlab", "migration-map.json"), "utf8")) as { workflows: { source: string; status: string; replacementJobs: string[] }[] };
-  const migration = Object.fromEntries(map.workflows.map((row) => [row.source, { status: row.status, replacementJobs: row.replacementJobs }]));
-  const config = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8")) as Record<string, CiJob>;
-  const rulesOf = (job: CiJob): readonly { if?: string; when?: string }[] => {
-    if (job.rules) return job.rules;
-    const parents = job.extends === undefined ? [] : typeof job.extends === "string" ? [job.extends] : job.extends;
-    return parents.flatMap((parent) => (config[parent] ? rulesOf(config[parent]) : []));
-  };
-  const jobs: Record<string, ForgeJob> = {};
-  for (const [name, job] of Object.entries(config)) {
-    if (name.startsWith(".") || ["workflow", "stages", "variables", "default"].includes(name) || job === null || typeof job !== "object") continue;
-    const rules = rulesOf(job);
-    const selector = rules.map((rule) => /\$HARVEY_RUN_JOB == "([^"]+)"/.exec(rule.if ?? "")?.[1]).find((value) => value !== undefined);
-    const automatic = rules.some((rule) => rule.when !== "never" && rule.when !== "manual"
-      && /merge_request_event|\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH/.test(rule.if ?? "")
-      && !/HARVEY_RUN_JOB|HARVEY_DEPLOY|HARVEY_SCHEDULE_KIND/.test(rule.if ?? ""));
-    jobs[name] = selector === undefined ? { automatic } : { automatic, selector };
-  }
-  return { migration, jobs };
-}
-
-/**
- * `forge` resolves a legacy GitHub venue to what runs it on GitLab. Without it the description is
- * the GitHub-era text alone, labelled as such so it is never read as the current cadence.
- */
-export function describeCadence(cadence: Cadence, forge?: ForgeVenues): string {
+export function describeCadence(cadence: Cadence): string {
   switch (cadence.kind) {
     case "verify":
       return "pnpm verify (required context, every PR + every local push)";
     case "workflow":
-      return forge
-        ? `${describeForgeVenue(cadence, forge)}; formerly ${cadence.file} — ${cadence.job} (${cadence.when})`
-        : `${cadence.file} — ${cadence.job} (GitHub-era cadence: ${cadence.when}; GitLab job ${cadence.gitlabJob})`;
-    case "none": {
-      if (!cadence.alarmedBy) return `NO CADENCE — runs only by hand, tracked by #${cadence.issue}`;
-      const alarm = forge
-        ? describeForgeVenue(cadence.alarmedBy, forge)
-        : `${cadence.alarmedBy.file} (GitHub-era cadence: ${cadence.alarmedBy.when}; GitLab job ${cadence.alarmedBy.gitlabJob})`;
-      return `NO CADENCE for the score — runs only by hand (#${cadence.issue}); its STALENESS check: ${alarm}`;
-    }
+      return `${cadence.file} job ${cadence.job} (${cadence.when})`;
+    case "none":
+      return cadence.alarmedBy
+        ? `NO CADENCE for the score — runs only by hand (#${cadence.issue}); its STALENESS check is ${cadence.alarmedBy.file} job ${cadence.alarmedBy.job} (${cadence.alarmedBy.when})`
+        : `NO CADENCE — runs only by hand, tracked by #${cadence.issue}`;
   }
 }

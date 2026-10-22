@@ -77,16 +77,4 @@ describe("conservation change selection", () => {
     expect(planConservationRun("pull_request", ["src/detectors/new-detector.ts"]).relevant).toBe(true);
     expect(planConservationRun("pull_request", ["src/effectiveness-new-evidence.ts"]).relevant).toBe(true);
   });
-
-  it("the required workflow invokes this router in-job and has no outer paths filter", () => {
-    const workflow = readFileSync(".github/workflows/conservation.yml", "utf8");
-    expect(workflow).toContain("node src/conservation-change-filter.mjs");
-    expect(workflow.match(/^\s+pull_request:\s*$/m)).not.toBeNull();
-    expect(workflow.match(/^\s+merge_group:\s*$/m)).not.toBeNull();
-    expect(workflow).not.toMatch(/^\s+paths(?:-ignore)?:/m);
-    const localActions = [...workflow.matchAll(/uses:\s*\.\/(\.github\/actions\/[^\s]+)/g)]
-      .map((match) => `${match[1]}/action.yml`);
-    expect(localActions.length).toBeGreaterThan(0);
-    for (const action of localActions) expect(planConservationRun("pull_request", [action]).relevant, action).toBe(true);
-  });
 });

@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildWorkflowAlert, type WorkflowRunIdentity } from "./workflow-alert.js";
 
@@ -46,11 +44,5 @@ describe("CI alert identity and recovery", () => {
     expect(new Set(messages.map((message) => message.title)).size).toBe(3);
     expect(messages[0]!.title).not.toBe("main is red — the merged result does not pass verify");
     expect(messages[0]!.body).not.toContain("Every subsequent PR now inherits this failure");
-  });
-
-  it("the workflow feeds both shipping alert action call sites from this constructor", () => {
-    const workflow = readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
-    expect(workflow.match(/node --experimental-strip-types src\/workflow-alert\.ts/g)).toHaveLength(2);
-    expect(workflow.match(/incident: \$\{\{ steps\.(?:heavy-alert-message|main-alert-message)\.outputs\.incident \}\}/g)).toHaveLength(2);
   });
 });

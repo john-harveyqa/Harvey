@@ -38,6 +38,6 @@ jq -n --arg sourceHead "$source_head" --arg sourceTree "$source_tree" --argjson 
 MODE=record GATE=heavy-cli-tests UNITS="$ran" STATUS=measured \
   SCOPE="heavy test assertions executed at $source_head in shard $shard of $total; passed plus failed, skipped excluded" \
   HARVEY_LIVENESS_RECEIPT="$receipt" JOB="GitLab heavy:cli shard $shard/$total" \
-  bash .github/actions/gate-liveness/gate-liveness.sh
+  bash ci/gitlab/gate-liveness.sh
 MODE=assert EXPECT=heavy-cli-tests HARVEY_LIVENESS_RECEIPT="$receipt" \
-  JOB="GitLab heavy:cli shard $shard/$total" bash .github/actions/gate-liveness/gate-liveness.sh
+  JOB="GitLab heavy:cli shard $shard/$total" bash ci/gitlab/gate-liveness.sh

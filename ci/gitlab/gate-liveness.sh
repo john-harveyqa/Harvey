@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# The body of .github/actions/gate-liveness. Kept as a file rather than inline YAML so it can be
-# executed directly by src/ci-liveness.test.ts — a guard nobody has watched fail is indistinguishable
-# from one that cannot, and a copy of this logic in TypeScript would only prove the copy.
+# The CI gate-liveness receipt asserter, run by ci/gitlab/run-heavy-shard.sh and
+# ci/gitlab/run-scored-source-gates.sh. It was the body of the GitHub composite action
+# .github/actions/gate-liveness until that tree was removed (#1480); the logic is unchanged. Kept as
+# a file so src/ci-liveness.test.ts executes it directly — a guard nobody has watched fail is
+# indistinguishable from one that cannot, and a copy of this logic in TypeScript would only prove
+# the copy.
 #
 # DELIBERATELY DEPENDENCY-FREE: bash and coreutils only. The failure this exists to catch is a job
 # dying in SETUP (#1509 — a poisoned pipx cache), which is exactly the state in which node, pnpm and
