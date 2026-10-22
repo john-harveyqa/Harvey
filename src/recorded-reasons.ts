@@ -69,6 +69,42 @@ function bindingHint(names: string[]): string {
   return names.map((n) => `<${n}> → ${placeholderEnvVar(n)}`).join(", ");
 }
 
+// #1260 — who keeps a bound value literal: the RUNTIME, never the author. A bound value is not
+// spliced into the program text. Each `<name>` becomes the double-quoted expansion
+// `"$HARVEY_FALSIFIER_<NAME>"` and the value reaches the shell only as environment data, so the
+// shell sees exactly one word holding exactly the bound bytes — spaces, quotes, `$`, backticks and
+// globs included — and parses none of it as syntax. Raw splicing turned `test -f <clone>` on a path
+// with a space into `test: too many arguments`, exit 2, which the exit contract reads as "holds".
+//
+// The author's half is checked rather than assumed: a placeholder stands UNQUOTED, because the
+// runtime supplies the quoting. Inside `"…"` the expansion would close and reopen the author's quotes
+// around a bare, word-split value; inside `'…'` it would never expand at all.
+function quotedPlaceholders(command: string): string[] {
+  const quotedAt: boolean[] = [];
+  let state: "none" | "single" | "double" = "none";
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    quotedAt[i] = state !== "none";
+    if (state === "single") {
+      if (c === "'") state = "none";
+    } else if (c === "\\") {
+      quotedAt[i + 1] = state !== "none";
+      i++;
+    } else if (c === '"') {
+      state = state === "double" ? "none" : "double";
+    } else if (c === "'" && state === "none") {
+      state = "single";
+    }
+  }
+  return [...new Set([...command.matchAll(PLACEHOLDER_TOKEN)].filter((m) => quotedAt[m.index]).map((m) => m[1] as string))];
+}
+
+// Display only: how the bound command reads to a person copying it into a shell. Execution never
+// uses this text.
+function shellWord(value: string): string {
+  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 export interface ParsedReason {
   file: string;
   /** 1-based line of the block's REASON: key. */
@@ -620,6 +656,10 @@ export function validateRecordedReason(r: ParsedReason, exists: (path: string) =
     if (unbindable.length > 0 && tier === undefined) {
       errors.push(`FALSIFIER: names placeholder(s) ${bindingHint(unbindable)} but declares no FALSIFIER-TIER. Offline the command is run as written, where the shell reads \`<${unbindable[0]}>\` as an input redirect — it exits non-zero without testing anything, which reads as "the blocker holds" forever. Either write real paths, or tag the tier so the placeholders become run-time bindings (#1072).`);
     }
+    const quoted = f.FALSIFIER ? quotedPlaceholders(f.FALSIFIER) : [];
+    if (quoted.length > 0) {
+      errors.push(`FALSIFIER: placeholder(s) ${quoted.map((n) => `<${n}>`).join(", ")} stand inside quotes (#1260). Write each one as a bare word: the runtime replaces it with the double-quoted \`"$${placeholderEnvVar(quoted[0] as string)}"\` and passes the bound value as environment data, so a path with spaces or shell characters arrives as one literal word. Quoted by the author, the expansion is either word-split or never expanded.`);
+    }
   }
   if (kind === "decisional") {
     if (f.FALSIFIER) errors.push("FALSIFIER: refused on a decisional reason — a human ruling is not re-testable by command, and sweeping it into the re-validation gate produces noise that discredits the gate (#1033)");
@@ -696,10 +736,11 @@ export interface FalsifierResult {
 //
 // `binding` resolves a `<placeholder>` in the command to the operator-supplied path/URL for this
 // run. An unbound placeholder is UNVERIFIABLE rather than executed, because running it as written
-// produces a non-zero exit indistinguishable from "the blocker holds".
+// produces a non-zero exit indistinguishable from "the blocker holds". A bound one reaches `run` as
+// an environment variable the program expands, never as program text (#1260, quotedPlaceholders).
 export function revalidateReasons(
   reasons: ParsedReason[],
-  run: (command: string) => FalsifierResult,
+  run: (program: string, bindings: Record<string, string>) => FalsifierResult,
   availableTiers: Set<string> = new Set(),
   binding: (placeholder: string) => string | undefined = () => undefined,
 ): RevalidationRow[] {
@@ -718,8 +759,15 @@ export function revalidateReasons(
     if (unbound.length > 0) {
       return [{ ...base, status: "UNVERIFIABLE" as const, detail: `falsifier has unbound placeholder(s) — set ${bindingHint(unbound)} and re-run. It was NOT executed: as written the shell reads \`<${unbound[0]}>\` as an input redirect and exits non-zero, which is indistinguishable from the blocker still holding. \`${command}\`` }];
     }
-    const resolved = placeholders.reduce((c, p) => c.replaceAll(`<${p}>`, binding(p) as string), command);
-    const { code, output } = run(resolved);
+    const quoted = quotedPlaceholders(command);
+    if (quoted.length > 0) {
+      return [{ ...base, status: "UNVERIFIABLE" as const, detail: `falsifier quotes placeholder(s) ${quoted.map((p) => `<${p}>`).join(", ")} itself, so its bound value would not arrive as one literal word. It was NOT executed: write each placeholder bare and the runtime quotes it (#1260). \`${command}\`` }];
+    }
+    // Function replacers: a string replacement would read `$&`, `` $` `` and `$'` in a value as patterns.
+    const bindings = Object.fromEntries(placeholders.map((p) => [placeholderEnvVar(p), binding(p) as string]));
+    const program = placeholders.reduce((c, p) => c.replaceAll(`<${p}>`, () => `"$${placeholderEnvVar(p)}"`), command);
+    const resolved = placeholders.reduce((c, p) => c.replaceAll(`<${p}>`, () => shellWord(binding(p) as string)), command);
+    const { code, output } = run(program, bindings);
     if (code === null || code === 127) {
       return [{ ...base, status: "UNVERIFIABLE" as const, detail: `falsifier could not be run (${code === null ? "signal/timeout" : "command not found"}): \`${resolved}\` — a reason whose re-test cannot execute is as unguarded as one with no re-test at all. ${output.trim().slice(0, 200)}` }];
     }

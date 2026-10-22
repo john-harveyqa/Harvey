@@ -70,13 +70,16 @@ if (full.$error) {
   process.exit(1);
 }
 // A scoring barrier lets the parent edit live state only after this run read its initial PR.
-// The waiting process is the stub child, never vitest's worker, and the wait is bounded.
+// The waiting process is the stub child, never vitest's worker. The wait is bounded by the test that
+// owns the barrier, which always releases it, rather than by a wall clock: the first of the four
+// rapid-edit runs waits out three later CLI start-ups, and under Stryker's instrumentation those
+// outlasted a fixed 10 s and turned the guard's dry run red on exit 2 (#1403).
 if (full.$pause) {
   const marker = path.join(process.env.HARVEY_GH_FIXTURES, process.env.GITHUB_RUN_ID);
   fs.writeFileSync(marker + ".ready", "");
-  const started = Date.now();
+  const owner = Number(process.env.HARVEY_GH_BARRIER_OWNER);
   while (!fs.existsSync(marker + ".release")) {
-    if (Date.now() - started > 10000) { console.error("stub gh: scoring barrier timed out"); process.exit(1); }
+    try { process.kill(owner, 0); } catch { console.error("stub gh: scoring barrier owner " + process.env.HARVEY_GH_BARRIER_OWNER + " is gone"); process.exit(1); }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
 }
@@ -583,6 +586,7 @@ function eventEnv(w: ReturnType<typeof world>, action = "edited", head = HEAD, r
     ...localEnv(), PATH: `${w.bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: w.fixtureDir,
     GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventPath, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: "1",
     GITHUB_REF: "refs/pull/950/merge", GITHUB_SHA: MERGE, HARVEY_LIVENESS_RECEIPT: join(w.fixtureDir, `${runId}.receipt`),
+    HARVEY_GH_BARRIER_OWNER: String(process.pid),
   };
 }
 
@@ -677,6 +681,21 @@ describe("acceptance PR mode — concurrent events score current PR inputs (#220
     if (barrierError) throw barrierError;
     expect(results.map((result) => result.code)).toEqual([1, 1, 1, 0]);
     expect(results.map((result) => provenance(result.out).length)).toEqual([2, 2, 2, 2]);
+  });
+
+  // #1403: the barrier has no wall clock, so its only bound is the owner. A stub whose owner is gone
+  // must give up promptly rather than wait forever on a release nobody will write.
+  it("ends a paused stub whose barrier owner has exited instead of waiting on it", async () => {
+    const w = world({ "issue-700": { ...ISSUE_700, $pause: true } });
+    const gone = spawn(process.execPath, ["-e", ""]);
+    await new Promise((done) => gone.once("close", done));
+    const stub = spawn(join(w.bin, "gh"), ["issue", "view", "700", "--json", "body"], { env: { ...eventEnv(w, "edited", HEAD, "22060"), HARVEY_GH_BARRIER_OWNER: String(gone.pid) } });
+    let stderr = "";
+    stub.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    const code = await new Promise<number | null>((done) => stub.once("close", done));
+    expect(existsSync(join(w.fixtureDir, "22060.ready")), "the stub reached its barrier").toBe(true);
+    expect(code).toBe(1);
+    expect(stderr).toContain(`scoring barrier owner ${gone.pid} is gone`);
   });
 
   it("fails a source-head change during scoring even when the body and close set are unchanged", async () => {

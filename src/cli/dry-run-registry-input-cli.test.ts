@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { signalOwnedGroup } from "../process-group-signal.js";
 import { REGISTRY_PACKS, registryPackIdentity } from "../scan/semgrep.js";
 
@@ -23,7 +23,14 @@ async function cleanupChildren(): Promise<void> {
   const pending = [...invocations];
   for (const [abort] of pending) abort();
   const results = await Promise.allSettled(pending.map(([, result]) => result));
-  if (cleanupFailure || results.some((result) => result.status === "rejected")) throw new Error("dry-run child cleanup did not settle; fixtures retained");
+  // Consumed, not sticky: a failure is reported by the test it happened in. Left set, one event
+  // failed every later test in the file and read as seven defects on main (#1395).
+  const failure = cleanupFailure;
+  cleanupFailure = undefined;
+  if (failure || results.some((result) => result.status === "rejected")) {
+    const retained = temporary.splice(0);
+    throw new Error(`dry-run child cleanup did not settle; fixtures retained: ${retained.join(", ")}${failure ? ` (${failure.message})` : ""}`);
+  }
   temporary.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true }));
 }
 
@@ -116,7 +123,11 @@ interface ChildResult {
 // this file exists to keep away) stops advancing and is terminated in the `work` phase. A child
 // spinning forever keeps advancing: the test's own deadline fails it, and afterEach's cleanup
 // terminates it and logs its receipt. Fixed mode stays for the boundary controls below.
-interface ChildBounds { startupMs: number; workMs: number; cpuProgress?: boolean }
+interface ChildBounds {
+  startupMs: number; workMs: number; cpuProgress?: boolean;
+  /** Injected only by the late-sample control below; production runs read the real child CPU. */
+  cpuSample?: (pid: number) => Promise<number | null>; acknowledgeMs?: number;
+}
 const CPU_SAMPLE_MS = 250;
 
 /** The child's own user+system CPU in ms, or null once it has exited. */
@@ -160,8 +171,11 @@ function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: C
     catch (error) { signalFailure ??= new Error(`dry-run child group ${signal} failed: ${String(error)}`, { cause: error }); }
   };
   let rejectRun!: (error: Error) => void;
+  // Set once finish() has cleared every timer. Nothing may arm a timer or signal the group after it:
+  // a closed child has no deadline left to miss (#1395).
+  let settled = false;
   const terminate = (phase: NonNullable<ChildResult["timeoutPhase"]>): void => {
-    if (timeoutPhase !== null) return;
+    if (timeoutPhase !== null || settled) return;
     timeoutPhase = phase;
     void signalGroup("SIGTERM");
     force = setTimeout(() => void signalGroup("SIGKILL"), 500);
@@ -169,12 +183,13 @@ function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: C
       cleanupFailure = new Error(`dry-run ${phase} termination did not acknowledge close; fixtures retained`);
       child.stdout.destroy(); child.stderr.destroy(); child.unref();
       void finish().finally(() => rejectRun(cleanupFailure!));
-    }, 1_500);
+    }, bounds.acknowledgeMs ?? 1_500);
   };
   let deadline = setTimeout(() => terminate("startup"), bounds.startupMs);
   const heartbeat = setInterval(() => { heartbeats += 1; }, 25);
   const abort = (): void => terminate("cleanup");
   const finish = async (): Promise<void> => {
+    settled = true;
     clearInterval(heartbeat); clearInterval(sampler); clearTimeout(deadline); clearTimeout(force); clearTimeout(acknowledgement);
     await signalGroup("SIGKILL");
     invocations.delete(abort);
@@ -183,8 +198,8 @@ function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: C
     if (sampling || timeoutPhase !== null || !child.pid) return;
     sampling = true;
     try {
-      const now = await childCpuMs(child.pid);
-      if (now === null || timeoutPhase !== null || lastProgressAt === null || (cpuMs !== null && now <= cpuMs)) return;
+      const now = await (bounds.cpuSample ?? childCpuMs)(child.pid);
+      if (settled || now === null || timeoutPhase !== null || lastProgressAt === null || (cpuMs !== null && now <= cpuMs)) return;
       const at = performance.now();
       maxStallMs = Math.max(maxStallMs ?? 0, at - lastProgressAt);
       cpuMs = now; lastProgressAt = at;
@@ -300,8 +315,10 @@ describe("dry-run child startup and work boundaries", () => {
     expect(result.signal).not.toBeNull();
   });
 
-  // The same CPU-bound child, loop blocked as the real CLI's is: only the fixed window kills it.
-  const busy = `process.stdout.write(${JSON.stringify(READY)}, () => { const end = Date.now() + 2500; while (Date.now() < end); process.exit(0); });`;
+  // The same CPU-bound child, loop blocked as the real CLI's is: only the fixed window kills it. It
+  // spins until it has USED 1.5 s of CPU, not for 2.5 s of wall clock: on a contended host a wall-clock
+  // spin got 710 ms of CPU and failed the `cpuMs > 1000` assertion below (verify run 5, load 23-30).
+  const busy = `process.stdout.write(${JSON.stringify(READY)}, () => { const used = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; }; while (used() < 1500); process.exit(0); });`;
 
   it("lets a child whose CPU keeps advancing outlast the window that would end fixed work", async () => {
     const fixed = await runChild(["-e", busy], ROOT, process.env, { startupMs: 3_000, workMs: 1_000 });
@@ -317,6 +334,40 @@ describe("dry-run child startup and work boundaries", () => {
     expect(result).toMatchObject({ code: null, timeoutPhase: "work" });
     expect(result.signal).not.toBeNull();
     expect(result.elapsedMs).toBeLessThan(6_000);
+  });
+
+  // #1395, main pipeline 2958107806: seven tests failed in afterEach while every child had closed
+  // normally. A CPU read still in flight when `close` ran finish() re-armed the work deadline after
+  // finish had cleared it; ~8s later that orphan timer "terminated" the dead child, its
+  // acknowledgement timer set the file-level cleanupFailure, and every later afterEach threw it.
+  // The child here exits only once a read is in flight, so the overlap is forced, not left to load.
+  it("ignores a CPU read that resolves after the child has closed", async () => {
+    const root = temp("harvey-dry-run-late-sample-"); const go = join(root, "exit-now");
+    let calls = 0; let release!: (cpu: number) => void;
+    const cpuSample = (): Promise<number | null> => {
+      calls += 1;
+      writeFileSync(go, "");
+      return new Promise((done) => { release = done; });
+    };
+    const exitWhenTold = `process.stdout.write(${JSON.stringify(READY)}); setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(go)})) process.exit(0); }, 10);`;
+    // workMs must outlast the first sample (CPU_SAMPLE_MS) plus the child's exit; it is also how
+    // long an orphaned deadline would take to fire, so the wait below covers it plus acknowledgement.
+    const workMs = 1_500;
+    const result = await runChild(["-e", exitWhenTold], ROOT, process.env, { startupMs: 3_000, workMs, cpuProgress: true, cpuSample, acknowledgeMs: 20 });
+    expect(result).toMatchObject({ code: 0, signal: null, timeoutPhase: null });
+    expect(calls).toBe(1);
+    release(50);
+    await new Promise((done) => setTimeout(done, workMs + 500));
+    expect(cleanupFailure?.message).toBeUndefined();
+  });
+
+  it("reports a cleanup failure once, in the test it happened in, and not in every later one", async () => {
+    const retained = temp("harvey-dry-run-retained-");
+    cleanupFailure = new Error("planted acknowledgement failure");
+    await expect(cleanupChildren()).rejects.toThrow(`fixtures retained: ${retained} (planted acknowledgement failure)`);
+    expect(existsSync(retained)).toBe(true);
+    await expect(cleanupChildren()).resolves.toBeUndefined();
+    rmSync(retained, { recursive: true, force: true });
   });
 
   it("kills the TERM-resistant leader and its stdio-holding descendant", async () => {
@@ -420,6 +471,24 @@ function committedDefaultIdentity(repo = ROOT): string {
   return receipt.aggregateSha256;
 }
 
+// #1395 — one CPU-bound dry-run child per test. The controls below used to run two or three
+// children (green, then red or a repeat, then restored green) inside ONE test, so the children — tsx
+// start-up plus the CLI's import, 1.5-2.4 s of CPU each on the CI runner, 4-7 s here — shared the
+// suite's single 30 s budget. MEASURED 2026-10-21, full verify at a 4.05x-core peak: the selector
+// control timed out at 30,926 ms with every child healthy, and the two-child controls reached 22.7 s
+// at load ~40. As ordered stages each test owns one child and that child's assertions, the stages
+// share one fixture that outlives them, and a later stage refuses to run on a missing earlier one.
+function stagedFixture(): { root: (prefix: string) => string } {
+  const roots: string[] = [];
+  afterAll(() => roots.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true })));
+  return { root: (prefix) => { const path = mkdtempSync(join(tmpdir(), prefix)); roots.push(path); return path; } };
+}
+
+function stage<T>(value: T | undefined, earlier: string): T {
+  if (value === undefined) throw new Error(`the earlier stage "${earlier}" did not complete, so this stage has nothing to compare against`);
+  return value;
+}
+
 function mirroredRepo(root: string): string {
   const repo = join(root, "repo");
   cpSync(join(ROOT, "src"), join(repo, "src"), { recursive: true });
@@ -433,155 +502,238 @@ function mirroredRepo(root: string): string {
 }
 
 describe("dry-run frozen Semgrep registry CLI boundary", () => {
-  it("uses explicit snapshot A without fetching endpoint B and repeats every deterministic artifact", async () => {
-    const root = temp("harvey-dry-run-registry-cli-");
-    const snapshot = join(root, "snapshot"); mkdirSync(snapshot); const identity = registry(snapshot, "a");
-    const f = binaries(root); const input = target(root);
-    const first = await runCli(ROOT, input, snapshot, join(root, "out-a"), f.bin, f.log);
-    const second = await runCli(ROOT, input, snapshot, join(root, "out-b"), f.bin, f.log);
-    expect(first).toMatchObject({ code: 0, signal: null });
-    expect(second).toMatchObject({ code: 0, signal: null });
-    // The shipping run was sampled, and says where module loading ended (#1395).
-    expect(first.cpuMs).toBeGreaterThan(0);
-    expect(first.importedAfterMs).toBeGreaterThan(first.readyAfterMs ?? Infinity);
-    expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
-    expect(readFileSync(f.log, "utf8")).toContain("semgrep --version");
-    expect(readFileSync(f.log, "utf8")).toContain("osv-scanner --format");
-    expectProducerMarker(readFileSync(f.log, "utf8"), "a", "b");
-    expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
-    const receipt = JSON.parse(readFileSync(join(root, "out-a", "artifact-family.json"), "utf8")) as { source: { semgrepRegistry: { identity: string } } };
-    expect(receipt.source.semgrepRegistry.identity).toBe(identity);
+  describe("uses explicit snapshot A without fetching endpoint B and repeats every deterministic artifact", () => {
+    const fixture = stagedFixture();
+    let produced: { root: string; snapshot: string; f: { bin: string; log: string }; input: string } | undefined;
+
+    it("produces the family from snapshot A on a sampled shipping run", async () => {
+      const root = fixture.root("harvey-dry-run-registry-cli-");
+      const snapshot = join(root, "snapshot"); mkdirSync(snapshot); const identity = registry(snapshot, "a");
+      const f = binaries(root); const input = target(root);
+      const first = await runCli(ROOT, input, snapshot, join(root, "out-a"), f.bin, f.log);
+      expect(first).toMatchObject({ code: 0, signal: null });
+      // The shipping run was sampled, and says where module loading ended (#1395).
+      expect(first.cpuMs).toBeGreaterThan(0);
+      expect(first.importedAfterMs).toBeGreaterThan(first.readyAfterMs ?? Infinity);
+      const receipt = JSON.parse(readFileSync(join(root, "out-a", "artifact-family.json"), "utf8")) as { source: { semgrepRegistry: { identity: string } } };
+      expect(receipt.source.semgrepRegistry.identity).toBe(identity);
+      produced = { root, snapshot, f, input };
+    });
+
+    it("repeats every deterministic artifact from snapshot A without reaching endpoint B", async () => {
+      const { root, snapshot, f, input } = stage(produced, "first snapshot-A run");
+      const second = await runCli(ROOT, input, snapshot, join(root, "out-b"), f.bin, f.log);
+      expect(second).toMatchObject({ code: 0, signal: null });
+      expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
+      expect(readFileSync(f.log, "utf8")).toContain("semgrep --version");
+      expect(readFileSync(f.log, "utf8")).toContain("osv-scanner --format");
+      expectProducerMarker(readFileSync(f.log, "utf8"), "a", "b");
+      expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
+    });
   });
 
-  it("uses the committed default snapshot without an override or endpoint access", async () => {
-    const root = temp("harvey-dry-run-default-registry-cli-");
-    const f = binaries(root); const input = target(root); const identity = committedDefaultIdentity();
-    const first = await runCli(ROOT, input, undefined, join(root, "out-a"), f.bin, f.log, "fail");
-    const second = await runCli(ROOT, input, undefined, join(root, "out-b"), f.bin, f.log, "fail");
-    expect(first).toMatchObject({ code: 0, signal: null });
-    expect(second).toMatchObject({ code: 0, signal: null });
-    expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
-    expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
-    const receipt = JSON.parse(readFileSync(join(root, "out-a", "artifact-family.json"), "utf8")) as { source: { semgrepRegistry: { identity: string } } };
-    expect(receipt.source.semgrepRegistry.identity).toBe(identity);
+  describe("uses the committed default snapshot without an override or endpoint access", () => {
+    const fixture = stagedFixture();
+    let produced: { root: string; f: { bin: string; log: string }; input: string } | undefined;
+
+    it("produces the family from the committed default snapshot", async () => {
+      const root = fixture.root("harvey-dry-run-default-registry-cli-");
+      const f = binaries(root); const input = target(root); const identity = committedDefaultIdentity();
+      const first = await runCli(ROOT, input, undefined, join(root, "out-a"), f.bin, f.log, "fail");
+      expect(first).toMatchObject({ code: 0, signal: null });
+      const receipt = JSON.parse(readFileSync(join(root, "out-a", "artifact-family.json"), "utf8")) as { source: { semgrepRegistry: { identity: string } } };
+      expect(receipt.source.semgrepRegistry.identity).toBe(identity);
+      produced = { root, f, input };
+    });
+
+    it("repeats it byte for byte without an override or endpoint access", async () => {
+      const { root, f, input } = stage(produced, "first default-snapshot run");
+      const second = await runCli(ROOT, input, undefined, join(root, "out-b"), f.bin, f.log, "fail");
+      expect(second).toMatchObject({ code: 0, signal: null });
+      expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
+      expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
+    });
   });
 
-  it("turns red when the shipping main default selector is broken, then restores it", async () => {
-    const root = temp("harvey-dry-run-default-registry-inverse-");
-    const repo = mirroredRepo(root); const source = join(repo, "src", "cli", "dry-run.ts"); const original = readFileSync(source, "utf8");
-    const f = binaries(root); const input = target(root); const identity = committedDefaultIdentity(repo);
-    expect(original).toBe(readFileSync(join(ROOT, "src", "cli", "dry-run.ts"), "utf8"));
-    try {
+  describe("turns red when the shipping main default selector is broken, then restores it", () => {
+    const fixture = stagedFixture();
+    let green: { root: string; repo: string; source: string; original: string; f: { bin: string; log: string }; input: string; before: Record<string, string> } | undefined;
+
+    it("runs green A through the committed default selector", async () => {
+      const root = fixture.root("harvey-dry-run-default-registry-inverse-");
+      const repo = mirroredRepo(root); const source = join(repo, "src", "cli", "dry-run.ts"); const original = readFileSync(source, "utf8");
+      const f = binaries(root); const input = target(root); const identity = committedDefaultIdentity(repo);
+      expect(original).toBe(readFileSync(join(ROOT, "src", "cli", "dry-run.ts"), "utf8"));
       const greenA = await runCli(repo, input, undefined, join(root, "out-a"), f.bin, f.log, "fail");
       expect(greenA.code, `${greenA.stdout}\n${greenA.stderr}`).toBe(0);
       expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
       const greenReceipt = JSON.parse(readFileSync(join(root, "out-a", "artifact-family.json"), "utf8")) as { source: { semgrepRegistry: { identity: string } } };
       expect(greenReceipt.source.semgrepRegistry.identity).toBe(identity);
-      const before = hashes(join(root, "out-a"));
-      const broken = original.replace('const semgrepRegistryDir = process.argv.includes("--semgrep-registry-dir") ? arg("--semgrep-registry-dir", "") : undefined;', 'const semgrepRegistryDir = arg("--semgrep-registry-dir", join(import.meta.dirname, "missing-semgrep-registry"));');
-      expect(broken).not.toBe(original);
-      writeFileSync(source, broken);
-      writeFileSync(f.log, "");
-      const red = await runCli(repo, input, undefined, join(root, "out-a"), f.bin, f.log, "fail");
-      expect(red.code, `${red.stdout}\n${red.stderr}`).toBe(1);
-      expect(readFileSync(f.log, "utf8")).not.toContain("osv-scanner --format");
-      expect(hashes(join(root, "out-a"))).toEqual(before);
-    } finally {
-      writeFileSync(source, original);
+      green = { root, repo, source, original, f, input, before: hashes(join(root, "out-a")) };
+    });
+
+    it("goes red with the selector broken and leaves the prior outputs untouched", async () => {
+      const { root, repo, source, original, f, input, before } = stage(green, "green A");
+      try {
+        const broken = original.replace('const semgrepRegistryDir = process.argv.includes("--semgrep-registry-dir") ? arg("--semgrep-registry-dir", "") : undefined;', 'const semgrepRegistryDir = arg("--semgrep-registry-dir", join(import.meta.dirname, "missing-semgrep-registry"));');
+        expect(broken).not.toBe(original);
+        writeFileSync(source, broken);
+        writeFileSync(f.log, "");
+        const red = await runCli(repo, input, undefined, join(root, "out-a"), f.bin, f.log, "fail");
+        expect(red.code, `${red.stdout}\n${red.stderr}`).toBe(1);
+        expect(readFileSync(f.log, "utf8")).not.toContain("osv-scanner --format");
+        expect(hashes(join(root, "out-a"))).toEqual(before);
+      } finally {
+        writeFileSync(source, original);
+        expect(readFileSync(source, "utf8")).toBe(original);
+      }
+    });
+
+    it("restores exact green output once the selector is restored", async () => {
+      const { root, repo, source, original, f, input } = stage(green, "green A");
       expect(readFileSync(source, "utf8")).toBe(original);
-    }
-    writeFileSync(f.log, "");
-    const greenB = await runCli(repo, input, undefined, join(root, "out-b"), f.bin, f.log, "fail");
-    expect(greenB.code).toBe(0);
-    expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
+      writeFileSync(f.log, "");
+      const greenB = await runCli(repo, input, undefined, join(root, "out-b"), f.bin, f.log, "fail");
+      expect(greenB.code).toBe(0);
+      expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
+    });
   });
 
-  it.each(["missing", "corrupt"] as const)("refuses the %s committed carrier before producers and retains prior outputs", async (kind) => {
-    const root = temp("harvey-dry-run-carrier-refusal-"); const repo = mirroredRepo(root);
-    const f = binaries(root); const input = target(root); const out = join(root, "out");
-    const path = join(repo, "src", "scan", "__fixtures__", "dry-run-semgrep-registry-receipt.json");
-    expect((await runCli(repo, input, undefined, out, f.bin, f.log, "fail")).code).toBe(0);
-    const before = hashes(out); writeFileSync(f.log, "");
-    if (kind === "missing") unlinkSync(path); else writeFileSync(path, "{corrupt");
-    const refused = await runCli(repo, input, undefined, out, f.bin, f.log, "fail");
-    expect(refused.code).toBe(1); expect(hashes(out)).toEqual(before);
-    const calls = readFileSync(f.log, "utf8");
-    expect(calls).not.toContain("--time"); expect(calls).not.toContain("osv-scanner --format"); expect(calls).not.toContain("curl ");
+  describe.each(["missing", "corrupt"] as const)("refuses the %s committed carrier before producers and retains prior outputs", (kind) => {
+    const fixture = stagedFixture();
+    let prior: { repo: string; f: { bin: string; log: string }; input: string; out: string; path: string; before: Record<string, string> } | undefined;
+
+    it("produces the prior family from the intact committed carrier", async () => {
+      const root = fixture.root("harvey-dry-run-carrier-refusal-"); const repo = mirroredRepo(root);
+      const f = binaries(root); const input = target(root); const out = join(root, "out");
+      const path = join(repo, "src", "scan", "__fixtures__", "dry-run-semgrep-registry-receipt.json");
+      expect((await runCli(repo, input, undefined, out, f.bin, f.log, "fail")).code).toBe(0);
+      const before = hashes(out); writeFileSync(f.log, "");
+      prior = { repo, f, input, out, path, before };
+    });
+
+    it(`refuses the ${kind} carrier before any producer and leaves the prior family intact`, async () => {
+      const { repo, f, input, out, path, before } = stage(prior, "prior family");
+      if (kind === "missing") unlinkSync(path); else writeFileSync(path, "{corrupt");
+      const refused = await runCli(repo, input, undefined, out, f.bin, f.log, "fail");
+      expect(refused.code).toBe(1); expect(hashes(out)).toEqual(before);
+      const calls = readFileSync(f.log, "utf8");
+      expect(calls).not.toContain("--time"); expect(calls).not.toContain("osv-scanner --format"); expect(calls).not.toContain("curl ");
+    });
   });
 
-  it.each(["missing", "corrupt", "incomplete"] as const)("refuses %s snapshots before producers and retains the prior family", async (kind) => {
-    const root = temp("harvey-dry-run-registry-refusal-");
-    const good = join(root, "good"); mkdirSync(good); registry(good);
-    const bad = join(root, "bad"); cpSync(good, bad, { recursive: true });
-    if (kind === "missing") unlinkSync(join(bad, "receipt.json"));
-    if (kind === "corrupt") writeFileSync(join(bad, "registry-packs", JSON.parse(readFileSync(join(bad, "registry-packs", "current.json"), "utf8")).identity, "0-p-typescript.yml"), "rules: []\n");
-    if (kind === "incomplete") unlinkSync(join(bad, "registry-packs", JSON.parse(readFileSync(join(bad, "registry-packs", "current.json"), "utf8")).identity, "5-p-security-audit.yml"));
-    const f = binaries(root); const input = target(root); const out = join(root, "out");
-    expect((await runCli(ROOT, input, good, out, f.bin, f.log)).code).toBe(0);
-    const before = hashes(out); writeFileSync(f.log, "");
-    const refused = await runCli(ROOT, input, bad, out, f.bin, f.log);
-    expect(refused.code).toBe(1);
-    expect(hashes(out)).toEqual(before);
-    const calls = readFileSync(f.log, "utf8");
-    // Corrupt/incomplete inputs can reach the existing strict parser, but never the producer's
-    // Semgrep execution (which supplies --time) or OSV invocation.
-    expect(calls).not.toContain("--time");
-    expect(calls).not.toContain("osv-scanner --format");
+  describe.each(["missing", "corrupt", "incomplete"] as const)("refuses %s snapshots before producers and retains the prior family", (kind) => {
+    const fixture = stagedFixture();
+    let prior: { bad: string; f: { bin: string; log: string }; input: string; out: string; before: Record<string, string> } | undefined;
+
+    it("produces the prior family from the good snapshot", async () => {
+      const root = fixture.root("harvey-dry-run-registry-refusal-");
+      const good = join(root, "good"); mkdirSync(good); registry(good);
+      const bad = join(root, "bad"); cpSync(good, bad, { recursive: true });
+      if (kind === "missing") unlinkSync(join(bad, "receipt.json"));
+      if (kind === "corrupt") writeFileSync(join(bad, "registry-packs", JSON.parse(readFileSync(join(bad, "registry-packs", "current.json"), "utf8")).identity, "0-p-typescript.yml"), "rules: []\n");
+      if (kind === "incomplete") unlinkSync(join(bad, "registry-packs", JSON.parse(readFileSync(join(bad, "registry-packs", "current.json"), "utf8")).identity, "5-p-security-audit.yml"));
+      const f = binaries(root); const input = target(root); const out = join(root, "out");
+      expect((await runCli(ROOT, input, good, out, f.bin, f.log)).code).toBe(0);
+      const before = hashes(out); writeFileSync(f.log, "");
+      prior = { bad, f, input, out, before };
+    });
+
+    it(`refuses the ${kind} snapshot before any producer and leaves the prior family intact`, async () => {
+      const { bad, f, input, out, before } = stage(prior, "prior family");
+      const refused = await runCli(ROOT, input, bad, out, f.bin, f.log);
+      expect(refused.code).toBe(1);
+      expect(hashes(out)).toEqual(before);
+      const calls = readFileSync(f.log, "utf8");
+      // Corrupt/incomplete inputs can reach the existing strict parser, but never the producer's
+      // Semgrep execution (which supplies --time) or OSV invocation.
+      expect(calls).not.toContain("--time");
+      expect(calls).not.toContain("osv-scanner --format");
+    });
   });
 
-  it("makes a valid downstream B substitution fail the selected-byte control, then restores A", async () => {
-    const root = temp("harvey-dry-run-registry-selected-bytes-");
-    const repo = mirroredRepo(root); const a = join(root, "snapshot-a"); const b = join(root, "snapshot-b"); mkdirSync(a); mkdirSync(b); registry(a, "a"); registry(b, "b");
-    const f = binaries(root); const input = target(root); const source = join(repo, "src", "cli", "dry-run.ts"); const original = readFileSync(source, "utf8");
-    expect(original).toBe(readFileSync(join(ROOT, "src", "cli", "dry-run.ts"), "utf8"));
-    try {
+  describe("makes a valid downstream B substitution fail the selected-byte control, then restores A", () => {
+    const fixture = stagedFixture();
+    let green: { root: string; repo: string; a: string; b: string; source: string; original: string; f: { bin: string; log: string }; input: string } | undefined;
+
+    it("selects snapshot A's bytes on the green run", async () => {
+      const root = fixture.root("harvey-dry-run-registry-selected-bytes-");
+      const repo = mirroredRepo(root); const a = join(root, "snapshot-a"); const b = join(root, "snapshot-b"); mkdirSync(a); mkdirSync(b); registry(a, "a"); registry(b, "b");
+      const f = binaries(root); const input = target(root); const source = join(repo, "src", "cli", "dry-run.ts"); const original = readFileSync(source, "utf8");
+      expect(original).toBe(readFileSync(join(ROOT, "src", "cli", "dry-run.ts"), "utf8"));
       const greenA = await runCli(repo, input, a, join(root, "out-a"), f.bin, f.log, "fail");
       expect(greenA.code, `${greenA.stdout}\n${greenA.stderr}`).toBe(0);
       expectProducerMarker(readFileSync(f.log, "utf8"), "a", "b");
-      const substituted = original.replace("skipBundleScan: true, semgrepRegistry", `skipBundleScan: true, semgrepRegistry: loadValidatedSemgrepRegistryInput(${JSON.stringify(b)})`);
-      expect(substituted).not.toBe(original);
-      writeFileSync(source, substituted);
-      writeFileSync(f.log, "");
-      const bRun = await runCli(repo, input, a, join(root, "out-bad"), f.bin, f.log, "fail");
-      expect(bRun.code, `${bRun.stdout}\n${bRun.stderr}`).toBe(0);
-      const calls = readFileSync(f.log, "utf8");
-      expect(calls).not.toContain("curl ");
-      expect(() => expectProducerMarker(calls, "a", "b")).toThrow();
-      expectProducerMarker(calls, "b", "a");
-    } finally {
-      writeFileSync(source, original);
+      green = { root, repo, a, b, source, original, f, input };
+    });
+
+    it("fails the selected-byte control when B is substituted downstream", async () => {
+      const { root, repo, a, b, source, original, f, input } = stage(green, "green A");
+      try {
+        const substituted = original.replace("skipBundleScan: true, semgrepRegistry", `skipBundleScan: true, semgrepRegistry: loadValidatedSemgrepRegistryInput(${JSON.stringify(b)})`);
+        expect(substituted).not.toBe(original);
+        writeFileSync(source, substituted);
+        writeFileSync(f.log, "");
+        const bRun = await runCli(repo, input, a, join(root, "out-bad"), f.bin, f.log, "fail");
+        expect(bRun.code, `${bRun.stdout}\n${bRun.stderr}`).toBe(0);
+        const calls = readFileSync(f.log, "utf8");
+        expect(calls).not.toContain("curl ");
+        expect(() => expectProducerMarker(calls, "a", "b")).toThrow();
+        expectProducerMarker(calls, "b", "a");
+      } finally {
+        writeFileSync(source, original);
+        expect(readFileSync(source, "utf8")).toBe(original);
+      }
+    });
+
+    it("restores A's selected bytes and exact output once the substitution is removed", async () => {
+      const { root, repo, a, source, original, f, input } = stage(green, "green A");
       expect(readFileSync(source, "utf8")).toBe(original);
-    }
-    writeFileSync(f.log, "");
-    const greenB = await runCli(repo, input, a, join(root, "out-b"), f.bin, f.log, "fail");
-    expect(greenB.code).toBe(0);
-    expectProducerMarker(readFileSync(f.log, "utf8"), "a", "b");
-    expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
+      writeFileSync(f.log, "");
+      const greenB = await runCli(repo, input, a, join(root, "out-b"), f.bin, f.log, "fail");
+      expect(greenB.code).toBe(0);
+      expectProducerMarker(readFileSync(f.log, "utf8"), "a", "b");
+      expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
+    });
   });
 
-  it("turns red when only the production pass-through is reverted, then restores exact green output", async () => {
-    const root = temp("harvey-dry-run-registry-red-green-");
-    const repo = mirroredRepo(root); const snapshot = join(root, "snapshot"); mkdirSync(snapshot); registry(snapshot);
-    const f = binaries(root); const input = target(root);
-    const source = join(repo, "src", "cli", "dry-run.ts"); const original = readFileSync(source, "utf8");
-    expect(original).toBe(readFileSync(join(ROOT, "src", "cli", "dry-run.ts"), "utf8"));
-    let greenA: ChildResult;
-    try {
-      greenA = await runCli(repo, input, snapshot, join(root, "out-a"), f.bin, f.log);
+  describe("turns red when only the production pass-through is reverted, then restores exact green output", () => {
+    const fixture = stagedFixture();
+    let green: { root: string; repo: string; snapshot: string; source: string; original: string; f: { bin: string; log: string }; input: string } | undefined;
+
+    it("runs green A through the production pass-through without endpoint access", async () => {
+      const root = fixture.root("harvey-dry-run-registry-red-green-");
+      const repo = mirroredRepo(root); const snapshot = join(root, "snapshot"); mkdirSync(snapshot); registry(snapshot);
+      const f = binaries(root); const input = target(root);
+      const source = join(repo, "src", "cli", "dry-run.ts"); const original = readFileSync(source, "utf8");
+      expect(original).toBe(readFileSync(join(ROOT, "src", "cli", "dry-run.ts"), "utf8"));
+      const greenA = await runCli(repo, input, snapshot, join(root, "out-a"), f.bin, f.log);
       expect(greenA.code, `${greenA.stdout}\n${greenA.stderr}`).toBe(0); expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
-      const reverted = original.replace("skipBundleScan: true, semgrepRegistry", "skipBundleScan: true");
-      expect(reverted).not.toBe(original);
-      writeFileSync(source, reverted);
-      writeFileSync(f.log, "");
-      const red = await runCli(repo, input, snapshot, join(root, "out-red"), f.bin, f.log, "fail");
-      expect(red.code, `${red.stdout}\n${red.stderr}\n${readFileSync(f.log, "utf8")}`).toBe(1); expect(readFileSync(f.log, "utf8")).toContain("curl ");
-    } finally {
-      writeFileSync(source, original);
+      green = { root, repo, snapshot, source, original, f, input };
+    });
+
+    it("goes red and reaches the endpoint when only the pass-through is reverted", async () => {
+      const { root, repo, snapshot, source, original, f, input } = stage(green, "green A");
+      try {
+        const reverted = original.replace("skipBundleScan: true, semgrepRegistry", "skipBundleScan: true");
+        expect(reverted).not.toBe(original);
+        writeFileSync(source, reverted);
+        writeFileSync(f.log, "");
+        const red = await runCli(repo, input, snapshot, join(root, "out-red"), f.bin, f.log, "fail");
+        expect(red.code, `${red.stdout}\n${red.stderr}\n${readFileSync(f.log, "utf8")}`).toBe(1); expect(readFileSync(f.log, "utf8")).toContain("curl ");
+      } finally {
+        writeFileSync(source, original);
+        expect(readFileSync(source, "utf8")).toBe(original);
+      }
+    });
+
+    it("restores exact green output once the pass-through is restored", async () => {
+      const { root, repo, snapshot, source, original, f, input } = stage(green, "green A");
       expect(readFileSync(source, "utf8")).toBe(original);
-    }
-    writeFileSync(f.log, "");
-    const greenB = await runCli(repo, input, snapshot, join(root, "out-b"), f.bin, f.log, "fail");
-    expect(greenB.code).toBe(0); expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
-    expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
+      writeFileSync(f.log, "");
+      const greenB = await runCli(repo, input, snapshot, join(root, "out-b"), f.bin, f.log, "fail");
+      expect(greenB.code).toBe(0); expect(readFileSync(f.log, "utf8")).not.toContain("curl ");
+      expect(hashes(join(root, "out-b"))).toEqual(hashes(join(root, "out-a")));
+    });
   });
 });

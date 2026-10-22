@@ -61,6 +61,19 @@ describe("guard mutation normalization and blocking baseline (#1890)", () => {
     }
   });
 
+  // #1403: a capture over a smaller test population carries that population in its receipt, and the
+  // comparison names the change, because kills can move with no guard changing.
+  it("keeps a capture's excluded tests in its receipt and names a change against the baseline", () => {
+    const excludedTests = [{ path: "src/environment-dependency-census.test.ts", reason: "instrumented tree is not the committed tree" }];
+    const census = normalize(report(), (capture) => { capture.excludedTests = excludedTests; });
+    expect(census.receipt.excludedTests).toEqual(excludedTests);
+    expect(compareGuardMutationCensus(census, base()).delta).toContain('EXCLUDED-TESTS unrecorded -> ["src/environment-dependency-census.test.ts"]');
+    expect(compareGuardMutationCensus(normalize(report()), base()).delta.join("\n")).not.toContain("EXCLUDED-TESTS");
+    expect(normalize(report()).receipt).not.toHaveProperty("excludedTests");
+    expect(() => normalize(report(), (capture) => { capture.excludedTests = [excludedTests[0]!, excludedTests[0]!]; })).toThrow("duplicate excluded test");
+    expect(() => normalize(report(), (capture) => { capture.excludedTests = [{ path: excludedTests[0]!.path, reason: " " }]; })).toThrow("excluded test reason must be nonblank");
+  });
+
   it("ignores raw mutant ids and report ordering, while preserving semantic identity", () => {
     const r = report();
     r.files = Object.fromEntries(Object.entries(r.files).reverse());

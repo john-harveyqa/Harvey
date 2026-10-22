@@ -48,20 +48,20 @@
     "authoritativeRecords": 1931,
     "authoritativeUnresolved": 1597,
     "authoritativeVenues": 85,
-    "candidateVenues": 2942,
+    "candidateVenues": 2946,
     "classes": [
       {
         "accepted": 0,
         "authoritativeRecords": 143,
-        "candidateRows": 645,
+        "candidateRows": 649,
         "dependencyClass": "tool",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 12,
         "recorded": 40,
-        "rows": 788,
-        "unresolved": 732,
-        "whollyUnbound": 736
+        "rows": 792,
+        "unresolved": 736,
+        "whollyUnbound": 740
       },
       {
         "accepted": 0,
@@ -79,15 +79,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 77,
-        "candidateRows": 649,
+        "candidateRows": 650,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 726,
-        "unresolved": 715,
-        "whollyUnbound": 723
+        "rows": 727,
+        "unresolved": 716,
+        "whollyUnbound": 724
       },
       {
         "accepted": 0,
@@ -144,15 +144,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 20,
-        "candidateRows": 255,
+        "candidateRows": 254,
         "dependencyClass": "clock",
         "dynamic": 18,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 1,
-        "rows": 275,
-        "unresolved": 256,
-        "whollyUnbound": 274
+        "rows": 274,
+        "unresolved": 255,
+        "whollyUnbound": 273
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1161,
-        "candidateRows": 3031,
+        "candidateRows": 3035,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4192,
-        "unresolved": 4192,
-        "whollyUnbound": 4192
+        "rows": 4196,
+        "unresolved": 4196,
+        "whollyUnbound": 4196
       }
     ],
     "environmentAssertions": 1152,
     "integrityAssertions": 21,
-    "noAssertions": 7991,
+    "noAssertions": 7999,
     "opaqueVenues": 4,
-    "residualRows": 3031,
-    "rows": 9174,
+    "residualRows": 3035,
+    "rows": 9182,
     "schemaAssertions": 10,
-    "venues": 3031,
-    "vocabularyCandidates": 4212
+    "venues": 3035,
+    "vocabularyCandidates": 4216
   },
   "reconciliations": [
     {
@@ -17033,14 +17033,14 @@
         },
         {
           "evidence": {
-            "anchor": "REASON@139",
-            "line": 139,
+            "anchor": "REASON@175",
+            "line": 175,
             "path": "src/recorded-reasons.ts"
           },
-          "key": "src/recorded-reasons.ts:139",
+          "key": "src/recorded-reasons.ts:175",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "src/recorded-reasons.ts#REASON@139:package-manager:recorded-decision"
+            "src/recorded-reasons.ts#REASON@175:package-manager:recorded-decision"
           ]
         },
         {
@@ -17364,15 +17364,15 @@
         },
         {
           "evidence": {
-            "anchor": "REASON@63",
-            "line": 63,
+            "anchor": "REASON@65",
+            "line": 65,
             "path": "src/vitest-event-loop-probe.ts"
           },
-          "key": "src/vitest-event-loop-probe.ts:63",
+          "key": "src/vitest-event-loop-probe.ts:65",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "src/vitest-event-loop-probe.ts#REASON@63:tool:empirical-falsifier",
-            "src/vitest-event-loop-probe.ts#REASON@63:package-manager:empirical-falsifier"
+            "src/vitest-event-loop-probe.ts#REASON@65:tool:empirical-falsifier",
+            "src/vitest-event-loop-probe.ts#REASON@65:package-manager:empirical-falsifier"
           ]
         },
         {
@@ -25923,7 +25923,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -29897,7 +29897,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/cli/measure-pnpm-evidence.ts || exit 127; command -v glab >/dev/null 2>&1 || exit 127; glab api 'projects/:id/merge_requests?state=merged&per_page=100' 2>/dev/null | jq '[.[] | {number: .iid, body: .description}]' > /tmp/harvey-pnpm-evidence.json 2>/dev/null || exit 127; pnpm exec tsx src/cli/measure-pnpm-evidence.ts < /tmp/harvey-pnpm-evidence.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -29906,7 +29906,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -29926,7 +29926,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -29954,7 +29954,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -30007,7 +30007,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -30060,7 +30060,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -30113,7 +30113,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -30166,7 +30166,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -31032,7 +31032,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -d src || exit 127; git grep -qF 'buildPassArtifact(' -- ':(glob)src/**/*.ts' ':(glob,exclude)src/**/*.test.ts' ':(exclude)src/cli/record-pass.ts' ':(exclude)src/prisma-dynamic.ts' ':(exclude)src/dynamic-validate.ts' ':(exclude)src/hotspot-scan.ts' ':(exclude)src/m6-agreement.ts' ':(exclude)src/audit-pass-artifact.ts' ':(exclude)src/audit-conservation.ts'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -31041,7 +31041,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -31061,7 +31061,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -34011,7 +34011,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires m2-stack: pnpm exec tsx src/cli/pentest.ts --mode=external --app-url <crapi-gateway> --openapi openapi-spec/crapi-openapi-spec.json | grep -q \"IDOR-OBJECT.*proven\"",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -34020,7 +34020,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -34040,7 +34040,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -35918,7 +35918,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -36081,7 +36081,7 @@
         "claim": "Declared falsifier, not executed by the offline census: command -v semgrep >/dev/null 2>&1 || exit 127; test -f src/scan/rules/semgrep/injection.yml || exit 127; test -f targets/calibration/pages/api/calc.js || exit 127; semgrep --pro --config src/scan/rules/semgrep/injection.yml --quiet targets/calibration/pages/api/calc.js >/dev/null 2>&1",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -36090,7 +36090,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -36110,7 +36110,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -36803,7 +36803,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -d src/cli || exit 127; ls src/cli/validate-provenance.ts >/dev/null 2>&1 && exit 0 || exit 1",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -36812,7 +36812,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -36832,7 +36832,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -38302,7 +38302,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires lighthouse: LIGHTHOUSE_SKIP_SYSTEM_CHROME=1 LIGHTHOUSE_SKIP_BUNDLED_CHROMIUM=1 HARVEY_CHROME_CACHE_DIR=/tmp/harvey-nochrome-$$ pnpm exec tsx src/cli/lighthouse-scan.ts --url <served-target> --out /tmp/lh.json && ! grep -q \"M7L-00\" /tmp/lh.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -38311,7 +38311,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -38331,7 +38331,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -38358,7 +38358,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires lighthouse: LIGHTHOUSE_SKIP_SYSTEM_CHROME=1 LIGHTHOUSE_SKIP_BUNDLED_CHROMIUM=1 HARVEY_CHROME_CACHE_DIR=/tmp/harvey-nochrome-$$ pnpm exec tsx src/cli/lighthouse-scan.ts --url <served-target> --out /tmp/lh.json && ! grep -q \"M7L-00\" /tmp/lh.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -38367,7 +38367,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -38387,7 +38387,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -38414,7 +38414,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires lighthouse: LIGHTHOUSE_SKIP_SYSTEM_CHROME=1 LIGHTHOUSE_SKIP_BUNDLED_CHROMIUM=1 HARVEY_CHROME_CACHE_DIR=/tmp/harvey-nochrome-$$ pnpm exec tsx src/cli/lighthouse-scan.ts --url <served-target> --out /tmp/lh.json && ! grep -q \"M7L-00\" /tmp/lh.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -38423,7 +38423,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -38443,7 +38443,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -38470,7 +38470,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires lighthouse: LIGHTHOUSE_SKIP_SYSTEM_CHROME=1 LIGHTHOUSE_SKIP_BUNDLED_CHROMIUM=1 HARVEY_CHROME_CACHE_DIR=/tmp/harvey-nochrome-$$ pnpm exec tsx src/cli/lighthouse-scan.ts --url <served-target> --out /tmp/lh.json && ! grep -q \"M7L-00\" /tmp/lh.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -38479,7 +38479,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -38499,7 +38499,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -39674,7 +39674,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -41873,7 +41873,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -42702,7 +42702,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires supabase-labs: pnpm quick-scan --dir <ssl-broken-variant> --findings-out /tmp/ssl-b.json && pnpm quick-scan --dir <ssl-fixed-variant> --findings-out /tmp/ssl-f.json && ! diff -q /tmp/ssl-b.json /tmp/ssl-f.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -42711,7 +42711,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -42731,7 +42731,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -42758,7 +42758,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires supabase-labs: pnpm quick-scan --dir <ssl-broken-variant> --findings-out /tmp/ssl-b.json && pnpm quick-scan --dir <ssl-fixed-variant> --findings-out /tmp/ssl-f.json && ! diff -q /tmp/ssl-b.json /tmp/ssl-f.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -42767,7 +42767,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -42787,7 +42787,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -43110,7 +43110,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires secbench: pnpm quick-scan --dir <superredhat-clone> --findings-out /tmp/srh.json && grep -Eiq \"csrf|rate.?limit\" /tmp/srh.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -43119,7 +43119,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -43139,7 +43139,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -43166,7 +43166,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires secbench: pnpm quick-scan --dir <superredhat-clone> --findings-out /tmp/srh.json && grep -Eiq \"csrf|rate.?limit\" /tmp/srh.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -43175,7 +43175,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -43195,7 +43195,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -43703,7 +43703,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires m2-stack: pnpm dynamic-validate <vandyand-clone> --execute --out /tmp/vandyand-m2 && grep -Eq \"line_items|public.orgs\" /tmp/vandyand-m2/M2.pass.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -43712,7 +43712,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -43732,7 +43732,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -54155,7 +54155,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -54207,7 +54207,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f docs/tier1-runbook.md || exit 127; grep -qE 'COGS RECORDED [0-9]{4}-[0-9]{2}-[0-9]{2}' docs/tier1-runbook.md",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -54216,7 +54216,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -54236,7 +54236,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -59424,7 +59424,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -59433,7 +59433,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "The production comparator reads this root baseline and compares exact current receipt toolchain identities.",
@@ -59453,7 +59453,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -59495,7 +59495,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -59504,7 +59504,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "The production comparator reads this root baseline and compares exact current receipt toolchain identities.",
@@ -59524,7 +59524,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -59566,7 +59566,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -59575,7 +59575,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "The production comparator reads this root baseline and compares exact current receipt toolchain identities.",
@@ -59595,7 +59595,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -59637,7 +59637,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -59646,7 +59646,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "The production comparator reads this root baseline and compares exact current receipt toolchain identities.",
@@ -59666,7 +59666,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -59708,7 +59708,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -59717,7 +59717,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "The production comparator reads this root baseline and compares exact current receipt toolchain identities.",
@@ -59737,7 +59737,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -59779,7 +59779,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -59788,7 +59788,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "The production comparator reads this root baseline and compares exact current receipt toolchain identities.",
@@ -59808,7 +59808,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -70517,7 +70517,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -70526,7 +70526,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -70546,7 +70546,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -70580,7 +70580,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -70589,7 +70589,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -70609,7 +70609,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -70643,7 +70643,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -70652,7 +70652,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -70672,7 +70672,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -70706,7 +70706,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -70715,7 +70715,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -70735,7 +70735,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -70769,7 +70769,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -70778,7 +70778,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -70798,7 +70798,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -70832,7 +70832,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -70841,7 +70841,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -70861,7 +70861,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -71709,7 +71709,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -71718,7 +71718,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -71738,7 +71738,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -71772,7 +71772,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -71781,7 +71781,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -71801,7 +71801,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -71835,7 +71835,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -71844,7 +71844,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -71864,7 +71864,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -71898,7 +71898,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -71907,7 +71907,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -71927,7 +71927,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -71961,7 +71961,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -71970,7 +71970,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -71990,7 +71990,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -72024,7 +72024,7 @@
         "claim": "The comparator rejects unequal toolchain receipts. This census records that assertion venue without executing Stryker.",
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "scope": "environment-behavior"
@@ -72033,7 +72033,7 @@
       "consumer": {
         "location": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "reason": "This receipt is a retained test/capture input; its toolchain is historical and is not independently a current live run.",
@@ -72053,7 +72053,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "compareGuardMutationCensus",
-          "line": 376,
+          "line": 382,
           "path": "src/guard-mutation-baseline.ts"
         },
         "expiresAt": null,
@@ -78566,7 +78566,7 @@
         "claim": "Declared falsifier, not executed by the offline census: pnpm exec vitest run src/acceptance-conservation.test.ts -t \"a historical aside satisfies cross-linked\" > /tmp/harvey-xlink.log 2>&1; grep -q \"1 passed\" /tmp/harvey-xlink.log && exit 1 || { grep -q \"1 failed\" /tmp/harvey-xlink.log && exit 0 || exit 127; }",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -78575,7 +78575,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -78595,7 +78595,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -79511,7 +79511,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -80748,7 +80748,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -86261,7 +86261,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/probe-exec.ts && test -d node_modules/tsx || exit 127; node --import tsx --input-type=module -e 'try { const {probeExec}=await import(\"./src/probe-exec.ts\"); const c=new AbortController(); setTimeout(()=>c.abort(),1); const r=await probeExec(process.execPath,[\"-e\",\"setTimeout(()=>process.exit(7),100)\"],{signal:c.signal}); process.exit(r.receipt?.outcome.state===\"cancelled\"?0:1); } catch { process.exit(127); }'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -86270,7 +86270,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -86290,7 +86290,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -86539,7 +86539,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires supabase-connected: SUPABASE_ACCESS_TOKEN=<supabase-pat> pnpm perf-scan <supabase-project-ref> --out /tmp/harvey-m7-live-falsifier.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -86548,7 +86548,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -86568,7 +86568,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -86595,7 +86595,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires supabase-connected: SUPABASE_ACCESS_TOKEN=<supabase-pat> pnpm perf-scan <supabase-project-ref> --out /tmp/harvey-m7-live-falsifier.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -86604,7 +86604,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -86624,7 +86624,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -86651,7 +86651,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires supabase-connected: SUPABASE_DB_URL=<supabase-db-url> pnpm pii-classify --out /tmp/harvey-m10-live-falsifier.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -86660,7 +86660,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -86680,7 +86680,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -86707,7 +86707,7 @@
         "claim": "Declared falsifier, not executed by the offline census; requires supabase-connected: SUPABASE_DB_URL=<supabase-db-url> pnpm pii-classify --out /tmp/harvey-m10-live-falsifier.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -86716,7 +86716,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -86736,7 +86736,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -92912,48 +92912,11 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
-      "dependencyClass": "clock",
-      "environmentOwner": "#1909 stability evidence",
-      "evidence": {
-        "anchor": "content-hint",
-        "line": 304,
-        "path": "src/cli/dry-run-registry-input-cli.test.ts"
-      },
-      "freshness": {
-        "enforcedBy": null,
-        "expiresAt": null,
-        "observedAt": null,
-        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
-      },
-      "id": "src/cli/dry-run-registry-input-cli.test.ts#content-hint:clock:unresolved-reference",
-      "identitySource": null,
-      "links": [],
-      "observedIdentity": null,
-      "owner": "#1906 discovery",
-      "pinSource": null,
-      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
-      "resolution": "unresolved",
-      "schemaOwner": null,
-      "state": "wholly-unbound",
-      "venue": "src/cli/dry-run-registry-input-cli.test.ts"
-    },
-    {
-      "assertionVenue": null,
-      "classification": "vocabulary-candidate",
-      "consumer": {
-        "location": null,
-        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
-        "resolution": "unresolved"
-      },
-      "decision": null,
-      "declarationSource": null,
-      "declaredIdentity": null,
-      "dependency": "unresolved-reference",
       "dependencyClass": "database",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 56,
+        "line": 63,
         "path": "src/cli/dry-run-registry-input-cli.test.ts"
       },
       "freshness": {
@@ -92990,7 +92953,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 115,
+        "line": 122,
         "path": "src/cli/dry-run-registry-input-cli.test.ts"
       },
       "freshness": {
@@ -93027,7 +92990,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 60,
+        "line": 67,
         "path": "src/cli/dry-run-registry-input-cli.test.ts"
       },
       "freshness": {
@@ -93064,7 +93027,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 368,
+        "line": 419,
         "path": "src/cli/dry-run-registry-input-cli.test.ts"
       },
       "freshness": {
@@ -93138,7 +93101,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 357,
+        "line": 408,
         "path": "src/cli/dry-run-registry-input-cli.test.ts"
       },
       "freshness": {
@@ -96568,7 +96531,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -qF -e '--density' -- .gitlab-ci.yml 'ci/gitlab/*.sh' && git grep -qF 'genai-admission-census' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -96577,7 +96540,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -96597,7 +96560,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -96857,7 +96820,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 111,
+        "line": 112,
         "path": "src/cli/guard-mutation-census.test.ts"
       },
       "freshness": {
@@ -96894,7 +96857,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 211,
+        "line": 212,
         "path": "src/cli/guard-mutation-census.test.ts"
       },
       "freshness": {
@@ -96968,7 +96931,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 146,
+        "line": 147,
         "path": "src/cli/guard-mutation-census.test.ts"
       },
       "freshness": {
@@ -97005,7 +96968,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 111,
+        "line": 112,
         "path": "src/cli/guard-mutation-census.test.ts"
       },
       "freshness": {
@@ -97042,7 +97005,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 211,
+        "line": 212,
         "path": "src/cli/guard-mutation-census.test.ts"
       },
       "freshness": {
@@ -97116,7 +97079,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 173,
+        "line": 174,
         "path": "src/cli/guard-mutation-census.ts"
       },
       "freshness": {
@@ -97190,7 +97153,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 187,
+        "line": 188,
         "path": "src/cli/guard-mutation-census.ts"
       },
       "freshness": {
@@ -97227,7 +97190,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 159,
+        "line": 160,
         "path": "src/cli/guard-mutation-census.ts"
       },
       "freshness": {
@@ -103173,7 +103136,7 @@
         "claim": "Declared falsifier, not executed by the offline census: command -v curl >/dev/null 2>&1 || exit 127; code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://api.github.com/repos/jharvieux/Harvey) || exit 127; case \"$code\" in 200) exit 0 ;; 404) exit 1 ;; *) exit 127 ;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -103182,7 +103145,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -103202,7 +103165,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -105856,7 +105819,7 @@
         "claim": "Declared falsifier, not executed by the offline census: command -v curl >/dev/null 2>&1 || exit 127; code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://api.github.com/repos/jharvieux/Harvey) || exit 127; case \"$code\" in 200) exit 0 ;; 404) exit 1 ;; *) exit 127 ;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -105865,7 +105828,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -105885,7 +105848,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -106552,7 +106515,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 77,
+        "line": 181,
         "path": "src/cli/validate-acceptance.test.ts"
       },
       "freshness": {
@@ -106589,7 +106552,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 124,
+        "line": 127,
         "path": "src/cli/validate-acceptance.test.ts"
       },
       "freshness": {
@@ -106636,6 +106599,43 @@
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
       "id": "src/cli/validate-acceptance.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/validate-acceptance.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 75,
+        "path": "src/cli/validate-acceptance.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/validate-acceptance.test.ts#content-hint:tool:unresolved-reference",
       "identitySource": null,
       "links": [],
       "observedIdentity": null,
@@ -107503,7 +107503,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; awk '/^light:verify:/{f=1;next} /^[^ ]/{f=0} f && /HARVEY_CONSERVATION_E2E/{hit=1} END{exit !hit}' .gitlab-ci.yml",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -107512,7 +107512,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -107532,7 +107532,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -107559,7 +107559,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; awk '/^light:verify:/{f=1;next} /^[^ ]/{f=0} f && /HARVEY_CONSERVATION_E2E/{hit=1} END{exit !hit}' .gitlab-ci.yml",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -107568,7 +107568,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -107588,7 +107588,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -107615,7 +107615,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; awk '/^light:verify:/{f=1;next} /^[^ ]/{f=0} f && /vitals/{hit=1} END{exit !hit}' .gitlab-ci.yml",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -107624,7 +107624,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -107644,7 +107644,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -107671,7 +107671,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; awk '/^light:verify:/{f=1;next} /^[^ ]/{f=0} f && /vitals/{hit=1} END{exit !hit}' .gitlab-ci.yml",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -107680,7 +107680,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -107700,7 +107700,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -107728,7 +107728,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -108557,7 +108557,7 @@
         "claim": "Declared falsifier, not executed by the offline census: out=$(mktemp) && pnpm exec tsx tools/pii-classify.mjs --schema targets/calibration/supabase/migrations --out \"$out\" >/dev/null 2>&1 || { rm -f \"$out\"; exit 127; }; node -e \"const fs=require('fs'); const f=JSON.parse(fs.readFileSync(process.argv[1])); process.exit(f.some(x=>String(x.location).includes('/'))?0:1)\" \"$out\"",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -108566,7 +108566,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -108586,7 +108586,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -108613,7 +108613,7 @@
         "claim": "Declared falsifier, not executed by the offline census: out=$(mktemp) && pnpm exec tsx tools/pii-classify.mjs --schema targets/calibration/supabase/migrations --out \"$out\" >/dev/null 2>&1 || { rm -f \"$out\"; exit 127; }; node -e \"const fs=require('fs'); const f=JSON.parse(fs.readFileSync(process.argv[1])); process.exit(f.some(x=>String(x.location).includes('/'))?0:1)\" \"$out\"",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -108622,7 +108622,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -108642,7 +108642,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -108669,7 +108669,7 @@
         "claim": "Declared falsifier, not executed by the offline census: out=$(mktemp) && pnpm exec tsx tools/pii-classify.mjs --schema targets/calibration/supabase/migrations --out \"$out\" >/dev/null 2>&1 || { rm -f \"$out\"; exit 127; }; node -e \"const fs=require('fs'); const f=JSON.parse(fs.readFileSync(process.argv[1])); process.exit(f.some(x=>String(x.location).includes('/'))?0:1)\" \"$out\"",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -108678,7 +108678,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -108698,7 +108698,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -111389,7 +111389,7 @@
         "claim": "Declared falsifier, not executed by the offline census: pnpm exec vitest run src/conditional-scan.test.ts -t \"reads a check reached through a helper as an omission\" > /tmp/harvey-cs.log 2>&1; grep -q \"1 passed\" /tmp/harvey-cs.log && exit 1 || { grep -q \"1 failed\" /tmp/harvey-cs.log && exit 0 || exit 127; }",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -111398,7 +111398,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -111418,7 +111418,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -148907,7 +148907,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/cli/validate-disclosure-venue.ts || exit 127; pnpm exec tsx src/cli/validate-disclosure-venue.ts --residual-count > /tmp/harvey-residual-count.txt 2>/dev/null || exit 127; test \"$(tail -1 /tmp/harvey-residual-count.txt)\" = \"0\" && exit 0 || exit 1",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -148916,7 +148916,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -148936,7 +148936,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -148963,7 +148963,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/cli/validate-disclosure-venue.ts || exit 127; pnpm exec tsx src/cli/validate-disclosure-venue.ts --residual-count > /tmp/harvey-residual-count.txt 2>/dev/null || exit 127; test \"$(tail -1 /tmp/harvey-residual-count.txt)\" = \"0\" && exit 0 || exit 1",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -148972,7 +148972,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -148992,7 +148992,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -149019,7 +149019,7 @@
         "claim": "Declared falsifier, not executed by the offline census: pnpm exec vitest run src/disclosure-venue.test.ts -t \"over-refuses a correct paraphrase\" > /tmp/harvey-dv.log 2>&1; grep -q \"1 passed\" /tmp/harvey-dv.log && exit 1 || { grep -q \"1 failed\" /tmp/harvey-dv.log && exit 0 || exit 127; }",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -149028,7 +149028,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -149048,7 +149048,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -149075,7 +149075,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/cli/validate-disclosure-venue.ts || exit 127; pnpm exec tsx src/cli/validate-disclosure-venue.ts --ts-detector-surface > /tmp/harvey-ts-surface.txt 2>/dev/null || exit 127; test \"$(tail -1 /tmp/harvey-ts-surface.txt)\" -gt 0 2>/dev/null && exit 0 || exit 1",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -149084,7 +149084,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -149104,7 +149104,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -149131,7 +149131,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/cli/validate-disclosure-venue.ts || exit 127; pnpm exec tsx src/cli/validate-disclosure-venue.ts --ts-detector-surface > /tmp/harvey-ts-surface.txt 2>/dev/null || exit 127; test \"$(tail -1 /tmp/harvey-ts-surface.txt)\" -gt 0 2>/dev/null && exit 0 || exit 1",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -149140,7 +149140,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -149160,7 +149160,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -153046,7 +153046,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/cli/validate-entries-headers.ts || exit 127; pnpm exec tsx src/cli/validate-entries-headers.ts --residual-count > /tmp/harvey-entries-residual.txt 2>/dev/null || exit 127; test \"$(tail -1 /tmp/harvey-entries-residual.txt)\" = \"0\" && exit 0 || exit 1",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -153055,7 +153055,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -153075,7 +153075,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -156099,7 +156099,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/fix/acceptance.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"    file   src/fix/acceptance.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -156108,7 +156108,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -156128,7 +156128,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -158634,7 +158634,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'test -f src/fix/detector-rerun.ts || exit 127; pnpm exec tsx -e '\\''import { rerunDetector } from \"./src/fix/detector-rerun.ts\"; void (async()=>{let yielded=false; setImmediate(()=>{yielded=true}); await rerunDetector({taxonomy:\"M5 — Unused parameter\",location:\"x.ts:1\"} as never,\".\",[{path:\"x.ts\",text:\"export async function GET(request: Request) { return new Response() }\"}]); process.exit(yielded?0:1)})()'\\'''",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -158643,7 +158643,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -158663,7 +158663,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -158690,7 +158690,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'test -f src/fix/detector-rerun.ts || exit 127; pnpm exec tsx -e '\\''import { rerunDetector } from \"./src/fix/detector-rerun.ts\"; void (async()=>{let yielded=false; setImmediate(()=>{yielded=true}); await rerunDetector({taxonomy:\"M5 — Unused parameter\",location:\"x.ts:1\"} as never,\".\",[{path:\"x.ts\",text:\"export async function GET(request: Request) { return new Response() }\"}]); process.exit(yielded?0:1)})()'\\'''",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -158699,7 +158699,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -158719,7 +158719,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -160300,7 +160300,7 @@
         "claim": "Declared falsifier, not executed by the offline census: pnpm exec vitest run src/fs-walk.test.ts -t \"realpathSync walkers survive\" > /tmp/harvey-fs-walk-realpathsync.log 2>&1; grep -q \" passed\" /tmp/harvey-fs-walk-realpathsync.log && ! grep -q \" failed\" /tmp/harvey-fs-walk-realpathsync.log && exit 1 || { grep -q \" failed\" /tmp/harvey-fs-walk-realpathsync.log && exit 0 || exit 127; }",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -160309,7 +160309,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -160329,7 +160329,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -160356,7 +160356,7 @@
         "claim": "Declared falsifier, not executed by the offline census: pnpm exec vitest run src/fs-walk.test.ts -t \"realpath boundary refuses\" > /tmp/harvey-fs-walk-realpath.log 2>&1; grep -q \" passed\" /tmp/harvey-fs-walk-realpath.log && ! grep -q \" failed\" /tmp/harvey-fs-walk-realpath.log && exit 1 || { grep -q \" failed\" /tmp/harvey-fs-walk-realpath.log && exit 0 || exit 127; }",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -160365,7 +160365,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -160385,7 +160385,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -161892,7 +161892,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 152,
+        "line": 165,
         "path": "src/guard-mutation-baseline.test.ts"
       },
       "freshness": {
@@ -161966,7 +161966,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 66,
+        "line": 68,
         "path": "src/guard-mutation-baseline.ts"
       },
       "freshness": {
@@ -162114,7 +162114,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 77,
+        "line": 79,
         "path": "src/guard-mutation-baseline.ts"
       },
       "freshness": {
@@ -162188,7 +162188,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 117,
+        "line": 120,
         "path": "src/guard-mutation-bundle.ts"
       },
       "freshness": {
@@ -162262,7 +162262,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 32,
+        "line": 33,
         "path": "src/guard-mutation-bundle.ts"
       },
       "freshness": {
@@ -162299,7 +162299,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 114,
+        "line": 117,
         "path": "src/guard-mutation-bundle.ts"
       },
       "freshness": {
@@ -162410,7 +162410,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 134,
+        "line": 135,
         "path": "src/guard-mutation-census.test.ts"
       },
       "freshness": {
@@ -163336,6 +163336,80 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/guard-mutation-shards.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 3,
+        "path": "src/guard-shard-vitest.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/guard-shard-vitest.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/guard-shard-vitest.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/guard-shard-vitest.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/guard-shard-vitest.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/guard-shard-vitest.ts"
     },
     {
       "assertionVenue": null,
@@ -166425,7 +166499,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -166625,7 +166699,7 @@
         "claim": "Declared falsifier, not executed by the offline census: d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination \"$d\" cypress 2>/dev/null) || exit 127; tar -xzf \"$d/$f\" -C \"$d\" 2>/dev/null || exit 127; test -d \"$d/package/dist\" || exit 127; grep -rqiE -- '--(repeat|shuffle)' \"$d/package/dist\"; r=$?; rm -rf \"$d\"; exit $r",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -166634,7 +166708,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -166654,7 +166728,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -166681,7 +166755,7 @@
         "claim": "Declared falsifier, not executed by the offline census: d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination \"$d\" @wdio/cli 2>/dev/null) || exit 127; tar -xzf \"$d/$f\" -C \"$d\" 2>/dev/null || exit 127; test -f \"$d/package/build/index.js\" || exit 127; grep -qi shuffle \"$d/package/build/index.js\"; r=$?; rm -rf \"$d\"; exit $r",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -166690,7 +166764,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -166710,7 +166784,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -166737,7 +166811,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -x node_modules/.bin/playwright || exit 127; node_modules/.bin/playwright test --help 2>/dev/null | grep -q -- '--shuffle'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -166746,7 +166820,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -166766,7 +166840,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -166793,7 +166867,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -x node_modules/.bin/vitest || exit 127; node_modules/.bin/vitest --help 2>/dev/null | grep -qiE -- '--repeat'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -166802,7 +166876,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -166822,7 +166896,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -170068,7 +170142,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/migration-sql-parse.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"    export src/migration-sql-parse.ts:parseCheckInConstraints\"*) exit 1;; *) exit 0;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -170077,7 +170151,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -170097,7 +170171,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -170124,7 +170198,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/migration-sql-parse.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"    export src/migration-sql-parse.ts:parseColumns\"*) exit 1;; *) exit 0;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -170133,7 +170207,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -170153,7 +170227,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -173140,7 +173214,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/pentest/calibration-fixture.ts || exit 127; git grep -qE 'from \"[^\"]*calibration-fixture' -- ':(glob)src/**/*.ts' ':(glob,exclude)src/**/*.test.ts'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -173149,7 +173223,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -173169,7 +173243,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -177340,7 +177414,7 @@
         "claim": "Declared falsifier, not executed by the offline census: command -v glab >/dev/null 2>&1 || exit 127; command -v jq >/dev/null 2>&1 || exit 127; p=$(glab api projects/:id 2>/dev/null) || exit 127; printf '%s' \"$p\" | jq -e 'has(\"ci_pipeline_variables_minimum_override_role\")' >/dev/null || exit 127; printf '%s' \"$p\" | jq -e '.ci_pipeline_variables_minimum_override_role != \"no_one_allowed\"' >/dev/null",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -177349,7 +177423,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -177369,7 +177443,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -177396,7 +177470,7 @@
         "claim": "Declared falsifier, not executed by the offline census: command -v glab >/dev/null 2>&1 || exit 127; command -v jq >/dev/null 2>&1 || exit 127; p=$(glab api projects/:id 2>/dev/null) || exit 127; printf '%s' \"$p\" | jq -e 'has(\"ci_pipeline_variables_minimum_override_role\")' >/dev/null || exit 127; printf '%s' \"$p\" | jq -e '.ci_pipeline_variables_minimum_override_role != \"no_one_allowed\"' >/dev/null",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -177405,7 +177479,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -177425,7 +177499,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -180301,7 +180375,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/pentest/live-standup.ts || exit 127; grep -q \"mode=coverage\" src/pentest/live-standup.ts",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -180310,7 +180384,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -180330,7 +180404,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -180357,7 +180431,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/pentest/live-standup.ts || exit 127; grep -q \"mode=coverage\" src/pentest/live-standup.ts",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -180366,7 +180440,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -180386,7 +180460,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -184994,7 +185068,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -185003,8 +185077,8 @@
       "decision": {
         "disposition": "unverified",
         "location": {
-          "anchor": "REASON@139",
-          "line": 139,
+          "anchor": "REASON@175",
+          "line": 175,
           "path": "src/recorded-reasons.ts"
         },
         "owner": "operator",
@@ -185016,8 +185090,8 @@
       "dependencyClass": "package-manager",
       "environmentOwner": "operator",
       "evidence": {
-        "anchor": "REASON@139",
-        "line": 139,
+        "anchor": "REASON@175",
+        "line": 175,
         "path": "src/recorded-reasons.ts"
       },
       "freshness": {
@@ -185026,7 +185100,7 @@
         "observedAt": "2026-07-31",
         "requirement": "Operator decision; no empirical revalidation is inferred."
       },
-      "id": "src/recorded-reasons.ts#REASON@139:package-manager:recorded-decision",
+      "id": "src/recorded-reasons.ts#REASON@175:package-manager:recorded-decision",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -185131,7 +185205,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 141,
+        "line": 177,
         "path": "src/recorded-reasons.ts"
       },
       "freshness": {
@@ -185205,7 +185279,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 467,
+        "line": 503,
         "path": "src/recorded-reasons.ts"
       },
       "freshness": {
@@ -188324,7 +188398,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/pentest/__fixtures__/postgrest-gotrue-live-responses.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -188333,7 +188407,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -188353,7 +188427,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -203719,7 +203793,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -205822,7 +205896,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/scan/__fixtures__/semgrep/build-corpus.mjs || exit 127; node src/scan/__fixtures__/semgrep/build-corpus.mjs > /tmp/harvey-semgrep-corpus.json 2>/dev/null || exit 127; node -e \"let r;try{r=JSON.parse(require('fs').readFileSync('/tmp/harvey-semgrep-corpus.json','utf8')).results}catch{process.exit(127)}process.exit(r.some(x=>typeof x.extra?.metadata?.references==='string'||!x.extra?.metadata?.cwe)?0:1)\"",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -205831,7 +205905,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -205851,7 +205925,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -205878,7 +205952,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/scan/__fixtures__/semgrep/build-corpus.mjs || exit 127; node src/scan/__fixtures__/semgrep/build-corpus.mjs > /tmp/harvey-semgrep-corpus.json 2>/dev/null || exit 127; node -e \"let r;try{r=JSON.parse(require('fs').readFileSync('/tmp/harvey-semgrep-corpus.json','utf8')).results}catch{process.exit(127)}process.exit(r.some(x=>typeof x.extra?.metadata?.references==='string'||!x.extra?.metadata?.cwe)?0:1)\"",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -205887,7 +205961,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -205907,7 +205981,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -208887,7 +208961,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/scan/__fixtures__/trufflehog/trufflehog-3.96.0-git-verified.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -208896,7 +208970,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -208916,7 +208990,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -208943,7 +209017,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/scan/__fixtures__/trufflehog/trufflehog-3.96.0-git-verified.json",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -208952,7 +209026,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -208972,7 +209046,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -264813,7 +264887,7 @@
         "claim": "Declared falsifier, not executed by the offline census: f=src/scan/calibration/b15-nextjs-authz.entries.ts; test -f \"$f\" || exit 127; grep -q 'id: \"P-MW-SOLE-AUTHZ\"' \"$f\" || exit 127; ! grep -q 'id: \"P-MW-SOLE-AUTHZ\".*expectedTier: \"none\"' \"$f\"",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -264822,7 +264896,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -264842,7 +264916,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -279152,7 +279226,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -304875,7 +304949,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'test -f src/scan/m8-corpus.ts || exit 127; grep -q \"^  \\\"\\{0,1\\}tanstack-com\\\"\\{0,1\\}:\" src/scan/m8-corpus.ts && exit 0 || exit 1'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -304884,7 +304958,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -304904,7 +304978,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -304931,7 +305005,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'test -f src/scan/m8-corpus.ts || exit 127; grep -q \"^  \\\"\\{0,1\\}cravab\\\"\\{0,1\\}:\" src/scan/m8-corpus.ts && exit 0 || exit 1'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -304940,7 +305014,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -304960,7 +305034,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -304987,7 +305061,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'test -f src/scan/m8-corpus.ts || exit 127; grep -q \"^  \\\"\\{0,1\\}flori-web\\\"\\{0,1\\}:\" src/scan/m8-corpus.ts && exit 0 || exit 1'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -304996,7 +305070,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -305016,7 +305090,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -305043,7 +305117,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'command -v curl >/dev/null 2>&1 || exit 127; body=$(curl -fsS --max-time 20 https://raw.githubusercontent.com/Wallens11/supabase-multi-tenant-starter/HEAD/test/rls.test.mjs) || exit 127; case \"$body\" in *docker*) exit 1;; *) exit 0;; esac'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -305052,7 +305126,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -305072,7 +305146,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -305099,7 +305173,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'command -v curl >/dev/null 2>&1 || exit 127; body=$(curl -fsS --max-time 20 https://raw.githubusercontent.com/Wallens11/supabase-multi-tenant-starter/HEAD/test/rls.test.mjs) || exit 127; case \"$body\" in *docker*) exit 1;; *) exit 0;; esac'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -305108,7 +305182,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -305128,7 +305202,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -305155,7 +305229,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'command -v curl >/dev/null 2>&1 || exit 127; body=$(curl -fsS --max-time 20 https://raw.githubusercontent.com/Wallens11/supabase-multi-tenant-starter/HEAD/test/rls.test.mjs) || exit 127; case \"$body\" in *docker*) exit 1;; *) exit 0;; esac'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -305164,7 +305238,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -305184,7 +305258,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -305211,7 +305285,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'test -f src/scan/m8-corpus.ts || exit 127; grep -q \"^  \\\"\\{0,1\\}ghostfolio\\\"\\{0,1\\}:\" src/scan/m8-corpus.ts && exit 0 || exit 1'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -305220,7 +305294,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -305240,7 +305314,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -305267,7 +305341,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'command -v curl >/dev/null 2>&1 || exit 127; b=$(curl -fsS --max-time 20 https://raw.githubusercontent.com/lukevella/rallly/HEAD/apps/web/package.json) || exit 127; c=$(printf %s \"$b\" | tr -d \"\\042 \"); case \"$c\" in *dotenv:^17*) exit 1;; *) exit 0;; esac'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -305276,7 +305350,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -305296,7 +305370,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -305323,7 +305397,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'command -v curl >/dev/null 2>&1 || exit 127; b=$(curl -fsS --max-time 20 https://raw.githubusercontent.com/lukevella/rallly/HEAD/apps/web/package.json) || exit 127; c=$(printf %s \"$b\" | tr -d \"\\042 \"); case \"$c\" in *dotenv:^17*) exit 1;; *) exit 0;; esac'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -305332,7 +305406,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -305352,7 +305426,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -305379,7 +305453,7 @@
         "claim": "Declared falsifier, not executed by the offline census: sh -c 'command -v curl >/dev/null 2>&1 || exit 127; b=$(curl -fsS --max-time 20 https://raw.githubusercontent.com/crbnos/carbon/HEAD/packages/config/package.json) || exit 127; case \"$b\" in *dist/vitest.mjs*) exit 1;; *) exit 0;; esac'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -305388,7 +305462,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -305408,7 +305482,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -307520,7 +307594,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -307868,7 +307942,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/detectors/handrolled.ts || exit 127; grep -q \"module-level Map cache\" src/detectors/handrolled.ts",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -307877,7 +307951,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -307897,7 +307971,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -314940,7 +315014,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -317212,7 +317286,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/scan/target-path-identity.ts || exit 127; grep -q 'contains a control character' src/scan/target-path-identity.ts && exit 1 || exit 0",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -317221,7 +317295,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -317241,7 +317315,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -325861,7 +325935,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f src/detectors/load-sources.ts || exit 127; grep -E \"^export const SOURCE_FILE\" src/detectors/load-sources.ts > /tmp/harvey-sfc-sources.txt 2>/dev/null || exit 127; grep -Eq \"svelte|vue|astro\" /tmp/harvey-sfc-sources.txt && exit 0 || exit 1",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -325870,7 +325944,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -325890,7 +325964,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -330960,7 +331034,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-connected\\.ts|validate:connected' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -330969,7 +331043,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -330989,7 +331063,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -331016,7 +331090,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -q -e '--artifacts-dir' -- .gitlab-ci.yml 'ci/gitlab/*.sh' && git grep -qE 'validate-semantic\\.ts|validate:semantic([^-]|$)' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -331025,7 +331099,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -331045,7 +331119,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -331072,7 +331146,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-secbench\\.ts|validate:secbench' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -331081,7 +331155,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -331101,7 +331175,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -331128,7 +331202,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-free-recall\\.ts|validate:free-recall' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -331137,7 +331211,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -331157,7 +331231,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -331184,7 +331258,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f .gitlab-ci.yml || exit 127; git grep -q 'genai-admission-census' -- .gitlab-ci.yml 'ci/gitlab/*.sh'",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -331193,7 +331267,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -331213,7 +331287,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -331840,7 +331914,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -333749,7 +333823,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 213,
+        "line": 231,
         "path": "src/source-inventory.test.ts"
       },
       "freshness": {
@@ -333823,7 +333897,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 669,
+        "line": 687,
         "path": "src/source-inventory.test.ts"
       },
       "freshness": {
@@ -333860,7 +333934,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 618,
+        "line": 636,
         "path": "src/source-inventory.test.ts"
       },
       "freshness": {
@@ -334918,7 +334992,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; test -f src/suite-scope.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"src/suite-scope.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -334927,7 +335001,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -334947,7 +335021,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -334974,7 +335048,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; test -f src/suite-scope.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"src/suite-scope.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -334983,7 +335057,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -335003,7 +335077,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -335770,7 +335844,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; grep -q '\"ignoreExportsUsedInFile\": true' knip.production.json && exit 1 || exit 0",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -335779,7 +335853,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -335799,7 +335873,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -335826,7 +335900,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; grep -q '\"ignoreExportsUsedInFile\": true' knip.production.json && exit 1 || exit 0",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -335835,7 +335909,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -335855,7 +335929,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -338409,7 +338483,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 26,
+        "line": 53,
         "path": "src/vitest-event-loop-probe.test.ts"
       },
       "freshness": {
@@ -338509,7 +338583,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; test -f src/vitest-event-loop-probe.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"src/vitest-event-loop-probe.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -338518,7 +338592,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -338531,21 +338605,21 @@
       "dependencyClass": "package-manager",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@63",
-        "line": 63,
+        "anchor": "REASON@65",
+        "line": 65,
         "path": "src/vitest-event-loop-probe.ts"
       },
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
         "observedAt": "2026-08-28",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "src/vitest-event-loop-probe.ts#REASON@63:package-manager:empirical-falsifier",
+      "id": "src/vitest-event-loop-probe.ts#REASON@65:package-manager:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -338565,7 +338639,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; test -f src/vitest-event-loop-probe.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"src/vitest-event-loop-probe.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -338574,7 +338648,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -338587,21 +338661,21 @@
       "dependencyClass": "tool",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@63",
-        "line": 63,
+        "anchor": "REASON@65",
+        "line": 65,
         "path": "src/vitest-event-loop-probe.ts"
       },
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
         "observedAt": "2026-08-28",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "src/vitest-event-loop-probe.ts#REASON@63:tool:empirical-falsifier",
+      "id": "src/vitest-event-loop-probe.ts#REASON@65:tool:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -338669,7 +338743,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 65,
+        "line": 67,
         "path": "src/vitest-event-loop-probe.ts"
       },
       "freshness": {
@@ -338706,7 +338780,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 63,
+        "line": 65,
         "path": "src/vitest-event-loop-probe.ts"
       },
       "freshness": {
@@ -338837,6 +338911,43 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/vitest-infrastructure-errors.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/vitest-test-boundary-yield.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/vitest-test-boundary-yield.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/vitest-test-boundary-yield.test.ts"
     },
     {
       "assertionVenue": null,
@@ -339849,7 +339960,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 21,
+        "line": 27,
         "path": "stryker.guards.config.json"
       },
       "freshness": {
@@ -383338,7 +383449,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -f targets/test-only-export-control/src/entry.ts || exit 127; git grep -q TestOnlyType -- targets/test-only-export-control/src/entry.ts",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -383347,7 +383458,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -383367,7 +383478,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -386769,7 +386880,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -386821,7 +386932,7 @@
         "claim": "Declared falsifier, not executed by the offline census: test -d node_modules/vitest/dist/chunks || exit 127; grep -rq \"DEFAULT_TIMEOUT = 6e4\" node_modules/vitest/dist/chunks && exit 1 || exit 0",
         "location": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "scope": "environment-behavior"
@@ -386830,7 +386941,7 @@
       "consumer": {
         "location": {
           "anchor": "parseRecordedReasons",
-          "line": 97,
+          "line": 133,
           "path": "src/recorded-reasons.ts"
         },
         "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
@@ -386850,7 +386961,7 @@
       "freshness": {
         "enforcedBy": {
           "anchor": "revalidateReasons",
-          "line": 700,
+          "line": 741,
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
@@ -387069,6 +387180,80 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 2,
+        "path": "vitest.guards.config.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "vitest.guards.config.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.guards.config.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "vitest.guards.config.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "vitest.guards.config.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.guards.config.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -387130,12 +387315,123 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "vitest.infrastructure-errors.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 7,
+        "path": "vitest.test-boundary-yield.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "vitest.test-boundary-yield.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.test-boundary-yield.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 9,
+        "path": "vitest.test-boundary-yield.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "vitest.test-boundary-yield.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.test-boundary-yield.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "vitest.test-boundary-yield.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "vitest.test-boundary-yield.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.test-boundary-yield.ts"
     }
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "49eb4d6761be458ddafc127d0bfe39999b77d1b7",
-    "commitPayload": "dHJlZSA3YmJkZDBkZGI1OTg0N2M3ZjNhMzgwM2I1ZTBmZmIwNGI1ZDVmOWZkCnBhcmVudCAzNTExYjQ0NjU2NDRjZGNiZjY2NTBkZGUzODliYTk3MDY3YTczMzUyCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjk1MTg2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjk1MTg2IC0wNDAwCgpSZXdvcmQgYSBzdGFydC1jaGVjayBjb21tZW50IHRoZSBjbGFpbSByYXRjaGV0IGNvdW50cyAocmVmcyAjMTQ4MCkKCnJlY29yZGVkLXJlYXNvbnMudGVzdC50cyBjbGFpbSByYXRjaGV0OiBhIG5ldyAnY2Fubm90IGJlIHJlYWQnIGluIHNyYy9zY29yZWQtZ2F0ZXMudHMgYWRkZWQgYSBtZW1iZXIgdG8gdGhlIHJlY29yZGVkIHNldCAoYmFzZWxpbmUgMCwgbm93IDEpLiBSZXdvcmRlZCB0byAnbWlzc2luZyBvciB1bnJlYWRhYmxlJzsgbm8gYmFzZWxpbmUgY2hhbmdlLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxRDU2ZUR1VzZLdk5VZGNGODloOVh5aQo=",
+    "commit": "1c69ca68230a4fd0cb027267289b3dbda730ee23",
+    "commitPayload": "dHJlZSA0MzQ5MDg3NDRkNmVkNjJmNmJmZDdiNzgxMzg5MWRmZjZlNDMyZTdhCnBhcmVudCBlYTBkYzU5MGEzNjdhNzEzNmQ0ZmJkOGJkYmEwZmJjZGEwZjQxNGU2CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjA4MzUyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNjk5Nzg5IC0wNDAwCgpTcGluIHRoZSBDUFUtcHJvZ3Jlc3MgY29udHJvbCBvbiBDUFUgdXNlZCwgbm90IHdhbGwgY2xvY2sgKHJlZnMgIzEzOTUpCgoibGV0cyBhIGNoaWxkIHdob3NlIENQVSBrZWVwcyBhZHZhbmNpbmcgb3V0bGFzdCB0aGUgd2luZG93IHRoYXQgd291bGQgZW5kIGZpeGVkIHdvcmsiIHNwdW4gZm9yIDIuNSBzIG9mIHdhbGwgY2xvY2sgYW5kIHRoZW4gYXNzZXJ0ZWQgdGhlIGNoaWxkIHVzZWQgbW9yZSB0aGFuIDEsMDAwIG1zIG9mIENQVS4gVmVyaWZ5IHJ1biA1IChsb2FkIDIzLTMwIG9uIDEwIGNvcmVzKSBmYWlsZWQgaXQgd2l0aCAiZXhwZWN0ZWQgNzEwIHRvIGJlIGdyZWF0ZXIgdGhhbiAxMDAwIjogdGhlIGFzc2VydGlvbiBtZWFzdXJlZCB0aGUgbWFjaGluZS4gVGhlIGNoaWxkIG5vdyBzcGlucyB1bnRpbCBpdCBoYXMgdXNlZCAxLjUgcyBvZiBDUFUsIHNvIHRoZSBhc3NlcnRpb24gaG9sZHMgYXQgYW55IGxvYWQgd2hpbGUgdGhlIGZpeGVkIDEgcyB3b3JrIHdpbmRvdyBzdGlsbCBraWxscyBpdCBhbmQgdGhlIENQVS1wcm9ncmVzcyBib3VuZCBzdGlsbCBsZXRzIGl0IGZpbmlzaC4gMTMgb2YgMTMgYm91bmRhcnkgdGVzdHMgcGFzcyBhdCBsb2FkIDEzLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgoKQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -387144,13 +387440,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "0ae993964e1d935c170e1d307e8e057c4e591f6e",
+        "gitOid": "17ce123a21bdf23b5fd8a8b56d24cd359cc48ab4",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "c28ce4b5f96c3ddee340505fc14745f1044f5114378c3984e07a6136c23304e1",
-    "tree": "7bbdd0ddb59847c7f3a3803b5e0ffb04b5d5f9fd"
+    "populationSha256": "495df4f7ea0a56300155ce142a603977c575be70979bf64581ba9f66cb658bba",
+    "tree": "434908744d6ed62f6bfd7b7813891dff6e432e7a"
   },
   "venues": [
     {
@@ -395824,19 +396120,19 @@
       "sha256": "a98d886e1bf64fc2a703070e374ca1a4cb2c72ff001ca8905ede55aaffb21595"
     },
     {
-      "bytes": 37994,
+      "bytes": 47115,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "738ce1db15edb8fbe7916e39f01e797741f712b0",
+      "gitOid": "84ec62475726899f30e34a228f9db771bb68614a",
       "id": "src/cli/dry-run-registry-input-cli.test.ts",
       "kind": "source",
-      "literalCount": 498,
-      "literalSha256": "150bd223e151de7e537875a00c1e6a37ac4d01359fdc63c0d4383cc0208061c1",
+      "literalCount": 554,
+      "literalSha256": "48160882a386f730330f96afbb43307e0f6002861fdbd6c2a81d9073feaf95c4",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/dry-run-registry-input-cli.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "eb34ec71bc7c24990a1e0db60ddc2a754b4fd288c26923536b58883e745ac402"
+      "sha256": "b99a4b2ef91819d7daf5f9fe41e93208bfe3848c32ec6eeb4834d4304b612581"
     },
     {
       "bytes": 12439,
@@ -396244,34 +396540,34 @@
       "sha256": "b392f6a25bbab9becdf1f1ccff749aeadef139616385891741ee2491a83edf96"
     },
     {
-      "bytes": 41995,
+      "bytes": 42503,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "905354e672c682b317c29cdb978f4f7aea14b984",
+      "gitOid": "7fae379872af3365baa613ba60fcbdbadb59a3ab",
       "id": "src/cli/guard-mutation-census.test.ts",
       "kind": "source",
-      "literalCount": 663,
-      "literalSha256": "03172dbfbaffbd14bfa7c8fcdef974a8a76963be888dd953c6d4b6b058a5cd49",
+      "literalCount": 665,
+      "literalSha256": "ca719eebb195b301035df0c338bc15b346f93f695eaf3a4ca4d847335cc2454d",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/guard-mutation-census.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9dfa5fbcc157fc6179e76d174d8801dd02ba568a045891ff36ba09ef6ca28352"
+      "sha256": "cc3955a85e5e6dbb3cdfb49ff682fd25c4c0def0339c2a673ce06d78f6999c57"
     },
     {
-      "bytes": 14244,
+      "bytes": 14400,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "7ae403d049a0e66f40a8c0e08e4f623b26ea45f3",
+      "gitOid": "251af17ec25ff3fc1706d5d1be0c0b38d7d03b26",
       "id": "src/cli/guard-mutation-census.ts",
       "kind": "source",
-      "literalCount": 116,
-      "literalSha256": "ec99de4f215adc43fd69a11a06158a4cd9012f76d525c2de71e1550ce8048881",
+      "literalCount": 118,
+      "literalSha256": "527a736f1f536c1729513c37dbe69dbdd3e8b6af1154f030de919f788de59e3b",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/guard-mutation-census.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "41c5dcedde1687bb03b83d92f1ecc6b5cc8a57d1ef35dfd215da153597f40343"
+      "sha256": "c652d2caafc052633294c945c2632b2ee742d0ceed4c0d59f143023b43800f20"
     },
     {
       "bytes": 10601,
@@ -397339,19 +397635,19 @@
       "sha256": "bd44d135665fa82d1fafb879177e5886dbc68ca261c7f063a546f87c21cffab6"
     },
     {
-      "bytes": 40521,
+      "bytes": 41996,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "25705108ef6e8b669770a1eafdf6a399833f648b",
+      "gitOid": "7b6c8648f05f96b1ee6aca360e6d0715ad1fdf9f",
       "id": "src/cli/validate-acceptance.test.ts",
       "kind": "source",
-      "literalCount": 527,
-      "literalSha256": "abd517d2e53d9f67c60384285ae69adf39fc00b3b1b272653f3124842f397ffe",
+      "literalCount": 549,
+      "literalSha256": "68160f1f35f30711255609a80aa05ffd1efb36252d742a2f991838d867acb261",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/validate-acceptance.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "fe842a83ba98dfab078f4ed580c1a87a97013d5602568e53f6775a030b84d779"
+      "sha256": "1248ccf13541c97f33e0ab83aab7f525dfe6df42bb8dfa8338d27b774800e4f5"
     },
     {
       "bytes": 26266,
@@ -397609,34 +397905,34 @@
       "sha256": "9df6c72eb730eb3ccfbbed6cd60cf49cc4d0dd493cf34012d2099170e8adca7d"
     },
     {
-      "bytes": 48471,
+      "bytes": 52467,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "5ba69576982cc95b4ff822c8a6742698e72032e0",
+      "gitOid": "a5b5ebe14ef7c3ce0dd42746b8c9709b7249a863",
       "id": "src/cli/validate-reasons.test.ts",
       "kind": "source",
-      "literalCount": 623,
-      "literalSha256": "3b1c869d81b71eadc6a6530b2a2aebd9e444cbab2163bf3d723d649501e03db6",
+      "literalCount": 678,
+      "literalSha256": "05bfbc4cd76896f5c47ddacf408cf4f59abba4612531f7331f420a04c7864ae3",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/validate-reasons.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "dab2ad7397f85a8b341f4f3317a63f512bbd39fce3b577c017369c155f9987a9"
+      "sha256": "0b40e1f895a8f34181ea000cc883804faa3282d88589bf75a543a6b188169389"
     },
     {
-      "bytes": 30712,
+      "bytes": 31263,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "26526e8545ea646c32dc7fdd13234089f459653d",
+      "gitOid": "c69ab6aaff9ffe96d3d2d1248ef5612e6b8de6b2",
       "id": "src/cli/validate-reasons.ts",
       "kind": "source",
-      "literalCount": 227,
-      "literalSha256": "85c66081876fd7d739f5d5dd9d5e6a44921e045bef00343ff2f3192df5655dbd",
+      "literalCount": 228,
+      "literalSha256": "1493f7daf88c28145e80129a9ffffa67673624ae6ca0456579f63ce300434ad1",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/validate-reasons.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "aa810ab7490623cbd8b2f4e3f16c4c365423cc1e8253d2fffda07987847a725e"
+      "sha256": "d068c78a0307e4338098f205566622456a0e658b30bd329acd5148ef57726c8c"
     },
     {
       "bytes": 2611,
@@ -409114,79 +409410,79 @@
       "sha256": "e9b40e558c42231e6dad7ff6b6c19187905053d79f4a4c06ad11b39ced943b86"
     },
     {
-      "bytes": 13758,
+      "bytes": 15031,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "457ae934f84ce110347c41d97617d2fd30736404",
+      "gitOid": "e028f96281e5776af5b6accb9c45cde69bc252e4",
       "id": "src/guard-mutation-baseline.test.ts",
       "kind": "source",
-      "literalCount": 179,
-      "literalSha256": "4ff1ce9a687848d3b7b38674c98d68251781b072566b3703abce681c71301970",
+      "literalCount": 192,
+      "literalSha256": "80c9dd182c1e09b115d571f490a3e511db9499de218cb94a097ac3eace56e51d",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-mutation-baseline.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "bb7ff18b65aef4b96958174753dbb078c9326dbae600de3edcccec4863c667f4"
+      "sha256": "7eba07572b9eb36cebe93be62cb07d7f039fa3cf1e4024963f9a03cef329d67a"
     },
     {
-      "bytes": 27151,
+      "bytes": 28096,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "d90e82a9337da22795068d3a0ec2b7119841b656",
+      "gitOid": "82bbc2e0bb873d15c10243e77efc5f29baf9f91d",
       "id": "src/guard-mutation-baseline.ts",
       "kind": "source",
-      "literalCount": 229,
-      "literalSha256": "090f38fc1a2e68c481882e7213d7c54531778440b86eb7ccc8e807cf5f29dc76",
+      "literalCount": 236,
+      "literalSha256": "ea7504ecd83ed8fded86d6768fae53aec4a134d688ce1b2ff6a42927322fda09",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-mutation-baseline.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9ba5eb203ed969772e43d031879094f698824e23e814dc96fde98fb7c3bd1205"
+      "sha256": "0218d608c49ee6f6dca854218291dab189c7402382c77e1893b778480f89634c"
     },
     {
-      "bytes": 23515,
+      "bytes": 24439,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "5014beed685dbfe6b61e75fc7d56d13cf5aafb4b",
+      "gitOid": "69406cfa6d160632bdda93cbd8a1433acb17a963",
       "id": "src/guard-mutation-bundle.ts",
       "kind": "source",
-      "literalCount": 259,
-      "literalSha256": "0e6cb73244a1a57a977d25ba3569e6f6d35233100d1ee8d56295921b6b778516",
+      "literalCount": 263,
+      "literalSha256": "1f486c7a58a66ca3eb4775e38bc5ba4c1406863235eea95e69ecbb3b43804c61",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-mutation-bundle.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "51dba6614cbf50d9a40ec2a24b802b7cdbf085ccdb9217016698ff9e572e840f"
+      "sha256": "25ac79ee3daa996b5b309627d9edcdf6a6894cf9d9058facc21bb1ffb8f6ffe3"
     },
     {
-      "bytes": 9814,
+      "bytes": 13429,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "7c1f7c6b74d08dc6476fbdf1ace5df92ac41fd10",
+      "gitOid": "dd47bd957d8f09c29ffcf7f4b76169418366ac28",
       "id": "src/guard-mutation-census.test.ts",
       "kind": "source",
-      "literalCount": 105,
-      "literalSha256": "9917e491c0d7bc56e48899f719e5e3f5cbb60d40004394fa1882f2a76f66aea8",
+      "literalCount": 132,
+      "literalSha256": "796c3151dcbcc0b678b03f7c5868b6e55cd9a4ff5e407c3ac1ff4cd1ecd45abd",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-mutation-census.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "88e6266038cd822dafdf497f3f05bd66f92012af4679fc951e0540d328b4220f"
+      "sha256": "a387da81fc52eabd61ce67fd16740fd81c5776c2635260f93458e64dabf5e73a"
     },
     {
-      "bytes": 7482,
+      "bytes": 8256,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "94fe7230edffebad378b5838995cb8d7ee138042",
+      "gitOid": "37bab4bd2e9dc19ebf67e1d6750f69a8a5f402cc",
       "id": "src/guard-mutation-census.ts",
       "kind": "source",
-      "literalCount": 58,
-      "literalSha256": "150dc19244877da9384f76ffe8bee1b5da6caab11fbb65a9418b865cf56673ff",
+      "literalCount": 61,
+      "literalSha256": "a6f803bde947abcffbf3df45a8b52b5bfdb898daf45e54ff1e3e8c0410f98140",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-mutation-census.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "cb71a1821c26c3e715314d4b79258f97d948c89b826a22edee44277efcfd740c"
+      "sha256": "fc2344aefc5b83246c538f7ea98c63bf6dcdb4bad5482ff2a356e5ad7968db94"
     },
     {
       "bytes": 8000,
@@ -409232,6 +409528,21 @@
       "path": "src/guard-mutation-shards.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "c92d2dbe35b5cf7fb6a7372e38907af86c171aee03d13321d6fa45c9dee8473b"
+    },
+    {
+      "bytes": 1437,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "ae9a824ffe16d6578e3230b28af299c504903c88",
+      "id": "src/guard-shard-vitest.ts",
+      "kind": "source",
+      "literalCount": 3,
+      "literalSha256": "6f0f032f2393f95465659edb196a3d8d42589558841b4f57b182679bf085fb44",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/guard-shard-vitest.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "40e3b4ed1e705db3fdee4d025ccbd77bc6cf52ab1228be1d46154ed90486a1ef"
     },
     {
       "bytes": 41434,
@@ -412339,34 +412650,34 @@
       "sha256": "34dd4526ecc2a8ab450d373adbb3b7cfd26aa00777bb3f7c76568e0e5e74f554"
     },
     {
-      "bytes": 45057,
+      "bytes": 47024,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "4472e2b1ff735288549fa19935a826c3b0c54b24",
+      "gitOid": "043f0e3c36dedfd1b496e0db1da6275a71f684b7",
       "id": "src/recorded-reasons.test.ts",
       "kind": "source",
-      "literalCount": 596,
-      "literalSha256": "7c1ae65ea93d3d54f6e3d959afffe0ae967b19351e19fdf5364553645ad4249a",
+      "literalCount": 619,
+      "literalSha256": "2a99ac36cf8d3f20b3ec19702b46508e883df8d39bba59c658eebcf5d5b610fe",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/recorded-reasons.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "778660ed0c521da326dfea04e0159b71860de1e0e0d6c1fcb2301843e043e3a8"
+      "sha256": "c6e386fdbf4d2d2613a6ab474ba56e64d9e5ae55b8000e91781cf29b648a5a6d"
     },
     {
-      "bytes": 49535,
+      "bytes": 52814,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "36d42a8645903441cb9213877ab460932b47beb0",
+      "gitOid": "1c9e6011901b8fdf4a27d5d627ba035073790953",
       "id": "src/recorded-reasons.ts",
       "kind": "source",
-      "literalCount": 182,
-      "literalSha256": "7c07bfeee59882b3311207fb952b70ea60dfe48e2fcdb60eb9e315b3f36dccbb",
+      "literalCount": 210,
+      "literalSha256": "26d95ad9ae6ab52e040b66b8d6c911d4a12d3dcdbd9fcd8eb5e27eccf7d4cfda",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/recorded-reasons.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "d268c3689c7c9e69751a9e3e69f4c8de3b1efd40b3a0de19dc4c990779765941"
+      "sha256": "74e7fda7829e17ac6731611236d8edfe6b4e46b023e8c3d069bc605e6da3e007"
     },
     {
       "bytes": 2607,
@@ -418519,11 +418830,11 @@
       "sha256": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1"
     },
     {
-      "bytes": 557998,
+      "bytes": 559654,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "fba17254ce8adcaf4ee01bc0b60c6e1098d65175",
+      "gitOid": "f4bb60ed3a2e0a67d8e0812ea72bd661d0552db5",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -418531,7 +418842,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "87e8679cacbf4a2e6a12c49c0a1210b705babf5092b1804dc92cfb74550c1435"
+      "sha256": "c91a2052fa7238fa43bff16eb2f8e14e75b37410c2ac57b4cae8e71886ef2ed1"
     },
     {
       "bytes": 10289,
@@ -418714,19 +419025,19 @@
       "sha256": "4d5215852265f844e2622ab50d17853e4cec526e20c379b9d467157b5438a1a5"
     },
     {
-      "bytes": 50163,
+      "bytes": 51373,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "a8c90d3ee24276e15685305364119a664d7dac1b",
+      "gitOid": "18c055c5a720857c690b08443c9afbf76d15fd74",
       "id": "src/source-inventory.test.ts",
       "kind": "source",
-      "literalCount": 941,
-      "literalSha256": "e4a6fd81fe24db72329294fcd6908dcab064104090c8abb7a5021e2cce263721",
+      "literalCount": 946,
+      "literalSha256": "8941b8bc5023f181f1963a7b2748e7a754220241c23a2a753bdf4408be8ad261",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/source-inventory.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "291dcf29cddcb216e59c04692933dd23b4558aa2c5038b48d360203bbcc89e32"
+      "sha256": "ef785d76a91fcadb498f09caa1a6c357f71be400ceb7ca2b9ee496e60a904655"
     },
     {
       "bytes": 52175,
@@ -419464,34 +419775,34 @@
       "sha256": "4b24ae2d901c9628d413666d572e58761157856cf62284fe535d4268883335a9"
     },
     {
-      "bytes": 7469,
+      "bytes": 9203,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "cdc360547b1d1b2b90004a90cbe1c30aec135c7e",
+      "gitOid": "6335b8f6dd5b40cb0f26780641b0d0417045a995",
       "id": "src/vitest-event-loop-probe.test.ts",
       "kind": "source",
-      "literalCount": 94,
-      "literalSha256": "04ac5268a2b0b9e7c6c1e8d0b42e7a46a7c8acacf70b12af8395dbb7a1681632",
+      "literalCount": 103,
+      "literalSha256": "dafb821a64980d8c0cbf1bf3eb17f3d934c1e3a4311d05d77786ee4e6a682d0a",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/vitest-event-loop-probe.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "c4b16276c004e32b3a097981fc3846ea0af944befef670d2a2d69369e556f05c"
+      "sha256": "f450b3710f34d00f675347a498a282c7923fef8312afea01beacd00cc94aa860"
     },
     {
-      "bytes": 9359,
+      "bytes": 9620,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "1f2f686e87b7920385a736c6021559683ab7afcb",
+      "gitOid": "e08684ea5526cc1d16fe1455702b2f5d436bb8b9",
       "id": "src/vitest-event-loop-probe.ts",
       "kind": "source",
-      "literalCount": 26,
-      "literalSha256": "6f1d8ff200f3136b1e985bffb34562fe7c3afb16c4b28f33861ab2eedf8ec4b3",
+      "literalCount": 27,
+      "literalSha256": "05ce7e2380f31e9f196033c629386011a4e10895e1b8176ee569913567136ee0",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/vitest-event-loop-probe.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "87cc1c2d568f9ccf18a2c2fa3178be2f2669e2ce1ed3dc269652e8d3f2f8d1e6"
+      "sha256": "e81517b3984a310c1771c82543e4051eb4ee1665f6800de11c024ef044e8fb99"
     },
     {
       "bytes": 4168,
@@ -419507,6 +419818,21 @@
       "path": "src/vitest-infrastructure-errors.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "3ced3d11e300f364952600578354490ab4b909db3f77eb102385baa8ca11e844"
+    },
+    {
+      "bytes": 1484,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "78fdc4c595b9b151882da34e99f9ba520dc70877",
+      "id": "src/vitest-test-boundary-yield.test.ts",
+      "kind": "source",
+      "literalCount": 14,
+      "literalSha256": "bb080de0ddf9c1a7dde8f6a1bc46139ad9a3d7e569e8a530378d32626f571fc3",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/vitest-test-boundary-yield.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "fcc70d7b245f5afb6ade975a70a68bf0cda772fd7887d96517ce34117a0a1727"
     },
     {
       "bytes": 11269,
@@ -419614,11 +419940,11 @@
       "sha256": "41f853fadf0be5d26849a7e718ee8863063d6a91ff09ef5baf656d7b3dc3eb53"
     },
     {
-      "bytes": 2274,
+      "bytes": 3048,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "35bf2a343409de42fc2ab0bab2f2dc59c3b9188b",
+      "gitOid": "799b00ad590f6a9f1268e420030a9ad10cf527aa",
       "id": "stryker.guards.config.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -419626,7 +419952,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "stryker.guards.config.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "5233b42f5c54d2654952320a4266c18e79b951ca4366b3737e43b7f23725626d"
+      "sha256": "98ecdb8b314de7a2351d435f469416d5b823d84ece7759b545c815cccd565647"
     },
     {
       "bytes": 11190,
@@ -432589,19 +432915,34 @@
       "sha256": "c5260b2b1487631561903a84c20dced0f381646755f0cd13af4e32e5fa3b65aa"
     },
     {
-      "bytes": 13947,
+      "bytes": 14194,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "7259386910fe2fd30c28fe07fda319ec43b88ede",
+      "gitOid": "a6a5b82c98d535e148e4e8ba3e4bb2e011b1a245",
       "id": "vitest.config.ts",
       "kind": "source",
-      "literalCount": 23,
-      "literalSha256": "b5fbffabcfaf7b7a19a12fd1c28d261359efd2fd50bbad274e72586c97d3a0f8",
+      "literalCount": 24,
+      "literalSha256": "8b2f892705cc8bef7e15fe6b5c0032f7386dfd2b0fe1437ba189b29d171ed921",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "vitest.config.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e7886ac7d55fffbf3856c1cad09fbf62fcb3418eb53623ed207463d09fb72c77"
+      "sha256": "7c3a22f9dd0bb44a701480f867930aef034ce4f32c70ceb3bee7c4fe4578e60a"
+    },
+    {
+      "bytes": 576,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "4d8dba977b16eafb05a541dd12cd92d5603affb4",
+      "id": "vitest.guards.config.ts",
+      "kind": "source",
+      "literalCount": 3,
+      "literalSha256": "48ef0dc70725d1b3082531adc1f21bf256074731ba615337a8963486a1f98b5a",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "vitest.guards.config.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "a9e83f4d77cbb1352bce878111330f0b1ebef8785683bcd9efb212d86af4ca04"
     },
     {
       "bytes": 4459,
@@ -432617,6 +432958,21 @@
       "path": "vitest.infrastructure-errors.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "eb00b88aacc0edd912c7952e1e516031d864c398f8b512dd5c49db7581117907"
+    },
+    {
+      "bytes": 1981,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "7abf4c5e97b764c1c7e8e745de127541d40d753c",
+      "id": "vitest.test-boundary-yield.ts",
+      "kind": "source",
+      "literalCount": 1,
+      "literalSha256": "48104fb805865e2e31433af6d4a76ea528bc819bcb6616402bbf5b9925245f22",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "vitest.test-boundary-yield.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
     }
   ]
 }

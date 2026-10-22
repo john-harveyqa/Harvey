@@ -14,7 +14,13 @@
     "The shard manifest retains this exact base configuration and every derived effective configuration.",
     "Historical baseline receipts keep their original configuration digests; a new run never rewrites them.",
     "disableTypeChecks is false (#1236): its default writes `// @ts-nocheck` atop every src/**/*.ts in place, so a guard that",
-    "reads repository files as data (recorded-reasons' source walk) saw every line shifted by one. Vitest never type-checks."
+    "reads repository files as data (recorded-reasons' source walk) saw every line shifted by one. Vitest never type-checks.",
+    "vitest.configFile is vitest.guards.config.ts (#1403, operator ruling 2026-10-17): the committed Vitest config minus the",
+    "tests src/guard-shard-vitest.ts lists, because an instrumented tree is not the committed tree. The shard manifest records",
+    "that list and the census prints it: those tests' kills are not in the guard scores.",
+    "dryRunTimeoutMinutes is 20, not Stryker's default 5 (#1403): MEASURED 2026-10-21 at Stryker concurrency 4, the census-free",
+    "initial run of src/scan/calibration.ts took 241 s at load 12-19 and timed out at 300 s at load 17-30 (scored-gates.ts: 178 s",
+    "and 300 s). A shard runs at half that concurrency beside a sibling. The 30-minute shard deadline still bounds every run."
   ],
   "inPlace": true,
   "disableTypeChecks": false,
@@ -38,9 +44,10 @@
     "src/calibration-verdict.ts"
   ],
   "vitest": {
-    "configFile": "vitest.config.ts"
+    "configFile": "vitest.guards.config.ts"
   },
   "timeoutMS": 60000,
+  "dryRunTimeoutMinutes": 20,
   "concurrency": 4,
   "thresholds": {
     "high": 100,

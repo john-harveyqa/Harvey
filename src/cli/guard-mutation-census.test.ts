@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { guardMutationDigest, guardMutationReviewRequirements, normalizeGuardMutationCensus, type GuardMutationBaseline, type GuardMutationReceipt } from "../guard-mutation-baseline.js";
 import type { StrykerMutant } from "../mutation-scan.js";
 import { GUARD_SET } from "../guard-mutation-census.js";
+import { GUARD_SHARD_EXCLUDED_TESTS } from "../guard-shard-vitest.js";
 import { writeGuardJson, type GuardShardManifest, type GuardShardTerminal } from "../guard-mutation-bundle.js";
 import { readEntriesSafe } from "../fs-walk.js";
 
@@ -317,10 +318,14 @@ describe("guard mutation fresh-run production orchestration (#1890)", () => {
     const p = freshProject(); const result = await run([], process.env, p.cli, p.dir);
     expect(result.status, result.output).toBe(0); expect(result.output).toContain("GUARD BASELINE PASS");
     const match = /GUARD BUNDLE (.+)/.exec(result.output)!;
-    const manifest = JSON.parse(readFileSync(join(match[1]!, "manifest.json"), "utf8")) as { shards: { guard: string; kind: string }[] };
+    const manifest = JSON.parse(readFileSync(join(match[1]!, "manifest.json"), "utf8")) as { shards: { guard: string; kind: string }[]; excludedTests: unknown };
     expect(manifest.shards.map((shard) => shard.guard).sort()).toEqual([...GUARD_SET].sort());
     expect(manifest.shards.filter((shard) => shard.kind === "exclusion").map((shard) => shard.guard)).toEqual(["src/recorded-reasons.ts"]);
+    // #1403: the shard manifest, the capture receipt and the printed census all carry the exclusion.
+    expect(manifest.excludedTests).toEqual(GUARD_SHARD_EXCLUDED_TESTS);
+    expect(result.output).toContain("MEASURED WITHOUT 1 TEST FILE(S) — their kills are not in these scores (#1403):\n  src/environment-dependency-census.test.ts: ");
     const capture = JSON.parse(readFileSync(join(p.dir, "reports/guard-mutation/mutation.receipt.json"), "utf8")) as GuardMutationReceipt;
+    expect(capture.excludedTests).toEqual(GUARD_SHARD_EXCLUDED_TESTS);
     expect(capture.reportSha256).toBe(guardMutationDigest(readFileSync(p.reportPath)));
     expect(capture.exclusionChecks[0]).toMatchObject({ outcome: "blocked", exitCode: 1 });
     expect(capture.toolchain.node).toBe(process.version);

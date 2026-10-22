@@ -4,6 +4,7 @@ import { dirname, join, posix } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { GUARD_SET, guardSetIsFullyAccounted } from "./guard-mutation-census.js";
+import { GUARD_SHARD_EXCLUDED_TESTS, GUARD_SHARD_VITEST_CONFIG } from "./guard-shard-vitest.js";
 import { guardMutationDigest, normalizeGuardMutationCensus, type GuardMutationReceipt, type NormalizedGuardCensus } from "./guard-mutation-baseline.js";
 import type { GuardCommandResult } from "./guard-mutation-process.js";
 
@@ -35,6 +36,8 @@ export interface GuardShardManifest {
   configSha256: string;
   launcherSha256: string;
   bounds: GuardShardBounds;
+  /** #1403: tests every shard runs without, with the reason a reader of the scores needs. */
+  excludedTests: { path: string; reason: string }[];
   shards: GuardShard[];
 }
 export interface GuardShardTerminal {
@@ -101,7 +104,7 @@ export function guardShardBounds(value: unknown): GuardShardBounds {
 
 /** The manifest owns the live declared population, including a separate current falsifier for
  * each omitted guard. A configuration's omitted entries never become missing shard identities. */
-export function buildGuardShardManifest(configValue: unknown, identity: Omit<GuardShardManifest, "schemaVersion" | "shards">): GuardShardManifest {
+export function buildGuardShardManifest(configValue: unknown, identity: Omit<GuardShardManifest, "schemaVersion" | "shards" | "excludedTests">): GuardShardManifest {
   const config = object(configValue, "guard config");
   const mutate = config.mutate;
   assert(Array.isArray(mutate) && mutate.every((file) => typeof file === "string" && (GUARD_SET as readonly string[]).includes(file)), "config.mutate must enumerate declared guard paths");
@@ -114,10 +117,14 @@ export function buildGuardShardManifest(configValue: unknown, identity: Omit<Gua
   // #1236: Stryker's default disableTypeChecks writes a header into every unmutated source in place,
   // shifting the lines any source-walking guard reads.
   assert(config.disableTypeChecks === false, "guard shards must not let Stryker rewrite unmutated sources (disableTypeChecks: false)");
-  const supported = ["$schema", "_comment", "inPlace", "packageManager", "testRunner", "reporters", "jsonReporter", "coverageAnalysis", "mutate", "vitest", "timeoutMS", "concurrency", "thresholds", "plugins", "dryRunOnly", "incremental", "disableTypeChecks"];
+  const supported = ["$schema", "_comment", "inPlace", "packageManager", "testRunner", "reporters", "jsonReporter", "coverageAnalysis", "mutate", "vitest", "timeoutMS", "dryRunTimeoutMinutes", "concurrency", "thresholds", "plugins", "dryRunOnly", "incremental", "disableTypeChecks"];
+  // #1403: the initial run's own budget may not outlast the shard deadline that bounds the whole shard.
+  if (config.dryRunTimeoutMinutes !== undefined) finite(config.dryRunTimeoutMinutes, "Stryker dry-run timeout (minutes)", 1, DEFAULT_GUARD_SHARD_BOUNDS.shardTimeoutMs / 60_000);
   assert(Object.keys(config).every((key) => supported.includes(key)), "guard config contains an unaudited execution/output option");
   assert(Array.isArray(config.reporters) && config.reporters.includes("json") && config.reporters.every((reporter) => ["json", "clear-text", "progress"].includes(String(reporter))), "guard shards require only local JSON/text reporters");
-  same(config.vitest, { configFile: "vitest.config.ts" }, "guard shards require the committed Vitest configuration");
+  // #1403: the excluded tests are recorded below from the same list the named config applies, so a
+  // shard run under any other Vitest file would carry an exclusion record that is not true of it.
+  same(config.vitest, { configFile: GUARD_SHARD_VITEST_CONFIG }, `guard shards require ${GUARD_SHARD_VITEST_CONFIG}, whose test exclusions the manifest records`);
   same(config.plugins, ["@stryker-mutator/vitest-runner"], "guard shard plugins must match the captured toolchain");
   const bounds = guardShardBounds(identity.bounds);
   const shards = [...GUARD_SET].sort().map((guard, index): GuardShard => {
@@ -129,7 +136,7 @@ export function buildGuardShardManifest(configValue: unknown, identity: Omit<Gua
     shard.configSha256 = guardMutationDigest(guardJsonBytes(guardShardConfig(config, shard, bounds)));
     return shard;
   });
-  return { schemaVersion: 1, ...identity, bounds, shards };
+  return { schemaVersion: 1, ...identity, bounds, excludedTests: GUARD_SHARD_EXCLUDED_TESTS.map((test) => ({ ...test })), shards };
 }
 
 export function guardShardConfig(config: Record<string, unknown>, shard: GuardShard, bounds: GuardShardBounds): Record<string, unknown> {
@@ -303,7 +310,7 @@ export async function readGuardMutationBundle(bundleDir: string): Promise<{ mani
   const receipt: GuardMutationReceipt = {
     schemaVersion: 1, startedAt: manifest.createdAt, finishedAt: seal.finishedAt, sourceCommit: manifest.sourceCommit,
     reportSha256: guardMutationDigest(reportBytes), configSha256: manifest.configSha256, sourceSha256: manifest.sourceSha256,
-    toolchain: manifest.toolchain, exclusionChecks,
+    toolchain: manifest.toolchain, exclusionChecks, excludedTests: manifest.excludedTests,
   };
   const census = normalizeGuardMutationCensus(report, receipt, guardMutationDigest(reportBytes));
   assert(census.guards.every((guard) => guard.state !== "missing"), "aggregate lost a declared guard");

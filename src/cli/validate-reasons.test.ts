@@ -5,7 +5,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -148,13 +148,16 @@ else {
   process.exit(result.status === null ? 127 : result.status);
 }
 `;
+  const BOUND_PROGRAM = ':; eval "$HARVEY_FALSIFIER_FIXTURE_PROGRAM"';
   interface ShellReceipt { argv: string[]; program?: string; pid: number; status?: number; stdout?: string; stderr?: string }
   interface NativeTimeoutReceipt { requestedTimeout: number; pid: number; status: number | null; signal: string | null; error?: string }
   async function falsifier(program: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<ChildResult & { receipt?: ShellReceipt; nativeTimeout?: NativeTimeoutReceipt }> {
     const dir = plant({ "reason.md": [
       "REASON: a controlled fixture still describes a blocker",
       "KIND: empirical", "PROVENANCE: MEASURED 2026-08-26",
-      "FALSIFIER: :; <fixture-program>", "FALSIFIER-TIER: lighthouse",
+      // #1260: a bound value is one literal word, so the fixture opts into running it as a program
+      // with an explicit `eval` instead of relying on raw splicing into the program text.
+      "FALSIFIER: :; eval <fixture-program>", "FALSIFIER-TIER: lighthouse",
     ].join("\n") });
     const bin = plant({ sh: SHELL_FIXTURE });
     chmodSync(join(bin, "sh"), 0o755);
@@ -192,7 +195,7 @@ cp.spawnSync=function(bin,args,options){
     const result = await falsifier(program);
     expect(result.code).toBe(1);
     expect(result.out).toContain("STALE");
-    expect(result.receipt?.program).toBe(`:; ${program}`);
+    expect(result.receipt?.program).toBe(BOUND_PROGRAM);
     expect(result.receipt?.stdout).toContain(canary);
     expect(JSON.stringify(result.receipt?.argv)).not.toContain(canary);
   });
@@ -202,7 +205,7 @@ cp.spawnSync=function(bin,args,options){
     const result = await falsifier(program);
     expect(result.code).toBe(1);
     expect(result.out).toContain("STALE");
-    expect(result.receipt?.program).toBe(`:; ${program}`);
+    expect(result.receipt?.program).toBe(BOUND_PROGRAM);
     expect(result.receipt?.stdout).toBe("literal 'quotes' \"$dollar\" `not-run` \\backslash\nline two\npositional:0\n");
     expect(result.receipt?.stderr).toBe("");
   });
@@ -311,6 +314,70 @@ describe("validate-reasons CLI", () => {
     expect(bound.code).toBe(1);
     expect(bound.out).toContain("STALE");
     expect(bound.out).toContain("true /dev/null");
+  });
+
+  // #1260 — a bound path is literal data. Raw splicing made `test -f <path>` on a path with spaces a
+  // shell error (`test: too many arguments`, exit 2), which the exit contract reads as "holds": the
+  // predicate never ran on the path, and the gate reported the blocker standing.
+  describe("binds a path containing spaces as one literal word (#1260)", () => {
+    const boundReason = (falsifier: string) => [
+      "// REASON: a live-only file predicate against an operator-supplied path (planted)",
+      "// KIND: empirical",
+      "// PROVENANCE: MEASURED 2026-10-21",
+      `// FALSIFIER: ${falsifier}`,
+      "// FALSIFIER-TIER: lighthouse",
+    ].join("\n");
+    const spaced = (): { root: string; present: string; absent: string } => {
+      const root = plant({});
+      mkdirSync(join(root, "dir with spaces"));
+      const present = join(root, "dir with spaces", "present $HOME file");
+      writeFileSync(present, "");
+      return { root, present, absent: join(root, "dir with spaces", "absent file") };
+    };
+    const shown = (path: string) => `'${path}'`;
+
+    it("runs the file predicate on the exact path and reports STALE when it succeeds", async () => {
+      const { root, present } = spaced();
+      const dir = plant({ "bound.ts": boundReason("test -f <bound-path>") });
+      const { code, out } = await gate(dir, ["--revalidate", "--tier", "lighthouse"], { HARVEY_FALSIFIER_BOUND_PATH: present });
+      rmSync(root, { recursive: true, force: true });
+      expect(code).toBe(1);
+      expect(out).toMatch(/✗ STALE {2}\S*bound\.ts:1\n/);
+      expect(out).toContain(`FALSIFIED: \`test -f ${shown(present)}\` now exits 0`);
+      expect(out).not.toContain("too many arguments");
+    });
+
+    it("reports holds, with its command and exit status, when the bound file is genuinely missing", async () => {
+      const { root, absent } = spaced();
+      const dir = plant({ "bound.ts": boundReason("test -f <bound-path>") });
+      const { code, out } = await gate(dir, ["--revalidate", "--tier", "lighthouse"], { HARVEY_FALSIFIER_BOUND_PATH: absent });
+      rmSync(root, { recursive: true, force: true });
+      expect(code).toBe(0);
+      expect(out).toMatch(/\n {2}holds {2}\S*bound\.ts:1 — /);
+      expect(out).toContain(`bound.ts:1 — \`test -f ${shown(absent)}\` exits 1 — reason still holds`);
+      expect(out).not.toContain("STALE");
+    });
+
+    it("reports a lookup that cannot execute as UNVERIFIABLE via the documented 127", async () => {
+      const { root, present } = spaced();
+      const dir = plant({ "bound.ts": boundReason("harvey-no-such-predicate-1260 <bound-path>") });
+      const { code, out } = await gate(dir, ["--revalidate", "--tier", "lighthouse"], { HARVEY_FALSIFIER_BOUND_PATH: present });
+      rmSync(root, { recursive: true, force: true });
+      expect(code).toBe(1);
+      expect(out).toMatch(/✗ UNVERIFIABLE {2}\S*bound\.ts:1\n/);
+      expect(out).toContain(`falsifier could not be run (command not found): \`harvey-no-such-predicate-1260 ${shown(present)}\``);
+    });
+
+    it("refuses an author-quoted placeholder structurally and never runs it", async () => {
+      const { root, present } = spaced();
+      const dir = plant({ "bound.ts": boundReason('test -f "<bound-path>"') });
+      const { code, out } = await gate(dir, ["--revalidate", "--tier", "lighthouse"], { HARVEY_FALSIFIER_BOUND_PATH: present });
+      rmSync(root, { recursive: true, force: true });
+      expect(code).toBe(1);
+      expect(errors(out).join("\n")).toContain("placeholder(s) <bound-path> stand inside quotes (#1260)");
+      expect(out).toContain("falsifier quotes placeholder(s) <bound-path> itself");
+      expect(out).not.toContain("STALE");
+    });
   });
 
   it("fails structurally — with no command run — on an empirical reason carrying no falsifier", async () => {
