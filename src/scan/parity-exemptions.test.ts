@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { describeCadence, loadGateInputs } from "../scored-gates.js";
+import { describeCadence, loadGateInputs, type ForgeVenues } from "../scored-gates.js";
 import { CORPUS, parityExemptionReasons, parityVerdict, validateParityExemptions, type CadenceVenues, type ParityExemption, type SubstituteGate } from "./calibration.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -114,9 +114,17 @@ describe("#1454 a parity exemption is held to the recorded-reasons registry", ()
 // works in both directions and is invoked by no workflow and no script, so an exemption could cite
 // a gate nothing ever runs while the census printed EXEMPT.
 describe("#1483 a substitute gate declares a cadence, and the cadence is checked", () => {
+  const FORGE: ForgeVenues = {
+    migration: {
+      ".github/workflows/ci.yml": { status: "translated", replacementJobs: ["x:job"] },
+      ".github/workflows/x.yml": { status: "translated", replacementJobs: ["x:job"] },
+    },
+    jobs: { "x:job": { automatic: true } },
+  };
   const VENUES: CadenceVenues = {
     scripts: { verify: "pnpm typecheck && pnpm test", test: "vitest run" },
     workflows: { ".github/workflows/ci.yml": "run: pnpm exec tsx src/cli/corpus-drift.ts" },
+    forge: FORGE,
   };
   const withGate = (gate: SubstituteGate): ParityExemption => modify({ substituteGates: [gate] });
   const cadenceErrorsFor = (gate: SubstituteGate): string =>
@@ -141,15 +149,25 @@ describe("#1483 a substitute gate declares a cadence, and the cadence is checked
       file: ".github/workflows/ci.yml",
       job: "heavy-cli planned M2-coverage slot",
       when: "mapped/shared-runtime PRs that launch heavy-cli + merge queue/main/daily schedule",
+      gitlabJob: "heavy:calibration-and-recall",
     });
     expect(describeCadence(pentest.cadence)).not.toContain("NO CADENCE");
+  });
+
+  // #1420 — the workflow text still invoking the CLI is not enough once its forge stopped running it.
+  it("CONTROL — a live `run:` step in a workflow the active forge no longer runs is refused", () => {
+    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
+    const lines = ["jobs:", "  x:", "    steps:", "      - run: pnpm exec tsx src/cli/pentest.ts --mode=coverage"];
+    const dead: ForgeVenues = { ...FORGE, migration: { ...FORGE.migration, ".github/workflows/x.yml": { status: "blocked", replacementJobs: [] } } };
+    const errors = (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".github/workflows/x.yml": lines.join("\n") }, forge: dead })[0]?.errors ?? []).join(" ");
+    expect(errors).toMatch(/cannot execute on the active forge: ci\/gitlab\/migration-map\.json records it blocked with 0 replacement job/);
   });
 
   it("CONTROL — a gate declaring a workflow cadence that workflow no longer invokes is refused", () => {
     const errors = cadenceErrorsFor({
       what: "the #483 baselines in src/scan/external-corpus.ts",
       invokes: "src/cli/dry-run.ts",
-      cadence: { kind: "workflow", file: ".github/workflows/ci.yml", job: "ci", when: "every PR" },
+      cadence: { kind: "workflow", file: ".github/workflows/ci.yml", job: "ci", when: "every PR", gitlabJob: "x:job" },
     });
     expect(errors).toMatch(/there invokes `src\/cli\/dry-run\.ts` — the cadence was removed, or never landed/);
   });
@@ -159,22 +177,22 @@ describe("#1483 a substitute gate declares a cadence, and the cadence is checked
   // an accident of wording (`dry-run.ts` happens not to appear in the fixture at all), so it proved
   // nothing about a workflow that DOES name the CLI in a dead position. These three do.
   it("CONTROL — a mention only a reader executes (comment, step name, paths: filter) is refused", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR" } as const;
+    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
     const cases = {
       comment: ["jobs:", "  x:", "    steps:", "      # M2 coverage gate — src/cli/pentest.ts --mode=coverage; disabled while the stack is flaky", "      - run: echo hi"],
       "step name": ["jobs:", "  x:", "    steps:", "      - name: M2 target-coverage gate (src/cli/pentest.ts)", "        run: echo hi"],
       "paths filter": ["on:", "  pull_request:", "    paths:", '      - "src/cli/pentest.ts"', "jobs:", "  x:", "    steps:", "      - run: echo hi"],
     };
     for (const [label, lines] of Object.entries(cases)) {
-      const errors = (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".github/workflows/x.yml": lines.join("\n") } })[0]?.errors ?? []).join(" ");
+      const errors = (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".github/workflows/x.yml": lines.join("\n") }, forge: FORGE })[0]?.errors ?? []).join(" ");
       expect(errors, label).toMatch(/there invokes `src\/cli\/pentest\.ts`/);
     }
   });
 
   it("CONTROL — the same file with a live `run:` step passes, so the check above is not always-on", () => {
-    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR" } as const;
+    const cadence = { kind: "workflow", file: ".github/workflows/x.yml", job: "x", when: "PR", gitlabJob: "x:job" } as const;
     const lines = ["jobs:", "  x:", "    steps:", "      # M2 coverage gate", "      - run: pnpm exec tsx src/cli/pentest.ts --mode=coverage"];
-    const errors = (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".github/workflows/x.yml": lines.join("\n") } })[0]?.errors ?? []).join(" ");
+    const errors = (validateParityExemptions([withGate({ what: "src/cli/pentest.ts --mode=coverage", invokes: "src/cli/pentest.ts", cadence })], inRepo, { scripts: {}, workflows: { ".github/workflows/x.yml": lines.join("\n") }, forge: FORGE })[0]?.errors ?? []).join(" ");
     expect(errors).toBe("");
   });
 
@@ -182,7 +200,7 @@ describe("#1483 a substitute gate declares a cadence, and the cadence is checked
     const errors = cadenceErrorsFor({
       what: "the #483 baselines in src/scan/external-corpus.ts",
       invokes: "src/cli/corpus-drift.ts",
-      cadence: { kind: "workflow", file: ".github/workflows/gone.yml", job: "gone", when: "never" },
+      cadence: { kind: "workflow", file: ".github/workflows/gone.yml", job: "gone", when: "never", gitlabJob: "x:job" },
     });
     expect(errors).toMatch(/which does not exist — the venue was renamed or deleted/);
   });

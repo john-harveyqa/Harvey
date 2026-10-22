@@ -10,6 +10,7 @@ const selectors = {
   "heavy:calibration-and-recall": "calibration-recall",
   "heavy:conservation": "conservation",
   "heavy:dry-run-drift": "dry-run-drift",
+  "heavy:prisma-cli-e2e": "prisma-cli-e2e",
   "manual:semantic-freshness": "semantic-freshness",
   "manual:osv-staleness": "osv-staleness",
   "manual:site-smoke": "site-smoke",
@@ -41,6 +42,12 @@ const extras = {
   },
   "heavy:conservation": { timeout: "30m" },
   "heavy:dry-run-drift": { timeout: "20m", artifacts: artifact("14 days", [".dry-run-regen/"]) },
+  // The only job with a service: the runner allowlists exactly this privileged dind-rootless image.
+  "heavy:prisma-cli-e2e": {
+    timeout: "20m", artifacts: artifact("14 days", [".vitest-prisma-cli.json"]),
+    services: [{ name: "docker:28.5.1-dind-rootless", alias: "docker" }],
+    variables: { ...globalVariables, DOCKER_HOST: "tcp://docker:2375", DOCKER_TLS_CERTDIR: "", HARVEY_DOCKER_PUBLISH_ADDRESS: "0.0.0.0" },
+  },
   "manual:osv-staleness": { artifacts: artifact("14 days", ["osv-staleness.log"]) },
   "dependency:renovate": { image: "renovate/renovate:44.88.0", before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
@@ -50,7 +57,7 @@ const extras = {
     manual_confirmation: "Deploy this exact default-branch commit to Harvey production?",
   },
 };
-const executionKeys = ["stage", "image", "tags", "interruptible", "before_script", "script", "after_script", "cache", "variables", "timeout", "parallel", "artifacts", "resource_group", "environment", "needs", "manual_confirmation"];
+const executionKeys = ["stage", "image", "tags", "interruptible", "before_script", "script", "after_script", "cache", "variables", "timeout", "parallel", "artifacts", "resource_group", "environment", "needs", "manual_confirmation", "services"];
 const rawJobKeys = new Set([...executionKeys, "extends", "inherit", "rules", "when", "allow_failure"]);
 const defaultKeys = new Set(["image", "tags", "interruptible", "before_script", "after_script", "cache", "artifacts"]);
 const globalKeys = new Set(["workflow", "stages", "variables", "default"]);

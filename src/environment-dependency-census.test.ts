@@ -253,6 +253,7 @@ describe("committed environment population and existing owner seams (#1906)", ()
       "ci/gitlab/bootstrap-runtime.sh",
       "ci/gitlab/deploy-production.sh",
       "ci/gitlab/expect-failure.sh",
+      "ci/gitlab/install-docker-cli.sh",
       "ci/gitlab/install-mechanical-binaries.sh",
       "ci/gitlab/install-vitals.sh",
       "ci/gitlab/macos-arm64-preflight.sh",
@@ -267,7 +268,8 @@ describe("committed environment population and existing owner seams (#1906)", ()
       "ci/gitlab/validate-migration.test.mjs",
     ]);
     expect(inventory.rows.filter((row) => row.venue === ".gitlab-ci.yml").map((row) => row.dependencyClass).sort()).toEqual([
-      "clock", "package-manager", "runtime", "shell", "tool", "unresolved",
+      // database: heavy:prisma-cli-e2e stands up Postgres inside its dind service (#1416).
+      "clock", "database", "package-manager", "runtime", "shell", "tool", "unresolved",
     ]);
   });
 });

@@ -48,6 +48,11 @@ const QUERY = `query($owner:String!,$name:String!,$states:[IssueState!],$after:S
   }
 }`;
 
+// REASON: this census reads the GitHub tracker jharvieux/Harvey by default, and that host no longer resolves — the account is suspended — so the census is a historical instrument: every run fails at its first page rather than reporting a count. Re-founding it on GitLab is a separate decision because the population changes (#1423)
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-10-21 — `curl -s -o /dev/null -w '%{http_code}' https://api.github.com/repos/jharvieux/Harvey` answered 404, and `gh` answers 403 for this account (#1423). The local GitHub archive holds 1377 recovered issues and no pull-request records, so no offline substitute exists for the closing-PR half.
+// FALSIFIER: command -v curl >/dev/null 2>&1 || exit 127; code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://api.github.com/repos/jharvieux/Harvey) || exit 127; case "$code" in 200) exit 0 ;; 404) exit 1 ;; *) exit 127 ;; esac
+// TOUCHES: src/cli/relay-census.ts src/cli/superseded-acceptance-census.ts
 const [owner = "jharvieux", name = "Harvey"] = (flag("--repo", "jharvieux/Harvey")).split("/");
 
 const nodes: RelayCensusNode[] = [];

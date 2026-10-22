@@ -241,6 +241,15 @@ interface FamilyComparison {
   timingExcluded: true;
 }
 
+/**
+ * The operator instruction printed with a drift failure. Built from the owning family contract so a
+ * new member reaches the instruction without a second edit: a partial commit fails the family guard.
+ */
+export function dryRunDriftRemediation(): string {
+  const members = DETERMINISTIC_DRY_RUN_FILES.map((member) => `dry-run/${member}`).join(", ");
+  return `Regenerate with \`pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run\` and commit the complete current artifact family (${members}); timing.json remains untracked.`;
+}
+
 /** Validate both families through the owning contract, then compare every owned deterministic member. */
 export function compareDryRunFamilies(committedDir: string, freshDir: string): FamilyComparison {
   const differences: string[] = [];

@@ -35,6 +35,11 @@ const exactScripts = new Map([
     'tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"',
     'tools/harvey-tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"',
   ]],
+  ["heavy:prisma-cli-e2e", [
+    "source ci/gitlab/install-docker-cli.sh",
+    'HARVEY_PRISMA_CLI_E2E=1 pnpm exec vitest run src/pentest/prisma-v7-cli.test.ts --reporter=default --reporter=json --outputFile.json="$CI_PROJECT_DIR/.vitest-prisma-cli.json"',
+    `jq -e '.numTotalTests > 0 and .numPassedTests == .numTotalTests' "$CI_PROJECT_DIR/.vitest-prisma-cli.json"`,
+  ]],
   ["manual:semantic-freshness", ["pnpm validate:semantic-freshness", "ci/gitlab/semantic-freshness-negative-control.sh"]],
   ["manual:osv-staleness", ["set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log"]],
   ["manual:site-smoke", ["pnpm site-smoke"]],

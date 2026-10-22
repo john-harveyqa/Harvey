@@ -465,6 +465,9 @@ describe("literal taxonomy source facts", () => {
       cpSync(join(repo, "src"), join(root, "src"), { recursive: true });
       cpSync(join(repo, "tools"), join(root, "tools"), { recursive: true });
       cpSync(join(repo, ".github", "workflows"), join(root, ".github", "workflows"), { recursive: true });
+      // Scored-gate venues resolve through the GitLab config and migration map (#1420).
+      cpSync(join(repo, "ci"), join(root, "ci"), { recursive: true });
+      cpSync(join(repo, ".gitlab-ci.yml"), join(root, ".gitlab-ci.yml"));
       for (const id of ["run-audit", ...SCORED_GATES.map(gate => gate.id)]) {
         rmSync(join(root, "src", "cli", id + ".ts"), { force: true });
       }
@@ -589,14 +592,14 @@ describe("effectiveness producer inventory (#1910)", () => {
   it("closes the production registries and preserves the current exact populations", async () => {
     const inventory = freshInventory();
     expect(await validateEffectivenessInventory(inventory)).toEqual([]);
-    // 75: GitLab #1373 added configuration:path-identity-coverage (M1-PATH-00).
+    // 76: GitLab #1373 added configuration:path-identity-coverage (M1-PATH-00); #1498/#1499 added the runtime interpreter version producer.
     expect(inventory.receipt).toMatchObject({
-      mechanicalDefinitions: 75,
+      mechanicalDefinitions: 76,
       localSemgrepFamilies: 10,
       localSemgrepRuleIds: 118,
       registrySemgrepPacks: 6,
     });
-    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(75);
+    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(76);
     expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:path-identity-coverage");
     expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
     expect(inventory.receipt.localSemgrepRules).toHaveLength(118);
@@ -1042,6 +1045,9 @@ describe("effectiveness producer inventory (#1910)", () => {
       manifest.scripts["boundary-worker"] = "node --import tsx src/cli/unobserved-boundary/new-worker.ts";
       writeFileSync(join(root, "package.json"), JSON.stringify(manifest));
       mkdirSync(join(root, ".github", "workflows"), { recursive: true });
+      // Scored-gate venues resolve through the GitLab config and migration map (#1420).
+      cpSync(join(REPO_ROOT, "ci"), join(root, "ci"), { recursive: true });
+      cpSync(join(REPO_ROOT, ".gitlab-ci.yml"), join(root, ".gitlab-ci.yml"));
       symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"), "dir");
       const absentDirectory = join(root, "src", "cli", "unobserved-boundary");
       mkdirSync(absentDirectory);

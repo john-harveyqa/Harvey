@@ -277,6 +277,36 @@ heavy:dry-run-drift:
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "dry-run-drift"'
 
+# The real pinned Prisma 6/7 CLIs against a real Postgres (#1267, #1416). The database runs inside the
+# rootless dind service, so the stand-up publishes on the service's address and connects to `docker`.
+# The jq line refuses a run in which any of the suite was skipped: an unset HARVEY_PRISMA_CLI_E2E
+# reads as all-skipped and would otherwise exit 0.
+heavy:prisma-cli-e2e:
+  extends: .manual-controlled-compute
+  stage: heavy
+  timeout: 20m
+  services:
+    - name: docker:28.5.1-dind-rootless
+      alias: docker
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+    HARVEY_DOCKER_PUBLISH_ADDRESS: "0.0.0.0"
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-docker-cli.sh
+      HARVEY_PRISMA_CLI_E2E=1 pnpm exec vitest run src/pentest/prisma-v7-cli.test.ts --reporter=default --reporter=json --outputFile.json="$CI_PROJECT_DIR/.vitest-prisma-cli.json"
+      jq -e '.numTotalTests > 0 and .numPassedTests == .numTotalTests' "$CI_PROJECT_DIR/.vitest-prisma-cli.json"
+      HARVEY_CI_SCRIPT
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - .vitest-prisma-cli.json
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "prisma-cli-e2e"'
+
 manual:semantic-freshness:
   extends: .manual-controlled-compute
   stage: campaign

@@ -120,7 +120,7 @@ if (!heavyRun) {
   console.warn(
     `⚠ ${HEAVY_CLI_TESTS.length} heavy child-process test files EXCLUDED from this run (#1120): ${HEAVY_CLI_TESTS.join(", ")}\n` +
       `  They block a vitest worker for 6-70s each and starve its RPC channel when run alongside the rest of the suite.\n` +
-      `  CI selects them by changed-path ownership on PRs and runs all on merge queue/main/schedule (.github/workflows/ci.yml, job \`heavy-cli\`).\n` +
+      `  On GitLab they run only in the manual heavy:cli job (HARVEY_RUN_JOB=heavy-cli), not on any automatic pipeline (#1456).\n` +
       `  Locally: HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run`,
   );
 }
