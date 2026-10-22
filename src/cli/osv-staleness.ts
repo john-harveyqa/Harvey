@@ -149,8 +149,35 @@ function affectedAtFix(claim: CuratedClaim, vuln: unknown): string | undefined {
   return undefined;
 }
 
+const REPO_ADVISORY = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/security\/advisories\/(GHSA-[\w-]+)$/;
+
+// #1499: a repository advisory reaches OSV only once GitHub reviews it into the global database.
+// Until then the repository advisory IS the primary record, so a claim transcribed from one is
+// checked there instead of being reported as "never existed" — and still fails if it no longer
+// lists the fixed version we hardcode.
+async function checkRepoAdvisory(claim: CuratedClaim & { repoAdvisory: string }): Promise<string | undefined> {
+  const match = REPO_ADVISORY.exec(claim.repoAdvisory);
+  if (!match || match[2] !== claim.advisory) return `${claim.advisory} 404s at OSV and its repoAdvisory ${claim.repoAdvisory} is not that advisory's GitHub repository URL`;
+  const res = await fetch(`https://api.github.com/repos/${match[1]}/security-advisories/${match[2]}`);
+  if (!res.ok) return `${claim.advisory} 404s at OSV and its repository advisory returned HTTP ${res.status}`;
+  const advisory: unknown = await res.json();
+  if (!record(advisory) || !Array.isArray(advisory.vulnerabilities)) return `${claim.advisory}: malformed repository advisory`;
+  if (advisory.withdrawn_at) return `${claim.advisory} was WITHDRAWN on its repository advisory at ${String(advisory.withdrawn_at)}`;
+  const patched = advisory.vulnerabilities.some((entry: unknown) => record(entry) && record(entry.package) &&
+    entry.package.ecosystem === "npm" && entry.package.name === claim.pkg && typeof entry.patched_versions === "string" &&
+    entry.patched_versions.split(",").map((value) => value.trim()).includes(claim.fixed));
+  return patched ? undefined : `${claim.advisory} (${claim.pkg}): not in OSV, and the repository advisory lists no patched version ${claim.fixed} for npm/${claim.pkg}`;
+}
+
+const viaRepoAdvisory = new Set<CuratedClaim>();
+
 async function checkClaim(claim: CuratedClaim): Promise<string | undefined> {
   const res = await fetch(`https://api.osv.dev/v1/vulns/${claim.advisory}`);
+  if (res.status === 404 && claim.repoAdvisory) {
+    const drift = await checkRepoAdvisory({ ...claim, repoAdvisory: claim.repoAdvisory });
+    if (!drift) viaRepoAdvisory.add(claim);
+    return drift;
+  }
   if (res.status === 404) return `${claim.advisory} 404s at OSV — withdrawn, rejected, or never existed`;
   if (!res.ok) return `${claim.advisory}: OSV returned HTTP ${res.status} — cannot verify`;
 
@@ -178,7 +205,7 @@ async function main(): Promise<void> {
   );
   const drifted = results.filter((result) => result.drift !== undefined);
   for (const { claim, drift } of results) {
-    console.log(`  ${drift ? "DRIFT" : "ok   "}  ${claim.note}`);
+    console.log(`  ${drift ? "DRIFT" : "ok   "}  ${claim.note}${viaRepoAdvisory.has(claim) ? " (repository advisory; OSV does not carry it yet)" : ""}`);
     if (drift) console.log(`         ${drift}`);
   }
   if (drifted.length > 0) {
@@ -187,6 +214,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   console.log(`\nAll ${CURATED_CLAIMS.length} curated claims still match OSV.`);
+  if (viaRepoAdvisory.size > 0) console.log(`${viaRepoAdvisory.size} of them were verified against their GitHub repository advisory because OSV does not carry the advisory yet.`);
 }
 
 main().catch((err: unknown) => {

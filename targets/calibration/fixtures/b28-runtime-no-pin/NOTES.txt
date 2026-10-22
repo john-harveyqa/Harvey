@@ -1,0 +1,3 @@
+INERT calibration fixture (GitLab #1498). A target root that pins no PHP or Node.js interpreter version
+anywhere. checkRuntimeVersions run over THIS directory must emit RUNTIME-VERSION-00 (not pinned, not
+checked), never silence. It is deliberately not a source file, so no other detector reads it.

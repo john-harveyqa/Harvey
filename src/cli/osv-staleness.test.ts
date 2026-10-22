@@ -32,6 +32,26 @@ describe("shipping OSV staleness checker (#2054)", () => {
     expect(result.code).toBe(0);
   });
 
+  // #1499: claims transcribed from a GitHub repository advisory that OSV has not ingested yet.
+  const repoClaims = CURATED_CLAIMS.filter((claim) => claim.repoAdvisory).length;
+
+  it("verifies an OSV-404 claim against the repository advisory it names", async () => {
+    expect(repoClaims).toBeGreaterThan(0);
+    const result = await runCli("osv_pending");
+    expect(result.output).toContain(`OFFLINE_FETCH_REQUESTS=${CURATED_CLAIMS.length + repoClaims}`);
+    expect(result.output).toContain(`All ${CURATED_CLAIMS.length} curated claims still match OSV.`);
+    expect(result.output).toContain(`${repoClaims} of them were verified against their GitHub repository advisory`);
+    expect(result.code).toBe(0);
+  });
+
+  it("fails an OSV-404 claim whose repository advisory no longer lists the hardcoded fix", async () => {
+    const result = await runCli("osv_pending_wrong_fix");
+    expect(result.output).toContain(`OFFLINE_FETCH_REQUESTS=${CURATED_CLAIMS.length + repoClaims}`);
+    expect(result.output).toContain("the repository advisory lists no patched version");
+    expect(result.output).toContain(`${repoClaims} of ${CURATED_CLAIMS.length} curated claims no longer match OSV.`);
+    expect(result.code).toBe(1);
+  });
+
   it.each([
     ["overlap_open", "remains affected"],
     ["explicit_version", "remains affected"],

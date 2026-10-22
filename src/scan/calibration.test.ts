@@ -383,7 +383,7 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
   const legacyDeps = { next: "12.3.5", react: "16.4.0", "react-dom": "16.4.0", minimist: "1.2.5", "flatmap-stream": "0.1.1" };
   writeFileSync(join(emptyDir, "package.json"), JSON.stringify({ dependencies: legacyDeps }));
   const supportedLabel = "fixtures/supported-app/package.json";
-  const supportedDeps = { next: "15.5.16", react: "18.3.1", "react-dom": "18.3.1", esbuild: "0.21.5" };
+  const supportedDeps = { next: "15.5.28", react: "18.3.1", "react-dom": "18.3.1", esbuild: "0.21.5" };
 
   const findings: Finding[] = [
     // legacy-app: EOL next, vulnerable react-dom, critical minimist, IOC flatmap-stream, no lockfile.
@@ -392,19 +392,19 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
     ...checkKnownIoc(Object.keys(legacyDeps), legacyLabel),
     ...checkLockfilePresence(emptyDir, "fixtures/legacy-app"),
     // supported-app: everything clean; a real lockfile means checkLockfilePresence stays silent.
-    ...checkNextVersionCVEs("15.5.16", supportedLabel),
+    ...checkNextVersionCVEs("15.5.28", supportedLabel),
     ...checkKnownDependencyCVEs(supportedDeps, supportedLabel),
     ...checkKnownIoc(Object.keys(supportedDeps), supportedLabel),
   ];
 
   const deferredIds = new Set([
     "P-NEXT-EOL", "N-NEXT-SUPPORTED", "P-REACT-DOM-CVE",
-    "P-DEP-CVE-CRITICAL", "P-MISSING-LOCKFILE", "P-KNOWN-IOC-PKG", "N-POSTINSTALL-KNOWN",
+    "P-DEP-CVE-CRITICAL", "P-MISSING-LOCKFILE", "P-KNOWN-IOC-PKG", "N-POSTINSTALL-KNOWN", "N-NEXT-OCT2026-15X-PATCHED",
   ]);
   const deferred = b2DepsEntries.filter((e) => deferredIds.has(e.id));
 
-  it("covers all seven #71-deferred classes", () => {
-    expect(deferred).toHaveLength(7);
+  it("covers all seven #71-deferred classes plus the #1499 patched-15.x negative", () => {
+    expect(deferred).toHaveLength(8);
   });
 
   it("catches every deferred positive at its declared tier and clears every deferred negative", () => {
@@ -484,7 +484,7 @@ describe("Batch B10 dependency-CVE corpus (secondary manifest fixtures → real 
   const csrfLabel = "fixtures/b10-nextauth-csrf/package.json";
   const csrfDeps = { "next-auth": "4.19.0" };
   const patchedLabel = "fixtures/b10-patched-deps/package.json";
-  const patchedDeps = { next: "16.2.5", "next-auth": "4.24.12", jsonwebtoken: "9.0.2", "follow-redirects": "1.15.6", axios: "1.8.2", undici: "5.28.3", cookie: "0.7.0", ws: "7.4.6", sharp: "0.32.6" };
+  const patchedDeps = { next: "16.4.1", "next-auth": "4.24.12", jsonwebtoken: "9.0.2", "follow-redirects": "1.15.6", axios: "1.8.2", undici: "5.28.3", cookie: "0.7.0", ws: "7.4.6", sharp: "0.32.6" };
 
   const findings: Finding[] = [
     ...checkNextVersionCVEs(vulnDeps.next, vulnLabel),
@@ -494,8 +494,8 @@ describe("Batch B10 dependency-CVE corpus (secondary manifest fixtures → real 
     ...checkKnownDependencyCVEs(patchedDeps, patchedLabel),
   ];
 
-  it("covers all ten B10 classes (10 positives) plus the patched negatives", () => {
-    expect(b10DepsEntries.filter((e) => e.kind === "positive")).toHaveLength(10);
+  it("covers all thirteen B10 classes (13 positives, three added by #1499) plus the patched negatives", () => {
+    expect(b10DepsEntries.filter((e) => e.kind === "positive")).toHaveLength(13);
   });
 
   it("catches every B10 positive at high and clears every B10 negative", () => {

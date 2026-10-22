@@ -10,6 +10,7 @@ import {
 } from "./mechanical-phase-cache.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
 import { checkUnadmittedTargetPaths } from "./path-identity-coverage.js";
+import { checkRuntimeVersions, runtimePinCandidates } from "./runtime-version.js";
 import { checkUnassessedSfcFiles } from "./sfc-coverage.js";
 import { encodedTargetPath } from "./target-path-identity.js";
 import {
@@ -72,6 +73,7 @@ const fixtureFor = (file: string): string | undefined => ({
   "src/scan/gha-permissions.ts": "src/scan/gha-permissions.test.ts",
   "src/scan/mechanical-architecture.ts": "src/scan/mechanical-architecture.test.ts",
   "src/scan/webext-manifest.ts": "src/scan/webext-manifest.test.ts",
+  "src/scan/runtime-version.ts": "src/scan/runtime-version.test.ts",
 } as Record<string, string>)[file];
 
 function definition(input: Pick<MechanicalEngineDefinition<ConfigurationInput>, "id" | "order" | "implementation" | "taxonomies" | "applicableFiles" | "invoke"> & Partial<MechanicalEngineDefinition<ConfigurationInput>>): MechanicalEngineDefinition<ConfigurationInput> {
@@ -129,6 +131,11 @@ export const CONFIGURATION_DETECTORS: readonly MechanicalEngineDefinition<Config
   definition({ id: "path-identity-coverage", order: 165, implementation: { file: "src/scan/path-identity-coverage.ts", exportName: "checkUnadmittedTargetPaths" }, taxonomies: ["Coverage — file path outside the target-relative identity contract not assessed"], applicableFiles: surface("regular files whose target-relative path the identity contract refuses", ({ context }) => context.unadmittedPaths), examinedUnitIdentities: (_input, selected) => selected.map((path) => ({ producer: "path-identity-coverage", kind: "encoded-target-path", identity: encodedTargetPath(configurationUnitPath(path)) })), invoke: ({ context }) => checkUnadmittedTargetPaths(context.unadmittedPaths) }),
   definition({ id: "infrastructure-scope", order: 170, implementation: { file: "src/scan/infra-scope.ts", exportName: "checkInfrastructureScope" }, taxonomies: ["Coverage — infrastructure/IaC out of scope"], applicableFiles: surface("Docker, Terraform, Kubernetes, Helm, and Compose files", ({ context }) => context.paths.filter((path) => /(^|\/)(Dockerfile|docker-compose[^/]*|.*\.(tf|tfvars)|Chart\.yaml|values\.ya?ml)$/.test(path) || /(^|\/)(k8s|kubernetes|helm)\//.test(path))), invoke: ({ scanDir }) => checkInfrastructureScope(scanDir) }),
   definition({ id: "workflow-permissions", order: 180, implementation: { file: "src/scan/gha-permissions.ts", exportName: "checkWorkflowPermissions" }, taxonomies: ["GitHub Actions workflow grants write-all token permissions", "GitHub Actions workflow declares no token permissions"], applicableFiles: surface("GitHub Actions workflow YAML files", ({ context }) => context.paths.filter((path) => /^\.github\/workflows\/.*\.ya?ml$/.test(path))), invoke: ({ scanDir }) => checkWorkflowPermissions(scanDir) }),
+  // #1498: a target with no pin file examines zero units, so the phase receipt says so; the
+  // producer still emits RUNTIME-VERSION-00, which carries that gap to the client report.
+  definition({ id: "runtime-interpreter-version", order: 190, implementation: { file: "src/scan/runtime-version.ts", exportName: "checkRuntimeVersions" }, additionalImplementations: [{ file: "src/scan/runtime-version.ts", exportName: "runtimePinCandidates" }], taxonomies: ["Known-vulnerable runtime interpreter", "EOL runtime interpreter", "Coverage — runtime interpreter version not assessed"],
+    applicableFiles: surface("files that can pin a PHP/Node.js interpreter version (composer.json, package.json, .php-version, .nvmrc, .node-version, .tool-versions, Dockerfiles) and other-runtime version files", ({ context }) => runtimePinCandidates(context.paths)),
+    invoke: ({ scanDir, context }) => checkRuntimeVersions(scanDir, context.paths) }),
 ]);
 
 export function runRegisteredConfigurationDetectors(input: Omit<ConfigurationInput, "orm">): { findings: Finding[]; records: MechanicalProducerRecord[] } {

@@ -21,12 +21,26 @@ let requests = 0;
 globalThis.fetch = async (url) => {
   requests++;
   const parsed = new globalThis.URL(url);
+  const pending = scenario === "osv_pending" || scenario === "osv_pending_wrong_fix";
+  const repo = /^\/repos\/[^/]+\/[^/]+\/security-advisories\/(GHSA-[\w-]+)$/.exec(parsed.pathname);
+  if (pending && parsed.origin === "https://api.github.com" && repo) {
+    // The repository-advisory fallback (#1499) is only reachable after an OSV 404 for a claim that
+    // names one; answer with the patched versions the claims hardcode (or omit them).
+    const repoClaims = (claimsByAdvisory.get(repo[1]) ?? []).filter((claim) => claim.repoAdvisory);
+    if (repoClaims.length === 0) throw new Error(`Unexpected repository advisory ${url}`);
+    const vulnerabilities = repoClaims.map((claim) => ({
+      package: { ecosystem: "npm", name: claim.pkg },
+      patched_versions: scenario === "osv_pending_wrong_fix" ? "0.0.1" : claim.fixed,
+    }));
+    return globalThis.Response.json({ ghsa_id: repo[1], vulnerabilities });
+  }
   if (parsed.origin !== "https://api.osv.dev" || !parsed.pathname.startsWith("/v1/vulns/")) {
     throw new Error(`Unexpected OSV request ${url}`);
   }
   const id = parsed.pathname.slice("/v1/vulns/".length);
   const claims = claimsByAdvisory.get(id);
   if (!claims) throw new Error(`Unexpected advisory ${id}`);
+  if (pending && claims.some((claim) => claim.repoAdvisory)) return new globalThis.Response("not found", { status: 404 });
   if (id === focus.advisory && scenario === "malformed_json") return new globalThis.Response("{", { status: 200 });
   const affected = [...new Set(claims.map((claim) => claim.pkg))].map((name) => ({
     package: { name, ecosystem: "npm" },

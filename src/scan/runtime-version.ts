@@ -1,0 +1,534 @@
+// GitLab #1498 (operator ruling 2026-10-22: option (b), PHP and Node.js from the start) — the
+// interpreter a target deploys on. OSV-Scanner reads lockfiles, and no lockfile records the PHP or
+// Node.js version, so an interpreter-level CVE (PHP2Shell, CVE-2026-109618/109619; the Node.js
+// October 2026 security release) was invisible on every target, and nothing said so.
+//
+// This check reads the runtime PINS a repo declares, reports each pin WITH the file it came from,
+// and compares it to a small, dated, curated table. It never claims what is deployed: an exact pin
+// "pins" a version; a range, a partial version or a floating image tag only "allows" one. A repo
+// with no readable PHP/Node.js pin gets an explicit not-assessed row, never silence.
+//
+// Which versions of a range are evaluated: the lowest version each alternative admits, plus — for
+// an alternative with an upper bound (^8.2.35, ~22.1, 20.x, >=22 <26) — the first version of every
+// table line the bound lets in, because a bounded constraint names those lines explicitly. An
+// unbounded `>=X` is judged on its floor alone: it states a minimum, and flagging every future line
+// it would admit would flag every open-ended constraint ever written.
+
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { statSafe } from "../fs-walk.js";
+import type { Finding, Severity } from "../findings.js";
+import { mechanicalFinding } from "./common.js";
+
+type Runtime = "php" | "node";
+type Version = readonly [number, number, number];
+
+// The date every row below was last read from its primary source. src/scan/runtime-version.test.ts
+// fails once it is more than MAX_AGE_DAYS old (the window and its measured basis live there).
+// Refreshing it means re-reading the primary sources below, not bumping the date.
+export const RUNTIME_TABLE_AS_OF = "2026-10-22";
+
+interface SupportedLine {
+  line: string;
+  floor: string;
+  ceiling: string;
+  fixed: string;
+  supportEnds: string;
+}
+
+interface EolSpan {
+  label: string;
+  floor: string;
+  ceiling: string;
+}
+
+interface RuntimeAdvisory {
+  id: string;
+  severity: string;
+  url: string;
+  lines: readonly string[];
+}
+
+interface RuntimeTable {
+  label: string;
+  // First version the table says nothing about (a line not yet released on RUNTIME_TABLE_AS_OF).
+  ceiling: string;
+  supported: readonly SupportedLine[];
+  eol: readonly EolSpan[];
+  advisories: readonly RuntimeAdvisory[];
+  release: string;
+  supportSource: string;
+  cveSeverity: Severity;
+  eolSeverity: Severity;
+  impact: string;
+  fixNote: string;
+}
+
+// Every row below was read from its primary source on 2026-10-22:
+//   PHP  — CVE records cveawg.mitre.org/api/cve/CVE-2026-109618 and -109619 (CNA: PHP Group, CVSS
+//          v4 9.2 CRITICAL, affected 8.2.* < 8.2.35, 8.3.* < 8.3.36, 8.4.* < 8.4.27, 8.5.* < 8.5.12);
+//          the php-src GitHub advisories each states as "< 8.2.35" with no lower bound; releases
+//          8.5.12/8.4.27/8.3.36/8.2.35 dated 21 Oct 2026 in php.net/releases; supported branches and
+//          security-support end dates from php.net/supported-versions.php (8.2–8.5 only).
+//   Node — nodejs.org/en/blog/vulnerability/october-2026-security-releases (fixed 22.23.4, 24.22.1,
+//          26.12.1; per-CVE affected lines and severities as listed there); release-line end dates
+//          from github.com/nodejs/Release schedule.json.
+const NODE_OCTOBER_2026 = "https://nodejs.org/en/blog/vulnerability/october-2026-security-releases";
+
+const TABLE: Record<Runtime, RuntimeTable> = {
+  php: {
+    label: "PHP",
+    ceiling: "8.6.0",
+    supported: [
+      { line: "8.2", floor: "8.2.0", ceiling: "8.3.0", fixed: "8.2.35", supportEnds: "2026-12-31" },
+      { line: "8.3", floor: "8.3.0", ceiling: "8.4.0", fixed: "8.3.36", supportEnds: "2027-12-31" },
+      { line: "8.4", floor: "8.4.0", ceiling: "8.5.0", fixed: "8.4.27", supportEnds: "2028-12-31" },
+      { line: "8.5", floor: "8.5.0", ceiling: "8.6.0", fixed: "8.5.12", supportEnds: "2029-12-31" },
+    ],
+    eol: [{ label: "PHP 8.1 and older", floor: "0.0.0", ceiling: "8.2.0" }],
+    advisories: [
+      { id: "CVE-2026-109618", severity: "critical, CVSS v4 9.2", url: "https://github.com/php/php-src/security/advisories/GHSA-w8hw-w9fx-j79w", lines: ["8.2", "8.3", "8.4", "8.5"] },
+      { id: "CVE-2026-109619", severity: "critical, CVSS v4 9.2", url: "https://github.com/php/php-src/security/advisories/GHSA-6wmf-4rv5-p3rp", lines: ["8.2", "8.3", "8.4", "8.5"] },
+    ],
+    release: "the PHP 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 security releases of 2026-10-21",
+    supportSource: "https://www.php.net/supported-versions.php",
+    cveSeverity: "Critical",
+    eolSeverity: "High",
+    impact: "Two unauthenticated remote-code-execution flaws in the PHP interpreter itself (\"PHP2Shell\"): CVE-2026-109618 corrupts request memory through out-of-memory handling, and CVE-2026-109619 reuses stale per-worker global state across requests. Both are rated critical (CVSS v4 9.2) by the PHP CNA, and no lockfile scan can see them.",
+    fixNote: "Rebuild and redeploy any image built from a floating tag (php:8.x) so it picks up the fixed release.",
+  },
+  node: {
+    label: "Node.js",
+    ceiling: "27.0.0",
+    supported: [
+      { line: "22", floor: "22.0.0", ceiling: "23.0.0", fixed: "22.23.4", supportEnds: "2027-04-30" },
+      { line: "24", floor: "24.0.0", ceiling: "25.0.0", fixed: "24.22.1", supportEnds: "2028-04-30" },
+      { line: "26", floor: "26.0.0", ceiling: "27.0.0", fixed: "26.12.1", supportEnds: "2029-04-30" },
+    ],
+    eol: [
+      { label: "Node.js 21 and older (18.x support ended 2025-04-30, 20.x on 2026-04-30)", floor: "0.0.0", ceiling: "22.0.0" },
+      { label: "Node.js 23.x (support ended 2025-06-01)", floor: "23.0.0", ceiling: "24.0.0" },
+      { label: "Node.js 25.x (support ended 2026-06-01)", floor: "25.0.0", ceiling: "26.0.0" },
+    ],
+    advisories: [
+      { id: "CVE-2026-111497", severity: "high", url: NODE_OCTOBER_2026, lines: ["22", "24", "26"] },
+      { id: "CVE-2026-105482", severity: "high", url: NODE_OCTOBER_2026, lines: ["22", "24", "26"] },
+      { id: "CVE-2026-105483", severity: "high", url: NODE_OCTOBER_2026, lines: ["24", "26"] },
+      { id: "CVE-2026-106069", severity: "high", url: NODE_OCTOBER_2026, lines: ["22", "24", "26"] },
+      { id: "CVE-2026-105481", severity: "medium", url: NODE_OCTOBER_2026, lines: ["22", "24", "26"] },
+      { id: "CVE-2026-106072", severity: "medium", url: NODE_OCTOBER_2026, lines: ["22", "24", "26"] },
+      { id: "CVE-2026-106074", severity: "medium", url: NODE_OCTOBER_2026, lines: ["22", "24", "26"] },
+      { id: "CVE-2026-106070", severity: "low", url: NODE_OCTOBER_2026, lines: ["26"] },
+      { id: "CVE-2026-106071", severity: "low", url: NODE_OCTOBER_2026, lines: ["26"] },
+      { id: "CVE-2026-106073", severity: "low", url: NODE_OCTOBER_2026, lines: ["22", "24", "26"] },
+    ],
+    release: "the Node.js 22.23.4 / 24.22.1 / 26.12.1 security releases of 2026-10-21",
+    supportSource: "https://github.com/nodejs/Release/blob/main/schedule.json",
+    cveSeverity: "High",
+    eolSeverity: "High",
+    impact: "The Node.js October 2026 security release fixes ten CVEs in the runtime itself; the highest are rated high, among them CVE-2026-111497 (a Brotli decoder out-of-bounds write that permits remote code execution) and two TLS certificate hostname-verification bypasses. The Node.js project states that end-of-life lines are always affected when a security release occurs.",
+    fixNote: "Rebuild any user-land startup snapshot or single-executable application after upgrading (CVE-2026-106074 caches entropy into them), and redeploy images built from a floating tag (node:2x).",
+  },
+};
+
+// Throws at import time unless each runtime's supported lines and EOL spans tile [0.0.0, ceiling)
+// exactly: a gap would let a pin in it pass as clean, an overlap would judge one version twice.
+for (const [runtime, table] of Object.entries(TABLE)) {
+  const spans = [...table.supported, ...table.eol].sort((a, b) => cmp(parseVersion(a.floor), parseVersion(b.floor)));
+  let next = "0.0.0";
+  for (const span of spans) {
+    if (span.floor !== next) throw new Error(`runtime table ${runtime}: span starting ${span.floor} does not continue from ${next}`);
+    next = span.ceiling;
+  }
+  if (next !== table.ceiling) throw new Error(`runtime table ${runtime}: spans end at ${next}, not the table ceiling ${table.ceiling}`);
+  for (const line of table.supported) {
+    if (!within(parseVersion(line.fixed), line.floor, line.ceiling)) throw new Error(`runtime table ${runtime}: ${line.line} fix ${line.fixed} is outside its line`);
+  }
+}
+
+// .nvmrc `lts/<codename>` aliases, from the codenames in nodejs/Release schedule.json. `lts/*` and
+// other moving aliases resolve to whatever is newest at install time, so they stay unassessed.
+const NODE_LTS_CODENAMES: Record<string, string> = { hydrogen: "18", iron: "20", jod: "22", krypton: "24" };
+
+// Version files for runtimes the table does not cover. They are reported in the not-assessed row,
+// so a Python or Ruby pin reads as "not checked", not as "no runtime to check".
+const OTHER_RUNTIME_FILES: Record<string, string> = {
+  ".python-version": "Python",
+  "runtime.txt": "Python (runtime.txt)",
+  ".ruby-version": "Ruby",
+  ".java-version": "Java",
+};
+const OTHER_TOOL_VERSIONS: Record<string, string> = {
+  python: "Python", ruby: "Ruby", golang: "Go", go: "Go", java: "Java", elixir: "Elixir", erlang: "Erlang",
+  rust: "Rust", deno: "Deno", bun: "Bun", dotnet: ".NET", "dotnet-core": ".NET",
+};
+
+const PIN_FILE = /^(composer\.json|package\.json|\.php-version|\.nvmrc|\.node-version|\.tool-versions|\.python-version|runtime\.txt|\.ruby-version|\.java-version|Dockerfile(\..+)?|.+\.dockerfile)$/i;
+const EXCLUDED_SEGMENT = /^(node_modules|\.git|vendor|dist|build|\.next|coverage|out)$/;
+const MAX_PIN_FILE_BYTES = 1024 * 1024;
+
+/** Target-relative paths of every file that can carry a runtime pin; the producer's examined units. */
+export function runtimePinCandidates(paths: readonly string[]): string[] {
+  return paths.filter((path) => PIN_FILE.test(basename(path)) && !path.split("/").some((part) => EXCLUDED_SEGMENT.test(part)));
+}
+
+interface Pin {
+  runtime: Runtime;
+  file: string;
+  key: string;
+  spec: string;
+}
+
+interface UnassessedPin {
+  where: string;
+  reason: string;
+}
+
+function parseVersion(value: string): Version {
+  const [a = 0, b = 0, c = 0] = value.split(".").map(Number);
+  return [a, b, c];
+}
+
+function cmp(a: Version, b: Version): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+}
+
+const show = (v: Version): string => v.join(".");
+
+interface Interval {
+  lo: Version;
+  hi?: Version; // exclusive; undefined = unbounded
+}
+
+interface VersionRange {
+  lo: Version;
+  hi: Version;
+  parts: 1 | 2 | 3;
+}
+
+// A version token as a range: "8" = [8.0.0, 9.0.0), "8.3" / "8.3.*" / "8.x" = [8.3.0, 8.4.0) /
+// [8.0.0, 9.0.0), "8.3.10" = exactly 8.3.10.
+function partial(token: string): VersionRange | undefined {
+  const m = /^v?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?$/.exec(token);
+  if (!m) return undefined;
+  const major = Number(m[1]);
+  const wild = (part: string | undefined): boolean => part === undefined || /^[xX*]$/.test(part);
+  if (wild(m[2])) return { lo: [major, 0, 0], hi: [major + 1, 0, 0], parts: 1 };
+  const minor = Number(m[2]);
+  if (wild(m[3])) return { lo: [major, minor, 0], hi: [major, minor + 1, 0], parts: 2 };
+  const patch = Number(m[3]);
+  return { lo: [major, minor, patch], hi: [major, minor, patch + 1], parts: 3 };
+}
+
+function comparator(token: string, dialect: "npm" | "composer"): Interval | undefined | "any" {
+  if (/^[*xX]$/.test(token)) return "any";
+  const m = /^(>=|<=|>|<|=|\^|~)?(.+)$/.exec(token);
+  if (!m) return undefined;
+  const p = partial(m[2]!);
+  if (!p) return undefined;
+  switch (m[1]) {
+    case undefined:
+    case "=":
+      return { lo: p.lo, hi: p.hi };
+    case ">=":
+      return { lo: p.lo };
+    case ">":
+      return { lo: p.hi };
+    case "<":
+      return { lo: [0, 0, 0], hi: p.lo };
+    case "<=":
+      return { lo: [0, 0, 0], hi: p.hi };
+    case "^":
+      return { lo: p.lo, hi: p.lo[0] > 0 ? [p.lo[0] + 1, 0, 0] : p.hi };
+    default: {
+      // Tilde: npm `~8.2` = [8.2.0, 8.3.0); Composer `~8.2` = [8.2.0, 9.0.0). Both read `~8.2.3`
+      // as [8.2.3, 8.3.0) and `~8` as [8.0.0, 9.0.0).
+      if (p.parts === 3 || (p.parts === 2 && dialect === "npm")) return { lo: p.lo, hi: [p.lo[0], p.lo[1] + 1, 0] };
+      return { lo: p.lo, hi: [p.lo[0] + 1, 0, 0] };
+    }
+  }
+}
+
+function intersect(a: Interval, b: Interval): Interval {
+  const lo = cmp(a.lo, b.lo) >= 0 ? a.lo : b.lo;
+  const hi = a.hi && b.hi ? (cmp(a.hi, b.hi) <= 0 ? a.hi : b.hi) : (a.hi ?? b.hi);
+  return hi ? { lo, hi } : { lo };
+}
+
+// npm semver (engines.node) or Composer (require.php) constraint → the intervals it admits.
+// Undefined when any part is outside the supported grammar: the pin is then disclosed, not guessed.
+function parseConstraint(spec: string, dialect: "npm" | "composer"): Interval[] | undefined {
+  const cleaned = spec.trim().replace(/@[a-z]+$/i, "").replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1");
+  if (!cleaned) return undefined;
+  const intervals: Interval[] = [];
+  for (const alternative of cleaned.split(/\s*\|\|?\s*/)) {
+    const hyphen = /^(\S+)\s+-\s+(\S+)$/.exec(alternative);
+    let interval: Interval = { lo: [0, 0, 0] };
+    if (hyphen) {
+      const from = partial(hyphen[1]!);
+      const to = partial(hyphen[2]!);
+      if (!from || !to) return undefined;
+      interval = { lo: from.lo, hi: to.hi };
+    } else {
+      const tokens = alternative.split(dialect === "composer" ? /\s*,\s*|\s+/ : /\s+/).filter(Boolean);
+      if (tokens.length === 0) return undefined;
+      for (const token of tokens) {
+        const bound = comparator(token, dialect);
+        if (bound === undefined) return undefined;
+        if (bound !== "any") interval = intersect(interval, bound);
+      }
+    }
+    if (!interval.hi || cmp(interval.lo, interval.hi) < 0) intervals.push(interval);
+  }
+  return intervals.length ? intervals : undefined;
+}
+
+function exactVersion(intervals: readonly Interval[]): Version | undefined {
+  const only = intervals.length === 1 ? intervals[0]! : undefined;
+  if (!only?.hi) return undefined;
+  const [a, b, c] = only.lo;
+  return cmp(only.hi, [a, b, c + 1]) === 0 ? only.lo : undefined;
+}
+
+interface Classified {
+  vulnerable: Map<string, { line: SupportedLine; version: Version }>;
+  eol: Map<string, Version>;
+  unknownOnly: boolean;
+}
+
+function within(v: Version, floor: string, ceiling: string): boolean {
+  return cmp(v, parseVersion(floor)) >= 0 && cmp(v, parseVersion(ceiling)) < 0;
+}
+
+function classify(table: RuntimeTable, intervals: readonly Interval[]): Classified {
+  const lineStarts = [...table.supported.map((s) => s.floor), ...table.eol.map((e) => e.floor)].map(parseVersion);
+  const candidates: Version[] = [];
+  for (const interval of intervals) {
+    candidates.push(interval.lo);
+    if (interval.hi) for (const start of lineStarts) if (cmp(start, interval.lo) > 0 && cmp(start, interval.hi) < 0) candidates.push(start);
+  }
+  const result: Classified = { vulnerable: new Map(), eol: new Map(), unknownOnly: true };
+  for (const v of candidates) {
+    if (cmp(v, parseVersion(table.ceiling)) >= 0) continue;
+    result.unknownOnly = false;
+    const line = table.supported.find((s) => within(v, s.floor, s.ceiling));
+    if (line && line.supportEnds < RUNTIME_TABLE_AS_OF) {
+      const label = `${table.label} ${line.line} (security support ended ${line.supportEnds})`;
+      if (!result.eol.has(label)) result.eol.set(label, v);
+    } else if (line) {
+      if (cmp(v, parseVersion(line.fixed)) < 0 && !result.vulnerable.has(line.line)) result.vulnerable.set(line.line, { line, version: v });
+    } else {
+      const span = table.eol.find((e) => within(v, e.floor, e.ceiling));
+      if (span && !result.eol.has(span.label)) result.eol.set(span.label, v);
+    }
+  }
+  return result;
+}
+
+function readSmall(scanDir: string, path: string): string | undefined {
+  const full = join(scanDir, path);
+  const stat = statSafe(full);
+  if (!stat?.isFile() || stat.size > MAX_PIN_FILE_BYTES) return undefined;
+  return readFileSync(full, "utf8");
+}
+
+function firstLine(text: string): string {
+  return text.split(/\r?\n/).map((line) => line.replace(/#.*$/, "").trim()).find(Boolean) ?? "";
+}
+
+function jsonObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function field(object: Record<string, unknown> | undefined, ...keys: string[]): unknown {
+  let current: unknown = object;
+  for (const key of keys) current = current && typeof current === "object" ? (current as Record<string, unknown>)[key] : undefined;
+  return current;
+}
+
+interface Discovery {
+  pins: Pin[];
+  unassessed: UnassessedPin[];
+  others: string[];
+}
+
+function discoverPins(scanDir: string, files: readonly string[]): Discovery {
+  const found: Discovery = { pins: [], unassessed: [], others: [] };
+  const pin = (runtime: Runtime, file: string, key: string, spec: string): void => {
+    found.pins.push({ runtime, file, key, spec: spec.trim() });
+  };
+  for (const file of files) {
+    const text = readSmall(scanDir, file);
+    if (text === undefined) continue;
+    const name = basename(file);
+    if (name === "composer.json") {
+      const json = jsonObject(text);
+      for (const [key, value] of [["require.php", field(json, "require", "php")], ["config.platform.php", field(json, "config", "platform", "php")]] as const) {
+        if (typeof value === "string") pin("php", file, key, value);
+      }
+    } else if (name === "package.json") {
+      const engines = field(jsonObject(text), "engines", "node");
+      if (typeof engines === "string") pin("node", file, "engines.node", engines);
+    } else if (name === ".php-version") {
+      pin("php", file, "", firstLine(text));
+    } else if (name === ".nvmrc" || name === ".node-version") {
+      const value = firstLine(text);
+      const alias = /^lts\/([a-z]+)$/i.exec(value)?.[1]?.toLowerCase();
+      if (alias && NODE_LTS_CODENAMES[alias]) pin("node", file, value, NODE_LTS_CODENAMES[alias]);
+      else pin("node", file, "", value);
+    } else if (name === ".tool-versions") {
+      text.split(/\r?\n/).forEach((raw, index) => {
+        const [tool, version] = raw.replace(/#.*$/, "").trim().split(/\s+/);
+        if (!tool || !version) return;
+        if (tool === "php") pin("php", file, `line ${index + 1}: php`, version);
+        else if (tool === "nodejs" || tool === "node") pin("node", file, `line ${index + 1}: ${tool}`, version);
+        else if (OTHER_TOOL_VERSIONS[tool]) found.others.push(`${file} line ${index + 1} (${OTHER_TOOL_VERSIONS[tool]} ${version})`);
+      });
+    } else if (OTHER_RUNTIME_FILES[name]) {
+      found.others.push(`${file} (${OTHER_RUNTIME_FILES[name]} ${firstLine(text)})`);
+    } else {
+      // Dockerfile: every FROM line whose image is the official `php` or `node` image.
+      text.split(/\r?\n/).forEach((raw, index) => {
+        const from = /^\s*FROM\s+(?:--\S+\s+)*(\S+)/i.exec(raw)?.[1];
+        if (!from) return;
+        const ref = from.replace(/@sha256:[0-9a-f]+$/i, "");
+        const image = /^(?:.*\/)?([^/:]+)(?::([^/]+))?$/.exec(ref);
+        const runtime = image?.[1] === "php" ? "php" : image?.[1] === "node" ? "node" : undefined;
+        if (!runtime) return;
+        const tag = image?.[2] ?? "latest";
+        const key = `line ${index + 1}: FROM ${from}`;
+        const version = /^(\d+(?:\.\d+){0,2})(?=$|[-_])/.exec(tag)?.[1];
+        if (version) pin(runtime, file, key, version);
+        else found.unassessed.push({ where: `${file} (${key})`, reason: `the image tag \`${tag}\` names no version (a moving alias or an unresolved build argument)` });
+      });
+    }
+  }
+  return found;
+}
+
+// A version file IS the pin, so it carries no key; a manifest field or Dockerfile line names one.
+function locationOf(p: Pin): string {
+  return p.key ? `${p.file} (${p.key})` : p.file;
+}
+
+function pinName(p: Pin): string {
+  return p.key ? `${p.file} ${p.key}` : p.file;
+}
+
+const PROVENANCE = `Harvey's runtime advisory table is dated ${RUNTIME_TABLE_AS_OF}; this compares the version the repository DECLARES, and says nothing about the interpreter actually running in production, which Harvey does not inspect.`;
+
+function subject(p: Pin, label: string, exact: Version | undefined): string {
+  return exact ? `${locationOf(p)} pins ${label} ${show(exact)}` : `${locationOf(p)} declares \`${p.spec}\`, which allows`;
+}
+
+function advisoryList(table: RuntimeTable, lines: readonly string[]): string {
+  return table.advisories
+    .filter((a) => a.lines.some((line) => lines.includes(line)))
+    .map((a) => `${a.id} (${a.severity})`)
+    .join(", ");
+}
+
+function cveFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: Classified["vulnerable"]): Finding {
+  const table = TABLE[runtime];
+  const rows = [...hits.values()];
+  const allowed = rows.map(({ line, version }) => `${exact ? "" : `${table.label} ${show(version)} `}(${table.label} ${line.line} line, fixed in ${line.fixed})`).join("; ");
+  const ids = advisoryList(table, rows.map(({ line }) => line.line));
+  const urls = [...new Set(table.advisories.filter((a) => rows.some(({ line }) => a.lines.includes(line.line))).map((a) => a.url))];
+  return mechanicalFinding({
+    id: `RUNTIME-${runtime.toUpperCase()}-CVE`,
+    title: exact
+      ? `${table.label} ${show(exact)} pinned in ${p.file} is below the ${rows[0]!.line.fixed} security fix`
+      : `${pinName(p)} \`${p.spec}\` allows a ${table.label} version with unpatched runtime CVEs`,
+    severity: table.cveSeverity,
+    category: "Dependency CVE",
+    taxonomy: "Known-vulnerable runtime interpreter",
+    location: locationOf(p),
+    evidence: `${subject(p, table.label, exact)} ${allowed} — below the version that fixes ${ids}, fixed in ${table.release} (${urls.join(", ")}).${exact ? "" : " A constraint, partial version or floating image tag admits a range; this shows the declared pin does not exclude a vulnerable version, not which version is deployed."} ${PROVENANCE}`,
+    impact: table.impact,
+    fix: `Run ${table.label} at or above ${rows.map(({ line }) => line.fixed).join(" / ")} and raise the pin in ${p.file} so it cannot select an older release. ${table.fixNote}`,
+    precisionTier: exact ? "high" : "review",
+    references: urls,
+  });
+}
+
+function eolFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: Classified["eol"]): Finding {
+  const table = TABLE[runtime];
+  const spans = [...hits.entries()];
+  const allowed = spans.map(([label, version]) => exact ? `(${label})` : `${table.label} ${show(version)} (${label})`).join("; ");
+  const urls = [...new Set([table.supportSource, ...table.advisories.map((a) => a.url)])];
+  return mechanicalFinding({
+    id: `RUNTIME-${runtime.toUpperCase()}-EOL`,
+    title: exact
+      ? `${table.label} ${show(exact)} pinned in ${p.file} is end-of-life`
+      : `${pinName(p)} \`${p.spec}\` allows an end-of-life ${table.label} version`,
+    severity: table.eolSeverity,
+    category: "Dependency CVE",
+    taxonomy: "EOL runtime interpreter",
+    location: locationOf(p),
+    evidence: `${subject(p, table.label, exact)} ${allowed}, a line that no longer receives security fixes (${table.supportSource}). It received no fix in ${table.release}; ${runtime === "php" ? `PHP's own advisories for ${table.advisories.map((a) => a.id).join(" and ")} state the affected range as < 8.2.35 with no lower bound (${table.advisories.map((a) => a.url).join(", ")})` : `the Node.js project states that end-of-life lines are always affected when a security release occurs (${NODE_OCTOBER_2026})`}.${exact ? "" : " A constraint, partial version or floating image tag admits a range; this shows the declared pin does not exclude an end-of-life version, not which version is deployed."} ${PROVENANCE}`,
+    impact: `${table.impact} An end-of-life line receives none of these fixes, nor any future one.`,
+    fix: `Move to a supported ${table.label} line at or above ${table.supported.filter((s) => s.supportEnds >= RUNTIME_TABLE_AS_OF).map((s) => s.fixed).join(" / ")} and raise the pin in ${p.file}. ${table.fixNote}`,
+    precisionTier: exact ? "high" : "review",
+    references: urls,
+  });
+}
+
+const PIN_SOURCES = "composer.json require.php / config.platform.php, .php-version, .tool-versions (php, nodejs), Dockerfile `FROM php:` / `FROM node:`, package.json engines.node, .nvmrc, .node-version";
+
+function notAssessedFinding(noPin: boolean, unassessed: readonly UnassessedPin[], others: readonly string[]): Finding {
+  const sentences: string[] = [];
+  if (noPin) sentences.push(`No PHP or Node.js runtime pin was found in the repository (looked for ${PIN_SOURCES}), so the interpreter version this application deploys on was not checked against known runtime CVEs.`);
+  if (unassessed.length) sentences.push(`${unassessed.length} runtime pin${unassessed.length === 1 ? " was" : "s were"} found but could not be evaluated: ${unassessed.map((u) => `${u.where} — ${u.reason}`).join("; ")}.`);
+  if (others.length) sentences.push(`Version pins for runtimes the table does not cover were found and not checked: ${others.join("; ")}.`);
+  sentences.push(`Harvey's runtime advisory table (dated ${RUNTIME_TABLE_AS_OF}) covers PHP and Node.js only.`);
+  return {
+    id: "RUNTIME-VERSION-00",
+    title: noPin ? "Runtime interpreter version not pinned in the repo — not checked against runtime CVEs" : "Runtime interpreter version not assessed for some pins",
+    severity: "Info",
+    // Certainty about the coverage fact, as DEP-OSV-00 states it; the category keeps it ungraded.
+    precisionTier: "high",
+    confidence: "N/A",
+    category: "Dependency CVE",
+    taxonomy: "Coverage — runtime interpreter version not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: sentences.join(" "),
+    impact: "A vulnerable or end-of-life interpreter is a risk class the lockfile scan cannot see: PHP2Shell (CVE-2026-109618/109619) and the Node.js October 2026 release are flaws in the interpreter, not in any package. Recorded so the absence of a runtime finding reads as 'not checked', not 'checked and clean'.",
+    fix: "Pin the production interpreter version in the repository (an exact Dockerfile tag, .nvmrc / engines.node, composer.json config.platform.php) so it can be audited, and confirm the deployed version against the vendor's current security releases.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  };
+}
+
+export function checkRuntimeVersions(scanDir: string, paths: readonly string[]): Finding[] {
+  const { pins, unassessed, others } = discoverPins(scanDir, runtimePinCandidates(paths));
+  const findings: Finding[] = [];
+  const unassessable = [...unassessed];
+  for (const p of pins) {
+    const table = TABLE[p.runtime];
+    const dialect = p.runtime === "php" && p.file.endsWith("composer.json") ? "composer" : "npm";
+    const intervals = parseConstraint(p.spec, dialect);
+    if (!intervals) {
+      unassessable.push({ where: locationOf(p), reason: `\`${p.spec}\` is not a version or constraint Harvey can evaluate` });
+      continue;
+    }
+    const result = classify(table, intervals);
+    if (result.unknownOnly) {
+      unassessable.push({ where: locationOf(p), reason: `\`${p.spec}\` is newer than every ${table.label} line in the table (first unknown: ${table.ceiling})` });
+      continue;
+    }
+    const exact = exactVersion(intervals);
+    if (result.vulnerable.size) findings.push(cveFinding(p.runtime, p, exact, result.vulnerable));
+    if (result.eol.size) findings.push(eolFinding(p.runtime, p, exact, result.eol));
+  }
+  const assessedPins = pins.length - (unassessable.length - unassessed.length);
+  if (assessedPins === 0 || unassessable.length || others.length) findings.push(notAssessedFinding(pins.length + unassessed.length === 0, unassessable, others));
+  return findings;
+}

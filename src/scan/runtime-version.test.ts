@@ -1,0 +1,250 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { readRecursiveSafe } from "../fs-walk.js";
+import type { Finding } from "../findings.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
+import { checkRuntimeVersions, RUNTIME_TABLE_AS_OF } from "./runtime-version.js";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function makeTarget(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-runtime-"));
+  dirs.push(dir);
+  for (const [rel, text] of Object.entries(files)) {
+    const full = join(dir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, text);
+  }
+  return dir;
+}
+
+const scan = (dir: string): Finding[] => checkRuntimeVersions(dir, readRecursiveSafe(dir));
+const scanFiles = (files: Record<string, string>): Finding[] => scan(makeTarget(files));
+const ids = (findings: Finding[]): string[] => findings.map((f) => f.id).sort();
+const byId = (findings: Finding[], id: string): Finding | undefined => findings.find((f) => f.id === id);
+const FIXTURES = "targets/calibration/fixtures";
+
+// The staleness gate (#1498). The table is a dated claim about vendor security releases; once it is
+// older than the window it has very likely missed one, and every report it feeds would print a stale
+// "fixed in" version. Re-read the primary sources in src/scan/runtime-version.ts and update the table
+// AND its date — moving the date alone re-asserts facts nobody re-checked.
+//
+// 60 days, MEASURED 2026-10-22: PHP shipped security releases on 2026-09-24 and 2026-10-21
+// (php.net/releases JSON), and Node.js's 2026 security releases were 41-85 days apart (Jan 12,
+// Mar 24, Jun 17, Jul 28, Oct 20/21; nodejs.org/dist index.json `security: true`). A table older
+// than 60 days has very likely missed a PHP release and is at or past the next Node.js window.
+const MAX_AGE_DAYS = 60;
+
+describe("runtime advisory table freshness (#1498)", () => {
+  it(`is no older than ${MAX_AGE_DAYS} days and not future-dated`, () => {
+    const ageDays = (Date.now() - Date.parse(`${RUNTIME_TABLE_AS_OF}T00:00:00Z`)) / 86_400_000;
+    expect(ageDays, `src/scan/runtime-version.ts RUNTIME_TABLE_AS_OF=${RUNTIME_TABLE_AS_OF} is ${Math.floor(ageDays)} days old; re-verify the PHP and Node.js rows against their primary sources and re-date the table`).toBeLessThanOrEqual(MAX_AGE_DAYS);
+    expect(ageDays, "RUNTIME_TABLE_AS_OF is in the future").toBeGreaterThanOrEqual(-1);
+  });
+});
+
+// GitLab #1498 acceptance fixtures, committed under targets/calibration so the root dry-run carries
+// them through the whole pipeline. Each test also runs the check on the fixture ROOT alone.
+describe("committed runtime fixtures (#1498)", () => {
+  it("a PHP target pinned to a vulnerable version names the pin, the file, and both CVEs", () => {
+    const findings = scan(`${FIXTURES}/b28-php-vulnerable-pin`);
+    expect(ids(findings)).toEqual(["RUNTIME-PHP-CVE"]);
+    const row = findings[0]!;
+    expect(row.location).toBe(".php-version");
+    expect(row.evidence).toContain(".php-version pins PHP 8.4.20 (PHP 8.4 line, fixed in 8.4.27)");
+    for (const id of ["CVE-2026-109618", "CVE-2026-109619"]) expect(row.evidence).toContain(id);
+    expect(row.evidence).toContain("https://github.com/php/php-src/security/advisories/GHSA-w8hw-w9fx-j79w");
+    expect(row.evidence).toContain(`dated ${RUNTIME_TABLE_AS_OF}`);
+    expect(row.evidence).toContain("says nothing about the interpreter actually running in production");
+    expect(row).toMatchObject({ severity: "Critical", precisionTier: "high", taxonomy: "Known-vulnerable runtime interpreter", category: "Dependency CVE" });
+  });
+
+  it("a PHP target pinned to the fixed release draws nothing", () => {
+    expect(scan(`${FIXTURES}/b28-php-patched-pin`)).toEqual([]);
+  });
+
+  it("a Node.js target on an end-of-life line draws the EOL row, naming the pin and its file", () => {
+    const findings = scan(`${FIXTURES}/b28-node-eol-pin`);
+    expect(ids(findings)).toEqual(["RUNTIME-NODE-EOL"]);
+    expect(findings[0]!.evidence).toContain(".nvmrc pins Node.js 20.11.1 (Node.js 21 and older (18.x support ended 2025-04-30, 20.x on 2026-04-30))");
+    expect(findings[0]).toMatchObject({ severity: "High", precisionTier: "high", taxonomy: "EOL runtime interpreter" });
+  });
+
+  it("a target with no runtime pin gets the explicit not-assessed row, never silence", () => {
+    const findings = scan(`${FIXTURES}/b28-runtime-no-pin`);
+    expect(ids(findings)).toEqual(["RUNTIME-VERSION-00"]);
+    expect(findings[0]!.title).toBe("Runtime interpreter version not pinned in the repo — not checked against runtime CVEs");
+    expect(findings[0]!.evidence).toContain("No PHP or Node.js runtime pin was found in the repository");
+    expect(findings[0]).toMatchObject({ severity: "Info", confidence: "N/A", taxonomy: "Coverage — runtime interpreter version not assessed" });
+  });
+
+  it("a moving alias is disclosed as found-but-unassessed, not treated as no pin", () => {
+    const findings = scan(`${FIXTURES}/b28-runtime-unresolved-pin`);
+    expect(ids(findings)).toEqual(["RUNTIME-VERSION-00"]);
+    expect(findings[0]!.title).toBe("Runtime interpreter version not assessed for some pins");
+    expect(findings[0]!.evidence).toContain("1 runtime pin was found but could not be evaluated: .nvmrc — `lts/*` is not a version or constraint Harvey can evaluate");
+    expect(findings[0]!.evidence).not.toContain("No PHP or Node.js runtime pin was found");
+  });
+});
+
+// Every table boundary, probed through an exact pin. Deleting or shifting a row flips one of these.
+describe("table boundaries, exact pins (#1498)", () => {
+  const verdict = (file: string, version: string): string => {
+    const findings = scanFiles({ [file]: `${version}\n` });
+    return ids(findings).join(",") || "none";
+  };
+
+  it.each([
+    ["8.1.99", "RUNTIME-PHP-EOL"], ["7.4.33", "RUNTIME-PHP-EOL"],
+    ["8.2.0", "RUNTIME-PHP-CVE"], ["8.2.34", "RUNTIME-PHP-CVE"], ["8.2.35", "none"],
+    ["8.3.35", "RUNTIME-PHP-CVE"], ["8.3.36", "none"],
+    ["8.4.26", "RUNTIME-PHP-CVE"], ["8.4.27", "none"],
+    ["8.5.11", "RUNTIME-PHP-CVE"], ["8.5.12", "none"],
+    ["8.6.0", "RUNTIME-VERSION-00"],
+  ])("PHP %s → %s", (version, expected) => {
+    expect(verdict(".php-version", version)).toBe(expected);
+  });
+
+  it.each([
+    ["18.20.8", "RUNTIME-NODE-EOL"], ["20.20.2", "RUNTIME-NODE-EOL"], ["21.7.3", "RUNTIME-NODE-EOL"],
+    ["22.23.3", "RUNTIME-NODE-CVE"], ["22.23.4", "none"],
+    ["23.11.1", "RUNTIME-NODE-EOL"],
+    ["24.22.0", "RUNTIME-NODE-CVE"], ["24.22.1", "none"],
+    ["25.9.0", "RUNTIME-NODE-EOL"],
+    ["26.12.0", "RUNTIME-NODE-CVE"], ["v26.12.1", "none"],
+    ["27.0.0", "RUNTIME-VERSION-00"],
+  ])("Node.js %s → %s", (version, expected) => {
+    expect(verdict(".node-version", version)).toBe(expected);
+  });
+
+  it("cites only the Node.js CVEs that affect the pinned line", () => {
+    const on22 = byId(scanFiles({ ".nvmrc": "22.1.0\n" }), "RUNTIME-NODE-CVE")!.evidence;
+    const on26 = byId(scanFiles({ ".nvmrc": "26.1.0\n" }), "RUNTIME-NODE-CVE")!.evidence;
+    expect(on22).toContain("CVE-2026-111497");
+    expect(on22).not.toContain("CVE-2026-105483"); // the blog: affects 26.x and 24.x only
+    expect(on22).not.toContain("CVE-2026-106070"); // 26.x only
+    expect(on26).toContain("CVE-2026-105483");
+    expect(on26).toContain("CVE-2026-106070");
+    expect(on26).toContain("https://nodejs.org/en/blog/vulnerability/october-2026-security-releases");
+  });
+});
+
+describe("pin sources and range honesty (#1498)", () => {
+  it("composer.json: an exact platform pin is high-tier 'pins'; a range is review-tier 'allows'", () => {
+    const findings = scanFiles({ "composer.json": JSON.stringify({ require: { php: "^8.1" }, config: { platform: { php: "8.3.35" } } }) });
+    const exact = findings.filter((f) => f.location === "composer.json (config.platform.php)");
+    expect(ids(exact)).toEqual(["RUNTIME-PHP-CVE"]);
+    expect(exact[0]!.precisionTier).toBe("high");
+    expect(exact[0]!.evidence).toContain("composer.json (config.platform.php) pins PHP 8.3.35");
+    const range = findings.filter((f) => f.location === "composer.json (require.php)");
+    expect(ids(range)).toEqual(["RUNTIME-PHP-CVE", "RUNTIME-PHP-EOL"]);
+    for (const row of range) {
+      expect(row.precisionTier).toBe("review");
+      expect(row.evidence).toContain("composer.json (require.php) declares `^8.1`, which allows");
+      expect(row.evidence).not.toMatch(/\bpins\b|\bruns\b/);
+      expect(row.evidence).toContain("not which version is deployed");
+    }
+    expect(byId(range, "RUNTIME-PHP-EOL")!.evidence).toContain("PHP 8.1.0 (PHP 8.1 and older)");
+  });
+
+  it.each([
+    [">=8.2.35", "none"],
+    ["~8.4.27", "none"],
+    ["~8.4", "RUNTIME-PHP-CVE"], // Composer tilde: >=8.4 <9.0, so 8.5.0 is admitted
+    ["^8.2.35", "RUNTIME-PHP-CVE"], // bounded: names 8.3–8.5, whose first releases are unpatched
+    ["^7.4|^8.0", "RUNTIME-PHP-CVE,RUNTIME-PHP-EOL"],
+    [">=8.5.12 <8.6", "none"],
+    ["8.4.*", "RUNTIME-PHP-CVE"],
+    ["dev-master", "RUNTIME-VERSION-00"],
+    ["!=8.0.0", "RUNTIME-VERSION-00"],
+  ])("composer require.php %s → %s", (spec, expected) => {
+    expect(ids(scanFiles({ "composer.json": JSON.stringify({ require: { php: spec } }) })).join(",") || "none").toBe(expected);
+  });
+
+  it.each([
+    [">=18", "RUNTIME-NODE-EOL"],
+    [">=22.23.4", "none"], // unbounded: judged on its floor only
+    ["^24.22.1", "none"],
+    ["^22", "RUNTIME-NODE-CVE"],
+    ["20.x", "RUNTIME-NODE-EOL"],
+    [">=22 <26", "RUNTIME-NODE-CVE,RUNTIME-NODE-EOL"], // admits 23.x and 25.x
+    ["18 || 20", "RUNTIME-NODE-EOL"],
+    ["22.23.4 - 22.30.0", "none"],
+    ["*", "RUNTIME-NODE-EOL"],
+    ["latest", "RUNTIME-VERSION-00"],
+  ])("package.json engines.node %s → %s", (spec, expected) => {
+    expect(ids(scanFiles({ "package.json": JSON.stringify({ engines: { node: spec } }) })).join(",") || "none").toBe(expected);
+  });
+
+  it("an engines-less package.json is not a pin", () => {
+    expect(ids(scanFiles({ "package.json": JSON.stringify({ name: "x", dependencies: { next: "16.4.1" } }) }))).toEqual(["RUNTIME-VERSION-00"]);
+  });
+
+  it(".nvmrc LTS codenames resolve to their line; lts/* stays unassessed", () => {
+    const iron = scanFiles({ ".nvmrc": "lts/iron\n" });
+    expect(ids(iron)).toEqual(["RUNTIME-NODE-EOL"]);
+    expect(iron[0]!.location).toBe(".nvmrc (lts/iron)");
+    expect(iron[0]!.precisionTier).toBe("review");
+    expect(ids(scanFiles({ ".nvmrc": "lts/*\n" }))).toEqual(["RUNTIME-VERSION-00"]);
+  });
+
+  it(".tool-versions: php and nodejs lines are pins; other runtimes are disclosed as not covered", () => {
+    const findings = scanFiles({ ".tool-versions": "php 8.5.11\nnodejs 24.22.1\npython 3.12.1\npnpm 9.0.0\n" });
+    expect(ids(findings)).toEqual(["RUNTIME-PHP-CVE", "RUNTIME-VERSION-00"]);
+    expect(byId(findings, "RUNTIME-PHP-CVE")!.location).toBe(".tool-versions (line 1: php)");
+    const row = byId(findings, "RUNTIME-VERSION-00")!;
+    expect(row.evidence).toContain(".tool-versions line 3 (Python 3.12.1)");
+    expect(row.evidence).not.toContain("pnpm");
+    expect(row.evidence).not.toContain("No PHP or Node.js runtime pin was found");
+  });
+
+  it("Dockerfile: official php/node images are pins, floating tags 'allow', unresolved tags are disclosed", () => {
+    const findings = scanFiles({
+      "Dockerfile": "FROM --platform=$BUILDPLATFORM node:22.11.0-alpine AS build\nFROM php:8.3-fpm\nFROM node:${NODE_VERSION}\nFROM ubuntu:22.04\n",
+      "docker/web.dockerfile": "FROM docker.io/library/node:26.12.1@sha256:abc123\n",
+    });
+    const node = findings.find((f) => f.location === "Dockerfile (line 1: FROM node:22.11.0-alpine)")!;
+    expect(node).toMatchObject({ id: "RUNTIME-NODE-CVE", precisionTier: "high" });
+    const php = findings.find((f) => f.location === "Dockerfile (line 2: FROM php:8.3-fpm)")!;
+    expect(php).toMatchObject({ id: "RUNTIME-PHP-CVE", precisionTier: "review" });
+    expect(php.evidence).toContain("declares `8.3`, which allows PHP 8.3.0");
+    expect(byId(findings, "RUNTIME-VERSION-00")!.evidence).toContain("Dockerfile (line 3: FROM node:${NODE_VERSION}) — the image tag `${NODE_VERSION}` names no version");
+    expect(findings.some((f) => f.location.includes("ubuntu") || f.location.includes("web.dockerfile"))).toBe(false);
+  });
+
+  it("ignores pins inside dependency and build trees", () => {
+    expect(ids(scanFiles({ "node_modules/old/package.json": JSON.stringify({ engines: { node: ">=0.10" } }), "vendor/x/composer.json": JSON.stringify({ require: { php: ">=5.3" } }) }))).toEqual(["RUNTIME-VERSION-00"]);
+  });
+});
+
+describe("runtime-interpreter-version registry producer (#1498)", () => {
+  const run = (dir: string) => {
+    const context = new MechanicalScanContext(dir);
+    try {
+      return runRegisteredConfigurationDetectors({ context, scanDir: dir });
+    } finally {
+      context.dispose();
+    }
+  };
+
+  it("records zero examined units when no pin file exists, and still delivers the not-assessed row", () => {
+    const { findings, records } = run(`${FIXTURES}/b28-runtime-no-pin`);
+    const record = records.find((r) => r.detector === "runtime-interpreter-version")!;
+    expect(record).toMatchObject({ status: "not-applicable", unitsExamined: 0, findings: 1 });
+    expect(findings.map((f) => f.id)).toContain("RUNTIME-VERSION-00");
+  });
+
+  it("counts each pin file as an examined target path", () => {
+    const { findings, records } = run(`${FIXTURES}/b28-php-vulnerable-pin`);
+    const record = records.find((r) => r.detector === "runtime-interpreter-version")!;
+    expect(record).toMatchObject({ status: "ran", unitsExamined: 1, findings: 1 });
+    expect(record.examinedUnitIdentities).toEqual([{ producer: "runtime-interpreter-version", kind: "target-path", identity: ".php-version" }]);
+    expect(findings.map((f) => f.id)).toContain("RUNTIME-PHP-CVE");
+  });
+});
