@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, extname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { auditContextDigest, beginFreshAuditContext } from "../audit-context.js";
 import type { RunContext } from "../audit-runner.js";
+import { rewriteCapturedOutputPaths } from "../captured-output-paths.js";
 import { probeExec } from "../probe-exec.js";
 import type { CommandExecutionReceipt } from "../producer-execution-receipt.js";
 
@@ -24,7 +25,7 @@ function shippingCommandContext(targetDir: string, captureDir: string, freshCapt
   if (!exec || !ts.isPropertyAssignment(exec)) throw new Error("shipping audit exec callback is missing");
   const commandReceipts: CommandExecutionReceipt[] = [];
   const bindings = {
-    probeExec, resolve, delimiter, dirname, extname, targetDir, captureDir, freshCapture, commandReceipts,
+    probeExec, rewriteCapturedOutputPaths, resolve, delimiter, targetDir, captureDir, freshCapture, commandReceipts,
     env: { connected: false, dynamic: false, llm: false }, retainDir: join(captureDir, "retained"), replayBinding: undefined,
   };
   const code = ts.transpileModule(`${helpers.join("\n")}\nconst exec = ${exec.initializer.getText(ast)};\nreturn { exec, capturedPath, commandReceipts };`, {

@@ -138,6 +138,10 @@ const NON_PRODUCER_REGISTRY_CALLS = new Set([
   // candidates to stable examined-unit identities. It emits no finding and has no single owner.
   "src/sbom.ts#licenseCandidateIdentity",
   "src/sbom.ts#licenseScope",
+  // The target-path identity contract (GitLab #1373): the configuration and Semgrep registries
+  // spell examined-unit identities with it. It emits no finding and has no single owner.
+  "src/scan/target-path-identity.ts#encodedTargetPath",
+  "src/scan/target-path-identity.ts#targetPathIdentityProblem",
 ]);
 
 interface DiscoveredMechanicalFindingProducer {

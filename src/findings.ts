@@ -2,6 +2,7 @@
 // this shape; validate an engagement's findings.json here before rendering.
 
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
+import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
 import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInventory } from "./residual-scope.js";
 import { validateReadinessDiffV1 } from "./audit-diff.js";
@@ -854,6 +855,12 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
       for (const finding of residualScopeDisclosures(data.findings)) if (!covered.has(finding.id)) errors.push(`residualScope.sourceFindingIds: missing disposition for ${finding.id}`);
     }
   }
+  if (data.identityMigrations !== undefined && !Array.isArray(data.identityMigrations)) errors.push("identityMigrations: expected an array");
+  // #1156: membership is decided before any seam reads the document. An undeclared key is refused
+  // here rather than passing admission and being dropped or rendered by a consumer that never knew it.
+  for (const decision of findingsAdmissionDecisions(data)) {
+    if (decision.verdict === "refuse") errors.push(`${decision.path}: ${decision.reason}`);
+  }
   if (data.legalTerms !== undefined && (!isRecord(data.legalTerms) || typeof data.legalTerms.text !== "string" || data.legalTerms.text.trim() === "")) {
     errors.push("legalTerms.text: expected non-empty string — an empty terms block would render as approved-but-blank");
   }
@@ -949,8 +956,16 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     if (f.baselineStatus !== undefined && !BASELINE_STATUSES.includes(f.baselineStatus as BaselineStatus)) {
       errors.push(`${at}.baselineStatus: "${String(f.baselineStatus)}" not one of ${BASELINE_STATUSES.join("/")}`);
     }
-    if (f.lowConfidenceMatch !== undefined && typeof f.lowConfidenceMatch !== "string") {
-      errors.push(`${at}.lowConfidenceMatch: expected string`);
+    // #1156: open fields admission used to pass at any type, so a wrong type reached the renderer.
+    for (const k of ["lowConfidenceMatch", "baselineReason", "dependency", "okWhen", "notOkWhen", "note"] as const) {
+      if (f[k] !== undefined && typeof f[k] !== "string") errors.push(`${at}.${k}: expected string`);
+    }
+    if (f.reachability !== undefined) {
+      const r = f.reachability;
+      if (!isRecord(r) || !REACHABILITY_STATUSES.includes(r.status as ReachabilityStatus) || typeof r.rank !== "number" || typeof r.justification !== "string"
+        || (r.files !== undefined && (!Array.isArray(r.files) || r.files.some((file) => typeof file !== "string")))) {
+        errors.push(`${at}.reachability: expected { status: ${REACHABILITY_STATUSES.join("/")}, rank, justification, files? }`);
+      }
     }
     for (const k of ["cwe", "owasp", "references"] as const) {
       const v = f[k];

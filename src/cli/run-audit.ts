@@ -94,8 +94,9 @@ import "./sync-stdio.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 import { assembleEngagementDocument, coverageLedger } from "../audit-report.js";
+import { rewriteCapturedOutputPaths } from "../captured-output-paths.js";
 import { beginFreshAuditContext, auditContextDigest } from "../audit-context.js";
 import { discoverReadinessPlan, serializeReadinessPlanV1, type ReadinessPlanV1 } from "../audit-readiness.js";
 import { bindReadinessPlanV1, type ReadinessPlanBindingV1 } from "../audit-readiness-authority.js";
@@ -353,25 +354,15 @@ let retainedInvocation = 0;
 const capturedPath = (path: string): string => capturedPaths.get(resolve(path)) ?? path;
 const outputFlags = ["--out", "--findings-out", "--sarif-out", "--sbom-out", "--data-map-out"];
 
+/** @preservesCommandEntrypoint a verbatim copy, or rewriteCapturedOutputPaths (tested there). */
 function invocationOutputPaths(argv: readonly string[], cwd = process.cwd()): string[] {
-  const actual = [...argv];
-  if (!retainDir) return actual;
-  const invocation = ++retainedInvocation;
-  for (let i = 0; i < actual.length; i += 1) {
-    const [flag, inline] = actual[i]!.split(/=(.*)/s);
-    if (!outputFlags.includes(flag!)) continue;
-    const value = inline ?? actual[i + 1];
-    if (!value) continue;
-    const requested = resolve(cwd, value);
-    if (dirname(requested) !== captureDir) continue;
-    // Per-app fan-out may reuse a logical report path. Each actual invocation owns immutable bytes.
-    const extension = extname(requested);
-    const path = `${requested.slice(0, requested.length - extension.length)}.invocation-${invocation}${extension}`;
-    capturedPaths.set(requested, path);
-    if (inline !== undefined) actual[i] = `${flag}=${path}`;
-    else actual[++i] = path;
-  }
-  return actual;
+  if (!retainDir) return [...argv];
+  return rewriteCapturedOutputPaths(argv, cwd, {
+    captureDir: captureDir!,
+    outputFlags,
+    invocation: ++retainedInvocation,
+    record: (requested, path) => capturedPaths.set(requested, path),
+  });
 }
 
 const commandArtifacts = (argv: readonly string[], cwd = process.cwd()): { role: "report"; path: string }[] => {

@@ -32,6 +32,7 @@ import {
 } from "./semgrep.js";
 import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-registry-assurance.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
 import { assertSemgrepRegistryExecution, bindSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 
 interface SemgrepInput {
@@ -210,8 +211,13 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
   }
 }
 
+// Semgrep walks the scan directory itself, so it can report a file admission declined under the
+// target-path identity contract (#1373). It did examine that file: keep the unit, percent-encoded
+// in its own kind, rather than refusing the phase or dropping the count.
 function targetPathExaminedUnits(producer: string, paths: readonly string[]): MechanicalExaminedUnitIdentity[] {
-  return paths.map((identity) => ({ producer, kind: "target-path", identity }));
+  return paths.map((identity) => targetPathIdentityProblem(identity)
+    ? { producer, kind: "encoded-target-path", identity: encodedTargetPath(identity) }
+    : { producer, kind: "target-path", identity });
 }
 
 function receiptRecord(input: Omit<MechanicalProducerRecord, "unitsExamined">): MechanicalProducerRecord {

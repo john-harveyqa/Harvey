@@ -344,8 +344,10 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
 
     const parsed = parseLocation(f.location);
     if (!parsed) nonFileLocations.push(f.location);
-    const path = parsed?.uri.replace(/\\/g, "/");
-    const base = opts.baseUri?.replace(/\\/g, "/").replace(/\/+$/, "");
+    // A backslash is a literal filename byte under the target-path identity contract (GitLab #1373);
+    // rewriting it to "/" would alias `src/a\b.ts` onto `src/a/b.ts`. encodeURIComponent keeps it.
+    const path = parsed?.uri;
+    const base = opts.baseUri?.replace(/\/+$/, "");
     const relativePath = path && base && path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path;
     // Encode path components, preserving separators, so #, ?, % and spaces stay filename bytes.
     const uri = relativePath?.split("/").map(encodeURIComponent).join("/");

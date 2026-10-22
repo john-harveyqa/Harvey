@@ -1,0 +1,291 @@
+{
+  "issue": "GitLab #1413 (remainder of #1358): sync -> async probe migration, 1ac8d19d -> 1700ed46",
+  "runs": {
+    "before": {
+      "label": "before",
+      "revision": "1ac8d19dbdf8479c3e42c8bdb89b30abc8ee2004",
+      "command": "cd <worktree> && node_modules/.bin/tsx src/cli/run-audit.ts targets/calibration --out <out>/coverage.json --findings-out <out>/findings.json --retain-artifacts <out>/retain",
+      "node": "v24.19.0",
+      "pnpm": "11.1.3",
+      "semgrep": "1.164.0",
+      "gitleaks": "8.30.1",
+      "trufflehog": "trufflehog 3.97.0",
+      "osv-scanner": "osv-scanner version: 2.3.8",
+      "started": "2026-10-21T12:45:28Z",
+      "uptime_start": "8:45  up 2 days, 10:41, 2 users, load averages: 4.00 4.98 8.43",
+      "exit": "0",
+      "wall_seconds": "43",
+      "finished": "2026-10-21T12:46:11Z",
+      "uptime_end": "8:46  up 2 days, 10:41, 2 users, load averages: 3.78 4.77 8.17"
+    },
+    "after": {
+      "label": "after",
+      "revision": "1700ed46fba9f31ffb315a49f951ae95f3c9f793",
+      "command": "cd <worktree> && node_modules/.bin/tsx src/cli/run-audit.ts targets/calibration --out <out>/coverage.json --findings-out <out>/findings.json --retain-artifacts <out>/retain",
+      "node": "v24.19.0",
+      "pnpm": "11.1.3",
+      "semgrep": "1.164.0",
+      "gitleaks": "8.30.1",
+      "trufflehog": "trufflehog 3.97.0",
+      "osv-scanner": "osv-scanner version: 2.3.8",
+      "started": "2026-10-21T12:46:13Z",
+      "uptime_start": "8:46  up 2 days, 10:41, 2 users, load averages: 3.78 4.77 8.17",
+      "exit": "0",
+      "wall_seconds": "42",
+      "finished": "2026-10-21T12:46:55Z",
+      "uptime_end": "8:46  up 2 days, 10:42, 2 users, load averages: 3.63 4.60 7.96"
+    },
+    "beforeRerun": {
+      "label": "before-rerun",
+      "revision": "1ac8d19dbdf8479c3e42c8bdb89b30abc8ee2004",
+      "command": "cd <worktree> && node_modules/.bin/tsx src/cli/run-audit.ts targets/calibration --out <out>/coverage.json --findings-out <out>/findings.json --retain-artifacts <out>/retain",
+      "node": "v24.19.0",
+      "pnpm": "11.1.3",
+      "semgrep": "1.164.0",
+      "gitleaks": "8.30.1",
+      "trufflehog": "trufflehog 3.97.0",
+      "osv-scanner": "osv-scanner version: 2.3.8",
+      "started": "2026-10-21T12:47:40Z",
+      "uptime_start": "8:47  up 2 days, 10:43, 2 users, load averages: 2.84 4.26 7.64",
+      "exit": "0",
+      "wall_seconds": "44",
+      "finished": "2026-10-21T12:48:24Z",
+      "uptime_end": "8:48  up 2 days, 10:43, 2 users, load averages: 2.60 4.02 7.39"
+    },
+    "afterRerun": {
+      "label": "after-rerun",
+      "revision": "1700ed46fba9f31ffb315a49f951ae95f3c9f793",
+      "command": "cd <worktree> && node_modules/.bin/tsx src/cli/run-audit.ts targets/calibration --out <out>/coverage.json --findings-out <out>/findings.json --retain-artifacts <out>/retain",
+      "node": "v24.19.0",
+      "pnpm": "11.1.3",
+      "semgrep": "1.164.0",
+      "gitleaks": "8.30.1",
+      "trufflehog": "trufflehog 3.97.0",
+      "osv-scanner": "osv-scanner version: 2.3.8",
+      "started": "2026-10-21T12:46:56Z",
+      "uptime_start": "8:46  up 2 days, 10:42, 2 users, load averages: 3.42 4.54 7.92",
+      "exit": "0",
+      "wall_seconds": "42",
+      "finished": "2026-10-21T12:47:38Z",
+      "uptime_end": "8:47  up 2 days, 10:43, 2 users, load averages: 3.09 4.33 7.68"
+    }
+  },
+  "normalizedOut": [
+    {
+      "field": "commandExecutionReceipts[].invocationId",
+      "reason": "randomUUID per invocation"
+    },
+    {
+      "field": "commandExecutionReceipts[].startedAt/finishedAt",
+      "reason": "wall clock"
+    },
+    {
+      "field": "commandExecutionReceipts[].toolchain[].version",
+      "reason": "set to the replay engine SHA-256, which is the revision under comparison"
+    },
+    {
+      "field": "commandExecutionReceipts[].sha256 and configuration.sha256",
+      "reason": "digests over the fields above and over per-run capture paths"
+    },
+    {
+      "field": "commandExecutionReceipts[].artifacts[]",
+      "reason": "mkdtemp capture paths and the bytes written there; the module result and findings they carry are compared directly"
+    },
+    {
+      "field": "receipt.generatedAt/bindingSha256/id/rawArtifacts",
+      "reason": "per-run retention identities"
+    },
+    {
+      "field": "freshExecution/auditContext",
+      "reason": "binds the engine revision and per-run capture digests by design"
+    },
+    {
+      "field": "finding evidence/impact/fix text",
+      "reason": "compared by identity (id, taxonomy, severity, location, module); text can carry planted calibration secrets"
+    },
+    {
+      "field": "absolute paths",
+      "reason": "the audited worktree, run output directory, mkdtemp directories and home directory are replaced by <repo>, <out>, <tmp>/<prefix> and <home>"
+    }
+  ],
+  "limitations": [
+    "A stdout/stderr digest that also differs between two runs of the same revision has no discriminating power on its own; the module result, examined units and finding identities parsed from those streams are compared directly.",
+    "Rendered client disclosures (--assemble --html-out) are outside this comparison by the recorded operator default (receipts + findings + ledger)."
+  ],
+  "schema": 1,
+  "modules": [
+    "M1",
+    "M2",
+    "M3",
+    "M4",
+    "M5",
+    "M6",
+    "M7",
+    "M8",
+    "M9",
+    "M10"
+  ],
+  "differences": [
+    {
+      "path": "modules.M1.commands[0].stderr.bytes",
+      "before": 1034,
+      "after": 1031,
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M1.commands[0].stderr.sha256",
+      "before": "ac30eab77e9bf9043107641c5410433345f7ffa2cd32752576bda7950c718f15",
+      "after": "d77b84d16bf7abd1dd1726033e0d1f85ed0df9b8f28cfd2f97d1bc047907d226",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M10.commands[0].stderr.sha256",
+      "before": "b4c3af0a4de63a441f5b12de5c92a0e5a84f238a08ccb9754213b3cac1b7707b",
+      "after": "99e8f082f148a1a704bec606f1be06e4e526d68b29611ea8bc7ed819d388cf3f",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M10.commands[0].stdout.sha256",
+      "before": "cea1faf36307d8fd9c614d49a1f0527323906b3b5c8b32a22a8ccd6e644459d1",
+      "after": "a6a30737b1b34f59002fcb90f118de3d271f02b5fad331e1b8c1eb3f550f2e44",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M3.commands[0].stdout.bytes",
+      "before": 2233,
+      "after": 2239,
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M3.commands[0].stdout.sha256",
+      "before": "fc880ab31173ef6bc095284e48db8de2da115483936c4b3a4ed40a00985576b4",
+      "after": "5b62fb2a572286f6d4253d422ee79a9f72ab334fb983cbe4efd642d003f61232",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M4.commands[0].stderr.sha256",
+      "before": "0e6464d2b7256be1d8142aead8d8a7daffd5ac2cb321ce8a551836d3bf99ce90",
+      "after": "95608b6a3355b9fd9f03e5efc917662af92e0d6dd995bfe7313868274dc2984c",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M5.commands[0].stderr.sha256",
+      "before": "2a63bc6841f41904fa958bd4a4053485f49189aced363cf1aecdee78a527f588",
+      "after": "e864c83330913c8cbf1f6c62a814fe7cb8e2c86f0ca13c82d798c52cf6208ef4",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M5.commands[0].stdout.sha256",
+      "before": "9feaa7bd6e519eb4e4790485ee0c3b4406d2062cae30a293df91dc2dd436c784",
+      "after": "c3c63f7fff6e2c0d6eca0ca622fb59513d2621ae9d99a50a56e0a425186c2c96",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M5.commands[1].stderr.sha256",
+      "before": "7839a4d04071f35a3202096444aeb97af79edef3c2b7697fb75cba987dbefe15",
+      "after": "6892b4211025cf4e38e2ee8aafb7e2a479e474ff7202f8252888e97b67f6796b",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M6.commands[0].stderr.sha256",
+      "before": "e9f65dcb2966293c537a8222bb36c747834939d6eb6e07a77270e2468d6ddadd",
+      "after": "17dd986b2c199f13935faf70b7ed9356c2ed6bc8897d4412aafbab27a6592564",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M6.commands[0].stdout.sha256",
+      "before": "a5593e52d48ca4ef79d82c33e6cc930696e52d2e9694a9b65a375a2f79c7cc67",
+      "after": "ef2e700dc4ef7836954fc2444c29d129401b7a083911ae2338fce26fd6fca222",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M7.commands[0].stderr.sha256",
+      "before": "28e3eea77ea378e887b4ea0c42800a86bfe5b9a3597ea37272d5058a60bace8e",
+      "after": "c6518dc1b09022c7ed73f6c8fe219844fa61fdb1be74f0b9b2516b09832bb2a7",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M7.commands[0].stdout.sha256",
+      "before": "30b630ab8ebd29843480417dceab195cf9c5e8dcc1424d47897030968e53e150",
+      "after": "3a2b21287777f92323d8b6d402fdfecc0ab9a53d0afe70b8a2bf942a9ca05547",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M8.commands[0].stderr.sha256",
+      "before": "5dc48b1e3fda290c4505c020cd40abc18bb64b2cfc0501ef239176bd09e84024",
+      "after": "46d9523803e0e755976db905a886680f6123a16f099874fdca4602f8c48475c0",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M8.commands[0].stdout.sha256",
+      "before": "cc7fb8d3ce6a535dbda2f37d2ede772e5f856c438f54cf204dc84f64c38dcc05",
+      "after": "da63506531d0ef00cc3d5ba3080241308d77727e303b0d48adbd4171ade6849e",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M8.commands[1].stderr.sha256",
+      "before": "f54f35e753f1682bdaf52eeab30be35b1699c6a5fe9518a22d4a2ade0959dd58",
+      "after": "a8be2edfce2036b1751f7e0d9b2e49803a7b8f1ea857cc502e97fde86e27b59e",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M9.commands[0].stderr.sha256",
+      "before": "ebc1942f8c1c400a5bd06fc4e84e02feceb7e84599563981d936997d4ad21dc8",
+      "after": "d0897a3969f7911009085a50e2a9d6a75ca7dcb487eede51d91873d94dcab2e9",
+      "cause": "tool-nondeterminism"
+    },
+    {
+      "path": "modules.M9.commands[0].stdout.sha256",
+      "before": "e8591bb5a3d5e1b94150492e8450e5e67e4b2f58e1e61b58910998b7ffcadd4d",
+      "after": "f25cba99ab98cdb6403468cc7a89e24ad6dc6bf8382b2ccd50860aa5a2c89016",
+      "cause": "tool-nondeterminism"
+    }
+  ],
+  "controls": {
+    "beforeRerun": [
+      "modules.M1.commands[0].stderr.bytes",
+      "modules.M1.commands[0].stderr.sha256",
+      "modules.M10.commands[0].stderr.sha256",
+      "modules.M10.commands[0].stdout.sha256",
+      "modules.M3.commands[0].stdout.bytes",
+      "modules.M3.commands[0].stdout.sha256",
+      "modules.M4.commands[0].stderr.sha256",
+      "modules.M5.commands[0].stderr.sha256",
+      "modules.M5.commands[0].stdout.sha256",
+      "modules.M5.commands[1].stderr.sha256",
+      "modules.M6.commands[0].stderr.sha256",
+      "modules.M6.commands[0].stdout.sha256",
+      "modules.M7.commands[0].stderr.sha256",
+      "modules.M7.commands[0].stdout.sha256",
+      "modules.M8.commands[0].stderr.sha256",
+      "modules.M8.commands[0].stdout.sha256",
+      "modules.M8.commands[1].stderr.sha256",
+      "modules.M9.commands[0].stderr.sha256",
+      "modules.M9.commands[0].stdout.sha256"
+    ],
+    "afterRerun": [
+      "modules.M1.commands[0].stderr.bytes",
+      "modules.M1.commands[0].stderr.sha256",
+      "modules.M10.commands[0].stderr.sha256",
+      "modules.M10.commands[0].stdout.sha256",
+      "modules.M3.commands[0].stdout.sha256",
+      "modules.M4.commands[0].stderr.sha256",
+      "modules.M5.commands[0].stderr.sha256",
+      "modules.M5.commands[0].stdout.sha256",
+      "modules.M5.commands[1].stderr.sha256",
+      "modules.M6.commands[0].stderr.sha256",
+      "modules.M6.commands[0].stdout.sha256",
+      "modules.M7.commands[0].stderr.sha256",
+      "modules.M7.commands[0].stdout.sha256",
+      "modules.M8.commands[0].stderr.sha256",
+      "modules.M8.commands[0].stdout.sha256",
+      "modules.M8.commands[1].stderr.sha256",
+      "modules.M9.commands[0].stderr.sha256",
+      "modules.M9.commands[0].stdout.sha256"
+    ]
+  },
+  "summary": {
+    "tool-nondeterminism": 19,
+    "candidate-regression": 0
+  }
+}

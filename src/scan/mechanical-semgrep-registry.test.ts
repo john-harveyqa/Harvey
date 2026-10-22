@@ -7,6 +7,7 @@ import { runMechanicalScanDetailed } from "./mechanical.js";
 import { buildQuickScanReport } from "../quick-scan.js";
 import { MECHANICAL_PHASES, type MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
 import { REGISTRY_PACKS } from "./semgrep.js";
+import { toSarif } from "../sarif.js";
 
 const binary = vi.hoisted(() => ({ unavailable: false, calls: 0, tracked: undefined as string[] | undefined }));
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -123,18 +124,45 @@ describe("zero-source mechanical phase delivery (#2241)", () => {
     expect(scan.sourcePopulation.productJsTs).toEqual({ files: 1, pathsSha256: pathDigest(["src/app.ts"]) });
   });
 
-  it.skipIf(sep !== "/")("refuses a literal POSIX backslash before declaring a successful mechanical population", async () => {
+  // GitLab #1373: one target-path identity contract from admission through phase evidence and the
+  // client export. A literal backslash is a filename byte, distinct from the "/" separator.
+  it.skipIf(sep !== "/")("scans a literal POSIX backslash filename end to end and discloses a refused path instead of refusing the scan", async () => {
     const root = mkdtempSync(join(tmpdir(), "harvey-mechanical-admitted-backslash-"));
     temporary.push(root);
-    mkdirSync(join(root, "src"));
-    const path = "src/literal\\name.ts";
-    writeFileSync(join(root, path), "export const authored = true;\n");
-    binary.tracked = [path];
+    mkdirSync(join(root, "src", "nested"), { recursive: true });
+    mkdirSync(join(root, "src", "literal"));
+    const backslash = "src/literal\\name.ts";
+    const lookalike = "src/literal/name.ts";
+    const nested = "src/nested/ok.ts";
+    const refused = "src/bad\nname.ts";
+    const escape = "export function read(value: unknown) { return (value as any).field; }\n";
+    for (const path of [backslash, lookalike, nested, refused]) writeFileSync(join(root, path), escape);
+    binary.tracked = [backslash, lookalike, nested, refused];
 
-    // Producer identities currently support canonical slash-separated paths only. Keep that
-    // refusal explicit rather than weakening the global identity guard for this receipt fix.
-    await expect(runMechanicalScanDetailed({ dir: root, skipNetworkChecks: true, skipBundleScan: true }))
-      .rejects.toThrow(/secrets-history: producer execution receipts are malformed: secrets-history-bundle: examined-unit identity \d+ is not a canonical target-relative path/);
+    const scan = await runMechanicalScanDetailed({ dir: root, skipNetworkChecks: true, skipBundleScan: true });
+
+    const admitted = [backslash, lookalike, nested];
+    expect(scan.sourcePopulation.admitted).toEqual({ files: admitted.length, pathsSha256: pathDigest(admitted) });
+    const units = (detector: string) => scan.phases.flatMap((phase) => phase.producers ?? [])
+      .filter((producer) => producer.detector === detector)
+      .flatMap((producer) => producer.examinedUnitIdentities);
+    expect(units("secrets-history-bundle").map((unit) => unit.identity)).toEqual(expect.arrayContaining(admitted));
+    expect(units("secrets-history-bundle").map((unit) => unit.identity)).not.toContain(refused);
+    expect(units("path-identity-coverage")).toEqual([{ producer: "path-identity-coverage", kind: "encoded-target-path", identity: "src/bad%0Aname.ts" }]);
+
+    // Findings from the assessable paths survive, each under its own identity.
+    const locations = scan.findings.map((finding) => finding.location);
+    for (const path of [backslash, lookalike, nested]) expect(locations.some((location) => location.startsWith(`${path}:`)), path).toBe(true);
+    expect(locations.some((location) => location.includes("bad\nname"))).toBe(false);
+    const disclosure = scan.findings.filter((finding) => finding.id === "M1-PATH-00");
+    expect(disclosure).toHaveLength(1);
+    expect(disclosure[0]!.evidence).toContain("src/bad%0Aname.ts (contains a control character)");
+
+    const sarif = toSarif(scan.findings, { coverage: [] }, { baseUri: root }) as { runs: { results: { locations?: { physicalLocation: { artifactLocation: { uri: string } } }[] }[] }[] };
+    const uris = new Set(sarif.runs[0]!.results.flatMap((result) => result.locations ?? []).map((location) => location.physicalLocation.artifactLocation.uri));
+    expect(uris).toContain("src/literal%5Cname.ts");
+    expect(uris).toContain("src/literal/name.ts");
+    expect(uris).toContain("src/nested/ok.ts");
   });
 
   it.each([false, true])("retains exact zero work through every phase when Semgrep unavailable=%s", async (unavailable) => {
