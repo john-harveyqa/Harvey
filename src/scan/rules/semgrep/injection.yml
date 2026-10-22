@@ -696,7 +696,7 @@ rules:
       injection (CWE-88). Even without a shell, a leading -/--flag value is interpreted as an option
       by the invoked program. Validate the value against an allowlist and pass `--` before
       positional arguments.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reports the tainted argv element. Whether that is exploitable depends on how the invoked
       program treats a leading dash — a binary with no option parsing, or one already given `--`,
       is not at risk — and no source scan can determine that.
@@ -1077,7 +1077,7 @@ rules:
       Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection.
       An attacker can craft an operator object to bypass the filter or run a $where JS predicate.
       Cast/validate the value to its expected primitive type before building the query.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reports the request value reaching the query operator. It is not evidence the value was
       never cast or escaped on the way — a validation step in a helper or middleware is outside
       what this rule follows — and the blast radius, where real, is the queried collection.
@@ -1169,7 +1169,7 @@ rules:
     message: >
       Request input is deserialized with an unsafe unserialize() (node-serialize executes embedded
       function bodies) — remote code execution. Use JSON.parse and validate the shape.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reports the request value reaching an unserialize() call. Whether that is exploitable
       depends on the deserialization library actually in use being one that executes embedded
       function bodies, which this rule does not resolve.
@@ -1228,18 +1228,18 @@ rules:
       Request-controlled input is parsed as XML through an XXE-capable parser (libxmljs/DOMParser).
       If external-entity resolution is enabled, this is XXE (file read / SSRF via DOCTYPE entities).
       Disable entity resolution (e.g. libxmljs { noent: false }) and validate the input.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reports the parse of request-controlled XML, NOT proof that external-entity resolution is
       enabled. Whether it is depends on parser options that may be set in config this rule does not
       read, so exploitability has to be confirmed against the parser's actual settings.
-      Two XML parsers are DELIBERATELY not matched (#1273) and their absence is not a gap:
+      Two XML parsers are DELIBERATELY not matched (GitLab #727) and their absence is not a gap:
       `sax` resolves no DTD entities at all (its README: "It's possible to define additional
       entities in XML by putting them in the DTD. This parser doesn't do anything with that"), and
       `node-expat` exposes no external-entity handler, so neither reaches an external entity. Feed
       either one XML you do not trust and you still own a resource-exhaustion question, which is a
       different weakness from this one and is not what this rule reports.
       Browser-native DOMParser fed from a client URL parameter is ALSO deliberately excluded
-      (#1708): current stable browser engines do not fetch or expand an external DTD through
+      (GitLab #1023): current stable browser engines do not fetch or expand an external DTD through
       DOMParser.parseFromString, so that client-local parse is outside this XXE threat model.
       Server-side DOMParser polyfills and libxmljs remain in scope when fed from a request source.
     pattern-sources:
@@ -1272,11 +1272,11 @@ rules:
       Request input is joined into a filesystem path and read/written — path traversal
       (../ escapes the intended directory). Sanitize with path.basename and confine to a base dir.
       SCOPE OF THIS CHECK, four independent bounds, so its silence elsewhere is not read as a
-      clean bill of health. (1) The sinks (#1273) are the node `fs` family, Supabase Storage object
+      clean bill of health. (1) The sinks (GitLab #727) are the node `fs` family, Supabase Storage object
       keys, and express `res.sendFile`/`res.download`. A file opened through some other library, or
       a `res.sendFile(p, { root })` whose `root` option confines the read, is judged by neither —
       the first is not matched at all, and for the second this rule does not read the option.
-      (2) A resolve-then-re-verify containment guard that rejects by THROWING is recognised (#1248)
+      (2) A resolve-then-re-verify containment guard that rejects by THROWING is recognised (GitLab #710)
       only when no `try` follows the `path.resolve(...)` in the same scope, so a correct guard
       whose resolve is itself wrapped in try/catch is reported here rather than cleared.
       (3) `path.normalize(...)` is not recognised as a containment guard: normalization neither
@@ -1598,7 +1598,7 @@ rules:
     message: >
       Request input is compiled/rendered as a server-side template (ejs/handlebars/pug/nunjucks/
       lodash) — SSTI, which escalates to RCE on most engines. Treat user input as data, never as
-      template source. SCOPE OF THIS CHECK (#1273): the engines named above, matched by their
+      template source. SCOPE OF THIS CHECK (GitLab #727): the engines named above, matched by their
       conventional module binding (`ejs.`, `pug.`, `nunjucks.`, `Handlebars.`/`handlebars.`/`hbs.`,
       `_.`/`lodash.`). A template engine reached through any other binding — a re-export, a
       renderer wrapper, a `require` assigned to an unconventional name — is not matched, so this
@@ -2250,7 +2250,7 @@ rules:
       A template is compiled with HTML autoescaping disabled (noEscape / escape:false) — every
       interpolation renders raw, so any user data through it is an XSS sink. Leave autoescaping on
       and mark only known-safe values as raw.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reports the compile-time setting. Whether user data actually flows through this template is
       not traced here, so a template that only ever renders trusted content will appear too.
     patterns:
@@ -2275,7 +2275,7 @@ rules:
     message: >
       Request input is interpolated into an HTML template literal and sent with res.send —
       reflected XSS. Escape the value, or render through a template engine with autoescaping on.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reports the interpolated value reaching res.send(). It is not evidence that no escaping or
       sanitizer ran on that value earlier — in a helper, in middleware, or at write time — so
       confirm none did before treating this as unmitigated.
@@ -2433,7 +2433,7 @@ rules:
     message: >
       A .replace() with a plain string needle replaces only the FIRST match, so this "sanitizer"
       leaves later dangerous characters intact. Use a global regex (/.../g) or a real sanitizer.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it flags the single string-needle .replace() shape wherever it appears. Some single-replace
       calls legitimately mean to change only the first occurrence, so this is a shape to review
       rather than a proven defect, and a genuinely incomplete sanitizer written some other way is

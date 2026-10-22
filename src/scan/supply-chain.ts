@@ -219,7 +219,7 @@ export function supplyChainScopeFinding(s: {
       `${scope.edges.length} admitted third-party range edges, ${scope.examined} input unit(s) examined, ${scope.unread} present/unread unit(s), ${scope.unsupported} unsupported source schema(s). ` +
       `Excluded copies/constraints: root ${scope.excluded.root}, workspace ${scope.excluded.workspace}, link ${scope.excluded.link}, peer ${scope.excluded.peer}. ${scope.detail}`).join(" ");
   if (s.license.source === "package-lock.json") {
-    treeWide.push("SUP-INSTALL-SCRIPT-DEP (a RESOLVED package's own install-time lifecycle script, transitive ones included), because package-lock.json v2/v3 records `hasInstallScript` per resolved entry (#1351)");
+    treeWide.push("SUP-INSTALL-SCRIPT-DEP (a RESOLVED package's own install-time lifecycle script, transitive ones included), because package-lock.json v2/v3 records `hasInstallScript` per resolved entry (GitLab #797)");
   } else if (s.dependencyMetadataEvidence) {
     const assessments = { present: 0, absent: 0, unsupported: 0 };
     for (const outcome of s.dependencyMetadataEvidence.outcomes) assessments[outcome.installScriptAssessment]++;

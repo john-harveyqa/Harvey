@@ -390,7 +390,7 @@ rules:
       variable, no field allowlist) — mass assignment. A caller can set any column the table
       exposes (role/is_admin/owner_id/price) by adding it to the JSON body. Destructure and pass
       an explicit list of allowed fields instead of the raw body object.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reports the raw body reaching the write at this call site. A field allowlist applied
       elsewhere — in shared validation, a repository wrapper, or a database policy — is outside
       what a static rule reads, so confirm none applies before treating this as unmitigated.
@@ -431,7 +431,7 @@ rules:
       The whole request body is passed directly as a repo write function's payload — mass
       assignment. A caller can set any column the write path exposes (role/is_admin/price) by
       adding it to the JSON body. Destructure and pass an explicit list of allowed fields instead.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it keys on the whole body reaching a write function by NAME. It does not read that function's
       body, so an allowlist applied inside the named function is not assessed here.
     patterns:
@@ -467,7 +467,7 @@ rules:
       `await req.json()`). If it gates authorization or is persisted, any caller can
       escalate their own privileges by adding the field to the request. Derive role/admin status
       from the verified session, never from the request.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it reports the READ of a role field off the request. Code that reads the field only to reject
       it is a benign shape this rule does not distinguish from a trusting one, so a defensive check
       will appear here too. The App Router arm requires the body to be bound by a `const`/`let`
@@ -540,7 +540,7 @@ rules:
       reaches a charge, subscription or entitlement write, any caller can set their own price or
       extend their own trial by adding the field to the request. Re-read the value server-side from
       the price/plan record identified by the request, never from the request body itself.
-      SCOPE OF THIS CHECK (#1373), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #816), so its silence elsewhere is not read as a clean bill of health:
       it reports the READ of a named money/trial field off the request and does not trace it to a
       payment sink, so a handler that reads the field only to compare or reject it appears here too.
       It matches a fixed field vocabulary, so a codebase using other names for the same values is

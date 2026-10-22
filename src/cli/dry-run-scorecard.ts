@@ -56,13 +56,13 @@ const m2 = (replayId: string, proves: string): Pick<PlantedBug, "expectedModule"
 });
 
 export const GROUND_TRUTH_BUGS: PlantedBug[] = [
-  { id: "RLS-USING-TRUE", severity: "Critical", location: "supabase/migrations/20260708000002_rls.sql:31-32", corpusId: "P-RLS-USING-TRUE-STATIC", expectedModule: "usingTrueReview (src/rls-policy-review.ts, #337) via checkMigrationPolicySemantics — reviews documents_select_all's USING (true), surfaced for adjudication at review tier." },
-  { id: "RLS-AUTH-ROLE", severity: "Critical", location: "supabase/migrations/20260708000002_rls.sql:38-39", corpusId: "P-RLS-AUTH-ROLE-STATIC", expectedModule: "checkMigrationPolicySemantics (src/scan/supabase-static.ts, #220) — reviews invoices_select_authenticated's predicate at review tier." },
+  { id: "RLS-USING-TRUE", severity: "Critical", location: "supabase/migrations/20260708000002_rls.sql:31-32", corpusId: "P-RLS-USING-TRUE-STATIC", expectedModule: "usingTrueReview (src/rls-policy-review.ts, GitLab #192) via checkMigrationPolicySemantics — reviews documents_select_all's USING (true), surfaced for adjudication at review tier." },
+  { id: "RLS-AUTH-ROLE", severity: "Critical", location: "supabase/migrations/20260708000002_rls.sql:38-39", corpusId: "P-RLS-AUTH-ROLE-STATIC", expectedModule: "checkMigrationPolicySemantics (src/scan/supabase-static.ts, GitLab #110) — reviews invoices_select_authenticated's predicate at review tier." },
   { id: "RLS-DISABLED", severity: "High", location: "supabase/migrations/20260708000002_rls.sql:41-43", corpusId: "P-RLS-MISSING-STATIC", expectedModule: "checkMigrationRlsStatic (src/scan/supabase-static.ts) — proves audit_logs never gets RLS enabled in any migration, at high tier." },
   { id: "SQLI-SERVICE", severity: "Critical", location: "pages/api/search.js:9", corpusId: "P-SQLI-CONCAT", expectedModule: "Semgrep harvey-sql-injection-template matched the raw-SQL-concat in search.js, at high tier." },
-  { id: "WEBHOOK-REPLAY", severity: "Medium", location: "pages/api/webhook.js:20-24", corpusId: "P-WEBHOOK-REPLAY-NO-RULE", expectedModule: "No mechanical rule by design (measured LLM-tier, #353): proving a replay guard's absence is whole-handler+callee reasoning no FP-safe grep/AST can do — corpus P-WEBHOOK-REPLAY-NO-RULE ('none' tier)." },
-  { id: "COUNTER-RACE", severity: "Medium", location: "pages/api/counter/increment.js:11-31", corpusId: "P-COUNTER-RACE", expectedModule: "detectCounterRaceFindings (src/scan/counter-race.ts, #353) matched the non-atomic read-modify-write on counters, at review tier." },
-  { id: "UPDATE-UNSCOPED", severity: "High", location: "pages/api/profile/update.js:11-14", corpusId: "P-UPDATE-UNSCOPED", expectedModule: "scanLeftoverAuth (src/scan/leftover-auth.ts, #353) matched the raw UPDATE with no WHERE in this route handler, at review tier." },
+  { id: "WEBHOOK-REPLAY", severity: "Medium", location: "pages/api/webhook.js:20-24", corpusId: "P-WEBHOOK-REPLAY-NO-RULE", expectedModule: "No mechanical rule by design (measured LLM-tier, GitLab #206): proving a replay guard's absence is whole-handler+callee reasoning no FP-safe grep/AST can do — corpus P-WEBHOOK-REPLAY-NO-RULE ('none' tier)." },
+  { id: "COUNTER-RACE", severity: "Medium", location: "pages/api/counter/increment.js:11-31", corpusId: "P-COUNTER-RACE", expectedModule: "detectCounterRaceFindings (src/scan/counter-race.ts, GitLab #206) matched the non-atomic read-modify-write on counters, at review tier." },
+  { id: "UPDATE-UNSCOPED", severity: "High", location: "pages/api/profile/update.js:11-14", corpusId: "P-UPDATE-UNSCOPED", expectedModule: "scanLeftoverAuth (src/scan/leftover-auth.ts, GitLab #206) matched the raw UPDATE with no WHERE in this route handler, at review tier." },
   { id: "OPEN-REDIRECT", severity: "Low", location: "pages/api/redirect.js:9", corpusId: "P-OPEN-REDIRECT", expectedModule: "Semgrep harvey-open-redirect (src/scan/rules/semgrep/base.yml) matched at redirect.js, at review tier." },
   {
     id: "SHADOW-API-VERSION",
@@ -80,7 +80,7 @@ export const GROUND_TRUTH_BUGS: PlantedBug[] = [
     id: "CACHE-CROSS-USER",
     severity: "High",
     location: "pages/api/me/summary.js",
-    ...m2("CACHE-CROSS-USER", "reads the route as Tenant A and again as anon, proving the bug only when the two bodies differ (the response is per-identity) AND it carries a shared-cache directive with no Vary on the credential — or, where a cache really is in front, when anon is served A's tenant_id outright (#1669)"),
+    ...m2("CACHE-CROSS-USER", "reads the route as Tenant A and again as anon, proving the bug only when the two bodies differ (the response is per-identity) AND it carries a shared-cache directive with no Vary on the credential — or, where a cache really is in front, when anon is served A's tenant_id outright (GitLab #992)"),
   },
   {
     id: "ANON-PRIVILEGED-RPC",

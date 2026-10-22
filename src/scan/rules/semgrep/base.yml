@@ -498,11 +498,11 @@ rules:
     message: >
       Redirect target derives from a request-controlled value with no host allowlist — a
       classic open-redirect primitive for phishing (and SSRF-shaped if fetched server-side).
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it follows the value within this file only. A host allowlist enforced elsewhere — in shared
       middleware, a route wrapper, or a helper the value passes through — is not something this
       rule reads, so confirm no such guard runs before treating this as unmitigated. A host
-      allowlist that rejects by THROWING is recognised (#1248) only when no `try` follows the
+      allowlist that rejects by THROWING is recognised (GitLab #710) only when no `try` follows the
       `new URL(...)` projection in the same scope, so a correct guard whose URL parse is itself
       wrapped in try/catch is reported here rather than cleared.
     pattern-sources:
@@ -1022,13 +1022,13 @@ rules:
     message: >
       A request-controlled URL is fetched server-side with no host allowlist — SSRF. Validate
       the host against an allowlist and block internal/link-local ranges before fetching.
-      SCOPE OF THIS CHECK (#1342), so its silence elsewhere is not read as a clean bill of health:
+      SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health:
       it follows the value within this file only, and the fetch itself is recognised either as a
       direct `fetch()` or through a short curated list of wrapper names — a request-tainted URL
       reaching the network through a differently-named helper, or through a host allowlist applied
       in another module, is not assessed here. Whether a confirmed SSRF is exploitable also depends
       on the deploy network (which internal ranges and metadata endpoints are reachable), which no
-      source scan can determine. A host allowlist that rejects by THROWING is recognised (#1248)
+      source scan can determine. A host allowlist that rejects by THROWING is recognised (GitLab #710)
       only when no `try` follows the `new URL(...)` projection in the same scope, so a correct
       guard whose URL parse is itself wrapped in try/catch is reported here rather than cleared.
     pattern-sources:

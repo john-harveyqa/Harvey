@@ -30,7 +30,7 @@
 //     structural arm still holds them to.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,7 +41,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** The command's whole body is an existence check, so absence is its answer rather than its failure. */
 const PURE_EXISTENCE = /^(?:test\s+-[a-z]\s|ls\s)[^;|&]*$/;
-const READS_NETWORK = /\bcurl\b|\bgh\s/;
+const READS_NETWORK = /\bcurl\b|\bgh\s|\bnpm\s+pack\b/;
 
 interface Falsifier {
   at: string;
@@ -117,6 +117,48 @@ describe("a falsifier that cannot run exits 127, never 'the blocker holds' (#142
     expect(PURE_EXISTENCE.test("test -f src/pentest/__fixtures__/postgrest-gotrue-live-responses.json")).toBe(true);
     expect(PURE_EXISTENCE.test("test -f a.json || exit 127; grep -q x a.json")).toBe(false);
     expect(READS_NETWORK.test("command -v curl >/dev/null 2>&1 || exit 127; curl -fsS https://example.test")).toBe(true);
+    expect(READS_NETWORK.test("d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination \"$d\" cypress) || exit 127")).toBe(true);
     expect(READS_NETWORK.test("grep -q x src/a.ts")).toBe(false);
+  });
+});
+
+// GitLab #1421 — A FALSIFIER THAT READS node_modules/<pkg> FOR A PACKAGE HARVEY DOES NOT INSTALL IS
+// PERMANENTLY UNVERIFIABLE. Two shipped that way on 2026-10-20 (src/journey-run-registry.ts, Cypress and
+// @wdio/cli): pnpm links only DIRECT dependencies into the root node_modules, so `test -d
+// node_modules/cypress/dist || exit 127` answered 127 on every run, on every machine, and the reason it
+// guarded could never go STALE. The 127 guard was correct; the input it guarded could not exist.
+// A package Harvey does not depend on is read from the registry (`npm pack`), not from node_modules.
+const NODE_MODULES_PACKAGE = /\bnode_modules\/(@[a-z0-9._-]+\/[a-z0-9._-]+|[a-z0-9_-][a-z0-9._-]*)/gi;
+
+function declaredDependencies(): Set<string> {
+  const manifest = JSON.parse(readFileSync(resolve(REPO_ROOT, "package.json"), "utf8")) as Record<string, Record<string, string> | undefined>;
+  return new Set(["dependencies", "devDependencies", "optionalDependencies"].flatMap((k) => Object.keys(manifest[k] ?? {})));
+}
+
+/** Packages a command reads from node_modules that the root manifest does not declare. `.bin` is a link farm, not a package. */
+function undeclaredNodeModules(command: string, declared: Set<string>): string[] {
+  return [...command.matchAll(NODE_MODULES_PACKAGE)].map((m) => m[1]!).filter((pkg) => pkg !== ".bin" && !declared.has(pkg));
+}
+
+describe("a falsifier reads node_modules only for a package Harvey installs (GitLab #1421)", () => {
+  const declared = declaredDependencies();
+  const readers = collectReasons(DEFAULT_ROOTS, REPO_ROOT).flatMap((r) => {
+    const command = r.fields.FALSIFIER;
+    return reasonKind(r) === "empirical" && command && /node_modules\//.test(command) ? [{ at: `${r.file}:${r.line}`, command }] : [];
+  });
+
+  it("has a population to score", () => {
+    expect(readers.length).toBeGreaterThan(0);
+  });
+
+  it("names no undeclared package", () => {
+    const dead = readers.flatMap((f) => undeclaredNodeModules(f.command, declared).map((pkg) => `${f.at}  ${pkg}`));
+    expect(dead).toEqual([]);
+  });
+
+  it("rejects the two shapes that shipped and accepts a declared package", () => {
+    expect(undeclaredNodeModules("test -d node_modules/cypress/dist || exit 127; grep -rqiE -- '--(repeat|shuffle)' node_modules/cypress/dist", declared)).toEqual(["cypress", "cypress"]);
+    expect(undeclaredNodeModules("test -f node_modules/@wdio/cli/build/index.js || exit 127", declared)).toEqual(["@wdio/cli"]);
+    expect(undeclaredNodeModules("test -x node_modules/.bin/vitest || exit 127; test -f node_modules/vitest/package.json", declared)).toEqual([]);
   });
 });

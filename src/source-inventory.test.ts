@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import ts from "typescript";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { loadSourceInventory, loadSources } from "./detectors/load-sources.js";
 import { measureCodebaseSize } from "./scan/codebase-size.js";
 import { resolveScanScope } from "./scan/scan-scope.js";
@@ -14,6 +15,15 @@ vi.mock("typescript", async (importOriginal) => {
   const actual = await importOriginal<{ default: typeof ts }>();
   return { default: { ...actual.default } };
 });
+
+// source-inventory loads the compiler on first use through require (GitLab #1408), which vi.mock does
+// not intercept, so the same writable copy is installed where that require resolves.
+const requireCompiler = createRequire(import.meta.url);
+requireCompiler("typescript");
+const compilerModule = requireCompiler.cache[requireCompiler.resolve("typescript")]!;
+const realCompilerExports: unknown = compilerModule.exports;
+compilerModule.exports = ts;
+afterAll(() => { compilerModule.exports = realCompilerExports; });
 
 const compilerAdapter = ts as unknown as { version: string; forEachEmittedFile?: (...args: unknown[]) => unknown };
 const compilerVersion = compilerAdapter.version;

@@ -20,13 +20,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { tsImport } from "tsx/esm/api";
-import { chromium } from "playwright";
+import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
 import { builtBundleSection, draftTermsBadge, esc, legalTermsSection, notApplicableSection, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, populationSummary, prepareFindings } from "./dispositions.mjs";
-const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await tsImport("../src/audit-built-bundle-evidence.ts", import.meta.url);
+const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
 
 const SEV = {
   Critical: { c: "#b3261e", o: 0 },
@@ -860,6 +859,9 @@ export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, va
   const html = buildHtml(data, validationContext);
   if (htmlPath) fs.writeFileSync(htmlPath, html);
   if (!pdfPath && !screenshotPath) return;
+  // Loaded only when a browser is needed: an HTML-only render (every run-audit export) does not pay
+  // Playwright's module load, MEASURED 2026-10-21 at ~0.55 s CPU under `--import tsx` (GitLab #1408).
+  const { chromium } = await import("playwright");
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block", offline: true });

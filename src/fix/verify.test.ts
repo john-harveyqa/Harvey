@@ -336,19 +336,27 @@ describe("runCommand — the timeout bound", () => {
       detached: true,
       stdio: "ignore",
     });
-    const waitFor = async (file: string, timeoutMs: number) => {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        if (existsSync(file)) return true;
+    // Each wait ends on its evidence or on the death of the process that should have produced it, never
+    // on a fixed window: a 2 s window on the driver's tsx startup failed under runner load (GitLab
+    // #1408). A client outside the foreground group never sees SIGINT and exits on its own 5 s timer
+    // without writing `interrupted`, so the failing direction stays bounded by the client, not the host.
+    let driverExited = false;
+    processGroup.once("exit", () => { driverExited = true; });
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const written = (file: string) => existsSync(file) && readFileSync(file, "utf8") !== "";
+    const waitFor = async (file: string, producerAlive: () => boolean) => {
+      for (;;) {
+        if (written(file)) return true;
+        if (!producerAlive()) return written(file);
         await new Promise((done) => setTimeout(done, 10));
       }
-      return false;
     };
     try {
-      expect(await waitFor(ready, 2000)).toBe(true); // clock starts after the client itself is ready
+      expect(await waitFor(ready, () => !driverExited)).toBe(true);
       if (processGroup.pid === undefined) throw new Error("SIGINT test driver has no pid");
+      const clientPid = Number(readFileSync(ready, "utf8"));
       process.kill(-processGroup.pid, "SIGINT");
-      expect(await waitFor(interrupted, 2000)).toBe(true);
+      expect(await waitFor(interrupted, () => alive(clientPid))).toBe(true);
     } finally {
       if (existsSync(ready)) {
         const clientPid = Number(readFileSync(ready, "utf8"));

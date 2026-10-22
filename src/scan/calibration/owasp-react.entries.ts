@@ -3,8 +3,9 @@
 // and is not repeated here.
 //
 // PINNED SOURCE: cheatsheets_draft/React_Security_Cheat_Sheet.md at commit
-// 4332c39c799d5d0ac835082ebf88c4a0a2e31cb3 — the head of OWASP/CheatSheetSeries PR #2196, which is
-// STILL OPEN and NOT MERGED. There is no merged React cheat sheet to pin instead.
+// 4332c39c799d5d0ac835082ebf88c4a0a2e31cb3 — the head of OWASP/CheatSheetSeries PR #2196 as it stood
+// on 2026-07-27. That upstream PR MERGED on 2026-10-01 (merge commit 0c4931d2d305a6eeb872c063ebddd55a02f8975b,
+// still under cheatsheets_draft/); this pin has NOT yet been reconciled against the merged sheet.
 //
 // THE PIN IS REPRODUCIBLE, which is the condition #1192 set for building this at all. The commit is
 // on a fork branch (anuragnedunuri/CheatSheetSeries), but GitHub keeps a PR's head commit reachable
@@ -18,30 +19,26 @@
 // to accept up front: entries below may be built against paragraphs that never ship (which is fine —
 // a real defect we miss is a real gap regardless of whether OWASP keeps the paragraph describing it),
 // and the pinned revision must be reconciled against the merged sheet afterwards. That reconciliation
-// is tracked in #1241, not left implicit.
+// is tracked in GitLab #707 (GitHub #1241), not left implicit.
 //
-// AND #1241 IS WIRED TO AN ALARM RATHER THAN A LABEL. It was first parked by labelling the issue
-// `deferred`, which makes future sweeps skip it at fetch time — so the merge upstream would have
-// waited for a human to happen to check GitHub. That is this repo's own silent-omission shape
-// relocated to the issue tracker: nothing notices when an external blocker clears. The mechanism that
-// does notice is the #1033 recorded reason below, because `.github/workflows/reasons-drift.yml` runs
-// `pnpm validate-reasons --revalidate` daily and fails loud on any falsifier that now exits 0. The
-// block has to live HERE and not in the issue: that job deliberately never executes a falsifier found
-// in an issue body, which is attacker-writable input.
+// THE ALARM ON THAT RECONCILIATION FIRED LATE, AND WHY. The reconciliation (GitLab #707, recorded
+// above by its GitHub number #1241) was guarded by a recorded reason asserting PR #2196 was still
+// open, so that `pnpm validate-reasons --revalidate` would go red the day it merged. Its falsifier
+// read the PR through `gh api`, which has answered HTTP 403 since the GitHub account was suspended,
+// so it exited 127 (UNVERIFIABLE) instead of 0 (STALE) for every run after the merge (GitLab #1421).
+// Ported 2026-10-21 to an unauthenticated read of the same public API, it exited 0: the blocker is
+// gone, so the reason is retired rather than left asserting a false one, and #707 is workable now.
+// MEASURED 2026-10-21: `curl -fsS https://api.github.com/repos/OWASP/CheatSheetSeries/pulls/2196`
+// returns `"merged": true, "merged_at": "2026-10-01T01:13:24Z"`.
 //
+// The retired falsifier's design is kept, because it is why the dead lookup failed loud instead of
+// passing silently:
 // The falsifier is written so a BROKEN LOOKUP cannot masquerade as "still blocked". `gh api` exits
 // non-zero on an auth failure, a network failure or a missing binary, and under the contract a
 // non-zero exit means the blocker holds — so the command traps that case and exits 127, which the
 // gate reports as UNVERIFIABLE and fails on. A daily run that could not read upstream therefore goes
-// red rather than green, at the cost of a transient network blip filing a tracking issue; that trade
-// is the one #1072 was written to force. Reading a third-party repo with the workflow's `github.token`
-// is proven, not assumed — owasp-ack-watch.yml does exactly that against this same upstream repo.
-//
-// REASON: the reconciliation #1241 owes cannot be done — OWASP/CheatSheetSeries PR #2196 is still open, so there is no merged React sheet to diff the pinned revision against, no merged commit to re-pin to, and no way to tell which entries here were built on paragraphs review cut
-// KIND: empirical
-// PROVENANCE: MEASURED 2026-07-27 — `gh api repos/OWASP/CheatSheetSeries/pulls/2196 --jq .merged` returns `false`, and the falsifier below exits 1. Exercised in all four directions: 1 on this open PR, 0 with the number swapped for merged #2305, 127 with no credential, 127 with the API unreachable.
-// FALSIFIER: m=$(gh api repos/OWASP/CheatSheetSeries/pulls/2196 --jq .merged) || exit 127; [ "$m" = true ]
-// TOUCHES: src/scan/calibration/owasp-react.entries.ts
+// red rather than green. That trap held. What was missing was a venue: the scheduled revalidation
+// job did not survive the move to GitLab (GitLab #1229), so the red result reached nobody.
 //
 // HOW THE BUCKETS WERE ASSIGNED — MEASURED, NOT INSPECTED (2026-07-27,
 // `pnpm exec tsx src/cli/quick-scan.ts --dir targets/calibration --findings-out …`, 493 findings):

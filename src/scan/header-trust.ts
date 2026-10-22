@@ -119,7 +119,7 @@ export function platformHeaderTrusted(results: readonly SemgrepResult[]): Set<Se
 }
 
 export const PLATFORM_HEADER_IMPACT_SUFFIX =
-  " Routed to the review tier rather than the free count (#1295): the only request-derived value " +
+  " Routed to the review tier rather than the free count (GitLab #747): the only request-derived value " +
   "reaching this line is a header whose canonical producer is the platform or reverse proxy in " +
   "front of the app (e.g. x-vercel-ip-*, cf-connecting-ip, x-real-ip). Whether a client can set it " +
   "themselves depends on deployment topology this scan cannot see — confirm the edge overwrites it " +
