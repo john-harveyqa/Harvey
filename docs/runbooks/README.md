@@ -34,3 +34,5 @@ These runbooks describe Harvey's own engagement and repository operations:
 - `engagement-prerequisites.md` — generated engagement capability prerequisites contract.
 - `github-migration-handoff.md` — hosting migration handoff: what was preserved from GitHub, issue-import rules, CI port requirements, and the migration sequence.
 - `agent-doctrine.md` — rationale behind the always-on agent rules and the claims/verification discipline.
+- `jira-smoke.md` — live smoke procedure for the Jira Cloud tracker adapter (file, idempotent re-run, fix-verify write-back) and what has no CLI path (#23).
+- `azure-devops-smoke.md` — live smoke procedure for the Azure DevOps tracker adapter (file, idempotent re-run, fix-verify write-back) and what has no CLI path (#23).

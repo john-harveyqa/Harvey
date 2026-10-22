@@ -25,4 +25,13 @@ describe("scoped-token auth intake (#747)", () => {
       else process.env.GITHUB_TOKEN = prev;
     }
   });
+
+  it("jira intake lists Edit Issues as required for filing, not update-only (labels are PUT after create)", () => {
+    const { minimumScope, setup } = TRACKER_INTAKE.jira;
+    expect(minimumScope).toContain("Edit Issues");
+    expect(minimumScope).not.toMatch(/Edit Issues \(file-findings --update only\)/);
+    expect(setup).not.toMatch(/only if the engagement uses file-findings --update/);
+    expect(setup).toContain("Edit Issues");
+    expect(setup).toMatch(/required for every filing run/);
+  });
 });

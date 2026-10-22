@@ -217,6 +217,10 @@ export function auditSupervised(
       violations.push({ kind: "orphan-baseline", file: path, detail: `baseline cites ${row.entryId}, which is absent from the queue` });
     } else if (entry.status !== "applied" && entry.status !== "adopted") {
       violations.push({ kind: "orphan-baseline", file: path, detail: `baseline cites ${row.entryId}, whose status is "${entry.status}"` });
+    } else if (entry.appliedHash !== row.sha) {
+      // `apply`/`adopt` write the same hash into the entry and the row. A row whose sha the entry never
+      // recorded was edited by hand, however well the content matches it.
+      violations.push({ kind: "orphan-baseline", file: path, detail: `baseline sha ${row.sha.slice(0, 8)} differs from ${row.entryId}'s recorded appliedHash ${entry.appliedHash?.slice(0, 8) ?? "(none)"}` });
     }
   }
   return violations;
@@ -242,7 +246,14 @@ export function applyRefusal(entry: DoctrineEntry, currentContent: string): stri
 
 export function applyToContent(entry: DoctrineEntry, content: string): string {
   if (entry.anchor === "") return content.endsWith("\n") ? `${content}${entry.recommended}\n` : `${content}\n${entry.recommended}\n`;
-  return content.replace(entry.anchor, entry.recommended);
+  const at = content.indexOf(entry.anchor);
+  if (at === -1) return content;
+  const after = content.slice(at + entry.anchor.length);
+  // The anchor stops short of its own newline, so a recommended block ending in one would stack it on the
+  // text's. Consume it, or every apply leaves one more blank line (#1433). Slicing, not String.replace, so
+  // a "$&" in the wording stays literal.
+  const wording = entry.recommended.endsWith("\n") && !entry.anchor.endsWith("\n") && after.startsWith("\n") ? entry.recommended.slice(0, -1) : entry.recommended;
+  return content.slice(0, at) + wording + after;
 }
 
 // ---------------------------------------------------------------------------

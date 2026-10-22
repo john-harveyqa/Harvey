@@ -14,6 +14,11 @@
     "entryId": "DD-0022",
     "at": "2026-10-18"
   },
+  "docs/runbooks/azure-devops-smoke.md": {
+    "sha": "a561219aaaefa8dc4c1f6545dccaba2e906cb8bc4f8b7be0b38c7faae07a781f",
+    "entryId": "DD-0036",
+    "at": "2026-10-21"
+  },
   "docs/runbooks/connected-access-hardening.md": {
     "sha": "6c169c3db6e59fff2c2e938effc3ee647f13ec182ba3bc292b3843035f1d3474",
     "entryId": "DD-0009",
@@ -45,9 +50,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "22207379eeb74b0add5fc3cdbbb39baa88cd311269f23cb0b7c4075e4fd016a2",
-    "entryId": "DD-0032",
-    "at": "2026-10-19"
+    "sha": "1ec9d99ce712f7b8b877ad04d65190989d31b72e1e4b04ace27c713f1ed7c432",
+    "entryId": "DD-0034",
+    "at": "2026-10-21"
   },
   "docs/runbooks/full-engagement-run.md": {
     "sha": "4e212f2b549e5e2908198d4f21cd292d03ecf3439cf8eb60f67c1e06fc304728",
@@ -58,6 +63,11 @@
     "sha": "8c03a14c8de71923c4d19f2f4af04c92eb8db7e87edef2227087b7a4afc41053",
     "entryId": "DD-0017",
     "at": "2026-10-18"
+  },
+  "docs/runbooks/jira-smoke.md": {
+    "sha": "8d8b815fd87454774bf4661e4b1e16e043ee96adedfa09db4027a1353464eb81",
+    "entryId": "DD-0035",
+    "at": "2026-10-21"
   },
   "docs/runbooks/m2-pentest-ops.md": {
     "sha": "18b80fce2cdac31d0a91801d6ad934b5c5ed6ff62536cc1325e2e2a2e6a1bac1",
@@ -70,9 +80,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/README.md": {
-    "sha": "94f46b04ee3b75d61c97dd0147fa37f1cde26ce5d89cc39e0e46dc325d840f96",
-    "entryId": "DD-0028",
-    "at": "2026-10-18"
+    "sha": "cb6e268cac9c0a5a6649f62f8b16e169bc984fde479736e7a4671ac6f919ccaf",
+    "entryId": "DD-0033",
+    "at": "2026-10-21"
   },
   "docs/runbooks/slop-detection.md": {
     "sha": "b3e69a264050871afcec855e47c40c12bb812eb9e9df792657722a52fc4a7627",

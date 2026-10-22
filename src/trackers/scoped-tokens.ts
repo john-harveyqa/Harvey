@@ -30,8 +30,8 @@ export const TRACKER_INTAKE: Record<TrackerKind, TrackerIntake> = {
   },
   jira: {
     envVars: ["JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_PROJECT_KEY"],
-    minimumScope: "API token for a user whose project role can Create Issues in the target project only",
-    setup: "Mint an Atlassian API token for a service user granted the Create-Issues permission on the one audit project.",
+    minimumScope: "API token for a user whose project role holds, on the target project only: Browse Projects (marker search and reading comments), Create Issues, Add Comments and Transition Issues (fix-verify write-back), and Edit Issues (every filing run: labels are written with PUT after create)",
+    setup: "Mint an Atlassian API token for a service user granted Browse Projects, Create Issues, Add Comments, Transition Issues and Edit Issues on the one audit project; Edit Issues is required for every filing run because labels are written with PUT after the issue is created.",
   },
   azure: {
     envVars: ["AZURE_ORG_URL", "AZURE_PROJECT", "AZURE_PAT"],
