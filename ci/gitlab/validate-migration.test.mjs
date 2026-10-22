@@ -71,6 +71,8 @@ mutation("job-level allow_failure scalar exit code", (c) => { c["light:verify"].
 mutation("inherited controlled allowed failure", (c) => { c[".manual-controlled-compute"].allow_failure = true; }, /must block every failure/);
 mutation("multilevel inherited allowed failure", (c) => { c[".middle"] = { extends: ".automatic", allow_failure: { exit_codes: [1, 2] } }; c["light:verify"].extends = ".middle"; }, /light:verify must block every failure/);
 mutation("multiple-parent inherited early success", (c) => { c[".early-exit"] = { before_script: ["exit 0"] }; c["light:verify"].extends = [".automatic", ".early-exit"]; }, /light:verify.before_script/);
+mutation("light:verify moved to the 1 CPU owned-light runner", (c) => { c["light:verify"].tags = ["owned-light"]; }, /light:verify.tags/);
+mutation("small job dropped back to default tags", (c) => { delete c["ci:migration-contract"].tags; }, /ci:migration-contract.tags/);
 mutation("gate wrapper removed", (c) => { c["light:verify"].script = ["pnpm verify"]; }, /light:verify.script/);
 mutation("nonroot setup removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("prepare-unprivileged")); }, /before_script/);
 mutation("dependency install restored to root", (c) => { c.default.before_script[c.default.before_script.length - 1] = "pnpm install --frozen-lockfile"; }, /before_script/);
