@@ -203,13 +203,21 @@ await import(${JSON.stringify(CLI)});
   });
 });
 
-function freshProject(mode: "blocked" | "measurable" | "main-fails" | "no-report" | "hang" | "isolation" | "new-survivor" = "blocked") {
+// `withoutDryRunBudget`: the fixture's fake Stryker never runs a real dry run, so the committed 20-minute
+// dry-run budget is only in the way of a run that deliberately uses a seconds-long --shard-timeout-ms (#1487).
+function freshProject(mode: "blocked" | "measurable" | "main-fails" | "no-report" | "hang" | "isolation" | "new-survivor" = "blocked", withoutDryRunBudget = false) {
   const dir = mkdtempSync(join(tmpdir(), "harvey-guard-fresh-")); dirs.push(dir);
   const copy = (file: string, destination = file) => {
     mkdirSync(dirname(join(dir, destination)), { recursive: true });
     copyFileSync(join(ROOT, file), join(dir, destination));
   };
   for (const file of ["package.json", "pnpm-lock.yaml", "vitest.config.ts", "stryker.guards.config.json"]) copy(file);
+  if (withoutDryRunBudget) {
+    const configPath = join(dir, "stryker.guards.config.json");
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+    delete config.dryRunTimeoutMinutes;
+    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+  }
   // Discover the shipping runtime closure so isolated fixtures keep exercising
   // orchestration as the entry point gains imports.
   const copied = new Set<string>();
@@ -344,6 +352,16 @@ describe("guard mutation fresh-run production orchestration (#1890)", () => {
     expect(existsSync(join(p.dir, "reports/guard-mutation/mutation.receipt.json"))).toBe(false);
   });
 
+  // #1487 through the shipping CLI: the budget is checked against THIS run's --shard-timeout-ms, so a
+  // shorter shard is refused as a configuration error before any shard starts, not killed mid-dry-run.
+  it("refuses a --shard-timeout-ms shorter than the committed dry-run budget before any shard starts (#1487)", async () => {
+    const p = freshProject();
+    const result = await run(["--shard-timeout-ms", "600000"], process.env, p.cli, p.dir);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain("Stryker dry-run timeout (minutes) 20 (1200000ms) outlasts this run's shard timeout 600000ms");
+    expect(existsSync(join(p.dir, "reports/guard-mutation/calls.jsonl"))).toBe(false);
+  });
+
   it("refuses an in-place run on a dirty source tree before invoking Stryker", async () => {
     const p = freshProject(); writeFileSync(join(p.dir, "src/ci-liveness.ts"), "// uncommitted source\n");
     const result = await run([], process.env, p.cli, p.dir);
@@ -388,7 +406,7 @@ describe("bounded guard shards through the production CLI (#1891)", () => {
   });
 
   it.each(["main-fails", "hang", "no-report"] as const)("accounts for every sibling after %s and never normalizes a smaller census", async (mode) => {
-    const p = freshProject(mode);
+    const p = freshProject(mode, true);
     const result = await run(["--shard-timeout-ms", "1500"], process.env, p.cli, p.dir);
     expect(result.status, result.output).toBe(1);
     const bundle = bundlePath(result.output);

@@ -183,7 +183,14 @@ describe("guard shards run without the tests an instrumented tree breaks, and sa
 
   it("gives the census-free initial run a budget that stays inside the shard deadline", () => {
     expect(strykerConfig.dryRunTimeoutMinutes).toBe(20);
-    expect(() => buildGuardShardManifest({ ...strykerConfig, dryRunTimeoutMinutes: DEFAULT_GUARD_SHARD_BOUNDS.shardTimeoutMs / 60_000 + 1 }, identity)).toThrow("Stryker dry-run timeout (minutes) is outside its finite bounds");
+    expect(() => buildGuardShardManifest({ ...strykerConfig, dryRunTimeoutMinutes: DEFAULT_GUARD_SHARD_BOUNDS.shardTimeoutMs / 60_000 + 1 }, identity)).toThrow("outlasts this run's shard timeout 1800000ms");
+  });
+
+  // #1487: the bound is the run's own --shard-timeout-ms, not the default.
+  it("refuses a dry-run budget longer than the run's actual shard timeout, naming both values (#1487)", () => {
+    const shortRun = { ...identity, bounds: { ...DEFAULT_GUARD_SHARD_BOUNDS, shardTimeoutMs: 10 * 60_000 } };
+    expect(() => buildGuardShardManifest(strykerConfig, shortRun)).toThrow("Stryker dry-run timeout (minutes) 20 (1200000ms) outlasts this run's shard timeout 600000ms");
+    expect(buildGuardShardManifest(strykerConfig, { ...identity, bounds: { ...DEFAULT_GUARD_SHARD_BOUNDS, shardTimeoutMs: 20 * 60_000 } }).bounds.shardTimeoutMs).toBe(20 * 60_000);
   });
 
   it("prints the excluded tests and their reason beside the scores, and never reads a missing record as none", () => {
