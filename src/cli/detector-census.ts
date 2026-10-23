@@ -15,14 +15,19 @@
 //
 // Run: pnpm detector-census
 import "./sync-stdio.js";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CALIBRATION_PLANTS } from "../audit-conservation.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import {
   buildEffectivenessInventory,
+  effectivenessRegistryProjection,
+  effectivenessPinSeal,
+  effectivenessRegistryProjectionSha256,
   getEffectivenessInventory,
   getEffectivenessInventoryJson,
+  projectEffectivenessInventory,
   serializeEffectivenessInventory,
   validateEffectivenessInventory,
 } from "../effectiveness-registry.js";
@@ -96,10 +101,53 @@ function effectivenessJson(): string {
       || JSON.stringify(inventory) !== JSON.stringify(getEffectivenessInventory()))) {
     throw new Error("effectiveness inventory drifted from its deterministic module export");
   }
+  // The light pin check (src/effectiveness-pin.test.ts) trusts the cheap projection to cover the
+  // route-free part of this inventory; every full build re-proves that the two agree. Both sides
+  // copy fields through one shared picker, so this does NOT find a route-free field the picker
+  // omits (it vanishes from both); the Record<keyof ...> tables in effectiveness-registry.ts do
+  // that at typecheck time. Receipt-bearing builds carry runtime pack rules the cheap side omits.
+  if (producerExecutionReceipts.length === 0 && producerAssessmentReceipts.length === 0) assertRegistryProjectionCoversInventory(inventory);
   return serialized;
 }
 
-if (process.argv.includes("--effectiveness-json")) {
+function assertRegistryProjectionCoversInventory(inventory: EffectivenessInventory): void {
+  const cheap = effectivenessRegistryProjection();
+  if (JSON.stringify(projectEffectivenessInventory(inventory)) !== JSON.stringify(cheap.projection)) {
+    throw new Error("effectiveness registry projection (the light pin check's input) differs from the full inventory's route-free slice");
+  }
+  for (const row of inventory.receipt.familyCoverage) {
+    for (const binding of row.scoredBindings) {
+      const key = `${row.familyId}=>${binding.venueId}`;
+      if (JSON.stringify(cheap.familyCorpusBindings[key]) !== JSON.stringify(binding.corpusIds)) {
+        throw new Error(`effectiveness registry projection disagrees with the full inventory's corpus binding ${key}`);
+      }
+    }
+  }
+}
+
+/**
+ * The ONE way to re-pin src/__fixtures__/effectiveness-delivery/inventory-digest.json. It runs the
+ * full build and its projection-equivalence assertion, and only if both succeed writes the full
+ * digest, the cheap digest and the seal that ties them, so neither can be re-pinned alone.
+ */
+function writeEffectivenessPin(): void {
+  for (const flag of ["--execution-receipts", "--reverse-effectiveness-inputs"]) {
+    if (process.argv.includes(flag)) throw new Error(`--write-effectiveness-pin pins the default build; ${flag} builds a different inventory`);
+  }
+  // Same bytes `--effectiveness-json` prints: the serialization plus console.log's newline.
+  const sha256 = createHash("sha256").update(`${effectivenessJson()}\n`).digest("hex");
+  const registryProjectionSha256 = effectivenessRegistryProjectionSha256();
+  const pinPath = join(ROOT, "src/__fixtures__/effectiveness-delivery/inventory-digest.json");
+  const previous = JSON.parse(readFileSync(pinPath, "utf8")) as { sha256?: string; registryProjectionSha256?: string; movedBy?: string };
+  const next = { sha256, registryProjectionSha256, seal: effectivenessPinSeal(sha256, registryProjectionSha256), movedBy: previous.movedBy };
+  writeFileSync(pinPath, `${JSON.stringify(next, null, 1)}\n`);
+  console.log(`wrote ${pinPath}\n  sha256 ${previous.sha256} -> ${sha256}\n  registryProjectionSha256 ${previous.registryProjectionSha256} -> ${registryProjectionSha256}`);
+  console.log("Record the row-level diff behind any change in movedBy.");
+}
+
+if (process.argv.includes("--write-effectiveness-pin")) {
+  writeEffectivenessPin();
+} else if (process.argv.includes("--effectiveness-json")) {
   console.log(effectivenessJson());
 } else {
 const registryProblems = validateMechanicalEngineRegistry(ROOT);
