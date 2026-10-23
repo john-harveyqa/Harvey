@@ -99,7 +99,10 @@ export interface VerifiedScanScope {
 }
 
 export interface VerifiedScanScopeOptions extends Partial<VerifiedSourceCopyLimits> {
-  readonly policyTimeoutMs?: number;
+  /** CPU the policy child's process group may use in total (#1497: CPU, not wall time). */
+  readonly policyCpuBudgetMs?: number;
+  /** How long the policy child's group may go without any CPU progress, e.g. blocked on a FIFO. */
+  readonly policyStallMs?: number;
   readonly policyMaxOutputBytes?: number;
 }
 
@@ -275,7 +278,7 @@ function parsePolicyObservation(text: string, root: string): PolicyObservation {
   return { policy: Object.freeze({ ...value, sha256 }), selection };
 }
 
-async function policyObservation(root: string, limits: Partial<VerifiedSourceCopyLimits>, timeoutMs: number, maxOutputBytes: number): Promise<PolicyObservation> {
+async function policyObservation(root: string, limits: Partial<VerifiedSourceCopyLimits>, cpuBound: { budgetMs: number; stallMs: number }, maxOutputBytes: number): Promise<PolicyObservation> {
   const transport = realpathSync(mkdtempSync(join(tmpdir(), "harvey-source-policy-")));
   const owned = observeDirectoryIdentity(transport, "Verified source policy transport");
   const outputs: ReturnType<typeof readPolicyOutput>[] = [];
@@ -284,7 +287,7 @@ async function policyObservation(root: string, limits: Partial<VerifiedSourceCop
     const result = await runGuardCommand({
       command: [process.execPath, "--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href, fileURLToPath(new URL("../cli/verified-source-policy.ts", import.meta.url))],
       cwd: fileURLToPath(new URL("../../", import.meta.url)), bundleDir: transport, outputPrefix: "policy",
-      timeoutMs, killGraceMs: 250, maxOutputBytes, stdin: JSON.stringify({ schemaVersion: 1, sourceRoot: root, limits }),
+      cpuBound, killGraceMs: 250, maxOutputBytes, stdin: JSON.stringify({ schemaVersion: 1, sourceRoot: root, limits }),
       env: { PATH: "/usr/bin:/bin:/usr/local/bin", TSX_DISABLE_CACHE: "1", LC_ALL: "C" },
     });
     acknowledged = result.terminationAcknowledged;
@@ -329,8 +332,14 @@ async function policyObservation(root: string, limits: Partial<VerifiedSourceCop
 
 /** An owned verified projection is opt-in; existing scanner entry points keep their legacy scope. */
 export async function resolveVerifiedScanScope(dir: string, options: VerifiedScanScopeOptions = {}): Promise<VerifiedScanScope> {
-  const { policyTimeoutMs = 10_000, policyMaxOutputBytes = 16 * 1024 * 1024, ...limits } = options;
-  if (!Number.isSafeInteger(policyTimeoutMs) || policyTimeoutMs <= 0 || policyTimeoutMs > 10_000
+  // #1497: the policy child used to have 10 s of WALL time. MEASURED 2026-10-22 it needs ~1 s of CPU,
+  // and on a contended CI runner it still overran 10 s (`policy observation failed: timed-out;
+  // elapsed=10208ms`, ~/.cache/claude-raw-logs/Harvey/2026-10-21-mr50-job-17353317247.log) without
+  // being wrong. The same 10 s now bounds its CPU, and a child that stops consuming CPU for 10 s
+  // (blocked on a FIFO or a lock) is still terminated, so neither bound reads the host's load.
+  const { policyCpuBudgetMs = 10_000, policyStallMs = 10_000, policyMaxOutputBytes = 16 * 1024 * 1024, ...limits } = options;
+  const withinBound = (value: number): boolean => Number.isSafeInteger(value) && value > 0 && value <= 10_000;
+  if (!withinBound(policyCpuBudgetMs) || !withinBound(policyStallMs)
     || !Number.isSafeInteger(policyMaxOutputBytes) || policyMaxOutputBytes <= 0 || policyMaxOutputBytes > 64 * 1024 * 1024) throw new SourceCopyError("Invalid verified source policy process bounds");
   for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) if (process.env[name]) throw new SourceCopyError(`Cannot verify source membership with ambient ${name}`);
   const originalRoot = realpathSync(dir);
@@ -346,7 +355,7 @@ export async function resolveVerifiedScanScope(dir: string, options: VerifiedSca
   try {
     const relation = relative(originalRoot, scratch);
     if (relation === "" || (!isAbsolute(relation) && relation !== ".." && !relation.startsWith(`..${sep}`))) throw new SourceCopyError("Verified source scratch must be outside the source tree");
-    const before = await policyObservation(originalRoot, limits, policyTimeoutMs, policyMaxOutputBytes);
+    const before = await policyObservation(originalRoot, limits, { budgetMs: policyCpuBudgetMs, stallMs: policyStallMs }, policyMaxOutputBytes);
     original.assertIdentity();
     owned.assertIdentity();
     const decisions = new Map(before.selection.decisions.map((entry) => [entry.path, entry.included]));
@@ -362,7 +371,7 @@ export async function resolveVerifiedScanScope(dir: string, options: VerifiedSca
       if (closed) throw new SourceCopyError("Verified source scope is closed");
       original.assertIdentity();
       owned.assertIdentity();
-      const current = await policyObservation(originalRoot, limits, policyTimeoutMs, policyMaxOutputBytes);
+      const current = await policyObservation(originalRoot, limits, { budgetMs: policyCpuBudgetMs, stallMs: policyStallMs }, policyMaxOutputBytes);
       if (closed) throw new SourceCopyError("Verified source scope closed during policy observation");
       original.assertIdentity();
       owned.assertIdentity();

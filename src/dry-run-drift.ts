@@ -55,7 +55,7 @@ function literal(node: ts.Node | undefined): string | undefined {
 }
 
 /** Derive the producer's local module graph and literal file/directory inputs from its real entrypoint. */
-export function discoverDryRunDependencies(repoRoot: string): DryRunDependencyClosure {
+function discoverDryRunDependencies(repoRoot: string): DryRunDependencyClosure {
   const closure: DryRunDependencyClosure = { files: new Set(), trees: new Set(), unresolved: [] };
   const pending: string[] = [...ENTRYPOINTS];
   const visited = new Set<string>();

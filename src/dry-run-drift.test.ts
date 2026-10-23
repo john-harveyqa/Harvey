@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildDryRunFamily, DETERMINISTIC_DRY_RUN_FILES, publishDryRunFamily } from "./dry-run-artifacts.js";
-import { classifyDryRunChanges, compareDryRunFamilies, discoverDryRunDependencies } from "./dry-run-drift.js";
+import { classifyDryRunChanges, compareDryRunFamilies } from "./dry-run-drift.js";
 import type { Finding } from "./findings.js";
 import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
 
@@ -20,14 +20,14 @@ afterEach(async () => {
 });
 
 describe("dry-run PR relevance", () => {
-  it("discovers the real entrypoint's transitive imports, including the historically omitted producers", async () => {
-    const closure = discoverDryRunDependencies(ROOT);
-    expect(closure.unresolved.some((edge) => edge.includes("runtime inputs") || edge.includes("computed"))).toBe(true);
-    for (const path of ["tools/pii-classify.mjs", "src/definer-classifier.ts", "src/grant-classifier.ts", "src/migration-sql-parse.ts", "src/cwe-map.ts", "src/dry-run-artifacts.ts"]) {
-      expect(closure.files.has(path), path).toBe(true);
-      expect(classifyDryRunChanges(ROOT, [path])).toMatchObject({ relevant: true, reason: "producer-dependency" });
-      await setImmediate();
-    }
+  it("discovers the real entrypoint's transitive imports, including the historically omitted producers", () => {
+    // ONE walk of the real producer graph (#1497): this test used to repeat it once per path, seven
+    // walks in all, and timed out at 30 s on the CI runner. `matches` is the production filter over
+    // the discovered closure, so listing all six paths in one call still checks each one.
+    const producers = ["tools/pii-classify.mjs", "src/definer-classifier.ts", "src/grant-classifier.ts", "src/migration-sql-parse.ts", "src/cwe-map.ts", "src/dry-run-artifacts.ts"];
+    const decision = classifyDryRunChanges(ROOT, producers);
+    expect(decision).toMatchObject({ relevant: true, reason: "producer-dependency", matches: producers });
+    expect(decision.unresolved.some((edge) => edge.includes("runtime inputs") || edge.includes("computed"))).toBe(true);
   });
 
   it("selects literal executable/data inputs and fails closed on unknown paths", () => {

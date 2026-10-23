@@ -109,3 +109,65 @@ process.stdout.write('FIRST:'+ 'x'.repeat(10000)); process.stderr.write('SECOND:
     expect(result).toMatchObject({ state: "exited", exitCode: 0, error: null, terminationAcknowledged: true });
   });
 });
+
+// #1497: a wall-clock deadline on a CPU-bound child measures the host, not the child. `cpuBound`
+// bounds the owned group by the CPU it is actually given, so each direction is pinned here: a stuck
+// child and a runaway child are still terminated, and a starved one that keeps progressing is not.
+describe("CPU-bounded guard processes (#1497)", () => {
+  const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  const cpuOnly = (options: ReturnType<typeof fixture>["options"]) => {
+    const rest: Partial<typeof options> & Omit<typeof options, "timeoutMs"> = { ...options };
+    delete rest.timeoutMs;
+    return rest;
+  };
+  // Holds the child stopped for `stopMs` of every `stopMs + runMs`: a controlled stand-in for a busy
+  // host, which a wall deadline confuses with a stuck child.
+  async function starve(pidFile: string, finished: () => boolean, stopMs = 90, runMs = 10): Promise<void> {
+    while (!existsSync(pidFile) || readFileSync(pidFile, "utf8") === "") { if (finished()) return; await sleep(5); }
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    while (!finished()) {
+      try { process.kill(pid, "SIGSTOP"); await sleep(stopMs); } catch { return; } finally { try { process.kill(pid, "SIGCONT"); } catch { /* already exited */ } }
+      await sleep(runMs);
+    }
+  }
+  const worker = (cpuMs: number) => `const fs=require('node:fs'); fs.writeFileSync('child.pid',String(process.pid));
+const spent=()=>{const u=process.cpuUsage(); return (u.user+u.system)/1000;};
+while(spent()<${cpuMs}){} process.stdout.write('DONE\\n');`;
+
+  it("terminates a group that stops making CPU progress, and not before the stall bound", async () => {
+    const p = fixture("process.stdout.write('READY\\n'); setInterval(()=>{},1000);");
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 10_000, stallMs: 600 } });
+    expect(result.state).toBe("timed-out"); expect(result.terminationAcknowledged).toBe(true);
+    expect(result.error).toMatch(/no CPU progress for \d+ms \(stall bound 600ms\)/);
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(600);
+  });
+
+  it("terminates a group that spends its CPU budget, however long that takes", async () => {
+    const p = fixture("process.stdout.write('READY\\n'); for(;;){}");
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 400, stallMs: 5_000 } });
+    expect(result.state).toBe("timed-out"); expect(result.terminationAcknowledged).toBe(true);
+    expect(result.error).toBe("process group used its 400ms CPU budget");
+  });
+
+  it("lets a starved child that keeps progressing finish, where a wall deadline of the stall bound kills it", async () => {
+    const run = async (bound: { timeoutMs: number } | { cpuBound: { budgetMs: number; stallMs: number } }) => {
+      const p = fixture(worker(200));
+      let finished = false;
+      const starved = starve(join(p.dir, "child.pid"), () => finished);
+      try { return await runGuardCommand({ ...cpuOnly(p.options), ...bound }); } finally { finished = true; await starved; }
+    };
+    const cpu = await run({ cpuBound: { budgetMs: 5_000, stallMs: 1_000 } });
+    expect(cpu).toMatchObject({ state: "exited", exitCode: 0, error: null });
+    expect(cpu.stdout.tail).toBe("DONE\n");
+    // The same starvation outlasts a wall deadline equal to the stall bound: that is the defect.
+    expect(cpu.elapsedMs).toBeGreaterThan(1_000);
+    const wall = await run({ timeoutMs: 1_000 });
+    expect(wall.state).toBe("timed-out");
+  });
+
+  it("refuses both bounds at once, and neither", async () => {
+    const p = fixture("");
+    await expect(runGuardCommand({ ...p.options, cpuBound: { budgetMs: 1_000, stallMs: 1_000 } })).rejects.toThrow("a wall deadline or a CPU bound, not both");
+    await expect(runGuardCommand(cpuOnly(p.options))).rejects.toThrow("finite positive time bounds");
+  });
+});
