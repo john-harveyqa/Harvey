@@ -20,7 +20,7 @@ import "./sync-stdio.js";
 import { existsSync, readFileSync } from "node:fs";
 import { arg, assertKnownFlags } from "./args.js";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { unnamedRecallMisses } from "../calibration-verdict.js";
 import { recordMeasured } from "../ci-liveness.js";
 import { readEntriesSafe } from "../fs-walk.js";
@@ -35,6 +35,7 @@ import { SEVERITIES, type Finding, type Severity } from "../findings.js";
 import { checkKnownDependencyCVEs, checkNextVersionCVEs, resolvedTree } from "../scan/dependencies.js";
 import { runGitHistorySecretGate } from "../scan/git-history-secret-gate.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
+import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, committedManifestAdvisorySource } from "../scan/manifest-osv.js";
 import { scanDidNotRun } from "../scan/semgrep.js";
 import { committedScanFindings, freeCountCoverage, freeCountOutsideUnits, harveySemgrepRules, pairUnits, ruleCorpusPairings, TWIN_BACKLOG, UNSCORED_OUTSIDE_UNITS } from "../scan/rule-corpus-pairing.js";
 import { observeDependencyCorpusPairs } from "../scan/calibration/dependency-pairings.js";
@@ -118,7 +119,11 @@ console.log(
     `${CORPUS.length - scoredCorpus.length} module-tagged entries are excluded by design — see the per-module census below for where each is gated instead.`,
 );
 
-const scanned = [...(await runMechanicalScan({ dir })), ...scanManifestFixtures(dir)];
+// GitLab #1503: the calibration target's lockfile-less fixture manifests replay the committed OSV
+// snapshot the dry-run uses, so this gate scores the same declared-range rows the artifact holds
+// rather than whatever api.osv.dev returns today (#1141). Another --dir queries OSV live.
+const manifestAdvisories = resolve(dir) === resolve(repoRoot, "targets", "calibration") ? committedManifestAdvisorySource(CALIBRATION_MANIFEST_OSV_SNAPSHOT) : undefined;
+const scanned = [...(await runMechanicalScan({ dir, manifestAdvisories })), ...scanManifestFixtures(dir)];
 
 // #1664: a crashed semgrep is a scan that did not run, not a scan that found nothing. Before this
 // check, a semgrep-core crash (observed live: `semgrep-core exited with -10!`) scored every

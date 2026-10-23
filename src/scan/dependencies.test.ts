@@ -8,6 +8,8 @@ import {
   checkNextVersionCVEs,
   type CuratedDepCve,
   CURATED_CLAIMS,
+  curatedAdvisoryIds,
+
   osvUnavailableFinding,
   parseOsvFindings,
   resolvedTree,
@@ -54,6 +56,53 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
     const nextFixes = CURATED_CLAIMS.filter((c) => c.pkg === "next").map((c) => c.fixed);
     // The middleware-bypass table's four lines plus the seven RSC minors.
     expect(nextFixes).toEqual(expect.arrayContaining(["12.3.5", "13.5.9", "14.2.25", "15.2.3", "15.0.5", "16.0.7"]));
+  });
+
+  // GitLab #1506: a claim restates EVERY bound the scanner branches on, so osv-staleness can compare
+  // each one. Each expectation is the primary record's own bound (api.osv.dev, MEASURED 2026-10-22).
+  it.each([
+    ["GHSA-2464-fhr4-w9xw", "next", "15.5.28", { introduced: "10.0.0", lastAffected: "15.5.27" }],
+    // The reviewed record opens the 16.x range INCLUSIVELY; the repository advisory's "> 16.0.0" was corrected.
+    ["GHSA-2464-fhr4-w9xw", "next", "16.4.1", { introduced: "16.0.0", lastAffected: "16.4.0" }],
+    ["GHSA-9qr9-h5gf-34mp", "next", "15.0.5", { introduced: "14.3.0-canary.77" }],
+    ["GHSA-f82v-jwr5-mffw", "next", "12.3.5", { introduced: "12.0.0" }],
+    ["GHSA-cxjh-pqwp-8mfp", "follow-redirects", "1.15.6", { introduced: "0", lastAffected: "1.15.5" }],
+    ["GHSA-6fc8-4gx4-v693", "ws", "5.2.3", { introduced: "5.0.0" }],
+  ])("restates %s (%s, fixed %s) with its full range", (advisory, pkg, fixed, bounds) => {
+    const claim = CURATED_CLAIMS.find((c) => c.advisory === advisory && c.pkg === pkg && c.fixed === fixed);
+    expect(claim, `${advisory}@${fixed}`).toBeDefined();
+    expect({ introduced: claim!.introduced, introducedExclusive: claim!.introducedExclusive, lastAffected: claim!.lastAffected })
+      .toEqual({ introducedExclusive: undefined, lastAffected: undefined, ...bounds });
+  });
+
+  // GitLab #1503: every claim carries the reason its entry is kept, so osv-staleness can re-test it.
+  it("records a kept reason for every claim, and the severity it diverges from for a divergence", () => {
+    for (const claim of CURATED_CLAIMS) {
+      expect(["osv-missing", "severity-divergence", "free-tier"], claim.note).toContain(claim.kept);
+      if (claim.kept === "severity-divergence") expect(claim.osvSeverity, claim.note).toBeDefined();
+      if (claim.kept === "osv-missing") expect(claim.repoAdvisory, claim.note).toMatch(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/security\/advisories\/GHSA-/);
+    }
+  });
+});
+
+// GitLab #1503: the curated finding an OSV row folds into is matched on every id the advisory is
+// known by. OSV's GHSA-2464-fhr4-w9xw record carries no CVE-2026-96889 alias (MEASURED 2026-10-22),
+// so matching the finding id alone let the OSV row duplicate DEP-CVE-2026-96889.
+describe("curatedAdvisoryIds", () => {
+  it("maps a curated finding to its CVE and the GHSA record OSV keys it under", () => {
+    expect([...curatedAdvisoryIds("DEP-CVE-2026-96889")].sort()).toEqual(["CVE-2026-96889", "GHSA-2464-fhr4-w9xw"]);
+    expect([...curatedAdvisoryIds("DEP-CVE-2021-44906")].sort()).toEqual(["CVE-2021-44906", "GHSA-xvch-5gv4-984h"]);
+    // A repository-advisory source resolves to its GHSA too (the 2026-10-15 undici entries).
+    expect([...curatedAdvisoryIds("DEP-CVE-2026-109383")].sort()).toEqual(["CVE-2026-109383", "GHSA-2m5v-pch6-74hx"]);
+  });
+
+  it("folds a GHSA-only OSV occurrence into the curated row it duplicates", () => {
+    const report: OsvScanResult = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "next", version: "14.2.35", ecosystem: "npm" }, vulnerabilities: [{ id: "GHSA-2464-fhr4-w9xw", summary: "image optimizer RCE", database_specific: { severity: "CRITICAL" } }] }] }] };
+    const curated = checkNextVersionCVEs("14.2.35").find((f) => f.id === "DEP-CVE-2026-96889")!;
+    const recorded: string[] = [];
+    const delivered = parseOsvFindings(report, { entries: [{ source: "package-lock.json", sourceSha256: "0".repeat(64), name: "next", version: "14.2.35", finding: curated }], record: (id) => recorded.push(id) });
+    expect(delivered).toEqual([]);
+    expect(recorded).toEqual(["DEP-CVE-2026-96889"]);
   });
 });
 
@@ -149,21 +198,21 @@ describe("checkNextVersionCVEs", () => {
 // table entry or narrowing one of its ranges fails the matching row here.
 describe("checkNextVersionCVEs — 2026-10-14 advisories (#1499)", () => {
   const ADVISORIES = [
-    { id: "DEP-CVE-2026-96889", severity: "Critical", inRange: ["10.0.0", "14.2.35", "15.5.27", "16.0.1", "16.4.0"], outOfRange: ["9.5.5", "15.5.28", "16.4.1", "16.4.2"] },
+    { id: "DEP-CVE-2026-96889", severity: "Critical", inRange: ["10.0.0", "14.2.35", "15.5.27", "16.0.0", "16.0.1", "16.4.0"], outOfRange: ["9.5.5", "15.5.28", "15.9.9", "16.4.1", "16.4.2"] },
     { id: "DEP-GHSA-673q-mjm6-r5xr", severity: "Critical", inRange: ["16.0.0", "16.3.8", "16.4.0"], outOfRange: ["15.5.27", "16.4.1", "16.4.2"] },
     { id: "DEP-GHSA-p3m5-59mp-jv5r", severity: "High", inRange: ["13.0.0", "15.5.27", "16.0.0", "16.4.0"], outOfRange: ["12.3.7", "15.5.28", "16.4.1"] },
   ] as const;
   const tree = (version: string): ResolvedTree => ({ versions: new Map([["next", version]]), source: "pnpm-lock.yaml" });
 
   for (const advisory of ADVISORIES) {
-    it(`${advisory.id}: an exact DECLARED pin in range is a high-tier finding citing the repository advisory`, () => {
+    it(`${advisory.id}: an exact DECLARED pin in range is a high-tier finding citing the OSV record`, () => {
       for (const version of advisory.inRange) {
         const finding = checkNextVersionCVEs(version).find((f) => f.id === advisory.id);
         expect(finding, version).toBeDefined();
         expect(finding?.severity, version).toBe(advisory.severity);
         expect(finding?.precisionTier, version).toBe("high");
         expect(finding?.evidence, version).toContain(`Installed next@${version} falls in the`);
-        expect(finding?.evidence, version).toMatch(/per https:\/\/github\.com\/vercel\/next\.js\/security\/advisories\/GHSA-/);
+        expect(finding?.evidence, version).toMatch(/per https:\/\/osv\.dev\/vulnerability\/GHSA-/);
       }
     });
 
@@ -184,21 +233,17 @@ describe("checkNextVersionCVEs — 2026-10-14 advisories (#1499)", () => {
     });
   }
 
-  // The vendor range opens at `> 16.0.0`, but 16.0.0 declares the same optional sharp ^0.34.4 as
-  // 16.0.1 and sharp's GHSA-wq5f-xc86-pv6w covers sharp < 0.35.5. Omitting it dropped a Critical RCE.
-  it("DEP-CVE-2026-96889: next@16.0.0 is flagged at REVIEW tier, citing the sharp advisory, declared or resolved", () => {
+  // GitLab #1506: the repository advisory opened the 16.x range at `> 16.0.0`, and Harvey flagged
+  // 16.0.0 separately at review tier on its own sharp derivation. The reviewed record OSV ingested on
+  // 2026-10-22 opens it at `>= 16.0.0`, so 16.0.0 is now inside the vendor-stated range, at high, and
+  // the evidence cites the inclusive bound.
+  it("DEP-CVE-2026-96889: next@16.0.0 is inside the reviewed record's inclusive 16.x range, at high", () => {
     for (const findings of [checkNextVersionCVEs("16.0.0"), checkNextVersionCVEs("^16.4.1", "package.json", tree("16.0.0"))]) {
       const finding = findings.find((f) => f.id === "DEP-CVE-2026-96889");
-      expect(finding).toBeDefined();
-      expect(finding?.severity).toBe("Critical");
-      expect(finding?.precisionTier).toBe("review");
-      expect(finding?.evidence).toContain("outside the vendor advisory's range, which starts above 16.0.0");
-      expect(finding?.evidence).toContain("same vulnerable optional dependency sharp ^0.34.4 as next@16.0.1");
-      expect(finding?.evidence).toContain("GHSA-wq5f-xc86-pv6w");
+      expect(finding?.precisionTier).toBe("high");
+      expect(finding?.evidence).toContain(">= 16.0.0 <= 16.4.0, fixed in 16.4.1");
       expect(finding?.fix).toMatch(/^Upgrade next to >= 16\.4\.1 /);
     }
-    // The beyond-range entry is that one exact version, not a widened range.
-    expect(checkNextVersionCVEs("15.9.9").map((f) => f.id)).not.toContain("DEP-CVE-2026-96889");
   });
 
   it("a declared RANGE whose floor is in range is a review-tier conditional, never 'installed'", () => {
@@ -221,17 +266,79 @@ describe("checkNextVersionCVEs — 2026-10-14 advisories (#1499)", () => {
     for (const version of ["14.2.35", "16.3.0"]) {
       for (const finding of checkNextVersionCVEs(version).filter((f) => /96889|673q|p3m5/.test(f.id))) {
         const boundaries = [...finding.fix.matchAll(/>=\s*v?(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
-        expect(boundaries, `${finding.id}@${version}`).toEqual([version.startsWith("16.") ? "16.4.1" : "15.5.28"]);
+        // A 14.x/15.x client crosses a major when it upgrades, so it is told the 16.x fix as well.
+        expect(boundaries, `${finding.id}@${version}`).toEqual(version.startsWith("16.") ? ["16.4.1"] : ["15.5.28", "16.4.1"]);
       }
     }
   });
 
   it("restates every October fix boundary as a staleness claim pinned to its repository advisory", () => {
-    const october = CURATED_CLAIMS.filter((claim) => claim.repoAdvisory);
+    const october = CURATED_CLAIMS.filter((claim) => claim.pkg === "next" && claim.repoAdvisory);
     expect(october.map((claim) => `${claim.advisory}@${claim.fixed}`).sort()).toEqual([
       "GHSA-2464-fhr4-w9xw@15.5.28", "GHSA-2464-fhr4-w9xw@16.4.1", "GHSA-673q-mjm6-r5xr@16.4.1", "GHSA-p3m5-59mp-jv5r@15.5.28", "GHSA-p3m5-59mp-jv5r@16.4.1",
     ]);
     for (const claim of october) expect(claim.repoAdvisory).toBe(`https://github.com/vercel/next.js/security/advisories/${claim.advisory}`);
+  });
+});
+
+// GitLab #1503 review: ">= <matched fix>" admits every higher version, and a higher version can sit
+// inside a later affected range of the same advisory. A client on 15.x following ">= 15.5.16" could
+// land on next@16.0.0..16.2.4 and stay vulnerable to GHSA-c4j6-fc7j-m34r.
+describe("remediation covers every later affected range (#1503 review)", () => {
+  const tree = (version: string): ResolvedTree => ({ versions: new Map([["next", version]]), source: "package-lock.json" });
+  const fixAt = (id: string, version: string): string | undefined => checkNextVersionCVEs(`^${version}`, "package.json", tree(version)).find((f) => f.id === id)?.fix;
+
+  it("names the 15.x and the 16.x fix for the advisories whose ranges span majors, on a 15.x lockfile version", () => {
+    expect(fixAt("DEP-CVE-2026-44578", "15.4.0")).toBe("Upgrade next to >= 15.5.16 (15.x line) or >= 16.2.5 (16.x line).");
+    expect(fixAt("DEP-CVE-2026-96889", "15.4.0")).toBe(
+      "Upgrade next to >= 15.5.28 (15.x line) or >= 16.4.1 (16.x line) (the advisory's stated workaround is making sure the sharp package Next.js resolves is version 0.35.5 or later; upgrading next makes package managers provide it).",
+    );
+    expect(fixAt("DEP-GHSA-p3m5-59mp-jv5r", "15.4.0")).toBe("Upgrade next to >= 15.5.28 (15.x line) or >= 16.4.1 (16.x line).");
+  });
+
+  it("names only the matched line's fix once nothing later can be landed on", () => {
+    expect(fixAt("DEP-CVE-2026-44578", "16.1.0")).toBe("Upgrade next to >= 16.2.5.");
+    expect(fixAt("DEP-GHSA-p3m5-59mp-jv5r", "16.1.0")).toBe("Upgrade next to >= 16.4.1.");
+  });
+
+  const fixes = (claim: (typeof CURATED_CLAIMS)[number]): string[] => CURATED_CLAIMS.filter((c) => c.advisory === claim.advisory && c.pkg === claim.pkg).map((c) => c.fixed);
+  const order = (a: string, b: string): number => { const [x, y] = [a, b].map((v) => v.split(/[.-]/).slice(0, 3).map(Number)); return x![0]! - y![0]! || x![1]! - y![1]! || x![2]! - y![2]!; };
+  const findingFor = (claim: (typeof CURATED_CLAIMS)[number]): Finding => {
+    const version = claim.introduced === "0" ? "0.0.1" : claim.introduced;
+    const id = `DEP-${claim.note.split(" ")[0]}`;
+    const found = (claim.pkg === "next" ? checkNextVersionCVEs(version) : checkKnownDependencyCVEs({ [claim.pkg]: version })).find((f) => f.id === id);
+    expect(found, `${claim.note} at ${version}`).toBeDefined();
+    return found!;
+  };
+
+  it("holds for every curated advisory with more than one range, not only Next's", () => {
+    const multi = CURATED_CLAIMS.filter((claim) => fixes(claim).length > 1);
+    expect(multi.length).toBeGreaterThan(10);
+    for (const claim of multi) {
+      const boundaries = [...findingFor(claim).fix.matchAll(/>=\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)/g)].map((m) => m[1]!);
+      for (const later of fixes(claim).filter((f) => order(f, claim.fixed) >= 0)) expect(boundaries, `${claim.note} must name ${later}`).toContain(later);
+    }
+  });
+
+  // The cited record is the one the bound was verified against: OSV once it carries the advisory,
+  // the vendor page only while OSV 404s.
+  it("cites the OSV record as the source of a bound OSV carries, and the vendor page only while OSV 404s", () => {
+    for (const claim of CURATED_CLAIMS) {
+      const cited = claim.kept === "osv-missing" ? claim.repoAdvisory : `https://osv.dev/vulnerability/${claim.advisory}`;
+      expect(findingFor(claim).evidence, claim.note).toContain(`per ${cited}.`);
+    }
+  });
+
+  it("DEP-CVE-2026-96889 cites the reviewed record for its inclusive 16.0.0 bound and discloses the vendor's divergent '> 16.0.0'", () => {
+    const evidence = checkNextVersionCVEs("16.0.0").find((f) => f.id === "DEP-CVE-2026-96889")!.evidence;
+    expect(evidence).toContain("per https://osv.dev/vulnerability/GHSA-2464-fhr4-w9xw.");
+    expect(evidence).not.toContain("per https://github.com/vercel/next.js");
+    expect(evidence).toContain('states the 16.x range as "> 16.0.0"');
+    expect(evidence).toContain('">= 16.0.0, <= 16.4.0"');
+    // The sibling advisories' vendor pages agree with OSV, so they carry no divergence disclosure.
+    const others = checkNextVersionCVEs("16.0.0").filter((f) => /673q|p3m5/.test(f.id));
+    expect(others).toHaveLength(2);
+    for (const finding of others) expect(finding.evidence, finding.id).not.toContain("vendor's own repository advisory");
   });
 });
 
@@ -278,7 +385,7 @@ describe("checkNextVersionCVEs version provenance (#1471)", () => {
   it("an EXACT pin with no lockfile keeps the high-tier claim — whatever installs is that version", () => {
     const mw = row(checkNextVersionCVEs("14.2.5"), "DEP-CVE-2025-29927");
     expect(mw?.precisionTier).toBe("high");
-    expect(mw?.evidence).toContain("Installed next@14.2.5 is below the fixed version");
+    expect(mw?.evidence).toContain("Installed next@14.2.5 falls in the CVE-2025-29927 affected range >= 14.0.0 < 14.2.25");
     expect(mw?.evidence).not.toContain("either side of the fix");
   });
 
@@ -362,15 +469,12 @@ describe("checkKnownDependencyCVEs", () => {
     expect(ids.includes("DEP-CVE-2021-44906"), `minimist@${version}`).toBe(vulnerable);
   });
 
-  it("flags a vulnerable react-dom at review tier (approximate range)", () => {
-    const findings = checkKnownDependencyCVEs({ "react-dom": "16.4.0" });
-    expect(findings).toHaveLength(1);
-    expect(findings[0]?.id).toBe("DEP-CVE-2018-6341");
-    expect(findings[0]?.precisionTier).toBe("review");
-  });
-
-  it("does not flag a supported react-dom (18.x) — the implicit negative", () => {
-    expect(checkKnownDependencyCVEs({ "react-dom": "^18.3.1" })).toEqual([]);
+  // GitLab #1503: react-dom CVE-2018-6341 left the curated table — its span was knowingly
+  // approximate and never free-tier, and OSV's GHSA-mvjj-gqq2-p4hw models every backported fix. The
+  // declared-range OSV query (manifest-osv.test.ts) and osv-scanner deliver it instead.
+  it("no longer curates react-dom; OSV is the record for CVE-2018-6341", () => {
+    expect(checkKnownDependencyCVEs({ "react-dom": "16.4.0" })).toEqual([]);
+    expect(CURATED_CLAIMS.some((claim) => claim.pkg === "react-dom")).toBe(false);
   });
 
   it("strips a caret/tilde range prefix before matching", () => {
@@ -403,7 +507,28 @@ describe("checkKnownDependencyCVEs", () => {
     const vuln = checkKnownDependencyCVEs({ undici: "5.7.0" }).map((f) => f.id);
     expect(vuln).toContain("DEP-CVE-2022-35949");
     expect(vuln).toContain("DEP-CVE-2024-24758");
-    expect(checkKnownDependencyCVEs({ undici: "5.28.3" })).toEqual([]);
+    // 5.28.3 is inside the 2026-10-15 advisories' 4.x-6.x ranges (GitLab #1503), so the assertion is about the cluster.
+    expect(checkKnownDependencyCVEs({ undici: "5.28.3" }).map((f) => f.id).filter((id) => ["DEP-CVE-2022-35949", "DEP-CVE-2024-24758"].includes(id))).toEqual([]);
+  });
+
+  // GitLab #1503: the five High undici advisories osv-staleness discovered on the vendor repository
+  // while OSV had no record of them. Each boundary is the advisory's own range; removing an entry or
+  // shifting a bound by one release fails its row.
+  it.each([
+    ["DEP-CVE-2026-109383", ["4.0.0", "6.29.0", "7.0.0", "7.30.0", "8.0.0", "8.12.1"], ["3.3.6", "6.29.1", "7.30.1", "8.12.2"]],
+    ["DEP-CVE-2026-109829", ["7.0.0", "7.30.0", "8.12.1"], ["6.29.0", "7.30.1", "8.12.2"]],
+    ["DEP-CVE-2026-109855", ["8.11.0", "8.11.1"], ["8.10.9", "8.11.2", "8.12.0"]],
+    ["DEP-CVE-2026-87018", ["4.2.1", "6.29.0", "7.30.0", "8.12.1"], ["4.2.0", "6.29.1", "7.30.1", "8.12.2"]],
+    ["DEP-CVE-2026-109869", ["6.23.0", "6.29.0", "7.18.0", "7.30.0", "8.0.0", "8.12.1"], ["6.22.0", "6.29.1", "7.17.9", "7.30.1", "8.12.2"]],
+  ])("%s fires inside every vendor range and clears at each fix", (id, inRange, outOfRange) => {
+    for (const version of inRange) {
+      const finding = checkKnownDependencyCVEs({ undici: version }).find((f) => f.id === id);
+      expect(finding, `undici@${version}`).toBeDefined();
+      expect(finding?.severity).toBe("High");
+      expect(finding?.precisionTier).toBe("high");
+      expect(finding?.evidence).toMatch(/per https:\/\/github\.com\/nodejs\/undici\/security\/advisories\/GHSA-/);
+    }
+    for (const version of outOfRange) expect(checkKnownDependencyCVEs({ undici: version }).map((f) => f.id), `undici@${version}`).not.toContain(id);
   });
 
   // #212: OSV puts the CVE-2022-35949 fix at 5.8.2, not 5.8.1 — 5.8.1 is still vulnerable.
@@ -489,7 +614,7 @@ describe("checkKnownDependencyCVEs", () => {
   // finding citing "< 5.28.3" would be self-contradicting to the client reading the report.
   it("cites the specific matched range in the evidence for a multi-range entry", () => {
     const finding = checkKnownDependencyCVEs({ undici: "6.6.0" }).find((f) => f.id === "DEP-CVE-2024-24758");
-    expect(finding?.evidence).toContain(">= 6.0.0 < 6.6.1");
+    expect(finding?.evidence).toContain(">= 6.0.0 <= 6.6.0, fixed in 6.6.1");
   });
 });
 
@@ -500,10 +625,11 @@ describe("checkKnownDependencyCVEs", () => {
 describe("assertDisclosedDivergence (#255 — diverge, but disclose)", () => {
   const base: CuratedDepCve = {
     name: "example-pkg",
-    ranges: [{ fixed: "2.0.0" }],
+    ranges: [{ introduced: "0", fixed: "2.0.0" }],
     id: "CVE-0000-00000",
     severity: "High",
     tier: "high",
+    kept: "free-tier",
     summary: "test fixture",
     fix: "upgrade",
     source: "https://osv.dev/vulnerability/GHSA-0000-0000-0000",
@@ -529,6 +655,17 @@ describe("assertDisclosedDivergence (#255 — diverge, but disclose)", () => {
 
   it("throws when osvSeverity is set equal to severity (not an actual divergence)", () => {
     expect(() => assertDisclosedDivergence({ ...base, osvSeverity: "High", divergenceReason: "redundant" })).toThrow(/not a divergence/);
+  });
+
+  // GitLab #1503: the kept reason must not contradict the entry it labels.
+  it("throws when an entry kept for the free tier is review-tiered", () => {
+    expect(() => assertDisclosedDivergence({ ...base, tier: "review" })).toThrow(/kept as free-tier but tiered review/);
+    expect(() => assertDisclosedDivergence({ ...base, tier: "review", kept: "osv-missing" })).not.toThrow();
+  });
+
+  it("throws when an entry kept for a severity divergence records no osvSeverity", () => {
+    expect(() => assertDisclosedDivergence({ ...base, kept: "severity-divergence" })).toThrow(/records no osvSeverity/);
+    expect(() => assertDisclosedDivergence({ ...base, kept: "severity-divergence", osvSeverity: "Medium", divergenceReason: "context" })).not.toThrow();
   });
 });
 

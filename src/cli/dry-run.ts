@@ -29,6 +29,7 @@ import type { Finding } from "../findings.js";
 import { classifyNoPolicyTables, grantFindings, type NoPolicyTable } from "../grant-classifier.js";
 import { parseDefinerFunctions, parseRlsState } from "../migration-sql-parse.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
+import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, committedManifestAdvisorySource, type ManifestAdvisorySource } from "../scan/manifest-osv.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { buildDryRunFamily, publishDryRunFamily } from "../dry-run-artifacts.js";
 import { loadValidatedSemgrepRegistryInput, loadValidatedSemgrepRegistryReceipt, semgrepRegistryProvenance } from "../semgrep-registry-input.js";
@@ -135,6 +136,10 @@ function buildScratchTarget(targetDir: string): { scanDir: string; cleanup: () =
 // doesn't have access to).
 const ASSUMED_DEFAULT_FUNCTION_EXPOSURE = ["anon", "authenticated"];
 
+function calibrationManifestAdvisories(targetDir: string): ManifestAdvisorySource | undefined {
+  return resolve(targetDir) === resolve(import.meta.dirname, "../../targets/calibration") ? committedManifestAdvisorySource(CALIBRATION_MANIFEST_OSV_SNAPSHOT) : undefined;
+}
+
 function arg(flag: string, fallback: string): string {
   const i = process.argv.indexOf(flag);
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1]! : fallback;
@@ -171,9 +176,12 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
       // lockfile, which is deterministic, so the copyleft detection stays exercised here instead of
       // going silent. Real engagement scans are unaffected: this flag is opt-in and only the
       // dry-run harness sets it.
-      runMechanicalScan({ dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry }),
+      // GitLab #1503: the declared-range OSV check on lockfile-less manifests replays the committed
+      // snapshot for the calibration target (#1141 is the drift a live read would add); any other
+      // target gets no source under skipNetworkChecks and discloses that in DEP-OSVQ-00.
+      runMechanicalScan({ dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry, manifestAdvisories: calibrationManifestAdvisories(targetDir) }),
     );
-    mech.report.notes = "secrets (trufflehog+gitleaks), dependency CVEs (osv-scanner + curated Next.js ranges), semgrep, supply-chain, leftover-auth grep — all ran live against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran) which are skipped to keep this artifact network-independent.";
+    mech.report.notes = "secrets (trufflehog+gitleaks), dependency CVEs (osv-scanner + curated Next.js ranges, and lockfile-less manifests' declared ranges against a committed OSV snapshot), semgrep, supply-chain, leftover-auth grep — all ran live against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran) and the declared-range OSV queries, which are skipped or replayed to keep this artifact network-independent.";
     phases.push(mech.report);
     allFindings.push(...mech.findings);
 

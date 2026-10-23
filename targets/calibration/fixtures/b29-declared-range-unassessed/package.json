@@ -1,0 +1,9 @@
+{
+  "name": "b29-declared-range-unassessed-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1503). A standalone project root with NO lockfile that declares next as the dist-tag `latest`, which names no version range: whatever is newest at install time resolves. The declared-range OSV check has nothing to compare, so it must disclose the dependency in DEP-OSVQ-00 as not assessed rather than drop it or report it clean. Declared as DATA ONLY — NEVER installed.",
+  "dependencies": {
+    "next": "latest"
+  }
+}

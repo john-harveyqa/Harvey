@@ -157,8 +157,8 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
 
   it("proves dependency disclosure and missing-lockfile presence against executed existing roots", () => {
     const rows = outside();
-    expect(executedPairs.map((pair) => pair.detector).sort()).toEqual(["lockfile-presence", "osv-advisories"]);
-    for (const pair of executedPairs) {
+    expect(executedPairs.map((pair) => pair.detector).sort()).toEqual(["lockfile-presence", "manifest-osv-advisories", "osv-advisories"]);
+    for (const pair of executedPairs.filter((candidate) => candidate.detector !== "manifest-osv-advisories")) {
       expect(freeCountOutsideUnits().some((unit) => unit.id === pair.unit), pair.unit).toBe(true);
       expect(rows.find((row) => row.rule === pair.unit)?.twin?.fixture).toBe("test-quality");
       expect(pair.negative.receipt.status).toBe("ran");
@@ -176,6 +176,20 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
     expect(disclosure.severity).toBe("Info");
     expect(selectFreeFindings([disclosure])).toEqual([disclosure]);
     expect(selectGradedFindings([disclosure])).toEqual([]);
+  });
+
+  // GitLab #1503: the declared-range disclosure twins two lockfile-less roots replaying the committed
+  // OSV snapshot — one with a dist-tag the check has no range for, one fully assessable.
+  it("proves the declared-range disclosure against an executed fully-assessed lockfile-less root", () => {
+    const pair = executedPairs.find((candidate) => candidate.detector === "manifest-osv-advisories")!;
+    expect(pair.unit).toBe("Known-vulnerable dependency — declared range not assessed");
+    expect(freeCountOutsideUnits().some((unit) => unit.id === pair.unit)).toBe(true);
+    expect(outside().find((row) => row.rule === pair.unit)?.twin?.fixture).toBe("fixtures/b29-next-patched-transitive");
+    expect(pair.positive.receipt).toMatchObject({ detector: "manifest-osv-advisories", status: "ran" });
+    expect(pair.positive.findings.find((finding) => finding.id === "DEP-OSVQ-00")?.evidence).toContain("package.json#next: \"latest\" is not a semver range");
+    expect(pair.negative.receipt).toMatchObject({ detector: "manifest-osv-advisories", status: "ran" });
+    expect(pair.negative.receipt.examinedUnitIdentities.map((unit) => unit.identity)).toEqual(["package.json#next"]);
+    expect(pair.negative.findings.some((finding) => finding.taxonomy === pair.unit)).toBe(false);
   });
 
   // GitLab #1498: the runtime producer's three taxonomies twin against executed fixture roots too.

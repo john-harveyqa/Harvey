@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
 import { b2DepsEntries } from "./calibration/b2-deps.entries.js";
 import { b9SecretsEntries } from "./calibration/b9-secrets.entries.js";
@@ -31,6 +31,7 @@ import { detectIdempotencyFindings } from "./idempotency.js";
 import { walkSourceFiles } from "./common.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
 import { checkKnownDependencyCVEs, checkNextVersionCVEs } from "./dependencies.js";
+import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, checkManifestOsvAdvisories, committedManifestAdvisorySource } from "./manifest-osv.js";
 import { parseGitleaksFindings, type GitleaksResult } from "./secrets.js";
 import { checkPublicDirSensitive, parseSemgrepFindings, type SemgrepResult } from "./semgrep.js";
 import { checkEdgeFunctionVerifyJwt, checkMigrationDefinerAnonGrant, checkMigrationDefinerAuthz, checkMigrationDynamicSqlInjection, checkMigrationPolicySemantics, checkMigrationRlsInitplanStatic, checkMigrationRlsStatic, checkMigrationStorageBuckets, checkOpenSignupConfig } from "./supabase-static.js";
@@ -396,6 +397,12 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
     ...checkKnownDependencyCVEs(supportedDeps, supportedLabel),
     ...checkKnownIoc(Object.keys(supportedDeps), supportedLabel),
   ];
+  // GitLab #1503: legacy-app ships no lockfile, so the root scan also runs the declared-range OSV
+  // query on it (replaying the committed snapshot, as the dry-run and validate-calibration do).
+  // P-REACT-DOM-CVE is caught there since the approximate curated react-dom entry was removed.
+  beforeAll(async () => {
+    findings.push(...await checkManifestOsvAdvisories({ manifests: [{ path: legacyLabel, dependencies: legacyDeps }], source: committedManifestAdvisorySource(CALIBRATION_MANIFEST_OSV_SNAPSHOT), curatedFindings: [] }));
+  });
 
   const deferredIds = new Set([
     "P-NEXT-EOL", "N-NEXT-SUPPORTED", "P-REACT-DOM-CVE",
@@ -484,7 +491,7 @@ describe("Batch B10 dependency-CVE corpus (secondary manifest fixtures → real 
   const csrfLabel = "fixtures/b10-nextauth-csrf/package.json";
   const csrfDeps = { "next-auth": "4.19.0" };
   const patchedLabel = "fixtures/b10-patched-deps/package.json";
-  const patchedDeps = { next: "16.4.1", "next-auth": "4.24.12", jsonwebtoken: "9.0.2", "follow-redirects": "1.15.6", axios: "1.8.2", undici: "5.28.3", cookie: "0.7.0", ws: "7.4.6", sharp: "0.32.6" };
+  const patchedDeps = { next: "16.4.1", "next-auth": "4.24.12", jsonwebtoken: "9.0.2", "follow-redirects": "1.15.6", axios: "1.8.2", undici: "6.29.1", cookie: "0.7.0", ws: "7.4.6", sharp: "0.32.6" };
 
   const findings: Finding[] = [
     ...checkNextVersionCVEs(vulnDeps.next, vulnLabel),

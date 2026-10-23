@@ -26,6 +26,7 @@ import {
   type MechanicalProducerRecord,
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 
 interface MechanicalPackageJson {
   dependencies?: DependencyMap;
@@ -38,6 +39,11 @@ interface DependencyInput {
   pkg: MechanicalPackageJson | null;
   osv: { result?: OsvScanResult; failure?: string; assessment?: OsvAssessment };
   skipNetworkChecks?: boolean;
+  /** GitLab #1503: the OSV source for lockfile-less manifests — live in an engagement, a committed
+   *  snapshot for deterministic callers, absent when the run makes no network requests. */
+  manifestAdvisories?: ManifestAdvisorySource;
+  /** Rows the "early" stage emitted, for "supply" producers that must not repeat them. */
+  priorFindings?: Readonly<Record<string, Finding[]>>;
 }
 
 /** Bind live and replayed observations to the same prepared dependency population. */
@@ -56,6 +62,7 @@ interface DependencyState extends DependencyInput {
   workspaceInternalNames: string[];
   allNames: string[];
   license: ReturnType<typeof licenseScope>;
+  lockfileLess: { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] };
 }
 
 interface DependencyDetectorDefinition {
@@ -81,7 +88,8 @@ interface DependencyDetectorDefinition {
   invoke: (state: DependencyState) => Finding[] | Promise<Finding[]>;
 }
 
-const fixtureFor = (file: string): string => file === "src/scan/dependencies.ts" ? "src/scan/dependencies.test.ts" : "src/scan/supply-chain.test.ts";
+const fixtureFor = (file: string): string => file === "src/scan/dependencies.ts" ? "src/scan/dependencies.test.ts"
+  : file === "src/scan/manifest-osv.ts" ? "src/scan/manifest-osv.test.ts" : "src/scan/supply-chain.test.ts";
 
 function definition(input: Pick<DependencyDetectorDefinition, "id" | "order" | "implementation" | "taxonomies" | "applicableFiles" | "invoke"> & Partial<DependencyDetectorDefinition>): DependencyDetectorDefinition {
   return Object.freeze({
@@ -156,7 +164,7 @@ function dependencyState(input: DependencyInput): DependencyState {
     .filter((edge) => !edge.direct || !manifestKeys.has(`${edge.ownerPath}\0${edge.section}\0${edge.name}`))
     .map((edge) => ({ manifest: edge.source, name: edge.name, range: edge.range, edge })))];
   const allNames = [...new Set([...declaredNames, ...license.candidates.map((candidate) => candidate.name)])];
-  return { ...input, emittedFindings: {}, declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license };
+  return { ...input, emittedFindings: {}, declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess: lockfileLessManifests(input.scanDir, input.osv.assessment?.inventory ?? inventoryOsvInputs(input.scanDir, input.context.paths)) };
 }
 
 export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Object.freeze([
@@ -192,6 +200,17 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     for (const dependency of declared) dependencies[dependency.name] = dependency.range;
     return checkKnownDependencyCVEs(dependencies, "package.json", context.dependencyTree);
   } }),
+  definition({ id: "manifest-osv-advisories", order: 55, implementation: { file: "src/scan/manifest-osv.ts", exportName: "checkManifestOsvAdvisories" }, additionalImplementations: [{ file: "src/scan/manifest-osv.ts", exportName: "lockfileLessManifests" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — declared range not assessed"],
+    applicableFiles: population("declared dependencies of lockfile-less manifests (OSV inventory missing-input)", ({ lockfileLess }) => lockfileLess.units),
+    enabled: ({ lockfileLess }) => lockfileLess.manifests.length > 0,
+    invoke: ({ lockfileLess, manifestAdvisories, skipNetworkChecks, emittedFindings, priorFindings }) => checkManifestOsvAdvisories({
+      manifests: lockfileLess.manifests,
+      source: manifestAdvisories ?? { unavailable: skipNetworkChecks
+        ? "this run makes no network requests (skipNetworkChecks) and no committed OSV snapshot was supplied"
+        : "no OSV advisory source was supplied to the dependency registry" },
+      curatedFindings: [...(priorFindings?.["next-curated-cves"] ?? emittedFindings["next-curated-cves"] ?? []), ...(emittedFindings["curated-dependency-cves"] ?? [])],
+    }),
+  }),
   definition({ id: "dependency-pinning", order: 60, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkUnpinnedDependencies" }, additionalImplementations: [{ file: "src/sbom.ts", exportName: "dependencyRangeEdge" }], taxonomies: ["Unpinned dependency"], applicableFiles: declaredRanges, invoke: ({ rangeDeclarations }) => checkUnpinnedDependencies(rangeDeclarations) }),
   definition({ id: "non-registry-dependency", order: 70, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkNonRegistryDependencies" }, taxonomies: ["Non-registry dependency source"], applicableFiles: declaredRanges, invoke: ({ rangeDeclarations }) => checkNonRegistryDependencies(rangeDeclarations) }),
   definition({ id: "manifest-install-scripts", order: 80, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkInstallScripts" }, taxonomies: ["Install lifecycle script"], applicableFiles: manifests, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ context }) => checkInstallScripts(context.workspace.manifests) }),

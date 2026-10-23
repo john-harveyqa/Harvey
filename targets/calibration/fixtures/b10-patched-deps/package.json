@@ -2,14 +2,14 @@
   "name": "b10-patched-deps-fixture",
   "version": "0.0.0",
   "private": true,
-  "description": "INERT calibration fixture (#71 B10). The benign patched-version counterpart to b10-vuln-deps: every package is pinned at/above its curated CVE fix boundary, so the curated checks in src/scan/dependencies.ts must draw NOTHING. next@16.4.1 is the fully-patched next-16 (above the null-origin fix, the overlapping WS-SSRF <16.2.5 range, and the 2026-10-14 advisories fixed in 16.4.1; GitLab #1499 moved it up from 16.2.5); next-auth@4.24.12 clears both the OAuth-CSRF and email-misdelivery classes. Declared as DATA ONLY — NEVER installed. See GROUND-TRUTH.md §B10.",
+  "description": "INERT calibration fixture (#71 B10). The benign patched-version counterpart to b10-vuln-deps: every package is pinned at/above its curated CVE fix boundary, so the curated checks in src/scan/dependencies.ts must draw NOTHING. next@16.4.1 is the fully-patched next-16 (above the null-origin fix, the overlapping WS-SSRF <16.2.5 range, and the 2026-10-14 advisories fixed in 16.4.1; GitLab #1499 moved it up from 16.2.5); next-auth@4.24.12 clears both the OAuth-CSRF and email-misdelivery classes; undici@6.29.1 is above both curated undici cluster fixes and is the 6.x release that fixes the 2026-10-15 undici advisories (GitLab #1503 moved it up from 5.28.3, which those advisories cover). Declared as DATA ONLY — NEVER installed. See GROUND-TRUTH.md §B10.",
   "dependencies": {
     "next": "16.4.1",
     "next-auth": "4.24.12",
     "jsonwebtoken": "9.0.2",
     "follow-redirects": "1.15.6",
     "axios": "1.8.2",
-    "undici": "5.28.3",
+    "undici": "6.29.1",
     "cookie": "0.7.0",
     "ws": "7.4.6",
     "sharp": "0.32.6"

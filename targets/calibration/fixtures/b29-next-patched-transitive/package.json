@@ -1,0 +1,9 @@
+{
+  "name": "b29-next-patched-transitive-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1506), the benign twin of b29-next-fixed-transitive. next@16.4.1 declares the optional dependency sharp `^0.35.5` (registry.npmjs.org/next/16.4.1, MEASURED 2026-10-22), which admits no sharp below the GHSA-wq5f-xc86-pv6w fix, so no transitive sharp row may be drawn here. NO lockfile. Declared as DATA ONLY — NEVER installed.",
+  "dependencies": {
+    "next": "16.4.1"
+  }
+}
