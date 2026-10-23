@@ -760,7 +760,9 @@ describe("the claim ratchet (#1318/#1399) — the recorded set may shrink, never
     const claims = untriagedClaims(sources, reasonsForCensus).filter((c) => !c.file.startsWith("issue #"));
     // Since #1685 this is the standing measurement of the DEAD-row population too: any baseline row
     // with no live claim behind it comes back in `dropped` and reddens this line.
-    expect(claimDrift(CLAIM_BASELINE, claims)).toEqual([]);
+    // Summarised to strings (#1488): a Stryker in-place dry run prints a failed object as `{ …(5) }`,
+    // which named neither the file nor the line and left that run's cause unrecoverable from its log.
+    expect(claimDrift(CLAIM_BASELINE, claims).map((d) => `${d.file}: baseline ${d.baseline}, now ${d.now}, added ${JSON.stringify(d.added.map((c) => `${c.line}: ${c.text}`))}, dropped ${JSON.stringify(d.dropped)}`)).toEqual([]);
     // A baseline that drifted to zero would pass the line above forever while measuring nothing.
     expect(claimTotal(claimCounts(CLAIM_BASELINE))).toBeGreaterThan(100);
   });

@@ -118,15 +118,20 @@ export function buildGuardShardManifest(configValue: unknown, identity: Omit<Gua
   // shifting the lines any source-walking guard reads.
   assert(config.disableTypeChecks === false, "guard shards must not let Stryker rewrite unmutated sources (disableTypeChecks: false)");
   const supported = ["$schema", "_comment", "inPlace", "packageManager", "testRunner", "reporters", "jsonReporter", "coverageAnalysis", "mutate", "vitest", "timeoutMS", "dryRunTimeoutMinutes", "concurrency", "thresholds", "plugins", "dryRunOnly", "incremental", "disableTypeChecks"];
-  // #1403: the initial run's own budget may not outlast the shard deadline that bounds the whole shard.
-  if (config.dryRunTimeoutMinutes !== undefined) finite(config.dryRunTimeoutMinutes, "Stryker dry-run timeout (minutes)", 1, DEFAULT_GUARD_SHARD_BOUNDS.shardTimeoutMs / 60_000);
+  const bounds = guardShardBounds(identity.bounds);
+  // #1403/#1487: the initial run's own budget may not outlast the shard deadline of THIS run (a
+  // --shard-timeout-ms below the default would otherwise kill the shard mid-dry-run as a bare timeout).
+  if (config.dryRunTimeoutMinutes !== undefined) {
+    finite(config.dryRunTimeoutMinutes, "Stryker dry-run timeout (minutes)", 1);
+    assert(config.dryRunTimeoutMinutes * 60_000 <= bounds.shardTimeoutMs,
+      `Stryker dry-run timeout (minutes) ${config.dryRunTimeoutMinutes} (${config.dryRunTimeoutMinutes * 60_000}ms) outlasts this run's shard timeout ${bounds.shardTimeoutMs}ms; raise --shard-timeout-ms or lower dryRunTimeoutMinutes`);
+  }
   assert(Object.keys(config).every((key) => supported.includes(key)), "guard config contains an unaudited execution/output option");
   assert(Array.isArray(config.reporters) && config.reporters.includes("json") && config.reporters.every((reporter) => ["json", "clear-text", "progress"].includes(String(reporter))), "guard shards require only local JSON/text reporters");
   // #1403: the excluded tests are recorded below from the same list the named config applies, so a
   // shard run under any other Vitest file would carry an exclusion record that is not true of it.
   same(config.vitest, { configFile: GUARD_SHARD_VITEST_CONFIG }, `guard shards require ${GUARD_SHARD_VITEST_CONFIG}, whose test exclusions the manifest records`);
   same(config.plugins, ["@stryker-mutator/vitest-runner"], "guard shard plugins must match the captured toolchain");
-  const bounds = guardShardBounds(identity.bounds);
   const shards = [...GUARD_SET].sort().map((guard, index): GuardShard => {
     const id = `guard-${String(index + 1).padStart(2, "0")}`;
     const shard: GuardShard = {
