@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -209,23 +209,16 @@ describe("environment census discovery and typed completeness (#1906)", () => {
 
 type Fields = Record<string, unknown>;
 
-function checkCurrentInventory(): Promise<{ status: number; output: string }> {
-  return new Promise((done, reject) => {
-    const child = spawn(process.execPath, ["--import", "tsx", join(ROOT, "src/cli/environment-dependency-census.ts"), "--check"], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
-    let output = "";
-    child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (text: string) => { output += text; });
-    child.stderr.on("data", (text: string) => { output += text; });
-    child.once("error", reject);
-    child.once("close", (status) => done({ status: status ?? 1, output }));
-  });
-}
-
 describe("committed environment population and existing owner seams (#1906)", () => {
-  it("matches every current input and preserves actual narrower populations and historical identities", async () => {
-    const result = await checkCurrentInventory();
-    expect(result.status, result.output).toBe(0);
+  // Whether the committed inventory still matches the current tree is `pnpm validate:env-census`
+  // (`--check`), a `pnpm verify` step with no vitest budget (operator ruling on #1494, 2026-10-21).
+  // This test used to spawn that same check and timed out at 30 s on the 3-core CI runner (#1497):
+  // MEASURED 2026-10-22 it costs ~15 s of CPU and 1.8 GB RSS over ~3,000 blobs. What stays here is everything that is cheap to read
+  // from the committed JSON: its schema and immutable-provenance contract, and its agreement with the
+  // registries the rest of the suite imports.
+  it("committed inventory validates and preserves actual narrower populations and historical identities", () => {
     const inventory = JSON.parse(readFileSync(join(ROOT, "src/environment-dependency-inventory.json"), "utf8")) as EnvironmentInventory;
+    expect(() => validateEnvironmentInventory(inventory)).not.toThrow();
     expect(inventory.population.classes.map((c) => c.dependencyClass)).toEqual([...ENVIRONMENT_CLASSES]);
     expect(inventory.reconciliations.find((r) => r.registry === "#1853 external-corpus schema")?.members.map((m) => m.key)).toEqual(EXTERNAL_CORPUS.flatMap((t) => Object.keys(t.modules).map((module) => `${t.slug}:${module}`)).sort());
     expect(inventory.reconciliations.find((r) => r.registry === "CORPUS imported/spread entries")?.members.map((m) => m.key)).toEqual(CORPUS.map((r) => r.id).sort());

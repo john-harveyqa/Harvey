@@ -12,6 +12,7 @@ import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
+import { signalOwnedGroup } from "../process-group-signal.js";
 import { renderFidelityBreaches } from "../render-fidelity.js";
 import type { Finding } from "../findings.js";
 
@@ -133,9 +134,10 @@ describe("engagement bootstrap: freshness banner and catalog provenance (#678)",
 // So this spawns the real orchestrator. The check runs BEFORE any module, so it is a sub-second
 // child process, not a ten-module audit.
 describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wiring)", () => {
-  const AUDIT_CAP_MS = 4_000;
-  const STARTUP_CAP_MS = 15_000;
   const GROUP_GRACE_MS = 1_000;
+  // The banner's first line, printed whatever the verdict, immediately before the check decides.
+  const CHECK_RAN = "M1 semantic brief (D-091):";
+  const CHECK_PASSED = "vendored brief covers every class the target catalogues";
 
   function targetShippingCatalog(extra: string): string {
     const target = mkdtempSync(join(tmpdir(), "harvey-runaudit-brief-"));
@@ -151,15 +153,10 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
     return target;
   }
 
-  function signalOwnedGroup(pid: number | undefined, signal: NodeJS.Signals): boolean {
-    if (pid === undefined) return false;
-    try {
-      process.kill(-pid, signal);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      throw error;
-    }
+  // Through src/process-group-signal.ts, not a raw kill(-pgid): macOS answers EPERM while a group's
+  // only members are zombies (#1389), which is exactly the state of a run-audit that has just exited.
+  async function signalGroup(pid: number | undefined, signal: NodeJS.Signals): Promise<boolean> {
+    return pid !== undefined && (await signalOwnedGroup(pid, signal)) === "signalled";
   }
 
   // This observer deliberately does not share the production signal helper. A root-only `kill(pid,
@@ -183,11 +180,7 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
 
   async function forceReapObservedGroup(pgid: number | undefined): Promise<void> {
     if (pgid === undefined || (await actualOwnedGroupMembers(pgid)).length === 0) return;
-    try {
-      process.kill(-pgid, "SIGKILL");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
+    await signalGroup(pgid, "SIGKILL");
     const deadline = Date.now() + GROUP_GRACE_MS;
     while ((await actualOwnedGroupMembers(pgid)).length > 0) {
       if (Date.now() >= deadline) throw new Error(`failed to reap observed owned process group ${pgid}`);
@@ -206,72 +199,98 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
   }
 
   async function terminateAndReapOwnedGroup(pid: number | undefined): Promise<{ pgid: number | undefined; termSent: boolean; killSent: boolean; settled: boolean }> {
-    const termSent = signalOwnedGroup(pid, "SIGTERM");
+    const termSent = await signalGroup(pid, "SIGTERM");
     if (await waitForOwnedGroupExit(pid, GROUP_GRACE_MS)) return { pgid: pid, termSent, killSent: false, settled: true };
-    const killSent = signalOwnedGroup(pid, "SIGKILL");
+    const killSent = await signalGroup(pid, "SIGKILL");
     return { pgid: pid, termSent, killSent, settled: await waitForOwnedGroupExit(pid, GROUP_GRACE_MS) };
   }
 
-  // Bounded on purpose. The bootstrap check runs BEFORE any module, so a stale brief exits in about
-  // a second; a fresh one goes on to a ten-module audit that has no business inside this suite. The
-  // bound is therefore also the assertion for the passing direction: still running at the cap means
-  // the check let the run through.
-  function runAudit(target: string): Promise<{ status: number | null; out: string; timedOut: boolean; cleanup: { pgid: number | undefined; termSent: boolean; killSent: boolean; settled: boolean } | null }> {
+  // Every run-audit group this block starts is reaped after each test, including one that vitest's
+  // own timeout ended, so a hung child never outlives its fixture.
+  const startedGroups = new Set<number>();
+  afterEach(async () => {
+    for (const pgid of [...startedGroups]) {
+      startedGroups.delete(pgid);
+      await forceReapObservedGroup(pgid);
+    }
+  });
+
+  // Ended by evidence, never by a wall-clock cap (#1497). Two fixed caps used to decide the outcome
+  // here, 15 s to the first byte and 4 s after it. On a contended host run-audit's module load alone
+  // outlasted the first, and BOTH directions failed with empty output (`expected 143 to be 1`,
+  // ~/.cache/claude-raw-logs/Harvey/2026-10-21-reasons-decisions-verify.log).
+  //
+  // A stale brief ends the run by itself: run-audit prints BRIEF STALE and exits 1 before any module.
+  // A fresh one goes on into the ten-module audit, whose modules start scanner children in run-audit's
+  // own process group. So "got past the check" is observed rather than timed: the banner arrived AND
+  // a descendant joined the group after it. Only then is the group terminated. Watching starts on
+  // the banner whatever its verdict, so a stale run that failed to stop is caught the same way
+  // instead of running a whole audit. A run that does neither fails on vitest's test timeout, and
+  // afterEach reaps it.
+  function runAudit(target: string): Promise<{ status: number | null; out: string; ranOn: boolean; cleanup: { pgid: number | undefined; termSent: boolean; killSent: boolean; settled: boolean } | null }> {
     return new Promise((resolveRun, rejectRun) => {
-      const child = spawn("node_modules/.bin/tsx", [join(REPO_ROOT, "src", "cli", "run-audit.ts"), target], {
+      // node --import tsx, not node_modules/.bin/tsx: that CLI driver is a second Node process in
+      // front of the real one, startup cost this test does not need.
+      const child = spawn(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "run-audit.ts"), target], {
         cwd: REPO_ROOT,
         // run-audit starts real scanner descendants after the fresh-brief banner. It must own a
-        // distinct group so the cap reaps every descendant before the fixture teardown runs.
+        // distinct group so they can be observed, and reaped before the fixture teardown runs.
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
+      if (child.pid !== undefined) startedGroups.add(child.pid);
       let stdout = "";
       let stderr = "";
-      let firstByte = false;
-      const observeFirstByte = (): void => {
-        if (firstByte || timedOut) return;
-        firstByte = true;
-        clearTimeout(timeout);
-        timeout = setTimeout(capAudit, AUDIT_CAP_MS);
+      let closed = false;
+      let watching = false;
+      let ranOn = false;
+      let cleanup: Promise<{ pgid: number | undefined; termSent: boolean; killSent: boolean; settled: boolean }> | null = null;
+      const watchForDescendant = async (): Promise<void> => {
+        // A member already present at the banner is not evidence: on a cold tsx cache the loader's
+        // esbuild service joins the group during module load (seen while mutating run-audit.ts).
+        const atBanner = new Set(await actualOwnedGroupMembers(child.pid));
+        while (!closed) {
+          if ((await actualOwnedGroupMembers(child.pid)).some((member) => !atBanner.has(member))) {
+            ranOn = true;
+            cleanup = terminateAndReapOwnedGroup(child.pid);
+            return;
+          }
+          await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+        }
       };
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => { observeFirstByte(); stdout += chunk; });
-      child.stderr.on("data", (chunk: string) => { observeFirstByte(); stderr += chunk; });
-      let timedOut = false;
-      let cleanup: Promise<{ pgid: number | undefined; termSent: boolean; killSent: boolean; settled: boolean }> | null = null;
-      const capAudit = (): void => {
-        timedOut = true;
-        cleanup = terminateAndReapOwnedGroup(child.pid);
-      };
-      let timeout = setTimeout(capAudit, STARTUP_CAP_MS);
-      child.once("error", (error) => {
-        clearTimeout(timeout);
-        rejectRun(error);
+      child.stdout.on("data", (chunk: string) => {
+        stdout += chunk;
+        if (watching || !stdout.includes(CHECK_RAN)) return;
+        watching = true;
+        watchForDescendant().catch(rejectRun);
       });
+      child.stderr.on("data", (chunk: string) => (stderr += chunk));
+      child.once("error", rejectRun);
       child.once("close", (code) => {
-        clearTimeout(timeout);
+        closed = true;
         void (async () => {
           const completedCleanup = cleanup === null ? null : await cleanup;
           if (completedCleanup !== null && !completedCleanup.settled) {
-            rejectRun(new Error("run-audit cap left its owned process group running"));
+            rejectRun(new Error("run-audit cleanup left its owned process group running"));
             return;
           }
-          resolveRun({ status: code, out: `${stdout}${stderr}`, timedOut, cleanup: completedCleanup });
-        })();
+          resolveRun({ status: code, out: `${stdout}${stderr}`, ranOn, cleanup: completedCleanup });
+        })().catch(rejectRun);
       });
     });
   }
 
   it("exits 1 and names the class before a single module runs", async () => {
-    const { status, out, timedOut, cleanup } = await runAudit(targetShippingCatalog("\n### 99. Brand-new class the vendored brief lacks\n"));
+    const { status, out, ranOn, cleanup } = await runAudit(targetShippingCatalog("\n### 99. Brand-new class the vendored brief lacks\n"));
     expect(status).toBe(1);
     expect(out).toContain("BRIEF STALE");
     expect(out).toContain("brand-new class the vendored brief lacks");
     // The refusal has to precede the audit, or a stale brief costs a full ten-module run first.
     expect(out).not.toContain("COVERAGE PASS");
     expect(out).not.toContain("Hotspot analysis");
-    expect(timedOut).toBe(false);
+    expect(ranOn).toBe(false);
     expect(cleanup).toBeNull();
   });
 
@@ -279,12 +298,13 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
   // does cover must get past the check. Without this the test above passes for a bad reason
   // (anything that makes run-audit exit 1) instead of for the stale brief.
   it("gets past the check on the same tree when the catalog holds no new class", async () => {
-    const { status, out, timedOut, cleanup } = await runAudit(targetShippingCatalog(""));
-    expect(out).toContain("vendored brief covers every class the target catalogues");
+    const { status, out, ranOn, cleanup } = await runAudit(targetShippingCatalog(""));
+    expect(out).toContain(CHECK_PASSED);
     expect(out).not.toContain("BRIEF STALE");
-    // It ran ON past the check rather than refusing: the run was still going when the cap killed it.
+    // It ran ON past the check rather than refusing: the audit started a scanner child after the
+    // verdict, and only then was the group terminated.
     expect(status).not.toBe(1);
-    expect(timedOut).toBe(true);
+    expect(ranOn).toBe(true);
     expect(cleanup).toMatchObject({ termSent: true, settled: true });
     if (cleanup === null) throw new Error("fresh audit did not retain its cleanup receipt");
     try {
@@ -301,12 +321,14 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
       stdio: ["ignore", "pipe", "pipe"],
     });
     if (child.pid === undefined) throw new Error("TERM-resistant child has no process-group leader");
+    startedGroups.add(child.pid);
     child.stdout.setEncoding("utf8");
     child.stderr.resume();
     const closed = once(child, "close");
     let reaped = false;
     try {
-      await once(child.stdout, "data", { signal: AbortSignal.timeout(2_000) });
+      // No first-byte cap (#1497): a child that never starts fails on the test timeout, and afterEach reaps it.
+      await once(child.stdout, "data");
       const cleanup = await terminateAndReapOwnedGroup(child.pid);
       expect(cleanup).toMatchObject({ pgid: child.pid, termSent: true, killSent: true, settled: true });
       await closed;
@@ -314,7 +336,7 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
       expect(await actualOwnedGroupMembers(child.pid)).toEqual([]);
     } finally {
       if (!reaped) {
-        signalOwnedGroup(child.pid, "SIGKILL");
+        await signalGroup(child.pid, "SIGKILL");
         await waitForOwnedGroupExit(child.pid, GROUP_GRACE_MS);
       }
     }

@@ -401,7 +401,7 @@ process.stdout.write(JSON.stringify({pid: process.pid, attacked, admitted, reaso
     let ticks = 0;
     const heartbeat = setInterval(() => { ticks++; }, 20);
     let failure: unknown;
-    try { await resolveVerifiedScanScope(root, { policyTimeoutMs: 5_000 }); }
+    try { await resolveVerifiedScanScope(root, { policyStallMs: 5_000 }); }
     catch (error) { failure = error; }
     finally { clearInterval(heartbeat); }
     expect(failure).toBeInstanceOf(SourceCopyError);

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { GroupCpuMeter } from "./process-group-cpu.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
 
 export interface GuardCommandResult {
@@ -35,6 +36,7 @@ interface GuardOutput {
 
 const TAIL_BYTES = 16 * 1024;
 const HEARTBEAT_MS = 50;
+const CPU_SAMPLE_MS = 250;
 
 /** All potentially long work runs outside the caller's event loop. Deadlines cover silent
  * children and terminate abandoned Vitest workers through their process groups. */
@@ -43,7 +45,15 @@ export async function runGuardCommand(options: {
   cwd: string;
   bundleDir: string;
   outputPrefix: string;
-  timeoutMs: number;
+  /** Wall-clock deadline. Required unless `cpuBound` replaces it. */
+  timeoutMs?: number;
+  /**
+   * Bound the owned group by its own CPU instead of wall time (#1497): terminate it once it has used
+   * `budgetMs` of CPU, or once its CPU has not advanced for `stallMs` (blocked on something that
+   * never answers, such as a FIFO). A child starved by a busy host keeps advancing, only more slowly,
+   * so it is never cut off for the host's load. Supplying this disarms the wall deadline.
+   */
+  cpuBound?: { budgetMs: number; stallMs: number };
   killGraceMs: number;
   signal?: AbortSignal;
   onFirstByte?: () => void;
@@ -54,8 +64,10 @@ export async function runGuardCommand(options: {
   /** Undefined ignores stdin, null keeps it open, and a string sends those exact bytes then EOF. */
   stdin?: string | null;
 }): Promise<GuardCommandResult> {
-  const { command, cwd, bundleDir, outputPrefix, timeoutMs, killGraceMs, signal } = options;
-  if (!command[0] || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(killGraceMs) || killGraceMs <= 0) throw new Error("guard command requires a command and finite positive time bounds");
+  const { command, cwd, bundleDir, outputPrefix, timeoutMs, cpuBound, killGraceMs, signal } = options;
+  const positive = (value: number | undefined): boolean => value !== undefined && Number.isFinite(value) && value > 0;
+  const bounded = cpuBound === undefined ? positive(timeoutMs) : timeoutMs === undefined && positive(cpuBound.budgetMs) && positive(cpuBound.stallMs);
+  if (!command[0] || !bounded || !positive(killGraceMs)) throw new Error("guard command requires a command and finite positive time bounds (a wall deadline or a CPU bound, not both)");
   if (options.maxOutputBytes !== undefined && (!Number.isSafeInteger(options.maxOutputBytes) || options.maxOutputBytes <= 0)) throw new Error("guard command output limit must be a positive safe integer");
   if (process.platform === "win32") throw new Error("guard mutation process-group isolation requires Linux or macOS");
   await mkdir(dirname(join(bundleDir, outputPrefix)), { recursive: true });
@@ -108,7 +120,34 @@ export async function runGuardCommand(options: {
       resolveClose({ code: null, signal: null });
     }, killGraceMs + 1_000);
   };
-  const deadline = setTimeout(() => terminate("timed-out"), timeoutMs);
+  const deadline = timeoutMs === undefined ? undefined : setTimeout(() => terminate("timed-out"), timeoutMs);
+  let cpuSampler: NodeJS.Timeout | undefined;
+  if (cpuBound !== undefined && child.pid !== undefined) {
+    const meter = new GroupCpuMeter(child.pid);
+    let progressAt = performance.now();
+    let sampling = false;
+    let sampleError: string | null = null;
+    cpuSampler = setInterval(() => {
+      if (state !== "exited") return;
+      // Judged on every tick, not only when a sample lands: a sampler that hangs or keeps failing
+      // observes no progress, so the group is terminated (fail closed) rather than left unbounded.
+      const stalledMs = performance.now() - progressAt;
+      if (stalledMs >= cpuBound.stallMs) {
+        error ??= `process group made no CPU progress for ${Math.round(stalledMs)}ms (stall bound ${cpuBound.stallMs}ms)${sampleError === null ? "" : `; last CPU sample failed: ${sampleError}`}`;
+        terminate("timed-out");
+        return;
+      }
+      if (sampling) return;
+      sampling = true;
+      meter.advance().then((gained) => {
+        if (gained > 0) progressAt = performance.now();
+        if (state === "exited" && meter.total >= cpuBound.budgetMs) {
+          error ??= `process group used its ${cpuBound.budgetMs}ms CPU budget`;
+          terminate("timed-out");
+        }
+      }, (cause: unknown) => { sampleError = String(cause); }).finally(() => { sampling = false; });
+    }, CPU_SAMPLE_MS);
+  }
   const abort = () => terminate("aborted");
   signal?.addEventListener("abort", abort, { once: true });
   child.stdin?.on("error", (cause: NodeJS.ErrnoException) => {
@@ -144,6 +183,7 @@ export async function runGuardCommand(options: {
   child.once("close", (code, endingSignal) => resolveClose({ code, signal: endingSignal }));
   if (signal?.aborted) abort();
   const terminal = await closed;
+  clearInterval(cpuSampler);
   // Even a normally exiting group leader must not leave background descendants behind.
   await killGroup("SIGKILL");
   clearTimeout(deadline); clearTimeout(forceTimer); clearTimeout(acknowledgmentTimer);
