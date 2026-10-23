@@ -64,8 +64,12 @@ export function prepareFindings(findings) {
   const entries = findings.map((f) => ({ f, contentKey: contentIdentity(f), assessment: assessmentFor(f), ordinal: 0 }));
   const byContent = new Map();
   for (const entry of entries) { const group = byContent.get(entry.contentKey) ?? []; group.push(entry); byContent.set(entry.contentKey, group); }
+  // Ties on assessment break on the whole finding (id included), so an occurrence ordinal never
+  // depends on encounter order (GitLab #1404); only fully identical captures share a sort key.
+  const whole = (entry) => JSON.stringify(canonical(entry.f));
   for (const group of byContent.values()) {
-    group.sort((a, b) => JSON.stringify(canonical(a.assessment)).localeCompare(JSON.stringify(canonical(b.assessment))));
+    group.sort((a, b) => JSON.stringify(canonical(a.assessment)).localeCompare(JSON.stringify(canonical(b.assessment)))
+      || (whole(a) < whole(b) ? -1 : whole(a) > whole(b) ? 1 : 0));
     group.forEach((entry, i) => { entry.ordinal = i + 1; });
   }
   const reserved = new Set(findings.map((f) => f.id));

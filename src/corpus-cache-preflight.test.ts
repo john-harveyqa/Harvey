@@ -115,10 +115,12 @@ function reportInterruptedInvocations(): void {
   }
 }
 
-async function waitForFile(path: string, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+// GitLab #1392: bounded by the producer staying alive, not by a fixed 5 s wall deadline that expired
+// before the loaded CLI even reached its scanner. A CLI that exits without the record fails here at
+// once with its output; one that hangs alive is the test timeout's to report.
+async function waitForFile(path: string, invocation: TrackedInvocation): Promise<void> {
   while (!existsSync(path)) {
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for fixture record ${path}`);
+    if (invocation.finished) throw new Error(`the corpus CLI exited before fixture record ${path} existed\n${invocation.progress()}`);
     await wait(10);
   }
 }
@@ -577,6 +579,29 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(targetScans(result.children).some((child) => child.binary === "semgrep")).toBe(true);
   });
 
+  // Bounded census of the cancellation fixture (src/__fixtures__/corpus-cache-preflight/binary.mjs,
+  // HARVEY_PREFLIGHT_HANG branch) and this test, GitLab #1392. Each path, and the control that owns it:
+  //   Producer, 3 paths. (P1) writeRecord stages `${record}.tmp` and renames it over the record: the
+  //     JSON.parse of `first` and the final unchanged-record read. (P2) beat 2 with the staged-write
+  //     marker stops halfway through the staged file: the `${record}.writing` marker contents and the
+  //     SyntaxError on the staged file. (P3) the 10 ms setInterval beats after P1: the final
+  //     unchanged-record read after reaping.
+  //   Readiness, 4 paths. (R1) the SIGTERM handler is installed before the descendant spawns. No
+  //     control here distinguishes it: the test passes whether the tool dies on SIGTERM or SIGKILL.
+  //     (R2) the descendant writes `${record}.descendant-ready` and then sends its pid and nonce over
+  //     IPC: the readinessNonce and descendant pid assertions. (R3, R4) the descendant fails readiness
+  //     (exit or error before the message, or a wrong pid or nonce): the fixture throws before any
+  //     record exists, so the test fails at waitForFile, at once if the CLI exits and at the test
+  //     timeout if it does not.
+  //   Cancellation, 2 paths. (C1) terminateAndReap sends SIGTERM to the detached CLI group, waits
+  //     250 ms and then sends SIGKILL, reaching the tool and descendant in that group: ESRCH for both
+  //     pids. (C2) the cancelled CLI does not leave the prior cache proofs in place: the two
+  //     existsSync(false) assertions.
+  //   Consumer, 3 paths. (K1) waitForFile for the record and the marker, bound by the CLI staying
+  //     alive. (K2) the receipt fields: version, beat 1, distinct live pids and the readiness nonce.
+  //     (K3) the post-reap read, 75 ms (more than 7 beat periods) after both pids are gone.
+  // Physical mutations, MEASURED 2026-10-22 against this test; results are in the #1392 merge request:
+  // in-place publication (P1), receipt without pids (K2) and beat 1 before readiness (R2).
   it("reaps a cancelled CLI group before its disposable tool fixture can write again", async () => {
     const record = join(temporary("harvey-preflight-cancel-record-"), "lifecycle.json");
     const stagedWrite = `${record}.writing`;
@@ -591,13 +616,18 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     const invocation = [...activeInvocations][0];
     expect(invocation).toBeDefined();
     expect(await invocation!.firstByte).toBe(true);
-    await waitForFile(record);
-    await waitForFile(stagedWrite);
+    await waitForFile(record, invocation!);
+    await waitForFile(stagedWrite, invocation!);
     const first = readFileSync(record, "utf8");
-    const receipt = JSON.parse(first) as { version: number; toolPid: number; descendantPid: number; beat: number };
+    const receipt = JSON.parse(first) as { version: number; toolPid: number; descendantPid: number; readinessNonce?: string; beat: number };
     expect(receipt.version).toBe(1);
     expect(receipt.beat).toBe(1);
     const { toolPid, descendantPid } = receipt;
+    // Ordering, not just presence: the nonce exists only after the descendant is ready and is known
+    // to the tool only once the readiness message arrives, so beat 1 carrying it was published after.
+    const ready = JSON.parse(readFileSync(`${record}.descendant-ready`, "utf8")) as { pid: number; nonce: string };
+    expect(ready.pid).toBe(descendantPid);
+    expect(receipt.readinessNonce, "receipt beat 1 was published before the descendant's readiness message").toBe(ready.nonce);
     expect(Number.isSafeInteger(toolPid) && toolPid > 1).toBe(true);
     expect(Number.isSafeInteger(descendantPid) && descendantPid > 1).toBe(true);
     expect(toolPid).not.toBe(descendantPid);

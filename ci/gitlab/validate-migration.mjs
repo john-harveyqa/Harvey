@@ -104,6 +104,7 @@ function validate(config, map, sourceWorkflows) {
   const expectedWorkflowRules = [
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"' },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
     { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' }, { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' }, { when: "never" },
   ];
@@ -237,6 +238,10 @@ expectRejected("runtime table gate calls its 127-signalling CLI through pnpm", c
 expectRejected("freshness job calls osv-staleness through pnpm", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm osv-staleness")]; });
 expectRejected("runtime table gate blocks every merge request", config, map, sourceWorkflows, (c) => { delete c["light:runtime-freshness"].rules[0].changes; });
 expectRejected("scheduled Renovate runs on the freshness schedule", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule"'; });
+// #1323: the heavy schedule runs heavy:cli on main only, and only from its own schedule kind.
+expectRejected("heavy schedule runs heavy:cli off the default branch", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; });
+expectRejected("heavy:cli runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("heavy schedule never reaches heavy:cli", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules.pop(); });
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 22 configuration and 10 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 25 configuration and 10 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);

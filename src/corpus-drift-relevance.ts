@@ -344,16 +344,57 @@ function parseChangedPaths(root: string, base: string, head: string): { changed?
   return { changed };
 }
 
-function readBlob(root: string, entry: GitTreeEntry): { text?: string; reason?: CorpusRelevanceReason } {
+// Blob bytes by object id. Git objects are content-addressed, so one cache is safe to share across
+// the base and head closures of a classification, which mostly hold the same blobs.
+type BlobCache = Map<string, Buffer>;
+
+/**
+ * Read many blobs with one `git cat-file --batch` child instead of one `git cat-file blob` each.
+ * GitLab #1409: against this repository the per-blob reads were 366 synchronous children, 8.5 s
+ * of a 10.7 s classification (MEASURED, CPU profile, 2026-10-22), blocking the caller's event loop
+ * for the whole window. A batch that fails or answers out of order caches only the blobs it parsed
+ * in full, and readBlob's single-object read then reports the exact per-blob failure as before.
+ */
+function prefetchBlobs(root: string, objects: Iterable<string>, blobs: BlobCache): void {
+  const wanted = [...new Set(objects)].filter((object) => !blobs.has(object));
+  if (wanted.length === 0) return;
+  const result = spawnSync("git", ["-C", root, "cat-file", "--batch"], {
+    input: `${wanted.join("\n")}\n`,
+    encoding: null,
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  if (result.status !== 0 || !result.stdout) return;
+  const output = result.stdout;
+  let offset = 0;
+  for (const object of wanted) {
+    const newline = output.indexOf(0x0a, offset);
+    if (newline < 0) return;
+    const header = /^([a-f0-9]{40}(?:[a-f0-9]{24})?) (blob|tree|commit|tag) (\d+)$/.exec(output.subarray(offset, newline).toString("latin1"));
+    if (!header || header[1] !== object) return;
+    const start = newline + 1;
+    const end = start + Number(header[3]);
+    if (end >= output.length || output[end] !== 0x0a) return;
+    if (header[2] === "blob") blobs.set(object, output.subarray(start, end));
+    offset = end + 1;
+  }
+}
+
+function readBlob(root: string, entry: GitTreeEntry, blobs?: BlobCache): { text?: string; reason?: CorpusRelevanceReason } {
   if (entry.mode === "120000") return { reason: { code: "symlink-seam", path: entry.path, detail: `${entry.path} is a tracked symlink, not immutable implementation bytes` } };
   if (entry.mode === "160000" || entry.type === "commit") return { reason: { code: "gitlink-seam", path: entry.path, detail: `${entry.path} is a gitlink whose nested bytes are not bound by the parent tree` } };
   if (entry.type !== "blob" || !/^100(?:644|755)$/.test(entry.mode)) {
     return { reason: { code: "unreadable-input", path: entry.path, detail: `${entry.path} has unsupported Git mode/type ${entry.mode}/${entry.type}` } };
   }
-  const result = git(root, ["cat-file", "blob", entry.object]);
-  if (result.status !== 0) return { reason: { code: "unreadable-input", path: entry.path, detail: `cannot read Git blob ${entry.object}: ${result.stderr || `exit ${result.status}`}` } };
+  let bytes = blobs?.get(entry.object);
+  if (bytes === undefined) {
+    const result = git(root, ["cat-file", "blob", entry.object]);
+    if (result.status !== 0) return { reason: { code: "unreadable-input", path: entry.path, detail: `cannot read Git blob ${entry.object}: ${result.stderr || `exit ${result.status}`}` } };
+    bytes = result.stdout;
+    blobs?.set(entry.object, bytes);
+  }
   try {
-    return { text: cleanText(result.stdout) };
+    return { text: cleanText(bytes) };
   } catch {
     return { reason: { code: "unreadable-input", path: entry.path, detail: `${entry.path} is not valid UTF-8` } };
   }
@@ -493,10 +534,10 @@ function validateOwnership(ownership: CorpusInputOwnership): ValidatedOwnership 
   };
 }
 
-function workflowCommandRoots(root: string, gitSnapshot: GitSnapshot, workflowPath: string): { roots: string[]; reasons: CorpusRelevanceReason[] } {
+function workflowCommandRoots(root: string, gitSnapshot: GitSnapshot, workflowPath: string, blobs: BlobCache): { roots: string[]; reasons: CorpusRelevanceReason[] } {
   const entry = gitSnapshot.entries.get(workflowPath);
   if (!entry) return { roots: [], reasons: [{ code: "workflow-command-missing", path: workflowPath, detail: `${workflowPath} is absent at ${gitSnapshot.commit}` }] };
-  const read = readBlob(root, entry);
+  const read = readBlob(root, entry, blobs);
   if (read.reason || read.text === undefined) return { roots: [], reasons: [read.reason!] };
   const roots = [...read.text.matchAll(/(?:^|[^A-Za-z0-9_.-])(src\/cli\/[A-Za-z0-9._/-]+\.ts)(?=$|[^A-Za-z0-9_.-])/gm)]
     .map((match) => match[1]!)
@@ -508,8 +549,8 @@ function workflowCommandRoots(root: string, gitSnapshot: GitSnapshot, workflowPa
   return { roots, reasons: [] };
 }
 
-function discoverClosure(root: string, gitSnapshot: GitSnapshot, ownership: ValidatedOwnership, workflowPath: string): MutableClosure {
-  const workflow = workflowCommandRoots(root, gitSnapshot, workflowPath);
+function discoverClosure(root: string, gitSnapshot: GitSnapshot, ownership: ValidatedOwnership, workflowPath: string, blobs: BlobCache): MutableClosure {
+  const workflow = workflowCommandRoots(root, gitSnapshot, workflowPath, blobs);
   const consumers = [
     ...ownership.consumers,
     ...workflow.roots.map((runtimeRoot): CorpusConsumerInputOwnership => ({
@@ -537,7 +578,7 @@ function discoverClosure(root: string, gitSnapshot: GitSnapshot, ownership: Vali
       parsed.set(path, value);
       return value;
     }
-    const read = readBlob(root, entry);
+    const read = readBlob(root, entry, blobs);
     if (read.reason || read.text === undefined) {
       localReasons.push(read.reason!);
       const value = { dependencies, reasons: localReasons };
@@ -591,6 +632,19 @@ function discoverClosure(root: string, gitSnapshot: GitSnapshot, ownership: Vali
     parsed.set(path, value);
     return value;
   };
+
+  // Read the closure one import depth at a time, one batch child per depth, so the walk below
+  // parses from memory. The walk itself, and so every receipt it builds, is unchanged.
+  const prefetched = new Set<string>();
+  for (let frontier = consumers.flatMap((consumer) => consumer.runtimeRoots); frontier.length > 0;) {
+    const layer = [...new Set(frontier)].filter((path) => !prefetched.has(path));
+    for (const path of layer) prefetched.add(path);
+    prefetchBlobs(root, layer.flatMap((path) => {
+      const entry = gitSnapshot.entries.get(path);
+      return entry?.type === "blob" ? [entry.object] : [];
+    }), blobs);
+    frontier = layer.flatMap((path) => parse(path).dependencies.map((edge) => edge.to));
+  }
 
   for (const consumer of consumers) {
     const files = new Set<string>();
@@ -996,8 +1050,9 @@ export function classifyCorpusDriftRelevance(options: ClassifyCorpusDriftRelevan
   }
   const baseSnapshot: GitSnapshot = { commit: base.value, tree: baseTree.value, entries: baseEntries.entries };
   const headSnapshot: GitSnapshot = { commit: head.value, tree: headTree.value, entries: headEntries.entries };
-  const baseClosure = discoverClosure(root, baseSnapshot, validated, workflowPath);
-  const headClosure = discoverClosure(root, headSnapshot, validated, workflowPath);
+  const blobs: BlobCache = new Map();
+  const baseClosure = discoverClosure(root, baseSnapshot, validated, workflowPath, blobs);
+  const headClosure = discoverClosure(root, headSnapshot, validated, workflowPath, blobs);
   const closure = { base: baseClosure.snapshot, head: headClosure.snapshot };
   const closureDigest = digest({ base: baseClosure.snapshot.digest, head: headClosure.snapshot.digest, ownership: validated.digest });
   const reasons: CorpusRelevanceReason[] = [...baseClosure.snapshot.uncertainties, ...headClosure.snapshot.uncertainties];

@@ -355,10 +355,17 @@ describe("bound audit replay", () => {
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: json });
     const doc = JSON.parse(readFileSync(json, "utf8"));
     for (const id of ["M3-BASE", "M3-BASE#2"]) expect(doc.findings.filter((row: Finding) => row.id === id)).toHaveLength(1);
-    const owner = doc.auditEvidence.findingOwners.find((row: { id: string }) => row.id === "M3-BASE#2");
-    expect(owner.receipts).toHaveLength(1);
-    expect(doc.auditEvidence.current.find((row: { id: string }) => row.id === owner.receipts[0]).scope.tier).toBe("trend");
-    expect(owner.rawArtifacts).toHaveLength(1);
+    // GitLab #1404: the serialized body, not arrival order, decides which finding keeps the bare id.
+    // The trend pass's "Different specialist body" sorts before the source pass's "M3-BASE" evidence.
+    const ownerTier = (id: string): string => {
+      const owner = doc.auditEvidence.findingOwners.find((row: { id: string }) => row.id === id);
+      expect(owner.receipts, id).toHaveLength(1);
+      expect(owner.rawArtifacts, id).toHaveLength(1);
+      return doc.auditEvidence.current.find((row: { id: string }) => row.id === owner.receipts[0]).scope.tier;
+    };
+    expect(doc.findings.find((row: Finding) => row.id === "M3-BASE").evidence).toBe(different.evidence);
+    expect(ownerTier("M3-BASE")).toBe("trend");
+    expect(ownerTier("M3-BASE#2")).toBe("source");
     expect(doc.conservation.ok).toBe(true); expect(doc.conservation.deduped).toBe(1);
   });
 });

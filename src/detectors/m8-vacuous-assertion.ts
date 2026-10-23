@@ -6,6 +6,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
 import { parse, type SourceInput } from "./common.js";
+import { inWalkOrder } from "./load-sources.js";
 
 export const M8_VACUOUS_ASSERTION_TAXONOMY = "M8 — Production-independent assertion";
 
@@ -480,7 +481,7 @@ export const M8_VACUOUS_ASSERTION_PATH_SCOPE_CLASSES: readonly PathScopedClass[]
 }];
 
 export function classifyVacuousAssertions(files: readonly SourceInput[]): VacuousAssertionClassification[] {
-  return vacuousAssertionSourceFiles(files).flatMap((file) => file.path.endsWith(".py") ? classifyPythonFile(file) : classifyJsFile(file));
+  return inWalkOrder(vacuousAssertionSourceFiles(files)).flatMap((file) => file.path.endsWith(".py") ? classifyPythonFile(file) : classifyJsFile(file));
 }
 
 export function detectM8VacuousAssertionFindings(files: readonly SourceInput[]): Finding[] {

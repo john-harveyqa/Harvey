@@ -7,7 +7,7 @@
 // `beforeEach` never registers, and the attribution assertion goes red rather than silent.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFile, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -137,6 +137,30 @@ describe("the event-loop probe attributes a blocking window (#1695)", () => {
     // The floor is a floor: the same run must NOT narrate every scheduling hiccup, or the signal
     // this exists to surface arrives buried.
     expect(out.split("harvey-eventloop BLOCKED").length - 1).toBeLessThan(5);
+  });
+
+  // #1409: a test that resumes from I/O and then blocks to its very end is observed only after the
+  // boundary yield and the NEXT test's beforeEach have run. The probe named that next test, and
+  // #1409 recorded a 2.3 s test as a 17 s window. The fixture pair below runs only in this child.
+  it("ATTRIBUTES a block that ends its test to that test, not to the one after it", async () => {
+    const { status, out } = await runVitestChild(
+      ["run", "src/vitest-event-loop-probe.test.ts", "-t", "attribution fixture"],
+      { ...process.env, HARVEY_EVENTLOOP_FLOOR_MS: "500", HARVEY_PROBE_ATTRIBUTION_FIXTURE: "1" },
+    );
+    expect(status, out).toBe(0);
+    const blocked = out.split("\n").filter((line) => line.includes("harvey-eventloop BLOCKED"));
+    expect(blocked.some((line) => line.includes("attribution fixture: blocks to the end of its test")), out).toBe(true);
+    expect(blocked.filter((line) => line.includes("attribution fixture: follows the blocking test")), out).toEqual([]);
+  });
+
+  it.runIf(process.env.HARVEY_PROBE_ATTRIBUTION_FIXTURE === "1")("attribution fixture: blocks to the end of its test", async () => {
+    // Resume from real I/O, as a test awaiting a child or a file does, then never yield again.
+    await new Promise((resolveRead) => { readFile(fileURLToPath(import.meta.url), () => resolveRead(undefined)); });
+    blockLoopFor(900);
+  });
+
+  it.runIf(process.env.HARVEY_PROBE_ATTRIBUTION_FIXTURE === "1")("attribution fixture: follows the blocking test", async () => {
+    await settle();
   });
 
   it("ENFORCES: a real guarded file retains its measured maximum and frozen limit", async () => {

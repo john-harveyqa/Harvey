@@ -192,6 +192,27 @@ describe("#1851 complete mechanical producer ownership", () => {
     expect(problems).toContain("stale implementation export src/scan/gha-permissions.ts#goneWorkflowPermissions");
   });
 
+  // GitLab #1404: registry order is semantic, so a reordered phase is refused; a duplicate owner is
+  // refused with the same problems wherever it is inserted, never only when it happens to come last.
+  it("refuses a reordered phase, and a duplicate owner identically at every insertion position (#1404)", () => {
+    const [first, second] = MECHANICAL_REGISTRY.filter((entry) => entry.phase === "configuration").map((entry) => MECHANICAL_REGISTRY.indexOf(entry));
+    const swapped = [...MECHANICAL_REGISTRY];
+    [swapped[first!], swapped[second!]] = [swapped[second!]!, swapped[first!]!];
+    expect(validateMechanicalEngineRegistry(repoRoot, swapped)).toContain("configuration: registry order is not strictly increasing");
+
+    const owner = MECHANICAL_REGISTRY[0]!;
+    const duplicate = { ...MECHANICAL_REGISTRY.find((entry) => entry.phase === "dependency-advisory")!, id: owner.id, order: 9_999, implementations: owner.implementations };
+    const ownershipProblems = (position: number): string[] => validateMechanicalEngineRegistry(repoRoot, [...MECHANICAL_REGISTRY.slice(0, position), duplicate, ...MECHANICAL_REGISTRY.slice(position)])
+      .filter((problem) => /duplicate (producer id across mechanical phases|implementation ownership)/.test(problem)).sort();
+    const atEnd = ownershipProblems(MECHANICAL_REGISTRY.length);
+    // One duplicate id plus one row per shared implementation, owners listed in sorted order.
+    expect(atEnd).toEqual([
+      `${owner.id}: duplicate producer id across mechanical phases`,
+      ...owner.implementations.map((implementation) => `${implementation.file}#${implementation.exportName}: duplicate implementation ownership [${[`${duplicate.phase}:${owner.id}`, `${owner.phase}:${owner.id}`].sort().join(", ")}]`),
+    ].sort());
+    for (const position of [0, Math.floor(MECHANICAL_REGISTRY.length / 2)]) expect(ownershipProblems(position), `inserted at ${position}`).toEqual(atEnd);
+  });
+
   it("fails duplicate phase order, producer id, and implementation ownership", () => {
     const first = MECHANICAL_REGISTRY[0]!;
     const second = MECHANICAL_REGISTRY.find((entry) => entry.phase === "dependency-advisory")!;

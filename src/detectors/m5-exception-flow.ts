@@ -1,7 +1,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "./common.js";
-import { SOURCE_FILE } from "./load-sources.js";
+import { inWalkOrder, SOURCE_FILE } from "./load-sources.js";
 
 type ExceptionKind = "empty-catch" | "log-only-fallthrough" | "ambiguous-success";
 
@@ -327,7 +327,7 @@ export function detectM5ExceptionFlowFindings(
   classifiers: { emptyCatch?: boolean; logOnlyFallthrough?: boolean; ambiguousSuccess?: boolean } = {},
 ): Finding[] {
   let id = 0;
-  return collectClassified(m5ExceptionFlowSources(files), enabledKinds(classifiers))
+  return collectClassified(inWalkOrder(m5ExceptionFlowSources(files)), enabledKinds(classifiers))
     .filter((row) => row.boundary === undefined)
     .map((row) => makeFinding(`M5EXC-${String(++id).padStart(2, "0")}`, row.path, row.sf, row.classified));
 }
@@ -337,7 +337,7 @@ export function detectM1ExceptionFlowFindings(
   classifiers: { emptyCatch?: boolean; logOnlyFallthrough?: boolean; ambiguousSuccess?: boolean } = {},
 ): Finding[] {
   let id = 0;
-  return collectClassified(m5ExceptionFlowSources(files), enabledKinds(classifiers))
+  return collectClassified(inWalkOrder(m5ExceptionFlowSources(files)), enabledKinds(classifiers))
     .filter((row): row is typeof row & { boundary: "auth/security" | "billing/payment" | "request" } => row.boundary !== undefined)
     .map((row) => makeFinding(`M1EXC-${String(++id).padStart(2, "0")}`, row.path, row.sf, row.classified, row.boundary));
 }

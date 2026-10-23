@@ -69,7 +69,9 @@ M2 coverage and the real-Semgrep shared request-source probes, then requires all
 receipts. These jobs install and prove the same pinned scanner identities used by the recovered workflows. They are
 absent from ordinary pipelines while controlled compute is unavailable. Start a Web/API pipeline
 with HARVEY_RUN_JOB set to the documented selector in .gitlab-ci.yml to run exactly one workload;
-that selected job is required and fail-closed. Changing one to automatic requires runner capacity
+that selected job is required and fail-closed. heavy:cli also runs on the default branch from a
+pipeline schedule carrying HARVEY_SCHEDULE_KIND=heavy (GitLab #1323), the only automatic venue for
+the heavy-only pins no merge-request pipeline checks. Changing one to automatic requires runner capacity
 plus an exact-head acceptance run. Corpus campaigns remain blocked because their private
 mirror, artifact graph, and cache provenance have not been rebound. A pending or blocked row never
 reports success.

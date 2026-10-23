@@ -167,6 +167,25 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
   return files;
 }
 
+/**
+ * Files in the order the loaders walk a tree: depth-first, each directory's names in UTF-8 byte
+ * order, which is how libuv's readdirSync lists them. A detector that numbers its findings sorts by
+ * this first, so an id depends on the file set and not on the order a caller passed it (GitLab
+ * #1404: M6IND, M1EXC, M5EXC and M8VAC ids moved under a permuted source list). For a walked
+ * population it is the identity, so no committed id changes.
+ */
+export function inWalkOrder<T extends { path: string }>(files: readonly T[]): T[] {
+  const keyed = files.map((file) => ({ file, segments: file.path.split("/").map((segment) => Buffer.from(segment)) }));
+  keyed.sort((a, b) => {
+    for (let index = 0; index < Math.min(a.segments.length, b.segments.length); index++) {
+      const order = Buffer.compare(a.segments[index]!, b.segments[index]!);
+      if (order !== 0) return order;
+    }
+    return a.segments.length - b.segments.length;
+  });
+  return keyed.map(({ file }) => file);
+}
+
 /** Exact source-language population for consumers that make polyglot coverage claims. */
 export function loadSourceInventory(root: string, scope?: SourceInventoryScope): SourceInput[] {
   return loadTree(root, (entry) => IDENTIFIED_SOURCE_FILE.test(entry), scope);

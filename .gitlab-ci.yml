@@ -1,11 +1,13 @@
 workflow:
   rules:
-    # The migration does not install unattended schedules. Two reviewed kinds are admitted, each
+    # The migration does not install unattended schedules. Three reviewed kinds are admitted, each
     # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
-    # dependency:renovate (#1382), and HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
-    # daily advisory-freshness check (#1503). Any other schedule is inert.
+    # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
+    # daily advisory-freshness check (#1503), and HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
+    # shards on main (#1323). Any other schedule is inert.
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -246,8 +248,12 @@ heavy:cli:
       - .vitest-heavy-shard-*.json
       - .liveness-heavy-shard-*.receipt
       - .heavy-shard-*.provenance.json
+  # #1323: the heavy suite holds pins no merge-request pipeline checks (the effectiveness inventory
+  # digest among them), so it also runs on main from a HARVEY_SCHEDULE_KIND=heavy pipeline schedule.
+  # A failed shard fails that pipeline, and GitLab's pipeline-failure email to the schedule owner is the alert.
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "heavy-cli"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
 
 heavy:calibration-and-recall:
   extends: .manual-controlled-compute

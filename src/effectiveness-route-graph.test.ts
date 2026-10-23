@@ -34,6 +34,16 @@ function nodeCommandFixture(args: readonly string[]): string {
   return root;
 }
 
+// pnpm 11 runs a dependency-status check before `run` and `exec` unless pnpm_config_verify_deps_before_run
+// says otherwise, and it sets that to false only in children pnpm itself launches. Under any other
+// launcher (npx, an IDE, node_modules/.bin/vitest) the check ran `pnpm install` in these fixtures,
+// whose node_modules is a symlink to the repo's install, and aborted with
+// ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY on stdout; `--silent` left exit 1 and an empty stderr
+// (GitLab #1387, MEASURED 2026-10-22 with pnpm 11.1.3).
+function runPnpm(root: string, args: readonly string[]): { status: number | null; stdout: string; stderr: string } {
+  return spawnSync("pnpm", [...args], { cwd: root, encoding: "utf8", timeout: 10_000, env: { ...process.env, pnpm_config_verify_deps_before_run: "false" } });
+}
+
 function runNode(root: string, args: readonly string[]): { status: number | null; executed: boolean } {
   const run = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", timeout: 10_000 });
   return { status: run.status, executed: run.stdout.includes("PRODUCER_EXECUTED") };
@@ -719,8 +729,8 @@ export function unrelatedOuter(command: string, args: string[]) {
     const root = nodeCommandFixture([]);
     writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", packageManager: "pnpm@11.1.3", scripts: { launch: "node src/child.ts" } }));
     writeFileSync(join(root, "src", "venue.ts"), `import { execFileSync } from "node:child_process"; execFileSync("pnpm", ${JSON.stringify(args)});\n`);
-    const actual = spawnSync("pnpm", [...args], { cwd: root, encoding: "utf8", timeout: 10_000 });
-    expect(actual.status, actual.stderr).toBe(0);
+    const actual = runPnpm(root, args);
+    expect(actual.status, `${actual.stdout}${actual.stderr}`).toBe(0);
     expect(actual.stdout).toContain("PRODUCER_EXECUTED");
     const graph = discoverEffectivenessRouteGraphs(root, [implementation], ["src/venue.ts"]).venues[0]!;
     expect(graph.calls.map((call) => call.id)).toContain("command:src/venue.ts->src/child.ts");
@@ -739,15 +749,19 @@ export function unrelatedOuter(command: string, args: string[]) {
     expect(graph.routes).toEqual([expect.objectContaining({ producerId: "one" })]);
   });
 
+  // Each case names pnpm's own refusal, so a pnpm that dies for an unrelated reason (the #1387
+  // dependency check, a missing binary) no longer passes as "did not execute".
   it.each([
-    ["unknown global option", ["--harvey-unsupported-option", "launch"]],
-    ["unknown option after silent", ["--silent", "--harvey-unsupported-option", "launch"]],
-    ["missing script", ["--silent"]],
-  ] as const)("does not invent a pnpm route for %s", (_name, args) => {
+    ["unknown global option", ["--harvey-unsupported-option", "launch"], /Unknown option: 'harvey-unsupported-option'/],
+    ["unknown option after silent", ["--silent", "--harvey-unsupported-option", "launch"], /Unknown option: 'harvey-unsupported-option'/],
+    ["missing script", ["--silent"], /Usage: pnpm \[command\]/],
+  ] as const)("does not invent a pnpm route for %s", (_name, args, refusal) => {
     const root = nodeCommandFixture([]);
     writeFileSync(join(root, "package.json"), JSON.stringify({ type: "module", packageManager: "pnpm@11.1.3", scripts: { launch: "node src/child.ts" } }));
     writeFileSync(join(root, "src", "venue.ts"), `import { execFileSync } from "node:child_process"; execFileSync("pnpm", ${JSON.stringify(args)});\n`);
-    const actual = spawnSync("pnpm", [...args], { cwd: root, encoding: "utf8", timeout: 10_000 });
+    const actual = runPnpm(root, args);
+    expect(actual.status).toBe(1);
+    expect(`${actual.stdout}${actual.stderr}`).toMatch(refusal);
     expect(actual.stdout).not.toContain("PRODUCER_EXECUTED");
     const graph = discoverEffectivenessRouteGraphs(root, [implementation], ["src/venue.ts"]).venues[0]!;
     expect(graph.calls).toEqual([]);
