@@ -29,6 +29,7 @@ import {
   type EffectivenessInventory,
   type EffectivenessPopulationSummary,
   type EffectivenessProducer,
+  type EffectivenessProducerFindingFamily,
   type EffectivenessVenue,
   type ProducerFindingFamily,
   type ProducerImplementation,
@@ -657,6 +658,161 @@ function discoverSourceVenueEvidence(root: string, scoredGates: readonly ScoredG
  */
 export function effectivenessProducerBindings(root = REPO_ROOT): readonly ProductionProducerBinding[] {
   return producerPopulation(root, AUDIT_RUNNERS, MECHANICAL_REGISTRY, MECHANICAL_DETECTORS, CALIBRATION_PLANTS, REGISTRY_PACKS, {}).bindings;
+}
+
+/**
+ * The slice of the inventory that registries, corpora and gate metadata alone determine. The rest
+ * (calls, consumers, routes, per-venue call receipts, and which venue covers which family) comes
+ * from the TypeScript route graph, which is the minute-scale part of the full build.
+ */
+type RegistryProjectionInput = Pick<EffectivenessInventory, "schema" | "producers" | "venues"> & {
+  readonly receipt: Pick<EffectivenessInventory["receipt"],
+    | "mechanicalDefinitions" | "mechanicalProducerIds"
+    | "localSemgrepFamilies" | "localSemgrepFamilyIds" | "localSemgrepRuleIds" | "localSemgrepRules"
+    | "registrySemgrepPacks" | "registrySemgrepPackIds" | "auditRunnerBindings" | "auditRunnerProducerIds">;
+};
+
+type FieldClass = "projected" | "routeBound";
+
+/**
+ * Every field of the three inventory record types is classified here, and the projection copies
+ * exactly the `projected` ones. `Record<keyof T, ...>` makes a field added to the schema fail to
+ * typecheck until someone decides whether it is route-free, so a new route-free field is not silently
+ * left out of both the light digest and the census equivalence assertion.
+ */
+const PRODUCER_FIELDS: Record<keyof EffectivenessProducer, FieldClass> = {
+  id: "projected", modules: "projected", tiers: "projected", populationClass: "projected",
+  deliveryKind: "projected", implementations: "projected", findingFamilies: "projected",
+  routeIds: "routeBound", venueIds: "routeBound", exemptionId: "routeBound",
+  executionReceiptIds: "routeBound", assessmentReceiptIds: "routeBound",
+};
+const FAMILY_FIELDS: Record<keyof EffectivenessProducerFindingFamily, FieldClass> = {
+  id: "projected", module: "projected", idPattern: "projected", taxonomyPattern: "projected", kind: "projected",
+  venueIds: "routeBound", exemptionId: "routeBound",
+};
+const VENUE_FIELDS: Record<keyof EffectivenessVenue, FieldClass> = {
+  id: "projected", gateId: "projected", command: "projected", cadence: "projected", provenance: "projected",
+  rootId: "projected", corpusIds: "projected", producerClasses: "projected",
+  modules: "routeBound", callReceiptIds: "routeBound", coveredFamilyIds: "routeBound",
+};
+
+function pickProjected<T extends object>(record: T, fields: Record<keyof T, FieldClass>): Partial<T> {
+  const picked: Partial<T> = {};
+  for (const key of Object.keys(fields) as (keyof T)[]) {
+    if (fields[key] === "projected" && key in record) picked[key] = record[key];
+  }
+  return picked;
+}
+
+export function projectEffectivenessInventory(inventory: RegistryProjectionInput): unknown {
+  const { receipt } = inventory;
+  return {
+    schema: inventory.schema,
+    producers: [...inventory.producers].sort((a, b) => a.id.localeCompare(b.id)).map((producer) => ({
+      ...pickProjected(producer, PRODUCER_FIELDS),
+      findingFamilies: producer.findingFamilies.map((entry) => pickProjected(entry, FAMILY_FIELDS)),
+    })),
+    venues: [...inventory.venues].sort((a, b) => a.id.localeCompare(b.id)).map((venue) => ({
+      ...pickProjected(venue, VENUE_FIELDS),
+      corpusIds: [...venue.corpusIds].sort(byText),
+    })),
+    registries: {
+      mechanicalDefinitions: receipt.mechanicalDefinitions,
+      mechanicalProducerIds: receipt.mechanicalProducerIds,
+      localSemgrepFamilies: receipt.localSemgrepFamilies,
+      localSemgrepFamilyIds: receipt.localSemgrepFamilyIds,
+      localSemgrepRuleIds: receipt.localSemgrepRuleIds,
+      localSemgrepRules: receipt.localSemgrepRules,
+      registrySemgrepPacks: receipt.registrySemgrepPacks,
+      registrySemgrepPackIds: receipt.registrySemgrepPackIds,
+      auditRunnerBindings: receipt.auditRunnerBindings,
+      auditRunnerProducerIds: receipt.auditRunnerProducerIds,
+    },
+  };
+}
+
+interface EffectivenessRegistryProjection {
+  /** The records the projection was taken from, so a test can perturb each projected field. */
+  readonly source: RegistryProjectionInput;
+  /** The route-free slice; `projectEffectivenessInventory(fullInventory)` must equal it exactly. */
+  readonly projection: unknown;
+  /**
+   * Every (family, venue) pair whose corpus rows the family's patterns match, keyed
+   * `<familyId>=><venueId>`. The full inventory carries only the routed subset of these, so the
+   * census checks subset equality rather than whole-object equality.
+   */
+  readonly familyCorpusBindings: Readonly<Record<string, readonly string[]>>;
+}
+
+/** Same inputs as `buildEffectivenessInventory`, without the route graph or its validation. */
+export function effectivenessRegistryProjection(inputs: RegistryInputs = {}): EffectivenessRegistryProjection {
+  const root = inputs.root ?? REPO_ROOT;
+  const mechanicalRegistry = inputs.mechanicalRegistry ?? MECHANICAL_REGISTRY;
+  const packs = inputs.registryPacks ?? REGISTRY_PACKS;
+  const population = producerPopulation(
+    root,
+    inputs.auditRunners ?? AUDIT_RUNNERS,
+    mechanicalRegistry,
+    inputs.mechanicalDetectors ?? MECHANICAL_DETECTORS,
+    inputs.plants ?? CALIBRATION_PLANTS,
+    packs,
+    inputs.registryPackRuleIds ?? {},
+  );
+  const semanticVenues = (inputs.scoredGates ?? SCORED_GATES).filter((gate) => gate.cadence.kind !== "none").map((gate): SemanticVenueInput => {
+    const corpusRows = scorerCorpus(gate.id);
+    return { gate, rootId: `src/cli/${gate.id}.ts`, producerIds: new Set(), callReceiptIds: [], corpusIds: corpusRows.map((row) => row.id), corpusRows };
+  });
+  const familyCorpusBindings: Record<string, string[]> = {};
+  for (const binding of population.bindings) {
+    if (binding.populationClass !== "true-finding-producer") continue;
+    for (const entry of binding.findingFamilies) {
+      for (const venue of semanticVenues) {
+        const corpusIds = familyCorpusIds(entry, venue.corpusRows);
+        if (corpusIds.length > 0) familyCorpusBindings[`${familyIdentity(binding.id, entry)}=>${venue.gate.id}`] = corpusIds;
+      }
+    }
+  }
+  const source: RegistryProjectionInput = {
+    schema: EFFECTIVENESS_INVENTORY_SCHEMA,
+    producers: population.bindings.map((binding) => normalizeProducer(binding, [], new Map(), new Map(), [], [])),
+    venues: buildVenues(semanticVenues, new Map()),
+    receipt: {
+      mechanicalDefinitions: mechanicalRegistry.length,
+      mechanicalProducerIds: population.mechanicalIds,
+      localSemgrepFamilies: population.local.families.length,
+      localSemgrepFamilyIds: population.local.families,
+      localSemgrepRuleIds: population.local.rules.length,
+      localSemgrepRules: population.local.rules.map((rule) => rule.id),
+      registrySemgrepPacks: packs.length,
+      registrySemgrepPackIds: [...packs].sort(byText),
+      auditRunnerBindings: population.auditIds.length,
+      auditRunnerProducerIds: population.auditIds,
+    },
+  };
+  return {
+    source,
+    projection: projectEffectivenessInventory(source),
+    familyCorpusBindings: Object.fromEntries(Object.entries(familyCorpusBindings).sort(([a], [b]) => a.localeCompare(b))),
+  };
+}
+
+/** The digest the light gate pins: sha256 over the projection and the family-corpus bindings. */
+export function effectivenessRegistryProjectionSha256(inputs: RegistryInputs = {}): string {
+  const { projection, familyCorpusBindings } = effectivenessRegistryProjection(inputs);
+  return createHash("sha256").update(JSON.stringify({ projection, familyCorpusBindings })).digest("hex");
+}
+
+/**
+ * Ties the two pinned digests together. Only `detector-census --write-effectiveness-pin` writes it,
+ * after a full build passes the projection-equivalence assertion, so a pin whose seal verifies had
+ * both digests written by that one path. It is a tripwire against a cheap-only re-pin or a hand
+ * edit, not a secret: anyone can recompute it, and it says nothing about whether either digest is
+ * current for a route-graph-only change.
+ */
+export function effectivenessPinSeal(sha256: string, registryProjectionSha256: string): string {
+  return createHash("sha256")
+    .update(`effectiveness-pin-seal/v1\nsha256=${sha256}\nregistryProjectionSha256=${registryProjectionSha256}\n`)
+    .digest("hex");
 }
 
 export function buildEffectivenessInventory(inputs: RegistryInputs = {}): EffectivenessInventory {
