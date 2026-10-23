@@ -25,6 +25,8 @@ const selectors = {
 const automatic = new Set(["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"]);
 // Jobs routed to the 1 CPU / 1200m owned-light runner (GitLab #1481); everything else keeps default.tags.
 const lightRunnerJobs = new Set(["ci:migration-contract", "policy:disclosure-and-conditional-scans", "light:site-build", "light:runtime-freshness", "schedule:freshness"]);
+// Test-stage jobs start with the pipeline, not behind the validate stage (GitLab #1492); none consumes a validate artifact.
+const noStageWait = new Set(["light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build"]);
 const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
 const setup = ["ci/gitlab/bootstrap-runtime.sh", "export COREPACK_HOME=/opt/harvey-corepack", "corepack enable pnpm", "corepack prepare pnpm@11.1.3 --activate", 'test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn', 'test "$(yarn --version)" = 1.22.22', "ci/gitlab/prepare-unprivileged.sh", 'ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"', 'ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"', "ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile"];
 const cache = { key: { files: ["pnpm-lock.yaml"] }, paths: ["node_modules/.cache/pnpm/"], policy: "pull-push" };
@@ -238,6 +240,7 @@ export function validateEffectivePipeline(config, scripts) {
       interruptible: automatic.has(name) || Object.hasOwn(changeDomains, name), before_script: setup,
       script: scripts.get(name), after_script: [], cache, variables: globalVariables, ...extras[name],
     };
+    if (noStageWait.has(name)) expected.needs = [];
     for (const key of executionKeys) equal(job[key], expected[key], `${name}.${key}`);
     evaluators.set(name, compileRules(job.rules, job, name));
   }

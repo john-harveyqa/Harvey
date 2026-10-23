@@ -33,9 +33,20 @@ light suite, shipping HTML/PDF acceptance, disclosure/conditional-scan gates wit
 and the site build when relevant paths change. Git history is complete (GIT_DEPTH=0), Node and pnpm
 match the committed pins, and automatic Linux jobs require the owned-linux, linux, and docker
 runner tags, except ci:migration-contract, policy:disclosure-and-conditional-scans, light:site-build,
-light:runtime-freshness and schedule:freshness, which require only owned-light (GitLab #1481, #1503): that runner takes 2 jobs at a time at 1 CPU / 1200m each,
-unprivileged, so only jobs with no dind service and light compute may move. light:verify and
-light:delivery stay on owned-linux (3 CPU / 3g, one job at a time).
+light:runtime-freshness and schedule:freshness, which require only owned-light (GitLab #1481, #1492,
+#1503). The routing reason is size and queue separation, not
+privilege: both runners start unprivileged job containers. owned-light takes 2 jobs at a time at
+1 CPU / 1200m each (hard limit, no swap), so only light-compute jobs may move, and moving them keeps
+them from queueing behind the single owned-linux worker. light:verify and light:delivery stay on
+owned-linux (3 CPU / 3g, one job at a time). owned-light also runs no job services at all
+(services_limit = 0), so a job that declares a service, such as the dind service of
+heavy:prisma-cli-e2e, must stay on owned-linux, the only runner that admits that image. The peak
+memory of each moved job is a measurement, recorded on GitLab #1492; re-measure it before moving
+another job. light:verify, light:delivery, light:site-build and
+policy:disclosure-and-conditional-scans carry needs: [] (GitLab #1492) because none consumes an artifact
+from the validate stage: they start with the pipeline instead of queueing behind
+ci:migration-contract. Merge gating is unchanged, since a pipeline succeeds only when every job
+does, and validate-migration.mjs asserts the needs shape.
 Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
 and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
 checks the remaining image-provided shell, Git, archive, compiler, and process tools before any
@@ -88,10 +99,17 @@ identity binding, mutation behavior, and negative controls.
 Runner and project setup
 ------------------------
 
-1. Register the owned Docker Linux runner with all three tags: owned-linux, linux, and docker. Do
-   not allow untagged jobs. The
-   runner needs outbound HTTPS, Bash, Git, curl, jq, Python 3 with venv, and enough disk for browser
-   and scanner artifacts.
+1. Register both owned Docker Linux runners, and do not allow untagged jobs on either.
+   a. owned-linux carries the three tags owned-linux, linux, and docker. It takes every automatic job
+      that no other runner is routed, so it needs outbound HTTPS, Bash, Git, curl, jq, Python 3 with
+      venv, and enough disk for browser and scanner artifacts. Size it for the heaviest job (the
+      full light suite) and keep it to one job at a time.
+   b. owned-light carries the single tag owned-light. ci:migration-contract,
+      policy:disclosure-and-conditional-scans, light:site-build, light:runtime-freshness and
+      schedule:freshness require only that tag, so
+      without this runner those jobs, and therefore the validate stage and everything gated behind
+      it, sit pending forever. It needs the same outbound HTTPS and image access as owned-linux, runs
+      2 jobs at a time at 1 CPU / 1200m each with no swap, and allows no job services.
 2. Register a protected macOS ARM64 runner tagged harvey-macos-arm64 before using the capability
    preflight. The partial preflight checks ARM64, xcrun Python, Seatbelt network denial, and process
    census; it does not claim the GitHub identity-envelope publisher was ported.

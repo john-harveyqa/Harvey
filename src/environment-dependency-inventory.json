@@ -18977,7 +18977,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 302,
+        "line": 308,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -19162,7 +19162,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 189,
+        "line": 195,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -26837,7 +26837,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 96,
+        "line": 114,
         "path": "ci/gitlab/README.txt"
       },
       "freshness": {
@@ -26948,7 +26948,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 57,
+        "line": 68,
         "path": "ci/gitlab/README.txt"
       },
       "freshness": {
@@ -29353,7 +29353,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 125,
+        "line": 130,
         "path": "ci/gitlab/validate-migration.test.mjs"
       },
       "freshness": {
@@ -29464,7 +29464,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 152,
+        "line": 157,
         "path": "ci/gitlab/validate-migration.test.mjs"
       },
       "freshness": {
@@ -388503,8 +388503,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "0dbe3ac78563b9a17314f98affd0c80f289654a4",
-    "commitPayload": "dHJlZSAyOTA0YWU3MTQ1NGUwZjM3ZWVhY2ZkNGRhMzQzYTAwMjA0OWIzYzJkCnBhcmVudCBkZDUwNWM2NTE1Zjg4N2U5NmQwMzE3MzI2MWIwOTBjMGU1ZDI2YTllCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNzA3NDg3IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNzEzNjg3IC0wNDAwCgpDYWxsIGZyZXNobmVzcyBDTElzIGRpcmVjdGx5IHNvIGV4aXQgMTI3IHN1cnZpdmVzIHBucG07IGd1YXJkIHRoZSBzZWFtIChyZWZzICMxNTAzKQoKcG5wbSAxMS4xLjMgcmV3cml0ZXMgYSBzY3JpcHQncyBleGl0IDEyNyB0byAxIChtZWFzdXJlZCAyMDI2LTEwLTIyKSwgc28gdGhlCiJjb3VsZCBub3QgY2hlY2ssIG5vdCBzdGFsZSIgY29udHJhY3Qgb2YgcnVudGltZS1mZWVkLXN0YWxlbmVzcyBuZXZlciByZWFjaGVkCkdpdExhYiB0aHJvdWdoIHBucG0uIGxpZ2h0OnJ1bnRpbWUtZnJlc2huZXNzIGFuZCBzY2hlZHVsZTpmcmVzaG5lc3MgKGJvdGggQ0xJcywKb3N2LXN0YWxlbmVzcyBpbmNsdWRlZCBmb3IgaXRzIGNvbWluZyAxMjcgZXhpdCkgbm93IGNhbGwgdG9vbHMvaGFydmV5LXRzeApkaXJlY3RseS4gVGhlIHZhbGlkYXRvcidzIGZha2UgcG5wbSBtb2RlbHMgdGhlIDEyNy0+MSByZXdyaXRlLCBhIHN0YXRpYyBjb250cm9sCnJlamVjdHMgYSBwbnBtIGludm9jYXRpb24gb2YgYSAxMjctc2lnbmFsbGluZyBDTEkgaW4gYSBmcmVzaG5lc3Mgam9iLCBhbmQgYQpmdW5jdGlvbmFsIGNvbnRyb2wgcHJvdmVzIHRoZSBmYWtlIG1vZGVscyB0aGUgcmV3cml0ZS4gRHJvcHMgdGhlCnJ1bnRpbWUtZmVlZC1zdGFsZW5lc3MgcGFja2FnZS5qc29uIHNjcmlwdCwgY29ycmVjdHMgdGhlIGFjY2Vzcy10b2tlbiByZWFzb24KaW4gbWlncmF0aW9uLW1hcC5qc29uIHRvIHRoZSBtZWFzdXJlZCBmYWN0LCBhbmQgdXBkYXRlcyB0aGUgR1JPVU5ELVRSVVRILm1kCmdhdGUgZGVzY3JpcHRpb24uCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIFNvbm5ldCA1LjUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
+    "commit": "84a564a129d155f2647a2bf4123a6d55108b6b9f",
+    "commitPayload": "dHJlZSA4ZDUyOTc0MDBhOTAzMWZhOTk3ODgwZTE0YmFkZTI5ODIwY2UyNjgwCnBhcmVudCA2MTE3NzUxYzhkNmUyZmVlZmQ1MGFiOWI5MWI4YzFlYmQ5NDViMzUyCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNzA5MTQ2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNzIzODAzIC0wNDAwCgpTdGFydCB0ZXN0LXN0YWdlIGpvYnMgd2l0aCBuZWVkczogW10gaW5zdGVhZCBvZiBiZWhpbmQgdGhlIHZhbGlkYXRlIHN0YWdlIChyZWZzICMxNDkyKQoKUGVyIHRoZSBvcGVyYXRvciBydWxpbmcgb24gIzE0OTIgaXRlbSAzLiBUaGUgZm91ciB0ZXN0LXN0YWdlIGpvYnMgY29uc3VtZSBubyB2YWxpZGF0ZS1zdGFnZSBhcnRpZmFjdCwgc28gdGhleSBubyBsb25nZXIgcXVldWUgYmVoaW5kIGNpOm1pZ3JhdGlvbi1jb250cmFjdC4gdmFsaWRhdGUtbWlncmF0aW9uLm1qcyBhc3NlcnRzIHRoZSBuZWVkcyBzaGFwZTsgdGhlIHRlc3Qgc3VpdGUgbXV0YXRlcyBpdCBwZXIgam9iLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBTb25uZXQgNS41IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxRDU2ZUR1VzZLdk5VZGNGODloOVh5aQo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -388513,13 +388513,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "0049e64b32790885e35410e31243131667a04c1b",
+        "gitOid": "31fffea5dc56d161313ed6c647b9ea8e2ba081be",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "592a153273e1792fa9478fe6c4c6270f188ccdd6a6fdbec864a91d7e78cfd97b",
-    "tree": "2904ae71454e0f37eeacfd4da343a002049b3c2d"
+    "populationSha256": "77f40a1022c5ab6c0857221ccb2d8984d32794283d8451b44b600990e9c80766",
+    "tree": "8d5297400a9031fa997880e14bade29820ce2680"
   },
   "venues": [
     {
@@ -388673,11 +388673,11 @@
       "sha256": "bb1e7920a8be3955afd9becb8ff0022f431bee627bb2c24f4f387ea9a76c1e33"
     },
     {
-      "bytes": 16594,
+      "bytes": 16857,
       "disposition": "conservative-candidate",
       "format": "yaml",
       "gitMode": "100644",
-      "gitOid": "9885b6f8a0356e5357f62c7c0ebfe8009a2f6a40",
+      "gitOid": "ef9fccb0ce55637941664a1e57bb0e8bf697cbf2",
       "id": ".gitlab-ci.yml",
       "kind": "structured-data",
       "literalCount": 0,
@@ -388685,7 +388685,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".gitlab-ci.yml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "a1b672904a27ad9615cbff791ee4d1e56933d82c2ba7a6b08f8150fa336cf3b8"
+      "sha256": "d97cbc5816b7b415c4b394a84654679fbca3e93437c015d93db50ef02840f33e"
     },
     {
       "bytes": 730,
@@ -389228,11 +389228,11 @@
       "sha256": "23db8d9a2608a4862dabbfa5a5b4b5fe5d14011fbfdf546b58f3ba7e44a49a4e"
     },
     {
-      "bytes": 9279,
+      "bytes": 10884,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "38364c40e3bb735bf804ce4dcce3fbc1d18bf459",
+      "gitOid": "b855bfd59d99d525ffb7b45ad9804452e5367363",
       "id": "ci/gitlab/README.txt",
       "kind": "document",
       "literalCount": 0,
@@ -389240,7 +389240,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/README.txt",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "23449ccab23f62b8fbe15bc6e1ee0bdbe431ff976097922af7ba151811a1ad3a"
+      "sha256": "a042a45234dc01ce4c0684430707f0c40014dd32f0e64a5c7e34730a2462c869"
     },
     {
       "bytes": 2483,
@@ -389378,19 +389378,19 @@
       "sha256": "f56ca5c6a5e813fb51b25ca9beb2986e194f015ff9798e8116dd6543024a2423"
     },
     {
-      "bytes": 18970,
+      "bytes": 19275,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "ddb0bee0e8c57f6f9a48a8b2ba889233d2fdde7e",
+      "gitOid": "7ee8d32fa265e4237f9f86b84dc4cbdc520834c6",
       "id": "ci/gitlab/pipeline-semantics.mjs",
       "kind": "source",
-      "literalCount": 319,
-      "literalSha256": "466da25bb2f20fae9408abb73ea0411273cb6f8e55c8e9b39b09a92e0467dc52",
+      "literalCount": 323,
+      "literalSha256": "c5703237417af31c038dbcc47b8e6132161f9332aae659a3490a54e06d344382",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/pipeline-semantics.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "468a8759849c1c659c620dfee275513720945d0b03e99c7ef9e7eb334cd3fef8"
+      "sha256": "d52afacc58c650b49dc5af1fab53018a74ebeaadd52c574369514a06a9fa27f4"
     },
     {
       "bytes": 576,
@@ -389483,19 +389483,19 @@
       "sha256": "323e624c023ea58012d785c8928a647e0ab38655623339c7cf10823b39eefecf"
     },
     {
-      "bytes": 18463,
+      "bytes": 18998,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "9d63ee737ddcca4793f1d80bb007b1f08108b313",
+      "gitOid": "e16daef0738a9bca5bccafcc131ce9273508d440",
       "id": "ci/gitlab/validate-migration.test.mjs",
       "kind": "source",
-      "literalCount": 371,
-      "literalSha256": "9635ed8a688354696558ffadf5eb40d319ac7a7556bea7d3ca5ff50d43f2a5ee",
+      "literalCount": 380,
+      "literalSha256": "123fe5b8dc9d89f2994753743dd4f998eafa00aa7dfc24f3bfff7767257ed29e",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/validate-migration.test.mjs",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "60c159a291accafe0706fa6f27e3d4144d1c65253d87c6a36d62dd866aec820c"
+      "sha256": "ca1f662931eb801f70af85c6f5458c7d097d94457c8d9d034933f930b8aefeba"
     },
     {
       "bytes": 10365,

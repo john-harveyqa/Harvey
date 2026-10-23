@@ -75,9 +75,12 @@ ci:migration-contract:
       node --test ci/gitlab/validate-migration.test.mjs
       HARVEY_CI_SCRIPT
 
+# Test-stage jobs carry needs: [] (GitLab #1492): none consumes a validate-stage artifact, so they start
+# with the pipeline instead of queueing behind ci:migration-contract. Pipeline success still needs every job.
 light:verify:
   extends: .automatic
   stage: test
+  needs: []
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
@@ -87,6 +90,7 @@ light:verify:
 light:delivery:
   extends: .automatic
   stage: test
+  needs: []
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
@@ -122,6 +126,7 @@ light:site-build:
   tags:
     - owned-light
   stage: test
+  needs: []
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
@@ -177,6 +182,7 @@ policy:disclosure-and-conditional-scans:
   tags:
     - owned-light
   stage: test
+  needs: []
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
