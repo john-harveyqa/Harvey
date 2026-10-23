@@ -34,7 +34,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /22 configuration and 10 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /25 configuration and 10 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
 });
 
@@ -142,6 +142,12 @@ mutation("runtime table gate loses its table path", (c) => { c["light:runtime-fr
 mutation("runtime table gate runs on default-branch pushes", (c) => { c["light:runtime-freshness"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); }, /light:runtime-freshness first-match/);
 mutation("runtime table gate allowed to fail", (c) => { c["light:runtime-freshness"].rules[0].allow_failure = true; }, /rule must block every failure/);
 mutation("site build claims the runtime path domain", (c) => { c["light:site-build"].rules[1].changes = [...c["light:runtime-freshness"].rules[0].changes]; }, /light:site-build change domains/);
+// #1323: the heavy:cli schedule on main, admitted by its own schedule kind only.
+mutation("heavy schedule kind dropped from the workflow", (c) => { c.workflow.rules.splice(2, 1); }, /workflow rules must exactly preserve/);
+mutation("heavy:cli loses its main schedule", (c) => { c["heavy:cli"].rules.pop(); }, /heavy:cli first-match/);
+mutation("heavy:cli schedule leaves the default branch", (c) => { c["heavy:cli"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; }, /heavy:cli first-match/);
+mutation("heavy:cli runs on the freshness schedule", (c) => { c["heavy:cli"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'; }, /heavy:cli first-match/);
+mutation("heavy:cli runs on every main push", (c) => { c["heavy:cli"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); }, /heavy:cli first-match/);
 
 mutation("Renovate loses the scoped maintenance environment", (c) => { delete c["dependency:renovate"].environment; }, /dependency:renovate.environment/);
 mutation("Renovate becomes a deployment action", (c) => { c["dependency:renovate"].environment.action = "start"; }, /dependency:renovate.environment/);

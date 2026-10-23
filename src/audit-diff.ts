@@ -328,7 +328,9 @@ function canonicalPosixPath(path: string, options: FindingIdentityOptions): stri
 
 function canonicalFileLocation(path: string, options: FindingIdentityOptions): string {
   const root = options.root?.replace(/\\/g, "/");
-  const windows = /^[a-z]:[/\\]/i.test(path) || /^[a-z]:[/\\]/i.test(root ?? "") || path.startsWith("\\\\");
+  // A backslash UNC root is Windows whatever the location's separators: under the POSIX branch an
+  // in-root `//server/share/repo/src/a.ts` became external (GitLab #1404).
+  const windows = /^[a-z]:[/\\]/i.test(path) || /^[a-z]:[/\\]/i.test(root ?? "") || path.startsWith("\\\\") || (options.root?.startsWith("\\\\") ?? false);
   return windows ? canonicalWindowsPath(path, options) : canonicalPosixPath(path, options);
 }
 

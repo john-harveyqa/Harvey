@@ -678,7 +678,7 @@ export function validateMechanicalEngineRegistry(
     implementationOwners.set(key, owners);
   }
   for (const [implementation, owners] of implementationOwners) {
-    if (owners.length > 1) problems.push(`${implementation}: duplicate implementation ownership [${owners.join(", ")}]`);
+    if (owners.length > 1) problems.push(`${implementation}: duplicate implementation ownership [${[...owners].sort().join(", ")}]`);
   }
   for (const phase of new Set(registry.map((entry) => entry.phase))) {
     const entries = registry.filter((entry) => entry.phase === phase);

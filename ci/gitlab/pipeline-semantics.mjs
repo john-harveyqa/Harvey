@@ -145,7 +145,7 @@ const atomDomains = {
   CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
   HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
   HARVEY_DEPLOY: ["", "true", "false"],
-  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "unknown"],
+  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "unknown"],
 };
 function compileCondition(expression) {
   if (typeof expression !== "string") fail("rule condition must be a string");
@@ -253,8 +253,8 @@ export function validateEffectivePipeline(config, scripts) {
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
       const scheduled = source === "schedule";
-      // Only the two reviewed schedule kinds may run; every other schedule is inert.
-      const admitted = scheduled ? ["dependencies", "freshness"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
+      // Only the three reviewed schedule kinds may run; every other schedule is inert.
+      const admitted = scheduled ? ["dependencies", "freshness", "heavy"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
       const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
@@ -269,6 +269,7 @@ export function validateEffectivePipeline(config, scripts) {
         // Merge requests only, and only those touching the runtime table or its check (#1503 ruling (c)).
         if (name === "light:runtime-freshness" && source === "merge_request_event" && changedIn(runtimePaths, path)) expected = "on_success";
         if (name === "schedule:freshness" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
+        if (name === "heavy:cli" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
         if (selectors[name] === selector && selected) {
           if (name !== "dependency:renovate" && name !== "macos:arm64-capability-preflight") expected = "on_success";
           if (name === "macos:arm64-capability-preflight" && defaultRef) expected = "on_success";

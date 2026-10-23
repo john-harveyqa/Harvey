@@ -23,18 +23,21 @@ describe("M5 exception-flow AST classifier", () => {
   it("reports empty, log-only, ambiguous-success, and nested catches at review tier with exact evidence", () => {
     const findings = detectM5ExceptionFlowFindings([unsafe, nestedUnsafe]);
     expect(findings).toHaveLength(4);
+    // Numbered in walk order, not argument order, so an id names the same catch however the
+    // caller ordered its files (GitLab #1404): nested-unsafe.ts sorts before unsafe.ts.
     expect(findings.map((finding) => finding.taxonomy)).toEqual([
+      "M5 — Empty catch",
       "M5 — Empty catch",
       "M5 — Log-only catch",
       "M5 — Ambiguous exception success",
-      "M5 — Empty catch",
     ]);
-    expect(findings.map((finding) => finding.location)).toEqual([
-      "m5-exception-flow/unsafe.ts:7",
-      "m5-exception-flow/unsafe.ts:14",
-      "m5-exception-flow/unsafe.ts:26",
-      "m5-exception-flow/nested-unsafe.ts:9",
+    expect(findings.map((finding) => `${finding.id} ${finding.location}`)).toEqual([
+      "M5EXC-01 m5-exception-flow/nested-unsafe.ts:9",
+      "M5EXC-02 m5-exception-flow/unsafe.ts:7",
+      "M5EXC-03 m5-exception-flow/unsafe.ts:14",
+      "M5EXC-04 m5-exception-flow/unsafe.ts:26",
     ]);
+    expect(detectM5ExceptionFlowFindings([nestedUnsafe, unsafe])).toEqual(findings);
     for (const finding of findings) {
       expect(finding).toMatchObject({ confidence: "Review", category: "Maintainability", status: "Open" });
       expect(finding.evidence).toMatch(/catch \(.+\).*\.$/);
@@ -50,10 +53,11 @@ describe("M5 exception-flow AST classifier", () => {
     expect(detectM5ExceptionFlowFindings(boundaries)).toEqual([]);
     const security = detectM1ExceptionFlowFindings(boundaries);
     expect(security).toHaveLength(3);
+    // Walk order: app/ sorts before auth/ and billing/.
     expect(security.map((finding) => finding.taxonomy)).toEqual([
+      "M1 — Swallowed exception at request boundary",
       "M1 — Swallowed exception at auth/security boundary",
       "M1 — Swallowed exception at billing/payment boundary",
-      "M1 — Swallowed exception at request boundary",
     ]);
     expect(new Set(security.map((finding) => finding.location)).size).toBe(3);
   });

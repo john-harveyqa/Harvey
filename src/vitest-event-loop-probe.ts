@@ -54,6 +54,20 @@ let worstMs = 0;
 let worstDuring = IDLE;
 let current = IDLE;
 let currentFile = "";
+// GitLab #1409: the tick that observes a block fires only after the boundary yield, the probe's
+// afterEach and often the NEXT test's beforeEach have run, so naming whatever is `current` at that
+// tick blamed the following test. MEASURED 2026-10-22: a 14,474 ms window was printed against a
+// 2,320 ms test while the 17,377 ms test before it caused it, and #1409 recorded the wrong test.
+// So a window is credited to the label that held the loop longest within it.
+let currentSince = performance.now();
+let lead = { label: IDLE, file: "", ms: 0 };
+function switchTo(label: string): void {
+  const now = performance.now();
+  const held = now - Math.max(currentSince, last);
+  if (held > lead.ms) lead = { label: current, file: currentFile, ms: held };
+  current = label;
+  currentSince = now;
+}
 const worstByFile = new Map<string, { ms: number; during: string }>();
 // MEASURED 2026-08-01, three heavy runs: the worst window was 26.7s / 28.6s / 42.2s and in all
 // three it spanned a WHOLE FILE of back-to-back synchronous tests, not one test. The heartbeat
@@ -76,21 +90,24 @@ export function worstBlock(): { ms: number; during: string } {
 const heartbeat = setInterval(() => {
   const now = performance.now();
   const gap = now - last - HEARTBEAT_MS;
+  const held = now - Math.max(currentSince, last);
+  const owner = held >= lead.ms ? { label: current, file: currentFile } : lead;
   last = now;
+  lead = { label: current, file: currentFile, ms: 0 };
   const spanned = testsThisWindow;
   testsThisWindow = 0;
   if (gap > worstMs) {
     worstMs = gap;
-    worstDuring = current;
+    worstDuring = owner.label;
   }
-  if (currentFile !== "") {
-    const fileWorst = worstByFile.get(currentFile);
-    if (fileWorst === undefined || gap > fileWorst.ms) worstByFile.set(currentFile, { ms: gap, during: current });
+  if (owner.file !== "") {
+    const fileWorst = worstByFile.get(owner.file);
+    if (fileWorst === undefined || gap > fileWorst.ms) worstByFile.set(owner.file, { ms: gap, during: owner.label });
   }
   // Printed the moment it is observed, not only at exit: a worker that dies after starving its RPC
   // channel never reaches the exit handler, and that is precisely the run whose attribution matters.
   if (gap >= REPORT_FLOOR_MS) {
-    process.stderr.write(`harvey-eventloop BLOCKED ${describeBlock(gap, current, spanned)}\n`);
+    process.stderr.write(`harvey-eventloop BLOCKED ${describeBlock(gap, owner.label, spanned)}\n`);
   }
 }, HEARTBEAT_MS);
 heartbeat.unref();
@@ -112,15 +129,16 @@ export function assertBlockBelow(ms: number, during: string, file: string, limit
 }
 
 beforeEach((ctx) => {
-  currentFile = ctx.task.file?.name ?? currentFile;
-  current = `${currentFile} > ${ctx.task.name}`;
+  const file = ctx.task.file?.name ?? currentFile;
+  switchTo(`${file} > ${ctx.task.name}`);
+  currentFile = file;
   testsThisWindow++;
 });
 // Keep the FILE in the attribution. Before this the between-tests state named nothing, and the
 // worst window in every measured run landed in exactly that state — so the probe reproduced #1695's
 // own "vitest attributes the error to no file" instead of answering it.
 afterEach(() => {
-  current = `${currentFile || "?"} > (between tests — a hook, a teardown, or a synchronous run that never yielded)`;
+  switchTo(`${currentFile || "?"} > (between tests — a hook, a teardown, or a synchronous run that never yielded)`);
 });
 
 // Freeze #1813's measured population below 25% of Vitest's 60s worker-RPC acknowledgement

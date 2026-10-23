@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -491,6 +492,35 @@ describe("corpus-drift immutable runtime closure", () => {
     const malformed = await mutate("src/cli/corpus-drift.ts", "export const = ;\n");
     expect(malformed.receipt.decision).toBe("full-scan");
     expect(codes(malformed.receipt)).toContain("malformed-source");
+  });
+
+  // GitLab #1409: reading one blob per `git cat-file blob` child made a classification of this
+  // repository 366 synchronous children and a 14 s blocked worker. Blobs are now read one import
+  // depth per child, so the child count follows closure depth and must not grow with its width.
+  it("reads closure blobs per import depth, not one Git child per file (#1409)", async () => {
+    const fixture = await createRepository();
+    const fanOut = 40;
+    for (let index = 0; index < fanOut; index += 1) put(fixture.root, `src/shared/fan/m${index}.ts`, `export const m${index} = ${index};\n`);
+    put(fixture.root, "src/cli/corpus-pins.ts", `${Array.from({ length: fanOut }, (_, index) => `export { m${index} } from "../shared/fan/m${index}.js";`).join("\n")}\n`);
+    await commit(fixture.root, "fan a runtime root out to many modules");
+    const bin = mkdtempSync(join(tmpdir(), "harvey-git-child-count-"));
+    disposable.push(bin);
+    const log = join(bin, "calls.log");
+    const realGit = (await runCommand("sh", ["-c", "command -v git"], process.cwd(), process.env)).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+    const originalPath = process.env.PATH;
+    let receipt: CorpusDriftRelevanceReceipt;
+    try {
+      process.env.PATH = `${bin}:${originalPath ?? dirname(process.execPath)}`;
+      receipt = classifyCorpusDriftRelevance({ repoRoot: fixture.root, base: fixture.base, ownership: fixture.ownership });
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+    // The fan-out is really in the head closure, so the count below measures reading it.
+    expect(receipt.closure?.head.files.filter((file) => file.path.startsWith("src/shared/fan/"))).toHaveLength(fanOut);
+    const blobChildren = readFileSync(log, "utf8").split("\n").filter((line) => / cat-file /.test(line));
+    expect(blobChildren.length, blobChildren.join("\n")).toBeLessThan(fanOut);
   });
 
   it("fails open on tracked symlink and gitlink seams", async () => {

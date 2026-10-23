@@ -33,18 +33,34 @@ if (args.includes("--version") || args.includes("version")) {
     if (!record) throw new Error("hanging fixture tool requires a lifecycle record path");
     // Publish readiness only after the cancellation behavior and descendant event loop exist.
     process.on("SIGTERM", () => {});
-    const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000); process.send({ ready: true, pid: process.pid });"], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    // GitLab #1392: the descendant publishes a random readiness nonce to its own file, then sends it.
+    // Only a receipt composed after that message arrives can carry the nonce, so the test can prove
+    // beat 1 followed readiness; a PID alone cannot, because spawn assigns it synchronously.
+    const descendant = spawn(process.execPath, ["-e", [
+      'const { randomUUID } = require("node:crypto");',
+      'const { renameSync, writeFileSync } = require("node:fs");',
+      "setInterval(() => {}, 1000);",
+      "const nonce = randomUUID();",
+      "const ready = process.env.HARVEY_PREFLIGHT_DESCENDANT_READY;",
+      "writeFileSync(`${ready}.tmp`, JSON.stringify({ pid: process.pid, nonce }));",
+      "renameSync(`${ready}.tmp`, ready);",
+      "process.send({ ready: true, pid: process.pid, nonce });",
+    ].join("\n")], { stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, HARVEY_PREFLIGHT_DESCENDANT_READY: `${record}.descendant-ready` } });
+    let readinessNonce;
     await new Promise((resolve, reject) => {
       descendant.once("error", reject);
       descendant.once("exit", () => reject(new Error("fixture descendant exited before readiness")));
       descendant.once("message", (message) => {
-        if (message?.ready !== true || message.pid !== descendant.pid) reject(new Error("invalid fixture descendant readiness"));
-        else resolve();
+        if (message?.ready !== true || message.pid !== descendant.pid || typeof message.nonce !== "string") reject(new Error("invalid fixture descendant readiness"));
+        else {
+          readinessNonce = message.nonce;
+          resolve();
+        }
       });
     });
     let beat = 0;
     const writeRecord = () => {
-      const payload = JSON.stringify({ version: 1, toolPid: process.pid, descendantPid: descendant.pid, beat: ++beat });
+      const payload = JSON.stringify({ version: 1, toolPid: process.pid, descendantPid: descendant.pid, readinessNonce, beat: ++beat });
       const staged = `${record}.tmp`;
       const marker = process.env.HARVEY_PREFLIGHT_CANCEL_STAGED_WRITE;
       if (marker && beat === 2) {

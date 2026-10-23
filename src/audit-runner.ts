@@ -364,10 +364,12 @@ interface IdCollision {
 //   disambiguate  — every finding ships, under an id that is unique.
 //
 // only the third keeps the two properties the audit sells: nothing is lost, and nothing is silent.
-// So the 2nd..nth finding sharing an id is renamed `<id>#2`, `<id>#3`, … in stable order, and the
-// collision is reported to the caller to print. Byte-identical repeats are NOT touched — those are
-// the shared-CLI double captures assembleEngagementDocument collapses and the ledger counts as
-// `deduped`.
+// So the distinct findings sharing an id are ordered by their serialized body, the first keeps the
+// id and the rest become `<id>#2`, `<id>#3`, …, and the collision is reported to the caller to print.
+// The body order, not encounter order, decides who is `#2`: GitLab #1404 measured the same two
+// findings swapping ids when a producer emitted them in the other order. Byte-identical repeats are
+// NOT touched — those are the shared-CLI double captures assembleEngagementDocument collapses and the
+// ledger counts as `deduped`.
 //
 // It runs at the PRODUCE boundary (here, beside #620's per-app namespacing, which does the same job
 // for a monorepo) rather than at assembly, so `findings` and `findingsByModule` carry the renamed
@@ -389,27 +391,18 @@ function disambiguateFindingIds(
   // the very objects `findings` does, and a rename applied to only one of them would make the
   // conservation gate's produced/delivered comparison disagree with itself.
   const renamed = new Map<Finding, Finding>();
-  const seenBodies = new Map<string, Map<string, string>>();
+  const idByBody = new Map<string, Map<string, string>>();
   const collisions = new Map<string, IdCollision>();
-  for (const f of findings) {
-    if (!collided.has(f.id)) continue;
-    const bodies = seenBodies.get(f.id) ?? new Map<string, string>();
-    seenBodies.set(f.id, bodies);
-    const body = JSON.stringify(f);
-    const already = bodies.get(body);
-    if (already !== undefined) {
-      // A byte-identical repeat of a finding whose id ALSO has a genuine collision: it keeps
-      // whatever id its first copy took, so dedupe still collapses the pair at assembly.
-      if (already !== f.id) renamed.set(f, { ...f, id: already });
-      continue;
-    }
-    const ordinal = bodies.size + 1;
-    const id = ordinal === 1 ? f.id : `${f.id}#${ordinal}`;
-    bodies.set(body, id);
-    if (ordinal > 1) renamed.set(f, { ...f, id });
+  for (const id of collided) {
+    // A byte-identical repeat shares its body's id, so dedupe still collapses the pair at assembly.
+    const ordered = [...distinctBodies.get(id)!].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const ids = new Map(ordered.map((body, index) => [body, index === 0 ? id : `${id}#${index + 1}`]));
+    idByBody.set(id, ids);
+    collisions.set(id, { id, count: ordered.length, renamedTo: [...ids.values()].slice(1), modules: [] });
   }
-  for (const [id, bodies] of seenBodies) {
-    collisions.set(id, { id, count: bodies.size, renamedTo: [...bodies.values()].slice(1), modules: [] });
+  for (const f of findings) {
+    const id = idByBody.get(f.id)?.get(JSON.stringify(f));
+    if (id !== undefined && id !== f.id) renamed.set(f, { ...f, id });
   }
 
   const remap = (list: Finding[]): Finding[] => list.map((f) => renamed.get(f) ?? f);
@@ -421,7 +414,7 @@ function disambiguateFindingIds(
       if (c && !c.modules.includes(module)) c.modules.push(module);
     }
   }
-  return { findings: remap(findings), byModule: nextByModule, collisions: [...collisions.values()] };
+  return { findings: remap(findings), byModule: nextByModule, collisions: [...collisions.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) };
 }
 
 export function formatIdCollisions(collisions: IdCollision[]): string {

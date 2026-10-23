@@ -91,8 +91,9 @@ const BASE_EXCLUDE = [
 //
 // They are NOT dropped — GitLab's heavy:cli job runs the full population in three shards
 // (ci/gitlab/run-heavy-shard.sh), with the mechanical binaries actually installed (which the
-// `verify` job deliberately does not do). That job is manual: no automatic pipeline starts it
-// (#1456). The GitHub `heavy-cli` job that ran them on PRs went with the .github/ tree (#1480).
+// `verify` job deliberately does not do). No merge-request pipeline starts it: it runs on demand
+// (HARVEY_RUN_JOB=heavy-cli, #1456) and on main from a HARVEY_SCHEDULE_KIND=heavy pipeline
+// schedule (#1323). The GitHub `heavy-cli` job that ran them on PRs went with the .github/ tree (#1480).
 //
 // REASON: vitest exposes no configuration knob for the worker→main birpc ack window, so a blocking call that outlasts it cannot be waited out — only the load that makes calls that slow can be reduced.
 // KIND: empirical
@@ -119,7 +120,7 @@ if (!heavyRun) {
   console.warn(
     `⚠ ${HEAVY_CLI_TESTS.length} heavy child-process test files EXCLUDED from this run (#1120): ${HEAVY_CLI_TESTS.join(", ")}\n` +
       `  They block a vitest worker for 6-70s each and starve its RPC channel when run alongside the rest of the suite.\n` +
-      `  On GitLab they run only in the manual heavy:cli job (HARVEY_RUN_JOB=heavy-cli), not on any automatic pipeline (#1456).\n` +
+      `  On GitLab they run in the heavy:cli job: on demand (HARVEY_RUN_JOB=heavy-cli, #1456) and on main from the HARVEY_SCHEDULE_KIND=heavy schedule (#1323), never in a merge-request pipeline.\n` +
       `  Locally: HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run`,
   );
 }
