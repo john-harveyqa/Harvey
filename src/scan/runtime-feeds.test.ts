@@ -1,0 +1,188 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { MAX_TABLE_AGE_DAYS, checkRuntimeFeeds, feedExitCode, tableAgeProblem, type FeedReport, type FeedTable } from "./runtime-feeds.js";
+import type { Runtime } from "./runtime-version.js";
+
+// Real feed responses recorded 2026-10-22, trimmed to 2026 releases (node-dist-index.json,
+// php-releases-8.json) or kept whole (node-schedule.json, php-branches.json), from the four URLs
+// src/scan/runtime-feeds.ts names. They pin the vendors' real shapes; the mutations below add one
+// fact at a time to them.
+const SNAPSHOT = new URL("../__fixtures__/runtime-feeds/2026-10-22/", import.meta.url);
+const load = (name: string): unknown => JSON.parse(readFileSync(new URL(name, SNAPSHOT), "utf8"));
+const FEEDS: Record<string, string> = {
+  "https://nodejs.org/dist/index.json": "node-dist-index.json",
+  "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json": "node-schedule.json",
+  "https://www.php.net/releases/branches.php": "php-branches.json",
+  "https://www.php.net/releases/index.php?json&version=8&max=200": "php-releases-8.json",
+};
+
+type Feeds = Record<string, unknown>;
+const snapshot = (): Feeds => Object.fromEntries(Object.entries(FEEDS).map(([url, file]) => [url, load(file)]));
+const fetchFrom = (feeds: Feeds) => async (url: string): Promise<unknown> => {
+  if (!(url in feeds)) throw new Error(`unexpected feed ${url}`);
+  const answer = feeds[url];
+  if (answer instanceof Error) throw answer;
+  return answer;
+};
+
+// The table's feed-checked facts as they stood on 2026-10-22, written out rather than imported, so
+// these tests keep proving the comparison after src/scan/runtime-version.ts is next refreshed.
+const TABLE_2026_10_22: Record<Runtime, FeedTable> = {
+  php: {
+    label: "PHP", ceiling: "8.6.0",
+    supported: [
+      { line: "8.2", floor: "8.2.0", ceiling: "8.3.0", fixed: "8.2.35", supportEnds: "2026-12-31" },
+      { line: "8.3", floor: "8.3.0", ceiling: "8.4.0", fixed: "8.3.36", supportEnds: "2027-12-31" },
+      { line: "8.4", floor: "8.4.0", ceiling: "8.5.0", fixed: "8.4.27", supportEnds: "2028-12-31" },
+      { line: "8.5", floor: "8.5.0", ceiling: "8.6.0", fixed: "8.5.12", supportEnds: "2029-12-31" },
+    ],
+    eol: [{ label: "PHP 8.1 and older", floor: "0.0.0", ceiling: "8.2.0" }],
+  },
+  node: {
+    label: "Node.js", ceiling: "27.0.0",
+    supported: [
+      { line: "22", floor: "22.0.0", ceiling: "23.0.0", fixed: "22.23.4", supportEnds: "2027-04-30" },
+      { line: "24", floor: "24.0.0", ceiling: "25.0.0", fixed: "24.22.1", supportEnds: "2028-04-30" },
+      { line: "26", floor: "26.0.0", ceiling: "27.0.0", fixed: "26.12.1", supportEnds: "2029-04-30" },
+    ],
+    eol: [
+      { label: "Node.js 21 and older", floor: "0.0.0", ceiling: "22.0.0" },
+      { label: "Node.js 23.x", floor: "23.0.0", ceiling: "24.0.0" },
+      { label: "Node.js 25.x", floor: "25.0.0", ceiling: "26.0.0" },
+    ],
+  },
+};
+const AS_OF = "2026-10-22";
+
+const check = (feeds: Feeds, overrides: { table?: Record<Runtime, FeedTable>; today?: string } = {}): Promise<FeedReport> =>
+  checkRuntimeFeeds(fetchFrom(feeds), { today: overrides.today ?? AS_OF, asOf: AS_OF, table: overrides.table ?? TABLE_2026_10_22 });
+const lines = (report: FeedReport): string[] => report.drift.map((d) => `${d.runtime} ${d.line}: ${d.problem} | ${d.table} | ${d.feed}`);
+
+describe("runtime table vs release feeds (#1503 part 3)", () => {
+  it("the 2026-10-22 table matches the 2026-10-22 feeds: no drift, every feed read, exit 0", async () => {
+    const report = await check(snapshot());
+    expect(lines(report)).toEqual([]);
+    expect(report.unverifiable).toEqual([]);
+    expect(report.checked).toEqual(Object.keys(FEEDS).sort());
+    expect(feedExitCode(undefined, report)).toBe(0);
+  });
+
+  // #1503 acceptance: "fails when a feed reports a newer security release than the table records".
+  // The realistic case — the table as it stood before the October 2026 releases, against them.
+  it("a table from before the October 2026 releases goes red against the October feeds, naming each line and both versions", async () => {
+    const before = structuredClone(TABLE_2026_10_22);
+    before.node.supported = before.node.supported.map((l) => ({ ...l, fixed: { "22": "22.23.2", "24": "24.18.1", "26": "26.5.1" }[l.line]! }));
+    before.php.supported = before.php.supported.map((l) => ({ ...l, fixed: { "8.2": "8.2.34", "8.3": "8.3.35", "8.4": "8.4.26", "8.5": "8.5.11" }[l.line]! }));
+    const report = await check(snapshot(), { table: before });
+    expect(lines(report)).toEqual(expect.arrayContaining([
+      "Node.js 22: a newer security release than the table records | fixed 22.23.2 | newest security release 22.23.4 (2026-10-20)",
+      "Node.js 24: a newer security release than the table records | fixed 24.18.1 | newest security release 24.22.1 (2026-10-20)",
+      "Node.js 26: a newer security release than the table records | fixed 26.5.1 | newest security release 26.12.1 (2026-10-21)",
+      "PHP 8.2: a newer security release than the table records | fixed 8.2.34 | newest security release 8.2.35 (2026-10-21)",
+      "PHP 8.5: a newer security release than the table records | fixed 8.5.11 | newest security release 8.5.12 (2026-10-21)",
+    ]));
+    expect(report.drift).toHaveLength(7);
+    expect(feedExitCode(undefined, report)).toBe(1);
+  });
+
+  it("a future security release on one line fails only that line; a non-security release does not", async () => {
+    const feeds = snapshot();
+    (feeds["https://nodejs.org/dist/index.json"] as unknown[]).unshift({ version: "v24.23.0", date: "2027-01-13", security: true }, { version: "v26.13.0", date: "2027-01-14", security: false });
+    (feeds["https://www.php.net/releases/index.php?json&version=8&max=200"] as Record<string, unknown>)["8.4.28"] = { version: "8.4.28", date: "18 Nov 2026", tags: ["security"] };
+    expect(lines(await check(feeds))).toEqual([
+      "Node.js 24: a newer security release than the table records | fixed 24.22.1 | newest security release 24.23.0 (2027-01-13)",
+      "PHP 8.4: a newer security release than the table records | fixed 8.4.27 | newest security release 8.4.28 (2026-11-18)",
+    ]);
+  });
+
+  it("a table fix the feed does not mark as a security release fails", async () => {
+    const table = structuredClone(TABLE_2026_10_22);
+    table.node.supported = [{ ...table.node.supported[0]!, fixed: "22.23.5" }, ...table.node.supported.slice(1)]; // a mistyped fix: no such release
+    expect(lines(await check(snapshot(), { table }))).toEqual([
+      "Node.js 22: the table records a fix the feed does not list as a security release | fixed 22.23.5 | newest security release 22.23.4 (2026-10-20)",
+    ]);
+  });
+
+  it("an end-of-support change in either schedule fails, naming both dates", async () => {
+    const feeds = snapshot();
+    (feeds["https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"] as Record<string, Record<string, string>>).v22!.end = "2027-10-31";
+    (feeds["https://www.php.net/releases/branches.php"] as Record<string, string>[]).find((b) => b.branch === "8.3")!.security_support_end = "2028-06-30T00:00:00+00:00";
+    expect(lines(await check(feeds))).toEqual([
+      "Node.js 22: a changed end of security support | support ends 2027-04-30 | support ends 2027-10-31",
+      "PHP 8.3: a changed end of security support | support ends 2027-12-31 | support ends 2028-06-30",
+    ]);
+  });
+
+  it("a newly released line beyond the table's ceiling fails; an announced but unreleased one does not", async () => {
+    const feeds = snapshot();
+    (feeds["https://www.php.net/releases/branches.php"] as unknown[]).unshift({ branch: "8.6", state: "stable", initial_release: "2026-10-01T00:00:00+00:00", security_support_end: "2030-12-31T00:00:00+00:00" });
+    // v27 is in the real schedule with start 2027-04-22: listed, not released, so not drift today.
+    expect(lines(await check(feeds))).toEqual(["PHP 8.6: a released line the table does not cover | ceiling 8.6.0 | 8.6 released, support ends 2030-12-31"]);
+    expect(lines(await check(snapshot(), { today: "2027-04-22" }))).toContain("Node.js v27: a released line the table does not cover | ceiling 27.0.0 | v27 released, support ends 2030-04-30");
+  });
+
+  it("a line whose support ended after the table's as-of date fails until the table is re-dated", async () => {
+    // PHP 8.2's security support ends 2026-12-31; on 2027-01-05 the table dated 2026-10-22 still
+    // classifies 8.2 as supported. Re-dating it to a day after the end clears the row.
+    expect(lines(await check(snapshot(), { today: "2027-01-05" }))).toEqual([
+      "PHP 8.2: support ended after the table's as-of date, so the scanner still treats this line as supported | as of 2026-10-22, support ends 2026-12-31 | support ended 2026-12-31",
+    ]);
+    const report = await checkRuntimeFeeds(fetchFrom(snapshot()), { today: "2027-01-05", asOf: "2027-01-05", table: TABLE_2026_10_22 });
+    expect(lines(report)).toEqual([]);
+  });
+
+  it("a supported line the table files as end-of-life fails", async () => {
+    const table = structuredClone(TABLE_2026_10_22);
+    table.node.eol = [{ label: "Node.js 23 and older", floor: "0.0.0", ceiling: "24.0.0" }, table.node.eol[2]!];
+    table.node.supported = table.node.supported.slice(1);
+    expect(lines(await check(snapshot(), { table }))).toContain("Node.js v22: a supported line the table treats as end-of-life | Node.js 23 and older | support ends 2027-04-30");
+  });
+
+  it("an LTS codename the .nvmrc reader does not resolve fails", async () => {
+    const feeds = snapshot();
+    (feeds["https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"] as Record<string, Record<string, string>>).v26!.codename = "Lithium";
+    expect(lines(await check(feeds))).toEqual(["Node.js v26: an LTS codename `.nvmrc lts/<codename>` would not resolve | no entry | v26 codename Lithium"]);
+  });
+
+  it("an unreachable feed is unverifiable (127), never clean and never stale; the other runtime is still compared", async () => {
+    const feeds = snapshot();
+    feeds["https://www.php.net/releases/branches.php"] = new Error("fetch failed");
+    const report = await check(feeds);
+    expect(report.unverifiable).toEqual(["https://www.php.net/releases/branches.php: fetch failed"]);
+    expect(report.checked).toEqual(["https://nodejs.org/dist/index.json", "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"]);
+    expect(feedExitCode(undefined, report)).toBe(127);
+    // Drift found in the runtime that WAS readable still fails: 1 outranks 127.
+    (feeds["https://nodejs.org/dist/index.json"] as unknown[]).unshift({ version: "v22.24.0", date: "2027-01-13", security: true });
+    expect(feedExitCode(undefined, await check(feeds))).toBe(1);
+  });
+
+  it("a feed that answers in an unexpected shape is unverifiable, not clean", async () => {
+    const feeds = snapshot();
+    feeds["https://nodejs.org/dist/index.json"] = [{ version: "v26.12.1", date: "2026-10-21" }];
+    const report = await check(feeds);
+    expect(report.unverifiable).toEqual(["Node.js: https://nodejs.org/dist/index.json[0] has no boolean security flag"]);
+    expect(report.drift).toEqual([]);
+    expect(feedExitCode(undefined, report)).toBe(127);
+  });
+});
+
+// The #1498 staleness window, moved out of `pnpm verify` (#1503, operator ruling (c)). Pure date
+// arithmetic with the clock passed in, so nothing in the light suite depends on today's date.
+describe("runtime table age (#1498 window, #1503 ruling (c))", () => {
+  it(`passes through day ${MAX_TABLE_AGE_DAYS} and fails from day ${MAX_TABLE_AGE_DAYS + 1}`, () => {
+    expect(tableAgeProblem("2026-12-21", "2026-10-22")).toBeUndefined(); // 60 days
+    expect(tableAgeProblem("2026-12-22", "2026-10-22")).toContain("is 61 days old (window 60)");
+  });
+
+  it("fails a future-dated table and an unparseable date", () => {
+    expect(tableAgeProblem("2026-10-21", "2026-10-22")).toBeUndefined(); // one day of clock skew
+    expect(tableAgeProblem("2026-10-20", "2026-10-22")).toContain("is in the future");
+    expect(tableAgeProblem("2026-10-22", "not-a-date")).toContain("cannot compute");
+  });
+
+  it("a stale table fails even when every feed agrees and even when a feed is unreachable", () => {
+    const clean: FeedReport = { drift: [], unverifiable: [], checked: ["x"] };
+    expect(feedExitCode("stale", clean)).toBe(1);
+    expect(feedExitCode("stale", { ...clean, unverifiable: ["x: down"] })).toBe(1);
+  });
+});

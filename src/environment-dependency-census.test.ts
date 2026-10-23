@@ -272,7 +272,8 @@ describe("committed environment population and existing owner seams (#1906)", ()
     ]);
     expect(inventory.rows.filter((row) => row.venue === ".gitlab-ci.yml").map((row) => row.dependencyClass).sort()).toEqual([
       // database: heavy:prisma-cli-e2e stands up Postgres inside its dind service (#1416).
-      "clock", "database", "package-manager", "runtime", "shell", "tool", "unresolved",
+      // mutable-data: schedule:freshness checks live OSV and the vendors' release feeds (#1503).
+      "clock", "database", "mutable-data", "package-manager", "runtime", "shell", "tool", "unresolved",
     ]);
   });
 });

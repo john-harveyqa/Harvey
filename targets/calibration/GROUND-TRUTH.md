@@ -2833,7 +2833,7 @@ OSV-Scanner reads lockfiles, and no lockfile records the PHP or Node.js interpre
 interpreter-level CVE (PHP2Shell, CVE-2026-109618/109619; the Node.js October 2026 security release)
 was invisible. `checkRuntimeVersions` (`src/scan/runtime-version.ts`, configuration producer
 `runtime-interpreter-version`) reads runtime pins and compares them to a dated, curated table
-(`RUNTIME_TABLE_AS_OF`, gated to at most 60 days old by `src/scan/runtime-version.test.ts`). An exact
+(`RUNTIME_TABLE_AS_OF`, gated to at most 60 days old by the `light:runtime-freshness` job on merge requests that touch the table and by the daily `schedule:freshness` job on `main`, both running `src/cli/runtime-feed-staleness.ts`). An exact
 pin "pins" a version (high); a range, partial version or floating image tag only "allows" one
 (review). A repo with no PHP/Node.js pin gets `RUNTIME-VERSION-00`, never silence.
 

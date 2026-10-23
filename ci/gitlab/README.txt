@@ -13,7 +13,7 @@ The source bundle and recovery packet, rather than a later working tree, were th
 ci/gitlab/migration-map.json accounts for every source workflow exactly once and records a
 replacement or a concrete blocked reason and falsifier. ci/gitlab/validate-migration.mjs checks
 that conservation rule, parses .gitlab-ci.yml, verifies replacement job names, and keeps every schedule but
-the dependency cadence disabled. The effective-job consumer resolves local multi-level/multiple extends and
+the dependency and freshness cadences disabled. The effective-job consumer resolves local multi-level/multiple extends and
 default inheritance before checking every ordered before/script/after command, execution
 environment, stage, artifact, matrix, and deployment need. Its deliberately finite rule grammar
 evaluates first-match behavior across event, branch, protection, selector, deployment, and path
@@ -32,8 +32,8 @@ Merge requests and default-branch pushes automatically run the migration-contrac
 light suite, shipping HTML/PDF acceptance, disclosure/conditional-scan gates with negative controls,
 and the site build when relevant paths change. Git history is complete (GIT_DEPTH=0), Node and pnpm
 match the committed pins, and automatic Linux jobs require the owned-linux, linux, and docker
-runner tags, except ci:migration-contract, policy:disclosure-and-conditional-scans and light:site-build, which
-require only owned-light (GitLab #1481): that runner takes 2 jobs at a time at 1 CPU / 1200m each,
+runner tags, except ci:migration-contract, policy:disclosure-and-conditional-scans, light:site-build,
+light:runtime-freshness and schedule:freshness, which require only owned-light (GitLab #1481, #1503): that runner takes 2 jobs at a time at 1 CPU / 1200m each,
 unprivileged, so only jobs with no dind service and light compute may move. light:verify and
 light:delivery stay on owned-linux (3 CPU / 3g, one job at a time).
 Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
@@ -71,12 +71,17 @@ Renovate uses the dependency-maintenance environment with action verify so its p
 be scoped to that job without opening a production deployment. They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
-The only admitted schedule is the dependency cadence: workflow:rules accepts a pipeline schedule
-carrying HARVEY_SCHEDULE_KIND=dependencies, every other job refuses schedule pipelines, and only
-dependency:renovate (protected default branch, RENOVATE_TOKEN) runs. The schedule itself and the
-bot token are operator-created; .gitlab/renovate.json holds the policy (npm only, seven-day release
-cooldown, grouped minor/patch updates, majors gated on the dependency dashboard, no automerge). Any
-other schedule stays inert. Provider-specific
+Two schedule kinds are admitted, and each runs exactly one job. A pipeline schedule carrying
+HARVEY_SCHEDULE_KIND=dependencies runs only dependency:renovate (protected default branch,
+RENOVATE_TOKEN); the bot token and .gitlab/renovate.json policy (npm only, seven-day release
+cooldown, grouped minor/patch updates, majors gated on the dependency dashboard, no automerge) go
+with it. A daily schedule carrying HARVEY_SCHEDULE_KIND=freshness on the default branch runs only
+schedule:freshness (#1503): tools/harvey-tsx src/cli/osv-staleness.ts and
+tools/harvey-tsx src/cli/runtime-feed-staleness.ts, each to completion, failing if either fails (called
+directly because pnpm 11 rewrites a script exit 127, their "could not check, not stale" signal, to 1); its alert is GitLab's pipeline-failure email to the schedule owner. Both
+schedules are operator-created. Every other job refuses schedule pipelines, and any other schedule
+stays inert. light:runtime-freshness runs the runtime-feed check on a merge request only when it
+changes the runtime table or that check, so the table's age never blocks an unrelated one. Provider-specific
 GitHub issue gates and alerts remain blocked until GitLab adapters preserve complete pagination,
 identity binding, mutation behavior, and negative controls.
 

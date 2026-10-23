@@ -20,11 +20,14 @@ import { statSafe } from "../fs-walk.js";
 import type { Finding, Severity } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 
-type Runtime = "php" | "node";
+export type Runtime = "php" | "node";
 type Version = readonly [number, number, number];
 
-// The date every row below was last read from its primary source. src/scan/runtime-version.test.ts
-// fails once it is more than MAX_AGE_DAYS old (the window and its measured basis live there).
+// The date every row below was last read from its primary source. Its staleness gate is not in
+// `pnpm verify` (operator ruling on GitLab #1503, option (c)): src/scan/runtime-feeds.ts holds the
+// 60-day window and its measured basis; the daily schedule:freshness job fails when the table is
+// older than that or drifts from the vendors' release feeds; and the merge-request-only
+// light:runtime-freshness job blocks only a merge request that touches this table or its check.
 // Refreshing it means re-reading the primary sources below, not bumping the date.
 export const RUNTIME_TABLE_AS_OF = "2026-10-22";
 
@@ -49,7 +52,7 @@ interface RuntimeAdvisory {
   lines: readonly string[];
 }
 
-interface RuntimeTable {
+export interface RuntimeTable {
   label: string;
   // First version the table says nothing about (a line not yet released on RUNTIME_TABLE_AS_OF).
   ceiling: string;
@@ -75,7 +78,7 @@ interface RuntimeTable {
 //          from github.com/nodejs/Release schedule.json.
 const NODE_OCTOBER_2026 = "https://nodejs.org/en/blog/vulnerability/october-2026-security-releases";
 
-const TABLE: Record<Runtime, RuntimeTable> = {
+export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
   php: {
     label: "PHP",
     ceiling: "8.6.0",
@@ -133,7 +136,7 @@ const TABLE: Record<Runtime, RuntimeTable> = {
 
 // Throws at import time unless each runtime's supported lines and EOL spans tile [0.0.0, ceiling)
 // exactly: a gap would let a pin in it pass as clean, an overlap would judge one version twice.
-for (const [runtime, table] of Object.entries(TABLE)) {
+for (const [runtime, table] of Object.entries(RUNTIME_TABLE)) {
   const spans = [...table.supported, ...table.eol].sort((a, b) => cmp(parseVersion(a.floor), parseVersion(b.floor)));
   let next = "0.0.0";
   for (const span of spans) {
@@ -148,7 +151,7 @@ for (const [runtime, table] of Object.entries(TABLE)) {
 
 // .nvmrc `lts/<codename>` aliases, from the codenames in nodejs/Release schedule.json. `lts/*` and
 // other moving aliases resolve to whatever is newest at install time, so they stay unassessed.
-const NODE_LTS_CODENAMES: Record<string, string> = { hydrogen: "18", iron: "20", jod: "22", krypton: "24" };
+export const NODE_LTS_CODENAMES: Readonly<Record<string, string>> = { hydrogen: "18", iron: "20", jod: "22", krypton: "24" };
 
 // Version files for runtimes the table does not cover. They are reported in the not-assessed row,
 // so a Python or Ruby pin reads as "not checked", not as "no runtime to check".
@@ -184,12 +187,12 @@ interface UnassessedPin {
   reason: string;
 }
 
-function parseVersion(value: string): Version {
+export function parseVersion(value: string): Version {
   const [a = 0, b = 0, c = 0] = value.split(".").map(Number);
   return [a, b, c];
 }
 
-function cmp(a: Version, b: Version): number {
+export function cmp(a: Version, b: Version): number {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
@@ -434,7 +437,7 @@ function advisoryList(table: RuntimeTable, lines: readonly string[]): string {
 }
 
 function cveFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: Classified["vulnerable"]): Finding {
-  const table = TABLE[runtime];
+  const table = RUNTIME_TABLE[runtime];
   const rows = [...hits.values()];
   const allowed = rows.map(({ line, version }) => `${exact ? "" : `${table.label} ${show(version)} `}(${table.label} ${line.line} line, fixed in ${line.fixed})`).join("; ");
   const ids = advisoryList(table, rows.map(({ line }) => line.line));
@@ -457,7 +460,7 @@ function cveFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: 
 }
 
 function eolFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: Classified["eol"]): Finding {
-  const table = TABLE[runtime];
+  const table = RUNTIME_TABLE[runtime];
   const spans = [...hits.entries()];
   const allowed = spans.map(([label, version]) => exact ? `(${label})` : `${table.label} ${show(version)} (${label})`).join("; ");
   const urls = [...new Set([table.supportSource, ...table.advisories.map((a) => a.url)])];
@@ -512,7 +515,7 @@ export function checkRuntimeVersions(scanDir: string, paths: readonly string[]):
   const findings: Finding[] = [];
   const unassessable = [...unassessed];
   for (const p of pins) {
-    const table = TABLE[p.runtime];
+    const table = RUNTIME_TABLE[p.runtime];
     const dialect = p.runtime === "php" && p.file.endsWith("composer.json") ? "composer" : "npm";
     const intervals = parseConstraint(p.spec, dialect);
     if (!intervals) {
