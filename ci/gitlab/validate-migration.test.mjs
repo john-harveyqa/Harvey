@@ -108,6 +108,11 @@ mutation("unexamined exists condition", (c) => { c["light:site-build"].rules[1].
 mutation("unexamined compare_to changes condition", (c) => { c["light:site-build"].rules[1].changes = { paths: ["site/**/*"], compare_to: "$CI_COMMIT_SHA" }; }, /unreviewed change paths/);
 mutation("dependency stages reversed", (c) => { c.stages.reverse(); }, /stage order/);
 mutation("acceptance gate placed after deployment", (c) => { c["light:verify"].stage = "deploy"; }, /light:verify.stage/);
+for (const job of ["light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build"]) {
+  mutation(`${job} waits on the validate stage again`, (c) => { delete c[job].needs; }, new RegExp(`${job}.needs`));
+}
+mutation("validate-stage job given needs it should not carry", (c) => { c["ci:migration-contract"].needs = []; }, /ci:migration-contract.needs/);
+mutation("test-stage job needs the validate stage explicitly", (c) => { c["light:verify"].needs = ["ci:migration-contract"]; }, /light:verify.needs/);
 mutation("deployment drops prerequisite needs", (c) => { c["deploy:production"].needs = []; }, /deploy:production.needs/);
 mutation("unconditional prerequisite optionalized", (c) => { c["deploy:production"].needs[0].optional = true; }, /deploy:production.needs/);
 mutation("site dependency dropped", (c) => { c["deploy:production"].needs.pop(); }, /deploy:production.needs/);
