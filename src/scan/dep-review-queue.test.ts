@@ -10,6 +10,7 @@ import { toSarif } from "../sarif.js";
 import { buildDependencyReviewQueue, devOnlyIdentities, sourceScope, type AdvisoryGroup } from "./dep-review-queue.js";
 import { checkKnownDependencyCVEs, parseOsvFindings, type OsvVulnerability } from "./dependencies.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+import { mechanicalFinding } from "./common.js";
 
 // #1301: paired fixtures for the dependency review queue. Every CVE row is produced by the real
 // producers (parseOsvFindings / checkKnownDependencyCVEs), so the queue is tested against the row
@@ -118,6 +119,18 @@ describe("#1301: dependency review queue", () => {
     const jwt = group(groups, "CVE-2022-23540");
     expect(jwt.instances[0]!.advisoryDatabase).toContain("Harvey curated advisory table");
     expect(jwt.instances[0]!.version).toBe("8.5.1");
+  });
+
+  // GitLab #1503: a declared-range OSV row joins its advisory's group under its own ids and names
+  // the query, not osv-scanner or the curated table, as its advisory source.
+  it("groups a declared-range OSV row by its advisory ids and names the declared-range query as its source", () => {
+    const declared = mechanicalFinding({ id: "DEP-OSVQ-GHSA-jr5f-v2jv-69x6-axios#apps/web/package.json", title: "axios@^1.7.2 (declared range, no lockfile) allows GHSA-jr5f-v2jv-69x6: SSRF (advisory fix boundaries: 0.30.0 / 1.8.2)", severity: "High", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "apps/web/package.json (axios)", dependency: "axios", evidence: "OSV query matched GHSA-jr5f-v2jv-69x6 (aliases: CVE-2025-27152) against the declared axios@^1.7.2. Advisory: https://github.com/advisories/GHSA-jr5f-v2jv-69x6.", impact: "SSRF", fix: "Declare axios at a version outside every affected range.", precisionTier: "review" });
+    const axios = group(queue(target(), [...rows(), declared]), "GHSA-jr5f-v2jv-69x6");
+    const instance = axios.instances.find((i) => i.findingId === declared.id)!;
+    expect(axios.advisories).toEqual(["CVE-2025-27152", "GHSA-jr5f-v2jv-69x6"]);
+    expect(instance.advisoryDatabase).toBe("OSV via a query of the declared range (api.osv.dev) (https://github.com/advisories/GHSA-jr5f-v2jv-69x6)");
+    expect(instance.source).toBe("apps/web/package.json");
+    expect(instance.fixedBoundaries).toEqual(["0.30.0", "1.8.2"]);
   });
 
   it("production import/sink with request input is proven reachable; build and test are traced separately", () => {

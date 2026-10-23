@@ -106,7 +106,8 @@ const FORM_READERS = new Set(["searchParams", "formData"]);
 // --- advisory identity and instance provenance, read back from the emitted CVE row -------------
 
 function advisoryIds(f: Finding): string[] {
-  const osv = /OSV-Scanner matched (\S+?)(?: \(aliases: ([^)]+)\))? against /.exec(f.evidence);
+  // "OSV query matched" is the declared-range row for a lockfile-less manifest (GitLab #1503).
+  const osv = /OSV(?:-Scanner| query) matched (\S+?)(?: \(aliases: ([^)]+)\))? against /.exec(f.evidence);
   if (osv) return [osv[1]!, ...(osv[2]?.split(/,\s*/) ?? [])];
   return [f.id.replace(/^DEP-/, "")];
 }
@@ -132,6 +133,7 @@ function instanceSource(f: Finding): string {
 function advisoryDatabase(f: Finding): string {
   const links = /Advisory: ([^ ]+(?:, [^ ]+)*)\.$/.exec(f.evidence)?.[1];
   if (f.id.startsWith("DEP-OSV-")) return `OSV via osv-scanner${links ? ` (${links})` : ""}`;
+  if (f.id.startsWith("DEP-OSVQ-")) return `OSV via a query of the declared range (api.osv.dev)${links ? ` (${links})` : ""}`;
   const per = /per (https:\/\/\S+?)\.?(?: |$)/.exec(f.evidence)?.[1];
   return `Harvey curated advisory table (src/scan/dependencies.ts)${per ? `, source ${per}` : ""}`;
 }

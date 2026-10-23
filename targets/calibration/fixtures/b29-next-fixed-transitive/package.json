@@ -1,0 +1,9 @@
+{
+  "name": "b29-next-fixed-transitive-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1506). A standalone project root pinning next@15.5.28 — the release that fixes every next advisory Harvey tracks on the 15.x line — with NO lockfile. next@15.5.28 itself declares the optional dependency sharp `^0.34.3 || ^0.35.5` (registry.npmjs.org/next/15.5.28, MEASURED 2026-10-22), and sharp below 0.35.5 is GHSA-wq5f-xc86-pv6w. Nothing records which sharp an install resolves, so Harvey must report the transitive spec at review tier. Declared as DATA ONLY — NEVER installed.",
+  "dependencies": {
+    "next": "15.5.28"
+  }
+}

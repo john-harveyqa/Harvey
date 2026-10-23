@@ -32,6 +32,7 @@ import { MechanicalScanContext, type MechanicalContextMetrics } from "./mechanic
 import { runRegisteredMechanicalDetectors, type DetectorExecutionRecord } from "./mechanical-detector-registry.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { observeOsvInputs, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
+import { liveManifestAdvisorySource, type ManifestAdvisorySource } from "./manifest-osv.js";
 import { runRegisteredSemgrepEngines } from "./mechanical-semgrep-registry.js";
 import { runRegisteredSecretsEngines } from "./mechanical-secrets-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
@@ -77,6 +78,10 @@ interface MechanicalScanOptions {
   skipNetworkChecks?: boolean;
   /** Refuse artifact publication after any failed required OSV call; retain static scope disclosures. */
   requireOsvExecution?: boolean;
+  // GitLab #1503: where lockfile-less manifests' declared ranges get their OSV advisories. Default:
+  // api.osv.dev live, or none at all under skipNetworkChecks (the population is then disclosed in
+  // DEP-OSVQ-00). Deterministic callers pass a committed snapshot (snapshotManifestAdvisorySource).
+  manifestAdvisories?: ManifestAdvisorySource;
   // #1300 / #126 option (2): guard helper names supplied per engagement, folded into the
   // route-noauth / authed-no-role-check clearance test alongside the ones discoverAuthGuards finds
   // in the target's own source (option (1)). #126 recommended both; PR #127 shipped neither.
@@ -249,6 +254,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       pkg,
       osv: parityLiveRaw ? { ...osv, result: parityLiveRaw } : osv,
       skipNetworkChecks,
+      manifestAdvisories: opts.manifestAdvisories ?? (skipNetworkChecks ? undefined : liveManifestAdvisorySource()),
     };
     const earlyDependency = await runRegisteredDependencyDetectors(dependencyInput, "early");
     if (advisoryParitySnapshot && !osv.failure) {
@@ -316,7 +322,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
 
     // premise, not the symptom: these names are not registry packages, so the registry cannot
     // #1351 — the resolved-tree half checkInstallScripts cannot see (a dependency's OWN install
-    const supplyDependency = await runRegisteredDependencyDetectors(dependencyInput, "supply");
+    const supplyDependency = await runRegisteredDependencyDetectors({ ...dependencyInput, priorFindings: earlyDependency.findingsByDetector }, "supply");
     const supplyFindings = stablePaths(supplyDependency.findings);
     dependencyFindings.push(...supplyFindings);
     findings.push(...supplyFindings);

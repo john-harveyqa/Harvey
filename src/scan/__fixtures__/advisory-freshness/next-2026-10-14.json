@@ -1,0 +1,767 @@
+{
+  "provenance": "Captured 2026-10-22 (UTC ~19:00) for GitLab #1503/#1506. osvQuery: the three 2026-10-14 Next.js advisories exactly as https://api.osv.dev/v1/vulns/<id> returned them, wrapped in the /v1/query body shape. vendorList: the same three entries from https://api.github.com/repos/vercel/next.js/security-advisories?state=published&per_page=100. repoAdvisory: https://api.github.com/repos/vercel/next.js/security-advisories/GHSA-2464-fhr4-w9xw, whose 16.x range still reads \"> 16.0.0\" while the reviewed OSV record opens at 16.0.0.",
+  "osvQuery": {
+    "vulns": [
+      {
+        "id": "GHSA-2464-fhr4-w9xw",
+        "summary": "Next.js: Unauthenticated Remote Code Execution in Image Optimization API when SVG files are used",
+        "details": "## Impact\n\nA memory-related vulnerability has been discovered in an upstream library used for Image Optimization can lead to possible remote code execution (RCE) when Next.js runs on glibc-based Linux.\n\n## Workaround\n\nEnsure the version of `sharp` used by Next.js is greater than or equal to `0.35.5`. Fresh installs automatically get a fixed version of `sharp`.\nUpgrading Next.js to the patched versions will ensure package managers automatically provide a fixed version of `sharp` to Next.js.",
+        "modified": "2026-10-22T16:00:09.125335909Z",
+        "published": "2026-10-22T15:52:53Z",
+        "database_specific": {
+          "nvd_published_at": null,
+          "cwe_ids": [
+            "CWE-1395"
+          ],
+          "severity": "CRITICAL",
+          "github_reviewed": true,
+          "github_reviewed_at": "2026-10-22T15:52:53Z"
+        },
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-96889"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/commit/5e3b687b5edb868b064bdc058d768a7021e7f6ad"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/commit/9571ec899f063df6533351bec390ccb2cc0af6a3"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/vercel/next.js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/releases/tag/v15.5.28"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/releases/tag/v16.4.1"
+          }
+        ],
+        "affected": [
+          {
+            "package": {
+              "name": "next",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/next"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "10.0.0"
+                  },
+                  {
+                    "fixed": "15.5.28"
+                  }
+                ]
+              }
+            ],
+            "database_specific": {
+              "last_known_affected_version_range": "<= 15.5.27",
+              "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/10/GHSA-2464-fhr4-w9xw/GHSA-2464-fhr4-w9xw.json"
+            }
+          },
+          {
+            "package": {
+              "name": "next",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/next"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "16.0.0"
+                  },
+                  {
+                    "fixed": "16.4.1"
+                  }
+                ]
+              }
+            ],
+            "database_specific": {
+              "last_known_affected_version_range": "<= 16.4.0",
+              "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/10/GHSA-2464-fhr4-w9xw/GHSA-2464-fhr4-w9xw.json"
+            }
+          }
+        ],
+        "schema_version": "1.9.0",
+        "severity": [
+          {
+            "type": "CVSS_V4",
+            "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H"
+          }
+        ]
+      },
+      {
+        "id": "GHSA-673q-mjm6-r5xr",
+        "summary": "Next.js: Unauthenticated Remote Code Execution in `use cache` functions returning typed arrays",
+        "details": "## Impact\n\nA vulnerability in applications using App router with Cache Component can lead to remote code execution. The application needs to have a `use cache` function that returns multiple typed arrays.\n\n## Workaround\n\nThere is no known workaround for affected applications with such `use cache` functions. You should upgrade immediately even if your application does not have similar functions.",
+        "modified": "2026-10-22T17:00:04.201859111Z",
+        "published": "2026-10-22T16:42:31Z",
+        "database_specific": {
+          "nvd_published_at": null,
+          "cwe_ids": [
+            "CWE-502"
+          ],
+          "severity": "CRITICAL",
+          "github_reviewed": true,
+          "github_reviewed_at": "2026-10-22T16:42:31Z"
+        },
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/security/advisories/GHSA-673q-mjm6-r5xr"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/commit/a4cea6aec5da89d116b8960e113189cf51745d2f"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/vercel/next.js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/releases/tag/v16.4.1"
+          }
+        ],
+        "affected": [
+          {
+            "package": {
+              "name": "next",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/next"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "16.0.0"
+                  },
+                  {
+                    "fixed": "16.4.1"
+                  }
+                ]
+              }
+            ],
+            "database_specific": {
+              "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/10/GHSA-673q-mjm6-r5xr/GHSA-673q-mjm6-r5xr.json",
+              "last_known_affected_version_range": "<= 16.4.0"
+            }
+          }
+        ],
+        "schema_version": "1.9.0",
+        "severity": [
+          {
+            "type": "CVSS_V4",
+            "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:N"
+          }
+        ]
+      },
+      {
+        "id": "GHSA-p3m5-59mp-jv5r",
+        "summary": "Next.js: Denial of Service in App Router using Server Actions",
+        "details": "## Impact\n\nCrafted requests targeting Next.js applications using App Router with at least one Server Action can lead to excessive CPU usage blocking processing of further requests in the same process.\n\n## Workarounds\n\nNo workaround exists besides upgrading. Applications using Pages Router or not using Server Actions are not vulnerable.",
+        "aliases": [
+          "CVE-2026-94482"
+        ],
+        "modified": "2026-10-22T16:00:09.130954454Z",
+        "published": "2026-10-22T15:50:34Z",
+        "database_specific": {
+          "cwe_ids": [
+            "CWE-770"
+          ],
+          "severity": "HIGH",
+          "github_reviewed": true,
+          "github_reviewed_at": "2026-10-22T15:50:34Z",
+          "nvd_published_at": null
+        },
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/security/advisories/GHSA-p3m5-59mp-jv5r"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/vercel/next.js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/releases/tag/v15.5.28"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/vercel/next.js/releases/tag/v16.4.1"
+          }
+        ],
+        "affected": [
+          {
+            "package": {
+              "name": "next",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/next"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "13.0.0"
+                  },
+                  {
+                    "fixed": "15.5.28"
+                  }
+                ]
+              }
+            ],
+            "database_specific": {
+              "last_known_affected_version_range": "<= 15.5.27",
+              "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/10/GHSA-p3m5-59mp-jv5r/GHSA-p3m5-59mp-jv5r.json"
+            }
+          },
+          {
+            "package": {
+              "name": "next",
+              "ecosystem": "npm",
+              "purl": "pkg:npm/next"
+            },
+            "ranges": [
+              {
+                "type": "SEMVER",
+                "events": [
+                  {
+                    "introduced": "16.0.0"
+                  },
+                  {
+                    "fixed": "16.4.1"
+                  }
+                ]
+              }
+            ],
+            "database_specific": {
+              "last_known_affected_version_range": "<= 16.4.0",
+              "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/10/GHSA-p3m5-59mp-jv5r/GHSA-p3m5-59mp-jv5r.json"
+            }
+          }
+        ],
+        "schema_version": "1.9.0",
+        "severity": [
+          {
+            "type": "CVSS_V4",
+            "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
+          }
+        ]
+      }
+    ]
+  },
+  "vendorList": [
+    {
+      "ghsa_id": "GHSA-2464-fhr4-w9xw",
+      "cve_id": "CVE-2026-96889",
+      "url": "https://api.github.com/repos/vercel/next.js/security-advisories/GHSA-2464-fhr4-w9xw",
+      "html_url": "https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw",
+      "summary": "Unauthenticated Remote Code Execution in Image Optimization API when SVG files are used",
+      "description": "<!-- https://linear.app/vercel/issue/NSEC-386 -->\r\n\r\n## Impact\r\n\r\nA memory-related vulnerability has been discovered in an upstream library used for Image Optimization can lead to possible remote code execution (RCE) when Next.js runs on glibc-based Linux.\r\n\r\n## Workaround\r\n\r\nEnsure the version of `sharp` used by Next.js is greater than or equal to `0.35.5`. Fresh installs automatically get a fixed version fo `sharp`.\r\nUpgrading Next.js to the patched versions will ensure package managers automatically provide a fixed version of `sharp` to Next.js.",
+      "severity": "critical",
+      "author": null,
+      "publisher": {
+        "login": "eps1lon",
+        "id": 12292047,
+        "node_id": "MDQ6VXNlcjEyMjkyMDQ3",
+        "avatar_url": "https://avatars.githubusercontent.com/u/12292047?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/eps1lon",
+        "html_url": "https://github.com/eps1lon",
+        "followers_url": "https://api.github.com/users/eps1lon/followers",
+        "following_url": "https://api.github.com/users/eps1lon/following{/other_user}",
+        "gists_url": "https://api.github.com/users/eps1lon/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/eps1lon/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/eps1lon/subscriptions",
+        "organizations_url": "https://api.github.com/users/eps1lon/orgs",
+        "repos_url": "https://api.github.com/users/eps1lon/repos",
+        "events_url": "https://api.github.com/users/eps1lon/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/eps1lon/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "identifiers": [
+        {
+          "value": "GHSA-2464-fhr4-w9xw",
+          "type": "GHSA"
+        },
+        {
+          "value": "CVE-2026-96889",
+          "type": "CVE"
+        }
+      ],
+      "state": "published",
+      "created_at": null,
+      "updated_at": "2026-10-14T17:46:48Z",
+      "published_at": "2026-10-14T17:46:48Z",
+      "closed_at": null,
+      "withdrawn_at": null,
+      "submission": null,
+      "vulnerabilities": [
+        {
+          "package": {
+            "ecosystem": "npm",
+            "name": "next"
+          },
+          "vulnerable_version_range": ">= 10.0.0  <= 15.5.27",
+          "patched_versions": "15.5.28",
+          "vulnerable_functions": []
+        },
+        {
+          "package": {
+            "ecosystem": "npm",
+            "name": "next"
+          },
+          "vulnerable_version_range": "> 16.0.0 <= 16.4.0",
+          "patched_versions": "16.4.1",
+          "vulnerable_functions": []
+        }
+      ],
+      "cvss_severities": {
+        "cvss_v3": {
+          "vector_string": null,
+          "score": null
+        },
+        "cvss_v4": {
+          "vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H",
+          "score": 9.5
+        }
+      },
+      "cwes": [],
+      "cwe_ids": [],
+      "credits": [
+        {
+          "login": "randomguy6407",
+          "type": "finder"
+        },
+        {
+          "login": "rafabd1",
+          "type": "finder"
+        }
+      ],
+      "credits_detailed": [
+        {
+          "user": {
+            "login": "randomguy6407",
+            "id": 88926424,
+            "node_id": "MDQ6VXNlcjg4OTI2NDI0",
+            "avatar_url": "https://avatars.githubusercontent.com/u/88926424?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/randomguy6407",
+            "html_url": "https://github.com/randomguy6407",
+            "followers_url": "https://api.github.com/users/randomguy6407/followers",
+            "following_url": "https://api.github.com/users/randomguy6407/following{/other_user}",
+            "gists_url": "https://api.github.com/users/randomguy6407/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/randomguy6407/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/randomguy6407/subscriptions",
+            "organizations_url": "https://api.github.com/users/randomguy6407/orgs",
+            "repos_url": "https://api.github.com/users/randomguy6407/repos",
+            "events_url": "https://api.github.com/users/randomguy6407/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/randomguy6407/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "type": "finder",
+          "state": "accepted"
+        },
+        {
+          "user": {
+            "login": "rafabd1",
+            "id": 67149165,
+            "node_id": "MDQ6VXNlcjY3MTQ5MTY1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/67149165?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/rafabd1",
+            "html_url": "https://github.com/rafabd1",
+            "followers_url": "https://api.github.com/users/rafabd1/followers",
+            "following_url": "https://api.github.com/users/rafabd1/following{/other_user}",
+            "gists_url": "https://api.github.com/users/rafabd1/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/rafabd1/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/rafabd1/subscriptions",
+            "organizations_url": "https://api.github.com/users/rafabd1/orgs",
+            "repos_url": "https://api.github.com/users/rafabd1/repos",
+            "events_url": "https://api.github.com/users/rafabd1/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/rafabd1/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "type": "finder",
+          "state": "accepted"
+        }
+      ],
+      "collaborating_users": null,
+      "collaborating_teams": null,
+      "private_fork": null,
+      "comments": 0,
+      "cvss": {
+        "vector_string": null,
+        "score": null
+      }
+    },
+    {
+      "ghsa_id": "GHSA-673q-mjm6-r5xr",
+      "cve_id": null,
+      "url": "https://api.github.com/repos/vercel/next.js/security-advisories/GHSA-673q-mjm6-r5xr",
+      "html_url": "https://github.com/vercel/next.js/security/advisories/GHSA-673q-mjm6-r5xr",
+      "summary": "Unauthenticated Remote Code Execution in `use cache` functions returning typed arrays",
+      "description": "## Impact\r\n\r\nA vulnerability in applications using App router with Cache Component can lead to remote code execution. The application needs to have a `use cache` function that returns multiple typed arrays.\r\n\r\n## Workaround\r\n\r\nThere is no known workaround for affected applications with such `use cache` functions. You should upgrade immediately even if your application does not have similar functions.",
+      "severity": "critical",
+      "author": null,
+      "publisher": {
+        "login": "eps1lon",
+        "id": 12292047,
+        "node_id": "MDQ6VXNlcjEyMjkyMDQ3",
+        "avatar_url": "https://avatars.githubusercontent.com/u/12292047?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/eps1lon",
+        "html_url": "https://github.com/eps1lon",
+        "followers_url": "https://api.github.com/users/eps1lon/followers",
+        "following_url": "https://api.github.com/users/eps1lon/following{/other_user}",
+        "gists_url": "https://api.github.com/users/eps1lon/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/eps1lon/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/eps1lon/subscriptions",
+        "organizations_url": "https://api.github.com/users/eps1lon/orgs",
+        "repos_url": "https://api.github.com/users/eps1lon/repos",
+        "events_url": "https://api.github.com/users/eps1lon/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/eps1lon/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "identifiers": [
+        {
+          "value": "GHSA-673q-mjm6-r5xr",
+          "type": "GHSA"
+        }
+      ],
+      "state": "published",
+      "created_at": null,
+      "updated_at": "2026-10-14T17:47:07Z",
+      "published_at": "2026-10-14T17:47:07Z",
+      "closed_at": null,
+      "withdrawn_at": null,
+      "submission": null,
+      "vulnerabilities": [
+        {
+          "package": {
+            "ecosystem": "npm",
+            "name": "next"
+          },
+          "vulnerable_version_range": ">=16.0.0 <= 16.4.0",
+          "patched_versions": "16.4.1",
+          "vulnerable_functions": []
+        }
+      ],
+      "cvss_severities": {
+        "cvss_v3": {
+          "vector_string": null,
+          "score": null
+        },
+        "cvss_v4": {
+          "vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:N",
+          "score": 9.5
+        }
+      },
+      "cwes": [],
+      "cwe_ids": [],
+      "credits": [
+        {
+          "login": "evolutionstorm",
+          "type": "finder"
+        }
+      ],
+      "credits_detailed": [
+        {
+          "user": {
+            "login": "evolutionstorm",
+            "id": 51437180,
+            "node_id": "MDQ6VXNlcjUxNDM3MTgw",
+            "avatar_url": "https://avatars.githubusercontent.com/u/51437180?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/evolutionstorm",
+            "html_url": "https://github.com/evolutionstorm",
+            "followers_url": "https://api.github.com/users/evolutionstorm/followers",
+            "following_url": "https://api.github.com/users/evolutionstorm/following{/other_user}",
+            "gists_url": "https://api.github.com/users/evolutionstorm/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/evolutionstorm/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/evolutionstorm/subscriptions",
+            "organizations_url": "https://api.github.com/users/evolutionstorm/orgs",
+            "repos_url": "https://api.github.com/users/evolutionstorm/repos",
+            "events_url": "https://api.github.com/users/evolutionstorm/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/evolutionstorm/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "type": "finder",
+          "state": "accepted"
+        }
+      ],
+      "collaborating_users": null,
+      "collaborating_teams": null,
+      "private_fork": null,
+      "comments": 0,
+      "cvss": {
+        "vector_string": null,
+        "score": null
+      }
+    },
+    {
+      "ghsa_id": "GHSA-p3m5-59mp-jv5r",
+      "cve_id": null,
+      "url": "https://api.github.com/repos/vercel/next.js/security-advisories/GHSA-p3m5-59mp-jv5r",
+      "html_url": "https://github.com/vercel/next.js/security/advisories/GHSA-p3m5-59mp-jv5r",
+      "summary": "Denial of Service in App Router using Server Actions",
+      "description": "<!-- https://linear.app/vercel/issue/NSEC-359 -->\r\n\r\n## Impact\r\n\r\nCrafted requests targeting Next.js applications using App Router with at least one Server Action can lead to excessive CPU usage blocking processing of further requests in the same process.\r\n\r\n## Workarounds\r\n\r\nNo workaround exists besides upgrading. Applications using Pages Router or not using Server Actions are not vulnerable.\r\n\r\n",
+      "severity": "high",
+      "author": null,
+      "publisher": {
+        "login": "eps1lon",
+        "id": 12292047,
+        "node_id": "MDQ6VXNlcjEyMjkyMDQ3",
+        "avatar_url": "https://avatars.githubusercontent.com/u/12292047?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/eps1lon",
+        "html_url": "https://github.com/eps1lon",
+        "followers_url": "https://api.github.com/users/eps1lon/followers",
+        "following_url": "https://api.github.com/users/eps1lon/following{/other_user}",
+        "gists_url": "https://api.github.com/users/eps1lon/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/eps1lon/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/eps1lon/subscriptions",
+        "organizations_url": "https://api.github.com/users/eps1lon/orgs",
+        "repos_url": "https://api.github.com/users/eps1lon/repos",
+        "events_url": "https://api.github.com/users/eps1lon/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/eps1lon/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "identifiers": [
+        {
+          "value": "GHSA-p3m5-59mp-jv5r",
+          "type": "GHSA"
+        }
+      ],
+      "state": "published",
+      "created_at": null,
+      "updated_at": "2026-10-14T17:47:43Z",
+      "published_at": "2026-10-14T17:47:43Z",
+      "closed_at": null,
+      "withdrawn_at": null,
+      "submission": null,
+      "vulnerabilities": [
+        {
+          "package": {
+            "ecosystem": "npm",
+            "name": "next"
+          },
+          "vulnerable_version_range": ">=13.0.0 <= 15.5.27",
+          "patched_versions": "15.5.28",
+          "vulnerable_functions": []
+        },
+        {
+          "package": {
+            "ecosystem": "npm",
+            "name": "next"
+          },
+          "vulnerable_version_range": ">= 16.0.0 <= 16.4.0",
+          "patched_versions": "16.4.1",
+          "vulnerable_functions": []
+        }
+      ],
+      "cvss_severities": {
+        "cvss_v3": {
+          "vector_string": null,
+          "score": null
+        },
+        "cvss_v4": {
+          "vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N",
+          "score": 8.2
+        }
+      },
+      "cwes": [],
+      "cwe_ids": [],
+      "credits": [],
+      "credits_detailed": [],
+      "collaborating_users": null,
+      "collaborating_teams": null,
+      "private_fork": null,
+      "comments": 1,
+      "cvss": {
+        "vector_string": null,
+        "score": null
+      }
+    }
+  ],
+  "repoAdvisory": {
+    "ghsa_id": "GHSA-2464-fhr4-w9xw",
+    "cve_id": "CVE-2026-96889",
+    "url": "https://api.github.com/repos/vercel/next.js/security-advisories/GHSA-2464-fhr4-w9xw",
+    "html_url": "https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw",
+    "summary": "Unauthenticated Remote Code Execution in Image Optimization API when SVG files are used",
+    "description": "<!-- https://linear.app/vercel/issue/NSEC-386 -->\r\n\r\n## Impact\r\n\r\nA memory-related vulnerability has been discovered in an upstream library used for Image Optimization can lead to possible remote code execution (RCE) when Next.js runs on glibc-based Linux.\r\n\r\n## Workaround\r\n\r\nEnsure the version of `sharp` used by Next.js is greater than or equal to `0.35.5`. Fresh installs automatically get a fixed version fo `sharp`.\r\nUpgrading Next.js to the patched versions will ensure package managers automatically provide a fixed version of `sharp` to Next.js.",
+    "severity": "critical",
+    "author": null,
+    "publisher": {
+      "login": "eps1lon",
+      "id": 12292047,
+      "node_id": "MDQ6VXNlcjEyMjkyMDQ3",
+      "avatar_url": "https://avatars.githubusercontent.com/u/12292047?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/eps1lon",
+      "html_url": "https://github.com/eps1lon",
+      "followers_url": "https://api.github.com/users/eps1lon/followers",
+      "following_url": "https://api.github.com/users/eps1lon/following{/other_user}",
+      "gists_url": "https://api.github.com/users/eps1lon/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/eps1lon/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/eps1lon/subscriptions",
+      "organizations_url": "https://api.github.com/users/eps1lon/orgs",
+      "repos_url": "https://api.github.com/users/eps1lon/repos",
+      "events_url": "https://api.github.com/users/eps1lon/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/eps1lon/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "identifiers": [
+      {
+        "value": "GHSA-2464-fhr4-w9xw",
+        "type": "GHSA"
+      },
+      {
+        "value": "CVE-2026-96889",
+        "type": "CVE"
+      }
+    ],
+    "state": "published",
+    "created_at": null,
+    "updated_at": "2026-10-14T17:46:48Z",
+    "published_at": "2026-10-14T17:46:48Z",
+    "closed_at": null,
+    "withdrawn_at": null,
+    "submission": null,
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "next"
+        },
+        "vulnerable_version_range": ">= 10.0.0  <= 15.5.27",
+        "patched_versions": "15.5.28",
+        "vulnerable_functions": []
+      },
+      {
+        "package": {
+          "ecosystem": "npm",
+          "name": "next"
+        },
+        "vulnerable_version_range": "> 16.0.0 <= 16.4.0",
+        "patched_versions": "16.4.1",
+        "vulnerable_functions": []
+      }
+    ],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": null,
+        "score": null
+      },
+      "cvss_v4": {
+        "vector_string": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H",
+        "score": 9.5
+      }
+    },
+    "cwes": [],
+    "cwe_ids": [],
+    "credits": [
+      {
+        "login": "randomguy6407",
+        "type": "finder"
+      },
+      {
+        "login": "rafabd1",
+        "type": "finder"
+      }
+    ],
+    "credits_detailed": [
+      {
+        "user": {
+          "login": "randomguy6407",
+          "id": 88926424,
+          "node_id": "MDQ6VXNlcjg4OTI2NDI0",
+          "avatar_url": "https://avatars.githubusercontent.com/u/88926424?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/randomguy6407",
+          "html_url": "https://github.com/randomguy6407",
+          "followers_url": "https://api.github.com/users/randomguy6407/followers",
+          "following_url": "https://api.github.com/users/randomguy6407/following{/other_user}",
+          "gists_url": "https://api.github.com/users/randomguy6407/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/randomguy6407/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/randomguy6407/subscriptions",
+          "organizations_url": "https://api.github.com/users/randomguy6407/orgs",
+          "repos_url": "https://api.github.com/users/randomguy6407/repos",
+          "events_url": "https://api.github.com/users/randomguy6407/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/randomguy6407/received_events",
+          "type": "User",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "type": "finder",
+        "state": "accepted"
+      },
+      {
+        "user": {
+          "login": "rafabd1",
+          "id": 67149165,
+          "node_id": "MDQ6VXNlcjY3MTQ5MTY1",
+          "avatar_url": "https://avatars.githubusercontent.com/u/67149165?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/rafabd1",
+          "html_url": "https://github.com/rafabd1",
+          "followers_url": "https://api.github.com/users/rafabd1/followers",
+          "following_url": "https://api.github.com/users/rafabd1/following{/other_user}",
+          "gists_url": "https://api.github.com/users/rafabd1/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/rafabd1/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/rafabd1/subscriptions",
+          "organizations_url": "https://api.github.com/users/rafabd1/orgs",
+          "repos_url": "https://api.github.com/users/rafabd1/repos",
+          "events_url": "https://api.github.com/users/rafabd1/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/rafabd1/received_events",
+          "type": "User",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "type": "finder",
+        "state": "accepted"
+      }
+    ],
+    "collaborating_users": null,
+    "collaborating_teams": null,
+    "private_fork": null,
+    "comments": 0,
+    "cvss": {
+      "vector_string": null,
+      "score": null
+    }
+  }
+}

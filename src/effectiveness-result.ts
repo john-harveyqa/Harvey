@@ -451,7 +451,15 @@ const SECONDARY_MANIFEST = /^fixtures\/[^/]+\/package\.json$/;
  * secondary-manifest row or P-SLOPSQUAT; the artifact carries SUP-SLOPSQUAT-00 and DEP-REVIEW-00 as
  * its own disclosures of the two passes that did not run.
  */
+// GitLab #1503: the dry-run now runs the declared-range OSV query over the lockfile-less fixture
+// manifests, at review tier. A secondary-manifest row whose declared tier that review-tier row meets is
+// scored by the artifact itself; a row that declares high (a curated free-tier catch) still needs
+// scanManifestFixtures and stays deferred. Named rather than inferred, so an artifact that stops
+// catching one fails here instead of quietly re-deferring it.
+const ARTIFACT_SCORED_SECONDARY_MANIFEST_ROWS = new Set(["P-REACT-DOM-CVE", "P-NEXT-RANGE-FLOOR"]);
+
 export function liveVenueOnlyReason(entry: CorpusEntry): string | undefined {
+  if (ARTIFACT_SCORED_SECONDARY_MANIFEST_ROWS.has(entry.id)) return undefined;
   if (SECONDARY_MANIFEST.test(entry.location) || entry.manifest?.startsWith("fixtures/")) {
     return "secondary manifest fixture — scanned by src/cli/validate-calibration.ts#scanManifestFixtures, which the offline dry-run does not run";
   }
@@ -472,8 +480,10 @@ function m1Observations(root: string, corpus: readonly CorpusEntry[], committed:
   const matrix = buildCoverageMatrix([...tiered], offline);
   const problems: string[] = [];
   // The deferral is a claim about the artifact, so it is re-tested against the artifact: a deferred
-  // positive the artifact now catches means the offline scan grew and the deferral is stale.
-  const deferredCaught = buildCoverageMatrix([...tiered], deferred.filter((e) => e.kind === "positive")).rows.filter((r) => r.pass && !r.notScored);
+  // positive the artifact now catches AT ITS DECLARED TIER means the offline scan grew and the
+  // deferral is stale. A lower-tier catch (GitLab #1503: a review-tier declared-range row for a
+  // positive that declares the curated high-tier row) does not meet the row's claim.
+  const deferredCaught = buildCoverageMatrix([...tiered], deferred.filter((e) => e.kind === "positive")).rows.filter((r) => r.pass && !r.notScored && r.caughtTier === r.expectedTier);
   if (deferredCaught.length) problems.push(`stale deferral: ${ids(deferredCaught).join(", ")} now caught by the offline artifact — score them here instead of deferring`);
   if (deferred.some((e) => liveVenueOnlyReason(e)?.includes("slopsquat")) && !committed.some((f) => f.id === "SUP-SLOPSQUAT-00")) {
     problems.push("stale deferral: the slopsquat row is deferred on the strength of SUP-SLOPSQUAT-00, and the artifact no longer carries that disclosure");

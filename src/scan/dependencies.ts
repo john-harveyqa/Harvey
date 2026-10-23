@@ -79,135 +79,215 @@ const gte = (a: string, b: string): boolean => cmp(a, b) >= 0;
 // Every curated range below was provenance-checked against OSV (api.osv.dev) on 2026-07-14 (#212):
 // the advisory id resolves to a real record and the affected range matches OSV's, exactly.
 // Re-verify before adding an entry — a hallucinated CVE id in a client report is credibility-fatal.
-
-// CVE-2025-29927 — middleware auth bypass. https://osv.dev/vulnerability/GHSA-f82v-jwr5-mffw
-const MIDDLEWARE_BYPASS_FIXED_BY_MAJOR: Record<number, string> = {
-  12: "12.3.5",
-  13: "13.5.9",
-  14: "14.2.25",
-  15: "15.2.3",
-};
-
-// CVE-2025-55182 — RSC/React-flight deserialization RCE (CVSS 10, CISA KEV 2025-12-05).
-// https://osv.dev/vulnerability/GHSA-9qr9-h5gf-34mp (the Next.js advisory; the upstream React
-// advisory is GHSA-fv66-9v8q-g76r). Fixed version per minor line, transcribed from that advisory's
-// OSV affected ranges. The stable 14.x line is NOT affected — the range opens at 14.3.0-canary.77,
-// so a released 14.2.x draws nothing here. Minor lines absent from this table are outside the
-// advisory's ranges (not "unknown"), and are left to the general OSV pass rather than guessed at.
-const RSC_RCE_FIXED_BY_MINOR: Record<string, string> = {
-  "15.0": "15.0.5",
-  "15.1": "15.1.9",
-  "15.2": "15.2.6",
-  "15.3": "15.3.6",
-  "15.4": "15.4.8",
-  "15.5": "15.5.7",
-  "16.0": "16.0.7",
-};
-
-// GitLab #1499 — the 2026-10-14 Next.js security release (fixed in 15.5.28 and 16.4.1, both
-// published to npm that day). The primary record is the GitHub REPOSITORY advisory each `source`
-// names: MEASURED 2026-10-22, none of the three was yet in the reviewed GitHub Advisory Database
-// (github.com/advisories/<id> 404) or in OSV (api.osv.dev/v1/vulns/<id> 404), so the ranges below
-// are transcribed from api.github.com/repos/vercel/next.js/security-advisories, not from OSV. Each
-// range is the advisory's own `vulnerable_version_range`, kept literal: an inclusive `<=` last
-// affected version (not a `<` fixed bound), and GHSA-2464-fhr4-w9xw's 16.x range opens EXCLUSIVELY
-// at `> 16.0.0` while its two siblings open at `>= 16.0.0`. The vendor range stays transcribed
-// as written; next@16.0.0 is flagged through `beyondVendorRange` instead, because the flaw is in
-// sharp and 16.0.0 pins the same vulnerable sharp as 16.0.1 (see that entry's evidence).
-// CURATED_CLAIMS carries `repoAdvisory` for each, so the staleness check verifies them against
-// the repository advisory until OSV ingests them.
-interface NextAdvisoryRange {
+//
+// GitLab #1506 — a curated range carries EVERY bound its primary record states, not only the fix:
+// `introduced` (inclusive unless `introducedExclusive`; "0" = from the first release), the
+// advisory's inclusive `lastAffected` where it names one, and the first `fixed` release.
+// src/cli/osv-staleness.ts compares each bound against the primary record, so an upstream correction
+// to any one of them fails the check instead of surviving behind a matching fix version. Before
+// #1506 only `fixed` was compared: an introduced bound mutated to 11.0.0 still exited 0.
+export interface CuratedAffectedRange {
   introduced: string;
   introducedExclusive?: true;
-  lastAffected: string;
+  lastAffected?: string;
   fixed: string;
 }
 
-// An exact version the vendor range omits but Harvey flags on its own derivation. Always review
-// tier: the vendor has not asserted it. A vendor range that later covers the version wins, since
-// ranges are matched first, so a corrected advisory retires the entry without a code change.
-interface NextAdvisoryBeyondRange {
-  version: string;
-  fixed: string;
-  evidence: string;
+// GitLab #1503 — why a curated entry still exists once OSV is queried at engagement time for every
+// target (osv-scanner for lockfiles, src/scan/manifest-osv.ts for lockfile-less manifests). Each
+// kind is re-tested by osv-staleness, so a reason that decays fails the check instead of lingering:
+//   osv-missing          OSV has no record of the advisory yet. The 404 is re-tested; once OSV
+//                        ingests the record the check fails until the entry goes or takes another
+//                        recorded reason.
+//   severity-divergence  Harvey deliberately rates the advisory away from OSV (#255 "diverge, but
+//                        disclose"); OSV's current rating must still equal `osvSeverity`.
+//   free-tier            OSV carries the advisory with these exact bounds, but every OSV-sourced
+//                        row is review tier by doctrine (parseOsvFindings), and this hand-verified
+//                        exact range is what puts the advisory in the free, high-precision tier.
+//                        Giving that up is an open operator decision (GitLab #1509), so these
+//                        entries are kept, labelled and bound-checked rather than silently retained.
+export type CuratedKeptReason = "osv-missing" | "severity-divergence" | "free-tier";
+
+function curatedRangeContains(range: CuratedAffectedRange, version: string): boolean {
+  const opened = range.introduced === "0" || (range.introducedExclusive ? cmp(version, range.introduced) > 0 : gte(version, range.introduced));
+  return opened && (range.lastAffected === undefined || cmp(version, range.lastAffected) <= 0) && lt(version, range.fixed);
+}
+
+function describeCuratedRange(range: CuratedAffectedRange): string {
+  const floor = range.introduced === "0" ? "" : `${range.introducedExclusive ? ">" : ">="} ${range.introduced} `;
+  return range.lastAffected === undefined ? `${floor}< ${range.fixed}` : `${floor}<= ${range.lastAffected}, fixed in ${range.fixed}`;
+}
+
+// The remediation for a matched range names ITS fixed release and the fixed release of every later
+// affected range. ">= <matched fix>" alone admits every higher version, and a higher version can sit
+// inside a later range: ">= 15.5.16" put a client on next@16.0.0..16.2.4, still vulnerable to the
+// same advisory (GitLab #1503 review; on main CVE-2026-96889 / GHSA-p3m5-59mp-jv5r said ">= 15.5.28"
+// while 16.0.0..16.4.0 stayed affected). Each release is labelled with the line it fixes.
+function upgradeTargets(ranges: readonly CuratedAffectedRange[], hit: CuratedAffectedRange): string {
+  const fixes = [...new Set(ranges.filter((r) => cmp(r.fixed, hit.fixed) >= 0).map((r) => r.fixed))].sort(cmp);
+  if (fixes.length === 1) return `>= ${fixes[0]}`;
+  const majors = fixes.map((f) => parseVersion(f)[0]);
+  const labelled = fixes.map((f) => {
+    const [major, minor] = parseVersion(f);
+    return `>= ${f} (${majors.filter((m) => m === major).length > 1 ? `${major}.${minor}.x` : `${major}.x`} line)`;
+  });
+  return `${labelled.slice(0, -1).join(", ")} or ${labelled.at(-1)}`;
 }
 
 interface NextAdvisory {
-  id: string;
-  ghsa: string;
+  id: string; // finding id suffix: the CVE when one is assigned, otherwise the GHSA
+  ghsa: string; // the advisory record osv-staleness verifies
   name: string;
   severity: Severity;
-  cvss: string;
-  ranges: NextAdvisoryRange[];
-  beyondVendorRange?: NextAdvisoryBeyondRange[];
+  ranges: CuratedAffectedRange[];
+  detail: string; // advisory id, score, and any mechanism the evidence sentence carries
   impact: string;
   fixNote: string;
+  // The record the bounds above were verified against: the OSV record once OSV carries the advisory,
+  // the vendor's repository advisory only while OSV 404s (kept "osv-missing"). A bound cited to a
+  // page that states a different one is a client-facing contradiction (GitLab #1503 review).
   source: string;
+  // Set only for an advisory transcribed from a GitHub repository advisory before OSV carried it
+  // (#1499); osv-staleness falls back to it on an OSV 404.
+  repoAdvisory?: string;
+  // Set when the vendor's own page states a bound different from `source`'s; the evidence sentence
+  // discloses it so a reader who follows the vendor link is not surprised.
+  vendorDivergence?: string;
+  kept: CuratedKeptReason;
 }
 
-const NEXT_OCTOBER_2026_ADVISORIES: NextAdvisory[] = [
+// Ordered as the findings are emitted. Ranges are transcribed from each advisory's OSV record.
+const NEXT_CURATED_ADVISORIES: NextAdvisory[] = [
+  {
+    // https://osv.dev/vulnerability/GHSA-f82v-jwr5-mffw — one range per maintained major.
+    id: "CVE-2025-29927",
+    ghsa: "GHSA-f82v-jwr5-mffw",
+    name: "middleware auth bypass",
+    severity: "Critical",
+    ranges: [
+      { introduced: "12.0.0", fixed: "12.3.5" },
+      { introduced: "13.0.0", fixed: "13.5.9" },
+      { introduced: "14.0.0", fixed: "14.2.25" },
+      { introduced: "15.0.0", fixed: "15.2.3" },
+    ],
+    detail: "GHSA-f82v-jwr5-mffw: the x-middleware-subrequest header skips middleware entirely",
+    impact: "If auth is enforced only in middleware.ts (the dominant pattern in vibe-coded apps) and the app is self-hosted (not Vercel, which is auto-patched), this is a full authorization bypass.",
+    fixNote: "",
+    source: "https://osv.dev/vulnerability/GHSA-f82v-jwr5-mffw",
+    kept: "free-tier",
+  },
+  {
+    // CVE-2025-55182 — RSC/React-flight deserialization RCE (CVSS 10, CISA KEV 2025-12-05). The
+    // Next.js advisory; the upstream React advisory is GHSA-fv66-9v8q-g76r. One range per minor
+    // line, opening at that line's first canary exactly as OSV states. The stable 14.x line is NOT
+    // affected — the first range opens at 14.3.0-canary.77, so a released 14.2.x draws nothing.
+    id: "CVE-2025-55182",
+    ghsa: "GHSA-9qr9-h5gf-34mp",
+    name: "React Server Components RCE",
+    severity: "Critical",
+    ranges: [
+      { introduced: "14.3.0-canary.77", fixed: "15.0.5" },
+      { introduced: "15.1.0-canary.0", fixed: "15.1.9" },
+      { introduced: "15.2.0-canary.0", fixed: "15.2.6" },
+      { introduced: "15.3.0-canary.0", fixed: "15.3.6" },
+      { introduced: "15.4.0-canary.0", fixed: "15.4.8" },
+      { introduced: "15.5.0-canary.0", fixed: "15.5.7" },
+      { introduced: "16.0.0-canary.0", fixed: "16.0.7" },
+    ],
+    detail: "GHSA-9qr9-h5gf-34mp, CVSS 10, CISA KEV added 2025-12-05",
+    impact: "Pre-authentication remote code execution: Server Function endpoints unsafely deserialize an attacker-supplied React-flight payload. Affects App Router apps on the vulnerable range.",
+    fixNote: " (and react-server-dom-* to the matching fixed release)",
+    source: "https://osv.dev/vulnerability/GHSA-9qr9-h5gf-34mp",
+    kept: "free-tier",
+  },
+  {
+    id: "CVE-2026-44578",
+    ghsa: "GHSA-c4j6-fc7j-m34r",
+    name: "WebSocket-upgrade SSRF",
+    severity: "High",
+    ranges: [
+      { introduced: "13.4.13", fixed: "15.5.16" },
+      { introduced: "16.0.0", fixed: "16.2.5" },
+    ],
+    detail: "GHSA-c4j6-fc7j-m34r, CVSS 8.6",
+    impact: "Framework-level SSRF via WebSocket upgrade handling; self-hosted Node deployments only.",
+    fixNote: "",
+    source: "https://osv.dev/vulnerability/GHSA-c4j6-fc7j-m34r",
+    kept: "free-tier",
+  },
+  {
+    // A cross-site request whose Origin header is absent (null) bypasses the Server Actions origin
+    // check. A version in this range also (correctly) trips the RSC/WS-SSRF ranges above; this is an
+    // additional, distinct finding, isolated in the corpus by its CVE id. Medium per the advisory's
+    // CVSS v4 MODERATE rating (limited integrity impact, requires user interaction).
+    id: "CVE-2026-27978",
+    ghsa: "GHSA-mq59-m269-xvcx",
+    name: "Server Actions null-origin CSRF",
+    severity: "Medium",
+    ranges: [{ introduced: "16.0.1", fixed: "16.1.7" }],
+    detail: "GHSA-mq59-m269-xvcx, CVSS v4 MODERATE",
+    impact: "A cross-site request with an absent (null) Origin header bypasses the Server Actions origin check, letting an attacker invoke authenticated Server Actions cross-site (CSRF).",
+    fixNote: "",
+    source: "https://osv.dev/vulnerability/GHSA-mq59-m269-xvcx",
+    kept: "free-tier",
+  },
+  // GitLab #1499 — the 2026-10-14 Next.js security release (fixed in 15.5.28 and 16.4.1). These were
+  // transcribed from the vercel/next.js REPOSITORY advisories while OSV had no record of them.
+  // MEASURED 2026-10-22: OSV ingested all three that day (published 15:50-16:42Z) from the reviewed
+  // GitHub Advisory Database, so the `osv-missing` reason they were added under had decayed, and the
+  // reviewed record corrected one bound: GHSA-2464-fhr4-w9xw's 16.x range opens INCLUSIVELY at
+  // 16.0.0 (">= 16.0.0, <= 16.4.0") where the repository advisory still reads "> 16.0.0". The range
+  // below follows the reviewed record, which retires the separate review-tier row next@16.0.0 used
+  // to need. Each keeps the advisory's inclusive last-affected version alongside its fix.
   {
     id: "CVE-2026-96889",
     ghsa: "GHSA-2464-fhr4-w9xw",
     name: "Image Optimization API RCE via SVG",
     severity: "Critical",
-    cvss: "CVSS v4 9.5",
     ranges: [
       { introduced: "10.0.0", lastAffected: "15.5.27", fixed: "15.5.28" },
-      { introduced: "16.0.0", introducedExclusive: true, lastAffected: "16.4.0", fixed: "16.4.1" },
+      { introduced: "16.0.0", lastAffected: "16.4.0", fixed: "16.4.1" },
     ],
-    // MEASURED 2026-10-22: registry.npmjs.org/next/16.0.0 and /16.0.1 both declare optional
-    // `sharp: ^0.34.4` (so < 0.35.0), and api.github.com/repos/lovell/sharp/security-advisories/
-    // GHSA-wq5f-xc86-pv6w covers sharp `< 0.35.5` for this same librsvg flaw.
-    beyondVendorRange: [
-      {
-        version: "16.0.0",
-        fixed: "16.4.1",
-        evidence:
-          "is outside the vendor advisory's range, which starts above 16.0.0 (> 16.0.0 <= 16.4.0, per https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw). It is flagged anyway: next@16.0.0 declares the same vulnerable optional dependency sharp ^0.34.4 as next@16.0.1, which that advisory does cover, and sharp's own advisory GHSA-wq5f-xc86-pv6w (https://github.com/lovell/sharp/security/advisories/GHSA-wq5f-xc86-pv6w) covers every sharp release below 0.35.5 for this librsvg flaw",
-      },
-    ],
+    detail: "CVSS v4 9.5",
     impact: "Unauthenticated remote code execution through the Image Optimization API when SVG files are used: a memory-related flaw in the upstream image library Next.js uses, exploitable when Next.js runs on glibc-based Linux.",
     // Worded without ">=": the dependency review queue reads every ">= x.y.z" in `fix` as a fixed
     // boundary of the finding's own package (src/scan/dep-review-queue.ts), and 0.35.5 is sharp's.
     fixNote: " (the advisory's stated workaround is making sure the sharp package Next.js resolves is version 0.35.5 or later; upgrading next makes package managers provide it)",
-    source: "https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw",
+    source: "https://osv.dev/vulnerability/GHSA-2464-fhr4-w9xw",
+    repoAdvisory: "https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw",
+    vendorDivergence: "The vendor's own repository advisory (https://github.com/vercel/next.js/security/advisories/GHSA-2464-fhr4-w9xw) states the 16.x range as \"> 16.0.0\", which would leave next@16.0.0 outside it; the reviewed GitHub Advisory Database record, which OSV mirrors, states \">= 16.0.0, <= 16.4.0\" and Harvey follows it.",
+    kept: "free-tier",
   },
   {
     id: "GHSA-673q-mjm6-r5xr",
     ghsa: "GHSA-673q-mjm6-r5xr",
     name: "`use cache` function RCE",
     severity: "Critical",
-    cvss: "CVSS v4 9.5",
     ranges: [{ introduced: "16.0.0", lastAffected: "16.4.0", fixed: "16.4.1" }],
+    detail: "CVSS v4 9.5",
     impact: "Unauthenticated remote code execution in App Router applications using Cache Components with a `use cache` function that returns multiple typed arrays. The advisory names no workaround and advises upgrading even without such functions.",
     fixNote: "",
-    source: "https://github.com/vercel/next.js/security/advisories/GHSA-673q-mjm6-r5xr",
+    source: "https://osv.dev/vulnerability/GHSA-673q-mjm6-r5xr",
+    repoAdvisory: "https://github.com/vercel/next.js/security/advisories/GHSA-673q-mjm6-r5xr",
+    kept: "free-tier",
   },
   {
     id: "GHSA-p3m5-59mp-jv5r",
     ghsa: "GHSA-p3m5-59mp-jv5r",
     name: "Server Actions denial of service",
     severity: "High",
-    cvss: "CVSS v4 8.2",
     ranges: [
       { introduced: "13.0.0", lastAffected: "15.5.27", fixed: "15.5.28" },
       { introduced: "16.0.0", lastAffected: "16.4.0", fixed: "16.4.1" },
     ],
+    detail: "CVSS v4 8.2",
     impact: "Crafted requests to an App Router application with at least one Server Action drive CPU usage high enough to block further requests in the same process. Pages Router applications, and apps with no Server Action, are not affected; there is no workaround besides upgrading.",
     fixNote: "",
-    source: "https://github.com/vercel/next.js/security/advisories/GHSA-p3m5-59mp-jv5r",
+    source: "https://osv.dev/vulnerability/GHSA-p3m5-59mp-jv5r",
+    repoAdvisory: "https://github.com/vercel/next.js/security/advisories/GHSA-p3m5-59mp-jv5r",
+    kept: "free-tier",
   },
 ];
-
-function nextRangeContains(range: NextAdvisoryRange, version: string): boolean {
-  const opened = range.introducedExclusive ? cmp(version, range.introduced) > 0 : gte(version, range.introduced);
-  return opened && cmp(version, range.lastAffected) <= 0;
-}
-
-function describeNextRange(range: NextAdvisoryRange): string {
-  return `${range.introducedExclusive ? ">" : ">="} ${range.introduced} <= ${range.lastAffected}, fixed in ${range.fixed}`;
-}
 
 // EOL threshold: Next major lines below this no longer receive security patches. Flagged as
 // "review" (not "high") since exact EOL cutoffs shift — confirm against Next's support policy
@@ -322,96 +402,12 @@ export function checkNextVersionCVEs(declared: string, manifestPath = "package.j
   if (!claim) return [];
   const findings: Finding[] = [];
   const installedVersion = claim.version;
-  const [major, minor] = parseVersion(installedVersion);
+  const [major] = parseVersion(installedVersion);
   const nextLocation = `${manifestPath} (next)`;
 
-  const middlewareFix = MIDDLEWARE_BYPASS_FIXED_BY_MAJOR[major];
-  if (middlewareFix && lt(installedVersion, middlewareFix)) {
-    findings.push(
-      mechanicalFinding({
-        id: "DEP-CVE-2025-29927",
-        title: titleFor(claim, "next", "CVE-2025-29927 (middleware auth bypass)"),
-        severity: "Critical",
-        category: "Dependency CVE",
-        taxonomy: "Known-vulnerable dependency",
-        location: nextLocation,
-        dependency: "next",
-        evidence: evidenceFor(claim, "next", `is below the fixed version ${middlewareFix} for the ${major}.x line. The x-middleware-subrequest header skips middleware entirely (GHSA-f82v-jwr5-mffw).`),
-        impact: "If auth is enforced only in middleware.ts (the dominant pattern in vibe-coded apps) and the app is self-hosted (not Vercel, which is auto-patched), this is a full authorization bypass.",
-        fix: `Upgrade next to >= ${middlewareFix}.${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
-        precisionTier: tierFor(claim, "high"),
-      }),
-    );
-  }
-
-  const rscFix = RSC_RCE_FIXED_BY_MINOR[`${major}.${minor}`];
-  if (rscFix && lt(installedVersion, rscFix)) {
-    findings.push(
-      mechanicalFinding({
-        id: "DEP-CVE-2025-55182",
-        title: titleFor(claim, "next", "CVE-2025-55182 (React Server Components RCE)"),
-        severity: "Critical",
-        category: "Dependency CVE",
-        taxonomy: "Known-vulnerable dependency",
-        location: nextLocation,
-        dependency: "next",
-        evidence: evidenceFor(claim, "next", `is below the fixed version ${rscFix} for the ${major}.${minor} line (GHSA-9qr9-h5gf-34mp, CVSS 10, CISA KEV added 2025-12-05).`),
-        impact: "Pre-authentication remote code execution: Server Function endpoints unsafely deserialize an attacker-supplied React-flight payload. Affects App Router apps on the vulnerable range.",
-        fix: `Upgrade next to >= ${rscFix} (and react-server-dom-* to the matching fixed release).${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
-        precisionTier: tierFor(claim, "high"),
-      }),
-    );
-  }
-
-  const wsSSRFVulnerable =
-    (gte(installedVersion, "13.4.13") && lt(installedVersion, "15.5.16")) ||
-    (gte(installedVersion, "16.0.0") && lt(installedVersion, "16.2.5"));
-  if (wsSSRFVulnerable) {
-    findings.push(
-      mechanicalFinding({
-        id: "DEP-CVE-2026-44578",
-        title: titleFor(claim, "next", "CVE-2026-44578 (WebSocket-upgrade SSRF)"),
-        severity: "High",
-        category: "Dependency CVE",
-        taxonomy: "Known-vulnerable dependency",
-        location: nextLocation,
-        dependency: "next",
-        evidence: evidenceFor(claim, "next", "falls in a vulnerable range for CVE-2026-44578 (GHSA-c4j6-fc7j-m34r, CVSS 8.6)."),
-        impact: "Framework-level SSRF via WebSocket upgrade handling; self-hosted Node deployments only.",
-        fix: `Upgrade next to >= 15.5.16 (15.x line) or >= 16.2.5 (16.x line).${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
-        precisionTier: tierFor(claim, "high"),
-      }),
-    );
-  }
-
-  // CVE-2026-27978 — a cross-site request whose Origin header is absent (null) bypasses the Server
-  // Actions origin check. https://osv.dev/vulnerability/GHSA-mq59-m269-xvcx — range >=16.0.1
-  // <16.1.7, exactly as OSV states. A version in this range also (correctly) trips the RSC/WS-SSRF
-  // ranges above; this is an additional, distinct finding, isolated in the corpus by its CVE id.
-  // Severity Medium per the advisory's CVSS v4 MODERATE rating (attacker gains limited integrity
-  // impact and it requires user interaction) — not the High the range's crispness might suggest.
-  if (gte(installedVersion, "16.0.1") && lt(installedVersion, "16.1.7")) {
-    findings.push(
-      mechanicalFinding({
-        id: "DEP-CVE-2026-27978",
-        title: titleFor(claim, "next", "CVE-2026-27978 (Server Actions null-origin CSRF)"),
-        severity: "Medium",
-        category: "Dependency CVE",
-        taxonomy: "Known-vulnerable dependency",
-        location: nextLocation,
-        dependency: "next",
-        evidence: evidenceFor(claim, "next", "falls in the CVE-2026-27978 range (>=16.0.1 <16.1.7, GHSA-mq59-m269-xvcx)."),
-        impact: "A cross-site request with an absent (null) Origin header bypasses the Server Actions origin check, letting an attacker invoke authenticated Server Actions cross-site (CSRF).",
-        fix: `Upgrade next to >= 16.1.7.${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
-        precisionTier: tierFor(claim, "high"),
-      }),
-    );
-  }
-
-  for (const advisory of NEXT_OCTOBER_2026_ADVISORIES) {
-    const hit = advisory.ranges.find((r) => nextRangeContains(r, installedVersion));
-    const beyond = hit ? undefined : advisory.beyondVendorRange?.find((b) => b.version === installedVersion);
-    if (!hit && !beyond) continue;
+  for (const advisory of NEXT_CURATED_ADVISORIES) {
+    const hit = advisory.ranges.find((r) => curatedRangeContains(r, installedVersion));
+    if (!hit) continue;
     findings.push(
       mechanicalFinding({
         id: `DEP-${advisory.id}`,
@@ -421,10 +417,10 @@ export function checkNextVersionCVEs(declared: string, manifestPath = "package.j
         taxonomy: "Known-vulnerable dependency",
         location: nextLocation,
         dependency: "next",
-        evidence: evidenceFor(claim, "next", hit ? `falls in the ${advisory.id} affected range ${describeNextRange(hit)} (${advisory.cvss}), per ${advisory.source}.` : `${beyond!.evidence} (${advisory.cvss}). Review tier: the vendor advisory does not name this version.`),
+        evidence: evidenceFor(claim, "next", `falls in the ${advisory.id} affected range ${describeCuratedRange(hit)} (${advisory.detail}), per ${advisory.source}.${advisory.vendorDivergence ? ` ${advisory.vendorDivergence}` : ""}`),
         impact: advisory.impact,
-        fix: `Upgrade next to >= ${(hit ?? beyond!).fixed}${advisory.fixNote}.${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
-        precisionTier: hit ? tierFor(claim, "high") : "review",
+        fix: `Upgrade next to ${upgradeTargets(advisory.ranges, hit)}${advisory.fixNote}.${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
+        precisionTier: tierFor(claim, "high"),
       }),
     );
   }
@@ -458,21 +454,23 @@ export function checkNextVersionCVEs(declared: string, manifestPath = "package.j
 // exploitability narrative. Each entry is a well-documented CVE with a clean affected range.
 // `tier` is "high" only when the affected range is crisp (a single "< fixed" boundary, no
 // backported-patch exceptions); an approximate range stays "review" per the free-count doctrine.
-interface CuratedRange {
-  introduced?: string; // inclusive lower bound; omitted = all versions below `fixed`
-  fixed: string; // exclusive upper bound (first patched version)
-}
-
+//
+// GitLab #1503 removed the one review-tier entry, react-dom CVE-2018-6341: its curated span
+// (>= 16.0.0 < 16.4.2) was knowingly approximate, while OSV's GHSA-mvjj-gqq2-p4hw record models each
+// backported fix as its own range (MEASURED 2026-10-22), and an entry that was never free-tier had
+// no reason left to exist once the declared-range OSV query (src/scan/manifest-osv.ts) covers
+// lockfile-less targets.
 export interface CuratedDepCve {
   name: string;
   // Every affected range OSV lists for this package, transcribed exactly. An advisory often has
   // more than one (a maintained line and an old line each get their own fix), and the ranges are
   // disjoint, so at most one matches a given version. Modelling only the newest line under-flags
   // the others; flattening them into one span over-flags the patched versions between them (#271).
-  ranges: CuratedRange[];
+  ranges: CuratedAffectedRange[];
   id: string;
   severity: Severity;
   tier: "high" | "review";
+  kept: CuratedKeptReason;
   summary: string;
   fix: string;
   // OSV advisory URL the id and range were verified against (#212). Carried into the finding's
@@ -487,11 +485,18 @@ export interface CuratedDepCve {
   // re-rate. Prompted by CVE-2022-23540 shipping High against OSV's MODERATE with no disclosure.
   osvSeverity?: Severity;
   divergenceReason?: string;
+  // The vendor's GitHub repository advisory, for an entry transcribed before OSV carried the record
+  // (kept: "osv-missing"); osv-staleness verifies the claim there while OSV returns 404.
+  repoAdvisory?: string;
 }
 
 // #255: throws at import time if any curated entry's divergence from OSV is unrecorded or
-// mis-recorded, so a silent (or self-contradictory) re-rating can never ship.
+// mis-recorded, so a silent (or self-contradictory) re-rating can never ship. GitLab #1503 adds the
+// kept reason to the same guard: a reason the entry itself contradicts is refused here, and the
+// reasons that depend on OSV's current state are re-tested by osv-staleness.
 export function assertDisclosedDivergence(cve: CuratedDepCve): void {
+  if (cve.kept === "free-tier" && cve.tier !== "high") throw new Error(`${cve.id}: kept as free-tier but tiered ${cve.tier}; a review-tier entry is not in the free tier`);
+  if (cve.kept === "severity-divergence" && cve.osvSeverity === undefined) throw new Error(`${cve.id}: kept for a severity divergence that records no osvSeverity`);
   if (cve.osvSeverity === undefined) return;
   if (cve.osvSeverity === cve.severity) {
     throw new Error(`${cve.id}: osvSeverity equals severity (${cve.severity}) — not a divergence, remove osvSeverity/divergenceReason`);
@@ -506,33 +511,25 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     name: "minimist",
     // Two disjoint lines, each with its own fix. 0.2.4 patched the 0.x line and is NOT vulnerable —
     // an unbounded "< 1.2.6" both missed 0.x below 0.2.4 and mis-flagged the patched 0.2.4 (#271).
-    ranges: [{ fixed: "0.2.4" }, { introduced: "1.0.0", fixed: "1.2.6" }],
+    ranges: [{ introduced: "0", fixed: "0.2.4" }, { introduced: "1.0.0", fixed: "1.2.6" }],
     id: "CVE-2021-44906",
     severity: "Critical",
     tier: "high",
+    kept: "free-tier",
     summary: "Prototype pollution (CVSS 9.8): a crafted argv key like `--__proto__.x` pollutes Object.prototype, corrupting every object in the process.",
     fix: "Upgrade minimist to >= 1.2.6 (or >= 0.2.4 on the 0.x line).",
     source: "https://osv.dev/vulnerability/GHSA-xvch-5gv4-984h",
-  },
-  {
-    name: "react-dom",
-    ranges: [{ introduced: "16.0.0", fixed: "16.4.2" }],
-    id: "CVE-2018-6341",
-    severity: "Medium",
-    tier: "review",
-    summary: "Cross-site scripting via ReactDOMServer when rendering an attacker-controlled attribute name. Range is approximate — the backported patch releases 16.0.1/16.1.2/16.2.1/16.3.3 sit inside the affected majors but are fixed, so this stays review-tier.",
-    fix: "Upgrade react-dom to >= 16.4.2 (or the backported patch for your minor line).",
-    source: "https://osv.dev/vulnerability/GHSA-mvjj-gqq2-p4hw",
   },
   // --- Batch B10 (#71) — dependency-CVE breadth (docs/design/corpus-roadmap-to-100.md §3b). Each
   // is a single crisp "< fixed" boundary (some scoped to a major line via `introduced` where older
   // majors have their own fix, keeping the range unambiguous) → high. ---
   {
     name: "jsonwebtoken",
-    ranges: [{ fixed: "9.0.0" }],
+    ranges: [{ introduced: "0", fixed: "9.0.0" }],
     id: "CVE-2022-23540",
     severity: "High",
     tier: "high",
+    kept: "severity-divergence",
     summary: "jwt.verify() with no `algorithms` option defaults to accepting `none` / a caller-controlled algorithm, allowing signature-verification bypass (GHSA-qwph-4952-7xr6). All versions below 9.0.0 are affected; 9.0.0 makes `algorithms` mandatory.",
     fix: "Upgrade jsonwebtoken to >= 9.0.0 and pass an explicit `algorithms` allowlist to jwt.verify().",
     source: "https://osv.dev/vulnerability/GHSA-qwph-4952-7xr6",
@@ -547,7 +544,7 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
   {
     name: "next-auth",
     // OSV lists one unbounded range — every version below 4.20.1, not just the 4.x line (#271).
-    ranges: [{ fixed: "4.20.1" }],
+    ranges: [{ introduced: "0", fixed: "4.20.1" }],
     id: "CVE-2023-27490",
     // Was "Medium"; corrected to match OSV's HIGH database_specific severity (#255 corpus
     // audit, verified against api.osv.dev on 2026-07-17). Unlike jsonwebtoken's CVE-2022-23540,
@@ -556,6 +553,7 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     // kept-and-disclosed.
     severity: "High",
     tier: "high",
+    kept: "free-tier",
     summary: "OAuth sign-in CSRF: a missing/replayed state check lets an attacker link a victim's session to the attacker's OAuth account (GHSA-7r7x-4c4q-c4qf). Every version below 4.20.1 is affected.",
     fix: "Upgrade next-auth to >= 4.20.1.",
     source: "https://osv.dev/vulnerability/GHSA-7r7x-4c4q-c4qf",
@@ -564,20 +562,23 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     name: "next-auth",
     // The v5 beta line carries its own fix, so it is a second range rather than a widened first one:
     // a released 4.24.12+ must stay clean even though 5.0.0-beta.29 is still vulnerable (#271).
-    ranges: [{ fixed: "4.24.12" }, { introduced: "5.0.0-beta.0", fixed: "5.0.0-beta.30" }],
+    ranges: [{ introduced: "0", fixed: "4.24.12" }, { introduced: "5.0.0-beta.0", fixed: "5.0.0-beta.30" }],
     id: "GHSA-5jpx-9hw9-2fx4",
     severity: "Medium",
     tier: "high",
+    kept: "free-tier",
     summary: "Email-provider sign-in misdelivery: a crafted address like `\"e@attacker.com\"@victim.com` is mis-parsed and the magic-link email is delivered to the attacker's mailbox, an authentication bypass. Affects every version below 4.24.12 and the 5.0.0-beta line below beta.30.",
     fix: "Upgrade next-auth to >= 4.24.12 (or >= 5.0.0-beta.30 on the v5 beta line), and nodemailer to >= 7.0.7.",
     source: "https://osv.dev/vulnerability/GHSA-5jpx-9hw9-2fx4",
   },
   {
     name: "follow-redirects",
-    ranges: [{ fixed: "1.15.6" }],
+    // OSV also names the inclusive last affected version (database_specific "<= 1.15.5").
+    ranges: [{ introduced: "0", lastAffected: "1.15.5", fixed: "1.15.6" }],
     id: "CVE-2024-28849",
     severity: "Medium",
     tier: "high",
+    kept: "free-tier",
     summary: "The Proxy-Authorization header is not cleared on a cross-origin redirect, leaking proxy credentials to the redirect target. All versions below 1.15.6 are affected.",
     fix: "Upgrade follow-redirects to >= 1.15.6.",
     source: "https://osv.dev/vulnerability/GHSA-cxjh-pqwp-8mfp",
@@ -585,12 +586,12 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
   {
     name: "axios",
     // Two disjoint lines, each with its own fix (#292, re-verified against OSV 2026-07-15). OSV's
-    // 0.x event is `introduced: "0"` — no floor below it, same as minimist's 0.x line above — so it
-    // stays unbounded rather than carrying a redundant `introduced: "0"`.
-    ranges: [{ fixed: "0.30.0" }, { introduced: "1.0.0", fixed: "1.8.2" }],
+    // 0.x event is `introduced: "0"` — no floor below it, same as minimist's 0.x line above.
+    ranges: [{ introduced: "0", fixed: "0.30.0" }, { introduced: "1.0.0", fixed: "1.8.2" }],
     id: "CVE-2025-27152",
     severity: "High",
     tier: "high",
+    kept: "free-tier",
     summary: "An absolute request URL overrides a configured `baseURL`, so attacker-controlled input in the path leads to SSRF and credential leakage (GHSA-jr5f-v2jv-69x6). Affects every version below 0.30.0 on the 0.x line and the 1.x line below 1.8.2.",
     fix: "Upgrade axios to >= 1.8.2 (or >= 0.30.0 on the 0.x line).",
     source: "https://osv.dev/vulnerability/GHSA-jr5f-v2jv-69x6",
@@ -598,13 +599,14 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
   {
     name: "undici",
     // One unbounded range below 5.8.2 — no 6.x range, unlike CVE-2024-24758 below (#271).
-    ranges: [{ fixed: "5.8.2" }],
+    ranges: [{ introduced: "0", lastAffected: "5.8.1", fixed: "5.8.2" }],
     id: "CVE-2022-35949",
     // Was "High"; corrected to match OSV's MODERATE database_specific severity (#255 corpus
     // audit, verified against api.osv.dev on 2026-07-17) — same unexplained-drift reasoning as
     // CVE-2023-27490 above.
     severity: "Medium",
     tier: "high",
+    kept: "free-tier",
     summary: "SSRF via an absolute URL supplied on `pathname`: `undici.request` sends the request to the absolute host instead of resolving against the intended origin (GHSA-8qr4-xgw6-wmr3). Every version below 5.8.2 is affected.",
     fix: "Upgrade undici to >= 5.8.2.",
     source: "https://osv.dev/vulnerability/GHSA-8qr4-xgw6-wmr3",
@@ -612,23 +614,91 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
   {
     name: "undici",
     // The 6.x line has its own fix, so a patched 5.28.3 must not be swept up by the 6.6.1 boundary.
-    ranges: [{ fixed: "5.28.3" }, { introduced: "6.0.0", fixed: "6.6.1" }],
+    ranges: [{ introduced: "0", lastAffected: "5.28.2", fixed: "5.28.3" }, { introduced: "6.0.0", lastAffected: "6.6.0", fixed: "6.6.1" }],
     id: "CVE-2024-24758",
     // Was "Medium"; corrected to match OSV's LOW database_specific severity (#255 corpus audit,
     // verified against api.osv.dev on 2026-07-17) — same unexplained-drift reasoning as
     // CVE-2023-27490 above.
     severity: "Low",
     tier: "high",
+    kept: "free-tier",
     summary: "The Proxy-Authorization header is not cleared on a cross-origin redirect, leaking proxy credentials to the redirect target (GHSA-3787-6prv-h9w3). Affects every version below 5.28.3 and the 6.x line below 6.6.1.",
     fix: "Upgrade undici to >= 5.28.3 (or >= 6.6.1 on the 6.x line).",
     source: "https://osv.dev/vulnerability/GHSA-3787-6prv-h9w3",
   },
+  // --- GitLab #1503: five High undici advisories the nodejs/undici repository published on
+  // 2026-10-14/15 (fixed in 6.29.1, 7.30.1 and 8.12.2). osv-staleness's new discovery pass found
+  // them: MEASURED 2026-10-22, every one 404s at api.osv.dev/v1/vulns/<id> and at the reviewed
+  // GitHub Advisory Database, so no target's OSV pass reports them yet. Ranges are each repository
+  // advisory's own `vulnerable_version_range`, verbatim; the fixed releases were confirmed on
+  // registry.npmjs.org the same day. Kept `osv-missing`: the entries retire when OSV ingests them. ---
+  {
+    name: "undici",
+    ranges: [{ introduced: "4.0.0", fixed: "6.29.1" }, { introduced: "7.0.0", fixed: "7.30.1" }, { introduced: "8.0.0", fixed: "8.12.2" }],
+    id: "CVE-2026-109383",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "TLS certificate validation bypass (GHSA-2m5v-pch6-74hx, CVSS 7.4): `Agent` deep-clones its options through JSON, silently dropping a caller's `tls.checkServerIdentity` callback, so a certificate that callback was written to reject is accepted on every request through `Agent` — the default dispatcher behind `request`, `fetch` and `setGlobalDispatcher`.",
+    fix: "Upgrade undici to >= 6.29.1 (or >= 7.30.1 / >= 8.12.2 on the 7.x / 8.x lines).",
+    source: "https://github.com/nodejs/undici/security/advisories/GHSA-2m5v-pch6-74hx",
+    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-2m5v-pch6-74hx",
+  },
+  {
+    name: "undici",
+    ranges: [{ introduced: "7.0.0", fixed: "7.30.1" }, { introduced: "8.0.0", fixed: "8.12.2" }],
+    id: "CVE-2026-109829",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Cache poisoning and cross-user disclosure (GHSA-4w7w-5xrc-9h26, CVSS 7.4): with `compose(redirect(), cache())` and a shared cache, a response fetched after a cross-origin redirect is stored under the ORIGINAL URL's key, so an attacker who controls a redirect target poisons the cached entry for the trusted URL.",
+    fix: "Upgrade undici to >= 7.30.1 (or >= 8.12.2 on the 8.x line).",
+    source: "https://github.com/nodejs/undici/security/advisories/GHSA-4w7w-5xrc-9h26",
+    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-4w7w-5xrc-9h26",
+  },
+  {
+    name: "undici",
+    ranges: [{ introduced: "8.11.0", fixed: "8.11.2" }],
+    id: "CVE-2026-109855",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Denial of service (GHSA-qq8j-7v2v-3rwp, CVSS 7.5): the WebSocket client over HTTP/2 (`allowH2: true`, the default) leaves an orphaned stream with no error listener after a failed upgrade handshake, and a malicious server's connection reset then crashes the Node.js process. Affects 8.11.0 and 8.11.1.",
+    fix: "Upgrade undici to >= 8.11.2.",
+    source: "https://github.com/nodejs/undici/security/advisories/GHSA-qq8j-7v2v-3rwp",
+    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-qq8j-7v2v-3rwp",
+  },
+  {
+    name: "undici",
+    ranges: [{ introduced: "4.2.1", fixed: "6.29.1" }, { introduced: "7.0.0", fixed: "7.30.1" }, { introduced: "8.0.0", fixed: "8.12.2" }],
+    id: "CVE-2026-87018",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Denial of service (GHSA-qrxm-fqhp-jwvm, CVSS 7.5): a TLS 1.2 server that renegotiates with a different CA-trusted certificate whose hostname does not match makes Node.js destroy the socket with ERR_TLS_CERT_ALTNAME_INVALID, which undici asserted could never happen — the uncaught AssertionError terminates the client process, over HTTP/1.1 and HTTP/2 alike.",
+    fix: "Upgrade undici to >= 6.29.1 (or >= 7.30.1 / >= 8.12.2 on the 7.x / 8.x lines).",
+    source: "https://github.com/nodejs/undici/security/advisories/GHSA-qrxm-fqhp-jwvm",
+    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-qrxm-fqhp-jwvm",
+  },
+  {
+    name: "undici",
+    ranges: [{ introduced: "6.23.0", fixed: "6.29.1" }, { introduced: "7.18.0", fixed: "7.30.1" }, { introduced: "8.0.0", fixed: "8.12.2" }],
+    id: "CVE-2026-109869",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Denial of service (GHSA-xjj6-f33q-929c, CVSS 7.5): `fetch()` crashes the Node.js process when a server returns more than five content codings and closes the connection early — the internal response stream is created before the limit check and left without an error listener, even when the application catches the `fetch()` rejection.",
+    fix: "Upgrade undici to >= 6.29.1 (or >= 7.30.1 / >= 8.12.2 on the 7.x / 8.x lines).",
+    source: "https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c",
+    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c",
+  },
   {
     name: "cookie",
-    ranges: [{ fixed: "0.7.0" }],
+    ranges: [{ introduced: "0", fixed: "0.7.0" }],
     id: "CVE-2024-47764",
     severity: "Low",
     tier: "high",
+    kept: "free-tier",
     summary: "Out-of-bounds characters in a cookie name/path/domain let a caller inject additional cookie fields (field injection). All versions below 0.7.0 are affected.",
     fix: "Upgrade cookie to >= 0.7.0.",
     source: "https://osv.dev/vulnerability/GHSA-pxg6-pf52-xh8x",
@@ -649,16 +719,18 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     // CVE-2023-27490 above.
     severity: "Medium",
     tier: "high",
+    kept: "free-tier",
     summary: "ReDoS: a crafted `Sec-Websocket-Protocol` header value triggers catastrophic backtracking, stalling the server (GHSA-6fc8-4gx4-v693). Affects the 5.x line below 5.2.3, the 6.x line below 6.2.2, and the 7.x line below 7.4.6.",
     fix: "Upgrade ws to >= 7.4.6 (or >= 6.2.2 / >= 5.2.3 on the 6.x / 5.x lines).",
     source: "https://osv.dev/vulnerability/GHSA-6fc8-4gx4-v693",
   },
   {
     name: "sharp",
-    ranges: [{ fixed: "0.32.6" }],
+    ranges: [{ introduced: "0", fixed: "0.32.6" }],
     id: "CVE-2023-4863",
     severity: "High",
     tier: "high",
+    kept: "free-tier",
     summary: "The bundled libwebp (< 1.3.2) has a heap buffer overflow decoding a crafted WebP image, enabling RCE/DoS on image processing (GHSA-54xq-cgqr-rpm3). sharp below 0.32.6 ships the vulnerable libwebp.",
     fix: "Upgrade sharp to >= 0.32.6 (bundles libwebp >= 1.3.2).",
     source: "https://osv.dev/vulnerability/GHSA-54xq-cgqr-rpm3",
@@ -667,58 +739,64 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
 
 for (const cve of CURATED_DEP_CVES) assertDisclosedDivergence(cve);
 
+// Both source shapes end in the advisory id: osv.dev/vulnerability/<GHSA> and a repository
+// advisory's .../security/advisories/<GHSA>.
+const ghsaOf = (cve: CuratedDepCve): string => /^GHSA-/.test(cve.id) ? cve.id : /(GHSA-[\w-]+)$/.exec(cve.source)?.[1] ?? cve.id;
+
 // Every hardcoded advisory claim in this file, as data an automated check can re-verify against
-// OSV (#247). The curated tables above stay the source of truth for scanning; this list restates
-// their (advisory, package, fixed-boundary) triples so src/cli/osv-staleness.ts can assert each
-// advisory still exists and still names the fix boundary we hardcode.
-//
-// The verified fact is the FIXED boundary, deliberately not the whole range. It is the boundary
-// every check here actually branches on, and it is what #212 caught: the fabricated "14.2 fixed in
-// 14.2.35" row asserted a fix version the advisory has never listed. The `introduced` edges are
-// still NOT asserted: react-dom's range stays knowingly approximate (review-tiered for that
-// reason). #271 closed the next-auth/undici/minimist gaps and #292 closed axios/ws by transcribing
-// every OSV range for those entries; a multi-range row restates one claim per line.
-export interface CuratedClaim {
+// its primary record (#247): one claim per affected range, so a multi-range advisory has each line
+// checked independently (#271, #292). The curated tables above stay the source of truth for
+// scanning; this list restates them so src/cli/osv-staleness.ts can assert each advisory still
+// exists, still names every bound we hardcode (#1506), and still justifies the entry's kept reason
+// (#1503). #212 is why: the fabricated "14.2 fixed in 14.2.35" row asserted a fix version the
+// advisory had never listed, and #1506 is why the other bounds count too.
+export interface CuratedClaim extends CuratedAffectedRange {
   advisory: string; // OSV id to query (GHSA preferred — the record CVE ids alias to)
   pkg: string;
-  fixed: string; // first patched version; OSV must list this as a `fixed` event for `pkg`
   note: string;
+  kept: CuratedKeptReason;
+  osvSeverity?: Severity; // the rating a severity-divergence entry diverges from
   // GitHub repository advisory URL the claim was transcribed from when OSV did not yet carry the
-  // advisory (#1499). osv-staleness falls back to it ONLY on an OSV 404, and requires the advisory
-  // there to list `fixed` as a patched version of `pkg`.
+  // advisory (#1499). osv-staleness falls back to it ONLY on an OSV 404.
   repoAdvisory?: string;
 }
 
 export const CURATED_CLAIMS: CuratedClaim[] = [
-  ...Object.entries(MIDDLEWARE_BYPASS_FIXED_BY_MAJOR).map(([major, fixed]) => ({
-    advisory: "GHSA-f82v-jwr5-mffw",
-    pkg: "next",
-    fixed,
-    note: `CVE-2025-29927 middleware auth bypass, ${major}.x line`,
-  })),
-  ...Object.entries(RSC_RCE_FIXED_BY_MINOR).map(([minor, fixed]) => ({
-    advisory: "GHSA-9qr9-h5gf-34mp",
-    pkg: "next",
-    fixed,
-    note: `CVE-2025-55182 RSC RCE, ${minor} line`,
-  })),
-  { advisory: "GHSA-mq59-m269-xvcx", pkg: "next", fixed: "16.1.7", note: "CVE-2026-27978 Server Actions null-origin CSRF" },
-  { advisory: "GHSA-c4j6-fc7j-m34r", pkg: "next", fixed: "15.5.16", note: "CVE-2026-44578 WebSocket-upgrade SSRF, 13.4-15.5 line" },
-  { advisory: "GHSA-c4j6-fc7j-m34r", pkg: "next", fixed: "16.2.5", note: "CVE-2026-44578 WebSocket-upgrade SSRF, 16.x line" },
-  ...NEXT_OCTOBER_2026_ADVISORIES.flatMap((a) =>
-    a.ranges.map((r) => ({ advisory: a.ghsa, pkg: "next", fixed: r.fixed, note: `${a.id} ${a.name}, fixed ${r.fixed}`, repoAdvisory: a.source })),
+  ...NEXT_CURATED_ADVISORIES.flatMap((a) =>
+    a.ranges.map((r) => ({
+      ...r,
+      advisory: a.ghsa,
+      pkg: "next",
+      note: `${a.id} ${a.name} (${describeCuratedRange(r)})`,
+      kept: a.kept,
+      ...(a.repoAdvisory ? { repoAdvisory: a.repoAdvisory } : {}),
+    })),
   ),
-  // One claim per range: a multi-range advisory asserts a fix boundary per line, and each must be
-  // verified against OSV independently — restating only the first would leave the rest unchecked.
   ...CURATED_DEP_CVES.flatMap((c) =>
     c.ranges.map((r) => ({
-      advisory: /^GHSA-/.test(c.id) ? c.id : c.source.replace(/^.*\/vulnerability\//, ""),
+      ...r,
+      advisory: ghsaOf(c),
       pkg: c.name,
-      fixed: r.fixed,
-      note: `${c.id} — ${c.name} (fixed ${r.fixed})`,
+      note: `${c.id} — ${c.name} (${describeCuratedRange(r)})`,
+      kept: c.kept,
+      ...(c.osvSeverity ? { osvSeverity: c.osvSeverity } : {}),
+      ...(c.repoAdvisory ? { repoAdvisory: c.repoAdvisory } : {}),
     })),
   ),
 ];
+
+// Every advisory id a curated finding is known by: its finding-id suffix plus the GHSA record OSV
+// keys it under. OSV does not always alias the CVE (MEASURED 2026-10-22: GHSA-2464-fhr4-w9xw carries
+// no CVE-2026-96889 alias), so matching on the finding id alone let an OSV row duplicate the curated
+// row it should have been represented by.
+const CURATED_FINDING_ADVISORIES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ...NEXT_CURATED_ADVISORIES.map((a) => [`DEP-${a.id}`, new Set([a.id, a.ghsa])] as const),
+  ...CURATED_DEP_CVES.map((c) => [`DEP-${c.id}`, new Set([c.id, ghsaOf(c)])] as const),
+]);
+
+export function curatedAdvisoryIds(findingId: string): ReadonlySet<string> {
+  return CURATED_FINDING_ADVISORIES.get(findingId) ?? new Set([findingId.replace(/^DEP-/, "")]);
+}
 
 // #1471 — same provenance discipline as checkNextVersionCVEs: a lockfile-resolved version wins
 // over the declared specifier (the caller used to prefer the DECLARED range, so a manifest
@@ -731,7 +809,7 @@ export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestP
     if (!claim) continue;
     const version = claim.version;
     // The ranges are disjoint, so at most one matches — the matching one names the fix to cite.
-    const hit = cve.ranges.find((r) => (r.introduced ? gte(version, r.introduced) : true) && lt(version, r.fixed));
+    const hit = cve.ranges.find((r) => curatedRangeContains(r, version));
     if (!hit) continue;
     // #255: a curated severity that diverges from the advisory's own rating must say so in the
     // finding text, never silently — assertDisclosedDivergence (run over CURATED_DEP_CVES above)
@@ -746,7 +824,7 @@ export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestP
         taxonomy: "Known-vulnerable dependency",
         location: `${manifestPath} (${cve.name})`,
         dependency: cve.name,
-        evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${hit.introduced ? `>= ${hit.introduced} ` : ""}< ${hit.fixed}), per ${cve.source}.${disclosure}`),
+        evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedRange(hit)}), per ${cve.source}.${disclosure}`),
         impact: cve.summary,
         fix: `${cve.fix}${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
         precisionTier: tierFor(claim, cve.tier),
@@ -1164,6 +1242,7 @@ export interface OsvVulnerability {
   affected?: OsvAffected[];
   references?: { type?: string; url?: string }[];
   database_specific?: { cwe_ids?: string[]; severity?: string };
+  withdrawn?: string;
 }
 
 type OsvAffected = OsvAffectedPackage;
@@ -1192,7 +1271,7 @@ function severityFromScore(n: number): Severity {
 // group's `max_severity` is the maximum over every aliased id in that group.
 // `basis` is undefined when the advisory carried neither — the caller must say so rather than
 // let an unrated advisory look like a rated Medium, which is the defect this fixed.
-function resolveOsvSeverity(
+export function resolveOsvSeverity(
   label: string | undefined,
   groupMaxSeverity: string | undefined,
 ): { severity: Severity; basis?: string } {
@@ -1231,7 +1310,7 @@ export function osvUnavailableFinding(reason: string | OsvAssessment): Finding {
     location: "(repo-wide)",
     status: "Open",
     evidence: assessment ? `${assessment.reason} ${assessment.provenance} Falsifier: ${assessment.falsifier}` : `osv-scanner failed to run: ${reason}`,
-    impact: (assessment ? `${assessment.reason} ` : "") + (assessment?.status === "not-applicable" ? "This prepared target has no applicable Node dependency population; no dependency examination is claimed." : assessment?.status === "assessed" ? "Third-party registry dependency assessment excludes the named first-party workspace metadata and links." : "Lockfile CVE coverage is incomplete for the named inputs; this is not a finding of zero vulnerable dependencies. Curated checks have their own scope."),
+    impact: (assessment ? `${assessment.reason} ` : "") + (assessment?.status === "not-applicable" ? "This prepared target has no applicable Node dependency population; no dependency examination is claimed." : assessment?.status === "assessed" ? "Third-party registry dependency assessment excludes the named first-party workspace metadata and links." : "Lockfile CVE coverage is incomplete for the named inputs; this is not a finding of zero vulnerable dependencies. Curated checks have their own scope, and a manifest with no lockfile has its declared ranges checked against OSV separately: DEP-OSVQ- rows, with DEP-OSVQ-00 naming any declared dependency not checked."),
     fix: assessment ? "Resolve the named unsupported, unselected or missing-input boundaries and re-run the selected inputs with osv-scanner --all-packages. A target with no applicable ecosystem needs no Node lockfile." : "Install osv-scanner on the scanning machine (see this file's header) and re-run the scan.",
     value: 1,
     ease: 3,
@@ -1246,7 +1325,7 @@ export function osvUnavailableFinding(reason: string | OsvAssessment): Finding {
 // all Harvey used to have. The full text stays one click away behind the advisory link.
 const OSV_IMPACT_CHARS = 600;
 
-function osvImpact(vuln: OsvVulnerability): string {
+export function osvImpact(vuln: OsvVulnerability): string {
   const paragraph = (vuln.details ?? "")
     .split(/\n\s*\n/)
     .map((p) => p.trim())
@@ -1274,7 +1353,7 @@ export function parseOsvFindings(result: OsvScanResult, represented?: OsvEmitted
         const representative = represented?.entries.find((entry) =>
           entry.source === src.source?.path && entry.name === name && entry.version === version &&
           entry.finding.dependency === name && entry.finding.taxonomy === "Known-vulnerable dependency" &&
-          ids.has(entry.finding.id.replace(/^DEP-/, "")));
+          [...curatedAdvisoryIds(entry.finding.id)].some((advisory) => ids.has(advisory)));
         if (representative) {
           represented!.record(representative.finding.id, `OSV also matched ${id}${vuln.aliases?.length ? ` (aliases: ${vuln.aliases.join(", ")})` : ""} against npm:${name}@${version} from ${representative.source} (input SHA-256 ${representative.sourceSha256}). This exact source/package/version/advisory occurrence is represented by this emitted ${representative.finding.id} finding, so the duplicate OSV row is not delivered separately.`);
           continue;
