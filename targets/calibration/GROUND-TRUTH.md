@@ -2668,12 +2668,13 @@ producing a coverage percentage**. There is deliberately no percentage anywhere 
 |---|---|---|---|
 | Multi-Tenant | `src/scan/calibration/owasp-multitenant.entries.ts` | `src/owasp-mt/*`, `supabase/migrations/20260726000002_owasp_mt_isolation.sql` | `cheatsheets/Multi_Tenant_Security_Cheat_Sheet.md` @ `46f8d0456686f4d1ef523c7cc65be58bd221ffed` |
 | Node.js | `src/scan/calibration/owasp-nodejs.entries.ts` | `src/owasp-node/*` | `cheatsheets/Nodejs_Security_Cheat_Sheet.md` @ `da089462b18d27ed893ca1052ebd740cfe460175` |
-| React (draft) | `src/scan/calibration/owasp-react.entries.ts` | `src/owasp-react/*` | `cheatsheets_draft/React_Security_Cheat_Sheet.md` @ `4332c39c799d5d0ac835082ebf88c4a0a2e31cb3` — head of the **open, unmerged** OWASP/CheatSheetSeries PR #2196 |
+| React (draft) | `src/scan/calibration/owasp-react.entries.ts` | `src/owasp-react/*` | `cheatsheets_draft/React_Security_Cheat_Sheet.md` @ `0c4931d2d305a6eeb872c063ebddd55a02f8975b` — the merge commit of OWASP/CheatSheetSeries PR #2196 (merged 2026-10-01) |
 
-The React pin is a PR head on a fork, and it is still reproducible: GitHub keeps a PR's head commit
-reachable from the base repo, so `GET /repos/OWASP/CheatSheetSeries/commits/4332c39c…` resolves even
-if the fork is deleted or the branch force-pushed (verified 2026-07-27). Reconciling that revision
-against the merged sheet is tracked in #1241, not left implicit.
+The React pin is the merge commit on OWASP's master, reproducible with a `curl` of
+`raw.githubusercontent.com/OWASP/CheatSheetSeries/0c4931d2…/cheatsheets_draft/React_Security_Cheat_Sheet.md`.
+It replaced a pin on the PR's head as it stood on 2026-07-27 (`4332c39c…`, 350 lines; the merged sheet
+is 166). GitLab #707 reconciled the two: the entries file header lists what the merge cut, merged,
+renamed, reversed and added, and what became of each row built on the changed content.
 
 ### What each corpus produced
 
@@ -2704,10 +2705,19 @@ and that bound lived in a YAML comment and a corpus note — neither of which a 
 is in the rule's `message` now, so it travels into the emitted finding. The standing rule this
 batch established: **a bounded detector states its bound in the finding it emits.**
 
-The React sheet is thirteen recommendations already covered, six measured gaps (#1237–#1240), and
-seven out-of-universe. One gap is a **facet** gap rather than a class gap: we do detect SSRF, but the
-detector is anchored on the route-handler shape and misses the Server Component `{ params }` form the
-sheet's own example uses. "We detect SSRF" would have been a true claim that still missed it.
+The React sheet, as pinned at the merge commit, is sixteen actionable items: nine already covered by
+other corpora, six that were measured gaps (#1237–#1240, #1252) and are now closed, and one
+(JSON State Serialization, the `__NEXT_DATA__` item) that is an open gap. One of the six closed gaps
+was a **facet** gap rather than a class gap: we do detect SSRF, but the detector was anchored on the
+route-handler shape and missed the Server Component `{ params }` form the sheet's own example uses.
+"We detect SSRF" was a true claim that still missed it.
+
+The reconciliation against the merged sheet (GitLab #707, 2026-10-22) found the same shape again.
+Of seven plants made for what the merge added, one was already caught (a varying host beside a
+validated id) and six are open gaps: JSON State Serialization in two spellings (GitLab #1513), and
+four facets of items already scored — an origin allow-list for resource-loading props (#1514),
+router location state (#1515), Vite `envPrefix`/`define` (#1516), and `type` in an input allow-list
+(#1517). A false positive on the merged sheet's own recommended jsdom recipe is tracked in #1518.
 
 ### The scope control, and why one exists (2026-07-27)
 

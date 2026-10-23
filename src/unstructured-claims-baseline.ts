@@ -1285,9 +1285,6 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "// filename has hyphens (\"event loop\" cannot match \"blocking-event-loop\"), and never from the fixture",
     "// cannot re-open the footgun by hand.",
   ],
-  "src/scan/calibration/owasp-react.entries.ts": [
-    "// The falsifier is written so a BROKEN LOOKUP cannot masquerade as \"still blocked\". `gh api` exits",
-  ],
   "src/scan/calibration/secrets.entries.ts": [
     "// verification would confirm land at `review` because the planted keys are FAKE and can't verify",
     "// than bare \".env\", so the substring match can't also credit findings from .env.local or",
