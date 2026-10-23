@@ -4,6 +4,9 @@ import { isDeepStrictEqual } from "node:util";
 
 const stages = ["validate", "test", "heavy", "campaign", "deploy"];
 const sitePaths = ["site/**/*", "src/**/*", ".nvmrc", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".gitlab-ci.yml", "ci/gitlab/**/*"];
+// #1503 ruling (c): the runtime table's date gate blocks only a merge request touching these files.
+const runtimePaths = ["src/scan/runtime-version.ts", "src/scan/runtime-feeds.ts", "src/cli/runtime-feed-staleness.ts"];
+const changeDomains = { "light:site-build": sitePaths, "light:runtime-freshness": runtimePaths };
 const sources = ["merge_request_event", "push", "web", "api", "schedule", "parent_pipeline", "trigger", "pipeline", "external", "unknown"];
 const selectors = {
   "heavy:cli": "heavy-cli",
@@ -21,7 +24,7 @@ const selectors = {
 };
 const automatic = new Set(["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"]);
 // Jobs routed to the 1 CPU / 1200m owned-light runner (GitLab #1481); everything else keeps default.tags.
-const lightRunnerJobs = new Set(["ci:migration-contract", "policy:disclosure-and-conditional-scans", "light:site-build"]);
+const lightRunnerJobs = new Set(["ci:migration-contract", "policy:disclosure-and-conditional-scans", "light:site-build", "light:runtime-freshness", "schedule:freshness"]);
 const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
 const setup = ["ci/gitlab/bootstrap-runtime.sh", "export COREPACK_HOME=/opt/harvey-corepack", "corepack enable pnpm", "corepack prepare pnpm@11.1.3 --activate", 'test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn', 'test "$(yarn --version)" = 1.22.22', "ci/gitlab/prepare-unprivileged.sh", 'ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"', 'ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"', "ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile"];
 const cache = { key: { files: ["pnpm-lock.yaml"] }, paths: ["node_modules/.cache/pnpm/"], policy: "pull-push" };
@@ -49,6 +52,7 @@ const extras = {
     variables: { ...globalVariables, DOCKER_HOST: "tcp://docker:2375", DOCKER_TLS_CERTDIR: "", HARVEY_DOCKER_PUBLISH_ADDRESS: "0.0.0.0" },
   },
   "manual:osv-staleness": { artifacts: artifact("14 days", ["osv-staleness.log"]) },
+  "schedule:freshness": { artifacts: artifact("30 days", ["osv-staleness.log", "runtime-feed-staleness.log"]) },
   "dependency:renovate": { image: "renovate/renovate:44.88.0", before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
   "deploy:production": {
@@ -139,7 +143,7 @@ const atomDomains = {
   CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
   HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
   HARVEY_DEPLOY: ["", "true", "false"],
-  HARVEY_SCHEDULE_KIND: ["", "dependencies", "unknown"],
+  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "unknown"],
 };
 function compileCondition(expression) {
   if (typeof expression !== "string") fail("rule condition must be a string");
@@ -195,27 +199,29 @@ function compileRules(rules, job, name) {
     keys(rule, new Set(["if", "changes", "when", "allow_failure"]), `${name}.rule`);
     blocking(rule.allow_failure, `${name}.rule`); when(rule.when, `${name}.rule`);
     if (rule.changes !== undefined) {
-      if (name !== "light:site-build" || !Array.isArray(rule.changes)) fail(`${name} has unreviewed change paths`);
-      equal([...rule.changes].sort(), [...sitePaths].sort(), `${name} change domains`);
+      if (!Object.hasOwn(changeDomains, name) || !Array.isArray(rule.changes)) fail(`${name} has unreviewed change paths`);
+      equal([...rule.changes].sort(), [...changeDomains[name]].sort(), `${name} change domains`);
     }
     return { ...rule, condition: rule.if === undefined ? () => true : compileCondition(rule.if) };
   });
   return (vars, path) => {
     for (const rule of compiled) {
       if (!rule.condition(vars)) continue;
-      if (rule.changes && ["push", "merge_request_event"].includes(vars.CI_PIPELINE_SOURCE) && !siteChanged(path)) continue;
+      if (rule.changes && ["push", "merge_request_event"].includes(vars.CI_PIPELINE_SOURCE) && !changedIn(changeDomains[name], path)) continue;
       const defaultFailure = rule.when === "manual" ? false : job.when === "manual";
       return { when: rule.when ?? job.when ?? "on_success", allowFailure: rule.allow_failure ?? job.allow_failure ?? defaultFailure };
     }
     return { when: "never", allowFailure: false };
   };
 }
-function siteChanged(path) {
-  return path !== null && (path.startsWith("site/") || path.startsWith("src/") || path.startsWith("ci/gitlab/") || sitePaths.includes(path));
+// A `dir/**/*` glob matches every path under dir/; any other entry matches exactly one path.
+function changedIn(domain, path) {
+  return path !== null && domain.some((glob) => (glob.endsWith("/**/*") ? path.startsWith(glob.slice(0, -"**/*".length)) : path === glob));
 }
+const siteChanged = (path) => changedIn(sitePaths, path);
 function stageFor(name) {
   if (name === "ci:migration-contract") return "validate";
-  if (automatic.has(name) || name === "light:site-build") return "test";
+  if (automatic.has(name) || Object.hasOwn(changeDomains, name)) return "test";
   if (name.startsWith("heavy:") || name === "security:semgrep-ast") return "heavy";
   return name === "deploy:production" ? "deploy" : "campaign";
 }
@@ -229,14 +235,14 @@ export function validateEffectivePipeline(config, scripts) {
   for (const [name, job] of jobs) {
     const expected = {
       stage: stageFor(name), image: "node:24.19.0-bookworm", tags: lightRunnerJobs.has(name) ? ["owned-light"] : ["owned-linux", "linux", "docker"],
-      interruptible: automatic.has(name) || name === "light:site-build", before_script: setup,
+      interruptible: automatic.has(name) || Object.hasOwn(changeDomains, name), before_script: setup,
       script: scripts.get(name), after_script: [], cache, variables: globalVariables, ...extras[name],
     };
     for (const key of executionKeys) equal(job[key], expected[key], `${name}.${key}`);
     evaluators.set(name, compileRules(job.rules, job, name));
   }
   const workflow = compileRules(config.workflow.rules, {}, "workflow");
-  const pathCases = [null, "site/index.ts", "site/components/button.tsx", "src/index.ts", "src/nested/check.ts", "ci/gitlab/check.mjs", ...sitePaths.filter((path) => !path.includes("*")), "docs/unrelated.md", "site-other/file.ts"];
+  const pathCases = [null, "site/index.ts", "site/components/button.tsx", "src/index.ts", "src/nested/check.ts", "ci/gitlab/check.mjs", ...sitePaths.filter((path) => !path.includes("*")), ...runtimePaths, "src/scan/runtime-version.test.ts", "docs/unrelated.md", "site-other/file.ts"];
   let scenarios = 0;
   for (const defaultBranch of ["main", "trunk"]) for (const source of sources) for (const branch of [defaultBranch, "topic", ""]) {
     for (const protectedRef of atomDomains.CI_COMMIT_REF_PROTECTED) for (const selector of atomDomains.HARVEY_RUN_JOB) for (const deploy of atomDomains.HARVEY_DEPLOY) for (const scheduleKind of atomDomains.HARVEY_SCHEDULE_KIND) for (const path of pathCases) {
@@ -244,8 +250,8 @@ export function validateEffectivePipeline(config, scripts) {
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
       const scheduled = source === "schedule";
-      // Only the reviewed dependency cadence may run from a schedule; every other schedule is inert.
-      const admitted = scheduled ? scheduleKind === "dependencies" : (source === "merge_request_event" || defaultRef || selected);
+      // Only the two reviewed schedule kinds may run; every other schedule is inert.
+      const admitted = scheduled ? ["dependencies", "freshness"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
       const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
@@ -257,12 +263,15 @@ export function validateEffectivePipeline(config, scripts) {
         let expected = "never";
         if (automatic.has(name) && automaticEvent) expected = "on_success";
         if (name === "light:site-build" && automaticEvent && (!["push", "merge_request_event"].includes(source) || siteChanged(path))) expected = "on_success";
+        // Merge requests only, and only those touching the runtime table or its check (#1503 ruling (c)).
+        if (name === "light:runtime-freshness" && source === "merge_request_event" && changedIn(runtimePaths, path)) expected = "on_success";
+        if (name === "schedule:freshness" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
         if (selectors[name] === selector && selected) {
           if (name !== "dependency:renovate" && name !== "macos:arm64-capability-preflight") expected = "on_success";
           if (name === "macos:arm64-capability-preflight" && defaultRef) expected = "on_success";
           if (name === "dependency:renovate" && defaultRef && protectedRef === "true") expected = "on_success";
         }
-        if (name === "dependency:renovate" && scheduled && defaultRef && protectedRef === "true") expected = "on_success";
+        if (name === "dependency:renovate" && scheduled && scheduleKind === "dependencies" && defaultRef && protectedRef === "true") expected = "on_success";
         if (name === "deploy:production" && selected && defaultRef && protectedRef === "true" && deploy === "true") expected = "manual";
         const actual = evaluate(vars, path); outcomes.set(name, actual);
         if (actual.when !== expected || actual.allowFailure) fail(`${name} first-match mismatch: expected blocking ${expected} for ${label}`);

@@ -349,6 +349,61 @@ describe("#1420 — a declared venue must start the way its row says", () => {
   });
 });
 
+// #1510 item 3 — MEASURED 2026-10-22 before the fix: a job whose only rule is schedule-gated read
+// as "on demand" whether or not `workflow:rules` admitted its schedule, so a dead nightly venue
+// passed as a manual one and #1503's admitted schedule:freshness was mislabelled the same way.
+describe("#1510 — a schedule-only job is dead unless the workflow admits its schedule", () => {
+  const WORKFLOW = `workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'\n    - if: '$CI_PIPELINE_SOURCE == "schedule"'\n      when: never\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n`;
+  const scheduledOn = (kind: string) => `  rules:\n    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "${kind}"'\n`;
+  const venue = (rules: string, workflow = WORKFLOW): GateInputs => inputs({ workflows: { [VENUE]: workflow + pipeline(["pnpm validate:x"], rules) } });
+  const daily = { ...cadence, when: "daily pipeline schedule, HARVEY_SCHEDULE_KIND=freshness" } as const;
+  const manual = { ...cadence, when: "on demand only — HARVEY_RUN_JOB=x" } as const;
+
+  it("reads a job admitted only by a schedule the workflow refuses as dead, not on demand", () => {
+    expect(checkScoredGates(venue(scheduledOn("nightly")), gate({ cadence: manual }), [], []).join("\n")).toContain("has rules that admit no pipeline, so it never runs");
+    expect(startsOnDemand(venue(scheduledOn("nightly")).workflows, manual)).toBe(false);
+  });
+
+  it("reads a job admitted by an allowed schedule as scheduled: a schedule row passes, an on-demand row fails", () => {
+    expect(checkScoredGates(venue(scheduledOn("freshness")), gate({ cadence: daily }), [], [])).toEqual([]);
+    expect(checkScoredGates(venue(scheduledOn("freshness")), gate({ cadence: manual }), [], []).join("\n")).toContain("runs only on a pipeline schedule (HARVEY_SCHEDULE_KIND=freshness), but its row says \"on demand only");
+    expect(startsOnDemand(venue(scheduledOn("freshness")).workflows, daily)).toBe(false);
+  });
+
+  it("refuses a schedule row that names a kind the job does not run on", () => {
+    const wrong = { ...daily, when: "daily pipeline schedule, HARVEY_SCHEDULE_KIND=dependencies" };
+    expect(checkScoredGates(venue(scheduledOn("freshness")), gate({ cadence: wrong }), [], []).join("\n")).toContain("runs only on a pipeline schedule (HARVEY_SCHEDULE_KIND=freshness)");
+  });
+
+  it("evaluates workflow rules first-match: a blanket schedule refusal ahead of the kind rule kills the venue", () => {
+    const refusedFirst = `workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "schedule"'\n      when: never\n    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'\n`;
+    expect(checkScoredGates(venue(scheduledOn("freshness"), refusedFirst), gate({ cadence: daily }), [], []).join("\n")).toContain("has rules that admit no pipeline");
+  });
+
+  it("reads a workflow rule it cannot parse as refusing the schedule, never as skipping to an admitting one", () => {
+    const unreadable = `workflow:\n  rules:\n    - if: '$CI_COMMIT_TAG =~ /^v/'\n      when: never\n    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'\n`;
+    expect(checkScoredGates(venue(scheduledOn("freshness"), unreadable), gate({ cadence: daily }), [], []).join("\n")).toContain("has rules that admit no pipeline");
+  });
+
+  it("keeps a job with both a selector and a schedule on demand (dependency:renovate's shape)", () => {
+    const both = `  rules:\n    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "x"'\n${scheduledOn("freshness").split("\n").slice(1).join("\n")}`;
+    expect(startsOnDemand(venue(both).workflows, manual)).toBe(true);
+    expect(checkScoredGates(venue(both), gate({ cadence: manual }), [], [])).toEqual([]);
+  });
+
+  it("reads the real schedule:freshness job as scheduled by HARVEY_SCHEDULE_KIND=freshness", () => {
+    const real = { file: VENUE, job: "schedule:freshness" };
+    expect(startsOnDemand(REAL.workflows, { ...real, when: "daily" })).toBe(false);
+    // The fake gate has no package.json script; only the alarm's start verdict is under test here.
+    expect(checkScoredGates(REAL, [
+      { id: "validate-x", script: "validate:x", measures: "x", cadence: { kind: "none", issue: 1, alarmedBy: { ...real, when: "daily pipeline schedule, HARVEY_SCHEDULE_KIND=freshness" } } },
+    ], [], []).filter((v) => v.includes("schedule:freshness"))).toEqual([]);
+    expect(checkScoredGates(REAL, [
+      { id: "validate-x", script: "validate:x", measures: "x", cadence: { kind: "none", issue: 1, alarmedBy: { ...real, when: "on demand only" } } },
+    ], [], []).join("\n")).toContain("its staleness alarm .gitlab-ci.yml job schedule:freshness runs only on a pipeline schedule (HARVEY_SCHEDULE_KIND=freshness)");
+  });
+});
+
 describe("the verify cadence survives a wrapper, and still catches a removed step (#1429)", () => {
   const SCRIPTS = {
     verify: "verify-guard pnpm verify:steps",

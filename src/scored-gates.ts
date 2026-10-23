@@ -420,15 +420,79 @@ interface JobStart {
   readonly automatic: boolean;
   /** The `HARVEY_RUN_JOB` value a web/API pipeline must carry to start it, when it has one. */
   readonly selector?: string;
-  /** Some rule admits a pipeline at all. False when every rule is `when: never`: a dead venue. */
+  /** A rule that is not schedule-gated admits a pipeline: a person can start it (or it is automatic). */
+  readonly startsWithoutSchedule: boolean;
+  /** HARVEY_SCHEDULE_KIND values ("" for none) of the pipeline schedules that both workflow:rules and the job admit. */
+  readonly schedules: readonly string[];
+  /** Some pipeline starts it. False for all-`never` rules, or schedule-gated rules no admitted schedule reaches: a dead venue. */
   readonly admitted: boolean;
 }
+
+type CiVars = Readonly<Record<string, string>>;
+
+/**
+ * The `rules:if` subset .gitlab-ci.yml uses: `$A == "literal"`, `$A == $B`, `&&`, `||` and
+ * parentheses. An unset variable equals nothing. Undefined for any other shape, which firstMatch
+ * reads as "never": an unreadable start is reported dead, the fail-closed direction.
+ */
+function ruleIf(expression: string, vars: CiVars): boolean | undefined {
+  const tokens = expression.match(/\$\w+|"[^"]*"|==|&&|\|\||[()]|\S+/g) ?? [];
+  let index = 0;
+  let supported = true;
+  const operand = (token: string | undefined): string | undefined => {
+    if (token?.startsWith("$")) return vars[token.slice(1)];
+    if (token?.startsWith('"')) return token.slice(1, -1);
+    supported = false;
+    return undefined;
+  };
+  const primary = (): boolean => {
+    if (tokens[index] === "(") {
+      index += 1;
+      const inner = or();
+      if (tokens[index++] !== ")") supported = false;
+      return inner;
+    }
+    const left = operand(tokens[index++]);
+    if (tokens[index++] !== "==") supported = false;
+    const right = operand(tokens[index++]);
+    return left !== undefined && left === right;
+  };
+  const and = (): boolean => {
+    let value = primary();
+    while (tokens[index] === "&&") { index += 1; value = primary() && value; }
+    return value;
+  };
+  const or = (): boolean => {
+    let value = and();
+    while (tokens[index] === "||") { index += 1; value = and() || value; }
+    return value;
+  };
+  const result = or();
+  return supported && index === tokens.length ? result : undefined;
+}
+
+/** First-match `when` of a rule list for one pipeline; "never" when no rule matches or one is unreadable. */
+function firstMatch(rules: readonly CiRule[], vars: CiVars): string {
+  for (const rule of rules) {
+    const matches = rule.if === undefined ? true : ruleIf(rule.if, vars);
+    if (matches === undefined) return "never";
+    if (matches) return rule.when ?? "on_success";
+  }
+  return "never";
+}
+
+/** A rule that only a pipeline schedule can satisfy: a conjunction that includes `$CI_PIPELINE_SOURCE == "schedule"`. */
+const scheduleOnly = (rule: CiRule): boolean => /\$CI_PIPELINE_SOURCE == "schedule"/.test(rule.if ?? "") && !/\|\|/.test(rule.if ?? "");
 
 /**
  * #1420/#1416 — how the job a cadence names actually starts, derived from its rules rather than
  * taken from the row's hand-written `when`. A job with no rules at all runs in every pipeline the
- * workflow admits, which is automatic. A schedule-only rule reads as on demand: the workflow admits
- * no schedule but the dependency one, so no other schedule starts anything.
+ * workflow admits, which is automatic.
+ *
+ * #1510 — a schedule-gated rule starts the job only if `workflow:rules` admit that schedule too, so
+ * each one is evaluated as a schedule pipeline on the protected default branch (where this project's
+ * schedules run) against both rule lists. One the workflow refuses is dead, not on demand; one it
+ * admits is a scheduled start, reported apart from on-demand ones.
  */
 function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
   const found = jobDefinition(venues, file, job);
@@ -443,15 +507,22 @@ function jobStart(venues: Readonly<Record<string, string>>, file: string, job: s
     });
   };
   const rules = rulesOf(found.definition, new Set([found.definition]));
-  if (rules.length === 0) return { automatic: true, admitted: true };
+  if (rules.length === 0) return { automatic: true, startsWithoutSchedule: true, schedules: [], admitted: true };
   const selector = rules.map((rule) => /\$HARVEY_RUN_JOB == "([^"]+)"/.exec(rule.if ?? "")?.[1]).find((value) => value !== undefined);
   // A rule with no `if` (a bare `changes:` or `when: always`) applies to every pipeline the
   // workflow admits, merge-request and default-branch ones included.
   const automatic = rules.some((rule) => rule.when !== "never" && rule.when !== "manual"
     && (rule.if === undefined || /merge_request_event|\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH/.test(rule.if))
     && !/HARVEY_RUN_JOB|HARVEY_DEPLOY|HARVEY_SCHEDULE_KIND/.test(rule.if ?? ""));
-  const admitted = rules.some((rule) => rule.when !== "never");
-  return selector === undefined ? { automatic, admitted } : { automatic, selector, admitted };
+  const startsWithoutSchedule = rules.some((rule) => rule.when !== "never" && !scheduleOnly(rule));
+  const workflow = (config as Record<string, unknown>).workflow as { rules?: readonly CiRule[] } | undefined;
+  const kinds = new Set(rules.filter((rule) => rule.when !== "never" && scheduleOnly(rule)).map((rule) => /\$HARVEY_SCHEDULE_KIND == "([^"]+)"/.exec(rule.if ?? "")?.[1] ?? ""));
+  const schedules = [...kinds].filter((kind) => {
+    const vars: CiVars = { CI_PIPELINE_SOURCE: "schedule", CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main", CI_COMMIT_REF_PROTECTED: "true", ...(kind ? { HARVEY_SCHEDULE_KIND: kind } : {}) };
+    return (!workflow?.rules || firstMatch(workflow.rules, vars) !== "never") && firstMatch(rules, vars) !== "never";
+  }).sort();
+  const admitted = startsWithoutSchedule || schedules.length > 0;
+  return { automatic, ...(selector === undefined ? {} : { selector }), startsWithoutSchedule, schedules, admitted };
 }
 
 /** A CI venue as a cadence row names it: the job, and the start the row claims for it. */
@@ -476,6 +547,15 @@ export function jobStartProblem(venues: Readonly<Record<string, string>>, venue:
   if (start.automatic && saysOnDemand) {
     return `${venue.file} job ${venue.job} starts automatically on merge-request and default-branch pipelines, but its row says "${venue.when}".`;
   }
+  // #1510: a job only a pipeline schedule starts is neither on demand nor automatic.
+  if (!start.startsWithoutSchedule) {
+    const kinds = start.schedules.map((kind) => (kind ? `HARVEY_SCHEDULE_KIND=${kind}` : "any kind")).join(", ");
+    const namedKind = /HARVEY_SCHEDULE_KIND=([\w-]+)/.exec(venue.when)?.[1];
+    if (saysOnDemand || !/\bschedul/i.test(venue.when) || (namedKind !== undefined && !start.schedules.includes(namedKind))) {
+      return `${venue.file} job ${venue.job} runs only on a pipeline schedule (${kinds}), but its row says "${venue.when}". The row must name the schedule that starts it.`;
+    }
+    return undefined;
+  }
   if (!start.automatic && !saysOnDemand) {
     return `${venue.file} job ${venue.job} runs only on demand${start.selector ? ` (HARVEY_RUN_JOB=${start.selector})` : ""}, but its row says "${venue.when}". A manual job is a venue, not a cadence (#1416): the row must say "on demand".`;
   }
@@ -489,7 +569,7 @@ export function jobStartProblem(venues: Readonly<Record<string, string>>, venue:
 /** Whether a CI venue's job is live but starts only when a person selects it (#1416). */
 export function startsOnDemand(venues: Readonly<Record<string, string>>, venue: JobVenue): boolean {
   const start = jobStart(venues, venue.file, venue.job);
-  return typeof start !== "string" && start.admitted && !start.automatic;
+  return typeof start !== "string" && start.startsWithoutSchedule && !start.automatic;
 }
 
 interface ShellCommand {

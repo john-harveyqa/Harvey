@@ -30,24 +30,11 @@ const ids = (findings: Finding[]): string[] => findings.map((f) => f.id).sort();
 const byId = (findings: Finding[], id: string): Finding | undefined => findings.find((f) => f.id === id);
 const FIXTURES = "targets/calibration/fixtures";
 
-// The staleness gate (#1498). The table is a dated claim about vendor security releases; once it is
-// older than the window it has very likely missed one, and every report it feeds would print a stale
-// "fixed in" version. Re-read the primary sources in src/scan/runtime-version.ts and update the table
-// AND its date — moving the date alone re-asserts facts nobody re-checked.
-//
-// 60 days, MEASURED 2026-10-22: PHP shipped security releases on 2026-09-24 and 2026-10-21
-// (php.net/releases JSON), and Node.js's 2026 security releases were 41-85 days apart (Jan 12,
-// Mar 24, Jun 17, Jul 28, Oct 20/21; nodejs.org/dist index.json `security: true`). A table older
-// than 60 days has very likely missed a PHP release and is at or past the next Node.js window.
-const MAX_AGE_DAYS = 60;
-
-describe("runtime advisory table freshness (#1498)", () => {
-  it(`is no older than ${MAX_AGE_DAYS} days and not future-dated`, () => {
-    const ageDays = (Date.now() - Date.parse(`${RUNTIME_TABLE_AS_OF}T00:00:00Z`)) / 86_400_000;
-    expect(ageDays, `src/scan/runtime-version.ts RUNTIME_TABLE_AS_OF=${RUNTIME_TABLE_AS_OF} is ${Math.floor(ageDays)} days old; re-verify the PHP and Node.js rows against their primary sources and re-date the table`).toBeLessThanOrEqual(MAX_AGE_DAYS);
-    expect(ageDays, "RUNTIME_TABLE_AS_OF is in the future").toBeGreaterThanOrEqual(-1);
-  });
-});
+// The table's staleness gate (#1498) is deliberately NOT here. A date assertion in the light suite
+// failed every merge request once the table aged, related or not; per the operator's ruling on
+// GitLab #1503 (option (c)) it lives in src/scan/runtime-feeds.ts and runs in the daily
+// schedule:freshness job and in light:runtime-freshness, which only merge requests touching the table
+// or its check start. Its window logic is tested with a fixed clock in src/scan/runtime-feeds.test.ts.
 
 // GitLab #1498 acceptance fixtures, committed under targets/calibration so the root dry-run carries
 // them through the whole pipeline. Each test also runs the check on the fixture ROOT alone.

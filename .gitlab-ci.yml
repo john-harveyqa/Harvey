@@ -1,9 +1,11 @@
 workflow:
   rules:
-    # The migration does not install unattended schedules. The one reviewed exception is the
-    # dependency-update cadence (#1382): a schedule carrying HARVEY_SCHEDULE_KIND=dependencies is
-    # admitted and, by every job's own rules, runs only dependency:renovate. Any other schedule is inert.
+    # The migration does not install unattended schedules. Two reviewed kinds are admitted, each
+    # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
+    # dependency:renovate (#1382), and HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
+    # daily advisory-freshness check (#1503). Any other schedule is inert.
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -149,6 +151,26 @@ light:site-build:
         - pnpm-workspace.yaml
         - .gitlab-ci.yml
         - ci/gitlab/**/*
+
+# The runtime advisory table's staleness gate (#1498), moved out of `pnpm verify` by the operator's
+# ruling on #1503 (option (c)): it blocks only a merge request that touches the table or its check.
+# The daily schedule:freshness job runs the same check on main for everything else.
+light:runtime-freshness:
+  extends: .automatic
+  tags:
+    - owned-light
+  stage: test
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      tools/harvey-tsx src/cli/runtime-feed-staleness.ts
+      HARVEY_CI_SCRIPT
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - src/scan/runtime-version.ts
+        - src/scan/runtime-feeds.ts
+        - src/cli/runtime-feed-staleness.ts
 
 policy:disclosure-and-conditional-scans:
   extends: .automatic
@@ -334,6 +356,34 @@ manual:osv-staleness:
       - osv-staleness.log
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "osv-staleness"'
+
+# #1503: the daily advisory-freshness run on main. Every check runs even when an earlier one fails, so
+# one red job shows all the drift; the job exits non-zero if any check did, and GitLab's
+# pipeline-failure email to the schedule owner is the alert (operator ruling 2026-10-22, option A).
+# runtime-feed-staleness also fails once the runtime table is past its 60-day window.
+# Both CLIs are called directly, not through pnpm: pnpm 11 rewrites a script exit 127 to 1, and 127 is
+# their "could not check, not stale" signal (measured 2026-10-22).
+schedule:freshness:
+  extends: .manual-controlled-compute
+  tags:
+    - owned-light
+  stage: campaign
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      status=0
+      tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || status=$?
+      tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || status=$?
+      exit "$status"
+      HARVEY_CI_SCRIPT
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - osv-staleness.log
+      - runtime-feed-staleness.log
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
 
 manual:site-smoke:
   extends: .manual-controlled-compute

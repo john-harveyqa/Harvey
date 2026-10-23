@@ -103,9 +103,9 @@
     {
       "source": ".github/workflows/osv-staleness.yml",
       "status": "partial",
-      "replacementJobs": ["manual:osv-staleness"],
-      "reason": "The real OSV comparison and pipefail-preserved log artifact are available manually. Automatic cadence and failure-to-issue alerting are intentionally absent.",
-      "falsifier": "A controlled manual job reaches OSV, a planted mismatch fails through tee, and a separately authorized GitLab alert adapter creates exactly one tracking issue."
+      "replacementJobs": ["manual:osv-staleness", "schedule:freshness"],
+      "reason": "The real OSV comparison runs on demand (manual:osv-staleness) and in schedule:freshness, which a pipeline schedule carrying HARVEY_SCHEDULE_KIND=freshness on the default branch runs daily together with the runtime-feed check (#1503). Its alert is GitLab's pipeline-failure email to the schedule owner (operator ruling 2026-10-22, option A); no failure-to-issue adapter exists, because that ruling declined the project access token one would need (MEASURED 2026-10-22: creating a project access token failed 400 Access token limit reached, because the Ultimate trial allows one and revoked token 28306036 still holds the slot; the trial ends 2026-11-10 and GitLab.com Free offers no project access tokens). Partial because the schedule itself is an operator-created project setting, not installed by this repository.",
+      "falsifier": "`glab api projects/:id/pipeline_schedules` lists an active default-branch schedule carrying HARVEY_SCHEDULE_KIND=freshness whose last pipeline ran schedule:freshness, and a planted curated-claim mismatch turns that job red."
     },
     {
       "source": ".github/workflows/owasp-ack-watch.yml",
@@ -162,6 +162,16 @@
       "job": "deploy:production",
       "purpose": "Fail-closed protected manual deployment seam; no deployment existed in the source workflow set.",
       "activation": "Protect the production environment and harvey-production runner, then configure HARVEY_DEPLOY_COMMAND as a protected production-scoped variable."
+    },
+    {
+      "job": "schedule:freshness",
+      "purpose": "Daily advisory freshness on the default branch (#1503): the curated OSV claims (tools/harvey-tsx src/cli/osv-staleness.ts) and the runtime advisory table against the Node.js and PHP release feeds plus its 60-day window (tools/harvey-tsx src/cli/runtime-feed-staleness.ts). No source workflow checked the runtime table; it was added with #1498.",
+      "activation": "Create a daily pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=freshness, owned by the account that should receive GitLab's pipeline-failure email."
+    },
+    {
+      "job": "light:runtime-freshness",
+      "purpose": "Merge-request-only runtime table gate (#1503 ruling (c)): runs tools/harvey-tsx src/cli/runtime-feed-staleness.ts only when a merge request changes src/scan/runtime-version.ts, src/scan/runtime-feeds.ts or src/cli/runtime-feed-staleness.ts, so the table's age never blocks an unrelated merge request.",
+      "activation": "None; it starts on any qualifying merge-request pipeline."
     }
   ],
   "providerControls": [

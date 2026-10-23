@@ -42,6 +42,14 @@ const exactScripts = new Map([
   ]],
   ["manual:semantic-freshness", ["pnpm validate:semantic-freshness", "ci/gitlab/semantic-freshness-negative-control.sh"]],
   ["manual:osv-staleness", ["set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log"]],
+  ["light:runtime-freshness", ["tools/harvey-tsx src/cli/runtime-feed-staleness.ts"]],
+  // Every check runs even after an earlier one fails; the job exits with the last failing status.
+  ["schedule:freshness", [
+    "status=0",
+    "tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || status=$?",
+    "tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || status=$?",
+    'exit "$status"',
+  ]],
   ["manual:site-smoke", ["pnpm site-smoke"]],
   ["manual:supervised-declines-selftest", ["tools/harvey-tsx src/cli/validate-supervised-declines.ts --selftest"]],
   ["security:semgrep-ast", ["source ci/gitlab/install-mechanical-binaries.sh", "semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools"]],
@@ -60,6 +68,18 @@ for (const [name, commands] of exactScripts) {
 }
 
 function fail(message) { throw new Error(message); }
+// CLIs whose exit 127 means "could not check, not stale". pnpm 11 rewrites a script's exit 127 to 1
+// (measured 2026-10-22), so the signal survives only when the job calls the CLI directly.
+const signalling127 = ["runtime-feed-staleness", "osv-staleness"];
+const freshnessJobs = ["light:runtime-freshness", "schedule:freshness"];
+function checkNo127ThroughPnpm(config) {
+  for (const job of freshnessJobs) {
+    const text = JSON.stringify(config[job]?.script ?? []);
+    for (const cli of signalling127) {
+      if (new RegExp(`pnpm\\s+(?:run\\s+)?${cli}\\b|pnpm\\s+exec\\s+tsx\\s+src/cli/${cli}\\.ts`).test(text)) fail(`${job} invokes ${cli} through pnpm, which rewrites its exit 127 to 1; call tools/harvey-tsx src/cli/${cli}.ts directly`);
+    }
+  }
+}
 const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
 function validate(config, map, sourceWorkflows) {
   if (map.source.commit !== frozenCommit) fail("migration map is not bound to the frozen source commit");
@@ -80,8 +100,10 @@ function validate(config, map, sourceWorkflows) {
     if (!config[control.replacementJobs[0]]) fail(`provider control names missing job: ${control.source}`);
   }
 
+  checkNo127ThroughPnpm(config);
   const expectedWorkflowRules = [
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"' },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
     { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' }, { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' }, { when: "never" },
   ];
@@ -108,6 +130,11 @@ function functionalControls() {
 set -euo pipefail
 case "$*" in
   "exec tsx src/cli/heavy-shard.ts --shard "*" --of 3") printf 'src/fake-heavy.test.ts\\n' ;;
+  "osv-staleness"|"runtime-feed-staleness")
+    # Real pnpm 11 rewrites a script's exit 127 to 1; model it so a job that calls a 127-signalling CLI through pnpm cannot pass.
+    code="\${FAKE_OSV_EXIT:-0}"; [ "$*" = "runtime-feed-staleness" ] && code="\${FAKE_RUNTIME_EXIT:-0}"
+    [ "$code" = 127 ] && code=1
+    exit "$code" ;;
   "validate:calibration") gate=calibration-gate ;;
   "validate:source-recall") gate=source-recall-gate ;;
   "exec tsx src/cli/pentest.ts --mode=coverage --repo targets/vuln-seam-app --tested app:root") gate=m2-coverage-gate ;;
@@ -140,6 +167,31 @@ fi
     if (run("ci/gitlab/run-scored-source-gates.sh", [], { ...baseEnv, CI_PROJECT_DIR: scored, FAKE_TEST_COUNT: "3" }).status !== 0) fail("scored-source helper did not reach every liveness consumer");
     const missing = join(root, "missing"); mkdirSync(missing);
     if (run("ci/gitlab/run-scored-source-gates.sh", [], { ...baseEnv, CI_PROJECT_DIR: missing, FAKE_SKIP_GATE: "source-recall-gate" }).status === 0) fail("scored-source helper accepted a missing liveness receipt");
+    // #1503: the scheduled freshness body runs every check, keeps both logs, and fails if any fails.
+    const freshness = /<<'HARVEY_CI_SCRIPT'\n([\s\S]*?)\nHARVEY_CI_SCRIPT/.exec(exactScripts.get("schedule:freshness")[0])[1];
+    const freshnessProject = (name) => {
+      const project = join(root, name); mkdirSync(join(project, "tools"), { recursive: true });
+      const launcher = join(project, "tools/harvey-tsx");
+      // The direct launcher passes the CLI's own exit status through, as the real one execs tsx.
+      writeFileSync(launcher, `#!/usr/bin/env bash
+case "$1" in
+  src/cli/osv-staleness.ts) exit "\${FAKE_OSV_EXIT:-0}" ;;
+  src/cli/runtime-feed-staleness.ts) exit "\${FAKE_RUNTIME_EXIT:-0}" ;;
+  *) printf 'unexpected fake launcher invocation: %s\\n' "$*" >&2; exit 97 ;;
+esac
+`); chmodSync(launcher, 0o755);
+      return project;
+    };
+    const runFreshness = (body, project, osv, runtime) => spawnSync("bash", ["-euo", "pipefail", "-c", body], { cwd: project, env: { ...process.env, ...baseEnv, FAKE_OSV_EXIT: osv, FAKE_RUNTIME_EXIT: runtime }, encoding: "utf8" });
+    for (const [osv, runtime, expected] of [["0", "0", 0], ["1", "0", 1], ["0", "127", 127], ["127", "0", 127]]) {
+      const project = freshnessProject(`freshness-${osv}-${runtime}`);
+      const result = runFreshness(freshness, project, osv, runtime);
+      if (result.status !== expected || !existsSync(join(project, "osv-staleness.log")) || !existsSync(join(project, "runtime-feed-staleness.log"))) fail(`freshness job body exited ${result.status} (expected ${expected}) for osv=${osv} runtime=${runtime}, or dropped a log`);
+    }
+    // Seam control: the same body routed through pnpm must lose the 127 (real pnpm 11 rewrites it to 1), proving the fake models it.
+    const viaPnpm = freshness.replaceAll("tools/harvey-tsx src/cli/", "pnpm ").replaceAll(".ts 2>&1", " 2>&1");
+    const rewritten = runFreshness(viaPnpm, freshnessProject("freshness-via-pnpm"), "0", "127");
+    if (rewritten.status !== 1) fail(`fake pnpm does not model pnpm's exit 127 -> 1 rewrite (status ${rewritten.status}); the freshness 127 seam is unguarded`);
     const marker = join(root, "provider-reached");
     const deployEnv = { CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main", CI_COMMIT_REF_PROTECTED: "true", CI_COMMIT_SHA: "0".repeat(40), HARVEY_DEPLOY_COMMAND: `printf reached > '${marker}'` };
     if (run("ci/gitlab/deploy-production.sh", [], deployEnv).status === 0 || existsSync(marker)) fail("deployment reached the provider command with a mismatched checkout SHA");
@@ -178,6 +230,13 @@ expectRejected("any schedule admitted", config, map, sourceWorkflows, (c) => { c
 expectRejected("scheduled pipeline runs the required gates", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.shift(); });
 expectRejected("scheduled Renovate leaves the protected default branch", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'; });
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
+// #1503: the daily freshness schedule and the merge-request-only runtime table gate.
+expectRejected("freshness job runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("freshness job stops at its first failing check", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replaceAll(" || status=$?", "")]; });
+expectRejected("runtime table gate calls its 127-signalling CLI through pnpm", config, map, sourceWorkflows, (c) => { c["light:runtime-freshness"].script = [c["light:runtime-freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; });
+expectRejected("freshness job calls osv-staleness through pnpm", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm osv-staleness")]; });
+expectRejected("runtime table gate blocks every merge request", config, map, sourceWorkflows, (c) => { delete c["light:runtime-freshness"].rules[0].changes; });
+expectRejected("scheduled Renovate runs on the freshness schedule", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule"'; });
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 16 configuration and 8 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 22 configuration and 10 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);

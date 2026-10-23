@@ -34,7 +34,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /16 configuration and 8 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /22 configuration and 10 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
 });
 
@@ -122,6 +122,22 @@ mutation("default inheritance omitted", (c) => { c["light:verify"].inherit = { d
 mutation("circular inheritance", (c) => { c[".automatic"].extends = ".loop"; c[".loop"] = { extends: ".automatic" }; }, /invalid extends chain/);
 mutation("unknown inheritance target", (c) => { c["light:verify"].extends = ".missing"; }, /unknown extends target/);
 mutation("outside-rules manual deployment implicitly allows failure", (c) => { c["deploy:production"].when = "manual"; delete c["deploy:production"].rules[0].when; delete c["deploy:production"].rules[0].allow_failure; }, /deploy:production first-match/);
+// #1503: the daily freshness schedule and the merge-request-only runtime table gate (ruling (c)).
+mutation("any schedule admitted alongside freshness", (c) => { c.workflow.rules[1].if = '$CI_PIPELINE_SOURCE == "schedule"'; }, /workflow rules must exactly preserve/);
+mutation("freshness job runs on merge requests", (c) => { c["schedule:freshness"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /schedule:freshness first-match/);
+mutation("freshness job leaves the default branch", (c) => { c["schedule:freshness"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'; }, /schedule:freshness first-match/);
+mutation("freshness job drops the runtime feed check", (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace(/^tools\/harvey-tsx src\/cli\/runtime-feed-staleness\.ts.*\n/m, "")]; }, /schedule:freshness.script/);
+mutation("runtime table gate calls its 127-signalling CLI through pnpm", (c) => { c["light:runtime-freshness"].script = [c["light:runtime-freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; }, /light:runtime-freshness invokes runtime-feed-staleness through pnpm/);
+mutation("freshness job calls runtime-feed-staleness through pnpm", (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; }, /schedule:freshness invokes runtime-feed-staleness through pnpm/);
+mutation("freshness job calls osv-staleness through pnpm", (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm osv-staleness")]; }, /schedule:freshness invokes osv-staleness through pnpm/);
+mutation("freshness job calls a 127 CLI through pnpm exec tsx", (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm exec tsx src/cli/osv-staleness.ts")]; }, /schedule:freshness invokes osv-staleness through pnpm/);
+mutation("freshness job allowed to fail", (c) => { c["schedule:freshness"].allow_failure = true; }, /schedule:freshness must block every failure/);
+mutation("freshness logs not retained", (c) => { c["schedule:freshness"].artifacts.paths.pop(); }, /schedule:freshness.artifacts/);
+mutation("runtime table gate loses its table path", (c) => { c["light:runtime-freshness"].rules[0].changes.shift(); }, /light:runtime-freshness change domains/);
+mutation("runtime table gate runs on default-branch pushes", (c) => { c["light:runtime-freshness"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); }, /light:runtime-freshness first-match/);
+mutation("runtime table gate allowed to fail", (c) => { c["light:runtime-freshness"].rules[0].allow_failure = true; }, /rule must block every failure/);
+mutation("site build claims the runtime path domain", (c) => { c["light:site-build"].rules[1].changes = [...c["light:runtime-freshness"].rules[0].changes]; }, /light:site-build change domains/);
+
 mutation("Renovate loses the scoped maintenance environment", (c) => { delete c["dependency:renovate"].environment; }, /dependency:renovate.environment/);
 mutation("Renovate becomes a deployment action", (c) => { c["dependency:renovate"].environment.action = "start"; }, /dependency:renovate.environment/);
 
