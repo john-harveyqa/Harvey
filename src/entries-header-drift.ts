@@ -563,7 +563,7 @@ const RESIDUAL_BASELINE: Readonly<Record<string, number>> = {
   "m9-authz.entries.ts": 4,
   "m9-checks.entries.ts": 1,
   "owasp-multitenant.entries.ts": 6,
-  "owasp-react.entries.ts": 4,
+  "owasp-react.entries.ts": 1,
   "secrets.entries.ts": 2,
 };
 

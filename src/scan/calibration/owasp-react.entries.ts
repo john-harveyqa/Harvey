@@ -1,92 +1,136 @@
-// OWASP React Security Cheat Sheet as an INDEPENDENT coverage corpus (#1192). Third of three;
-// the rationale for scoring against a checklist we did not author is in owasp-multitenant.entries.ts
-// and is not repeated here.
+// OWASP React Security Cheat Sheet as an INDEPENDENT coverage corpus (GitLab #1192's GitHub-era number;
+// reconciled against the merged sheet in GitLab #707). Third of three; the rationale for scoring
+// against a checklist we did not author is in owasp-multitenant.entries.ts and is not repeated here.
 //
 // PINNED SOURCE: cheatsheets_draft/React_Security_Cheat_Sheet.md at commit
-// 4332c39c799d5d0ac835082ebf88c4a0a2e31cb3 — the head of OWASP/CheatSheetSeries PR #2196 as it stood
-// on 2026-07-27. That upstream PR MERGED on 2026-10-01 (merge commit 0c4931d2d305a6eeb872c063ebddd55a02f8975b,
-// still under cheatsheets_draft/); this pin has NOT yet been reconciled against the merged sheet.
+// 0c4931d2d305a6eeb872c063ebddd55a02f8975b — the merge commit of OWASP/CheatSheetSeries PR #2196,
+// merged into master 2026-10-01T01:13:24Z. The file at that commit is byte-identical to the PR's
+// final head (ba4811b978d2c1fa01ac031b9b5065495b9582e9), MEASURED 2026-10-22 with `cmp`, and it is
+// still under cheatsheets_draft/ (the cheatsheets/ path returns 404 on master). Reproduce with:
+//   curl -sf https://raw.githubusercontent.com/OWASP/CheatSheetSeries/0c4931d2d305a6eeb872c063ebddd55a02f8975b/cheatsheets_draft/React_Security_Cheat_Sheet.md
+// The commit is on master itself, so the pin does not depend on a fork. master has since appended a
+// six-line References list to the same file; that postdates the pin and changes no recommendation.
+// Do NOT re-point this at the branch; re-pin deliberately.
 //
-// THE PIN IS REPRODUCIBLE, which is the condition #1192 set for building this at all. The commit is
-// on a fork branch (anuragnedunuri/CheatSheetSeries), but GitHub keeps a PR's head commit reachable
-// from the BASE repository, so the pinned revision resolves against OWASP/CheatSheetSeries itself
-// and survives the fork being deleted or the branch being force-pushed:
-//   curl -sf https://api.github.com/repos/OWASP/CheatSheetSeries/commits/4332c39c799d5d0ac835082ebf88c4a0a2e31cb3
-// Verified reachable 2026-07-27. Do NOT re-point this at the branch; re-pin deliberately.
+// THE PREVIOUS PIN, kept so the diff is reproducible: 4332c39c799d5d0ac835082ebf88c4a0a2e31cb3, the
+// head of PR #2196 as it stood on 2026-07-27 (350 lines). It resolves against OWASP/CheatSheetSeries
+// itself because GitHub keeps a PR's head commit reachable from the base repository. Every entry
+// below was written against that revision; the merged sheet is 166 lines.
 //
-// CONTENT WILL CHANGE BEFORE MERGE, and some of it will be cut. Maintainer review on #2196 asks for
-// significant reduction and for the sheet to be "more React focused". Two consequences #1192 told us
-// to accept up front: entries below may be built against paragraphs that never ship (which is fine —
-// a real defect we miss is a real gap regardless of whether OWASP keeps the paragraph describing it),
-// and the pinned revision must be reconciled against the merged sheet afterwards. That reconciliation
-// is tracked in GitLab #707 (GitHub #1241), not left implicit.
+// WHAT MOVED between the two revisions (MEASURED 2026-10-22, `diff` of the two files and a
+// heading-by-heading read of both):
+//   CUT: "Sanitize User Input Used in HTTP Response Headers"; "Do Not Rely on Middleware as the Sole
+//     Authorization Boundary"; the "Dependency and Supply Chain Security" section as a section (its
+//     topic survives only as links, see RE-HOMED); the confirmation prompt before an external URL;
+//     the Backend-for-Frontend paragraph; the Shadow DOM caveat; the advice to hold sensitive
+//     values in state only briefly (its Fiber-tree rationale survives reworded, see REWORDED); every
+//     code block except the ones kept in the URL, spread and boundary subsections.
+//   RE-HOMED: supply chain. The merged sheet has no supply-chain prose; the topic is now three
+//     bullets under "Related Cheat Sheets" (NPM Security, Vulnerable Dependency Management and
+//     Node.js Security), so nothing in the sheet itself asks for a dependency check any more.
+//   REWORDED, not cut: "Store Authentication Tokens in HttpOnly Cookies" no longer names
+//     localStorage or sessionStorage or shows a storage example; it says a server-side layer must
+//     set the HttpOnly session cookie (a React client does not) and defers token storage to OWASP's Session Management and CSRF sheets. The
+//     Fiber-tree idea (session-recording tools and extensions read React's internals) is now the
+//     intro of "Sensitive Data Exposure": component internals reachable through DOM node properties,
+//     so omitting a value from rendered HTML does not make it private from scripts in the page.
+//   MERGED: "Do Not Rely on UI-Only Route Protection" and "Do Not Enforce Authorization Through UI
+//     Role Checks" are now ONE paragraph in "Authentication and Authorization".
+//   MOVED OUT: the server-only package and the NEXT_PUBLIC_ prefix now point at OWASP's Next.js
+//     Security Cheat Sheet, which exists upstream (cheatsheets/Nextjs_Security_Cheat_Sheet.md on
+//     master, HTTP 200) and has taken the middleware item ("Do not rely on Proxy or middleware alone").
+//   RENAMED: Spread Operator -> Spread Syntax; httpOnly -> HttpOnly; SSR Security -> Server-Side
+//     Rendering Security; Server Actions -> Server Functions. Older row notes quote the heading as it
+//     stood when they were written; this list is the map from that wording to the merged one.
+//   REVERSED: the sanitizer subsection said DOMPurify does not run in Node and to use sanitize-html;
+//     the merged text says to use DOMPurify with a supported DOM implementation such as jsdom.
+//   NEW OR SUBSTANTIVELY EXTENDED: DOMPurify's SANITIZE_NAMED_PROPS option for DOM Clobbering; React
+//     19's URL sanitizer and an origin allow-list for props that load or submit to a resource
+//     (script src, iframe src, object data, form action); explicit destructuring as the first-choice
+//     prop-spread remedy and a warning against `type` in input allow-lists; router location state
+//     as a place a secret persists; Vite envPrefix and define; "validating a path segment alone does
+//     not prevent SSRF"; and JSON State Serialization, which was a dangling cross-reference in the
+//     pinned file and is a real recommendation now (serialize-javascript with HTML escaping).
 //
-// THE ALARM ON THAT RECONCILIATION FIRED LATE, AND WHY. The reconciliation (GitLab #707, recorded
-// above by its GitHub number #1241) was guarded by a recorded reason asserting PR #2196 was still
-// open, so that `pnpm validate-reasons --revalidate` would go red the day it merged. Its falsifier
-// read the PR through `gh api`, which has answered HTTP 403 since the GitHub account was suspended,
-// so it exited 127 (UNVERIFIABLE) instead of 0 (STALE) for every run after the merge (GitLab #1421).
-// Ported 2026-10-21 to an unauthenticated read of the same public API, it exited 0: the blocker is
-// gone, so the reason is retired rather than left asserting a false one, and #707 is workable now.
-// MEASURED 2026-10-21: `curl -fsS https://api.github.com/repos/OWASP/CheatSheetSeries/pulls/2196`
-// returns `"merged": true, "merged_at": "2026-10-01T01:13:24Z"`.
+// WHAT HAPPENED TO THE ENTRIES BUILT ON THAT CONTENT. Each is keep-with-reason, never silent; the
+// reason is in the entry's `note`:
+//   The three subsections the merge cut (response headers, middleware, supply chain) have no row in
+//   THIS file. Their rows live in b12 (CRLF header injection), b15 (middleware) and b2/b10 (deps),
+//   and their notes do not cite the React sheet (`git grep` over src/scan/calibration, 2026-10-22), so
+//   they stand on their own: the defect is real whether or not OWASP keeps the paragraph describing it.
+//   P-OWASP-REACT-SSR-SANITIZER: KEPT. The reversal changes the remedy, not the defect. A bare
+//     DOMPurify call in a server-rendered module with no DOM behind it is still the defect; the
+//     jsdom recipe the merged sheet now recommends was already a silent boundary of the detector
+//     and is pinned by N-OWASP-REACT-SSR-DOMPURIFY-JSDOM.
+//   P-OWASP-REACT-RSC-SSRF and its validated twin: KEPT. The merged sheet dropped the regex-on-the-id
+//     example the twin was modelled on and warns that path validation alone is not enough when the
+//     destination varies. A fixed host with a validated path stays sound; the varying-host shape is
+//     P-OWASP-REACT-RSC-SSRF-VARYING-HOST.
+//   N-OWASP-REACT-PROP-ALLOWLIST: KEPT. Its allow-list names `type`, which the merged sheet now
+//     calls out for native inputs; the spread lands on a custom component, so the row stands, and the
+//     native-input form is P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE.
+//   P-OWASP-REACT-PROP-OVERSHARE, -SPREAD and the boundary rows: KEPT, wording only. The merged sheet
+//     keeps the subsection and moves the Fiber-tree sentence into the section intro, reworded (see
+//     REWORDED), so the notes no longer lean on the old sentence.
 //
-// The retired falsifier's design is kept, because it is why the dead lookup failed loud instead of
-// passing silently:
-// The falsifier is written so a BROKEN LOOKUP cannot masquerade as "still blocked". `gh api` exits
-// non-zero on an auth failure, a network failure or a missing binary, and under the contract a
-// non-zero exit means the blocker holds — so the command traps that case and exits 127, which the
-// gate reports as UNVERIFIABLE and fails on. A daily run that could not read upstream therefore goes
-// red rather than green. That trap held. What was missing was a venue: the scheduled revalidation
-// job did not survive the move to GitLab (GitLab #1229), so the red result reached nobody.
+// THE ALARM ON THIS RECONCILIATION FIRED LATE, AND WHY. The reconciliation was guarded by a recorded
+// reason asserting PR #2196 was still open, with a falsifier that read the PR through `gh api`. That
+// call has answered HTTP 403 since the GitHub account was suspended, so after the merge it exited
+// 127 (UNVERIFIABLE) instead of 0 (STALE) on every run (GitLab #1421). It was ported to an
+// unauthenticated read of the same public API and exited 0, so the reason was retired. This
+// reconciliation is that work. The falsifier's one lasting design point: a failed lookup must exit
+// 127, not a bare non-zero, or a dead lookup reads as the blocker still holding.
 //
-// HOW THE BUCKETS WERE ASSIGNED — MEASURED, NOT INSPECTED (2026-07-27,
-// `pnpm exec tsx src/cli/quick-scan.ts --dir targets/calibration --findings-out …`, 493 findings):
-// every fixture was planted first and the scanner run second.
+// HOW THE BUCKETS WERE ASSIGNED — MEASURED, NOT INSPECTED (first pass 2026-07-27, second pass
+// 2026-10-22, both with a live Semgrep run over targets/calibration): every fixture was planted
+// first and the scanner run second.
 //
-// A MEASUREMENT TRAP THIS CORPUS FELL INTO FIRST, recorded because it silently manufactures gaps.
-// The scan reads a GIT-TRACKED SCRATCH COPY of the target, not the working tree. An unstaged fixture
-// is therefore invisible to the scanner and reports ZERO findings — indistinguishable, in the output,
-// from a fixture that was scanned and missed. The first run here recorded six gaps that way. That is
-// why scope-control-innerhtml.tsx exists and is scored as a POSITIVE below: it plants a class Harvey
-// is already known to catch, in this same directory, so a run in which the six gaps are real is
-// distinguishable from a run in which the directory was never read. Without it the six "measured
-// gaps" would be an unfalsifiable claim. `git add` the fixtures before believing a zero.
+// TWO MEASUREMENT TRAPS THIS CORPUS FELL INTO, recorded because each silently manufactures a result.
+// First, the scan reads a GIT-TRACKED SCRATCH COPY of the target, not the working tree. An unstaged
+// fixture is therefore invisible to the scanner and reports ZERO findings — indistinguishable, in the
+// output, from a fixture that was scanned and missed. The first run here recorded six gaps that way.
+// That is why scope-control-innerhtml.tsx exists and is scored as a POSITIVE below: it plants a class
+// Harvey is already known to catch, in this same directory, so a run in which the gaps are real is
+// distinguishable from a run in which the directory was never read. `git add` the fixtures before
+// believing a zero.
+// Second, a scan run on a loaded host can lose its whole Semgrep layer (the SEM-00 row, GitLab
+// #1394) and still exit 0: the second pass here first returned 394 findings and not one
+// Semgrep rule on any fixture, and the same fixtures returned 879 once Semgrep ran. Every zero on a
+// fixture reached by a Semgrep rule is unproven until SEM-00 is absent from the run.
 //
 // ALREADY COVERED — accounted for, deliberately NOT re-planted (duplicating them would inflate an
 // apparent coverage number without testing anything). Cross-referenced rather than copied:
 //   "Avoid Unsafe HTML Injection with dangerouslySetInnerHTML" -> b4-xss (P-XSS-STORED-DSIH,
-//     P-DSIH-PROP, and P-XSS-LOCAL-SANITIZE for the no-op-sanitizer bypass).
+//     P-DSIH-PROP, and P-XSS-LOCAL-SANITIZE for the no-op-sanitizer bypass). The merged sheet's own
+//     example, with SANITIZE_NAMED_PROPS, is N-OWASP-REACT-DSIH-NAMED-PROPS below.
 //   "Validate URLs Before Rendering" (the javascript: scheme JSX escaping does not cover)
-//     -> b4-xss (P-XSS-HREF-JS, P-XSS-SETATTR, P-XSS-DANGEROUS-URL).
+//     -> b4-xss (P-XSS-HREF-JS, P-XSS-SETATTR, P-XSS-DANGEROUS-URL). React 19 now neutralizes
+//     `javascript:` in several URL props; the defect stays real on earlier majors, so the rows stay.
+//     The merged sheet's own safe example is N-OWASP-REACT-URL-SAFE-HREF below.
 //   "Avoid Direct DOM Manipulation" (.innerHTML/.insertAdjacentHTML on a ref) -> b4-xss
 //     (P-DOM-XSS-INNERHTML) — and re-proved in this directory by the scope control below.
 //   "Avoid Dynamic Code Execution" (eval/new Function) -> b3-injection.
-//   "Store Authentication Tokens in httpOnly Cookies" -> b12 (P-TOKEN-IN-WEBSTORAGE).
-//   "Do Not Expose Secrets Through Environment Variables" (VITE_/NEXT_PUBLIC_ prefixes) -> base
+//   "Store Authentication Tokens in HttpOnly Cookies" -> b12 (P-TOKEN-IN-WEBSTORAGE).
+//   "Do Not Expose Secrets Through Environment Variables" (VITE_ prefix) -> base
 //     (P-NEXTPUBLIC-SECRET) + b13-supa (P-VITE-SERVICE-ROLE-CLIENT, with N-VITE-ANON-CLIENT proving
-//     an intentionally-public key is not flagged).
-//   "Do Not Rely on UI-Only Route Protection" / "Do Not Enforce Authorization Through UI Role Checks"
-//     -> b15 (P-CLIENT-RENDER-AUTHZ) + b14 (P-CLIENT-AUTHZ-STORAGE).
-//   "Sanitize User Input Used in HTTP Response Headers" (response splitting) -> b12
-//     (P-CRLF-HEADER-INJ, P-CRLF-MULTIHOP).
-//   "Authorize Inside Server Actions" -> b7 (P-SERVER-ACTION-NOAUTH) + m9-checks (Server Action
+//     an intentionally-public key is not flagged). The envPrefix/define facet is its own row below.
+//   The Authentication and Authorization paragraph (client route guards, hidden buttons and role
+//     checks are not authorization) -> b15 (P-CLIENT-RENDER-AUTHZ) + b14 (P-CLIENT-AUTHZ-STORAGE).
+//   "Authorize Inside Server Functions" -> b7 (P-SERVER-ACTION-NOAUTH) + m9-checks (Server Action
 //     missing authorization) + m9-authz (the client-supplied owner id / IDOR half).
-//   "Do Not Rely on Middleware as the Sole Authorization Boundary" -> b15 (P-MW-SOLE-AUTHZ,
-//     P-MW-MATCHER-EXCLUDES-API).
-//   "Dependency and Supply Chain Security" -> b2-deps + b10-deps.
-// TWELVE of the sheet's nineteen recommendations land here. That is the good-news half of this
-// measurement and it is why the gap list below is six rows rather than nineteen.
+//   "Other Considerations": the Content Security Policy item -> b5-headers (P-NO-CSP,
+//     P-CSP-UNSAFE-INLINE, with N-CSP-PRESENT as the negative).
+// NINE of the merged sheet's sixteen items land here. The three the merge cut keep their rows in
+// b12, b15 and b2/b10 as described above.
 //
-// WHAT THE SIX GAPS BECAME (2026-07-27, #1237/#1238/#1239/#1240 — one sweep, four issues; then
-// #1252 on 2026-07-31). ALL SIX now have a detector and are scored as ordinary positives, and this
-// corpus has no open measured gap left. The sixth is the one worth reading twice: PROP-OVERSHARE was
-// RECORDED rather than filed, with the reason that scoring it "needs per-app knowledge of which
-// fields are sensitive". That reason survived four days and one whole sweep unchallenged, and it was
-// half a claim wearing a whole one — the naming half is a heuristic (hence review tier), but the
-// "was the whole object passed" half is pure syntax, and pairing them is what makes the rule
-// shippable. The other five are worth reading as a group, because only ONE was the thing the corpus
-// appeared to say it was:
+// WHAT THE SIX GAPS BECAME (2026-07-27, GitLab #1237-#1240 in their GitHub-era numbering; then #1252
+// on 2026-07-31). All six have a detector and are scored as ordinary positives. The sixth is the one
+// worth reading twice: PROP-OVERSHARE was RECORDED rather than filed, with the reason that scoring it
+// "needs per-app knowledge of which fields are sensitive". That reason survived four days and one whole
+// sweep unchallenged, and it was half a claim wearing a whole one — the naming half is a heuristic
+// (hence review tier), but the "was the whole object passed" half is pure syntax, and pairing them is
+// what makes the rule shippable. The other five are worth reading as a group, because only ONE was the
+// thing the corpus appeared to say it was:
 //   SSR-SANITIZER  — a genuine new class. Silent BECAUSE of a correct suppression: every
 //                    dangerouslySetInnerHTML rule excludes an import-bound sanitize() wrap, so
 //                    DOMPurify in a Server Component read as protection. New AST pass (#1239).
@@ -103,34 +147,57 @@
 // written would have exposed them — "we detect SSRF" was true and missed the RSC page. That is the
 // argument for a third-party answer key stated as a result rather than as a hope.
 //
-// THE ARITHMETIC, so nothing hides in it. The pinned sheet has 19 actionable items (18 `###`
-// subsections plus the Dependency and Supply Chain section). 12 are covered above, 6 were the
-// measured gaps below — all six now closed, the last by #1252 — and 1, JSON State Serialization, is
-// out-of-universe: 12 + 6 + 1 = 19, and every item is in exactly one bucket. The out-of-universe list below carries SEVEN entries rather
-// than one because six of them are sub-recommendations inside a covered or gapped subsection, not
-// items of their own; they are listed so a reader can see they were considered and why they are not
-// scoreable, but they do not add to the 19.
+// THE SECOND PASS (2026-10-22) FOUND THE SAME SHAPE AGAIN, which is why it is recorded here. Seven
+// candidate plants were made for what the merged sheet added. ONE was already caught — the varying-
+// host SSRF, because the validator-guard sanitizer clears a checked id and not the unchecked host —
+// and it is an ordinary positive. The other six are open measured-gap rows, each tracked in the issue
+// its note names. Four are FACETS of items the sheet already had and Harvey already scored: the
+// origin allow-list for resource-loading props (GitLab #1514), router location state (#1515), Vite's
+// envPrefix and define (#1516), and `type` in an input allow-list (#1517). Two are one whole class,
+// JSON State Serialization, in two spellings (#1513). Five more plants are the merged sheet's own safe
+// forms, scored as negatives; each is silent at high tier.
+//
+// ONE FALSE POSITIVE THE SECOND PASS FOUND AND DID NOT COMMIT A ROW FOR. The merged sheet's
+// recommended jsdom recipe, written with the instance named `purify` instead of `DOMPurify`, draws a
+// high-tier harvey-dangerously-set-inner-html finding (and the review-tier -prop rule beside it)
+// because the sanitizer exclusions match the literal identifier `DOMPurify` and an import-bound
+// `sanitize`, not an instance made by createDOMPurify. MEASURED 2026-10-22 against a locally defined
+// pass-through `fakePurify.sanitize` at the same position, which must keep firing: both spellings
+// drew the identical pair, so the rule does not distinguish the recipe from the fake. The committed row
+// uses the documented spelling, which is silent, and the alias form is tracked in GitLab #1518; a
+// negative row for it would fail the free-count gate until that rule is fixed.
+//
+// THE ARITHMETIC, so nothing hides in it. The merged sheet has 16 actionable items (14 `###`
+// subsections, the Authentication and Authorization paragraph, and the Content Security Policy
+// paragraph). 9 are covered above, 6 were the earlier gaps — all six now closed — and 1, JSON State
+// Serialization, is a new open gap: 9 + 6 + 1 = 16, and every item is in exactly one bucket. The four
+// facet rows are extra rows inside items already counted, not further items.
+//
+// JSON STATE SERIALIZATION IS THE __NEXT_DATA__ / INITIAL-STATE ITEM. #1192 flagged it as overlapping
+// our own Next.js sheet proposal (OWASP/CheatSheetSeries#2308 item 4), to be scored once and
+// cross-referenced. It is now the React sheet's own subsection, so its rows live HERE, once. The
+// upstream Next.js sheet has since merged without that item (no __NEXT_DATA__ or JSON.stringify
+// text in it, MEASURED 2026-10-22), and #2308 returns 404 from the issues API of that repository,
+// so the proposal reference could not be resolved. Any future Next.js corpus must point at
+// P-OWASP-REACT-JSON-STATE-JSX and P-OWASP-REACT-JSON-STATE-TEMPLATE rather than plant a second copy.
 //
 // OUT-OF-UNIVERSE (recorded, not dropped — no static source signal, or not a distinct defect):
-//   "JSON State Serialization" — this revision only cross-references a subsection ("Avoid JSON
-//     Injection in Server-Side Rendered State", said to be in the XSS Prevention section) THAT DOES
-//     NOT EXIST IN THE PINNED FILE. A dangling reference to content cut in review, so there is no
-//     recommendation here to score. It is also the __NEXT_DATA__/initial-state item #1192 flagged as
-//     overlapping our own Next.js sheet proposal (OWASP/CheatSheetSeries#2308 item 4) — when that
-//     corpus is built, the entry belongs THERE, once, not duplicated across both.
-//   "Show a confirmation prompt before following an external URL" — a UX control; a valid https URL
-//     can still be a spoofing site, which is the sheet's own point, and no static rule can score it.
-//   "Import the server-only package in modules containing sensitive server logic" — a remediation
-//     technique for the server/client boundary gap below, not a separate defect.
-//   "Use a Backend for Frontend (BFF) pattern" — architecture guidance, the remedy for the token
-//     storage item already covered above.
-//   "Hold sensitive values in state only as long as necessary and release them immediately after
-//     use" — a value-lifetime property with no static signal.
-//   "Avoid blocklists because new dangerous props may be introduced" — guidance on how to write the
-//     allowlist in the prop-spread item, not an independently detectable shape.
-//   "Component encapsulation and Shadow DOM do not stop extensions reading the DOM" — a factual
-//     caveat, not a recommendation.
-// Seven items.
+//   "Do not treat component state or props as a confidentiality boundary within the page" — a factual
+//     caveat; the subsection that turns it into advice is P-OWASP-REACT-PROP-OVERSHARE.
+//   "Avoid blocklists" — guidance on how to write the allow-list in the prop-spread item, not an
+//     independently detectable shape.
+//   DOM Clobbering and SANITIZE_NAMED_PROPS — a hardening option on a sanitizer that is already
+//     called. MEASURED 2026-10-22: the sheet's own example draws only the review-tier -prop row whose
+//     emitted text discloses that it does not see the sanitizer (N-OWASP-REACT-DSIH-NAMED-PROPS), and
+//     the same component with the default configuration drew the identical row, so the scanner reads
+//     the sanitizer call and never its options.
+//   The unsafe `<a href={untrustedUrl}>` twin in the merged sheet's example — MEASURED silent; the URL
+//     arrives as a prop and nothing at the call site says it is untrusted.
+//   React 19's sanitizeURL behaviour and the data-access-layer / taint-API paragraph — factual
+//     description and architecture guidance, the remedy for the boundary item.
+//   No longer in the sheet, so no longer a recorded boundary: the confirmation prompt, the
+//     Backend-for-Frontend pattern, the value-lifetime advice and the Shadow DOM caveat. The
+//     server-only package moved to the Next.js sheet.
 
 import type { CorpusEntry } from "./types.js";
 
@@ -179,7 +246,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     match: ["browser-only sanitizer"],
     expectedTier: "high",
     expectedSeverity: "High",
-    note: "Sheet, SSR Security: 'Use a Server-Compatible Sanitization Library for SSR HTML' — DOMPurify needs a browser DOM and cannot sanitize in Node. CLOSED by #1239 (src/scan/ssr-sanitizer.ts); MEASURED 2026-07-27, caught at high tier. The gap's cause is recorded because it recurs: every dangerouslySetInnerHTML rule EXCLUDES an import-bound sanitize() wrap (N-XSS-IMPORT-SANITIZE pins that exclusion deliberately), so a DOMPurify call in a Server Component was read as protection by exactly the rules that would otherwise fire — the semgrep layer is structurally blind to it, which is why the check is its own AST pass rather than another sanitizer exclusion. #1066's no-op-sanitizer lesson through a different mechanism: there the sanitizer was locally defined and fake, here it is a genuine library running where it cannot work. The sanitize-html form in the same fixture is the negative and stays silent.",
+    note: "Sheet, SSR Security: 'Use a Server-Compatible Sanitization Library for SSR HTML' — DOMPurify needs a browser DOM and cannot sanitize in Node. KEPT AFTER THE MERGE (GitLab #707, 2026-10-22): that sentence and the 'use sanitize-html instead' remedy are the pinned revision's wording; the merged sheet says to use DOMPurify on the server with a supported DOM implementation such as jsdom. The defect this row scores is unchanged — a bare DOMPurify call in a server-rendered module with no DOM behind it either throws or hands the input back — and only its remedy moved. The detector already treated the jsdom recipe as a silent boundary (the SERVER_DOM_PACKAGE clear in src/scan/ssr-sanitizer.ts), which N-OWASP-REACT-SSR-DOMPURIFY-JSDOM now pins as the merged sheet's own form; the sanitize-html twin in this fixture stays silent too, though the merged sheet no longer names that library. CLOSED by #1239 (src/scan/ssr-sanitizer.ts); MEASURED 2026-07-27, caught at high tier. The gap's cause is recorded because it recurs: every dangerouslySetInnerHTML rule EXCLUDES an import-bound sanitize() wrap (N-XSS-IMPORT-SANITIZE pins that exclusion deliberately), so a DOMPurify call in a Server Component was read as protection by exactly the rules that would otherwise fire — the semgrep layer is structurally blind to it, which is why the check is its own AST pass rather than another sanitizer exclusion. #1066's no-op-sanitizer lesson through a different mechanism: there the sanitizer was locally defined and fake, here it is a genuine library running where it cannot work. The sanitize-html form in the same fixture is the negative and stays silent.",
   },
   {
     id: "P-OWASP-REACT-RSC-SSRF",
@@ -189,7 +256,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     match: ["ssrf"],
     expectedTier: "review",
     expectedSeverity: "Medium",
-    note: "Sheet, SSR Security: 'Validate User Input Before Server-Side Fetch Calls'. A FACET GAP, not a class gap, and that is what made it worth chasing: Harvey already caught this class — P-SSRF-APPROUTER scores App Router searchParams reaching a cross-file fetch wrapper — but every rule was anchored on request ACCESSORS (`req.query`, `searchParams.get`), and the sheet's own example is an async Server Component page taking `{ params }` as a destructured prop. CLOSED by #1240, which fixed it where it actually lived: the canonical `x-request-source` block (base/injection/headers .yml), so ALL 21 server-side taint rules gained the shape, not just SSRF. MEASURED 2026-07-27, caught at review tier. ProductPageValidated in the same fixture stays silent — #1240 also gave harvey-ssrf-fetch a validator-guard sanitizer, since without it the rule fired on the remedy the sheet recommends. The two ARROW spellings of this same sheet item are P-RSC-ARROW-TYPED-BINDING and P-RSC-ARROW-UNTYPED-BINDING; this row alone cannot see a regression that costs only the arrow form, which is precisely what #1544's first cut did.",
+    note: "Sheet, SSR Security: 'Validate User Input Before Server-Side Fetch Calls'. A FACET GAP, not a class gap, and that is what made it worth chasing: Harvey already caught this class — P-SSRF-APPROUTER scores App Router searchParams reaching a cross-file fetch wrapper — but every rule was anchored on request ACCESSORS (`req.query`, `searchParams.get`), and the sheet's own example is an async Server Component page taking `{ params }` as a destructured prop. CLOSED by #1240, which fixed it where it actually lived: the canonical `x-request-source` block (base/injection/headers .yml), so ALL 21 server-side taint rules gained the shape, not just SSRF. MEASURED 2026-07-27, caught at review tier. ProductPageValidated in the same fixture stays silent — #1240 also gave harvey-ssrf-fetch a validator-guard sanitizer, since without it the rule fired on the remedy the pinned revision recommended. KEPT AFTER THE MERGE (GitLab #707, 2026-10-22): the merged sheet dropped that regex-on-the-id example and says to prefer a server-controlled destination, adding that validating a path segment alone does not prevent SSRF when the destination varies. A FIXED host with a validated path is still sound, so the validated twin stays a correct negative; the shape the new warning is about, a varying host beside a validated id, is P-OWASP-REACT-RSC-SSRF-VARYING-HOST. The two ARROW spellings of this same sheet item are P-RSC-ARROW-TYPED-BINDING and P-RSC-ARROW-UNTYPED-BINDING; this row alone cannot see a regression that costs only the arrow form, which is precisely what #1544's first cut did.",
   },
   {
     // #1544 remainder. The two rows below exist because the first cut of #1544 shipped the
@@ -233,7 +300,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     match: ["secret-in-url-param"],
     expectedTier: "review",
     expectedSeverity: "Medium",
-    note: "Sheet, Sensitive Data Exposure: 'Keep Sensitive Data Out of URLs'. `navigate(`/reset?token=${passwordResetToken}`)` writes the token to browser history, to the Referer header of every subsequent third-party request, and to any proxy or analytics log on the path. CLOSED by #1237, and NOT with a new rule: harvey-secret-in-url-param already scored this class and was simply anchored on OUTBOUND HTTP sinks (fetch/axios), so #1237 added the client-side navigation sinks to it — the second facet gap of the same shape as #1240's, found in the same corpus. MEASURED 2026-07-27, caught at review tier, which is where this honestly belongs: deciding a query-parameter NAME carries a secret is a naming heuristic. The allowlist stays narrow and deliberately omits `session` and `code` — a conference `?session=` and an OAuth `?code=` are routine. The useResetRedirectSafe form in the same fixture stays silent.",
+    note: "Sheet, Sensitive Data Exposure: 'Keep Sensitive Data Out of URLs'. `navigate(`/reset?token=${passwordResetToken}`)` writes the token to browser history, to the Referer header of every subsequent third-party request, and to any proxy or analytics log on the path. CLOSED by #1237, and NOT with a new rule: harvey-secret-in-url-param already scored this class and was simply anchored on OUTBOUND HTTP sinks (fetch/axios), so #1237 added the client-side navigation sinks to it — the second facet gap of the same shape as #1240's, found in the same corpus. MEASURED 2026-07-27, caught at review tier, which is where this honestly belongs: deciding a query-parameter NAME carries a secret is a naming heuristic. The allowlist stays narrow and deliberately omits `session` and `code` — a conference `?session=` and an OAuth `?code=` are routine. The useResetRedirectSafe form in the same fixture stays silent. The merged sheet (GitLab #707) extends the subsection to router location state, which this row does not reach: P-OWASP-REACT-ROUTER-STATE-SECRET.",
   },
   {
     id: "P-OWASP-REACT-PROP-OVERSHARE",
@@ -243,7 +310,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     match: ["sensitive fields in props"],
     expectedTier: "review",
     expectedSeverity: "Medium",
-    note: "Sheet, Sensitive Data Exposure: 'Minimize Sensitive Data in Component State and Props'. The SSN and session token reach React's Fiber tree, which session-recording scripts and browser extensions read, even though neither is rendered. CLOSED by #1252 (src/scan/prop-overshare.ts); MEASURED 2026-07-31, caught at review tier. CORRECTION TO THE RECORD: this row was left as a measured gap on 2026-07-27 with the reason 'scoring it needs to know which fields of an app's own types are sensitive, which is a per-app judgment rather than a syntactic shape'. Half of that is true and it is not the half that blocks a rule — WHICH names are sensitive is a naming heuristic, which is why this is review tier and not free-count, but WHETHER the whole object was passed is purely syntactic, and it is that conjunct that makes the heuristic usable. Its own bounds are stated in the finding's impact text: the type must be declared in the same file, only declared types are read, and the vocabulary is a fixed list.",
+    note: "Sheet, Sensitive Data Exposure: 'Minimize Sensitive Data in Component State and Props'. The SSN and session token reach React's Fiber tree, which session-recording scripts and browser extensions read, even though neither is rendered. KEPT AFTER THE MERGE (GitLab #707, 2026-10-22): the subsection survives verbatim, but the merged sheet dropped the Fiber-tree sentence and instead says component internals have been exposed through DOM node properties and that omitting a value from rendered HTML does not make it private from scripts in the same page — the same exposure, described by a different mechanism, so the row stands and no longer leans on the Fiber wording. CLOSED by #1252 (src/scan/prop-overshare.ts); MEASURED 2026-07-31, caught at review tier. CORRECTION TO THE RECORD: this row was left as a measured gap on 2026-07-27 with the reason 'scoring it needs to know which fields of an app's own types are sensitive, which is a per-app judgment rather than a syntactic shape'. Half of that is true and it is not the half that blocks a rule — WHICH names are sensitive is a naming heuristic, which is why this is review tier and not free-count, but WHETHER the whole object was passed is purely syntactic, and it is that conjunct that makes the heuristic usable. Its own bounds are stated in the finding's impact text: the type must be declared in the same file, only declared types are read, and the vocabulary is a fixed list.",
   },
   {
     id: "P-OWASP-REACT-PROP-OVERSHARE-SPREAD",
@@ -257,6 +324,83 @@ export const owaspReactEntries: CorpusEntry[] = [
   },
 
   // ---------------------------------------------------------------------------------------------
+  // MERGED-SHEET ADDITIONS (GitLab #707, 2026-10-22) — recommendations the merged sheet added or
+  // extended, each planted first and scanned second. One was already caught; six are open gaps,
+  // each naming its tracking issue. Their negatives are in the negatives section below.
+  // ---------------------------------------------------------------------------------------------
+  {
+    id: "P-OWASP-REACT-RSC-SSRF-VARYING-HOST",
+    kind: "positive",
+    cls: "Server Component validates the numeric id of a fetch URL but takes the HOST from the route as well",
+    location: "src/owasp-react/rsc-fetch-varying-destination.tsx",
+    match: ["ssrf"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Merged sheet, Server-Side Rendering Security: 'Validate User Input Before Server-Side Fetch Calls' — 'If destinations must vary, apply the sheet's destination validation and redirect controls; validating a path segment alone does not prevent SSRF.' The pinned revision's safe example validated the id with an anchored regex; here the id IS validated and `params.region` becomes the hostname. The risk was that harvey-ssrf-fetch's validator-guard sanitizer (#989/#1240), which clears a value gated by an anchored allow-list and an early throw, would also clear the unchecked host beside it. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): harvey-ssrf-fetch fires at review tier on the fetch line, so the guard clears only the variable it tested. It was caught before this row existed, which is the point of planting it rather than assuming: a regression that made the guard clear the whole call would otherwise go unseen.",
+  },
+  {
+    id: "P-OWASP-REACT-JSON-STATE-JSX",
+    kind: "positive",
+    cls: "Server-side state embedded in an inline script with JSON.stringify and no HTML escaping, in JSX",
+    location: "src/owasp-react/ssr-json-state-unescaped.tsx",
+    match: ["json-state-injection"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    neighbourTaxonomies: ["src.scan.rules.semgrep.harvey-dangerously-set-inner-html-prop"],
+    note: "Merged sheet, Server-Side Rendering Security: 'JSON State Serialization' — `JSON.stringify` does not escape `<`, so a state string containing `</script>` closes the element and injects markup; use serialize-javascript with HTML escaping. In the PINNED revision this subsection was only a dangling cross-reference to a section cut in review, which is why it sat in the out-of-universe list; the merge turned it into a real recommendation, and it is the __NEXT_DATA__ / `window.__INITIAL_STATE__` item #1192 flagged, scored here ONCE (a Next.js corpus must cross-reference this row). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): the only finding on the fixture is the review-tier harvey-dangerously-set-inner-html-prop, which fires on any non-literal reaching __html and is therefore NOT this class — it is declared a neighbour so a real graduation still fails loud. The proof it is not this class: the safe twin ssr-json-state-serialized.tsx, the same payload through serialize-javascript, draws the identical finding. A rule that cannot tell a defect from its remedy has not detected the defect. Tracked in GitLab #1513.",
+  },
+  {
+    id: "P-OWASP-REACT-JSON-STATE-TEMPLATE",
+    kind: "positive",
+    cls: "Server-side state embedded in an inline script with JSON.stringify and no HTML escaping, in a template literal",
+    location: "src/owasp-react/ssr-json-state-template.ts",
+    match: ["json-state-injection"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: "The string-built spelling of P-OWASP-REACT-JSON-STATE-JSX: a hand-rolled SSR shell returning `<script>window.__STATE__ = ${JSON.stringify(state)}</script>` from a template literal. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the file, so unlike the JSX spelling nothing even adjacent fires. Its own file so the two spellings cannot satisfy each other's relevance check. Tracked in GitLab #1513.",
+  },
+  {
+    id: "P-OWASP-REACT-RESOURCE-URL-ORIGIN",
+    kind: "positive",
+    cls: "URL-derived value that passes a scheme check reaches iframe src / form action with no origin allow-list",
+    location: "src/owasp-react/resource-url-untrusted-origin.tsx",
+    match: ["unvalidated-resource-origin"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: "Merged sheet, XSS Prevention: 'Validate URLs Before Rendering' — scheme validation 'is not enough for props that load or submit to a resource, such as `script src`, `iframe src`, `object data`, and `form action`: an arbitrary `https:` URL can still load attacker-controlled code or content, or send form data to an attacker, so those props need an allow-list of expected origins.' A FACET of an item Harvey already scores (P-XSS-HREF-JS covers the navigation half). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture, which reads ?widget= and ?submitTo= from the query string and renders them into an iframe and a form after the sheet's own scheme-only check. N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST is the remedy. Tracked in GitLab #1514.",
+  },
+  {
+    id: "P-OWASP-REACT-ROUTER-STATE-SECRET",
+    kind: "positive",
+    cls: "Password-reset token passed in router location state",
+    location: "src/owasp-react/router-state-secret.tsx",
+    match: ["secret-in-router-state"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: "Merged sheet, Sensitive Data Exposure: 'Keep Sensitive Data Out of URLs' — 'Router location state is not a hiding place either: React Router documents the `state` option as `history.state`, so it persists in session history across reloads and is readable by any script on the page.' The pinned revision warned only about the query string, which P-OWASP-REACT-URL-SECRET scores. `navigate(\"/verify\", { state: { passwordResetToken } })` is the same exposure through the other door. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture. Tracked in GitLab #1515.",
+  },
+  {
+    id: "P-OWASP-REACT-VITE-ENV-EXPOSURE",
+    kind: "positive",
+    cls: "vite.config sets an empty envPrefix and defines the whole process.env into the client bundle",
+    location: "src/owasp-react/vite-env-exposure/vite.config.ts",
+    match: ["vite-config-env-leak"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: "Merged sheet, Sensitive Data Exposure: 'Do Not Expose Secrets Through Environment Variables' — 'Review Vite's `envPrefix` and `define` options because they can change which values reach the bundle.' An empty envPrefix exposes every environment variable and `define: { \"process.env\": process.env }` inlines the server environment. A FACET: P-VITE-SERVICE-ROLE-CLIENT scores a secret in a VITE_-prefixed variable, and nothing reads the config that decides which names are exposed. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture. In its own subdirectory so the file is named vite.config.ts as a real project's would be. Tracked in GitLab #1516.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE",
+    kind: "positive",
+    cls: "Prop allow-list that admits `type`, spread onto a native input",
+    location: "src/owasp-react/prop-spread-allowlist-input-type.tsx",
+    match: ["allowlist-admits-type"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: "Merged sheet, XSS Prevention: 'Avoid Prop Injection via Spread Syntax' — 'Avoid `type` in allow-lists for inputs unless the permitted values are also constrained, because `type=\"image\"` inputs accept `src` and `formAction`.' The list is the pinned revision's own example (placeholder, disabled, type, aria-label), now flagged by the sheet that supplied it; the spread lands on a native <input>, which is what separates it from N-OWASP-REACT-PROP-ALLOWLIST. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings, because harvey-jsx-prop-spread-injection treats the allow-list filter as a sanitizer regardless of what the list names. The impact is narrow and the rule's precision depends on honouring allow-lists, so whether this is reported or accepted as by-design is an open ruling, tracked in GitLab #1517 — which is why this row is a gap and not a by-design boundary yet.",
+  },
+
+  // ---------------------------------------------------------------------------------------------
   // NEGATIVES — the sheet's correct forms. Must stay silent.
   // ---------------------------------------------------------------------------------------------
   {
@@ -264,7 +408,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     kind: "negative",
     cls: "Untrusted props filtered against an allowlist before the spread",
     location: "src/owasp-react/prop-spread-allowlisted.tsx",
-    note: "ProfileFormAllowlisted filters the parsed object through ALLOWED_PROPS before spreading — the sheet's own remedy, and the form harvey-jsx-prop-spread-injection has to clear to be shippable at all. #1237 moved it out of the positive's file: while it shared that location the positive's own finding satisfied this row's relevance and it could only score 'review-tier hit, triaged out', which reads as though the safe form was flagged. Confirmed FULLY silent 2026-07-27 against the shipped rule. Its companion guard is the no-op-filter probe recorded in the rule's own header: `Object.entries(x).filter(() => true)` must still FIRE, or the sanitizer is #1066 again.",
+    note: "ProfileFormAllowlisted filters the parsed object through ALLOWED_PROPS before spreading — the sheet's own remedy, and the form harvey-jsx-prop-spread-injection has to clear to be shippable at all. #1237 moved it out of the positive's file: while it shared that location the positive's own finding satisfied this row's relevance and it could only score 'review-tier hit, triaged out', which reads as though the safe form was flagged. Confirmed FULLY silent 2026-07-27 against the shipped rule. KEPT AFTER THE MERGE (GitLab #707, 2026-10-22): its allow-list names `type`, which the merged sheet now says to avoid in input allow-lists unless the values are constrained. The spread here lands on a custom component, where `type` is that component's own prop and not an input's, so the row stands; the native-input form of the same list is P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE. Its companion guard is the no-op-filter probe recorded in the rule's own header: `Object.entries(x).filter(() => true)` must still FIRE, or the sanitizer is #1066 again.",
   },
   {
     id: "P-OWASP-REACT-PROP-LITERAL-RESPREAD",
@@ -362,5 +506,47 @@ export const owaspReactEntries: CorpusEntry[] = [
     module: "M9",
     location: "src/owasp-react/rsc-boundary-shaped.tsx",
     note: "UserProfileShaped passes name and avatarUrl individually instead of the row — the same query and the same Client Component, so the ONLY difference is the projection. #1238 moved it out of the positive's file: while the positive produced nothing this row could not fail, and once the positive fires a negative sharing its location is satisfied by the positive's own finding and can only be scored trivially. Confirmed silent 2026-07-27 against the widened row-read shape, which is exactly what it now guards.",
+  },
+
+  // ---------------------------------------------------------------------------------------------
+  // NEGATIVES FOR THE MERGED-SHEET ADDITIONS (GitLab #707, 2026-10-22) — the merged sheet's own
+  // remedies, each in its own file so no positive's finding can stand in for it.
+  // ---------------------------------------------------------------------------------------------
+  {
+    id: "N-OWASP-REACT-JSON-STATE-SERIALIZED",
+    kind: "negative",
+    cls: "The same hydration payload serialized with serialize-javascript instead of JSON.stringify",
+    location: "src/owasp-react/ssr-json-state-serialized.tsx",
+    reviewTierHits: ["src.scan.rules.semgrep.harvey-dangerously-set-inner-html-prop"],
+    note: "Merged sheet's remedy for P-OWASP-REACT-JSON-STATE-JSX: serialize-javascript escapes `<`, `>`, `/` and the U+2028/2029 separators, so `</script>` inside a state string cannot end the element. MEASURED 2026-10-22: silent at high tier. It draws the review-tier harvey-dangerously-set-inner-html-prop row, recorded as accepted noise because that rule reports ANY non-literal reaching __html and says in its own message that it cannot see what produced the value — and it is the evidence for the positive's gap: the identical finding appears on the unescaped twin, so the rule does not distinguish the two. When a real detector lands, this row must stay silent of it.",
+  },
+  {
+    id: "N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST",
+    kind: "negative",
+    cls: "Query-string URL checked against an allow-list of origins before it reaches an iframe src",
+    location: "src/owasp-react/resource-url-origin-allowlist.tsx",
+    note: "Merged sheet's remedy for P-OWASP-REACT-RESOURCE-URL-ORIGIN: the destination is compared against a fixed set of expected ORIGINS, not just a scheme. MEASURED 2026-10-22: fully silent. It is silent today for the trivial reason that nothing reads the class yet; it is here so the rule GitLab #1514 asks for has the clean form to clear from the start.",
+  },
+  {
+    id: "N-OWASP-REACT-SSR-DOMPURIFY-JSDOM",
+    kind: "negative",
+    cls: "DOMPurify on the server with a jsdom window supplied, in an async Server Component",
+    location: "src/owasp-react/ssr-dompurify-jsdom.tsx",
+    note: "The merged sheet's REVERSED recommendation: 'To use DOMPurify in Node.js, follow its server-side setup with a current, supported DOM implementation such as jsdom.' The pinned revision said DOMPurify cannot run there. The module supplies its own DOM through `createDOMPurify(new JSDOM(\"\").window)`, so it is not P-OWASP-REACT-SSR-SANITIZER's defect, and the detector clears it on the jsdom import. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): fully silent, with the instance named `DOMPurify` as DOMPurify's own documentation names it. The SAME recipe with the instance named `purify` draws a HIGH-tier harvey-dangerously-set-inner-html finding — a false positive on the sheet's recommended form, indistinguishable from a locally defined fake sanitizer in the same position — so it is deliberately not committed as a row (it would fail the free-count gate) and is tracked in GitLab #1518.",
+  },
+  {
+    id: "N-OWASP-REACT-DSIH-NAMED-PROPS",
+    kind: "negative",
+    cls: "The merged sheet's first example: DOMPurify with SANITIZE_NAMED_PROPS, result held in a local, then rendered",
+    location: "src/owasp-react/dsih-named-props-sanitized.tsx",
+    reviewTierHits: ["src.scan.rules.semgrep.harvey-dangerously-set-inner-html-prop"],
+    note: "Reproduced as the sheet writes it. MEASURED 2026-10-22: silent at high tier, and it draws the review-tier harvey-dangerously-set-inner-html-prop row because the sanitized value sits in `clean`, an identifier, before it reaches __html — the rule's own message discloses that a correctly sanitized value can still appear. Recorded as accepted noise rather than narrowed here: following a value through a local is a taint-mode change to the rule, listed in GitLab #1518. The SANITIZE_NAMED_PROPS option itself (DOM Clobbering hardening) is not a separate class: MEASURED 2026-10-22 in scratch, the same component with the DEFAULT configuration (`DOMPurify.sanitize(rawHTML)` into a local) draws the identical review-tier row, and the inline spelling WITH the option draws nothing, so the scanner sees the sanitizer call and never its options — which is why it is out-of-universe in the header.",
+  },
+  {
+    id: "N-OWASP-REACT-URL-SAFE-HREF",
+    kind: "negative",
+    cls: "The merged sheet's safeHref: normalize with new URL, allow-list the scheme, render the normalized href",
+    location: "src/owasp-react/url-safe-href.tsx",
+    note: "Reproduced from the merged sheet's SafeLink. MEASURED 2026-10-22: fully silent. Its unsafe twin (`<a href={untrustedUrl}>` with the URL arriving as a prop) was also scanned, in scratch, and is ALSO silent — nothing at the call site says a prop is untrusted — so the unsafe form is out-of-universe rather than a positive row. A rule that ever fires on this safe form has stopped reading the scheme check.",
   },
 ];
