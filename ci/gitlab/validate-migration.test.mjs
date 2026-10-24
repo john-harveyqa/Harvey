@@ -75,7 +75,10 @@ mutation("light:verify moved to the 1 CPU owned-light runner", (c) => { c["light
 mutation("small job dropped back to default tags", (c) => { delete c["ci:migration-contract"].tags; }, /ci:migration-contract.tags/);
 mutation("gate wrapper removed", (c) => { c["light:verify"].script = ["pnpm verify"]; }, /light:verify.script/);
 mutation("nonroot setup removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("prepare-unprivileged")); }, /before_script/);
-mutation("dependency install restored to root", (c) => { c.default.before_script[c.default.before_script.length - 1] = "pnpm install --frozen-lockfile"; }, /before_script/);
+mutation("dependency install restored to root", (c) => { c.default.before_script[c.default.before_script.findIndex((line) => line.includes("pnpm install"))] = "pnpm install --frozen-lockfile"; }, /before_script/);
+mutation("cache key returns to the lockfile hash, so a lockfile change installs cold", (c) => { c.default.cache.key = { files: ["pnpm-lock.yaml"] }; }, /ci:migration-contract\.cache/);
+mutation("cache key becomes per-ref, so each new branch installs cold", (c) => { c.default.cache.key = "pnpm-store-$CI_COMMIT_REF_SLUG"; }, /ci:migration-contract\.cache/);
+mutation("cache stops pushing, so the warm store is never refreshed", (c) => { c.default.cache.policy = "pull"; }, /ci:migration-contract\.cache/);
 mutation("delivery checks restored to root", (c) => { c["light:delivery"].script[0] = c["light:delivery"].script[0].replace("ci/gitlab/run-unprivileged.sh ", ""); }, /light:delivery.script/);
 mutation("runtime bootstrap removed", (c) => { c.default.before_script.shift(); }, /before_script/);
 mutation("Corepack shadows native classic Yarn", (c) => { c.default.before_script[c.default.before_script.indexOf("corepack enable pnpm")] = "corepack enable"; }, /before_script/);

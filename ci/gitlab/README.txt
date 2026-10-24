@@ -51,7 +51,12 @@ Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debi
 and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
 checks the remaining image-provided shell, Git, archive, compiler, and process tools before any
 consumer starts. The pnpm cache lives under node_modules/.cache/pnpm so existing dependency
-boundaries exclude third-party cache contents from source checks. Scanner installation selects
+boundaries exclude third-party cache contents from source checks. Its cache key is the stable
+string pnpm-store (the runner stores it as pnpm-store-protected on protected refs), not the lockfile
+hash, so a lockfile change restores the previous store and downloads only the packages it lacks
+(a cold install is at the 1200m owned-light OOM edge, GitLab #1523). The store is not pruned:
+pnpm store prune after install deleted the allowBuilds packages the lockfile still needs, and the
+measured growth across three lockfile changes was about 1 MB. Scanner installation selects
 pinned x86_64 or ARM64 assets from the runner architecture.
 
 Corepack enables only pnpm. Yarn stays on the official Node image's native classic 1.22.22
