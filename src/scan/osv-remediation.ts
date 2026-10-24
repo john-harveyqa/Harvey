@@ -1,4 +1,5 @@
 import type { PrecisionTier } from "../findings.js";
+import type { ArtifactProvenance } from "./lockfile-artifact-source.js";
 
 interface OsvRangeEvent {
   introduced?: string;
@@ -280,9 +281,10 @@ function osvSemverMatch(pkg: string, version: string, affected: OsvAffectedPacka
 
 /** Where the version an OSV advisory was matched against came from. */
 type OsvVersionSource =
-  // `artifactGap`: why the entry is not an npm registry artifact with an integrity hash, or false when
-  // it is (src/scan/lockfile-artifact-source.ts). Required, so no caller can skip the question.
-  | { kind: "lockfile"; path: string; artifactGap: string | false }
+  // `artifact`: whether the entry is the npm registry's artifact, by content (GitLab #1544,
+  // src/scan/lockfile-artifact-source.ts): the gap that keeps it review, or the basis the high row
+  // states. Required, so no caller can skip the question.
+  | { kind: "lockfile"; path: string; artifact: ArtifactProvenance }
   | { kind: "exact-pin"; manifest: string }
   | { kind: "declared-range"; manifest: string; spec: string };
 
@@ -291,9 +293,12 @@ type OsvVersionSource =
  * (free-report) tier only when BOTH hold — the version is lockfile-resolved or exactly pinned, and
  * the advisory's affected range for the package is plain SEMVER (no ECOSYSTEM/GIT range, no
  * limit event, exact bounds) and contains that version. Either failing keeps the row at review. A
- * lockfile version counts only when the lockfile records it as fetched from the npm registry with an
- * integrity hash: OSV's npm ranges describe the registry's published artifacts, and a repository,
- * URL or file source can share a name and version with one while carrying different code.
+ * lockfile version counts only when its entry is the npm registry's artifact BY CONTENT (GitLab #1544,
+ * operator ruling 2026-10-23): the integrity hash the lockfile recorded equals the registry's
+ * published dist.integrity, whichever server delivered it. OSV's npm ranges describe the registry's
+ * published artifacts, and a fork or patched build can share a name and version with one while
+ * carrying different code. An exact pin has no lockfile and so no recorded hash: #1509's ruling made
+ * it high regardless, and its high sentence says that no provenance check was possible.
  * Before the ruling every OSV-sourced row was review by doctrine (#213/#260) and 17 hand-curated
  * entries carried the same advisories into the free report; this rule is what replaced them.
  * `precisionTier` is confidence in the VERSION MATCH; the Dependency CVE category still stays out
@@ -305,13 +310,16 @@ export function osvMatchTier(source: OsvVersionSource, pkg: string, version: str
   if (source.kind === "declared-range") {
     return { tier: "review", sentence: ` Review tier: ${source.manifest} declares ${pkg}@${source.spec}, a range rather than a version, so this states what the range allows; only a lockfile-resolved or exactly pinned version is tiered high.` };
   }
-  if (source.kind === "lockfile" && source.artifactGap) {
-    return { tier: "review", sentence: ` Review tier: ${source.path} resolves ${pkg}@${version}, but that entry is ${source.artifactGap}. OSV's npm ranges describe the artifacts the npm registry published, and a package from another source can carry the same name and version with different code, so the version match is not exact; check which code is actually installed.` };
+  if (source.kind === "lockfile" && "gap" in source.artifact) {
+    return { tier: "review", sentence: ` Review tier: ${source.path} resolves ${pkg}@${version}, but that entry is ${source.artifact.gap}. OSV's npm ranges describe the artifacts the npm registry published, and a package with other bytes can carry the same name and version with different code, so the version match is not exact; check which code is actually installed.` };
   }
-  const subject = source.kind === "lockfile" ? `${pkg}@${version} is resolved by ${source.path}` : `${pkg}@${version} is pinned exactly in ${source.manifest}`;
+  const basis = source.kind === "lockfile" && "basis" in source.artifact ? ` (${source.artifact.basis})` : "";
+  const subject = source.kind === "lockfile" ? `${pkg}@${version} is resolved by ${source.path}${basis}` : `${pkg}@${version} is pinned exactly in ${source.manifest}`;
   const match = osvSemverMatch(pkg, version, affected, ecosystem);
   if ("reason" in match) {
     return { tier: "review", sentence: ` Review tier: ${subject}, but ${advisory}'s affected range is not a plain SEMVER range containing it that Harvey can evaluate exactly (${match.reason}).` };
   }
-  return { tier: "high", sentence: ` High tier: ${subject}, and ${advisory} states its affected range as plain SEMVER (${match.interval}) containing that version, so the version match is exact.` };
+  // GitLab #1544 scope note: an exact pin reaches high with no registry-provenance check, so its row says so.
+  const unchecked = source.kind === "exact-pin" ? " No registry-provenance check was possible: with no lockfile there is no recorded integrity hash to compare with the npm registry's published one, so whether an install fetches the registry's artifact or a same-named package from a mirror or private registry an .npmrc names is not established." : "";
+  return { tier: "high", sentence: ` High tier: ${subject}, and ${advisory} states its affected range as plain SEMVER (${match.interval}) containing that version, so the version match is exact.${unchecked}` };
 }

@@ -2,7 +2,7 @@
   "name": "b30-lock-file-tarball-fixture",
   "version": "0.0.0",
   "private": true,
-  "description": "INERT calibration fixture (GitLab #1509 B30 negative). Declares lodash from a vendored tarball in the repository, and the lockfile records lodash@4.17.11 resolved from file:vendor/lodash-4.17.11.tgz. 4.17.11 is inside GHSA-jf85-cpcp-j695's plain SEMVER range (< 4.17.12), but a vendored tarball is whatever the repository committed, not the registry's artifact, so the OSV row must stay review. The tarball itself is deliberately absent: only the lockfile record is under test. Declared as DATA ONLY - NEVER installed. See GROUND-TRUTH.md section B30.",
+  "description": "INERT calibration fixture (GitLab #1509 B30, re-ruled by #1544 from negative to positive). Declares lodash from a vendored tarball in the repository, and the lockfile records lodash@4.17.11 resolved from file:vendor/lodash-4.17.11.tgz with an integrity hash EQUAL to the npm registry's published dist.integrity for lodash@4.17.11. Under the #1544 content rule the vendored bytes are the registry's artifact whichever path delivered them, so the OSV row on 4.17.11 (inside GHSA-jf85-cpcp-j695's plain SEMVER range < 4.17.12) is high. The tarball itself is deliberately absent: only the lockfile record is under test. Declared as DATA ONLY - NEVER installed. See GROUND-TRUTH.md section B30.",
   "dependencies": {
     "lodash": "file:vendor/lodash-4.17.11.tgz"
   }

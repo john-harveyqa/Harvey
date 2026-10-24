@@ -1,0 +1,9 @@
+{
+  "name": "b30-lock-yarn-berry-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1544 B30). A Yarn Berry client. yarn.lock records minimist@1.2.5 as an npm: registry resolution with a checksum. Berry's checksum hashes Yarn's own cache archive, a different format from the npm registry's dist.integrity, so the content comparison does not apply: the entry keeps MR !76's rule (high on an npm: resolution with a checksum) and its OSV row must SAY that its bytes were not compared. The checksum is a stand-in (sha512 of a fixed string), since no archive is committed and nothing compares it. Declared as DATA ONLY - NEVER installed. See GROUND-TRUTH.md section B30.",
+  "dependencies": {
+    "minimist": "1.2.5"
+  }
+}

@@ -33,6 +33,7 @@ import { runRegisteredMechanicalDetectors, type DetectorExecutionRecord } from "
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { observeOsvInputs, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { liveManifestAdvisorySource, type ManifestAdvisorySource } from "./manifest-osv.js";
+import { liveRegistryIntegritySource, type RegistryIntegritySource } from "./registry-integrity.js";
 import { runRegisteredSemgrepEngines } from "./mechanical-semgrep-registry.js";
 import { runRegisteredSecretsEngines } from "./mechanical-secrets-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
@@ -82,6 +83,11 @@ interface MechanicalScanOptions {
   // api.osv.dev live, or none at all under skipNetworkChecks (the population is then disclosed in
   // DEP-OSVQ-00). Deterministic callers pass a committed snapshot (snapshotManifestAdvisorySource).
   manifestAdvisories?: ManifestAdvisorySource;
+  // GitLab #1544: where the npm registry's published dist.integrity comes from, which a lockfile
+  // entry's integrity must equal for its OSV rows to reach high. Default: registry.npmjs.org live, or
+  // none at all under skipNetworkChecks (every lockfile OSV row then stays review, saying why).
+  // Deterministic callers pass a committed snapshot (committedRegistryIntegritySource).
+  registryIntegrity?: RegistryIntegritySource;
   // #1300 / #126 option (2): guard helper names supplied per engagement, folded into the
   // route-noauth / authed-no-role-check clearance test alongside the ones discoverAuthGuards finds
   // in the target's own source (option (1)). #126 recommended both; PR #127 shipped neither.
@@ -255,6 +261,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       osv: parityLiveRaw ? { ...osv, result: parityLiveRaw } : osv,
       skipNetworkChecks,
       manifestAdvisories: opts.manifestAdvisories ?? (skipNetworkChecks ? undefined : liveManifestAdvisorySource()),
+      registryIntegrity: opts.registryIntegrity ?? (skipNetworkChecks ? undefined : liveRegistryIntegritySource()),
     };
     const earlyDependency = await runRegisteredDependencyDetectors(dependencyInput, "early");
     if (advisoryParitySnapshot && !osv.failure) {

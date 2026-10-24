@@ -1,0 +1,9 @@
+{
+  "name": "b30-lock-mirror-yarn-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1544 B30). A Yarn classic client resolving through a private registry mirror (Nexus shape). yarn.lock records minimist@1.2.5 from the mirror with an integrity hash EQUAL to the npm registry's published dist.integrity, so its OSV row on GHSA-xvch-5gv4-984h is high. nexus.example.com is reserved (RFC 2606). Declared as DATA ONLY - NEVER installed. See GROUND-TRUTH.md section B30.",
+  "dependencies": {
+    "minimist": "1.2.5"
+  }
+}

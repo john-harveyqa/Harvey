@@ -9,6 +9,7 @@ import {
   type CuratedDepCve,
   CURATED_CLAIMS,
   curatedAdvisoryIds,
+  inventoryOsvInputs,
   osvUnavailableFinding,
   parseOsvFindings,
   resolvedTree,
@@ -18,11 +19,16 @@ import {
   type ResolvedTree,
 } from "./dependencies.js";
 import type { Finding } from "../findings.js";
+import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource, RegistryIntegrityAbort, type RegistryIntegrityInput, type RegistryIntegritySource } from "./registry-integrity.js";
 import { notApplicableSection } from "../../report-template/sections.mjs";
 
-// GitLab #1509: a high OSV row needs its lockfile entry fetched from the npm registry with an integrity
-// hash (src/scan/lockfile-artifact-source.ts). This states that precondition for a synthetic report:
-// every package it names, resolved from registry.npmjs.org.
+// GitLab #1509/#1544: a high OSV row needs its lockfile entry to be the npm registry's artifact by
+// content: its recorded integrity must equal the registry's published dist.integrity
+// (src/scan/lockfile-artifact-source.ts). This states that precondition for a synthetic report: every
+// package it names, resolved from registry.npmjs.org with the hash FIXTURE_REGISTRY publishes.
+const FIXTURE_REGISTRY: RegistryIntegritySource = { provenance: "read from the test registry", publishedIntegrity: async () => "sha512-fixture" };
+// The captured report's rows are the calibration root lockfile's: replay the committed snapshot.
+const CALIBRATION_REGISTRY = committedRegistryIntegritySource(CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT);
 function registryLockfile(result: OsvScanResult): () => string {
   const packages = (result.results ?? []).flatMap((source) => source.packages ?? []).map((row, index) => {
     const { name, version } = row.package!;
@@ -44,7 +50,7 @@ const RETIRED_FREE_TIER = [
 // network, so it can't run in verify. These offline tests guard the list it reads: an advisory
 // whose claim silently vanishes would never be re-verified again.
 describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)", () => {
-  it("carries a real advisory id and fix boundary for every claim", () => {
+  it("carries a real advisory id and fix boundary for every claim", async () => {
     for (const claim of CURATED_CLAIMS) {
       expect(claim.advisory, claim.note).toMatch(/^GHSA-/);
       expect(claim.fixed, claim.note).toMatch(/^\d+\.\d+\.\d+/);
@@ -54,7 +60,7 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
 
   // GitLab #1509 acceptance 2: the free-tier entries are gone, and the two kept for other recorded
   // reasons — jsonwebtoken's #255 severity divergence and the osv-missing undici advisories — stay.
-  it("keeps only the entries with a live reason, and none of the 17 retired free-tier advisories", () => {
+  it("keeps only the entries with a live reason, and none of the 17 retired free-tier advisories", async () => {
     expect(CURATED_CLAIMS.filter((claim) => RETIRED_FREE_TIER.includes(claim.advisory))).toEqual([]);
     expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing"]));
     expect(CURATED_CLAIMS.some((claim) => claim.advisory === "GHSA-qwph-4952-7xr6")).toBe(true);
@@ -63,7 +69,7 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
 
   // #271: a multi-range entry asserts a fix per line. Restating only one would leave the other
   // boundary hardcoded but never re-verified against OSV — the gap that let #212 ship.
-  it("restates every range of a multi-range advisory, so no boundary goes unverified", () => {
+  it("restates every range of a multi-range advisory, so no boundary goes unverified", async () => {
     const fixesFor = (advisory: string, pkg: string) => CURATED_CLAIMS.filter((c) => c.advisory === advisory && c.pkg === pkg).map((c) => c.fixed);
     expect(fixesFor("GHSA-2m5v-pch6-74hx", "undici")).toEqual(expect.arrayContaining(["6.29.1", "7.30.1", "8.12.2"]));
     expect(fixesFor("GHSA-xjj6-f33q-929c", "undici")).toEqual(expect.arrayContaining(["6.29.1", "7.30.1", "8.12.2"]));
@@ -76,7 +82,7 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
     ["GHSA-2m5v-pch6-74hx", "undici", "6.29.1", { introduced: "4.0.0" }],
     ["GHSA-qrxm-fqhp-jwvm", "undici", "6.29.1", { introduced: "4.2.1" }],
     ["GHSA-xjj6-f33q-929c", "undici", "7.30.1", { introduced: "7.18.0" }],
-  ])("restates %s (%s, fixed %s) with its full range", (advisory, pkg, fixed, bounds) => {
+  ])("restates %s (%s, fixed %s) with its full range", async (advisory, pkg, fixed, bounds) => {
     const claim = CURATED_CLAIMS.find((c) => c.advisory === advisory && c.pkg === pkg && c.fixed === fixed);
     expect(claim, `${advisory}@${fixed}`).toBeDefined();
     expect({ introduced: claim!.introduced, introducedExclusive: claim!.introducedExclusive, lastAffected: claim!.lastAffected })
@@ -84,7 +90,7 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
   });
 
   // GitLab #1503: every claim carries the reason its entry is kept, so osv-staleness can re-test it.
-  it("records a kept reason for every claim, and the severity it diverges from for a divergence", () => {
+  it("records a kept reason for every claim, and the severity it diverges from for a divergence", async () => {
     for (const claim of CURATED_CLAIMS) {
       expect(["osv-missing", "severity-divergence"], claim.note).toContain(claim.kept);
       if (claim.kept === "severity-divergence") expect(claim.osvSeverity, claim.note).toBeDefined();
@@ -97,47 +103,47 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
 // known by: OSV does not always alias the CVE, so matching the finding id alone let an OSV row
 // duplicate the curated row (MEASURED 2026-10-22 on GHSA-2464-fhr4-w9xw, then still curated).
 describe("curatedAdvisoryIds", () => {
-  it("maps a curated finding to its CVE and the GHSA record OSV keys it under", () => {
+  it("maps a curated finding to its CVE and the GHSA record OSV keys it under", async () => {
     expect([...curatedAdvisoryIds("DEP-CVE-2022-23540")].sort()).toEqual(["CVE-2022-23540", "GHSA-qwph-4952-7xr6"]);
     // A repository-advisory source resolves to its GHSA too (the 2026-10-15 undici entries).
     expect([...curatedAdvisoryIds("DEP-CVE-2026-109383")].sort()).toEqual(["CVE-2026-109383", "GHSA-2m5v-pch6-74hx"]);
   });
 
-  it("folds a GHSA-only OSV occurrence into the curated row it duplicates", () => {
+  it("folds a GHSA-only OSV occurrence into the curated row it duplicates", async () => {
     const report: OsvScanResult = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "jsonwebtoken", version: "8.5.1", ecosystem: "npm" }, vulnerabilities: [{ id: "GHSA-qwph-4952-7xr6", summary: "jsonwebtoken unrestricted algorithms", database_specific: { severity: "MODERATE" } }] }] }] };
     const curated = checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" }).find((f) => f.id === "DEP-CVE-2022-23540")!;
     const recorded: string[] = [];
-    const delivered = parseOsvFindings(report, registryLockfile(report), { entries: [{ source: "package-lock.json", sourceSha256: "0".repeat(64), name: "jsonwebtoken", version: "8.5.1", finding: curated }], record: (id) => recorded.push(id) });
+    const delivered = await parseOsvFindings(report, registryLockfile(report), FIXTURE_REGISTRY, { entries: [{ source: "package-lock.json", sourceSha256: "0".repeat(64), name: "jsonwebtoken", version: "8.5.1", finding: curated }], record: (id) => recorded.push(id) });
     expect(delivered).toEqual([]);
     expect(recorded).toEqual(["DEP-CVE-2022-23540"]);
   });
 });
 
 describe("checkNextVersionCVEs", () => {
-  it("flags EOL major lines as review-tier, not high", () => {
+  it("flags EOL major lines as review-tier, not high", async () => {
     const eol = checkNextVersionCVEs("13.5.9").find((f) => f.id === "DEP-NEXT-EOL");
     expect(eol?.precisionTier).toBe("review");
   });
 
   // GitLab #1509: OSV delivers every Next advisory this used to curate, so the producer's only row
   // is the end-of-life one. A version inside every one of the retired ranges draws nothing here.
-  it("emits only the end-of-life row; every Next advisory comes from OSV", () => {
+  it("emits only the end-of-life row; every Next advisory comes from OSV", async () => {
     for (const version of ["14.2.5", "15.1.0", "15.2.0", "16.0.5", "15.5.28", "16.4.1"]) expect(checkNextVersionCVEs(version), version).toEqual([]);
     expect(checkNextVersionCVEs("12.3.5").map((f) => f.id)).toEqual(["DEP-NEXT-EOL"]);
   });
 
-  it("encodes the manifest path into the finding location", () => {
+  it("encodes the manifest path into the finding location", async () => {
     const finding = checkNextVersionCVEs("12.3.5", "fixtures/legacy-app/package.json")[0];
     expect(finding?.location).toBe("fixtures/legacy-app/package.json (next)");
   });
 
-  it("names the declared range, not a floor, when no lockfile resolves an EOL next", () => {
+  it("names the declared range, not a floor, when no lockfile resolves an EOL next", async () => {
     expect(checkNextVersionCVEs("^12.3.0")[0]?.title).toBe("next@^12.3.0 is on an end-of-life major version line");
     expect(checkNextVersionCVEs("^12.3.0", "package.json", { versions: new Map([["next", "12.3.7"]]), source: "package-lock.json" })[0]?.evidence)
       .toContain("Installed next@12.3.7 (resolved from package-lock.json) is on major 12");
   });
 
-  it("a specifier with no derivable floor draws nothing rather than a 0.0.0 claim", () => {
+  it("a specifier with no derivable floor draws nothing rather than a 0.0.0 claim", async () => {
     for (const spec of ["latest", "*", ">=12 <13", "git+https://github.com/vercel/next.js.git", "workspace:*"]) {
       expect(checkNextVersionCVEs(spec), spec).toEqual([]);
     }
@@ -147,13 +153,13 @@ describe("checkNextVersionCVEs", () => {
 // resolvedTree is the seam that decides which of the three provenances a real scan gets, so it is
 // exercised against the committed lockfiles rather than a hand-built map.
 describe("resolvedTree (#1471)", () => {
-  it("reads the resolved version out of the target's committed lockfile", () => {
+  it("reads the resolved version out of the target's committed lockfile", async () => {
     const tree = resolvedTree("targets/calibration");
     expect(tree?.source).toBe("package-lock.json");
     expect(tree?.versions.get("next")).toBe("14.2.35");
   });
 
-  it("returns undefined for a root with no lockfile, so declared ranges are never read as resolved", () => {
+  it("returns undefined for a root with no lockfile, so declared ranges are never read as resolved", async () => {
     // collectDependencies falls back to the MANIFEST for such a root, and its "versions" are the
     // declared ranges — treating those as resolved is the defect this whole seam exists to prevent.
     expect(resolvedTree("targets/calibration/fixtures/b25-next-declared-range")).toBeUndefined();
@@ -167,7 +173,7 @@ describe("resolvedTree (#1471)", () => {
 describe("prerelease version ordering", () => {
   const vulnerable = (v: string) => checkKnownDependencyCVEs({ undici: v }).some((f) => f.id === "DEP-CVE-2026-109855");
 
-  it("ranks a prerelease below its own release, keeping 8.11.2-rc.1 inside a range that ends before 8.11.2", () => {
+  it("ranks a prerelease below its own release, keeping 8.11.2-rc.1 inside a range that ends before 8.11.2", async () => {
     expect(vulnerable("8.11.2-rc.1"), "8.11.2-rc.1 < 8.11.2").toBe(true);
     expect(vulnerable("8.11.2")).toBe(false);
     expect(vulnerable("8.11.0-rc.1"), "8.11.0-rc.1 < 8.11.0, below the range").toBe(false);
@@ -178,7 +184,7 @@ describe("checkKnownDependencyCVEs", () => {
   // GitLab #1503: react-dom CVE-2018-6341 left the curated table — its span was knowingly
   // approximate and never free-tier, and OSV's GHSA-mvjj-gqq2-p4hw models every backported fix. The
   // declared-range OSV query (manifest-osv.test.ts) and osv-scanner deliver it instead.
-  it("no longer curates react-dom; OSV is the record for CVE-2018-6341", () => {
+  it("no longer curates react-dom; OSV is the record for CVE-2018-6341", async () => {
     expect(checkKnownDependencyCVEs({ "react-dom": "16.4.0" })).toEqual([]);
     expect(CURATED_CLAIMS.some((claim) => claim.pkg === "react-dom")).toBe(false);
   });
@@ -194,20 +200,20 @@ describe("checkKnownDependencyCVEs", () => {
     ["ws", "7.4.5", []],
     ["sharp", "0.31.3", []],
     ["undici", "5.7.0", ["DEP-CVE-2026-109383", "DEP-CVE-2026-87018"]],
-  ])("no longer curates the retired %s@%s advisory", (name, version, expected) => {
+  ])("no longer curates the retired %s@%s advisory", async (name, version, expected) => {
     expect(checkKnownDependencyCVEs({ [name]: version }).map((f) => f.id).sort()).toEqual(expected);
   });
 
-  it("strips a caret/tilde range prefix before matching", () => {
+  it("strips a caret/tilde range prefix before matching", async () => {
     expect(checkKnownDependencyCVEs({ jsonwebtoken: "~8.5.1" })).toHaveLength(1);
   });
 
-  it("encodes the manifest path and package name into the location", () => {
+  it("encodes the manifest path and package name into the location", async () => {
     const finding = checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" }, "fixtures/b10-vuln-deps/package.json")[0];
     expect(finding?.location).toBe("fixtures/b10-vuln-deps/package.json (jsonwebtoken)");
   });
 
-  it("flags the vulnerable jsonwebtoken at high and clears the patched 9.0.2", () => {
+  it("flags the vulnerable jsonwebtoken at high and clears the patched 9.0.2", async () => {
     expect(checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" }).map((f) => [f.id, f.precisionTier])).toEqual([["DEP-CVE-2022-23540", "high"]]);
     expect(checkKnownDependencyCVEs({ jsonwebtoken: "9.0.2" })).toEqual([]);
   });
@@ -221,7 +227,7 @@ describe("checkKnownDependencyCVEs", () => {
     ["DEP-CVE-2026-109855", ["8.11.0", "8.11.1"], ["8.10.9", "8.11.2", "8.12.0"]],
     ["DEP-CVE-2026-87018", ["4.2.1", "6.29.0", "7.30.0", "8.12.1"], ["4.2.0", "6.29.1", "7.30.1", "8.12.2"]],
     ["DEP-CVE-2026-109869", ["6.23.0", "6.29.0", "7.18.0", "7.30.0", "8.0.0", "8.12.1"], ["6.22.0", "6.29.1", "7.17.9", "7.30.1", "8.12.2"]],
-  ])("%s fires inside every vendor range and clears at each fix", (id, inRange, outOfRange) => {
+  ])("%s fires inside every vendor range and clears at each fix", async (id, inRange, outOfRange) => {
     for (const version of inRange) {
       const finding = checkKnownDependencyCVEs({ undici: version }).find((f) => f.id === id);
       expect(finding, `undici@${version}`).toBeDefined();
@@ -234,14 +240,14 @@ describe("checkKnownDependencyCVEs", () => {
 
   // #212: an unverifiable CVE id in a client report is credibility-fatal, so every curated entry
   // carries the advisory its id and range were checked against, surfaced in the evidence.
-  it("cites the OSV advisory it was verified against in the evidence", () => {
+  it("cites the OSV advisory it was verified against in the evidence", async () => {
     const finding = checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" })[0];
     expect(finding?.evidence).toContain("https://osv.dev/vulnerability/GHSA-qwph-4952-7xr6");
   });
 
   // The evidence must cite the range that actually matched, not the entry's first one — a 7.x
   // finding citing ">= 4.0.0 < 6.29.1" would be self-contradicting to the client reading the report.
-  it("cites the specific matched range in the evidence for a multi-range entry", () => {
+  it("cites the specific matched range in the evidence for a multi-range entry", async () => {
     const finding = checkKnownDependencyCVEs({ undici: "7.20.0" }).find((f) => f.id === "DEP-CVE-2026-109383");
     expect(finding?.evidence).toContain("(>= 7.0.0 < 7.30.1)");
   });
@@ -254,7 +260,7 @@ describe("curated version provenance (#1471)", () => {
   const tree = (version: string): ResolvedTree => ({ versions: new Map([["jsonwebtoken", version]]), source: "package-lock.json" });
   const row = (fs: Finding[]): Finding | undefined => fs.find((f) => f.id === "DEP-CVE-2022-23540");
 
-  it("uses the LOCKFILE-resolved version, not the declared range floor, and cites the lockfile", () => {
+  it("uses the LOCKFILE-resolved version, not the declared range floor, and cites the lockfile", async () => {
     // Declared ^8.5.0 (vulnerable floor) against a lockfile resolving the patched 9.0.2: the row the
     // caller's old declared-range-wins ordering drew for a version nothing installs.
     expect(checkKnownDependencyCVEs({ jsonwebtoken: "^8.5.0" }, "package.json", tree("9.0.2"))).toEqual([]);
@@ -264,7 +270,7 @@ describe("curated version provenance (#1471)", () => {
     expect(resolved?.confidence).toBe("Confirmed");
   });
 
-  it("a declared RANGE with no lockfile is raised as a review-tier conditional, never as installed", () => {
+  it("a declared RANGE with no lockfile is raised as a review-tier conditional, never as installed", async () => {
     const conditional = row(checkKnownDependencyCVEs({ jsonwebtoken: "^8.5.0" }));
     // The whole point: the claim must not contain the word "Installed", must name the declared
     // range, and must not reach the free count.
@@ -278,7 +284,7 @@ describe("curated version provenance (#1471)", () => {
     expect(conditional?.fix).toContain("Commit a lockfile");
   });
 
-  it("an EXACT pin with no lockfile keeps the high-tier claim — whatever installs is that version", () => {
+  it("an EXACT pin with no lockfile keeps the high-tier claim — whatever installs is that version", async () => {
     const pinned = row(checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" }));
     expect(pinned?.precisionTier).toBe("high");
     expect(pinned?.evidence).toContain("Installed jsonwebtoken@8.5.1 falls in the CVE-2022-23540 affected range (< 9.0.0)");
@@ -303,42 +309,42 @@ describe("assertDisclosedDivergence (#255 — diverge, but disclose)", () => {
     source: "https://osv.dev/vulnerability/GHSA-0000-0000-0000",
   };
 
-  it("passes an entry with no osvSeverity set (no claimed divergence)", () => {
+  it("passes an entry with no osvSeverity set (no claimed divergence)", async () => {
     expect(() => assertDisclosedDivergence(base)).not.toThrow();
   });
 
-  it("passes an entry whose divergence carries a reason", () => {
+  it("passes an entry whose divergence carries a reason", async () => {
     expect(() =>
       assertDisclosedDivergence({ ...base, osvSeverity: "Medium", divergenceReason: "auth-focused context raises impact" }),
     ).not.toThrow();
   });
 
-  it("throws when osvSeverity diverges from severity with no divergenceReason", () => {
+  it("throws when osvSeverity diverges from severity with no divergenceReason", async () => {
     expect(() => assertDisclosedDivergence({ ...base, osvSeverity: "Medium" })).toThrow(/requires disclosure/);
   });
 
-  it("throws when divergenceReason is only whitespace", () => {
+  it("throws when divergenceReason is only whitespace", async () => {
     expect(() => assertDisclosedDivergence({ ...base, osvSeverity: "Medium", divergenceReason: "   " })).toThrow(/requires disclosure/);
   });
 
-  it("throws when osvSeverity is set equal to severity (not an actual divergence)", () => {
+  it("throws when osvSeverity is set equal to severity (not an actual divergence)", async () => {
     expect(() => assertDisclosedDivergence({ ...base, osvSeverity: "High", divergenceReason: "redundant" })).toThrow(/not a divergence/);
   });
 
-  it("throws when an entry kept for a severity divergence records no osvSeverity", () => {
+  it("throws when an entry kept for a severity divergence records no osvSeverity", async () => {
     expect(() => assertDisclosedDivergence({ ...base, kept: "severity-divergence" })).toThrow(/records no osvSeverity/);
     expect(() => assertDisclosedDivergence({ ...base, kept: "severity-divergence", osvSeverity: "Medium", divergenceReason: "context" })).not.toThrow();
   });
 });
 
 describe("jsonwebtoken CVE-2022-23540 severity disclosure (#255)", () => {
-  it("rates the finding High while disclosing OSV's Moderate rating and the reason", () => {
+  it("rates the finding High while disclosing OSV's Moderate rating and the reason", async () => {
     const finding = checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" }).find((f) => f.id === "DEP-CVE-2022-23540");
     expect(finding?.severity).toBe("High");
     expect(finding?.evidence).toContain("Harvey rates this High; OSV rates Medium because");
   });
 
-  it("does not append a divergence disclosure to a non-diverging entry (undici, osv-missing)", () => {
+  it("does not append a divergence disclosure to a non-diverging entry (undici, osv-missing)", async () => {
     const finding = checkKnownDependencyCVEs({ undici: "5.7.0" }).find((f) => f.id === "DEP-CVE-2026-109383");
     expect(finding?.evidence).not.toContain("Harvey rates this");
   });
@@ -355,16 +361,16 @@ describe("OSV tier rule: lockfile-resolved or exact pin, and a plain SEMVER rang
     id, summary: `${id} summary`, database_specific: { severity },
     affected: [{ package: { name, ecosystem: "npm" }, ranges: ranges.map(([introduced, fixed]) => ({ type: "SEMVER", events: [{ introduced }, { fixed }] })) }],
   });
-  const one = (result: OsvScanResult): Finding => {
-    const findings = parseOsvFindings(result, registryLockfile(result));
+  const one = async (result: OsvScanResult): Promise<Finding> => {
+    const findings = await parseOsvFindings(result, registryLockfile(result), FIXTURE_REGISTRY);
     expect(findings).toHaveLength(1);
     return findings[0]!;
   };
 
-  it("tiers a lockfile-resolved version inside a plain SEMVER range high, and says why on the row", () => {
-    const finding = one(record("minimist", "1.2.5", semver("minimist", "GHSA-xvch-5gv4-984h", [["0", "0.2.4"], ["1.0.0", "1.2.6"]])));
+  it("tiers a lockfile-resolved version inside a plain SEMVER range high, and says why on the row", async () => {
+    const finding = await one(record("minimist", "1.2.5", semver("minimist", "GHSA-xvch-5gv4-984h", [["0", "0.2.4"], ["1.0.0", "1.2.6"]])));
     expect(finding.precisionTier).toBe("high");
-    expect(finding.evidence).toContain("High tier: minimist@1.2.5 is resolved by package-lock.json, and GHSA-xvch-5gv4-984h states its affected range as plain SEMVER (>= 1.0.0 < 1.2.6) containing that version");
+    expect(finding.evidence).toContain("High tier: minimist@1.2.5 is resolved by package-lock.json (its recorded integrity equals the npm registry's published dist.integrity for minimist@1.2.5, read from the test registry), and GHSA-xvch-5gv4-984h states its affected range as plain SEMVER (>= 1.0.0 < 1.2.6) containing that version");
   });
 
   // The verifier's examples from the #1509 scope note: Critical unauthenticated RCEs that were
@@ -374,94 +380,192 @@ describe("OSV tier rule: lockfile-resolved or exact pin, and a plain SEMVER rang
     ["GHSA-2xp9-vwfh-vxw4", [["10.0.0", "15.5.24"], ["16.0.0", "16.3.3"]], ["14.2.35", "16.3.2"]],
     ["GHSA-p293-qw3h-jr36", [["13.4.0", "15.5.24"], ["16.0.0", "16.3.3"]], ["14.2.35", "16.0.0"]],
     ["GHSA-vcvr-r3jv-pc5j", [["16.2.0", "16.3.6"]], ["16.2.0", "16.3.0", "16.3.5"]],
-  ] as const)("puts %s in the free report on an in-range lockfile version", (id, ranges, versions) => {
+  ] as const)("puts %s in the free report on an in-range lockfile version", async (id, ranges, versions) => {
     for (const version of versions) {
-      const finding = one(record("next", version, semver("next", id, ranges.map(([a, b]) => [a, b]))));
+      const finding = await one(record("next", version, semver("next", id, ranges.map(([a, b]) => [a, b]))));
       expect(finding.precisionTier, `${id} next@${version}`).toBe("high");
       expect(finding.severity).toBe("Critical");
     }
   });
 
-  it("keeps an ECOSYSTEM range at review, naming the range shape", () => {
+  it("keeps an ECOSYSTEM range at review, naming the range shape", async () => {
     const vuln = semver("next", "GHSA-3h52-269p-cp9r", [["13.0", "14.2.15"]], "LOW");
     vuln.affected![0]!.ranges![0]!.type = "ECOSYSTEM";
-    const finding = one(record("next", "14.2.5", vuln));
+    const finding = await one(record("next", "14.2.5", vuln));
     expect(finding.precisionTier).toBe("review");
-    expect(finding.evidence).toContain("Review tier: next@14.2.5 is resolved by package-lock.json, but GHSA-3h52-269p-cp9r's affected range is not a plain SEMVER range containing it that Harvey can evaluate exactly (it includes an unsupported ECOSYSTEM range)");
+    expect(finding.evidence).toContain("Review tier: next@14.2.5 is resolved by package-lock.json (its recorded integrity equals the npm registry's published dist.integrity for next@14.2.5, read from the test registry), but GHSA-3h52-269p-cp9r's affected range is not a plain SEMVER range containing it that Harvey can evaluate exactly (it includes an unsupported ECOSYSTEM range)");
   });
 
-  it("keeps a limit-bearing SEMVER range at review", () => {
+  it("keeps a limit-bearing SEMVER range at review", async () => {
     const vuln = semver("acme", "GHSA-limt-0000-0000", [["0", "2.0.0"]]);
     vuln.affected![0]!.ranges![0]!.events!.push({ limit: "3.0.0" });
-    expect(one(record("acme", "1.0.0", vuln)).precisionTier).toBe("review");
+    expect((await one(record("acme", "1.0.0", vuln))).precisionTier).toBe("review");
   });
 
-  it("keeps a match made only by an explicit version list at review", () => {
-    const finding = one(record("flatmap-stream", "0.1.1", { id: "GHSA-9x64-5r7x-2q53", summary: "malicious", database_specific: { severity: "CRITICAL" }, affected: [{ package: { name: "flatmap-stream", ecosystem: "npm" }, versions: ["0.1.1"] }] }));
+  it("keeps a match made only by an explicit version list at review", async () => {
+    const finding = await one(record("flatmap-stream", "0.1.1", { id: "GHSA-9x64-5r7x-2q53", summary: "malicious", database_specific: { severity: "CRITICAL" }, affected: [{ package: { name: "flatmap-stream", ecosystem: "npm" }, versions: ["0.1.1"] }] }));
     expect(finding.precisionTier).toBe("review");
     expect(finding.evidence).toContain("the advisory names this version in an explicit version list, not in a SEMVER range");
   });
 
-  it("keeps a provider match its own SEMVER range does not contain at review rather than trusting it", () => {
-    const finding = one(record("next", "16.4.1", semver("next", "GHSA-673q-mjm6-r5xr", [["16.0.0", "16.4.1"]])));
+  it("keeps a provider match its own SEMVER range does not contain at review rather than trusting it", async () => {
+    const finding = await one(record("next", "16.4.1", semver("next", "GHSA-673q-mjm6-r5xr", [["16.0.0", "16.4.1"]])));
     expect(finding.precisionTier).toBe("review");
     expect(finding.evidence).toContain("no SEMVER interval of the advisory contains this version");
   });
 
-  it("keeps an advisory with no affected entry for the package at review", () => {
-    expect(one(record("acme", "1.0.0", { id: "GHSA-none-0000-0000", summary: "no affected data" })).precisionTier).toBe("review");
+  it("keeps an advisory with no affected entry for the package at review", async () => {
+    expect((await one(record("acme", "1.0.0", { id: "GHSA-none-0000-0000", summary: "no affected data" }))).precisionTier).toBe("review");
   });
 });
 
-// GitLab #1509 fix round (verifier finding, MEASURED on MR !76): the lockfile half of the rule never
-// asked where the entry came from, so a git, URL-tarball or file-tarball lodash@4.17.11 was tiered
-// high with "the version match is exact". OSV's npm ranges describe registry artifacts; each source
-// below keeps the in-range row at review and names its source, and the registry control stays high.
-describe("OSV tier rule: the lockfile entry must be an npm registry artifact (#1509)", () => {
+// GitLab #1509 fix round (verifier finding, MEASURED on MR !76), re-ruled by #1544 (operator ruling
+// 2026-10-23): the lockfile half of the rule decides whether an entry is the npm registry's artifact
+// BY CONTENT. Its recorded integrity must equal the registry's published dist.integrity, whichever
+// host, mirror or file delivered it; a different hash, no hash, an unpublished version or a failed
+// lookup keeps the in-range row at review and says why. The registry control stays high.
+describe("OSV tier rule: the lockfile entry must be the npm registry's artifact, by content (#1509, #1544)", () => {
   const lodash: OsvVulnerability = {
     id: "GHSA-jf85-cpcp-j695", summary: "Prototype Pollution in lodash", database_specific: { severity: "CRITICAL" },
     affected: [{ package: { name: "lodash", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "4.17.12" }] }] }],
   };
+  const PUBLISHED = "sha512-cQKh8igo5QUhZ7lg38DYWAxMvjSAKG0A8wGSVimP07SIUEK2UO+arSRKbRZWtelMtN5V0Hkwh5ryOto/SshYIg==";
+  const npm = (answers: Record<string, string | null> = { "lodash@4.17.11": PUBLISHED }): RegistryIntegritySource & { asked: string[] } => {
+    const asked: string[] = [];
+    return {
+      asked,
+      provenance: "read from the test registry",
+      async publishedIntegrity(name, version) {
+        asked.push(`${name}@${version}`);
+        if (!Object.hasOwn(answers, `${name}@${version}`)) throw new TypeError("fetch failed");
+        return answers[`${name}@${version}`]!;
+      },
+    };
+  };
   const report = (vulnerabilities: OsvVulnerability[] = [lodash]): OsvScanResult => ({ results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "lodash", version: "4.17.11", ecosystem: "npm" }, vulnerabilities }] }] });
   const lockWith = (entry: Record<string, unknown>) => () => JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "fixture" }, "node_modules/lodash": { version: "4.17.11", ...entry } } });
-  const tierOf = (entry: Record<string, unknown>): Finding => {
-    const findings = parseOsvFindings(report(), lockWith(entry));
+  const tierOf = async (entry: Record<string, unknown>, registry: RegistryIntegrityInput = npm()): Promise<Finding> => {
+    const findings = await parseOsvFindings(report(), lockWith(entry), registry);
     expect(findings).toHaveLength(1);
     return findings[0]!;
   };
 
-  it("tiers the registry control high", () => {
-    const finding = tierOf({ resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.11.tgz", integrity: "sha512-a" });
+  it("tiers the registry control high and states the content basis on the row", async () => {
+    const finding = await tierOf({ resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.11.tgz", integrity: PUBLISHED });
     expect(finding.precisionTier).toBe("high");
-    expect(finding.evidence).toContain("so the version match is exact");
+    expect(finding.evidence).toContain("High tier: lodash@4.17.11 is resolved by package-lock.json (its recorded integrity equals the npm registry's published dist.integrity for lodash@4.17.11, read from the test registry), and GHSA-jf85-cpcp-j695 states its affected range as plain SEMVER (< 4.17.12) containing that version, so the version match is exact.");
   });
 
   it.each([
-    ["git-resolved", { resolved: "git+ssh://git@github.com/lodash/lodash.git#0843bd46ef805dd03c0c8d804630804f3ba0ca3c" }, "fetched from a git repository (github.com), not the npm registry; recorded with no integrity hash"],
-    ["URL-tarball", { resolved: "https://example.com/forks/lodash-4.17.11-patched.tgz", integrity: "sha512-a" }, "fetched from https://example.com, a URL outside the npm registry"],
-    ["file-tarball", { resolved: "file:vendor/lodash-4.17.11.tgz", integrity: "sha512-a" }, "fetched from a local file (file:), not the npm registry"],
-    ["no resolved and no integrity", {}, "recorded with no resolved source; recorded with no integrity hash"],
-    ["registry URL with no integrity", { resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.11.tgz" }, "recorded with no integrity hash"],
-  ])("keeps a %s entry inside a SEMVER range at review and names its source", (_kind, entry, reason) => {
-    const finding = tierOf(entry);
+    ["private-mirror (Artifactory)", { resolved: "https://artifactory.example.com/artifactory/api/npm/npm-remote/lodash/-/lodash-4.17.11.tgz", integrity: PUBLISHED }],
+    ["file-tarball with the registry's bytes", { resolved: "file:vendor/lodash-4.17.11.tgz", integrity: PUBLISHED }],
+    ["no-resolved (omit-lockfile-registry-resolved)", { integrity: PUBLISHED }],
+  ])("tiers a %s entry high, because its integrity equals the registry's", async (_kind, entry) => {
+    expect((await tierOf(entry)).precisionTier).toBe("high");
+  });
+
+  it.each([
+    ["git-resolved", { resolved: "git+ssh://git@github.com/lodash/lodash.git#0843bd46ef805dd03c0c8d804630804f3ba0ca3c" }, "recorded with no integrity hash (fetched from a git repository (github.com)), so its bytes are not established as the npm registry's"],
+    ["patched URL-tarball", { resolved: "https://example.com/forks/lodash-4.17.11-patched.tgz", integrity: "sha512-patched" }, `recorded with integrity sha512-patched (fetched from https://example.com), which differs from the npm registry's published dist.integrity for lodash@4.17.11 (${PUBLISHED}): the same name and version with different bytes, such as a fork or an internally patched build`],
+    ["patched private-mirror", { resolved: "https://artifactory.example.com/artifactory/api/npm/npm-internal/lodash/-/lodash-4.17.11.tgz", integrity: "sha512-patched" }, `recorded with integrity sha512-patched (fetched from https://artifactory.example.com), which differs from the npm registry's published dist.integrity for lodash@4.17.11 (${PUBLISHED})`],
+    ["no resolved and no integrity", {}, "recorded with no integrity hash and no resolved source, so its bytes are not established as the npm registry's"],
+    ["registry URL with no integrity", { resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.11.tgz" }, "recorded with no integrity hash (fetched from https://registry.npmjs.org), so its bytes are not established as the npm registry's"],
+  ])("keeps a %s entry inside a SEMVER range at review and names why", async (_kind, entry, reason) => {
+    const finding = await tierOf(entry);
     expect(finding.precisionTier).toBe("review");
-    expect(finding.evidence).toContain(`Review tier: package-lock.json resolves lodash@4.17.11, but that entry is ${reason}.`);
+    expect(finding.evidence).toContain(`Review tier: package-lock.json resolves lodash@4.17.11, but that entry is ${reason}`);
     expect(finding.evidence).not.toContain("the version match is exact");
   });
 
-  it("keeps a row at review when the lockfile has no entry for it, or fails to read", () => {
-    const absent = parseOsvFindings(report(), () => JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "fixture" } } }))[0]!;
+  it("fails closed: an unreachable registry, an unpublished version and a run with no registry all stay review", async () => {
+    const entry = { resolved: "https://artifactory.example.com/artifactory/api/npm/npm-remote/lodash/-/lodash-4.17.11.tgz", integrity: PUBLISHED };
+    const unreachable = await tierOf(entry, npm({}));
+    expect(unreachable.precisionTier).toBe("review");
+    expect(unreachable.evidence).toContain("which was not compared with the npm registry's published dist.integrity for lodash@4.17.11 because the lookup failed: fetch failed");
+    const unpublished = await tierOf(entry, npm({ "lodash@4.17.11": null }));
+    expect(unpublished.precisionTier).toBe("review");
+    expect(unpublished.evidence).toContain("but the npm registry publishes no lodash@4.17.11 to compare it with");
+    const offline = await tierOf(entry, { unavailable: "this run makes no network requests (skipNetworkChecks) and no committed registry snapshot was supplied" });
+    expect(offline.precisionTier).toBe("review");
+    expect(offline.evidence).toContain("because this run makes no network requests (skipNetworkChecks)");
+  });
+
+  it("asks the registry once per identity, however many advisories it carries", async () => {
+    const registry = npm();
+    const findings = await parseOsvFindings(report([lodash, { ...lodash, id: "GHSA-4xc9-xhrj-v574" }]), lockWith({ integrity: PUBLISHED }), registry);
+    expect(findings.map((f) => f.precisionTier)).toEqual(["high", "high"]);
+    expect(registry.asked).toEqual(["lodash@4.17.11"]);
+  });
+
+  it("aborts instead of tiering when a committed snapshot lacks the answer", async () => {
+    await expect(parseOsvFindings(report(), lockWith({ integrity: PUBLISHED }), { provenance: "snapshot", publishedIntegrity: async () => { throw new RegistryIntegrityAbort("registry snapshot has no entry for lodash@4.17.11"); } }))
+      .rejects.toThrow("registry snapshot has no entry for lodash@4.17.11");
+  });
+
+  it("keeps a row at review when the lockfile has no entry for it, or fails to read", async () => {
+    const absent = (await parseOsvFindings(report(), () => JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "fixture" } } }), npm()))[0]!;
     expect(absent.precisionTier).toBe("review");
     expect(absent.evidence).toContain("not found as an entry of that lockfile");
-    const unread = parseOsvFindings(report(), () => undefined)[0]!;
+    const unread = (await parseOsvFindings(report(), () => undefined, npm()))[0]!;
     expect(unread.precisionTier).toBe("review");
     expect(unread.evidence).toContain("in a lockfile Harvey could not read or parse");
   });
 
-  it("never turns a withdrawn advisory into a row, as manifest-osv.ts does not", () => {
-    const registry = lockWith({ resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.11.tgz", integrity: "sha512-a" });
-    expect(parseOsvFindings(report([{ ...lodash, withdrawn: "2026-10-20T00:00:00Z" }]), registry)).toEqual([]);
-    expect(parseOsvFindings(report([lodash]), registry)).toHaveLength(1);
+  it("never turns a withdrawn advisory into a row, as manifest-osv.ts does not", async () => {
+    const lockfile = lockWith({ resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.11.tgz", integrity: PUBLISHED });
+    expect(await parseOsvFindings(report([{ ...lodash, withdrawn: "2026-10-20T00:00:00Z" }]), lockfile, npm())).toEqual([]);
+    expect(await parseOsvFindings(report([lodash]), lockfile, npm())).toHaveLength(1);
+  });
+});
+
+// GitLab #1544 acceptance per lockfile format: the same minimist@1.2.5 (inside GHSA-xvch-5gv4-984h's
+// plain SEMVER range) resolved through a private mirror is high when its recorded integrity equals
+// the registry's and review when it differs. The pnpm integrity-only shape (registry host in .npmrc)
+// was accepted under any registry before #1544; it now passes only the content comparison. Yarn
+// Berry's checksum is a different format: it keeps MR !76's rule and the row says it was not compared.
+describe("OSV tier rule per lockfile format: a private mirror decided by content (#1544)", () => {
+  const PUBLISHED = "sha512-FM9nNUYrRBAELZQT3xeZQ7fmMOBg6nWNmJKTcgsJeaLstP/UODVpGsr5OhXhhXg6f+qtJ8uiZ+PUxkDWcgIXLw==";
+  const minimist: OsvVulnerability = {
+    id: "GHSA-xvch-5gv4-984h", summary: "Prototype Pollution in minimist", database_specific: { severity: "CRITICAL" },
+    affected: [{ package: { name: "minimist", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "1.0.0" }, { fixed: "1.2.6" }] }] }],
+  };
+  const asked: string[] = [];
+  const registry: RegistryIntegritySource = { provenance: "read from the test registry", publishedIntegrity: async (name, version) => { asked.push(`${name}@${version}`); return PUBLISHED; } };
+  const lockfiles: Record<string, [string, (integrity: string) => string]> = {
+    "package-lock (Artifactory)": ["package-lock.json", (integrity) => JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "fixture" }, "node_modules/minimist": { version: "1.2.5", resolved: "https://artifactory.example.com/artifactory/api/npm/npm-remote/minimist/-/minimist-1.2.5.tgz", integrity } } })],
+    "Yarn classic (Nexus)": ["yarn.lock", (integrity) => `# yarn lockfile v1\n\n\nminimist@1.2.5:\n  version "1.2.5"\n  resolved "https://nexus.example.com/repository/npm-proxy/minimist/-/minimist-1.2.5.tgz#67d6"\n  integrity ${integrity}\n`],
+    "pnpm tarball (Verdaccio)": ["pnpm-lock.yaml", (integrity) => `lockfileVersion: '9.0'\n\npackages:\n\n  minimist@1.2.5:\n    resolution: {integrity: ${integrity}, tarball: https://verdaccio.example.com/minimist/-/minimist-1.2.5.tgz}\n`],
+    "pnpm integrity-only": ["pnpm-lock.yaml", (integrity) => `lockfileVersion: '9.0'\n\npackages:\n\n  minimist@1.2.5:\n    resolution: {integrity: ${integrity}}\n`],
+  };
+  const rowFor = async (path: string, text: string): Promise<Finding> => {
+    const result: OsvScanResult = { results: [{ source: { path }, packages: [{ package: { name: "minimist", version: "1.2.5", ecosystem: "npm" }, vulnerabilities: [minimist] }] }] };
+    const findings = await parseOsvFindings(result, () => text, registry);
+    expect(findings).toHaveLength(1);
+    return findings[0]!;
+  };
+
+  it.each(Object.keys(lockfiles))("tiers a %s entry high when its integrity equals the registry's", async (format) => {
+    const [path, lock] = lockfiles[format]!;
+    const finding = await rowFor(path, lock(PUBLISHED));
+    expect(finding.precisionTier).toBe("high");
+    expect(finding.evidence).toContain("its recorded integrity equals the npm registry's published dist.integrity for minimist@1.2.5");
+  });
+
+  it.each(Object.keys(lockfiles))("keeps a %s entry at review when its integrity differs, naming the mismatch", async (format) => {
+    const [path, lock] = lockfiles[format]!;
+    const finding = await rowFor(path, lock("sha512-patchedbuild"));
+    expect(finding.precisionTier).toBe("review");
+    expect(finding.evidence).toContain(`recorded with integrity sha512-patchedbuild`);
+    expect(finding.evidence).toContain(`which differs from the npm registry's published dist.integrity for minimist@1.2.5 (${PUBLISHED})`);
+  });
+
+  it("keeps a Yarn Berry npm: entry on the current rule and discloses its checksum was not compared", async () => {
+    asked.length = 0;
+    const berry = ["__metadata:", "  version: 8", "  cacheKey: 10c0", "", '"minimist@npm:1.2.5":', "  version: 1.2.5", '  resolution: "minimist@npm:1.2.5"', "  checksum: 10c0/84e8de59", "  languageName: node", ""].join("\n");
+    const finding = await rowFor("yarn.lock", berry);
+    expect(finding.precisionTier).toBe("high");
+    expect(finding.evidence).toContain("High tier: minimist@1.2.5 is resolved by yarn.lock (Yarn Berry records an npm: registry resolution with a checksum, but Berry's checksum hashes Yarn's own cache archive, a different format from the npm registry's dist.integrity, so its bytes were not compared with the registry's; the entry is accepted on its npm: resolution, whichever registry .yarnrc.yml names)");
+    expect(asked).toEqual([]);
   });
 });
 
@@ -474,32 +578,32 @@ describe("OSV remediation names every safe fix on a later line (#1509, from #150
   const october = JSON.parse(readFileSync(new URL("./__fixtures__/advisory-freshness/next-2026-10-14.json", import.meta.url), "utf8")) as { osvQuery: { vulns: OsvVulnerability[] } };
   const captured = JSON.parse(readFileSync(new URL("./__fixtures__/osv/osv-scanner-2.3.8-report.json", import.meta.url), "utf8")) as OsvScanResult;
   const c4j6 = captured.results!.flatMap((r) => r.packages ?? []).flatMap((p) => p.vulnerabilities ?? []).find((v) => v.id === "GHSA-c4j6-fc7j-m34r")!;
-  const fixAt = (vuln: OsvVulnerability, version: string): string => {
+  const fixAt = async (vuln: OsvVulnerability, version: string): Promise<string> => {
     const result: OsvScanResult = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "next", version, ecosystem: "npm" }, vulnerabilities: [vuln] }] }] };
-    return parseOsvFindings(result, registryLockfile(result))[0]!.fix;
+    return (await parseOsvFindings(result, registryLockfile(result), FIXTURE_REGISTRY))[0]!.fix;
   };
   const vuln = (id: string): OsvVulnerability => october.osvQuery.vulns.find((v) => v.id === id)!;
 
-  it("names the 15.x and the 16.x fix for an advisory whose ranges span majors", () => {
-    expect(fixAt(c4j6, "14.2.35")).toBe("Upgrade next from 14.2.35 to 15.5.16 (15.x line), or to a later line's fix: 16.2.5 (16.x line). Each is a published fix outside every affected SEMVER interval in GHSA-c4j6-fc7j-m34r; a release between them can sit inside a later affected range, so do not read any one of them as \"this version or later\". Verify that the lockfile resolves the chosen release after updating.");
+  it("names the 15.x and the 16.x fix for an advisory whose ranges span majors", async () => {
+    expect(await fixAt(c4j6, "14.2.35")).toBe("Upgrade next from 14.2.35 to 15.5.16 (15.x line), or to a later line's fix: 16.2.5 (16.x line). Each is a published fix outside every affected SEMVER interval in GHSA-c4j6-fc7j-m34r; a release between them can sit inside a later affected range, so do not read any one of them as \"this version or later\". Verify that the lockfile resolves the chosen release after updating.");
     for (const id of ["GHSA-2464-fhr4-w9xw", "GHSA-p3m5-59mp-jv5r"]) {
-      const fix = fixAt(vuln(id), "15.4.0");
+      const fix = await fixAt(vuln(id), "15.4.0");
       expect(fix, id).toContain("Upgrade next from 15.4.0 to 15.5.28 (15.x line), or to a later line's fix: 16.4.1 (16.x line).");
     }
   });
 
-  it("names only the matched line's fix once nothing later can be landed on", () => {
-    expect(fixAt(c4j6, "16.1.0")).toBe("Upgrade next from 16.1.0 to 16.2.5, a published fix outside every affected SEMVER interval in GHSA-c4j6-fc7j-m34r. Verify that the lockfile resolves 16.2.5 after updating.");
-    expect(fixAt(vuln("GHSA-673q-mjm6-r5xr"), "16.0.5")).toContain("Upgrade next from 16.0.5 to 16.4.1, a published fix");
+  it("names only the matched line's fix once nothing later can be landed on", async () => {
+    expect(await fixAt(c4j6, "16.1.0")).toBe("Upgrade next from 16.1.0 to 16.2.5, a published fix outside every affected SEMVER interval in GHSA-c4j6-fc7j-m34r. Verify that the lockfile resolves 16.2.5 after updating.");
+    expect(await fixAt(vuln("GHSA-673q-mjm6-r5xr"), "16.0.5")).toContain("Upgrade next from 16.0.5 to 16.4.1, a published fix");
   });
 
-  it("names every later fixed boundary for every captured multi-range record, at every in-range line", () => {
+  it("names every later fixed boundary for every captured multi-range record, at every in-range line", async () => {
     const order = (a: string, b: string): number => { const [x, y] = [a, b].map((v) => v.split(".").map(Number)); return x![0]! - y![0]! || x![1]! - y![1]! || x![2]! - y![2]!; };
     const records = [c4j6, vuln("GHSA-2464-fhr4-w9xw"), vuln("GHSA-p3m5-59mp-jv5r")];
     for (const record of records) {
       const intervals = record.affected!.flatMap((a) => a.ranges ?? []).map((r) => r.events!) .map((events) => ({ from: events.find((e) => e.introduced)!.introduced!, fixed: events.find((e) => e.fixed)!.fixed! }));
       for (const { from, fixed } of intervals) {
-        const fix = fixAt(record, from === "0" ? "0.0.1" : from);
+        const fix = await fixAt(record, from === "0" ? "0.0.1" : from);
         for (const later of intervals.map((i) => i.fixed).filter((f) => order(f, fixed) >= 0)) expect(fix, `${record.id} from ${from} must name ${later}`).toContain(later);
       }
     }
@@ -520,7 +624,7 @@ const capturedVulns = capturedOsvReport.results?.[0]?.packages?.flatMap((p) => p
 describe("parseOsvFindings over a captured osv-scanner report", () => {
   // The report was captured from this lockfile (__fixtures__/osv/PROVENANCE.md), so the tier rule reads it.
   const calibrationLockfile = (): string => readFileSync(join(import.meta.dirname, "../../targets/calibration/package-lock.json"), "utf8");
-  it("keeps the fixture honest: osv-scanner's severity score is a CVSS VECTOR, never a number", () => {
+  it("keeps the fixture honest: osv-scanner's severity score is a CVSS VECTOR, never a number", async () => {
     const scores = capturedVulns.flatMap((v) => (v.severity ?? []).map((s) => s.score));
     expect(scores.length).toBeGreaterThan(0);
     for (const score of scores) {
@@ -529,8 +633,8 @@ describe("parseOsvFindings over a captured osv-scanner report", () => {
     }
   });
 
-  it("rates each advisory from its own severity band instead of collapsing to Medium (#1063)", () => {
-    const byId = new Map(parseOsvFindings(capturedOsvReport, calibrationLockfile).map((f) => [f.id, f.severity]));
+  it("rates each advisory from its own severity band instead of collapsing to Medium (#1063)", async () => {
+    const byId = new Map((await parseOsvFindings(capturedOsvReport, calibrationLockfile, CALIBRATION_REGISTRY)).map((f) => [f.id, f.severity]));
     expect(byId.get("DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11")).toBe("Critical"); // lodash, CRITICAL
     expect(byId.get("DEP-OSV-GHSA-5c6j-r48x-rmvq-serialize-javascript@4.0.0")).toBe("High"); // serialize-javascript, HIGH
     expect(byId.get("DEP-OSV-GHSA-89xv-2m56-2m9x-next@14.2.35")).toBe("High"); // next, HIGH, CVSS_V4 only
@@ -538,47 +642,47 @@ describe("parseOsvFindings over a captured osv-scanner report", () => {
     expect(byId.get("DEP-OSV-GHSA-848j-6mx2-7j84-elliptic@6.6.1")).toBe("Low"); // elliptic, LOW
   });
 
-  it("retains every advisory hit when no emitted representative is supplied", () => {
-    const ids = parseOsvFindings(capturedOsvReport, calibrationLockfile).map((f) => f.id);
+  it("retains every advisory hit when no emitted representative is supplied", async () => {
+    const ids = (await parseOsvFindings(capturedOsvReport, calibrationLockfile, CALIBRATION_REGISTRY)).map((f) => f.id);
     expect(ids).toContain("DEP-OSV-GHSA-c4j6-fc7j-m34r-next@14.2.35");
     expect(ids.length).toBe(capturedVulns.length);
   });
 
-  it("names what the rating came from, so a reader can tell a real rating from a default", () => {
-    const critical = parseOsvFindings(capturedOsvReport, calibrationLockfile).find((f) => f.id === "DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11");
+  it("names what the rating came from, so a reader can tell a real rating from a default", async () => {
+    const critical = (await parseOsvFindings(capturedOsvReport, calibrationLockfile, CALIBRATION_REGISTRY)).find((f) => f.id === "DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11");
     expect(critical?.evidence).toContain("Rated Critical from the advisory's own CRITICAL rating");
   });
 
   // GitLab #1509: every captured row is lockfile-resolved and every captured range plain SEMVER, so all
   // are high; before the ruling this asserted the opposite ("a version match is review").
-  it("tiers every captured lockfile row high, because each captured range is plain SEMVER", () => {
-    expect(parseOsvFindings(capturedOsvReport, calibrationLockfile).map((f) => f.precisionTier)).toEqual(capturedVulns.map(() => "high"));
+  it("tiers every captured lockfile row high, because each captured range is plain SEMVER", async () => {
+    expect((await parseOsvFindings(capturedOsvReport, calibrationLockfile, CALIBRATION_REGISTRY)).map((f) => f.precisionTier)).toEqual(capturedVulns.map(() => "high"));
   });
 
-  it("discloses an unrated advisory rather than passing the Medium default off as a rating", () => {
+  it("discloses an unrated advisory rather than passing the Medium default off as a rating", async () => {
     const unrated: OsvScanResult = {
       results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "acme", version: "1.0.0" }, vulnerabilities: [{ id: "GHSA-none-none-none", summary: "unrated" }] }] }],
     };
-    const finding = parseOsvFindings(unrated, registryLockfile(unrated))[0];
+    const finding = (await parseOsvFindings(unrated, registryLockfile(unrated), FIXTURE_REGISTRY))[0];
     expect(finding?.severity).toBe("Medium");
     expect(finding?.evidence).toContain("carried NO machine-readable severity");
   });
 
   // GitLab #1407 guard, reached by GitLab #1509's new axios lockfile fixtures: GHSA-m7pr-hjqh-92cm's
   // narrative cites "(#10661)", axios's own pull request, which a client reads as a Harvey issue.
-  it("writes an advisory's own issue references as the vendor repository's, never as a bare #N", () => {
+  it("writes an advisory's own issue references as the vendor repository's, never as a bare #N", async () => {
     const vuln = { id: "GHSA-m7pr-hjqh-92cm", summary: "Axios: no_proxy bypass via IP alias allows SSRF", details: "The fix for no_proxy hostname normalization bypass (#10661) is incomplete.", database_specific: { severity: "MODERATE" } };
-    const at = (references: { type: string; url: string }[]) => {
+    const at = async (references: { type: string; url: string }[]) => {
       const result: OsvScanResult = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "axios", version: "1.8.2", ecosystem: "npm" }, vulnerabilities: [{ ...vuln, references }] }] }] };
-      return parseOsvFindings(result, registryLockfile(result))[0]!.impact;
+      return (await parseOsvFindings(result, registryLockfile(result), FIXTURE_REGISTRY))[0]!.impact;
     };
-    expect(at([{ type: "WEB", url: "https://github.com/axios/axios/security/advisories/GHSA-m7pr-hjqh-92cm" }, { type: "PACKAGE", url: "https://github.com/axios/axios" }])).toContain("bypass (axios/axios#10661) is incomplete");
-    expect(at([{ type: "ADVISORY", url: "https://nvd.nist.gov/vuln/detail/CVE-2026-42038" }])).toContain("bypass (upstream issue 10661) is incomplete");
-    expect(at([])).not.toMatch(/(^|[^\w/])#\d/);
+    expect(await at([{ type: "WEB", url: "https://github.com/axios/axios/security/advisories/GHSA-m7pr-hjqh-92cm" }, { type: "PACKAGE", url: "https://github.com/axios/axios" }])).toContain("bypass (axios/axios#10661) is incomplete");
+    expect(await at([{ type: "ADVISORY", url: "https://nvd.nist.gov/vuln/detail/CVE-2026-42038" }])).toContain("bypass (upstream issue 10661) is incomplete");
+    expect(await at([])).not.toMatch(/(^|[^\w/])#\d/);
   });
 
-  it("degrades gracefully to no findings for a target with no lockfile (runOsvScanner returns {})", () => {
-    expect(parseOsvFindings({}, () => undefined)).toEqual([]);
+  it("degrades gracefully to no findings for a target with no lockfile (runOsvScanner returns {})", async () => {
+    expect(await parseOsvFindings({}, () => undefined, FIXTURE_REGISTRY)).toEqual([]);
   });
 
   // #1079: the fixed version, the CWE ids, the advisory links and the narrative all came out of the
@@ -622,27 +726,27 @@ describe("parseOsvFindings over a captured osv-scanner report", () => {
       ],
     };
 
-    it("names the fixed version in the remediation instead of 'past the vulnerable range'", () => {
-      const f = parseOsvFindings(captured, registryLockfile(captured))[0];
+    it("names the fixed version in the remediation instead of 'past the vulnerable range'", async () => {
+      const f = (await parseOsvFindings(captured, registryLockfile(captured), FIXTURE_REGISTRY))[0];
       expect(f?.fix).toContain("Upgrade brace-expansion from 1.1.16 to 5.0.8");
       // The summary stays in the title — stripping it broke the calibration corpus's
       // P-NEXT-CVE-CACHE keyword match, which is the corpus catching a real regression.
       expect(f?.title).toBe("brace-expansion@1.1.16: brace-expansion: DoS via unbounded expansion length causing an out-of-memory process crash (advisory fix boundaries: 5.0.8)");
     });
 
-    it("carries the advisory's CWE ids so #455 ticket routing works for the category", () => {
-      expect(parseOsvFindings(captured, registryLockfile(captured))[0]?.cwe).toEqual(["CWE-400", "CWE-770"]);
+    it("carries the advisory's CWE ids so #455 ticket routing works for the category", async () => {
+      expect((await parseOsvFindings(captured, registryLockfile(captured), FIXTURE_REGISTRY))[0]?.cwe).toEqual(["CWE-400", "CWE-770"]);
     });
 
-    it("does not print the one-line summary as both title and impact", () => {
-      const f = parseOsvFindings(captured, registryLockfile(captured))[0];
+    it("does not print the one-line summary as both title and impact", async () => {
+      const f = (await parseOsvFindings(captured, registryLockfile(captured), FIXTURE_REGISTRY))[0];
       expect(f?.impact).toContain("bounds the *number* of results");
       // The GitHub advisory template's leading "### Summary" heading is not the narrative.
       expect(f?.impact).not.toContain("###");
       expect(f?.impact).not.toBe(f?.title);
     });
 
-    it("says so explicitly when the advisory publishes no fixed version — silence would read as 'just upgrade'", () => {
+    it("says so explicitly when the advisory publishes no fixed version — silence would read as 'just upgrade'", async () => {
       const noFix: OsvScanResult = {
         results: [
           {
@@ -655,7 +759,7 @@ describe("parseOsvFindings over a captured osv-scanner report", () => {
           },
         ],
       };
-      expect(parseOsvFindings(noFix, registryLockfile(noFix))[0]?.fix).toContain("No fixed version is published");
+      expect((await parseOsvFindings(noFix, registryLockfile(noFix), FIXTURE_REGISTRY))[0]?.fix).toContain("No fixed version is published");
     });
   });
 });
@@ -673,18 +777,18 @@ describe("curated + OSV dedup (issue #73)", () => {
   const qwph = { id: "GHSA-qwph-4952-7xr6", aliases: ["CVE-2022-23540"], summary: "jsonwebtoken unrestricted key type", database_specific: { severity: "MODERATE" } };
   const report = (vulnerabilities: OsvVulnerability[]): OsvScanResult => ({ results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "jsonwebtoken", version: "8.5.1" }, vulnerabilities }] }] });
 
-  it("merges to exactly one finding when OSV independently resolves the same GHSA as a curated CVE", () => {
+  it("merges to exactly one finding when OSV independently resolves the same GHSA as a curated CVE", async () => {
     const curated = checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" });
-    const merged = [...curated, ...parseOsvFindings(report([qwph]), registryLockfile(report([qwph])), represented(curated))];
+    const merged = [...curated, ...await parseOsvFindings(report([qwph]), registryLockfile(report([qwph])), FIXTURE_REGISTRY, represented(curated))];
     expect(merged.map((f) => f.id)).toEqual(["DEP-CVE-2022-23540"]);
     expect(merged[0]?.evidence).toContain("npm:jsonwebtoken@8.5.1 from package-lock.json");
     expect(merged[0]?.evidence).toContain("duplicate OSV row is not delivered separately");
   });
 
-  it("preserves two genuinely distinct advisories on the same package", () => {
+  it("preserves two genuinely distinct advisories on the same package", async () => {
     const curated = checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" });
     const unrelated = { id: "GHSA-aaaa-bbbb-cccc", summary: "unrelated prototype pollution", database_specific: { severity: "MODERATE" } };
-    const merged = [...curated, ...parseOsvFindings(report([qwph, unrelated]), registryLockfile(report([qwph, unrelated])), represented(curated))];
+    const merged = [...curated, ...await parseOsvFindings(report([qwph, unrelated]), registryLockfile(report([qwph, unrelated])), FIXTURE_REGISTRY, represented(curated))];
     expect(merged.map((f) => f.id)).toEqual(["DEP-CVE-2022-23540", "DEP-OSV-GHSA-aaaa-bbbb-cccc-jsonwebtoken@8.5.1"]);
   });
 });
@@ -712,8 +816,8 @@ describe("one advisory affecting two packages gets two distinct, delivered findi
     ],
   };
 
-  it("gives each affected package its own id instead of colliding on the shared GHSA", () => {
-    const findings = parseOsvFindings(sharedAdvisory, registryLockfile(sharedAdvisory));
+  it("gives each affected package its own id instead of colliding on the shared GHSA", async () => {
+    const findings = await parseOsvFindings(sharedAdvisory, registryLockfile(sharedAdvisory), FIXTURE_REGISTRY);
     expect(findings).toHaveLength(2);
     const ids = findings.map((f) => f.id);
     expect(new Set(ids).size).toBe(2);
@@ -721,7 +825,7 @@ describe("one advisory affecting two packages gets two distinct, delivered findi
     expect(ids).toContain("DEP-OSV-GHSA-shared-0001-aaaa-pkg-b@2.0.0");
   });
 
-  it("still collapses a genuine duplicate — same advisory, same package, same version", () => {
+  it("still collapses a genuine duplicate — same advisory, same package, same version", async () => {
     const trueDuplicate: OsvScanResult = {
       results: [
         {
@@ -740,7 +844,7 @@ describe("one advisory affecting two packages gets two distinct, delivered findi
         },
       ],
     };
-    const findings = parseOsvFindings(trueDuplicate, registryLockfile(trueDuplicate));
+    const findings = await parseOsvFindings(trueDuplicate, registryLockfile(trueDuplicate), FIXTURE_REGISTRY);
     expect(findings).toHaveLength(2); // parseOsvFindings itself doesn't dedupe...
     expect(new Set(findings.map((f) => f.id)).size).toBe(1); // ...but the id is identical...
     expect(JSON.stringify(findings[0])).toBe(JSON.stringify(findings[1])); // ...and so is the content,
@@ -752,7 +856,7 @@ describe("one advisory affecting two packages gets two distinct, delivered findi
 // deliverable then read "zero vulnerable dependencies" instead of "the CVE pass did not run".
 // mechanical.ts now substitutes this disclosure finding, same contract as M5-00/M7L-00/M8-00.
 describe("osvUnavailableFinding", () => {
-  it("discloses the CVE-pass coverage gap without claiming zero vulnerable dependencies", () => {
+  it("discloses the CVE-pass coverage gap without claiming zero vulnerable dependencies", async () => {
     const finding = osvUnavailableFinding("osv-scanner not found on PATH");
     expect(finding.id).toBe("DEP-OSV-00");
     expect(finding.severity).toBe("Info");
@@ -780,7 +884,7 @@ describe("a selected pnpm importer without a string version is not admitted to O
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };
 
-  it.each([["missing", undefined], ["null", "null"], ["numeric", "5"], ["an object", "{a: 1}"]])("refuses a %s version and carries the reason to the client row", (_label, version) => {
+  it.each([["missing", undefined], ["null", "null"], ["numeric", "5"], ["an object", "{a: 1}"]])("refuses a %s version and carries the reason to the client row", async (_label, version) => {
     const { assessment, execution } = run(version);
     expect(execution.inputs[0]).toMatchObject({ status: "input-not-assessed", inputGap: { code: "incomplete-parse", unmatched: 1, resolved: 1 } });
     expect(assessment.status).toBe("not-assessed");
@@ -792,9 +896,30 @@ describe("a selected pnpm importer without a string version is not admitted to O
     expect(notApplicableSection([finding])).toContain("1 unresolved entries");
   });
 
-  it("does not raise the preflight gap for the valid inverse", () => {
+  it("does not raise the preflight gap for the valid inverse", async () => {
     const { execution } = run("real@1.0.0");
     expect(execution.inputs[0]!.inputGap).toBeUndefined();
     expect(execution.inputs[0]!.status).not.toBe("input-not-assessed");
+  });
+});
+
+// GitLab #1544 inline fix: every real Yarn Berry lockfile records its root (and each workspace) as
+// `<name>@workspace:<path>` at version 0.0.0-use.local. osv-scanner omits that first-party entry, so
+// counting it as a resolved package turned every Berry lockfile into "partial" OSV coverage, and the
+// dry-run's requireOsvExecution refused the B30 Berry fixture outright.
+describe("a Yarn Berry workspace entry is first-party, not an unassessed resolved package (#1544)", () => {
+  it("records the workspace as a workspace package and only the npm: entries as resolved", () => {
+    const dir = mkdtempSync(join(tmpdir(), "osv-berry-"));
+    try {
+      writeFileSync(join(dir, "yarn.lock"), [
+        "__metadata:", "  version: 8", "  cacheKey: 10c0", "",
+        '"app@workspace:.":', "  version: 0.0.0-use.local", '  resolution: "app@workspace:."', "  languageName: unknown", "  linkType: soft", "",
+        '"@scope/lib@workspace:packages/lib":', "  version: 0.0.0-use.local", '  resolution: "@scope/lib@workspace:packages/lib"', "  languageName: unknown", "  linkType: soft", "",
+        '"minimist@npm:1.2.5":', "  version: 1.2.5", '  resolution: "minimist@npm:1.2.5"', "  checksum: 10c0/abc", "  languageName: node", "  linkType: hard", "",
+      ].join("\n"));
+      const input = inventoryOsvInputs(dir).inputs.find((candidate) => candidate.path === "yarn.lock")!;
+      expect(input.resolvedPackages).toEqual(["npm:minimist@1.2.5"]);
+      expect(input.workspacePackages).toEqual(["npm:@scope/lib@0.0.0-use.local", "npm:app@0.0.0-use.local"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

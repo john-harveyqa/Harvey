@@ -27,6 +27,7 @@ import {
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
 import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
+import type { RegistryIntegritySource } from "./registry-integrity.js";
 
 interface MechanicalPackageJson {
   dependencies?: DependencyMap;
@@ -42,6 +43,10 @@ interface DependencyInput {
   /** GitLab #1503: the OSV source for lockfile-less manifests — live in an engagement, a committed
    *  snapshot for deterministic callers, absent when the run makes no network requests. */
   manifestAdvisories?: ManifestAdvisorySource;
+  /** GitLab #1544: the npm registry's published integrity, which a lockfile entry's must equal for its
+   *  OSV rows to reach high — live in an engagement, a committed snapshot for deterministic callers,
+   *  absent when the run makes no network requests (every lockfile OSV row then stays review). */
+  registryIntegrity?: RegistryIntegritySource;
   /** Rows the "early" stage emitted, for "supply" producers that must not repeat them. */
   priorFindings?: Readonly<Record<string, Finding[]>>;
 }
@@ -181,7 +186,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   definition({ id: "osv-advisories", order: 10, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "parseOsvFindings" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "osvUnavailableFinding" }, { file: "src/scan/dependencies.ts", exportName: "inventoryOsvInputs" }, { file: "src/scan/dependencies.ts", exportName: "validateOsvAssessment" }, { file: "src/scan/dependencies.ts", exportName: "runOsvScanner" }, { file: "src/scan/dependencies.ts", exportName: "osvLockfileReader" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"],
     applicableFiles: population("OSV-selected source/package identities from validated --all-packages output", ({ osv }) => (osv.assessment?.invocations ?? []).flatMap((input) => input.examinedPackages.map((identity) => `${input.path}#${identity}`))),
     examinedUnitIdentities: (_state, selected) => semanticExaminedUnits("osv-advisories", "resolved-dependency", selected as string[]),
-    invoke: ({ osv, context, emittedFindings, scanDir }) => {
+    invoke: async ({ osv, context, emittedFindings, scanDir, registryIntegrity, skipNetworkChecks }) => {
       const examined = new Map(osv.assessment?.invocations.map((input) => [input.path, new Set(input.examinedPackages)]));
       const assessed = { results: osv.result?.results?.map((source) => ({ ...source, packages: source.packages?.filter((pkg) => examined.get(source.source?.path ?? "")?.has(`npm:${pkg.package?.name}@${pkg.package?.version}`)) })) };
       // GitLab #1509 criterion 5: a curated row for the same lockfile source, package, version and
@@ -197,7 +202,9 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
         return source && name && version ? [{ source: source.path, sourceSha256: source.sha256, name, version, finding }] : [];
       });
       return [
-        ...(osv.assessment ? parseOsvFindings(assessed, osvLockfileReader(scanDir, osv.assessment), {
+        ...(osv.assessment ? await parseOsvFindings(assessed, osvLockfileReader(scanDir, osv.assessment), registryIntegrity ?? { unavailable: skipNetworkChecks
+          ? "this run makes no network requests (skipNetworkChecks) and no committed registry snapshot was supplied"
+          : "no npm registry integrity source was supplied to the dependency registry" }, {
           entries: representatives,
           record: (id, reason) => {
             const finding = curated.find((finding) => finding.id === id);
