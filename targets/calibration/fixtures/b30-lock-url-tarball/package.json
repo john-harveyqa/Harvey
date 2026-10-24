@@ -1,0 +1,9 @@
+{
+  "name": "b30-lock-url-tarball-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1509 B30 negative). Declares minimist from a tarball URL outside the npm registry, and the lockfile records minimist@1.2.5 resolved from that URL. 1.2.5 is inside GHSA-xvch-5gv4-984h's plain SEMVER range (>= 1.0.0 < 1.2.6), but a tarball from another host can carry the registry's name and version with different code (this one is named as a patched fork), so the OSV row must stay review. example.com is reserved (RFC 2606). Declared as DATA ONLY - NEVER installed. See GROUND-TRUTH.md section B30.",
+  "dependencies": {
+    "minimist": "https://example.com/forks/minimist-1.2.5-patched.tgz"
+  }
+}

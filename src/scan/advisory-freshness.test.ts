@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { discoverHighAdvisories, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor } from "./advisory-freshness.js";
-import { ADVISORY_WAIVERS, type AdvisoryWaiver } from "./advisory-waivers.js";
+import { brokenFreeTierPromises, discoverHighAdvisories, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, type AdvisorySighting } from "./advisory-freshness.js";
+import { ADVISORY_WAIVERS, type AdvisoryWaiver, type FreeTierPromise } from "./advisory-waivers.js";
 import { CURATED_CLAIMS, type CuratedClaim } from "./dependencies.js";
 
 // Primary records captured live on 2026-10-22; see the fixture's own `provenance` field.
@@ -12,9 +12,19 @@ const captured = JSON.parse(readFileSync(new URL("./__fixtures__/advisory-freshn
 };
 const OCTOBER = ["GHSA-2464-fhr4-w9xw", "GHSA-673q-mjm6-r5xr", "GHSA-p3m5-59mp-jv5r"];
 const osvRecord = (id: string): unknown => captured.osvQuery.vulns.find((v) => v.id === id);
+// The October-2026 Next.js claims exactly as Harvey curated them until GitLab #1509 retired them
+// (OSV now delivers the advisories at high tier). They stay here as fixtures: against the captured
+// primary records they are still the clearest test of the bound comparison osv-staleness runs.
+const OCTOBER_CLAIMS: CuratedClaim[] = [
+  { advisory: "GHSA-2464-fhr4-w9xw", pkg: "next", introduced: "10.0.0", lastAffected: "15.5.27", fixed: "15.5.28", note: "", kept: "osv-missing" },
+  { advisory: "GHSA-2464-fhr4-w9xw", pkg: "next", introduced: "16.0.0", lastAffected: "16.4.0", fixed: "16.4.1", note: "", kept: "osv-missing" },
+  { advisory: "GHSA-673q-mjm6-r5xr", pkg: "next", introduced: "16.0.0", lastAffected: "16.4.0", fixed: "16.4.1", note: "", kept: "osv-missing" },
+  { advisory: "GHSA-p3m5-59mp-jv5r", pkg: "next", introduced: "13.0.0", lastAffected: "15.5.27", fixed: "15.5.28", note: "", kept: "osv-missing" },
+  { advisory: "GHSA-p3m5-59mp-jv5r", pkg: "next", introduced: "16.0.0", lastAffected: "16.4.0", fixed: "16.4.1", note: "", kept: "osv-missing" },
+];
 const claim = (advisory: string, fixed: string): CuratedClaim => {
-  const found = CURATED_CLAIMS.find((c) => c.advisory === advisory && c.fixed === fixed);
-  if (!found) throw new Error(`no curated claim ${advisory}@${fixed}`);
+  const found = OCTOBER_CLAIMS.find((c) => c.advisory === advisory && c.fixed === fixed);
+  if (!found) throw new Error(`no October claim ${advisory}@${fixed}`);
   return found;
 };
 
@@ -42,7 +52,7 @@ describe("osvRecordDrift compares every bound of a curated claim (#1506)", () =>
   it("names a missing or extra last-affected bound", () => {
     const noLast: CuratedClaim = { ...claim("GHSA-673q-mjm6-r5xr", "16.4.1"), lastAffected: undefined };
     expect(osvRecordDrift(noLast, osvRecord("GHSA-673q-mjm6-r5xr"))).toBe("lastAffected bound: the claim records none but OSV records <= 16.4.0");
-    const ws = { advisory: "GHSA-x", pkg: "ws", introduced: "7.0.0", lastAffected: "7.4.5", fixed: "7.4.6", note: "", kept: "free-tier" } as const;
+    const ws = { advisory: "GHSA-x", pkg: "ws", introduced: "7.0.0", lastAffected: "7.4.5", fixed: "7.4.6", note: "", kept: "osv-missing" } as const;
     const record = { affected: [{ package: { name: "ws", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "7.0.0" }, { fixed: "7.4.6" }] }] }] };
     expect(osvRecordDrift(ws, record)).toBe("lastAffected bound: the claim records <= 7.4.5 but OSV records none");
   });
@@ -74,9 +84,10 @@ describe("keptReasonDrift", () => {
     expect(keptReasonDrift({ ...base, kept: "osv-missing" }, { found: false })).toBeUndefined();
   });
 
-  it("fails a free-tier entry whose advisory OSV does not carry", () => {
-    expect(keptReasonDrift(base, { found: false })).toContain("kept as free-tier");
-    expect(keptReasonDrift(base, { found: true, record: osvRecord("GHSA-2464-fhr4-w9xw") })).toBeUndefined();
+  it("fails a severity-divergence entry whose advisory OSV does not carry", () => {
+    const divergent: CuratedClaim = { ...base, kept: "severity-divergence", osvSeverity: "Critical" };
+    expect(keptReasonDrift(divergent, { found: false })).toContain("kept as severity-divergence");
+    expect(keptReasonDrift(divergent, { found: true, record: osvRecord("GHSA-2464-fhr4-w9xw") })).toBeUndefined();
   });
 
   it("fails a severity divergence once OSV's rating moves", () => {
@@ -104,8 +115,24 @@ describe("discovery over the captured 2026-10-14 Next.js advisories", () => {
   });
 
   it("is green once they are represented by curated claims", () => {
-    expect(unrepresentedIds(CURATED_CLAIMS, [])).toEqual([]);
-    expect(judgeDiscovered(discovered, CURATED_CLAIMS, []).represented).toBe(3);
+    expect(unrepresentedIds(OCTOBER_CLAIMS, [])).toEqual([]);
+    expect(judgeDiscovered(discovered, OCTOBER_CLAIMS, []).represented).toBe(3);
+  });
+
+  // GitLab #1509: the free-tier waiver promises a high-tier OSV row, which only a plain SEMVER range
+  // earns. The captured records are SEMVER, so the waiver holds; the same records re-expressed as an
+  // ECOSYSTEM range must turn the waiver invalid instead of quietly moving the advisory to review.
+  it("accepts a free-tier waiver while OSV's range is plain SEMVER, and refuses it once it is not", () => {
+    const freeTier = (advisory: string): AdvisoryWaiver => ({ advisory, pkg: "next", kind: "osv-delivered-free-tier", summary: "", reason: "reaches the free report through OSV", recorded: "2026-10-23" });
+    expect(judgeDiscovered(discovered, withoutOctober, OCTOBER.map(freeTier))).toMatchObject({ waived: 3, invalidWaivers: [] });
+    const ecosystem = structuredClone(captured.osvQuery) as unknown as { vulns: { affected: { ranges: { type: string }[] }[] }[] };
+    for (const vuln of ecosystem.vulns) for (const affected of vuln.affected) for (const range of affected.ranges) range.type = "ECOSYSTEM";
+    const reExpressed = discoverHighAdvisories([...sightingsFromOsv("next", ecosystem), ...sightingsFromVendor("next", captured.vendorList)]);
+    const verdict = judgeDiscovered(reExpressed, withoutOctober, OCTOBER.map(freeTier));
+    expect(verdict.waived).toBe(0);
+    expect(verdict.invalidWaivers.map((w) => w.reason)).toEqual(OCTOBER.map(() => "waived as reaching the free report at high tier, but OSV's record for npm/next is not plain SEMVER (it includes an unsupported ECOSYSTEM range), so a lockfile-resolved or pinned match is tiered review"));
+    // An ordinary osv-delivered waiver promises delivery, not the free tier, so the shape does not void it.
+    expect(judgeDiscovered(reExpressed, withoutOctober, OCTOBER.map((advisory) => ({ ...freeTier(advisory), kind: "osv-delivered" as const }))).waived).toBe(3);
   });
 
   it("is green once they are waived with a written reason, and a reasonless waiver is refused", () => {
@@ -141,14 +168,52 @@ describe("discovery over the captured 2026-10-14 Next.js advisories", () => {
 });
 
 describe("ADVISORY_WAIVERS", () => {
-  it("names each waived advisory once, with a written reason, for a package Harvey curates", () => {
-    const curated = new Set(CURATED_CLAIMS.map((c) => c.pkg));
+  it("names each waived advisory once, with a written reason, and never one Harvey also curates", () => {
     const keys = ADVISORY_WAIVERS.map((w) => `${w.pkg} ${w.advisory}`);
     expect(new Set(keys).size).toBe(keys.length);
     for (const waiver of ADVISORY_WAIVERS) {
       expect(waiver.reason.trim().length, waiver.advisory).toBeGreaterThan(40);
-      expect(curated.has(waiver.pkg), waiver.pkg).toBe(true);
       expect(CURATED_CLAIMS.some((c) => c.pkg === waiver.pkg && c.advisory === waiver.advisory), `${waiver.advisory} is both curated and waived`).toBe(false);
     }
+  });
+
+  // GitLab #1509: the ten high/critical advisories retired from the curated table, and the three
+  // Critical RCEs the scope note named, are each held to the free-tier promise osv-staleness re-checks.
+  it("waives every retired high/critical curated advisory and every named scope-note RCE as free-tier", () => {
+    const freeTier = ADVISORY_WAIVERS.filter((w) => w.kind === "osv-delivered-free-tier").map((w) => `${w.pkg} ${w.advisory}`).sort();
+    expect(freeTier).toEqual([
+      "axios GHSA-jr5f-v2jv-69x6", "minimist GHSA-xvch-5gv4-984h",
+      "next GHSA-2464-fhr4-w9xw", "next GHSA-2xp9-vwfh-vxw4", "next GHSA-673q-mjm6-r5xr", "next GHSA-9qr9-h5gf-34mp", "next GHSA-c4j6-fc7j-m34r",
+      "next GHSA-f82v-jwr5-mffw", "next GHSA-p293-qw3h-jr36", "next GHSA-p3m5-59mp-jv5r", "next GHSA-vcvr-r3jv-pc5j",
+      "next-auth GHSA-7r7x-4c4q-c4qf", "sharp GHSA-54xq-cgqr-rpm3",
+    ]);
+    for (const waiver of ADVISORY_WAIVERS.filter((w) => w.kind === "osv-delivered-free-tier")) expect(waiver.reason, waiver.advisory).toContain("plain SEMVER");
+  });
+});
+
+// GitLab #1509 (MR !76 fix round): a free-tier promise holds only while OSV returns the advisory for
+// its package, unwithdrawn and plain SEMVER, at any severity.
+describe("brokenFreeTierPromises", () => {
+  const promise: FreeTierPromise = { pkg: "cookie", advisory: "GHSA-pxg6-pf52-xh8x", madeBy: "retired curated entry CVE-2024-47764" };
+  const sighting = (overrides: Partial<AdvisorySighting> = {}): AdvisorySighting => ({ id: promise.advisory, aliases: [], pkg: "cookie", source: "osv", severity: "LOW", withdrawn: false, summary: "cookie", ...overrides });
+
+  it("holds for a LOW advisory OSV states as plain SEMVER, which discovery never sees", () => {
+    expect(discoverHighAdvisories([sighting()])).toEqual([]);
+    expect(brokenFreeTierPromises([promise], [sighting()])).toEqual([]);
+  });
+
+  it.each([
+    ["no OSV sighting", [], "OSV's query for npm/cookie no longer returns it"],
+    ["only a vendor sighting", [sighting({ source: "vendor" })], "OSV's query for npm/cookie no longer returns it"],
+    ["a withdrawn record", [sighting({ withdrawn: true })], "OSV marks it withdrawn"],
+    ["an ECOSYSTEM range", [sighting({ notPlainSemver: "it includes an unsupported ECOSYSTEM range" })], "OSV's record for npm/cookie is not plain SEMVER (it includes an unsupported ECOSYSTEM range)"],
+  ] as [string, AdvisorySighting[], string][])("breaks on %s", (_case, sightings, reason) => {
+    const broken = brokenFreeTierPromises([promise], sightings);
+    expect(broken).toHaveLength(1);
+    expect(broken[0]!.reason).toContain(reason);
+  });
+
+  it("matches the promise through an alias", () => {
+    expect(brokenFreeTierPromises([{ ...promise, advisory: "CVE-2024-47764" }], [sighting({ aliases: ["CVE-2024-47764"] })])).toEqual([]);
   });
 });

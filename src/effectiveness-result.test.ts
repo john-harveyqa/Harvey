@@ -193,7 +193,10 @@ describe("effectiveness result — every ratchet has a failing direction", () =>
   });
 
   it("fails when a deferred row is quietly caught offline (a decayed deferral)", () => {
-    const deferred = mechanicalCorpus(CORPUS).find((e) => e.kind === "positive" && liveVenueOnlyReason(e) !== undefined)!;
+    // A deferral is stale only when the artifact meets the row's DECLARED tier, and the planted finding
+    // below is high, so the control picks a high-tier deferred row. GitLab #1509 moved the first one
+    // (P-NEXT-CVE-29927) into the artifact, which left a review-tier row first and blinded the control.
+    const deferred = mechanicalCorpus(CORPUS).find((e) => e.kind === "positive" && e.expectedTier === "high" && liveVenueOnlyReason(e) !== undefined)!;
     const fake: Finding = {
       id: "CONTROL-1167-DEFERRED",
       status: "Open",

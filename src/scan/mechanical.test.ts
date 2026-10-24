@@ -447,9 +447,14 @@ describe("runMechanicalScan over a workspace monorepo (#1232)", () => {
       writeFileSync(join(root, "packages/consumer/package.json"), JSON.stringify({ name: "consumer", dependencies: { "@local/shared": "file:../second" } }));
       const context = new MechanicalScanContext(root);
       try {
-        const result = await runRegisteredDependencyDetectors({ context, scanDir: root, pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+        const input = { context, scanDir: root, pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true };
+        // GitLab #1509 moved curated-dependency-cves to the early stage, ahead of the OSV pass it
+        // represents advisories for; its receipt is read from that stage.
+        const early = await runRegisteredDependencyDetectors(input, "early");
+        const result = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
+        const records = [...early.records, ...result.records];
         for (const detector of ["curated-dependency-cves", "resolved-install-scripts", "dependency-license", "supply-chain-scope"]) {
-          const record = result.records.find((candidate) => candidate.detector === detector)!;
+          const record = records.find((candidate) => candidate.detector === detector)!;
           const local = record.examinedUnitIdentities.filter((unit) => unit.kind === "resolved-dependency" && unit.identity.startsWith("@local/shared@local:"));
           expect(local.map((unit) => unit.identity).sort(), detector).toEqual([
             "@local/shared@local:packages/first/package.json",
@@ -473,9 +478,14 @@ describe("runMechanicalScan over a workspace monorepo (#1232)", () => {
       writeFileSync(join(root, "packages/consumer/package.json"), JSON.stringify({ name: "consumer", dependencies: memberDependencies }));
       const context = new MechanicalScanContext(root);
       try {
-        const result = await runRegisteredDependencyDetectors({ context, scanDir: root, pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+        const input = { context, scanDir: root, pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true };
+        // GitLab #1509 moved curated-dependency-cves to the early stage, ahead of the OSV pass it
+        // represents advisories for; its receipt is read from that stage.
+        const early = await runRegisteredDependencyDetectors(input, "early");
+        const result = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
+        const records = [...early.records, ...result.records];
         for (const detector of ["curated-dependency-cves", "resolved-install-scripts", "dependency-license", "supply-chain-scope"]) {
-          const record = result.records.find((candidate) => candidate.detector === detector)!;
+          const record = records.find((candidate) => candidate.detector === detector)!;
           expect(new Set(record.examinedUnitIdentities.map((unit) => `${unit.kind}\0${unit.identity}`)).size, detector).toBe(record.examinedUnitIdentities.length);
         }
         await expect(executeMechanicalPhase("dependency-advisory", undefined, () => ({

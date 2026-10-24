@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
-import { checkKnownDependencyCVEs, checkNextVersionCVEs, runOsvScanner, type OsvVulnerability } from "./dependencies.js";
+import { checkKnownDependencyCVEs, runOsvScanner, type OsvVulnerability } from "./dependencies.js";
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, checkManifestOsvAdvisories, committedManifestAdvisorySource, liveManifestAdvisorySource, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
@@ -43,6 +43,8 @@ const coverage = (findings: Finding[]): Finding => findings.find((f) => f.id ===
 const rows = (findings: Finding[]): Finding[] => findings.filter((f) => f.id !== "DEP-OSVQ-00");
 
 const AXIOS = advisory("GHSA-jr5f-v2jv-69x6", "axios", [{ introduced: "1.0.0" }, { fixed: "1.8.2" }], "HIGH", { aliases: ["CVE-2025-27152"] });
+// The curated entry that remains after GitLab #1509 (kept for its #255 severity divergence).
+const JWT = advisory("GHSA-qwph-4952-7xr6", "jsonwebtoken", [{ introduced: "0" }, { fixed: "9.0.0" }], "MODERATE", { aliases: ["CVE-2022-23540"] });
 
 describe("checkManifestOsvAdvisories — what a declared range allows (#1503 part 1)", () => {
   it("raises a declared range that admits an affected version, as an allowance at review tier, never as installed", async () => {
@@ -56,6 +58,7 @@ describe("checkManifestOsvAdvisories — what a declared range allows (#1503 par
     expect(row?.evidence).not.toContain("Installed");
     expect(row?.title).toContain("(declared range, no lockfile) allows GHSA-jr5f-v2jv-69x6");
     expect(row?.title).toContain("advisory fix boundaries: 1.8.2");
+    expect(row?.evidence).toContain("Review tier: package.json declares axios@^1.7.2, a range rather than a version");
   });
 
   it("names the lowest affected version a range admits, not only its floor", async () => {
@@ -64,10 +67,25 @@ describe("checkManifestOsvAdvisories — what a declared range allows (#1503 par
     expect(rows(await run({ axios: "^1.9.0" }, source({ axios: [later] })))[0]?.evidence).toContain("which allows axios@1.9.5");
   });
 
-  it("states an exact pin as pinned", async () => {
+  // GitLab #1509 condition 1: an exact pin is the one manifest declaration any install lands on, so
+  // with a plain SEMVER range the pinned row is high (free report); the range row above stays review.
+  it("states an exact pin as pinned, at high tier when OSV's range is plain SEMVER", async () => {
     const [row] = rows(await run({ axios: "1.7.2" }, source({ axios: [AXIOS] })));
     expect(row?.evidence).toContain("package.json pins axios@1.7.2 exactly");
     expect(row?.title).toContain("axios@1.7.2 (pinned, no lockfile)");
+    expect(row?.precisionTier).toBe("high");
+    expect(row?.evidence).toContain("The pin admits exactly this version");
+    expect(row?.evidence).toContain("High tier: axios@1.7.2 is pinned exactly in package.json, and GHSA-jr5f-v2jv-69x6 states its affected range as plain SEMVER (>= 1.0.0 < 1.8.2)");
+  });
+
+  // GitLab #1509 condition 2: the pin alone is not enough. An ECOSYSTEM range — evaluable here, so
+  // the row is still delivered — keeps a pinned match at review.
+  it("keeps an exact pin at review when OSV states the range as ECOSYSTEM, not SEMVER", async () => {
+    const ecosystem = advisory("GHSA-3h52-269p-cp9r", "next", [{ introduced: "13.0" }, { fixed: "14.2.15" }], "LOW");
+    ecosystem.affected![0]!.ranges![0]!.type = "ECOSYSTEM";
+    const [row] = rows(await run({ next: "14.2.5" }, source({ next: [ecosystem] })));
+    expect(row?.precisionTier).toBe("review");
+    expect(row?.evidence).toContain("Review tier: next@14.2.5 is pinned exactly in package.json, but GHSA-3h52-269p-cp9r's affected range is not a plain SEMVER range containing it that Harvey can evaluate exactly (it includes an unsupported ECOSYSTEM range)");
   });
 
   it.each([
@@ -192,21 +210,19 @@ describe("checkManifestOsvAdvisories — fails closed and loud", () => {
 
 describe("checkManifestOsvAdvisories — no duplicate of a curated row", () => {
   it("leaves an advisory a curated row already delivers to that row, and says so when it discloses", async () => {
-    const middleware = advisory("GHSA-f82v-jwr5-mffw", "next", [{ introduced: "14.0.0" }, { fixed: "14.2.25" }], "CRITICAL", { aliases: ["CVE-2025-29927"] });
-    const curated = checkNextVersionCVEs("^14.2.0");
-    expect(curated.map((f) => f.id)).toContain("DEP-CVE-2025-29927");
-    const findings = await run({ next: "^14.2.0", other: "latest" }, source({ next: [middleware] }), curated);
+    const curated = checkKnownDependencyCVEs({ jsonwebtoken: "^8.5.0" });
+    expect(curated.map((f) => f.id)).toEqual(["DEP-CVE-2022-23540"]);
+    const findings = await run({ jsonwebtoken: "^8.5.0", other: "latest" }, source({ jsonwebtoken: [JWT] }), curated);
     expect(rows(findings)).toEqual([]);
-    expect(coverage(findings).evidence).toContain("GHSA-f82v-jwr5-mffw on package.json (next) is delivered as DEP-CVE-2025-29927");
+    expect(coverage(findings).evidence).toContain("GHSA-qwph-4952-7xr6 on package.json (jsonwebtoken) is delivered as DEP-CVE-2022-23540");
     // The same advisory on a manifest the curated row does not cover is still delivered.
-    expect(rows(await run({ next: "^14.2.0" }, source({ next: [middleware] }), curated, "apps/web/package.json"))).toHaveLength(1);
+    expect(rows(await run({ jsonwebtoken: "^8.5.0" }, source({ jsonwebtoken: [JWT] }), curated, "apps/web/package.json"))).toHaveLength(1);
   });
 
   it("matches a curated row by its GHSA record even when OSV carries no CVE alias", async () => {
-    const image = advisory("GHSA-2464-fhr4-w9xw", "next", [{ introduced: "10.0.0" }, { fixed: "15.5.28" }], "CRITICAL");
-    const curated = checkNextVersionCVEs("14.2.35");
-    expect(rows(await run({ next: "14.2.35" }, source({ next: [image] }), curated))).toEqual([]);
-    expect(rows(await run({ next: "14.2.35" }, source({ next: [image] }), checkKnownDependencyCVEs({ next: "14.2.35" })))).toHaveLength(1);
+    const unaliased = { ...JWT, aliases: undefined };
+    expect(rows(await run({ jsonwebtoken: "8.5.1" }, source({ jsonwebtoken: [unaliased] }), checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" })))).toEqual([]);
+    expect(rows(await run({ jsonwebtoken: "8.5.1" }, source({ jsonwebtoken: [unaliased] }), []))).toHaveLength(1);
   });
 });
 
@@ -224,6 +240,8 @@ describe("checkManifestOsvAdvisories — a fixed framework's own transitive spec
     expect(sharp?.title).toBe("next@15.5.28 declares sharp@^0.34.3 || ^0.35.5, which allows GHSA-wq5f-xc86-pv6w: " + sharp?.title.split(": ").slice(1).join(": "));
     expect(sharp?.evidence).toContain("its floor next@15.5.28 itself declares sharp@^0.34.3 || ^0.35.5 (https://registry.npmjs.org/next/15.5.28), which allows sharp@0.34.3");
     expect(sharp?.evidence).toContain("The framework version can be outside every next advisory and still admit a vulnerable sharp.");
+    // GitLab #1509: a transitive spec is neither resolved nor pinned by this manifest, so it stays review and says why.
+    expect(sharp?.evidence).toContain("Review tier: the version is one the framework's own declared range allows");
   });
 
   it("draws no sharp row for next@16.4.1, whose own spec is ^0.35.5", async () => {
@@ -251,27 +269,27 @@ describe("manifest-osv-advisories through the production registry and renderer",
     // `latest` is not a semver range, so DEP-OSVQ-00 discloses it alongside the fold note.
     const dir = mkdtempSync(join(tmpdir(), "harvey-manifest-osv-"));
     try {
-      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "lockfile-less", dependencies: { axios: "^1.7.2", tagged: "latest" } }));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "lockfile-less", dependencies: { jsonwebtoken: "^8.5.0", tagged: "latest" } }));
       const context = new MechanicalScanContext(dir);
       try {
         const osv = runOsvScanner(dir);
-        const input = { scanDir: dir, context, pkg: { dependencies: { axios: "^1.7.2", tagged: "latest" } }, osv, skipNetworkChecks: true, manifestAdvisories: source({ axios: [AXIOS] }) };
+        const input = { scanDir: dir, context, pkg: { dependencies: { jsonwebtoken: "^8.5.0", tagged: "latest" } }, osv, skipNetworkChecks: true, manifestAdvisories: source({ jsonwebtoken: [JWT] }) };
         const early = await runRegisteredDependencyDetectors(input, "early");
         const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
         const record = supply.records.find((r) => r.detector === "manifest-osv-advisories");
         expect(record?.status).toBe("ran");
-        expect(record?.examinedUnitIdentities).toEqual([{ producer: "manifest-osv-advisories", kind: "declared-dependency", identity: "package.json#axios" }, { producer: "manifest-osv-advisories", kind: "declared-dependency", identity: "package.json#tagged" }]);
+        expect(record?.examinedUnitIdentities).toEqual([{ producer: "manifest-osv-advisories", kind: "declared-dependency", identity: "package.json#jsonwebtoken" }, { producer: "manifest-osv-advisories", kind: "declared-dependency", identity: "package.json#tagged" }]);
         const produced = [...early.findings, ...supply.findings];
-        // The curated table already delivers CVE-2025-27152 for this manifest, so the OSV row folds into it.
-        expect(produced.map((f) => f.id)).toContain("DEP-CVE-2025-27152");
-        expect(produced.map((f) => f.id)).not.toContain("DEP-OSVQ-GHSA-jr5f-v2jv-69x6-axios#package.json");
-        const normalized = runRegisteredNormalizationEngines({ findings: produced, scanDir: dir, directDeps: new Set(["axios"]) });
+        // The curated table already delivers CVE-2022-23540 for this manifest, so the OSV row folds into it.
+        expect(produced.map((f) => f.id)).toContain("DEP-CVE-2022-23540");
+        expect(produced.map((f) => f.id)).not.toContain("DEP-OSVQ-GHSA-qwph-4952-7xr6-jsonwebtoken#package.json");
+        const normalized = runRegisteredNormalizationEngines({ findings: produced, scanDir: dir, directDeps: new Set(["jsonwebtoken"]) });
         const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, normalized.findings, { client: "Controlled lockfile-less manifest", subtitle: "Declared-range OSV", date: "2026-10-22", commit: "b".repeat(40), auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Declared-range dependency advisories", scope: "Controlled dependency inputs", methodology: "Production registry, normalization, assembly and renderer", outOfScope: "Live deployment behavior" });
         expect(conservationLedger(normalized.findings, doc.findings).ok).toBe(true);
         const html = buildHtml(doc);
         expect(renderFidelityBreaches(doc, html)).toEqual([]);
         const disclosure = doc.findings.find((f: Finding) => f.id === "DEP-OSVQ-00");
-        expect(disclosure?.evidence).toContain("is delivered as DEP-CVE-2025-27152");
+        expect(disclosure?.evidence).toContain("is delivered as DEP-CVE-2022-23540");
         expect(disclosure?.evidence).toContain("package.json#tagged: \"latest\" is not a semver range");
         expect(html).toContain(esc(disclosure!.evidence));
       } finally { context.dispose(); }

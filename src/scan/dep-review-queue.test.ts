@@ -36,7 +36,7 @@ function osvRows(): Finding[] {
         { package: { name: "fast-uri", version: "3.1.3", ecosystem: "npm" }, vulnerabilities: [osv("fast-uri", "GHSA-5jgf-p345-68v8", "3.1.4")] },
       ],
     }],
-  });
+  }, () => JSON.stringify(LOCK));
 }
 
 const LOCK = {

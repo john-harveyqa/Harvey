@@ -2,7 +2,7 @@
   "name": "b10-vuln-deps-fixture",
   "version": "0.0.0",
   "private": true,
-  "description": "INERT calibration fixture (#71 B10). A standalone project root pinning KNOWN-VULNERABLE versions of common Next.js/Supabase-stack packages, each below a curated CVE fix boundary in src/scan/dependencies.ts. next@16.0.5 is on the Server Actions null-origin CSRF line (and, correctly, the RSC/WS-SSRF lines too); next-auth@4.24.5 is the email-misdelivery version (above the OAuth-CSRF fix, so it isolates that class). All versions are declared as DATA ONLY — NEVER installed. See GROUND-TRUTH.md §B10.",
+  "description": "INERT calibration fixture (#71 B10). A standalone project root pinning KNOWN-VULNERABLE versions of common Next.js/Supabase-stack packages, with a committed lockfile resolving each pin (GitLab #1509: real registry tarball/integrity/license data for the nine top-level packages only, no transitive tree). osv-scanner reads that lockfile, and every advisory below arrives from OSV at high tier because each version is lockfile-resolved and each range is plain SEMVER. next@16.0.5 is on the Server Actions null-origin CSRF line (and, correctly, the RSC/WS-SSRF lines too); next-auth@4.24.5 is the email-misdelivery version (above the OAuth-CSRF fix, so it isolates that class). jsonwebtoken@8.5.1 is still drawn by Harvey's curated table too (its #255 severity divergence). All versions are declared as DATA ONLY — NEVER installed. See GROUND-TRUTH.md §B10.",
   "dependencies": {
     "next": "16.0.5",
     "next-auth": "4.24.5",

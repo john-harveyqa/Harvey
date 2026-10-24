@@ -456,7 +456,11 @@ const SECONDARY_MANIFEST = /^fixtures\/[^/]+\/package\.json$/;
 // scored by the artifact itself; a row that declares high (a curated free-tier catch) still needs
 // scanManifestFixtures and stays deferred. Named rather than inferred, so an artifact that stops
 // catching one fails here instead of quietly re-deferring it.
-const ARTIFACT_SCORED_SECONDARY_MANIFEST_ROWS = new Set(["P-REACT-DOM-CVE", "P-NEXT-RANGE-FLOOR"]);
+// GitLab #1509: an exact pin matched against a plain SEMVER range is now high from the declared-range
+// query itself, so the two pinned-manifest rows that needed a curated high row (minimist on
+// legacy-app, CVE-2025-29927 on b25-next-pinned-vuln) and P-REACT-DOM-CVE are scored by the artifact
+// at their declared high tier.
+const ARTIFACT_SCORED_SECONDARY_MANIFEST_ROWS = new Set(["P-REACT-DOM-CVE", "P-NEXT-RANGE-FLOOR", "P-DEP-CVE-CRITICAL", "P-NEXT-CVE-29927"]);
 
 export function liveVenueOnlyReason(entry: CorpusEntry): string | undefined {
   if (ARTIFACT_SCORED_SECONDARY_MANIFEST_ROWS.has(entry.id)) return undefined;

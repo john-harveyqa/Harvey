@@ -181,7 +181,7 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
       // target gets no source under skipNetworkChecks and discloses that in DEP-OSVQ-00.
       runMechanicalScan({ dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry, manifestAdvisories: calibrationManifestAdvisories(targetDir) }),
     );
-    mech.report.notes = "secrets (trufflehog+gitleaks), dependency CVEs (osv-scanner + curated Next.js ranges, and lockfile-less manifests' declared ranges against a committed OSV snapshot), semgrep, supply-chain, leftover-auth grep — all ran live against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran) and the declared-range OSV queries, which are skipped or replayed to keep this artifact network-independent.";
+    mech.report.notes = "secrets (trufflehog+gitleaks), dependency CVEs (osv-scanner over every lockfile, the Next EOL check and the curated table for advisories OSV lacks or Harvey re-rates, and lockfile-less manifests' declared ranges against a committed OSV snapshot), semgrep, supply-chain, leftover-auth grep — all ran live against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran) and the declared-range OSV queries, which are skipped or replayed to keep this artifact network-independent.";
     phases.push(mech.report);
     allFindings.push(...mech.findings);
 

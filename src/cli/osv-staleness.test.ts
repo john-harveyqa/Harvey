@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CURATED_CLAIMS } from "../scan/dependencies.js";
-import { ADVISORY_WAIVERS } from "../scan/advisory-waivers.js";
+import { ADVISORY_WAIVERS, FREE_TIER_PROMISES, watchedPackages } from "../scan/advisory-waivers.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const CLI = join(ROOT, "src/cli/osv-staleness.ts");
@@ -26,9 +26,10 @@ async function runCli(scenario: string): Promise<{ code: number | null; output: 
 }
 
 // One request per claim, one repository-advisory request per claim kept as osv-missing (OSV 404s
-// for it), and per curated package one OSV query plus one vendor list (every curated package has a
-// vendor repository).
-const packages = new Set(CURATED_CLAIMS.map((claim) => claim.pkg)).size;
+// for it), and per watched package one OSV query plus one vendor list (every watched package has a
+// vendor repository). GitLab #1509: "watched" is no longer "curated" — eight of the ten packages lost
+// their curated claims and are watched through their waivers and the vendor map.
+const packages = watchedPackages(CURATED_CLAIMS).length;
 const pendingClaims = CURATED_CLAIMS.filter((claim) => claim.kept === "osv-missing").length;
 const REQUESTS = CURATED_CLAIMS.length + pendingClaims + 2 * packages;
 // The fixture drifts one advisory, so every claim restating a range of that advisory drifts with it.
@@ -44,6 +45,7 @@ describe("shipping OSV staleness checker (#2054)", () => {
     expect(result.output).toContain(`OFFLINE_FETCH_REQUESTS=${REQUESTS}`);
     expect(result.output).toContain(`All ${CURATED_CLAIMS.length} curated claims still match OSV.`);
     expect(result.output).toContain(`${represented + ADVISORY_WAIVERS.length} high/critical advisories discovered: ${represented} represented by a curated claim, ${ADVISORY_WAIVERS.length} waived, 0 unrepresented.`);
+    expect(result.output).toContain(`${FREE_TIER_PROMISES.length} of ${FREE_TIER_PROMISES.length} free-tier promises hold at any severity.`);
     expect(result.code).toBe(0);
   });
 
@@ -61,10 +63,12 @@ describe("shipping OSV staleness checker (#2054)", () => {
     ["repo_exclusive", "introduced bound: the claim opens >= ", 1],
     // GitLab #1503: kept reasons are re-tested.
     ["osv_ingested", "kept because OSV had no record of the advisory, but OSV now carries it", sameAdvisory("osv-missing")],
-    ["free_tier_404", "kept as free-tier, a reason that holds only for an advisory OSV carries", sameAdvisory("free-tier", true)],
+    // GitLab #1509 retired the repository-backed free-tier claims this scenario used; a 404 for the
+    // one claim OSV must carry (the severity divergence) is still drift.
+    ["divergence_404", "404s at OSV — withdrawn, rejected, or never existed", sameAdvisory("severity-divergence")],
     ["severity_moved", "kept for diverging from OSV's Medium rating, but OSV now rates it Critical", 1],
     // GitLab #1506: a mutated bound exits non-zero with a message naming the bound.
-    ["mutated_introduced", "introduced bound: the claim opens >= ", 1],
+    ["mutated_introduced", "introduced bound: the claim opens from the first release but OSV opens >= 0.0.1", 1],
     ["mutated_last_affected", "lastAffected bound: the claim records none but OSV records <= 0.0.1", 1],
   ])("fails the %s scenario naming the drift", async (scenario, reason, drifted) => {
     const result = await runCli(scenario);
@@ -78,9 +82,38 @@ describe("shipping OSV staleness checker (#2054)", () => {
   it("fails on a newly discovered advisory that is neither represented nor waived", async () => {
     const result = await runCli("new_advisory");
     expect(result.output).toContain("UNREPRESENTED  next GHSA-test-new0-adv1 — HIGH per osv; OSV carries it");
-    expect(result.output).toContain("1 high/critical advisories on curated packages are neither represented nor waived.");
+    expect(result.output).toContain("1 high/critical advisories on watched packages are neither represented nor waived.");
     expect(result.output).toContain(`All ${CURATED_CLAIMS.length} curated claims still match OSV.`);
     expect(result.code).toBe(1);
+  });
+
+  // GitLab #1509: a free-tier waiver promises a high-tier OSV row; an ECOSYSTEM range breaks that promise.
+  it("fails a free-tier waiver whose OSV range is no longer plain SEMVER", async () => {
+    const waiver = ADVISORY_WAIVERS.find((candidate) => candidate.kind === "osv-delivered-free-tier")!;
+    const result = await runCli("free_tier_ecosystem");
+    expect(result.output).toContain(`INVALID WAIVER  ${waiver.pkg} ${waiver.advisory}: waived as reaching the free report at high tier, but OSV's record for npm/${waiver.pkg} is not plain SEMVER (it includes an unsupported ECOSYSTEM range)`);
+    expect(result.output).toContain("1 waivers in src/scan/advisory-waivers.ts no longer hold.");
+    expect(result.code).toBe(1);
+  });
+
+  // GitLab #1509 (MR !76 fix round): the retired MODERATE/LOW advisories have no waiver, because
+  // discovery sees high/critical only. Their free-tier promise is checked at any severity.
+  it("fails when OSV re-expresses a retired below-high advisory as a non-SEMVER range", async () => {
+    const promise = FREE_TIER_PROMISES.find((candidate) => candidate.madeBy.startsWith("retired curated entry"))!;
+    const result = await runCli("retired_below_high_ecosystem");
+    expect(result.output).toContain(`BROKEN FREE-TIER PROMISE  ${promise.pkg} ${promise.advisory} (${promise.madeBy}): OSV's record for npm/${promise.pkg} is not plain SEMVER (it includes an unsupported ECOSYSTEM range)`);
+    expect(result.output).toContain(`${FREE_TIER_PROMISES.length - 1} of ${FREE_TIER_PROMISES.length} free-tier promises hold at any severity.`);
+    // Discovery alone stays green: the advisory is MODERATE, so only the promise check catches it.
+    expect(result.output).toContain(`${represented + ADVISORY_WAIVERS.length} high/critical advisories discovered: ${represented} represented by a curated claim, ${ADVISORY_WAIVERS.length} waived, 0 unrepresented.`);
+    expect(result.output).not.toContain("INVALID WAIVER");
+    expect(result.code).toBe(1);
+  });
+
+  it("covers every retired below-high advisory, not only the free-tier waivers", () => {
+    const waived = new Set(ADVISORY_WAIVERS.filter((waiver) => waiver.kind === "osv-delivered-free-tier").map((waiver) => waiver.advisory));
+    expect(FREE_TIER_PROMISES.filter((promise) => !waived.has(promise.advisory)).map((promise) => promise.advisory).sort()).toEqual([
+      "GHSA-3787-6prv-h9w3", "GHSA-5jpx-9hw9-2fx4", "GHSA-6fc8-4gx4-v693", "GHSA-8qr4-xgw6-wmr3", "GHSA-cxjh-pqwp-8mfp", "GHSA-mq59-m269-xvcx", "GHSA-pxg6-pf52-xh8x",
+    ]);
   });
 
   it("fails on a stale waiver", async () => {
@@ -100,7 +133,8 @@ describe("shipping OSV staleness checker (#2054)", () => {
     ["overlap_open", "remains affected"],
     ["explicit_version", "remains affected"],
     ["limit_affects", "remains affected"],
-    ["wrong_ecosystem", "lists no fixed event at"],
+    // The focus claim (jsonwebtoken since GitLab #1509) is its advisory's only npm entry.
+    ["wrong_ecosystem", "lists no affected entry for npm/"],
     ["missing_ecosystem", "malformed package identity"],
     ["wildcard_package", "unsupported wildcard package identity"],
     ["unsupported_range", "unsupported type or malformed events"],

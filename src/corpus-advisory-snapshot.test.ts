@@ -22,6 +22,10 @@ import { observeOsvInputs } from "./scan/mechanical-dependency-registry.js";
 import { resolveScanScope } from "./scan/scan-scope.js";
 import { EXTERNAL_CORPUS } from "./scan/external-corpus.js";
 
+// These tests compare live and snapshot findings over the same inputs; the tier rule reads no
+// lockfile here, so every row takes the same review tier on both sides.
+const noLockfile = (): undefined => undefined;
+
 function advisoryInput(overrides: Record<string, unknown> = {}): OsvScanResult {
   return {
     results: [{
@@ -213,8 +217,8 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     const receipt = compareCorpusAdvisoryState({
       liveRaw,
       snapshotRaw,
-      liveFindings: parseOsvFindings(liveRaw),
-      snapshotFindings: parseOsvFindings(snapshotRaw),
+      liveFindings: parseOsvFindings(liveRaw, noLockfile),
+      snapshotFindings: parseOsvFindings(snapshotRaw, noLockfile),
     });
     expect(receipt.status).toBe("metadata-only");
     expect(receipt.raw.equal).toBe(false);
@@ -244,8 +248,8 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     const receipt = compareCorpusAdvisoryState({
       liveRaw,
       snapshotRaw,
-      liveFindings: parseOsvFindings(liveRaw),
-      snapshotFindings: parseOsvFindings(snapshotRaw),
+      liveFindings: parseOsvFindings(liveRaw, noLockfile),
+      snapshotFindings: parseOsvFindings(snapshotRaw, noLockfile),
     });
     expect(receipt.status).toBe("finding-change");
     expect(receipt.semantic.equal).toBe(false);
@@ -265,8 +269,8 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     const added = compareCorpusAdvisoryState({
       liveRaw,
       snapshotRaw,
-      liveFindings: parseOsvFindings(liveRaw),
-      snapshotFindings: parseOsvFindings(snapshotRaw),
+      liveFindings: parseOsvFindings(liveRaw, noLockfile),
+      snapshotFindings: parseOsvFindings(snapshotRaw, noLockfile),
     });
     expect(added.status).toBe("finding-change");
     expect(added.semantic.added.map((finding) => finding.id)).toEqual(["DEP-OSV-GHSA-added-fast-uri@3.1.0"]);
@@ -275,8 +279,8 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     const removed = compareCorpusAdvisoryState({
       liveRaw: snapshotRaw,
       snapshotRaw: liveRaw,
-      liveFindings: parseOsvFindings(snapshotRaw),
-      snapshotFindings: parseOsvFindings(liveRaw),
+      liveFindings: parseOsvFindings(snapshotRaw, noLockfile),
+      snapshotFindings: parseOsvFindings(liveRaw, noLockfile),
     });
     expect(removed.semantic.removed.map((finding) => finding.id)).toEqual(["DEP-OSV-GHSA-added-fast-uri@3.1.0"]);
     expect(removed.semantic.added).toEqual([]);
@@ -330,8 +334,8 @@ describe("auth-bearing URL queries in captured advisories (GitLab #1378)", () =>
 
   it("preserves fixture behaviour: findings and live/snapshot parity are unchanged by the rewrite", () => {
     const sanitized = canonicalizeCorpusOsvInput(raw);
-    expect(parseOsvFindings(sanitized)).toEqual(parseOsvFindings(raw));
-    const receipt = compareCorpusAdvisoryState({ liveRaw: raw, snapshotRaw: sanitized, liveFindings: parseOsvFindings(raw), snapshotFindings: parseOsvFindings(sanitized) });
+    expect(parseOsvFindings(sanitized, noLockfile)).toEqual(parseOsvFindings(raw, noLockfile));
+    const receipt = compareCorpusAdvisoryState({ liveRaw: raw, snapshotRaw: sanitized, liveFindings: parseOsvFindings(raw, noLockfile), snapshotFindings: parseOsvFindings(sanitized, noLockfile) });
     expect(receipt.status).toBe("equal");
     expect(receipt.raw.equal).toBe(true);
   });

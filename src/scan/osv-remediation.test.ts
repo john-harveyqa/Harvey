@@ -10,6 +10,9 @@ const FFLATE_FIXES = ["0.4.9", "0.5.4", "0.6.11", "0.7.5", "0.8.3"];
 
 type TestRange = { type?: string; events?: { introduced?: string; fixed?: string; last_affected?: string; limit?: string }[] };
 
+// fflate fetched from the npm registry with an integrity hash, as an ordinary lockfile records it.
+const registryLock = (version: string) => (): string => JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/fflate": { version, resolved: `https://registry.npmjs.org/fflate/-/fflate-${version}.tgz`, integrity: "sha512-fixture" } } });
+
 function report(version: string, ranges: TestRange[]): OsvScanResult {
   return {
     results: [{
@@ -38,7 +41,7 @@ const releaseLines: TestRange[] = [{
 }];
 
 function finding(version: string, ranges: TestRange[] = releaseLines): Finding {
-  return parseOsvFindings(report(version, ranges))[0]!;
+  return parseOsvFindings(report(version, ranges), registryLock(version))[0]!;
 }
 
 describe("OSV release-line remediation (#2042)", () => {
@@ -54,6 +57,13 @@ describe("OSV release-line remediation (#2042)", () => {
     expect(result.fix).not.toContain("0.4.9 or later");
     expect(fixed).not.toBe(installed);
     expect(result.evidence).toContain("GHSA-px8p-9vwx-vf98");
+  });
+
+  // GitLab #1509 (the !66 multi-range guidance, moved onto the OSV path): every later line's safe fix
+  // is named, labelled by line, because "0.6.11 or later" would admit 0.7.0..0.7.4.
+  it("names every later line's safe fix, not only the nearest one", () => {
+    expect(finding("0.6.10").fix).toBe("Upgrade fflate from 0.6.10 to 0.6.11 (0.6.x line), or to a later line's fix: 0.7.5 (0.7.x line), 0.8.3 (0.8.x line). Each is a published fix outside every affected SEMVER interval in GHSA-px8p-9vwx-vf98; a release between them can sit inside a later affected range, so do not read any one of them as \"this version or later\". Verify that the lockfile resolves the chosen release after updating.");
+    expect(finding("0.8.2").fix).toBe("Upgrade fflate from 0.8.2 to 0.8.3, a published fix outside every affected SEMVER interval in GHSA-px8p-9vwx-vf98. Verify that the lockfile resolves 0.8.3 after updating.");
   });
 
   it("sorts and deduplicates fixed events before choosing the installed release line", () => {
@@ -86,7 +96,7 @@ describe("OSV release-line remediation (#2042)", () => {
   it.each([{}, 42, null, "0.6.11"])("preserves the finding with malformed affected versions %j", (versions) => {
     const input = report("0.6.10", releaseLines);
     input.results![0]!.packages![0]!.vulnerabilities![0]!.affected![0]!.versions = versions as unknown as string[];
-    const result = parseOsvFindings(input)[0]!;
+    const result = parseOsvFindings(input, registryLock("0.6.10"))[0]!;
     expect(result.id).toBe("DEP-OSV-GHSA-px8p-9vwx-vf98-fflate@0.6.10");
     expect(result.fix).toContain("safe concrete upgrade cannot be established");
     expect(result.fix).toContain("explicitly affected versions field is not an array");
@@ -139,7 +149,7 @@ describe("OSV release-line remediation (#2042)", () => {
   ] as { label: string; installed: string; ranges: TestRange[]; expected: string; versions?: string[] }[])("delivers $label through the assembled document and rendered HTML", ({ installed, ranges, expected, versions }) => {
     const input = report(installed, ranges);
     if (versions) input.results![0]!.packages![0]!.vulnerabilities![0]!.affected![0]!.versions = versions;
-    const parsed = parseOsvFindings(input)[0]!;
+    const parsed = parseOsvFindings(input, registryLock(installed))[0]!;
     const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [parsed], {
       client: "Controlled fflate target",
       subtitle: "OSV remediation delivery",

@@ -75,9 +75,9 @@ Every secret value in these fixtures is FAKE (valid-shape only); this app is nev
 | P-SRV-KEY-CLIENT | `components/AdminPanel.jsx:10` | Semgrep `harvey-service-role-in-client` (SERVICE_ROLE_KEY inside a `"use client"` module) | high |
 | P-NEXTPUBLIC-SECRET | `.env.local:12` | gitleaks `stripe-access-token` + `supabase-next-public-secret-leak` | review |
 | P-HARDCODED-KEY | `lib/ai.js:4` | gitleaks `anthropic-api-key` (fake, valid-shape; TruffleHog can't verify a dead key → not high) | review |
-| P-NEXT-CVE-29927 | `package.json` (`next@^14.2.5`) | `checkNextVersionCVEs` (< 14.2.25, GHSA-f82v-jwr5-mffw) | high |
+| P-NEXT-CVE-29927 | `fixtures/b25-next-pinned-vuln/package.json` (`next@14.2.5`, exact pin; moved off the root by #1471) | Declared-range OSV query, pinned row — GHSA-f82v-jwr5-mffw (< 14.2.25). Was `checkNextVersionCVEs` until GitLab #1509 retired the curated Next rows; an exact pin against a plain SEMVER range is high from OSV itself | high |
 | ~~P-NEXT-CVE-RSC~~ | ~~`package.json` (`next@^14.2.5`)~~ | **RETIRED (#212) — it was a false positive.** The RSC-RCE advisory (GHSA-9qr9-h5gf-34mp) opens at `14.3.0-canary.77`, so no released 14.x is affected and the `< 14.2.35` boundary this row asserted was fabricated. Re-registered inverted as B10's `N-NEXT-RSC-14X-UNAFFECTED`. | — |
-| P-DEP-CVE | `package.json` (`lodash@4.17.11`) | OSV-Scanner over the committed `package-lock.json` (issue #65) — live run 2026-07-08 matches 7 GHSA advisories against `lodash@4.17.11` (prototype pollution among them) | review (caught) |
+| P-DEP-CVE | `package.json` (`lodash@4.17.11`) | OSV-Scanner over the committed `package-lock.json` (issue #65) — live run 2026-07-08 matches 7 GHSA advisories against `lodash@4.17.11` (prototype pollution among them). Re-derived to high by GitLab #1509: lockfile-resolved, plain SEMVER ranges | high |
 | P-XSS-DSIH | `pages/post.js:8` | Semgrep `harvey-dangerously-set-inner-html` (taint: `router.query` → `__html`) | high |
 | P-CORS-WILDCARD | `pages/api/data.js:5` | Semgrep `harvey-permissive-cors` (#996: every branch now requires the wildcard AND a credentials signal; this fixture sets both, so it stays a graded High — the bare-wildcard shapes fire `harvey-permissive-cors-bare`, high tier but routed non-grading/informational) | high |
 | P-NO-CSP | `next.config.js` | `checkMissingCsp` (no CSP in next.config/middleware/vercel.json) | review |
@@ -258,11 +258,13 @@ rows already ship (`[exists]`, `base.entries.ts`) and are not duplicated: `P-NEX
 `P-DEP-CVE`, `P-SLOPSQUAT`, `P-POSTINSTALL`, `N-DEV-DEP` (plus `P-NEXT-CVE-RSC`, retired by #212 —
 see §Base).
 
-Tiering per the locked preamble: only the two deterministic-syntactic checks are `high` (free
+Tiering per the locked preamble: only the two deterministic-syntactic checks were `high` (free
 count) — the exact CVE version-range match (WS-SSRF) and the unpinned-range check. The OSV-backed
 cache-poisoning cluster, the offline edit-distance typosquat, and the non-registry-source check
-stay `review` (a version match / edit-distance / git-source presence is not proof of
-exploitability). One small new scanner ships with the batch: `checkNonRegistryDependencies`
+stayed `review` (a version match / edit-distance / git-source presence is not proof of
+exploitability). GitLab #1509 (operator ruling 2026-10-22) revised the OSV half: a lockfile-resolved
+or exactly pinned version matched against a plain SEMVER range is now `high`, so the cache-poisoning
+cluster is high and the WS-SSRF row comes from OSV (§B30). One small new scanner ships with the batch: `checkNonRegistryDependencies`
 (`src/scan/supply-chain.ts`), a deterministic manifest parse mirroring `checkUnpinnedDependencies`.
 
 Fixtures added to `targets/calibration/package.json` (never installed — the manifest already can't
@@ -275,14 +277,14 @@ name, so slopsquat stays silent while `checkNonRegistryDependencies` fires).
 
 | id | location | detection | tier |
 |---|---|---|---|
-| P-NEXT-CVE-WS-SSRF | `package.json` (`next@^14.2.5`) | `checkNextVersionCVEs` — CVE-2026-44578 range (>=13.4.13 <15.5.16, GHSA-c4j6-fc7j-m34r, CVSS 8.6) | high |
+| P-NEXT-CVE-WS-SSRF | `package-lock.json` (`next@14.2.35`, resolved; manifest `next@^14.2.5`) | OSV-Scanner — GHSA-c4j6-fc7j-m34r / CVE-2026-44578 (>=13.4.13 <15.5.16, CVSS 8.6). Was `checkNextVersionCVEs` on manifest `package.json` until GitLab #1509; the row's manifest moved to the lockfile, where the OSV row now carries it at high | high |
 | P-UNPINNED-DEP | `package.json` (`^`-ranged deps) | `checkUnpinnedDependencies` — syntactic unpinned-range fact | high |
-| P-NEXT-CVE-CACHE | `package-lock.json` (`next@14.2.35`) | OSV-Scanner — May-2026 cache-poisoning advisories (e.g. GHSA-wfc6-r584-vfw7); `parseOsvFindings` tiers every non-curated hit review | review |
+| P-NEXT-CVE-CACHE | `package-lock.json` (`next@14.2.35`) | OSV-Scanner — May-2026 cache-poisoning advisories (GHSA-wfc6-r584-vfw7, GHSA-vfv6-92ff-j949). Re-derived from review to high by GitLab #1509: lockfile-resolved, plain SEMVER ranges (`osvMatchTier`) | high |
 | P-TYPOSQUAT | `package.json` (`expres`) | `checkTyposquat` — Levenshtein-1 from `express` (offline corpus match) | review |
 | P-NONREGISTRY-DEP | `package.json` (`left-pad@git+https…`) | `checkNonRegistryDependencies` (new) — git/url/file dependency source | review |
-| P-NEXT-EOL | `fixtures/legacy-app/package.json` (`next@12.3.5`) | `checkNextVersionCVEs` — EOL major (< 14.x); 12.3.5 sits at/above every curated middleware/RSC/WS-SSRF fix for its major. Since GitLab #1499 it also draws DEP-CVE-2026-96889 (range opens at 10.0.0), which carries no `end-of-life` text | review |
-| P-REACT-DOM-CVE | `fixtures/legacy-app/package.json` (`react-dom@16.4.0`) | Declared-range OSV query (`checkManifestOsvAdvisories`, GitLab #1503) — GHSA-mvjj-gqq2-p4hw's 16.4 range (`>= 16.4.0 < 16.4.2`, OSV MODERATE). Was the curated `checkKnownDependencyCVEs` span `>=16.0.0 <16.4.2`, knowingly approximate; OSV models each backported fix, so the entry was removed | review |
-| P-DEP-CVE-CRITICAL | `fixtures/legacy-app/package.json` (`minimist@1.2.5`) | `checkKnownDependencyCVEs` (new) — CVE-2021-44906 (< 1.2.6, CVSS 9.8); crisp single-boundary range → the curated critical-CVE promotion path OSV lacked | high |
+| P-NEXT-EOL | `fixtures/legacy-app/package.json` (`next@12.3.5`) | `checkNextVersionCVEs` — EOL major (< 14.x); 12.3.5 sits at/above every middleware/RSC/WS-SSRF fix for its major. Since GitLab #1499 it also draws CVE-2026-96889 (range opens at 10.0.0) — since #1509 as the declared-range query's pinned `DEP-OSVQ-GHSA-2464-fhr4-w9xw-next` row — which carries no `end-of-life` text | review |
+| P-REACT-DOM-CVE | `fixtures/legacy-app/package.json` (`react-dom@16.4.0`) | Declared-range OSV query (`checkManifestOsvAdvisories`, GitLab #1503) — GHSA-mvjj-gqq2-p4hw's 16.4 range (`>= 16.4.0 < 16.4.2`, OSV MODERATE). Was the curated `checkKnownDependencyCVEs` span `>=16.0.0 <16.4.2`, knowingly approximate; OSV models each backported fix, so the entry was removed. Re-derived from review to high by GitLab #1509: exact pin, plain SEMVER range | high |
+| P-DEP-CVE-CRITICAL | `fixtures/legacy-app/package.json` (`minimist@1.2.5`) | Declared-range OSV query, pinned row — GHSA-xvch-5gv4-984h / CVE-2021-44906 (< 1.2.6, CVSS 9.8). Was the curated `checkKnownDependencyCVEs` entry (the critical-CVE promotion path OSV lacked while every OSV row was review) until GitLab #1509 | high |
 | P-MISSING-LOCKFILE | `fixtures/legacy-app` (no lockfile) | `checkLockfilePresence` — standalone project root shipping no lockfile | high |
 | P-KNOWN-IOC-PKG | `fixtures/legacy-app/package.json` (`flatmap-stream@0.1.1`) | `checkKnownIoc` (new) — curated IOC-feed name match (2018 event-stream malware); slopsquat not re-run on the fixture | high |
 | P-LICENSE-COPYLEFT-TRANSITIVE | `package-lock.json` (`@img/sharp-libvips-linux-riscv64@1.2.4`) | `checkLicenseCompliance` — LGPL-3.0-or-later on a package NO manifest declares (#1213) | high |
@@ -451,7 +453,7 @@ pnpm/yarn target instead of silently reporting zero.
 | N-IOC-TRANSITIVE-CLEAN | `package-lock.json` (`crypto-browserify@3.12.1`) | An ordinary transitive dependency sitting beside the `crossenv` plant, on no malware feed and not edit-distance 1 from any popular package — the FP a "the transitive tree is unreviewed, flag it" rule throws once #1231 widened `checkKnownIoc`/`checkTyposquat` from ~11 manifest names to the whole resolved tree. Doubles as the typosquat boundary for that widening. |
 | N-DEP-PINNED | `package.json` (`lodash@4.17.11`) | Exact-pinned, registry-sourced — never appears in the SUP-UNPINNED or SUP-NON-REGISTRY evidence. The pinned-dep FP a naive "any dependency is unpinned" rule throws. Doubles as the registry-source negative for `P-NONREGISTRY-DEP`. Its OSV CVE finding lives at the lockfile location (not `package.json`), so it can't be mis-attributed here. |
 | N-SLOPSQUAT-REAL | `package.json` (`@supabase/supabase-js`) | A real, popular, scoped package (exact-match in the typosquat popular set; a 200 from the slopsquat registry HEAD) — the FP a name-shape heuristic throws on a legitimate scoped dep. Draws no slopsquat/typosquat finding. |
-| N-NEXT-SUPPORTED | `fixtures/supported-app/package.json` (`next@15.5.28`) | A current, fully-patched Next version — `checkNextVersionCVEs` draws nothing (no EOL, no 29927/RSC/WS-SSRF, no 2026-10-14 row). Pinned 15.5.16 until GitLab #1499 put that version inside two new ranges. Companion negative `N-NEXT-OCT2026-15X-PATCHED` (same manifest, keys `96889`/`p3m5`) asserts 15.5.28, the first fixed 15.x release, draws neither October-2026 row. The supported-version half of the EOL pair, resolved by living in its own fixture root. |
+| N-NEXT-SUPPORTED | `fixtures/supported-app/package.json` (`next@15.5.28`) | A current, fully-patched Next version — `checkNextVersionCVEs` draws no EOL row. Pinned 15.5.16 until GitLab #1499 put that version inside two new ranges. Companion negative `N-NEXT-OCT2026-15X-PATCHED` asserts 15.5.28, the first fixed 15.x release, draws no October-2026 row; GitLab #1509 moved it to `fixtures/b29-next-fixed-transitive/package.json (next)`, which pins the same version with no lockfile, because supported-app's lockfile resolves no packages and, with the curated Next rows retired, nothing examined its next there. The supported-version half of the EOL pair, resolved by living in its own fixture root. |
 | N-INSTALL-SCRIPT-DEP-CLEAN | `package-lock.json` (`crypto-browserify@3.12.1`) | Sits equally transitively as the `fsevents` plant and carries no `hasInstallScript` field — the FP a "the resolved tree is unreviewed, flag it" rule would throw. `checkDependencyInstallScripts`'s evidence names only packages whose lockfile entry sets the flag, so it never appears. |
 | N-POSTINSTALL-KNOWN | `fixtures/supported-app/package.json` (`esbuild@0.21.5`) | A hugely-popular package that famously runs a postinstall to fetch its native binary — exactly the trait a "has install scripts = suspicious" heuristic false-positives on. `checkKnownIoc` keys on the curated malware-name feed, not install-script presence, so esbuild clears. |
 
@@ -891,58 +893,64 @@ new locations.
 ## Batch B10 (#71) — dependency-CVE & framework-version breadth
 
 The dependency-CVE expansion batch (spec `docs/design/corpus-roadmap-to-100.md` §3b). Answer key:
-`src/scan/calibration/b10-deps.entries.ts`. **Extends the curated offline CVE ranges — no new
-scanner:** one new row inside `checkNextVersionCVEs` (the Next Server Actions null-origin CSRF) and
-nine new entries in `CURATED_DEP_CVES` (`src/scan/dependencies.ts`). Every one is a crisp single
-`< fixed` boundary (some scoped to a major line via `introduced` where older majors carry their own
-fix), so all ten land `high`. Determinism is offline: these fire from the DECLARED manifest range via
-`checkNextVersionCVEs` / `checkKnownDependencyCVEs`, independent of OSV's DB — `pnpm verify` stays
-green with no network.
+`src/scan/calibration/b10-deps.entries.ts`. It originally extended the curated offline CVE ranges —
+one row inside `checkNextVersionCVEs` (the Next Server Actions null-origin CSRF) and nine entries in
+`CURATED_DEP_CVES` — every one a crisp `< fixed` boundary landing `high`.
 
-Modelled with the B2 secondary-manifest mechanism: three STANDALONE fixture app-roots under
-`targets/calibration/fixtures/`, scanned offline by `validate-calibration.ts`'s `scanManifestFixtures`
-(the network/binary passes are NOT re-run — these are all offline manifest facts). All versions are
-declared as DATA ONLY and never installed.
+**GitLab #1509 (operator ruling 2026-10-22, option 2) retired those curated entries.** An OSV-sourced
+row is now high when the version is lockfile-resolved or exactly pinned AND the advisory's range is
+plain SEMVER (`osvMatchTier`, `src/scan/osv-remediation.ts`), so the curated copies no longer carried
+anything into the free report that OSV did not. The vulnerable and patched roots therefore commit
+lockfiles resolving each pin (real registry tarball, integrity and license data for the top-level
+packages only — no transitive tree), osv-scanner reads them in the main mechanical scan, and the rows
+are scored at the lockfile location, keyed on each advisory's GHSA id because OSV reports every advisory
+against a version (axios@1.7.2 draws dozens, all high). Two rows stay on the manifest, scored by
+`validate-calibration.ts`'s `scanManifestFixtures`: jsonwebtoken (curated for its #255 severity
+divergence) and `N-UNDICI-PATCHED` (the five osv-missing undici entries). All versions are DATA ONLY
+and never installed.
 
-- `b10-vuln-deps/` — vulnerable pins (WITH an inert lockfile so `checkLockfilePresence` stays silent).
+- `b10-vuln-deps/` — vulnerable pins, with a lockfile resolving each.
 - `b10-nextauth-csrf/` — the OAuth-CSRF `next-auth@4.19.0`, isolated in its own root because it
   can't share `b10-vuln-deps`'s email-misdelivery `next-auth@4.24.5` (one manifest declares
-  `next-auth` once).
-- `b10-patched-deps/` — patched counterparts; must draw NOTHING.
+  `next-auth` once). Lockfile-resolved since #1509.
+- `b10-patched-deps/` — patched counterparts, lockfile-resolved since #1509; no row for the advisory
+  each twin exhibits may be drawn (OSV legitimately reports later advisories against several).
 
 ### B10 positives — vulnerable-version pins (must be caught)
 
 | id | location | detection | tier |
 |---|---|---|---|
-| P-NEXT-CVE-NULLORIGIN | `fixtures/b10-vuln-deps/package.json` (`next@16.0.5`) | `checkNextVersionCVEs` — CVE-2026-27978 Server Actions null-origin CSRF (>=16.0.1 <16.1.7, GHSA-mq59-m269-xvcx). 16.0.5 also (correctly) trips the RSC-RCE + WS-SSRF ranges; isolated by the `27978` keyword. Carried a descriptive id until #212's OSV check found the real CVE | high |
-| P-JSONWEBTOKEN-CVE | `fixtures/b10-vuln-deps/package.json` (`jsonwebtoken@8.5.1`) | `checkKnownDependencyCVEs` — CVE-2022-23540 (<9.0.0, `jwt.verify` alg-confusion, GHSA-qwph-4952-7xr6) | high |
-| P-NEXTAUTH-CSRF-CVE | `fixtures/b10-nextauth-csrf/package.json` (`next-auth@4.19.0`) | `checkKnownDependencyCVEs` — CVE-2023-27490 (4.x line <4.20.1, OAuth CSRF, GHSA-7r7x-4c4q-c4qf). Co-fires the email class; matched by CVE id | high |
-| P-NEXTAUTH-EMAIL-CVE | `fixtures/b10-vuln-deps/package.json` (`next-auth@4.24.5`) | `checkKnownDependencyCVEs` — GHSA-5jpx-9hw9-2fx4 (4.x line <4.24.12, email-signin misdelivery). 4.24.5 is above the CSRF fix, so it fires ONLY this class | high |
-| P-FOLLOW-REDIRECTS-CVE | `fixtures/b10-vuln-deps/package.json` (`follow-redirects@1.15.4`) | `checkKnownDependencyCVEs` — CVE-2024-28849 (<1.15.6, Proxy-Authorization not cleared on cross-origin redirect) | high |
-| P-AXIOS-SSRF-CVE | `fixtures/b10-vuln-deps/package.json` (`axios@1.7.2`) | `checkKnownDependencyCVEs` — CVE-2025-27152 (1.x line <1.8.2, absolute-URL baseURL SSRF, GHSA-jr5f-v2jv-69x6) | high |
-| P-UNDICI-CVE-CLUSTER | `fixtures/b10-vuln-deps/package.json` (`undici@5.7.0`) | `checkKnownDependencyCVEs` — TWO CVEs from one pin: CVE-2022-35949 (pathname SSRF, <5.8.2) + CVE-2024-24758 (Proxy-Auth cross-origin leak, <5.28.3). Since GitLab #1503 the pin also draws CVE-2026-109383 and CVE-2026-87018 (2026-10-15 undici advisories, 4.x-6.x ranges) | high |
-| P-COOKIE-PKG-CVE | `fixtures/b10-vuln-deps/package.json` (`cookie@0.5.0`) | `checkKnownDependencyCVEs` — CVE-2024-47764 (<0.7.0, out-of-bounds chars → field injection) | high |
-| P-WS-REDOS-CVE | `fixtures/b10-vuln-deps/package.json` (`ws@7.4.5`) | `checkKnownDependencyCVEs` — CVE-2021-32640 (7.x line <7.4.6, `Sec-WebSocket-Protocol` ReDoS, GHSA-6fc8-4gx4-v693). Matched by CVE id (not `ws`, a substring of the co-firing next WS-SSRF finding) | high |
-| P-SHARP-LIBWEBP-CVE | `fixtures/b10-vuln-deps/package.json` (`sharp@0.31.3`) | `checkKnownDependencyCVEs` — CVE-2023-4863 (<0.32.6, bundled libwebp <1.3.2 heap overflow, GHSA-54xq-cgqr-rpm3) | high |
-| P-NEXT-CVE-IMAGE-SVG-RCE | `fixtures/b10-vuln-deps/package.json` (`next@16.0.5`) | `checkNextVersionCVEs` — CVE-2026-96889 Image Optimization API RCE via SVG (16.x range `>= 16.0.0 <= 16.4.0`, fixed 16.4.1; GHSA-2464-fhr4-w9xw, CVSS v4 9.5). GitLab #1499 transcribed the repository advisory's `> 16.0.0` and flagged 16.0.0 separately at review tier; OSV ingested the reviewed record on 2026-10-22 with an inclusive 16.0.0 bound, so GitLab #1506 follows it and 16.0.0 is inside the range at high | high |
-| P-NEXT-CVE-USE-CACHE-RCE | `fixtures/b10-vuln-deps/package.json` (`next@16.0.5`) | `checkNextVersionCVEs` — GHSA-673q-mjm6-r5xr `use cache` typed-array RCE (`>= 16.0.0 <= 16.4.0`, fixed 16.4.1, CVSS v4 9.5). GitLab #1499 | high |
-| P-NEXT-CVE-SERVER-ACTIONS-DOS | `fixtures/b10-vuln-deps/package.json` (`next@16.0.5`) | `checkNextVersionCVEs` — GHSA-p3m5-59mp-jv5r Server Actions CPU DoS (16.x range `>= 16.0.0 <= 16.4.0`, fixed 16.4.1, CVSS v4 8.2). GitLab #1499 | high |
+| P-NEXT-CVE-NULLORIGIN | `fixtures/b10-vuln-deps/package-lock.json` (`next@16.0.5`) | OSV-Scanner — GHSA-mq59-m269-xvcx / CVE-2026-27978 Server Actions null-origin CSRF (>=16.0.1 <16.1.7). 16.0.5 also (correctly) trips the RSC-RCE + WS-SSRF ranges; isolated by the GHSA id | high |
+| P-JSONWEBTOKEN-CVE | `fixtures/b10-vuln-deps/package.json` (`jsonwebtoken@8.5.1`) | `checkKnownDependencyCVEs` — CVE-2022-23540 (<9.0.0, `jwt.verify` alg-confusion, GHSA-qwph-4952-7xr6), rated High against OSV's MODERATE (#255); the one B10 curated entry #1509 kept | high |
+| P-NEXTAUTH-CSRF-CVE | `fixtures/b10-nextauth-csrf/package-lock.json` (`next-auth@4.19.0`) | OSV-Scanner — GHSA-7r7x-4c4q-c4qf / CVE-2023-27490 (<4.20.1, OAuth CSRF). Co-fires the email class; matched by GHSA id | high |
+| P-NEXTAUTH-EMAIL-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`next-auth@4.24.5`) | OSV-Scanner — GHSA-5jpx-9hw9-2fx4 (<4.24.12, email-signin misdelivery). 4.24.5 is above the CSRF fix, so it fires ONLY this class | high |
+| P-FOLLOW-REDIRECTS-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`follow-redirects@1.15.4`) | OSV-Scanner — GHSA-cxjh-pqwp-8mfp / CVE-2024-28849 (<1.15.6, Proxy-Authorization not cleared on cross-origin redirect) | high |
+| P-AXIOS-SSRF-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`axios@1.7.2`) | OSV-Scanner — GHSA-jr5f-v2jv-69x6 / CVE-2025-27152 (1.x line <1.8.2, absolute-URL baseURL SSRF) | high |
+| P-UNDICI-CVE-CLUSTER | `fixtures/b10-vuln-deps/package-lock.json` (`undici@5.7.0`) | OSV-Scanner — TWO advisories from one pin: GHSA-8qr4-xgw6-wmr3 / CVE-2022-35949 (pathname SSRF, <5.8.2) + GHSA-3787-6prv-h9w3 / CVE-2024-24758 (Proxy-Auth cross-origin leak, <5.28.3). Keyed on the two GHSA ids since #1509, because the curated osv-missing undici rows on the manifest would satisfy a bare `undici` key | high |
+| P-COOKIE-PKG-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`cookie@0.5.0`) | OSV-Scanner — GHSA-pxg6-pf52-xh8x / CVE-2024-47764 (<0.7.0, out-of-bounds chars → field injection) | high |
+| P-WS-REDOS-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`ws@7.4.5`) | OSV-Scanner — GHSA-6fc8-4gx4-v693 / CVE-2021-32640 (7.x line <7.4.6, `Sec-WebSocket-Protocol` ReDoS) | high |
+| P-SHARP-LIBWEBP-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`sharp@0.31.3`) | OSV-Scanner — GHSA-54xq-cgqr-rpm3 / CVE-2023-4863 (<0.32.6, bundled libwebp <1.3.2 heap overflow) | high |
+| P-NEXT-CVE-IMAGE-SVG-RCE | `fixtures/b10-vuln-deps/package-lock.json` (`next@16.0.5`) | OSV-Scanner — GHSA-2464-fhr4-w9xw / CVE-2026-96889 Image Optimization API RCE via SVG (16.x range `>= 16.0.0 <= 16.4.0`, fixed 16.4.1; CVSS v4 9.5). GitLab #1499 transcribed the repository advisory's `> 16.0.0`; OSV ingested the reviewed record on 2026-10-22 with an inclusive 16.0.0 bound (#1506) | high |
+| P-NEXT-CVE-USE-CACHE-RCE | `fixtures/b10-vuln-deps/package-lock.json` (`next@16.0.5`) | OSV-Scanner — GHSA-673q-mjm6-r5xr `use cache` typed-array RCE (`>= 16.0.0 <= 16.4.0`, fixed 16.4.1, CVSS v4 9.5). GitLab #1499 | high |
+| P-NEXT-CVE-SERVER-ACTIONS-DOS | `fixtures/b10-vuln-deps/package-lock.json` (`next@16.0.5`) | OSV-Scanner — GHSA-p3m5-59mp-jv5r Server Actions CPU DoS (16.x range `>= 16.0.0 <= 16.4.0`, fixed 16.4.1, CVSS v4 8.2). GitLab #1499 | high |
 
 ### B10 negatives — patched-version pins (must NOT be flagged in the free count)
 
 | id | location | why benign / suppression |
 |---|---|---|
-| N-NEXT-NULLORIGIN-PATCHED | `fixtures/b10-patched-deps/package.json` (`next@16.4.1`) | Above the CVE-2026-27978 null-origin fix (16.1.7), the overlapping WS-SSRF range (<16.2.5) and the 2026-10-14 advisories (fixed 16.4.1), so `checkNextVersionCVEs` draws nothing — the truly-clean patched next-16. Pinned 16.2.5 until GitLab #1499 put that version inside three new ranges. |
-| N-NEXT-OCT2026-PATCHED | `fixtures/b10-patched-deps/package.json` (`next@16.4.1`) | GitLab #1499: the first fixed 16.x release for CVE-2026-96889, GHSA-673q-mjm6-r5xr and GHSA-p3m5-59mp-jv5r. Guards an off-by-one on the advisories' inclusive `<= 16.4.0` bound. |
-| N-NEXT-RSC-14X-UNAFFECTED | `fixtures/b10-next14-rsc/package.json` (`next@14.2.35`) | **The #212 regression guard.** GHSA-9qr9-h5gf-34mp's ranges open at `14.3.0-canary.77`, so no RELEASED 14.x is affected by the RSC RCE. This shipped inverted — as base-batch positive `P-NEXT-CVE-RSC` at `high`, against a fabricated `14.2.35` fix — so every `next@14.2.x` target took a Critical FP. Needs its own fixture root: the root target's `next@^14.2.5` shares the bare location `next` with the B10 manifests' genuine RSC findings, which a substring match can't separate. 14.2.35 still (correctly) draws the WS-SSRF high; the `55182` keyword isolates the retired class. |
-| N-JSONWEBTOKEN-PATCHED | `…/package.json` (`jsonwebtoken@9.0.2`) | At/above the 9.0.0 fix — outside the CVE-2022-23540 range. |
-| N-NEXTAUTH-PATCHED | `…/package.json` (`next-auth@4.24.12`) | At/above both fixes (4.20.1 OAuth-CSRF, 4.24.12 email) — clears both classes with one patched pin. |
-| N-FOLLOW-REDIRECTS-PATCHED | `…/package.json` (`follow-redirects@1.15.6`) | At the fix — outside CVE-2024-28849. |
-| N-AXIOS-PATCHED | `…/package.json` (`axios@1.8.2`) | At the fix — outside CVE-2025-27152. |
-| N-UNDICI-PATCHED | `…/package.json` (`undici@6.29.1`) | Above both cluster fixes (5.8.2 SSRF; 6.6.1 on the 6.x header-leak line) and the 6.x fix for the five 2026-10-15 undici advisories — clears every curated undici class. GitLab #1503 moved it up from 5.28.3, which two of those advisories cover. |
-| N-COOKIE-PATCHED | `…/package.json` (`cookie@0.7.0`) | At the fix — outside CVE-2024-47764. |
-| N-WS-PATCHED | `…/package.json` (`ws@7.4.6`) | At the fix — outside CVE-2021-32640. |
-| N-SHARP-PATCHED | `…/package.json` (`sharp@0.32.6`) | At the fix (bundles libwebp >= 1.3.2) — outside CVE-2023-4863. |
+| N-NEXT-NULLORIGIN-PATCHED | `fixtures/b10-patched-deps/package-lock.json` (`next@16.4.1`) | Above the CVE-2026-27978 null-origin fix (16.1.7) and the overlapping WS-SSRF range (<16.2.5); keyed on GHSA-mq59-m269-xvcx and GHSA-c4j6-fc7j-m34r. Pinned 16.2.5 until GitLab #1499 put that version inside three new ranges. |
+| N-NEXT-OCT2026-PATCHED | `fixtures/b10-patched-deps/package-lock.json` (`next@16.4.1`) | GitLab #1499: the first fixed 16.x release for GHSA-2464-fhr4-w9xw, GHSA-673q-mjm6-r5xr and GHSA-p3m5-59mp-jv5r. Guards an off-by-one on the advisories' inclusive `<= 16.4.0` bound. |
+| N-NEXT-RSC-14X-UNAFFECTED | `fixtures/b10-next14-rsc/package.json` (`next@14.2.35`) | **The #212 regression guard.** GHSA-9qr9-h5gf-34mp's ranges open at `14.3.0-canary.77`, so no RELEASED 14.x is affected by the RSC RCE. This shipped inverted — as base-batch positive `P-NEXT-CVE-RSC` at `high`, against a fabricated `14.2.35` fix — so every `next@14.2.x` target took a Critical FP. The root pins next exactly with no lockfile, so since #1509 the producer it guards is the declared-range query, whose pinned rows are high; keyed on `55182` and `GHSA-9qr9-h5gf-34mp` (OSV's record carries no CVE alias). 14.2.35 still (correctly) draws the WS-SSRF high. |
+| N-JSONWEBTOKEN-PATCHED | `fixtures/b10-patched-deps/package.json` (`jsonwebtoken@9.0.2`) | At/above the 9.0.0 fix — the curated CVE-2022-23540 entry draws nothing on the manifest. |
+| N-JSONWEBTOKEN-LOCK-PATCHED | `…/package-lock.json` (`jsonwebtoken@9.0.2`) | GitLab #1509: the OSV twin — no GHSA-qwph-4952-7xr6 row against the resolved 9.0.2. |
+| N-NEXTAUTH-PATCHED | `…/package-lock.json` (`next-auth@4.24.12`) | At/above both fixes (4.20.1 OAuth-CSRF, 4.24.12 email) — neither GHSA-7r7x-4c4q-c4qf nor GHSA-5jpx-9hw9-2fx4. |
+| N-FOLLOW-REDIRECTS-PATCHED | `…/package-lock.json` (`follow-redirects@1.15.6`) | At the fix — no GHSA-cxjh-pqwp-8mfp row. |
+| N-AXIOS-PATCHED | `…/package-lock.json` (`axios@1.8.2`) | At the fix — no GHSA-jr5f-v2jv-69x6 row (OSV's later axios advisories against 1.8.2 are legitimate and not keyed here). |
+| N-UNDICI-PATCHED | `fixtures/b10-patched-deps/package.json` (`undici@6.29.1`) | The 6.x fix for the five 2026-10-15 undici advisories Harvey still curates as osv-missing — the curated check draws nothing on the manifest. GitLab #1503 moved it up from 5.28.3, which two of those advisories cover. |
+| N-UNDICI-LOCK-PATCHED | `…/package-lock.json` (`undici@6.29.1`) | GitLab #1509: above both cluster fixes (5.8.2 SSRF; 6.6.1 on the 6.x header-leak line) — no GHSA-8qr4-xgw6-wmr3 or GHSA-3787-6prv-h9w3 row. |
+| N-COOKIE-PATCHED | `…/package-lock.json` (`cookie@0.7.0`) | At the fix — no GHSA-pxg6-pf52-xh8x row. |
+| N-WS-PATCHED | `…/package-lock.json` (`ws@7.4.6`) | At the fix — no GHSA-6fc8-4gx4-v693 row. |
+| N-SHARP-PATCHED | `…/package-lock.json` (`sharp@0.32.6`) | At the fix (bundles libwebp >= 1.3.2) — no GHSA-54xq-cgqr-rpm3 row. |
 
 ### B10 dropped class — P-MINIMIST-PROTO-CVE (roadmap §3b, review)
 
@@ -2894,3 +2902,54 @@ appears only when something was not assessed and names it. The calibration dry-r
 |---|---|---|
 | N-DEP-OSVQ-ASSESSMENT-COMPLETE | executed root `fixtures/b29-next-patched-transitive` (`src/scan/calibration/dependency-pairings.ts`) | Every declared range and next@16.4.1's own specs are checked against the snapshot, so no DEP-OSVQ-00 is drawn. |
 | N-NEXT-TRANSITIVE-SHARP-FIXED | `fixtures/b29-next-patched-transitive/package.json (next > sharp)` (`next@16.4.1`) | next@16.4.1 declares `sharp: ^0.35.5`, which admits no sharp below the fix. |
+
+## Batch B30 (GitLab #1509) — the crisp-OSV tier rule
+
+Operator ruling 2026-10-22 (option 2): an OSV-sourced dependency row is `high` (free report) only when
+the version is lockfile-resolved (from an npm registry artifact) or exactly pinned AND the advisory's affected range for the package is
+plain SEMVER containing that version (`osvMatchTier`, `src/scan/osv-remediation.ts`); otherwise
+`review`, with the reason on the row. Declared ranges ("allows") stay review. This replaced the
+`free-tier` curated entries, which existed only because every OSV row used to be review. Answer key:
+`src/scan/calibration/b30-crisp-osv-tier.entries.ts`.
+
+Two new standalone roots, each with a lockfile (real registry tarball/integrity/license data, top-level
+packages only, DATA ONLY, never installed), because no other fixture resolves a next in these ranges:
+
+- `b30-lock-next15-range/` — declares `next ^15.2.0` and `minimist ^1.2.0`; the lockfile resolves
+  `next@15.2.2` and `minimist@1.2.5`. The lockfile, not the declared range, is the version source.
+- `b30-lock-next16-og/` — declares `next ~16.3.0`; the lockfile resolves `next@16.3.0`.
+
+Three more roots hold the lockfile-source negatives below: `b30-lock-repo-resolved/`,
+`b30-lock-url-tarball/` and `b30-lock-file-tarball/`.
+
+| id | location | detection | tier |
+|---|---|---|---|
+| P-OSV-CRISP-LOCK-29927 | `fixtures/b30-lock-next15-range/package-lock.json` (`next@15.2.2`) | OSV-Scanner — GHSA-f82v-jwr5-mffw / CVE-2025-29927 (>= 15.0.0 < 15.2.3) | high |
+| P-OSV-CRISP-LOCK-MINIMIST | `fixtures/b30-lock-next15-range/package-lock.json` (`minimist@1.2.5`) | OSV-Scanner — GHSA-xvch-5gv4-984h / CVE-2021-44906 (>= 1.0.0 < 1.2.6) | high |
+| P-OSV-CRISP-LOCK-OG-RCE | `fixtures/b30-lock-next16-og/package-lock.json` (`next@16.3.0`) | OSV-Scanner — GHSA-vcvr-r3jv-pc5j next/og ImageResponse RCE (>= 16.2.0 < 16.3.6); named by the #1509 scope note | high |
+| P-OSV-CRISP-LOCK-AVIF-RCE | `package-lock.json` (`next@14.2.35`) | OSV-Scanner — GHSA-2xp9-vwfh-vxw4 AVIF image-optimizer RCE (>= 10.0.0 < 15.5.24); named by the #1509 scope note | high |
+| P-OSV-CRISP-LOCK-WIN-RCE | `package-lock.json` (`next@14.2.35`) | OSV-Scanner — GHSA-p293-qw3h-jr36 windows-hosted RCE (>= 13.4.0 < 15.5.24); named by the #1509 scope note | high |
+
+Each negative records `Known-vulnerable dependency` in `reviewTierHits`; promoting it fails the row as
+a free-count false positive. That is the corpus-level failing direction for each condition of the rule.
+The gate also passes a negative with no row at all ("cleared — not flagged"), so
+`src/scan/calibration.test.ts` checks the committed `dry-run/findings.json` still delivers each
+lockfile-source row at review.
+
+| id | location | why it stays review |
+|---|---|---|
+| N-OSV-DECLARED-RANGE-REVIEW | `fixtures/b25-next-declared-range/package.json (next)` (`next@^14.2.0`, no lockfile) | Condition 1: a declared range is not a version. GHSA-f82v-jwr5-mffw's range is plain SEMVER, so only the version source keeps it review. |
+| N-OSV-PINNED-ECOSYSTEM-REVIEW | `fixtures/b25-next-pinned-vuln/package.json (next)` (`next@14.2.5`, exact pin) | Condition 2: OSV states GHSA-3h52-269p-cp9r with an ECOSYSTEM range (partial bound `13.0`), so the exact pin alone does not make it high. |
+| N-OSV-PINNED-EXPLICIT-LIST-REVIEW | `fixtures/legacy-app/package.json (flatmap-stream)` (`flatmap-stream@0.1.1`, exact pin) | Condition 2, second shape: GHSA-9x64-5r7x-2q53 names 0.1.1 in an explicit version list and states no range. |
+| N-OSV-LOCK-REPO-SOURCE-REVIEW | `fixtures/b30-lock-repo-resolved/package-lock.json` (`lodash@4.17.11`, `git+ssh` resolved, no integrity) | Condition 1, lockfile source: OSV's npm ranges describe registry artifacts. GHSA-jf85-cpcp-j695's range is plain SEMVER and contains 4.17.11 (the root lockfile's registry copy is high), so only the source keeps it review. |
+| N-OSV-LOCK-URL-TARBALL-REVIEW | `fixtures/b30-lock-url-tarball/package-lock.json` (`minimist@1.2.5` from `https://example.com/…-patched.tgz`) | Condition 1, lockfile source: a tarball from another host can carry the registry's name and version with different code. Same advisory and version as the high P-OSV-CRISP-LOCK-MINIMIST. |
+| N-OSV-LOCK-FILE-TARBALL-REVIEW | `fixtures/b30-lock-file-tarball/package-lock.json` (`lodash@4.17.11` from `file:vendor/…`) | Condition 1, lockfile source: a vendored tarball is whatever the repository committed; its integrity hash proves only that those bytes are unchanged. |
+
+The MR !76 verifier found the lockfile half of condition 1 never asked where an entry came from: these
+three roots (DATA ONLY, never installed; the vendored tarball is deliberately absent) were tiered high
+before the fix. `src/scan/lockfile-artifact-source.ts` reads the source each lockfile format records
+(package-lock `resolved`/`integrity`, Yarn `resolved`/`integrity` or Berry `resolution`/`checksum`,
+pnpm `resolution`). A row stays review when the entry is not a registry tarball of that name and
+version, has no integrity hash, or cannot be found. The same rule re-tiered the root lockfile's
+`crossenv@0.0.0-synthetic` (no `resolved`, no `integrity`) to review; its malware finding,
+P-KNOWN-IOC-TRANSITIVE, is `checkKnownIoc`'s and keeps its own tier.

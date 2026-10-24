@@ -345,7 +345,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     context.releaseAstWorkingSet();
 
     // #874 — rank the Dependency CVE rows by whether the package is actually imported here. Runs
-    // LAST so it sees every CVE emitter's output (curated Next.js, curated deps, OSV) in one pass.
+    // LAST so it sees every CVE emitter's output (the Next EOL check, curated deps, OSV) in one pass.
     // Ordering + a per-row justification only: nothing here grades, and nothing sets
     // exploitabilityVerified (#213/#227 stands).
     const directDeps = new Set(Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies }));

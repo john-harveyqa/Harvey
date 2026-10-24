@@ -30,7 +30,7 @@ import { detectCounterRaceFindings } from "./counter-race.js";
 import { detectIdempotencyFindings } from "./idempotency.js";
 import { walkSourceFiles } from "./common.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
-import { checkKnownDependencyCVEs, checkNextVersionCVEs } from "./dependencies.js";
+import { checkKnownDependencyCVEs, checkNextVersionCVEs, parseOsvFindings, type OsvScanResult } from "./dependencies.js";
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, checkManifestOsvAdvisories, committedManifestAdvisorySource } from "./manifest-osv.js";
 import { parseGitleaksFindings, type GitleaksResult } from "./secrets.js";
 import { checkPublicDirSensitive, parseSemgrepFindings, type SemgrepResult } from "./semgrep.js";
@@ -399,9 +399,16 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
   ];
   // GitLab #1503: legacy-app ships no lockfile, so the root scan also runs the declared-range OSV
   // query on it (replaying the committed snapshot, as the dry-run and validate-calibration do).
-  // P-REACT-DOM-CVE is caught there since the approximate curated react-dom entry was removed.
+  // P-REACT-DOM-CVE is caught there since the approximate curated react-dom entry was removed, and
+  // since GitLab #1509 P-DEP-CVE-CRITICAL too: minimist's curated entry was retired and the exact pin
+  // puts OSV's own row at high. N-NEXT-OCT2026-15X-PATCHED moved to b29-next-fixed-transitive (the
+  // same next@15.5.28, pinned with no lockfile), so that root is queried here as well.
   beforeAll(async () => {
-    findings.push(...await checkManifestOsvAdvisories({ manifests: [{ path: legacyLabel, dependencies: legacyDeps }], source: committedManifestAdvisorySource(CALIBRATION_MANIFEST_OSV_SNAPSHOT), curatedFindings: [] }));
+    findings.push(...await checkManifestOsvAdvisories({
+      manifests: [{ path: legacyLabel, dependencies: legacyDeps }, { path: "fixtures/b29-next-fixed-transitive/package.json", dependencies: { next: "15.5.28" } }],
+      source: committedManifestAdvisorySource(CALIBRATION_MANIFEST_OSV_SNAPSHOT),
+      curatedFindings: [],
+    }));
   });
 
   const deferredIds = new Set([
@@ -425,7 +432,7 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
 
   it("lands minimist, the IOC package, and the missing lockfile in the free (high) count", () => {
     const high = new Set(findings.filter((f) => f.precisionTier === "high").map((f) => f.id));
-    expect(high).toContain("DEP-CVE-2021-44906");
+    expect(high).toContain("DEP-OSVQ-GHSA-xvch-5gv4-984h-minimist#fixtures/legacy-app/package.json");
     expect(high).toContain("SUP-IOC-flatmap-stream");
     expect(high).toContain("SUP-NO-LOCKFILE");
   });
@@ -481,22 +488,57 @@ describe("Batch B9 secrets corpus (recorded gitleaks + semgrep output → tier m
   });
 });
 
-describe("Batch B10 dependency-CVE corpus (secondary manifest fixtures → real check output)", () => {
-  // Reconstructs what validate-calibration.ts's scanManifestFixtures produces for the three B10
-  // fixture app-roots by running the SAME offline check functions (no binaries), then scores every
-  // B10 entry. Faithful to the live run: b10-vuln-deps (vulnerable), b10-nextauth-csrf (the isolated
-  // OAuth-CSRF next-auth version), b10-patched-deps (clean).
+describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real curated checks)", () => {
+  // GitLab #1509: the B10 roots commit lockfiles, and every B10 advisory but jsonwebtoken's comes from
+  // osv-scanner at the lockfile location. No binary runs in verify, so the OSV half is RECORDED: the
+  // advisory each row is about, with the range, severity and aliases api.osv.dev returned on
+  // 2026-10-23 (MEASURED), fed through the real parseOsvFindings tier rule. The patched lockfile
+  // records one LATER advisory per package that has one, as the live run returns, so a negative keyed
+  // on the package name instead of its own advisory would fail here. The manifest half (jsonwebtoken's
+  // severity divergence, the osv-missing undici entries) is the real curated check, as
+  // validate-calibration.ts's scanManifestFixtures runs it. validate-calibration scores the live rows.
   const vulnLabel = "fixtures/b10-vuln-deps/package.json";
   const vulnDeps = { next: "16.0.5", "next-auth": "4.24.5", jsonwebtoken: "8.5.1", "follow-redirects": "1.15.4", axios: "1.7.2", undici: "5.7.0", cookie: "0.5.0", ws: "7.4.5", sharp: "0.31.3" };
-  const csrfLabel = "fixtures/b10-nextauth-csrf/package.json";
-  const csrfDeps = { "next-auth": "4.19.0" };
   const patchedLabel = "fixtures/b10-patched-deps/package.json";
   const patchedDeps = { next: "16.4.1", "next-auth": "4.24.12", jsonwebtoken: "9.0.2", "follow-redirects": "1.15.6", axios: "1.8.2", undici: "6.29.1", cookie: "0.7.0", ws: "7.4.6", sharp: "0.32.6" };
-
+  type Recorded = [pkg: string, id: string, severity: string, aliases: string[], ranges: [string, string][]];
+  const vuln = (pkg: string, version: string, advisories: Recorded[]) => ({
+    package: { name: pkg, version, ecosystem: "npm" },
+    vulnerabilities: advisories.map(([name, id, severity, aliases, ranges]) => ({ id, aliases, summary: `${id} summary`, database_specific: { severity }, affected: [{ package: { name, ecosystem: "npm" }, ranges: ranges.map(([introduced, fixed]) => ({ type: "SEMVER", events: [{ introduced }, { fixed }] })) }] })),
+  });
+  const report = (path: string, packages: ReturnType<typeof vuln>[]): OsvScanResult => ({ results: [{ source: { path }, packages }] });
+  // The committed fixture lockfiles themselves, so the tier rule reads where each entry was fetched from.
+  const lockfile = (source: string): string => readFileSync(join(import.meta.dirname, "../../targets/calibration", source), "utf8");
+  const NEXT_16_0_5: Recorded[] = [
+    ["next", "GHSA-mq59-m269-xvcx", "MODERATE", ["CVE-2026-27978"], [["16.0.1", "16.1.7"]]],
+    ["next", "GHSA-2464-fhr4-w9xw", "CRITICAL", [], [["10.0.0", "15.5.28"], ["16.0.0", "16.4.1"]]],
+    ["next", "GHSA-673q-mjm6-r5xr", "CRITICAL", [], [["16.0.0", "16.4.1"]]],
+    ["next", "GHSA-p3m5-59mp-jv5r", "HIGH", ["CVE-2026-94482"], [["13.0.0", "15.5.28"], ["16.0.0", "16.4.1"]]],
+    ["next", "GHSA-c4j6-fc7j-m34r", "HIGH", ["CVE-2026-44578"], [["13.4.13", "15.5.16"], ["16.0.0", "16.2.5"]]],
+  ];
+  const recorded = [
+    ...parseOsvFindings(report("fixtures/b10-vuln-deps/package-lock.json", [
+      vuln("next", "16.0.5", NEXT_16_0_5),
+      vuln("next-auth", "4.24.5", [["next-auth", "GHSA-5jpx-9hw9-2fx4", "MODERATE", [], [["0", "4.24.12"], ["5.0.0-beta.0", "5.0.0-beta.30"]]]]),
+      vuln("follow-redirects", "1.15.4", [["follow-redirects", "GHSA-cxjh-pqwp-8mfp", "MODERATE", ["CVE-2024-28849"], [["0", "1.15.6"]]]]),
+      vuln("axios", "1.7.2", [["axios", "GHSA-jr5f-v2jv-69x6", "HIGH", ["CVE-2025-27152"], [["0", "0.30.0"], ["1.0.0", "1.8.2"]]]]),
+      vuln("undici", "5.7.0", [["undici", "GHSA-8qr4-xgw6-wmr3", "MODERATE", ["CVE-2022-35949"], [["0", "5.8.2"]]], ["undici", "GHSA-3787-6prv-h9w3", "LOW", ["CVE-2024-24758"], [["0", "5.28.3"], ["6.0.0", "6.6.1"]]]]),
+      vuln("cookie", "0.5.0", [["cookie", "GHSA-pxg6-pf52-xh8x", "LOW", ["CVE-2024-47764"], [["0", "0.7.0"]]]]),
+      vuln("ws", "7.4.5", [["ws", "GHSA-6fc8-4gx4-v693", "MODERATE", ["CVE-2021-32640"], [["5.0.0", "5.2.3"], ["6.0.0", "6.2.2"], ["7.0.0", "7.4.6"]]]]),
+      vuln("sharp", "0.31.3", [["sharp", "GHSA-54xq-cgqr-rpm3", "HIGH", [], [["0", "0.32.6"]]]]),
+    ]), lockfile),
+    ...parseOsvFindings(report("fixtures/b10-nextauth-csrf/package-lock.json", [vuln("next-auth", "4.19.0", [["next-auth", "GHSA-7r7x-4c4q-c4qf", "HIGH", ["CVE-2023-27490"], [["0", "4.20.1"]]], ["next-auth", "GHSA-5jpx-9hw9-2fx4", "MODERATE", [], [["0", "4.24.12"]]]])]), lockfile),
+    // The patched versions draw only LATER advisories (one recorded per package where OSV has one).
+    ...parseOsvFindings(report("fixtures/b10-patched-deps/package-lock.json", [
+      vuln("axios", "1.8.2", [["axios", "GHSA-4hjh-wcwx-xvwj", "HIGH", ["CVE-2025-58754"], [["0", "0.30.2"], ["1.0.0", "1.12.0"]]]]),
+      vuln("next-auth", "4.24.12", [["next-auth", "GHSA-xmf8-cvqr-rfgj", "HIGH", ["CVE-2026-73418"], [["0", "4.24.14"]]]]),
+      vuln("ws", "7.4.6", [["ws", "GHSA-3h5v-q93c-6h6q", "HIGH", ["CVE-2024-37890"], [["7.0.0", "7.5.10"]]]]),
+    ]), lockfile),
+  ];
   const findings: Finding[] = [
+    ...recorded,
     ...checkNextVersionCVEs(vulnDeps.next, vulnLabel),
     ...checkKnownDependencyCVEs(vulnDeps, vulnLabel),
-    ...checkKnownDependencyCVEs(csrfDeps, csrfLabel),
     ...checkNextVersionCVEs(patchedDeps.next, patchedLabel),
     ...checkKnownDependencyCVEs(patchedDeps, patchedLabel),
   ];
@@ -514,8 +556,17 @@ describe("Batch B10 dependency-CVE corpus (secondary manifest fixtures → real 
     }
   });
 
-  it("draws nothing at all from the patched fixture", () => {
-    expect(findings.filter((f) => f.location.includes("b10-patched-deps"))).toEqual([]);
+  it("tiers every recorded lockfile row high: each version is lockfile-resolved and each range plain SEMVER", () => {
+    expect(recorded.map((f) => f.precisionTier)).toEqual(recorded.map(() => "high"));
+  });
+
+  it("draws no curated row from the patched manifest, and only later advisories from its lockfile", () => {
+    expect(findings.filter((f) => f.location.startsWith(patchedLabel))).toEqual([]);
+    expect(findings.filter((f) => f.location.includes("b10-patched-deps/package-lock.json")).map((f) => f.id).sort()).toEqual([
+      "DEP-OSV-GHSA-3h5v-q93c-6h6q-ws@7.4.6#fixtures/b10-patched-deps/package-lock.json",
+      "DEP-OSV-GHSA-4hjh-wcwx-xvwj-axios@1.8.2#fixtures/b10-patched-deps/package-lock.json",
+      "DEP-OSV-GHSA-xmf8-cvqr-rfgj-next-auth@4.24.12#fixtures/b10-patched-deps/package-lock.json",
+    ]);
   });
 });
 
