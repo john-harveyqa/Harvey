@@ -11,4 +11,5 @@ as an exact move, keeping this startup view bounded.
 
 ## Entries
 
+- D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight
 - D-001 — 2026-09-07 — Add project-owned durable decision memory
