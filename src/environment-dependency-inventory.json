@@ -105,15 +105,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 9,
-        "candidateRows": 85,
+        "candidateRows": 86,
         "dependencyClass": "runner-image",
         "dynamic": 6,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 8,
-        "rows": 94,
-        "unresolved": 86,
-        "whollyUnbound": 86
+        "rows": 95,
+        "unresolved": 87,
+        "whollyUnbound": 87
       },
       {
         "accepted": 0,
@@ -209,13 +209,13 @@
     ],
     "environmentAssertions": 1167,
     "integrityAssertions": 21,
-    "noAssertions": 8115,
+    "noAssertions": 8116,
     "opaqueVenues": 4,
     "residualRows": 3073,
-    "rows": 9313,
+    "rows": 9314,
     "schemaAssertions": 10,
     "venues": 3073,
-    "vocabularyCandidates": 4288
+    "vocabularyCandidates": 4289
   },
   "reconciliations": [
     {
@@ -19183,7 +19183,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 321,
+        "line": 323,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -19368,7 +19368,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 204,
+        "line": 206,
         "path": ".gitlab-ci.yml"
       },
       "freshness": {
@@ -170762,11 +170762,48 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "runner-image",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 71,
+        "path": "src/macos-arm64-preflight.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/macos-arm64-preflight.test.ts#content-hint:runner-image:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/macos-arm64-preflight.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 10,
+        "line": 12,
         "path": "src/macos-arm64-preflight.test.ts"
       },
       "freshness": {
@@ -170803,7 +170840,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 36,
+        "line": 44,
         "path": "src/macos-arm64-preflight.test.ts"
       },
       "freshness": {
@@ -392786,8 +392823,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "b7d85baca7390eb1db7300de910559ab037ea70b",
-    "commitPayload": "dHJlZSAwNGUzM2Q1MTI5MWExOGE0NWYwMjk3YzUzNTM5NDAxNzhkYmRmMTlhCnBhcmVudCA3OTIzZWZmMGZmYzM3MDBlZmE2M2ZlNGNhOTRhNjE4YTA3OTZlNGMyCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNzQwMzczIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNzkyNzM1IC0wNDAwCgpTdG9wIHBydW5pbmcgdGhlIHBucG0gc3RvcmUgYWZ0ZXIgaW5zdGFsbDsgaXQgZGVsZXRlZCBwYWNrYWdlcyB0aGUgbG9ja2ZpbGUgbmVlZHMgKHJlZnMgIzE1MjMpCgpwbnBtIHN0b3JlIHBydW5lIHJlbW92ZWQgZXNidWlsZEAwLjI4LjEsIHNoYXJwQDAuMzQuNSBhbmQgdW5ycy1yZXNvbHZlckAxLjEyLjIsCnRoZSBhbGxvd0J1aWxkcyBzZXQsIHNvIHdhcm0gam9icyByZS1kb3dubG9hZGVkIHRoZW0gKE1SICE3MyB2ZXJpZmllcjogam9icwoxNzQwNzEzMTQwNiB2cyAxNzQwNzEzMTQwOSwgcmV1c2VkIDcxOCBkb3dubG9hZGVkIDMgdnMgcmV1c2VkIDcyMSBkb3dubG9hZGVkIDAKb24gbWFpbikuIE1lYXN1cmVkIGdyb3d0aCBhY3Jvc3MgdGhyZWUgbG9ja2ZpbGUgY2hhbmdlcyBpcyBhYm91dCAxIE1CLCBzbwpib3VuZGluZyB0aGUgc3RvcmUgaXMgbm90IHdvcnRoIGEgcGVyLWpvYiBkb3dubG9hZC4KClJlbW92ZXMgdGhlIHBydW5lIGZyb20gZGVmYXVsdCBiZWZvcmVfc2NyaXB0IGFuZCBsaWdodDpkZWxpdmVyeSdzIHNldHVwIGNvcHksCml0cyB2YWxpZGF0b3IgYXNzZXJ0aW9uIGFuZCBtdXRhdGlvbiB0ZXN0LiBLZWVwcyB0aGUgc3RhYmxlIHBucG0tc3RvcmUga2V5LApwdWxsLXB1c2gsIGFuZCB0aGUga2V5L3BvbGljeSBtdXRhdGlvbnMuIENvcnJlY3RzIHRoZSAuZ2l0bGFiLWNpLnltbCBjb21tZW50CmFuZCBSRUFETUUgc2VudGVuY2UuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIFNvbm5ldCA1LjUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
+    "commit": "a38240d8b86fed24d4f1c741c4d33902cd9a432d",
+    "commitPayload": "dHJlZSAyZjdlM2E5MDk1MTZhYjY5NmE4N2E2NWIzMDVmOWU4YjY2ZmU0NzhlCnBhcmVudCAyYmY5NTc3NTQzOTc4ZWJhNGVlOWZiMTIzYzMzZWQ5NTY5NDQ3NDhiCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODAyMzI5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODAyMzI5IC0wNDAwCgpSZWNvcmQgY29ycHVzLW1pcnJvciBwaW4gdGFncyBhcyBwcm90ZWN0ZWQgYW5kIEhhcnZleSBvbiB0aGUgam9iLXRva2VuIGFsbG93bGlzdCAocmVmcyAjMTM4MSkKClJlLW1lYXN1cmVkIDIwMjYtMTAtMjM6IHByb3RlY3RlZF90YWdzIHJldHVybnMgcnVsZSAqLXBpbiAoTWFpbnRhaW5lcnMgY3JlYXRlKSwKdGhlIG1pcnJvciBsaXN0cyAxNSB0YWdzLCBhbmQgaXRzIGpvYi10b2tlbiBhbGxvd2xpc3Qgbm93IGhvbGRzIEhhcnZleQooODc0ODEyOTQpLiBEZXBsb3kgdG9rZW5zIGFuZCBrZXlzIGFyZSBzdGlsbCBlbXB0eSBhbmQgbm8gam9iIGhhcyByZWFkIHRoZQptaXJyb3IgeWV0OyBwdXNoIHJ1bGUgZGVueV9kZWxldGVfdGFnIGlzIHN0aWxsIGZhbHNlLiBCb3RoIGNvcnB1cyByb3dzIGFuZCB0aGUKY29ycHVzLWRyaWZ0IGZhbHNpZmllciBub3RlIHVwZGF0ZWQgdG8gc2F5IGV4YWN0bHkgdGhhdC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgU29ubmV0IDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxRDU2ZUR1VzZLdk5VZGNGODloOVh5aQo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -392796,13 +392833,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "80f6e5fdbc0f48217d8e28dc0e6239376bc2f45d",
+        "gitOid": "437200d184bce52a7ff53b5e31ab4368fa8b1949",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "daab41d389380931df1d13b5a1c2adba1c3a6a41203eeef88f3470dbefdac594",
-    "tree": "04e33d51291a18a45f0297c5353940178dbdf19a"
+    "populationSha256": "b3b638f8a22b650bfff1bcdacf11dbe5df449dbb8c4db691e603c648bbc30292",
+    "tree": "2f7e3a909516ab696a87a65b305f9e8b66fe478e"
   },
   "venues": [
     {
@@ -392956,11 +392993,11 @@
       "sha256": "bb1e7920a8be3955afd9becb8ff0022f431bee627bb2c24f4f387ea9a76c1e33"
     },
     {
-      "bytes": 18312,
+      "bytes": 18472,
       "disposition": "conservative-candidate",
       "format": "yaml",
       "gitMode": "100644",
-      "gitOid": "b9321cb58c215f8bb10c5c7ae9cf064c6aaa411b",
+      "gitOid": "fa7fece5908ea0d5eb8f3039b9d61d8b6c144d97",
       "id": ".gitlab-ci.yml",
       "kind": "structured-data",
       "literalCount": 0,
@@ -392968,7 +393005,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": ".gitlab-ci.yml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9e076fd4f26847bbb7277d0d436d7477daffe50222cf9f962db35b11dccfaf0b"
+      "sha256": "efaab42e823ee35e6718259b28ad5b5b7da700deee6573898a50edfac88534a5"
     },
     {
       "bytes": 730,
@@ -393631,11 +393668,11 @@
       "sha256": "05d756ab64e900edc764edf1d713460a26e9f9eac988e0aafcf77bdf17ebe73d"
     },
     {
-      "bytes": 871,
+      "bytes": 1949,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100755",
-      "gitOid": "81a1a698440c2905883b9236bb42de46b03fd234",
+      "gitOid": "423dcae3492fb3091a8c68518c73a6c959fb892d",
       "id": "ci/gitlab/macos-arm64-preflight.sh",
       "kind": "document",
       "literalCount": 0,
@@ -393643,14 +393680,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/macos-arm64-preflight.sh",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "15753995f958332ae06a4e29c0eee290f35a10b9f21a57587773922100c7a0c5"
+      "sha256": "2c0c452119aada134f99a208f4ea0791ba89a9bd016b23e6bc5671525ec8b358"
     },
     {
-      "bytes": 17237,
+      "bytes": 19199,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "a9013c80597109c8e02066c0b35af0c2e2f62d46",
+      "gitOid": "1927687cae7e090d4f28c63afea54146a82ee96b",
       "id": "ci/gitlab/migration-map.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -393658,7 +393695,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "ci/gitlab/migration-map.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "15b2df548938307b1b262e5424a141fe2cb0af5edb2858f3c768d4c300cb1a16"
+      "sha256": "6195737a161f1f17d271d4895ada61299360a6c3e49b6d8c229c0ca88102d26a"
     },
     {
       "bytes": 19515,
@@ -415771,19 +415808,19 @@
       "sha256": "47d80e1298687d5ff1f1e46a85c2b9001ff80c01db9dbea86061ea9bc2919286"
     },
     {
-      "bytes": 3372,
+      "bytes": 6314,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "d4f2f3261ff264a9c6050bb9f120803389e0a5b1",
+      "gitOid": "538841923f48db49c91a713e76f0562dc81f7cd3",
       "id": "src/macos-arm64-preflight.test.ts",
       "kind": "source",
-      "literalCount": 42,
-      "literalSha256": "fc743488cc4389a925a259c0f76a604dbe81a5454bd22725dbaf0a1f0da29f4c",
+      "literalCount": 89,
+      "literalSha256": "ffa0035a73a7da0f3673fab4c649ee9ce3c406872f4294ed0011e60f5f2352fa",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/macos-arm64-preflight.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e675f5f58a94df059186bd7ee9516d520a69fb9467d9442d72afb1a2594b5ac8"
+      "sha256": "9dac4915fa73fca821937e510b4dd3909d7e4c39f29b7e2fe6b2e0b4958d33d3"
     },
     {
       "bytes": 8001,

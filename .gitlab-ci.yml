@@ -84,8 +84,10 @@ ci:migration-contract:
       node --test ci/gitlab/validate-migration.test.mjs
       HARVEY_CI_SCRIPT
 
-# Test-stage jobs carry needs: [] (GitLab #1492): none consumes a validate-stage artifact, so they start
-# with the pipeline instead of queueing behind ci:migration-contract. Pipeline success still needs every job.
+# light:verify, light:delivery, light:site-build and policy:disclosure-and-conditional-scans carry
+# needs: [] (GitLab #1492): none consumes a validate-stage artifact, so they start with the pipeline
+# instead of queueing behind ci:migration-contract. light:runtime-freshness is also test-stage but
+# keeps the default stage ordering. Pipeline success still needs every job.
 light:verify:
   extends: .automatic
   stage: test
