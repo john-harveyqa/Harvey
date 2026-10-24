@@ -48,9 +48,16 @@ default:
     - ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
     - ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
   cache:
-    key:
-      files:
-        - pnpm-lock.yaml
+    # One stable key, not the lockfile hash. A hash key starts every lockfile change from an empty
+    # store, and a cold install on the 1200m owned-light runner is at the OOM edge (#1523). A
+    # fallback_keys alone does not fix it: it only names caches to restore when the primary key is
+    # missing, and the job uploads under its own key, so a second key would need a second archive.
+    # pull-push on a stable key restores the previous store and writes the next one: a lockfile change
+    # downloads only the packages the restored store lacks. The store is deliberately not pruned.
+    # `pnpm store prune` after install deleted the allowBuilds packages (esbuild, sharp, unrs-resolver)
+    # that the current lockfile still needs, so warm jobs re-downloaded them (MR !73 verifier), and
+    # measured store growth across three lockfile changes was about 1 MB (#1523).
+    key: pnpm-store
     paths:
       - node_modules/.cache/pnpm/
     policy: pull-push
