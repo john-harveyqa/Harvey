@@ -1,0 +1,9 @@
+{
+  "name": "b30-lock-unpublished-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1544 B30 negative). An internal build published to a private registry under the public name: the lockfile records lodash@4.17.11-internal.1 from an Artifactory internal repository, with an integrity hash (a stand-in: sha512 of a fixed string, since no tarball is committed). The npm registry publishes no lodash@4.17.11-internal.1 (MEASURED: HTTP 404, recorded as null in the committed registry snapshot), so the registry lookup yields nothing to compare and the OSV rows osv-scanner draws on that version stay review, fail closed. artifactory.example.com is reserved (RFC 2606). Declared as DATA ONLY - NEVER installed. See GROUND-TRUTH.md section B30.",
+  "dependencies": {
+    "lodash": "4.17.11-internal.1"
+  }
+}

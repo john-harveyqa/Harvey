@@ -30,6 +30,7 @@ import { classifyNoPolicyTables, grantFindings, type NoPolicyTable } from "../gr
 import { parseDefinerFunctions, parseRlsState } from "../migration-sql-parse.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, committedManifestAdvisorySource, type ManifestAdvisorySource } from "../scan/manifest-osv.js";
+import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource, type RegistryIntegritySource } from "../scan/registry-integrity.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { buildDryRunFamily, publishDryRunFamily } from "../dry-run-artifacts.js";
 import { loadValidatedSemgrepRegistryInput, loadValidatedSemgrepRegistryReceipt, semgrepRegistryProvenance } from "../semgrep-registry-input.js";
@@ -140,6 +141,10 @@ function calibrationManifestAdvisories(targetDir: string): ManifestAdvisorySourc
   return resolve(targetDir) === resolve(import.meta.dirname, "../../targets/calibration") ? committedManifestAdvisorySource(CALIBRATION_MANIFEST_OSV_SNAPSHOT) : undefined;
 }
 
+function calibrationRegistryIntegrity(targetDir: string): RegistryIntegritySource | undefined {
+  return resolve(targetDir) === resolve(import.meta.dirname, "../../targets/calibration") ? committedRegistryIntegritySource(CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT) : undefined;
+}
+
 function arg(flag: string, fallback: string): string {
   const i = process.argv.indexOf(flag);
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1]! : fallback;
@@ -179,9 +184,11 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
       // GitLab #1503: the declared-range OSV check on lockfile-less manifests replays the committed
       // snapshot for the calibration target (#1141 is the drift a live read would add); any other
       // target gets no source under skipNetworkChecks and discloses that in DEP-OSVQ-00.
-      runMechanicalScan({ dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry, manifestAdvisories: calibrationManifestAdvisories(targetDir) }),
+      // GitLab #1544: the registry integrity a lockfile entry's must equal is replayed the same way;
+      // another target gets none, and its lockfile OSV rows stay review, each saying why.
+      runMechanicalScan({ dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry, manifestAdvisories: calibrationManifestAdvisories(targetDir), registryIntegrity: calibrationRegistryIntegrity(targetDir) }),
     );
-    mech.report.notes = "secrets (trufflehog+gitleaks), dependency CVEs (osv-scanner over every lockfile, the Next EOL check and the curated table for advisories OSV lacks or Harvey re-rates, and lockfile-less manifests' declared ranges against a committed OSV snapshot), semgrep, supply-chain, leftover-auth grep — all ran live against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran) and the declared-range OSV queries, which are skipped or replayed to keep this artifact network-independent.";
+    mech.report.notes = "secrets (trufflehog+gitleaks), dependency CVEs (osv-scanner over every lockfile, the Next EOL check and the curated table for advisories OSV lacks or Harvey re-rates, and lockfile-less manifests' declared ranges against a committed OSV snapshot), semgrep, supply-chain, leftover-auth grep — all ran live against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran), the declared-range OSV queries and the npm registry integrity lookups that decide a lockfile OSV row's tier, which are skipped or replayed from committed snapshots to keep this artifact network-independent.";
     phases.push(mech.report);
     allFindings.push(...mech.findings);
 

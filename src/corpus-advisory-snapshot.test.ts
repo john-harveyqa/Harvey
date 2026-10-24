@@ -25,6 +25,8 @@ import { EXTERNAL_CORPUS } from "./scan/external-corpus.js";
 // These tests compare live and snapshot findings over the same inputs; the tier rule reads no
 // lockfile here, so every row takes the same review tier on both sides.
 const noLockfile = (): undefined => undefined;
+// With no lockfile to read, no registry lookup is ever reached (GitLab #1544).
+const FIXTURE_REGISTRY = { unavailable: "this test supplies no npm registry" };
 
 function advisoryInput(overrides: Record<string, unknown> = {}): OsvScanResult {
   return {
@@ -75,7 +77,7 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     return { dir, payload, manifest };
   };
 
-  it("loads exact compressed bytes with digest, target pin, version, and expiry provenance", () => {
+  it("loads exact compressed bytes with digest, target pin, version, and expiry provenance", async () => {
     const { dir, manifest } = fixture();
     expect(loadCorpusAdvisorySnapshot("target", "commit-a", { dir, now: new Date("2026-08-12T00:00:00Z") })).toEqual({
       result: { results: [] },
@@ -88,7 +90,7 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     });
   });
 
-  it("rejects the legacy global-epoch format and incomplete per-target provenance", () => {
+  it("rejects the legacy global-epoch format and incomplete per-target provenance", async () => {
     const legacy = {
       schema: 1,
       capturedAt: "2026-08-11T00:00:00.000Z",
@@ -105,7 +107,7 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     });
   });
 
-  it("keeps untouched target epochs during a target-only refresh and rejects them once stale", () => {
+  it("keeps untouched target epochs during a target-only refresh and rejects them once stale", async () => {
     const { dir, manifest } = fixture();
     const old = manifest.targets.target!;
     const untouchedBytes = gzipSync(JSON.stringify({ schema: 1, ...runOsvScanner(dir) }));
@@ -135,7 +137,7 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     expect(refreshed.targets.untouched).toEqual(untouched);
   });
 
-  it("fails loud on missing, expired, wrong-target, tampered, and corrupt inputs", () => {
+  it("fails loud on missing, expired, wrong-target, tampered, and corrupt inputs", async () => {
     const { dir, payload, manifest } = fixture();
     expect(() => loadCorpusAdvisorySnapshot("missing", "commit-a", { dir, now: new Date("2026-08-12") })).toThrow("no entry");
     expect(() => loadCorpusAdvisorySnapshot("target", "commit-a", { dir, now: new Date("2026-08-19") })).toThrow("expired");
@@ -158,7 +160,7 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     }
   });
 
-  it("replays the committed pnpm v6 capture against its exact pinned dependency inputs", () => {
+  it("replays the committed pnpm v6 capture against its exact pinned dependency inputs", async () => {
     const pinned = JSON.parse(gunzipSync(readFileSync(new URL("./scan/__fixtures__/osv/subscription-payments.inputs.json.gz", import.meta.url))).toString("utf8")) as {
       repo: string; commit: string; inputs: { path: string; sha256: string; content: string }[];
     };
@@ -205,7 +207,7 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     }
   });
 
-  it("classifies provider-only modified and WEB-reference churn as metadata-only", () => {
+  it("classifies provider-only modified and WEB-reference churn as metadata-only", async () => {
     const snapshotRaw = advisoryInput({ modified: "2026-08-27T00:00:00Z" });
     const liveRaw = advisoryInput({
       modified: "2026-08-28T00:00:00Z",
@@ -217,8 +219,8 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     const receipt = compareCorpusAdvisoryState({
       liveRaw,
       snapshotRaw,
-      liveFindings: parseOsvFindings(liveRaw, noLockfile),
-      snapshotFindings: parseOsvFindings(snapshotRaw, noLockfile),
+      liveFindings: (await parseOsvFindings(liveRaw, noLockfile, FIXTURE_REGISTRY)),
+      snapshotFindings: (await parseOsvFindings(snapshotRaw, noLockfile, FIXTURE_REGISTRY)),
     });
     expect(receipt.status).toBe("metadata-only");
     expect(receipt.raw.equal).toBe(false);
@@ -242,14 +244,14 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     ["severity", { database_specific: { severity: "CRITICAL", cwe_ids: ["CWE-400"] } }, "severity"],
     ["CWE", { database_specific: { severity: "HIGH", cwe_ids: ["CWE-400", "CWE-770"] } }, "cwe"],
     ["ADVISORY link", { references: [{ type: "ADVISORY", url: "https://example.test/changed" }] }, "evidence"],
-  ])("classifies a client-visible %s change as a finding change", (_label, override, changedField) => {
+  ])("classifies a client-visible %s change as a finding change", async (_label, override, changedField) => {
     const snapshotRaw = advisoryInput();
     const liveRaw = advisoryInput(override);
     const receipt = compareCorpusAdvisoryState({
       liveRaw,
       snapshotRaw,
-      liveFindings: parseOsvFindings(liveRaw, noLockfile),
-      snapshotFindings: parseOsvFindings(snapshotRaw, noLockfile),
+      liveFindings: (await parseOsvFindings(liveRaw, noLockfile, FIXTURE_REGISTRY)),
+      snapshotFindings: (await parseOsvFindings(snapshotRaw, noLockfile, FIXTURE_REGISTRY)),
     });
     expect(receipt.status).toBe("finding-change");
     expect(receipt.semantic.equal).toBe(false);
@@ -257,7 +259,7 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     expect(receipt.semantic.changed[0]?.fields).toContain(changedField);
   });
 
-  it("reports exact added and removed delivered findings", () => {
+  it("reports exact added and removed delivered findings", async () => {
     const snapshotRaw = advisoryInput();
     const liveRaw = structuredClone(snapshotRaw);
     liveRaw.results![0]!.packages![0]!.vulnerabilities!.push({
@@ -269,8 +271,8 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     const added = compareCorpusAdvisoryState({
       liveRaw,
       snapshotRaw,
-      liveFindings: parseOsvFindings(liveRaw, noLockfile),
-      snapshotFindings: parseOsvFindings(snapshotRaw, noLockfile),
+      liveFindings: (await parseOsvFindings(liveRaw, noLockfile, FIXTURE_REGISTRY)),
+      snapshotFindings: (await parseOsvFindings(snapshotRaw, noLockfile, FIXTURE_REGISTRY)),
     });
     expect(added.status).toBe("finding-change");
     expect(added.semantic.added.map((finding) => finding.id)).toEqual(["DEP-OSV-GHSA-added-fast-uri@3.1.0"]);
@@ -279,14 +281,14 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
     const removed = compareCorpusAdvisoryState({
       liveRaw: snapshotRaw,
       snapshotRaw: liveRaw,
-      liveFindings: parseOsvFindings(snapshotRaw, noLockfile),
-      snapshotFindings: parseOsvFindings(liveRaw, noLockfile),
+      liveFindings: (await parseOsvFindings(snapshotRaw, noLockfile, FIXTURE_REGISTRY)),
+      snapshotFindings: (await parseOsvFindings(liveRaw, noLockfile, FIXTURE_REGISTRY)),
     });
     expect(removed.semantic.removed.map((finding) => finding.id)).toEqual(["DEP-OSV-GHSA-added-fast-uri@3.1.0"]);
     expect(removed.semantic.added).toEqual([]);
   });
 
-  it("atomically replaces a final-LF observation artifact", () => {
+  it("atomically replaces a final-LF observation artifact", async () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-advisory-observation-"));
     dirs.push(dir);
     const path = join(dir, "observation.json");
@@ -319,7 +321,7 @@ describe("auth-bearing URL queries in captured advisories (GitLab #1378)", () =>
   const raw = (JSON.parse(gunzipSync(readFileSync(new URL("./scan/__fixtures__/corpus-advisories/rallly.e50fd7a447383e870fee1b0cd58ab6f80e973070a6ed39846f4a1c0676da144c.osv.json.gz", import.meta.url))).toString("utf8")) as { result: OsvScanResult }).result;
   const AUTH = /[?&]X-Amz-(?:Signature|Credential|Security-Token)=([^&"\s)\]]+)/g;
 
-  it("redacts every authentication query value while keeping host, path and the other parameters", () => {
+  it("redacts every authentication query value while keeping host, path and the other parameters", async () => {
     const before = JSON.stringify(raw);
     const after = JSON.stringify(canonicalizeCorpusOsvInput(raw));
     const values = [...before.matchAll(AUTH)].map((match) => match[1]!);
@@ -332,10 +334,10 @@ describe("auth-bearing URL queries in captured advisories (GitLab #1378)", () =>
     expect(JSON.stringify(canonicalizeCorpusOsvInput(canonicalizeCorpusOsvInput(raw)))).toBe(after);
   });
 
-  it("preserves fixture behaviour: findings and live/snapshot parity are unchanged by the rewrite", () => {
+  it("preserves fixture behaviour: findings and live/snapshot parity are unchanged by the rewrite", async () => {
     const sanitized = canonicalizeCorpusOsvInput(raw);
-    expect(parseOsvFindings(sanitized, noLockfile)).toEqual(parseOsvFindings(raw, noLockfile));
-    const receipt = compareCorpusAdvisoryState({ liveRaw: raw, snapshotRaw: sanitized, liveFindings: parseOsvFindings(raw, noLockfile), snapshotFindings: parseOsvFindings(sanitized, noLockfile) });
+    expect(await parseOsvFindings(sanitized, noLockfile, FIXTURE_REGISTRY)).toEqual((await parseOsvFindings(raw, noLockfile, FIXTURE_REGISTRY)));
+    const receipt = compareCorpusAdvisoryState({ liveRaw: raw, snapshotRaw: sanitized, liveFindings: (await parseOsvFindings(raw, noLockfile, FIXTURE_REGISTRY)), snapshotFindings: (await parseOsvFindings(sanitized, noLockfile, FIXTURE_REGISTRY)) });
     expect(receipt.status).toBe("equal");
     expect(receipt.raw.equal).toBe(true);
   });

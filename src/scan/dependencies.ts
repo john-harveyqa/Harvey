@@ -12,9 +12,11 @@
 // replacement: nested inputs and alternate lockfiles can resolve different package populations.
 //
 // Tier (GitLab #1509, operator ruling 2026-10-22): an OSV row is "high" when the version is
-// lockfile-resolved (every osv-scanner row is) from the npm registry, or exactly pinned, AND the
-// advisory's affected range is plain SEMVER containing that version; otherwise "review". See
-// osvMatchTier in osv-remediation.ts and src/scan/lockfile-artifact-source.ts.
+// lockfile-resolved (every osv-scanner row is) as the npm registry's artifact, or exactly pinned, AND
+// the advisory's affected range is plain SEMVER containing that version; otherwise "review". Since
+// GitLab #1544 "the registry's artifact" is decided by content: the lockfile's integrity hash must
+// equal the registry's published dist.integrity. See osvMatchTier in osv-remediation.ts,
+// src/scan/lockfile-artifact-source.ts and src/scan/registry-integrity.ts.
 // Before the ruling every OSV row was review ("a version match isn't proof of exploitability") and
 // 17 curated entries existed only to carry their advisories into the free report.
 //
@@ -35,7 +37,8 @@ import { collectDependencies, parsePackageLock, parsePnpmLock, parseYarnLock } f
 import { readRecursiveSafe } from "../fs-walk.js";
 import { mechanicalFinding } from "./common.js";
 import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
-import { lockfileArtifactSources } from "./lockfile-artifact-source.js";
+import { lockfileArtifactSources, registryArtifactProvenance, type ArtifactEvidence, type ArtifactProvenance } from "./lockfile-artifact-source.js";
+import type { RegistryIntegrityInput } from "./registry-integrity.js";
 
 function parseVersion(v: string): [number, number, number] {
   const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v);
@@ -672,6 +675,14 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
             }
           }
         }
+        if (basename(path) === "yarn.lock") {
+          // GitLab #1544 (found adding the B30 Berry fixture): a Yarn Berry lockfile records every
+          // workspace, the root included, as `<name>@workspace:<path>` with a `0.0.0-use.local`
+          // version. That is first-party code, which osv-scanner rightly omits, so counting it as a
+          // resolved package made every Berry lockfile read as partial OSV coverage.
+          workspacePackages.push(...berryWorkspaceIdentities(text));
+          resolvedPackages = resolvedPackages.filter((identity) => !workspacePackages.includes(identity));
+        }
         resolvedPackages = [...new Set(resolvedPackages)].sort();
       } catch { /* The selected input retains its failed invocation and reason. */ }
       const normalization = basename(path) === "pnpm-lock.yaml" ? normalizePnpmV6ForOsv(text) : undefined;
@@ -697,6 +708,16 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** The identities a Yarn Berry lockfile resolves to a workspace (`resolution: "<name>@workspace:…"`). */
+function berryWorkspaceIdentities(text: string): string[] {
+  if (!/^__metadata:\s*$/m.test(text)) return [];
+  return text.split(/\n(?=\S)/).flatMap((block) => {
+    const name = /^ {2}resolution: "?(@?[^@"\s][^@"]*)@workspace:/m.exec(block)?.[1];
+    const version = /^ {2}version:\s+"?([^"\s]+)"?\s*$/m.exec(block)?.[1];
+    return name && version ? [packageIdentity(name, version)] : [];
+  });
 }
 
 /** Validate the provider envelope before a permissive parser can turn malformed data into zero. */
@@ -1030,22 +1051,39 @@ export function osvLockfileReader(dir: string, assessment: OsvAssessment): OsvLo
   };
 }
 
-// `lockfiles` is required: the tier rule needs to know where each entry was fetched from
-// (src/scan/lockfile-artifact-source.ts), and a lockfile it fails to read keeps its rows at review.
-export function parseOsvFindings(result: OsvScanResult, lockfiles: OsvLockfileReader, represented?: OsvEmittedRepresentatives): Finding[] {
+// `lockfiles` and `registry` are required: the tier rule needs each entry's recorded integrity hash
+// (src/scan/lockfile-artifact-source.ts) and the npm registry's published one to compare it with
+// (src/scan/registry-integrity.ts, GitLab #1544). A lockfile it fails to read, a lookup that fails,
+// or a run with no registry source keeps the rows at review.
+export async function parseOsvFindings(result: OsvScanResult, lockfiles: OsvLockfileReader, registry: RegistryIntegrityInput, represented?: OsvEmittedRepresentatives): Promise<Finding[]> {
   const findings: Finding[] = [];
-  const sources = new Map<string, Map<string, string | undefined> | undefined>();
-  const artifactGap = (source: string | undefined, name: string, version: string): string | false => {
-    if (!source) return "reported without a source lockfile, so where it was fetched from is not established";
+  const sources = new Map<string, Map<string, ArtifactEvidence[]> | undefined>();
+  const artifactOf = async (source: string | undefined, name: string, version: string): Promise<ArtifactProvenance> => {
+    if (!source) return { gap: "reported without a source lockfile, so what it installs is not established" };
     if (!sources.has(source)) {
       const text = lockfiles(source);
       sources.set(source, text === undefined ? undefined : lockfileArtifactSources(source, text));
     }
     const entries = sources.get(source);
-    if (!entries) return "in a lockfile Harvey could not read or parse, so where it was fetched from is not established";
-    if (!entries.has(`${name}@${version}`)) return "not found as an entry of that lockfile, so where it was fetched from is not established";
-    return entries.get(`${name}@${version}`) ?? false;
+    if (!entries) return { gap: "in a lockfile Harvey could not read or parse, so what it installs is not established" };
+    const evidence = entries.get(`${name}@${version}`);
+    if (!evidence) return { gap: "not found as an entry of that lockfile, so what it installs is not established" };
+    return registryArtifactProvenance(evidence, name, version, registry);
   };
+  // One provenance answer per source/package/version, resolved up front so the registry is asked
+  // once per identity rather than once per advisory.
+  const artifacts = new Map<string, ArtifactProvenance>();
+  const artifactKey = (source: string | undefined, name: string, version: string): string => JSON.stringify([source ?? null, name, version]);
+  const pending = new Map<string, [string | undefined, string, string]>();
+  for (const src of result.results ?? []) {
+    for (const pkg of src.packages ?? []) {
+      if (pkg.package?.version === "" || !(pkg.vulnerabilities ?? []).some((vuln) => !vuln.withdrawn)) continue;
+      const name = pkg.package?.name ?? "unknown package";
+      const version = pkg.package?.version ?? "unknown version";
+      pending.set(artifactKey(src.source?.path, name, version), [src.source?.path, name, version]);
+    }
+  }
+  await Promise.all([...pending].map(async ([key, [source, name, version]]) => { artifacts.set(key, await artifactOf(source, name, version)); }));
   for (const src of result.results ?? []) {
     for (const pkg of src.packages ?? []) {
       const name = pkg.package?.name ?? "unknown package";
@@ -1074,9 +1112,9 @@ export function parseOsvFindings(result: OsvScanResult, lockfiles: OsvLockfileRe
         // vulnerable range"; the CWE is what #455 routes tickets on, and no DEP-OSV row carried one.
         const remediation = osvRemediation(name, version, id, vuln.affected, pkg.package?.ecosystem);
         const fixedVersions = remediation.fixedVersions;
-        // GitLab #1509: every osv-scanner row is lockfile-resolved, so the tier turns on where the
-        // entry was fetched from and on the advisory's range.
-        const tier = osvMatchTier({ kind: "lockfile", path: src.source?.path ?? "the lockfile", artifactGap: artifactGap(src.source?.path, name, version) }, name, version, id, vuln.affected, pkg.package?.ecosystem);
+        // GitLab #1509/#1544: every osv-scanner row is lockfile-resolved, so the tier turns on whether
+        // the entry is the registry's artifact by content, and on the advisory's range.
+        const tier = osvMatchTier({ kind: "lockfile", path: src.source?.path ?? "the lockfile", artifact: artifacts.get(artifactKey(src.source?.path, name, version))! }, name, version, id, vuln.affected, pkg.package?.ecosystem);
         const cwe = vuln.database_specific?.cwe_ids;
         const advisoryLinks = (vuln.references ?? [])
           .filter((r) => r.type === "ADVISORY" && r.url)

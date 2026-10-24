@@ -1,0 +1,10 @@
+{
+  "name": "b30-lock-mirror-pnpm-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1544 B30). A pnpm client on a private registry mirror (Verdaccio shape). pnpm-lock.yaml records lodash@4.17.11 with the mirror's tarball URL and minimist@1.2.5 as an integrity-only resolution (the registry host lives in .npmrc, which the lockfile does not carry). Both integrity hashes EQUAL the npm registry's published dist.integrity, so the OSV rows on both are high by the content comparison, the only provenance check an integrity-only resolution allows. verdaccio.example.com is reserved (RFC 2606). Declared as DATA ONLY - NEVER installed. See GROUND-TRUTH.md section B30.",
+  "dependencies": {
+    "lodash": "4.17.11",
+    "minimist": "1.2.5"
+  }
+}

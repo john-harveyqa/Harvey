@@ -22,23 +22,6 @@ const osv = (name: string, id: string, fixed: string, aliases: string[] = []): O
   references: [{ type: "ADVISORY", url: `https://github.com/advisories/${id}` }],
 });
 
-function osvRows(): Finding[] {
-  return parseOsvFindings({
-    results: [{
-      source: { path: "package-lock.json" },
-      packages: [
-        // Production import/sink: request input reaches axios.get in the same function.
-        { package: { name: "axios", version: "1.7.0", ecosystem: "npm" }, vulnerabilities: [osv("axios", "GHSA-jr5f-v2jv-69x6", "1.8.2", ["CVE-2025-27152"])] },
-        // One advisory against two installed versions — must stay two instances in ONE group.
-        { package: { name: "braces", version: "2.3.2", ecosystem: "npm" }, vulnerabilities: [osv("braces", "GHSA-vfj7-8cjw-p6xm", "3.0.4")] },
-        { package: { name: "braces", version: "3.0.3", ecosystem: "npm" }, vulnerabilities: [osv("braces", "GHSA-vfj7-8cjw-p6xm", "3.0.4")] },
-        // Transitive, production graph, no first-party importer.
-        { package: { name: "fast-uri", version: "3.1.3", ecosystem: "npm" }, vulnerabilities: [osv("fast-uri", "GHSA-5jgf-p345-68v8", "3.1.4")] },
-      ],
-    }],
-  }, () => JSON.stringify(LOCK));
-}
-
 const LOCK = {
   name: "fixture", lockfileVersion: 3,
   packages: {
@@ -50,6 +33,25 @@ const LOCK = {
     "node_modules/micromatch/node_modules/braces": { version: "2.3.2", dev: true },
   },
 };
+
+// Parsed once (the producer is async since GitLab #1544); each caller gets its own copy, as before.
+// LOCK records no integrity hashes, so every row is review whatever the registry says.
+const OSV_ROWS = await parseOsvFindings({
+  results: [{
+    source: { path: "package-lock.json" },
+    packages: [
+      // Production import/sink: request input reaches axios.get in the same function.
+      { package: { name: "axios", version: "1.7.0", ecosystem: "npm" }, vulnerabilities: [osv("axios", "GHSA-jr5f-v2jv-69x6", "1.8.2", ["CVE-2025-27152"])] },
+      // One advisory against two installed versions — must stay two instances in ONE group.
+      { package: { name: "braces", version: "2.3.2", ecosystem: "npm" }, vulnerabilities: [osv("braces", "GHSA-vfj7-8cjw-p6xm", "3.0.4")] },
+      { package: { name: "braces", version: "3.0.3", ecosystem: "npm" }, vulnerabilities: [osv("braces", "GHSA-vfj7-8cjw-p6xm", "3.0.4")] },
+      // Transitive, production graph, no first-party importer.
+      { package: { name: "fast-uri", version: "3.1.3", ecosystem: "npm" }, vulnerabilities: [osv("fast-uri", "GHSA-5jgf-p345-68v8", "3.1.4")] },
+    ],
+  }],
+}, () => JSON.stringify(LOCK), { unavailable: "this test supplies no npm registry" });
+const osvRows = (): Finding[] => structuredClone(OSV_ROWS);
+
 
 const FILES: Record<string, string> = {
   "app/api/proxy/route.ts": `import axios from "axios";

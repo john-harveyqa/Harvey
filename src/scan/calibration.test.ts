@@ -32,6 +32,7 @@ import { walkSourceFiles } from "./common.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
 import { checkKnownDependencyCVEs, checkNextVersionCVEs, parseOsvFindings, type OsvScanResult } from "./dependencies.js";
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, checkManifestOsvAdvisories, committedManifestAdvisorySource } from "./manifest-osv.js";
+import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource } from "./registry-integrity.js";
 import { parseGitleaksFindings, type GitleaksResult } from "./secrets.js";
 import { checkPublicDirSensitive, parseSemgrepFindings, type SemgrepResult } from "./semgrep.js";
 import { checkEdgeFunctionVerifyJwt, checkMigrationDefinerAnonGrant, checkMigrationDefinerAuthz, checkMigrationDynamicSqlInjection, checkMigrationPolicySemantics, checkMigrationRlsInitplanStatic, checkMigrationRlsStatic, checkMigrationStorageBuckets, checkOpenSignupConfig } from "./supabase-static.js";
@@ -516,8 +517,14 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
     ["next", "GHSA-p3m5-59mp-jv5r", "HIGH", ["CVE-2026-94482"], [["13.0.0", "15.5.28"], ["16.0.0", "16.4.1"]]],
     ["next", "GHSA-c4j6-fc7j-m34r", "HIGH", ["CVE-2026-44578"], [["13.4.13", "15.5.16"], ["16.0.0", "16.2.5"]]],
   ];
-  const recorded = [
-    ...parseOsvFindings(report("fixtures/b10-vuln-deps/package-lock.json", [
+  // GitLab #1544: the registry integrity each fixture entry's must equal, replayed from the committed
+  // snapshot the dry-run and validate-calibration use.
+  const registry = committedRegistryIntegritySource(CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT);
+  let recorded: Finding[] = [];
+  let findings: Finding[] = [];
+  beforeAll(async () => {
+  recorded = [
+    ...await parseOsvFindings(report("fixtures/b10-vuln-deps/package-lock.json", [
       vuln("next", "16.0.5", NEXT_16_0_5),
       vuln("next-auth", "4.24.5", [["next-auth", "GHSA-5jpx-9hw9-2fx4", "MODERATE", [], [["0", "4.24.12"], ["5.0.0-beta.0", "5.0.0-beta.30"]]]]),
       vuln("follow-redirects", "1.15.4", [["follow-redirects", "GHSA-cxjh-pqwp-8mfp", "MODERATE", ["CVE-2024-28849"], [["0", "1.15.6"]]]]),
@@ -526,22 +533,23 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
       vuln("cookie", "0.5.0", [["cookie", "GHSA-pxg6-pf52-xh8x", "LOW", ["CVE-2024-47764"], [["0", "0.7.0"]]]]),
       vuln("ws", "7.4.5", [["ws", "GHSA-6fc8-4gx4-v693", "MODERATE", ["CVE-2021-32640"], [["5.0.0", "5.2.3"], ["6.0.0", "6.2.2"], ["7.0.0", "7.4.6"]]]]),
       vuln("sharp", "0.31.3", [["sharp", "GHSA-54xq-cgqr-rpm3", "HIGH", [], [["0", "0.32.6"]]]]),
-    ]), lockfile),
-    ...parseOsvFindings(report("fixtures/b10-nextauth-csrf/package-lock.json", [vuln("next-auth", "4.19.0", [["next-auth", "GHSA-7r7x-4c4q-c4qf", "HIGH", ["CVE-2023-27490"], [["0", "4.20.1"]]], ["next-auth", "GHSA-5jpx-9hw9-2fx4", "MODERATE", [], [["0", "4.24.12"]]]])]), lockfile),
+    ]), lockfile, registry),
+    ...await parseOsvFindings(report("fixtures/b10-nextauth-csrf/package-lock.json", [vuln("next-auth", "4.19.0", [["next-auth", "GHSA-7r7x-4c4q-c4qf", "HIGH", ["CVE-2023-27490"], [["0", "4.20.1"]]], ["next-auth", "GHSA-5jpx-9hw9-2fx4", "MODERATE", [], [["0", "4.24.12"]]]])]), lockfile, registry),
     // The patched versions draw only LATER advisories (one recorded per package where OSV has one).
-    ...parseOsvFindings(report("fixtures/b10-patched-deps/package-lock.json", [
+    ...await parseOsvFindings(report("fixtures/b10-patched-deps/package-lock.json", [
       vuln("axios", "1.8.2", [["axios", "GHSA-4hjh-wcwx-xvwj", "HIGH", ["CVE-2025-58754"], [["0", "0.30.2"], ["1.0.0", "1.12.0"]]]]),
       vuln("next-auth", "4.24.12", [["next-auth", "GHSA-xmf8-cvqr-rfgj", "HIGH", ["CVE-2026-73418"], [["0", "4.24.14"]]]]),
       vuln("ws", "7.4.6", [["ws", "GHSA-3h5v-q93c-6h6q", "HIGH", ["CVE-2024-37890"], [["7.0.0", "7.5.10"]]]]),
-    ]), lockfile),
+    ]), lockfile, registry),
   ];
-  const findings: Finding[] = [
+  findings = [
     ...recorded,
     ...checkNextVersionCVEs(vulnDeps.next, vulnLabel),
     ...checkKnownDependencyCVEs(vulnDeps, vulnLabel),
     ...checkNextVersionCVEs(patchedDeps.next, patchedLabel),
     ...checkKnownDependencyCVEs(patchedDeps, patchedLabel),
   ];
+  });
 
   it("covers all thirteen B10 classes (13 positives, three added by #1499) plus the patched negatives", () => {
     expect(b10DepsEntries.filter((e) => e.kind === "positive")).toHaveLength(13);
@@ -567,6 +575,41 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
       "DEP-OSV-GHSA-4hjh-wcwx-xvwj-axios@1.8.2#fixtures/b10-patched-deps/package-lock.json",
       "DEP-OSV-GHSA-xmf8-cvqr-rfgj-next-auth@4.24.12#fixtures/b10-patched-deps/package-lock.json",
     ]);
+  });
+});
+
+describe("Batch B30 lockfile-source rows in the committed dry-run (#1509, #1544)", () => {
+  // GitLab #1509 (MR !76 fix round), restored and extended by #1544: validate-calibration passes a
+  // reviewTierHits negative whose row is ABSENT, so the B30 lockfile-source rows are pinned to the
+  // committed artifact at their tier. MR !76 described this test (commit 45f8ecec2) but its squash
+  // merge a27f1b01 did not carry it, which left those negatives with no guard against going dark.
+  it("delivers each B30 lockfile-source row in the committed dry-run at its content-rule tier", () => {
+    const delivered = JSON.parse(readFileSync(join(import.meta.dirname, "../../dry-run/findings.json"), "utf8")) as Finding[];
+    const row = (id: string) => delivered.find((f) => f.id === id);
+    const expected: [id: string, tier: PrecisionTier, says: string][] = [
+      ["DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11", "high", "its recorded integrity equals the npm registry's published dist.integrity for lodash@4.17.11"],
+      ["DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11#fixtures/b30-lock-repo-resolved/package-lock.json", "review", "recorded with no integrity hash (fetched from a git repository (github.com))"],
+      ["DEP-OSV-GHSA-xvch-5gv4-984h-minimist@1.2.5#fixtures/b30-lock-url-tarball/package-lock.json", "review", "which differs from the npm registry's published dist.integrity for minimist@1.2.5"],
+      ["DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11#fixtures/b30-lock-file-tarball/package-lock.json", "high", "its recorded integrity equals the npm registry's published dist.integrity for lodash@4.17.11"],
+      ["DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11#fixtures/b30-lock-mirror-npm/package-lock.json", "high", "its recorded integrity equals the npm registry's published dist.integrity for lodash@4.17.11"],
+      ["DEP-OSV-GHSA-xvch-5gv4-984h-minimist@1.2.5#fixtures/b30-lock-mirror-npm/package-lock.json", "review", "recorded with no integrity hash (fetched from https://artifactory.example.com)"],
+      ["DEP-OSV-GHSA-xvch-5gv4-984h-minimist@1.2.5#fixtures/b30-lock-mirror-yarn/yarn.lock", "high", "its recorded integrity equals the npm registry's published dist.integrity for minimist@1.2.5"],
+      ["DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11#fixtures/b30-lock-mirror-pnpm/pnpm-lock.yaml", "high", "its recorded integrity equals the npm registry's published dist.integrity for lodash@4.17.11"],
+      ["DEP-OSV-GHSA-xvch-5gv4-984h-minimist@1.2.5#fixtures/b30-lock-mirror-pnpm/pnpm-lock.yaml", "high", "its recorded integrity equals the npm registry's published dist.integrity for minimist@1.2.5"],
+      ["DEP-OSV-GHSA-xvch-5gv4-984h-minimist@1.2.5#fixtures/b30-lock-yarn-berry/yarn.lock", "high", "Berry's checksum hashes Yarn's own cache archive, a different format from the npm registry's dist.integrity, so its bytes were not compared"],
+      ["DEP-OSV-GHSA-jf85-cpcp-j695-lodash@4.17.11-internal.1#fixtures/b30-lock-unpublished/package-lock.json", "review", "but the npm registry publishes no lodash@4.17.11-internal.1 to compare it with"],
+      ["DEP-OSV-GHSA-c2m4-w5hm-vqjw-crossenv@0.0.0-synthetic", "review", "recorded with no integrity hash and no resolved source"],
+    ];
+    for (const [id, tier, says] of expected) {
+      expect(row(id)?.precisionTier, id).toBe(tier);
+      expect(row(id)?.evidence, id).toContain(says);
+    }
+    // crossenv's malware row is checkKnownIoc's, and keeps its own tier.
+    expect([row("SUP-IOC-crossenv")?.precisionTier, row("SUP-IOC-crossenv")?.severity]).toEqual(["high", "Critical"]);
+    // Every high lockfile OSV row states the basis for its provenance: the content match, or Berry's disclosure.
+    const highLockRows = delivered.filter((f) => f.id.startsWith("DEP-OSV-") && f.id !== "DEP-OSV-00" && f.precisionTier === "high");
+    expect(highLockRows.length).toBeGreaterThan(0);
+    expect(highLockRows.filter((f) => !/its recorded integrity equals the npm registry's published dist\.integrity|Berry's checksum hashes Yarn's own cache archive/.test(f.evidence)).map((f) => f.id)).toEqual([]);
   });
 });
 

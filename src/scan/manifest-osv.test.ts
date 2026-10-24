@@ -76,6 +76,9 @@ describe("checkManifestOsvAdvisories — what a declared range allows (#1503 par
     expect(row?.precisionTier).toBe("high");
     expect(row?.evidence).toContain("The pin admits exactly this version");
     expect(row?.evidence).toContain("High tier: axios@1.7.2 is pinned exactly in package.json, and GHSA-jr5f-v2jv-69x6 states its affected range as plain SEMVER (>= 1.0.0 < 1.8.2)");
+    // GitLab #1544 scope note: the #1509 ruling keeps an exact pin high, and the row says plainly
+    // that no registry-provenance check was possible.
+    expect(row?.evidence).toContain("No registry-provenance check was possible: with no lockfile there is no recorded integrity hash to compare with the npm registry's published one");
   });
 
   // GitLab #1509 condition 2: the pin alone is not enough. An ECOSYSTEM range — evaluable here, so

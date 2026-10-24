@@ -2903,10 +2903,10 @@ appears only when something was not assessed and names it. The calibration dry-r
 | N-DEP-OSVQ-ASSESSMENT-COMPLETE | executed root `fixtures/b29-next-patched-transitive` (`src/scan/calibration/dependency-pairings.ts`) | Every declared range and next@16.4.1's own specs are checked against the snapshot, so no DEP-OSVQ-00 is drawn. |
 | N-NEXT-TRANSITIVE-SHARP-FIXED | `fixtures/b29-next-patched-transitive/package.json (next > sharp)` (`next@16.4.1`) | next@16.4.1 declares `sharp: ^0.35.5`, which admits no sharp below the fix. |
 
-## Batch B30 (GitLab #1509) — the crisp-OSV tier rule
+## Batch B30 (GitLab #1509, #1544) — the crisp-OSV tier rule
 
 Operator ruling 2026-10-22 (option 2): an OSV-sourced dependency row is `high` (free report) only when
-the version is lockfile-resolved (from an npm registry artifact) or exactly pinned AND the advisory's affected range for the package is
+the version is lockfile-resolved (as the npm registry's artifact, decided by content since #1544) or exactly pinned AND the advisory's affected range for the package is
 plain SEMVER containing that version (`osvMatchTier`, `src/scan/osv-remediation.ts`); otherwise
 `review`, with the reason on the row. Declared ranges ("allows") stay review. This replaced the
 `free-tier` curated entries, which existed only because every OSV row used to be review. Answer key:
@@ -2919,8 +2919,11 @@ packages only, DATA ONLY, never installed), because no other fixture resolves a 
   `next@15.2.2` and `minimist@1.2.5`. The lockfile, not the declared range, is the version source.
 - `b30-lock-next16-og/` — declares `next ~16.3.0`; the lockfile resolves `next@16.3.0`.
 
-Three more roots hold the lockfile-source negatives below: `b30-lock-repo-resolved/`,
-`b30-lock-url-tarball/` and `b30-lock-file-tarball/`.
+Further roots (DATA ONLY, never installed) hold the lockfile-source rows below: `b30-lock-repo-resolved/`,
+`b30-lock-url-tarball/` and `b30-lock-file-tarball/` (MR !76), and, since GitLab #1544,
+`b30-lock-mirror-npm/`, `b30-lock-mirror-yarn/`, `b30-lock-mirror-pnpm/`, `b30-lock-yarn-berry/` and
+`b30-lock-unpublished/`. Mirror hosts are RFC 2606 reserved names (`artifactory.example.com`,
+`nexus.example.com`, `verdaccio.example.com`).
 
 | id | location | detection | tier |
 |---|---|---|---|
@@ -2929,27 +2932,42 @@ Three more roots hold the lockfile-source negatives below: `b30-lock-repo-resolv
 | P-OSV-CRISP-LOCK-OG-RCE | `fixtures/b30-lock-next16-og/package-lock.json` (`next@16.3.0`) | OSV-Scanner — GHSA-vcvr-r3jv-pc5j next/og ImageResponse RCE (>= 16.2.0 < 16.3.6); named by the #1509 scope note | high |
 | P-OSV-CRISP-LOCK-AVIF-RCE | `package-lock.json` (`next@14.2.35`) | OSV-Scanner — GHSA-2xp9-vwfh-vxw4 AVIF image-optimizer RCE (>= 10.0.0 < 15.5.24); named by the #1509 scope note | high |
 | P-OSV-CRISP-LOCK-WIN-RCE | `package-lock.json` (`next@14.2.35`) | OSV-Scanner — GHSA-p293-qw3h-jr36 windows-hosted RCE (>= 13.4.0 < 15.5.24); named by the #1509 scope note | high |
+| P-OSV-LOCK-FILE-TARBALL-REGISTRY-BYTES | `fixtures/b30-lock-file-tarball/package-lock.json` (`lodash@4.17.11` from `file:vendor/…`) | GHSA-jf85-cpcp-j695; the recorded integrity equals the registry's published `dist.integrity`, so the vendored bytes are the registry artifact (#1544; this was N-OSV-LOCK-FILE-TARBALL-REVIEW under MR !76's host rule) | high |
+| P-OSV-LOCK-MIRROR-NPM | `fixtures/b30-lock-mirror-npm/package-lock.json` (`lodash@4.17.11` via Artifactory) | GHSA-jf85-cpcp-j695; mirror URL, registry integrity (#1544 criterion 1, package-lock) | high |
+| P-OSV-LOCK-MIRROR-YARN-CLASSIC | `fixtures/b30-lock-mirror-yarn/yarn.lock` (`minimist@1.2.5` via Nexus) | GHSA-xvch-5gv4-984h; mirror URL, registry integrity (#1544 criterion 1, Yarn classic) | high |
+| P-OSV-LOCK-MIRROR-PNPM-TARBALL | `fixtures/b30-lock-mirror-pnpm/pnpm-lock.yaml` (`lodash@4.17.11`, Verdaccio `tarball`) | GHSA-jf85-cpcp-j695; mirror tarball, registry integrity (#1544 criterion 1, pnpm) | high |
+| P-OSV-LOCK-PNPM-INTEGRITY-ONLY | `fixtures/b30-lock-mirror-pnpm/pnpm-lock.yaml` (`minimist@1.2.5`, `{integrity}` only) | GHSA-xvch-5gv4-984h; pnpm's registry protocol carries no host, so the content comparison is its only provenance check (#1544 scope note) | high |
+| P-OSV-LOCK-YARN-BERRY-DISCLOSED | `fixtures/b30-lock-yarn-berry/yarn.lock` (`minimist@npm:1.2.5`, checksum) | GHSA-xvch-5gv4-984h; Berry's checksum hashes Yarn's own cache archive, a different format, so it is not compared: the entry keeps MR !76's rule and the row says so. Scored on that disclosure (#1544 criterion 4) | high |
 
 Each negative records `Known-vulnerable dependency` in `reviewTierHits`; promoting it fails the row as
 a free-count false positive. That is the corpus-level failing direction for each condition of the rule.
 The gate also passes a negative with no row at all ("cleared — not flagged"), so
-`src/scan/calibration.test.ts` checks the committed `dry-run/findings.json` still delivers each
-lockfile-source row at review.
+`src/scan/calibration.test.ts` (`delivers each B30 lockfile-source row in the committed dry-run at its
+content-rule tier`) checks the committed `dry-run/findings.json` delivers each lockfile-source row at its
+tier, with its reason. MR !76 described that test, but its squash merge did not carry it; #1544
+restored it.
 
 | id | location | why it stays review |
 |---|---|---|
 | N-OSV-DECLARED-RANGE-REVIEW | `fixtures/b25-next-declared-range/package.json (next)` (`next@^14.2.0`, no lockfile) | Condition 1: a declared range is not a version. GHSA-f82v-jwr5-mffw's range is plain SEMVER, so only the version source keeps it review. |
 | N-OSV-PINNED-ECOSYSTEM-REVIEW | `fixtures/b25-next-pinned-vuln/package.json (next)` (`next@14.2.5`, exact pin) | Condition 2: OSV states GHSA-3h52-269p-cp9r with an ECOSYSTEM range (partial bound `13.0`), so the exact pin alone does not make it high. |
 | N-OSV-PINNED-EXPLICIT-LIST-REVIEW | `fixtures/legacy-app/package.json (flatmap-stream)` (`flatmap-stream@0.1.1`, exact pin) | Condition 2, second shape: GHSA-9x64-5r7x-2q53 names 0.1.1 in an explicit version list and states no range. |
-| N-OSV-LOCK-REPO-SOURCE-REVIEW | `fixtures/b30-lock-repo-resolved/package-lock.json` (`lodash@4.17.11`, `git+ssh` resolved, no integrity) | Condition 1, lockfile source: OSV's npm ranges describe registry artifacts. GHSA-jf85-cpcp-j695's range is plain SEMVER and contains 4.17.11 (the root lockfile's registry copy is high), so only the source keeps it review. |
-| N-OSV-LOCK-URL-TARBALL-REVIEW | `fixtures/b30-lock-url-tarball/package-lock.json` (`minimist@1.2.5` from `https://example.com/…-patched.tgz`) | Condition 1, lockfile source: a tarball from another host can carry the registry's name and version with different code. Same advisory and version as the high P-OSV-CRISP-LOCK-MINIMIST. |
-| N-OSV-LOCK-FILE-TARBALL-REVIEW | `fixtures/b30-lock-file-tarball/package-lock.json` (`lodash@4.17.11` from `file:vendor/…`) | Condition 1, lockfile source: a vendored tarball is whatever the repository committed; its integrity hash proves only that those bytes are unchanged. |
+| N-OSV-LOCK-REPO-SOURCE-REVIEW | `fixtures/b30-lock-repo-resolved/package-lock.json` (`lodash@4.17.11`, `git+ssh` resolved, no integrity) | Condition 1, no integrity (#1544 criterion 3): nothing recorded to compare with the registry's `dist.integrity`. GHSA-jf85-cpcp-j695's range is plain SEMVER and contains 4.17.11 (the root lockfile's registry copy is high). |
+| N-OSV-LOCK-URL-TARBALL-REVIEW | `fixtures/b30-lock-url-tarball/package-lock.json` (`minimist@1.2.5` from `https://example.com/…-patched.tgz`) | Condition 1, integrity mismatch (#1544 criterion 2): the recorded hash differs from the registry's, and the row names both. Same advisory and version as the high P-OSV-CRISP-LOCK-MINIMIST. Until #1544 the fixture recorded the registry's own hash, which a patched fork does not carry; it now records a stand-in. |
+| N-OSV-LOCK-MIRROR-NO-INTEGRITY-REVIEW | `fixtures/b30-lock-mirror-npm/package-lock.json` (`minimist@1.2.5` via Artifactory, no integrity) | #1544 criterion 3, on a mirror: no hash, so the mirror's bytes are not established as the registry's. |
+| N-OSV-LOCK-UNPUBLISHED-REVIEW | `fixtures/b30-lock-unpublished/package-lock.json` (`lodash@4.17.11-internal.1` from an internal repository) | #1544 criterion 3, a lookup that yields nothing: the registry answers HTTP 404 for that version (recorded as `null` in the snapshot), so there is no published integrity to compare. A network outage, the other failed-lookup shape, is unit-tested; a deterministic replay has no outage to record. |
 
-The MR !76 verifier found the lockfile half of condition 1 never asked where an entry came from: these
-three roots (DATA ONLY, never installed; the vendored tarball is deliberately absent) were tiered high
-before the fix. `src/scan/lockfile-artifact-source.ts` reads the source each lockfile format records
-(package-lock `resolved`/`integrity`, Yarn `resolved`/`integrity` or Berry `resolution`/`checksum`,
-pnpm `resolution`). A row stays review when the entry is not a registry tarball of that name and
-version, has no integrity hash, or cannot be found. The same rule re-tiered the root lockfile's
-`crossenv@0.0.0-synthetic` (no `resolved`, no `integrity`) to review; its malware finding,
-P-KNOWN-IOC-TRANSITIVE, is `checkKnownIoc`'s and keeps its own tier.
+The MR !76 verifier found the lockfile half of condition 1 never asked where an entry came from, and
+`src/scan/lockfile-artifact-source.ts` answered with a host allow-list. GitLab #1544 (operator ruling
+2026-10-23) replaced that with a content check: an entry is the registry's artifact when the integrity
+hash its lockfile records (package-lock `integrity`, Yarn classic `integrity`, pnpm
+`resolution.integrity`) equals the npm registry's published `dist.integrity` for that name@version,
+whichever host, mirror or file delivered it (`registryArtifactProvenance`). A different hash, no hash,
+a version the registry does not publish, or a failed lookup keeps the row review with the reason on the
+row. Yarn Berry keeps MR !76's rule (an `npm:` resolution with a checksum) and discloses it. The
+calibration dry-run and validate-calibration replay the registry's answers from
+`src/scan/__fixtures__/registry-integrity/calibration-snapshot.json` (captured by
+`src/cli/registry-integrity-snapshot.ts`, every integrity-bearing entry of every selected calibration
+lockfile). The root lockfile's `crossenv@0.0.0-synthetic` (no `resolved`, no `integrity`) is review;
+its malware finding, P-KNOWN-IOC-TRANSITIVE, is `checkKnownIoc`'s and keeps its own tier.
+
