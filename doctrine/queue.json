@@ -550,5 +550,37 @@
     "approvedAt": "2026-10-21",
     "appliedAt": "2026-10-21",
     "appliedHash": "a561219aaaefa8dc4c1f6545dccaba2e906cb8bc4f8b7be0b38c7faae07a781f"
+  },
+  {
+    "id": "DD-0037",
+    "file": "MEMORY.md",
+    "anchor": "## D-001 — 2026-09-07 — Add project-owned durable decision memory\n",
+    "recommended": "## D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n\n**Decision.** Harvey will not port the manual macOS ARM64 Seatbelt/sandbox-exec preflight to GitLab CI and will not register a macOS shell runner for it. The preflight script (`ci/gitlab/macos-arm64-preflight.sh`, hardened in !74 against a vacuous pass) stays in the repository for a manual run if a future feature needs macOS sandboxing.\n\n**Why.**\n- MEASURED 2026-10-23: no Harvey product code uses sandbox-exec or Seatbelt. On main, the only references are the preflight script, its test, the CI README, the migration map and the migration runbook.\n- A shell-executor runner on the operator's Mac would run any CI job as the operator, with access to their files and credentials. That is a standing security cost for a capability nothing depends on.\n\n**Rejected.**\n- *Register a `harvey-macos-arm64` shell runner.* Automates a check that guards nothing, at a real security cost.\n- *Keep the item open as \"run by hand when needed\".* Implies a dependency that does not exist, and leaves #1381 open on it.\n\n**Related artifacts.** GitLab #1381 (item 3; operator ruling 2026-10-23), MR !74, `ci/gitlab/macos-arm64-preflight.sh`, `src/macos-arm64-preflight.test.ts`, `docs/runbooks/github-migration-handoff.md`.\n\n---\n\n## D-001 — 2026-09-07 — Add project-owned durable decision memory\n",
+    "claim": "Record D-002: decline the GitLab port of the macOS Seatbelt preflight (#1381 item 3)",
+    "provenance": "MEASURED 2026-10-23: git grep -i 'sandbox-exec|seatbelt' on main 52f7f37d finds only the preflight script, its test, ci/gitlab/README.txt, ci/gitlab/migration-map.json and the migration runbook",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-10-23",
+    "status": "applied",
+    "approvedWording": "## D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n\n**Decision.** Harvey will not port the manual macOS ARM64 Seatbelt/sandbox-exec preflight to GitLab CI and will not register a macOS shell runner for it. The preflight script (`ci/gitlab/macos-arm64-preflight.sh`, hardened in !74 against a vacuous pass) stays in the repository for a manual run if a future feature needs macOS sandboxing.\n\n**Why.**\n- MEASURED 2026-10-23: no Harvey product code uses sandbox-exec or Seatbelt. On main, the only references are the preflight script, its test, the CI README, the migration map and the migration runbook.\n- A shell-executor runner on the operator's Mac would run any CI job as the operator, with access to their files and credentials. That is a standing security cost for a capability nothing depends on.\n\n**Rejected.**\n- *Register a `harvey-macos-arm64` shell runner.* Automates a check that guards nothing, at a real security cost.\n- *Keep the item open as \"run by hand when needed\".* Implies a dependency that does not exist, and leaves #1381 open on it.\n\n**Related artifacts.** GitLab #1381 (item 3; operator ruling 2026-10-23), MR !74, `ci/gitlab/macos-arm64-preflight.sh`, `src/macos-arm64-preflight.test.ts`, `docs/runbooks/github-migration-handoff.md`.\n\n---\n\n## D-001 — 2026-09-07 — Add project-owned durable decision memory\n",
+    "approvedBy": "operator, 2026-10-23 (\"Approved\" on the D-002 wording shown in session, entry plus index line)",
+    "approvedAt": "2026-10-23",
+    "appliedAt": "2026-10-23",
+    "appliedHash": "4748237933034969e27a2cc3c52107b4d8947ef4c6c5f6c3c44903d286ae027a"
+  },
+  {
+    "id": "DD-0038",
+    "file": "MEMORY-INDEX.md",
+    "anchor": "- D-001 — 2026-09-07 — Add project-owned durable decision memory\n",
+    "recommended": "- D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n- D-001 — 2026-09-07 — Add project-owned durable decision memory\n",
+    "claim": "Mirror the D-002 header into the lean index",
+    "provenance": "MEASURED 2026-10-23: exact header text of the D-002 entry proposed for MEMORY.md",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-10-23",
+    "status": "applied",
+    "approvedWording": "- D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n- D-001 — 2026-09-07 — Add project-owned durable decision memory\n",
+    "approvedBy": "operator, 2026-10-23 (\"Approved\" on the D-002 wording shown in session, entry plus index line)",
+    "approvedAt": "2026-10-23",
+    "appliedAt": "2026-10-23",
+    "appliedHash": "2e21c19cfe5ed99fccfda066832ff2da72a660a700d7bafc5614ce3c10db0d7a"
   }
 ]

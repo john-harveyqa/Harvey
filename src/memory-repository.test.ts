@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,12 @@ function writeLedger(repo: string, entries: readonly { number: number; title: st
   writeFileSync(join(repo, "MEMORY-INDEX-ARCHIVE.md"), "# Test archive\n\n## Entries\n");
 }
 
+// Counted with a pattern independent of the validator, so a validator that silently reads zero entries still
+// fails the population assertion; the live counts are derived so recording D-003 does not break this test.
+function countLines(file: string, pattern: RegExp): number {
+  return readFileSync(join(REPO_ROOT, file), "utf8").split("\n").filter((line) => pattern.test(line)).length;
+}
+
 function git(repo: string, ...args: string[]): void {
   execFileSync("git", args, { cwd: repo, stdio: "ignore" });
 }
@@ -69,7 +75,11 @@ describe("the production memory CLI against real files and Git refs", () => {
   it("keeps the checked-in Harvey files consistent and collision-free against origin/main", async () => {
     const result = await runCli(["--repo", REPO_ROOT, "--base", "origin/main"]);
     expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("MEMORY POPULATION 1 full entries; 1 startup index; 0 archive");
+    const full = countLines("MEMORY.md", /^## D-\d{3,}\b/);
+    const index = countLines("MEMORY-INDEX.md", /^- D-\d{3,}\b/);
+    const archive = countLines("MEMORY-INDEX-ARCHIVE.md", /^- D-\d{3,}\b/);
+    expect(full, "the live log must hold at least one entry").toBeGreaterThan(0);
+    expect(result.stdout).toContain(`MEMORY POPULATION ${full} full entries; ${index} startup index; ${archive} archive`);
     expect(result.stdout).toContain("MEMORY GATE PASS");
   });
 

@@ -63,7 +63,16 @@ function entryLines(number: number, title = "Test-only decision"): string[] {
   ];
 }
 
-function prependPatch(path = "MEMORY.md", number = 2): string {
+// The guard's contract is relative to the log it is pointed at, so derive the live next number rather than
+// pinning one: a hardcoded D-002 broke the moment D-002 was recorded.
+function highestDecisionNumber(): number {
+  const text = readFileSync(join(REPO_ROOT, "MEMORY.md"), "utf8");
+  const numbers = [...text.matchAll(/^## D-(\d{3,})\b/gm)].map((match) => Number(match[1]));
+  expect(numbers.length, "the live log must hold at least one entry").toBeGreaterThan(0);
+  return Math.max(...numbers);
+}
+
+function prependPatch(path = "MEMORY.md", number = highestDecisionNumber() + 1): string {
   const lines = readFileSync(join(REPO_ROOT, "MEMORY.md"), "utf8").split("\n");
   const firstEntry = lines.findIndex((line) => /^## D-\d{3,}\b/.test(line));
   const before = lines.slice(firstEntry - 2, firstEntry).map((line) => ` ${line}`);
@@ -111,8 +120,9 @@ describe("memory apply_patch guard subprocess", () => {
   });
 
   it("blocks a duplicate or skipped id before the repository validator has to", async () => {
-    const duplicate = await runGuard(prependPatch("MEMORY.md", 1));
-    const skipped = await runGuard(prependPatch("MEMORY.md", 3));
+    const highest = highestDecisionNumber();
+    const duplicate = await runGuard(prependPatch("MEMORY.md", highest));
+    const skipped = await runGuard(prependPatch("MEMORY.md", highest + 2));
     expect(duplicate.code).toBe(2);
     expect(skipped.code).toBe(2);
   });
