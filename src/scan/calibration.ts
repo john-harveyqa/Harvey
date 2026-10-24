@@ -44,6 +44,7 @@ import { b26ClientTrustedValueEntries } from "./calibration/b26-client-trusted-v
 import { b27HeaderTrustEntries } from "./calibration/b27-header-trust.entries.js";
 import { b28RuntimeVersionEntries } from "./calibration/b28-runtime-version.entries.js";
 import { b29DeclaredRangeOsvEntries } from "./calibration/b29-declared-range-osv.entries.js";
+import { b30CrispOsvTierEntries } from "./calibration/b30-crisp-osv-tier.entries.js";
 import { knownPublicCredsEntries } from "./calibration/known-public-creds.entries.js";
 import { owaspMultiTenantEntries } from "./calibration/owasp-multitenant.entries.js";
 import { owaspNodejsEntries } from "./calibration/owasp-nodejs.entries.js";
@@ -106,6 +107,7 @@ export const CORPUS: CorpusEntry[] = [
   ...b27HeaderTrustEntries,
   ...b28RuntimeVersionEntries,
   ...b29DeclaredRangeOsvEntries,
+  ...b30CrispOsvTierEntries,
   ...knownPublicCredsEntries,
   ...owaspMultiTenantEntries,
   ...owaspNodejsEntries,

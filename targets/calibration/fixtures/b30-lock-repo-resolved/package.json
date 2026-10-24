@@ -1,0 +1,9 @@
+{
+  "name": "b30-lock-repo-resolved-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1509 B30 negative). Declares lodash from its GitHub repository at tag 4.17.11, and the lockfile records lodash@4.17.11 resolved from git+ssh with no integrity hash, as npm writes a repository dependency. 4.17.11 is inside GHSA-jf85-cpcp-j695's plain SEMVER range (< 4.17.12), but OSV's npm ranges describe the registry's published artifacts and a repository checkout is not one, so the OSV row must stay review. Declared as DATA ONLY - NEVER installed. See GROUND-TRUTH.md section B30.",
+  "dependencies": {
+    "lodash": "github:lodash/lodash#4.17.11"
+  }
+}

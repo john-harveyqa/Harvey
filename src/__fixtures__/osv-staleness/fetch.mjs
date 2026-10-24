@@ -3,15 +3,18 @@
 //
 // Claims are answered with records synthesized from their own full bounds (#1506), so a valid run
 // verifies every bound; claims kept as `osv-missing` 404 at OSV and are answered by their
-// repository advisory (#1499). Discovery (#1503 part 2) returns, per curated package, every waived
-// advisory and every curated advisory as a HIGH OSV record, and an empty vendor list.
+// repository advisory (#1499). Discovery (#1503 part 2) returns, per watched package, every waived
+// advisory and every curated advisory as a HIGH OSV record with a plain SEMVER range (#1509: a
+// free-tier waiver is only valid while OSV's range is plain SEMVER), every other free-tier promise
+// as a MODERATE one, and an empty vendor list.
 import { CURATED_CLAIMS } from "../../scan/dependencies.ts";
-import { ADVISORY_WAIVERS } from "../../scan/advisory-waivers.ts";
+import { ADVISORY_WAIVERS, FREE_TIER_PROMISES } from "../../scan/advisory-waivers.ts";
 
 const scenario = process.env.HARVEY_OSV_STALENESS_SCENARIO ?? "valid";
-const focus = CURATED_CLAIMS.find((claim) => claim.kept === "free-tier" && claim.introduced !== "0");
+const focus = CURATED_CLAIMS.find((claim) => claim.kept !== "osv-missing");
 const pending = CURATED_CLAIMS.find((claim) => claim.kept === "osv-missing");
-const repoFreeTier = CURATED_CLAIMS.find((claim) => claim.kept === "free-tier" && claim.repoAdvisory);
+const freeTierWaiver = ADVISORY_WAIVERS.find((waiver) => waiver.kind === "osv-delivered-free-tier");
+const retiredBelowHigh = FREE_TIER_PROMISES.find((promise) => promise.madeBy.startsWith("retired curated entry"));
 const claimsByAdvisory = new Map();
 for (const claim of CURATED_CLAIMS) {
   const group = claimsByAdvisory.get(claim.advisory) ?? [];
@@ -55,11 +58,17 @@ globalThis.fetch = async (url, init) => {
   if (parsed.origin !== "https://api.osv.dev") throw new Error(`Unexpected request ${url}`);
   if (parsed.pathname === "/v1/query") {
     const pkg = JSON.parse(init.body).package.name;
-    const vulns = [
+    const high = [
       ...ADVISORY_WAIVERS.filter((waiver) => waiver.pkg === pkg && !(scenario === "stale_waiver" && waiver === ADVISORY_WAIVERS[0])).map((waiver) => waiver.advisory),
       ...[...new Set(CURATED_CLAIMS.filter((claim) => claim.pkg === pkg && claim.kept !== "osv-missing").map((claim) => claim.advisory))],
       ...(scenario === "new_advisory" && pkg === "next" ? ["GHSA-test-new0-adv1"] : []),
-    ].map((id) => ({ id, summary: `controlled ${id}`, database_specific: { severity: "HIGH" }, affected: [{ package: { name: pkg, ecosystem: "npm" } }] }));
+    ];
+    // The retired below-high promises, as OSV rates them: MODERATE, so discovery does not see them.
+    const moderate = FREE_TIER_PROMISES.filter((promise) => promise.pkg === pkg && !high.includes(promise.advisory)).map((promise) => promise.advisory);
+    const ecosystem = (id) => (scenario === "free_tier_ecosystem" && id === freeTierWaiver.advisory && pkg === freeTierWaiver.pkg)
+      || (scenario === "retired_below_high_ecosystem" && id === retiredBelowHigh.advisory && pkg === retiredBelowHigh.pkg);
+    const vulns = [...high.map((id) => [id, "HIGH"]), ...moderate.map((id) => [id, "MODERATE"])]
+      .map(([id, severity]) => ({ id, summary: `controlled ${id}`, database_specific: { severity }, affected: [{ package: { name: pkg, ecosystem: "npm" }, ranges: [{ type: ecosystem(id) ? "ECOSYSTEM" : "SEMVER", events: [{ introduced: "0" }] }] }] }));
     return globalThis.Response.json({ vulns });
   }
   if (!parsed.pathname.startsWith("/v1/vulns/")) throw new Error(`Unexpected OSV request ${url}`);
@@ -68,7 +77,7 @@ globalThis.fetch = async (url, init) => {
   if (!claims) throw new Error(`Unexpected advisory ${id}`);
   const missing = claims.some((claim) => claim.kept === "osv-missing");
   if (missing && !(scenario === "osv_ingested" && claims.includes(pending))) return new globalThis.Response("not found", { status: 404 });
-  if (scenario === "free_tier_404" && claims.includes(repoFreeTier)) return new globalThis.Response("not found", { status: 404 });
+  if (scenario === "divergence_404" && claims.includes(focus)) return new globalThis.Response("not found", { status: 404 });
   if (id === focus.advisory && scenario === "malformed_json") return new globalThis.Response("{", { status: 200 });
   const affected = claims.map(rangeFor);
   const severity = claims.find((claim) => claim.osvSeverity)?.osvSeverity;

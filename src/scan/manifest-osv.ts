@@ -7,7 +7,10 @@
 // Three rules carry the design:
 //   1. A declared range ALLOWS a vulnerable version; it does not install one (#874). Every row here
 //      says which allowed version the advisory covers and that no lockfile records what resolves.
-//      All rows are review tier, like every other OSV-sourced row (parseOsvFindings).
+//      A range row is review tier. An EXACT pin is the one manifest declaration any install lands
+//      on, so since GitLab #1509 a pinned row whose advisory range is plain SEMVER is high tier,
+//      by the same rule as a lockfile-resolved osv-scanner row (osvMatchTier). Transitive rows stay
+//      review: the framework's own spec is a range, and nothing records which child resolved.
 //   2. Fail closed and loud. A dependency whose OSV query failed, whose specifier is not a semver
 //      range, or whose advisory range is not evaluable is named in DEP-OSVQ-00 with its reason;
 //      it is never silently dropped and never reported clean.
@@ -27,8 +30,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
-import { curatedAdvisoryIds, osvImpact, resolveOsvSeverity, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
-import { osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
+import { curatedAdvisoryIds, osvImpact, resolveOsvSeverity, upstreamRefs, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
+import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 
 // ---- version algebra (npm semver, the subset a manifest specifier and an OSV event can carry) ----
 
@@ -615,6 +618,12 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
 }
 
 const DECLARED_CAVEAT = "No lockfile resolves this dependency, so nothing records which version an install lands on; this is a claim about what the declaration permits, not a measured installed version.";
+// GitLab #1509: the version a transitive row names is allowed by the framework's own declared range,
+// never resolved or pinned by the scanned manifest, so it is outside the high-tier rule.
+const TRANSITIVE_TIER = " Review tier: the version is one the framework's own declared range allows, not one this manifest's lockfile resolves or this manifest pins.";
+// An exact pin admits one version, so "allows" is not the hedge it is for a range; what is still
+// unrecorded without a lockfile is the transitive tree beneath it.
+const PINNED_CAVEAT = "The pin admits exactly this version, so any install of this manifest resolves it; no lockfile records the transitive dependencies beneath it.";
 
 function fixBoundaries(name: string, allowed: Version, vuln: OsvVulnerability): string[] {
   return osvRemediation(name, show(allowed), vuln.id!, vuln.affected, "npm").fixedVersions;
@@ -624,24 +633,25 @@ function declaredRow(dep: { manifest: string; declaredAs: string; name: string; 
   const { severity, sentence } = rating(vuln);
   const fixed = fixBoundaries(dep.name, match.allowed, vuln);
   const pinned = dep.range.exact !== undefined;
+  const tier = osvMatchTier(pinned ? { kind: "exact-pin", manifest: dep.manifest } : { kind: "declared-range", manifest: dep.manifest, spec: dep.range.spec }, dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm");
   const subjectText = pinned
     ? `${dep.manifest} pins ${dep.name}@${show(match.allowed)} exactly, a version ${vuln.id} lists as affected (affected range ${match.affected}).`
     : `${dep.manifest} declares ${dep.name}@${dep.range.spec}, which allows ${dep.name}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}).`;
   return mechanicalFinding({
     id: `DEP-OSVQ-${vuln.id}-${dep.declaredAs}#${dep.manifest}`,
-    title: `${dep.name}@${pinned ? show(match.allowed) : dep.range.spec} (${pinned ? "pinned" : "declared range"}, no lockfile) allows ${vuln.id}: ${vuln.summary ?? vuln.id}${fixed.length ? ` (advisory fix boundaries: ${fixed.join(" / ")})` : ""}`,
+    title: `${dep.name}@${pinned ? show(match.allowed) : dep.range.spec} (${pinned ? "pinned" : "declared range"}, no lockfile) allows ${vuln.id}: ${upstreamRefs(vuln.summary ?? vuln.id!, vuln)}${fixed.length ? ` (advisory fix boundaries: ${fixed.join(" / ")})` : ""}`,
     severity,
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency",
     location: `${dep.manifest} (${dep.declaredAs})`,
     dependency: dep.name,
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
-    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${DECLARED_CAVEAT}${sentence} OSV data was ${provenance}.${links(vuln)}`,
+    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? PINNED_CAVEAT : DECLARED_CAVEAT}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,
     impact: osvImpact(vuln),
     fix: fixed.length
       ? `Declare ${dep.name} at a version outside every affected range of ${vuln.id} (OSV fix boundaries: ${fixed.join(" / ")}), and commit a lockfile so the version that resolves is auditable.`
       : `${vuln.id} names no fixed version for ${dep.name}; replace or remove the dependency, and commit a lockfile so the version that resolves is auditable.`,
-    precisionTier: "review",
+    precisionTier: tier.tier,
   });
 }
 
@@ -650,14 +660,14 @@ function transitiveRow(dep: { manifest: string; declaredAs: string; name: string
   const fixed = fixBoundaries(child, match.allowed, vuln);
   return mechanicalFinding({
     id: `DEP-OSVQ-${vuln.id}-${dep.declaredAs}>${child}#${dep.manifest}`,
-    title: `${dep.name}@${floor} declares ${child}@${childSpec}, which allows ${vuln.id}: ${vuln.summary ?? vuln.id}${fixed.length ? ` (advisory fix boundaries: ${fixed.join(" / ")})` : ""}`,
+    title: `${dep.name}@${floor} declares ${child}@${childSpec}, which allows ${vuln.id}: ${upstreamRefs(vuln.summary ?? vuln.id!, vuln)}${fixed.length ? ` (advisory fix boundaries: ${fixed.join(" / ")})` : ""}`,
     severity,
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency",
     location: `${dep.manifest} (${dep.declaredAs} > ${child})`,
     dependency: child,
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
-    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against a transitive dependency spec. ${dep.manifest} declares ${dep.name}@${dep.spec}; its floor ${dep.name}@${floor} itself declares ${child}@${childSpec} (${NPM_REGISTRY}/${dep.name}/${floor}), which allows ${child}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}). The framework version can be outside every ${dep.name} advisory and still admit a vulnerable ${child}.${direct ? ` ${dep.manifest} also declares ${child}@${direct} directly, which a package manager may dedupe to; only a lockfile records which ${child} resolves.` : ""} ${DECLARED_CAVEAT}${sentence} OSV data was ${provenance}.${links(vuln)}`,
+    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against a transitive dependency spec. ${dep.manifest} declares ${dep.name}@${dep.spec}; its floor ${dep.name}@${floor} itself declares ${child}@${childSpec} (${NPM_REGISTRY}/${dep.name}/${floor}), which allows ${child}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}). The framework version can be outside every ${dep.name} advisory and still admit a vulnerable ${child}.${direct ? ` ${dep.manifest} also declares ${child}@${direct} directly, which a package manager may dedupe to; only a lockfile records which ${child} resolves.` : ""} ${DECLARED_CAVEAT}${sentence} OSV data was ${provenance}.${TRANSITIVE_TIER}${links(vuln)}`,
     impact: osvImpact(vuln),
     fix: fixed.length
       ? `Make the ${child} that ${dep.name} resolves sit outside every affected range of ${vuln.id} (OSV fix boundaries: ${fixed.join(" / ")}) — declare it directly at a fixed version or add a package-manager override — and commit a lockfile so the resolved ${child} is auditable.`

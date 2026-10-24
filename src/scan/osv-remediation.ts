@@ -1,3 +1,5 @@
+import type { PrecisionTier } from "../findings.js";
+
 interface OsvRangeEvent {
   introduced?: string;
   fixed?: string;
@@ -117,51 +119,40 @@ function remediationUnavailable(pkg: string, installed: string, advisory: string
   };
 }
 
-/**
- * Derive advice only when the OSV record itself proves one exact published fix is outside all of
- * its affected SEMVER intervals. A branch-specific fix is not a universal lower bound: a later
- * release line can be vulnerable again.
- */
-export function osvRemediation(pkg: string, installed: string, advisory: string, affected: OsvAffectedPackage[] | undefined, ecosystem?: string): OsvRemediation {
+interface ParsedAffected {
+  intervals: Interval[];
+  candidates: Semver[];
+  explicitlyAffected: Semver[];
+}
+
+// The advisory's affected SEMVER intervals for this package identity, or the reason they are not read
+// exactly. Shared by the remediation below and by the tier rule (osvMatchTier), so "the range is
+// plain SEMVER" means the same thing in the advice and in the tier.
+function parseAffected(pkg: string, affected: OsvAffectedPackage[] | undefined, ecosystem?: string): ParsedAffected | string {
   const matching = (affected ?? []).filter((entry) =>
     entry.package?.name === pkg && (!ecosystem || !entry.package.ecosystem || entry.package.ecosystem === ecosystem));
-  const rawFixed = matching.flatMap((entry) => entry.ranges ?? []).flatMap((range) => range.events ?? [])
-    .flatMap((entry) => typeof entry.fixed === "string" && entry.fixed.trim() ? [entry.fixed.trim().replace(/^v/, "")] : []);
-  const fixedVersions = [...new Set(rawFixed)].sort((left, right) => {
-    const a = parseSemver(left);
-    const b = parseSemver(right);
-    return a && b ? compare(a, b) : a ? -1 : b ? 1 : left.localeCompare(right);
-  });
-  const current = parseSemver(installed);
-  if (!current) return remediationUnavailable(pkg, installed, advisory, fixedVersions, "the installed version is not an exact semantic version");
-  if (matching.length === 0) return remediationUnavailable(pkg, installed, advisory, fixedVersions, "the advisory has no affected entry for this package identity");
+  if (matching.length === 0) return "the advisory has no affected entry for this package identity";
 
   const intervals: Interval[] = [];
   const candidates: Semver[] = [];
   const explicitlyAffected: Semver[] = [];
   for (const affectedPackage of matching) {
-    if (affectedPackage.versions !== undefined && !Array.isArray(affectedPackage.versions)) {
-      return remediationUnavailable(pkg, installed, advisory, fixedVersions, "the explicitly affected versions field is not an array");
-    }
+    if (affectedPackage.versions !== undefined && !Array.isArray(affectedPackage.versions)) return "the explicitly affected versions field is not an array";
     for (const affectedVersion of affectedPackage.versions ?? []) {
-      if (typeof affectedVersion !== "string") return remediationUnavailable(pkg, installed, advisory, fixedVersions, "an explicitly affected version is not a string");
+      if (typeof affectedVersion !== "string") return "an explicitly affected version is not a string";
       const parsed = parseSemver(affectedVersion);
-      if (!parsed) return remediationUnavailable(pkg, installed, advisory, fixedVersions, `the explicitly affected version ${JSON.stringify(affectedVersion)} is not an exact semantic version`);
+      if (!parsed) return `the explicitly affected version ${JSON.stringify(affectedVersion)} is not an exact semantic version`;
       explicitlyAffected.push(parsed);
     }
     for (const range of affectedPackage.ranges ?? []) {
-      if (range.type !== "SEMVER") {
-        return remediationUnavailable(pkg, installed, advisory, fixedVersions, range.type ? `it includes an unsupported ${range.type} range` : "it includes a range with no declared type");
-      }
+      if (range.type !== "SEMVER") return range.type ? `it includes an unsupported ${range.type} range` : "it includes a range with no declared type";
       // OSV limits filter the whole range; closing an interval at each limit invents safe gaps.
       // https://ossf.github.io/osv-schema/#evaluation defines the separate BeforeLimits step.
-      if (range.events?.some((entry) => entry.limit !== undefined)) {
-        return remediationUnavailable(pkg, installed, advisory, fixedVersions, "limit-bearing SEMVER ranges are not supported for safe upgrade selection");
-      }
+      if (range.events?.some((entry) => entry.limit !== undefined)) return "limit-bearing SEMVER ranges are not supported for safe upgrade selection";
       const parsed: ParsedEvent[] = [];
       for (const entry of range.events ?? []) {
         const result = event(entry);
-        if (typeof result === "string") return remediationUnavailable(pkg, installed, advisory, fixedVersions, result);
+        if (typeof result === "string") return result;
         parsed.push(result);
       }
       const unique = [...new Map(parsed.map((entry) => [`${entry.kind}:${entry.original}`, entry])).values()];
@@ -177,37 +168,150 @@ export function osvRemediation(pkg: string, installed: string, advisory: string,
       let open = false;
       for (const boundary of unique) {
         if (boundary.kind === "introduced") {
-          if (open) return remediationUnavailable(pkg, installed, advisory, fixedVersions, "an affected interval is introduced before the preceding interval is closed");
+          if (open) return "an affected interval is introduced before the preceding interval is closed";
           start = boundary.version;
           open = true;
           continue;
         }
-        if (!open || !boundary.version) return remediationUnavailable(pkg, installed, advisory, fixedVersions, `a ${boundary.kind} boundary has no preceding introduced boundary`);
+        if (!open || !boundary.version) return `a ${boundary.kind} boundary has no preceding introduced boundary`;
         intervals.push({ start, end: boundary.version, endInclusive: boundary.kind === "last_affected" });
         if (boundary.kind === "fixed") candidates.push(boundary.version);
         start = undefined;
         open = false;
       }
       if (open) intervals.push({ start, endInclusive: false });
-      if (unique.length === 0) return remediationUnavailable(pkg, installed, advisory, fixedVersions, "an affected range has no interval events");
+      if (unique.length === 0) return "an affected range has no interval events";
     }
   }
+  return { intervals, candidates, explicitlyAffected };
+}
+
+function describeInterval(interval: Interval): string {
+  const from = interval.start ? `>= ${interval.start.original}` : "";
+  const to = interval.end ? `${interval.endInclusive ? "<=" : "<"} ${interval.end.original}` : "";
+  return [from, to].filter(Boolean).join(" ") || "every version";
+}
+
+// Each fix is labelled with the release line it belongs to — "16.x", or "15.5.x" when two fixes
+// share a major — so a reader can tell which line each one patches.
+function lineLabels(fixes: readonly Semver[]): string[] {
+  return fixes.map((fix) => {
+    const sharedMajor = fixes.filter((other) => other.major === fix.major).length > 1;
+    return `${fix.original} (${sharedMajor ? `${fix.major}.${fix.minor}.x` : `${fix.major}.x`} line)`;
+  });
+}
+
+/**
+ * Derive advice only when the OSV record itself proves one exact published fix is outside all of
+ * its affected SEMVER intervals. A branch-specific fix is not a universal lower bound: a later
+ * release line can be vulnerable again, so when more than one published fix is safe the advice
+ * names every one of them by its line (the multi-range guidance GitLab #1503 added to the curated
+ * Next.js rows, which OSV-sourced rows carry since #1509 retired those rows). Naming only the
+ * nearest fix read as "upgrade past it", and a release on a later line can sit inside that line's
+ * own affected range (next@16.0.0..16.2.4 for CVE-2026-44578, whose 15.x fix is 15.5.16).
+ */
+export function osvRemediation(pkg: string, installed: string, advisory: string, affected: OsvAffectedPackage[] | undefined, ecosystem?: string): OsvRemediation {
+  const rawFixed = (affected ?? []).filter((entry) =>
+    entry.package?.name === pkg && (!ecosystem || !entry.package.ecosystem || entry.package.ecosystem === ecosystem))
+    .flatMap((entry) => entry.ranges ?? []).flatMap((range) => range.events ?? [])
+    .flatMap((entry) => typeof entry.fixed === "string" && entry.fixed.trim() ? [entry.fixed.trim().replace(/^v/, "")] : []);
+  const fixedVersions = [...new Set(rawFixed)].sort((left, right) => {
+    const a = parseSemver(left);
+    const b = parseSemver(right);
+    return a && b ? compare(a, b) : a ? -1 : b ? 1 : left.localeCompare(right);
+  });
+  const current = parseSemver(installed);
+  if (!current) return remediationUnavailable(pkg, installed, advisory, fixedVersions, "the installed version is not an exact semantic version");
+  const parsed = parseAffected(pkg, affected, ecosystem);
+  if (typeof parsed === "string") return remediationUnavailable(pkg, installed, advisory, fixedVersions, parsed);
+  const { intervals, candidates, explicitlyAffected } = parsed;
 
   if (!intervals.some((interval) => inInterval(current, interval)) && !explicitlyAffected.some((version) => compare(version, current) === 0)) {
     return remediationUnavailable(pkg, installed, advisory, fixedVersions, "the installed version does not fall in any SEMVER interval the parser can verify, despite the provider match");
   }
-  const safe = candidates
+  const safe = [...new Map(candidates
     .filter((candidate) => compare(candidate, current) > 0 &&
       !intervals.some((interval) => inInterval(candidate, interval)) &&
       !explicitlyAffected.some((version) => compare(version, candidate) === 0))
-    .sort(compare)[0];
-  if (!safe) {
+    .map((candidate) => [candidate.original, candidate])).values()]
+    .sort(compare);
+  if (safe.length === 0) {
     return remediationUnavailable(pkg, installed, advisory, fixedVersions, fixedVersions.length === 0
       ? "no affected interval has a published fixed boundary"
       : "no published fixed boundary is newer than the installed version and outside every affected interval");
   }
+  if (safe.length === 1) {
+    return {
+      fixedVersions,
+      fix: `Upgrade ${pkg} from ${installed} to ${safe[0]!.original}, a published fix outside every affected SEMVER interval in ${advisory}. Verify that the lockfile resolves ${safe[0]!.original} after updating.`,
+    };
+  }
+  const [nearest, ...later] = lineLabels(safe);
   return {
     fixedVersions,
-    fix: `Upgrade ${pkg} from ${installed} to ${safe.original}, a published fix outside every affected SEMVER interval in ${advisory}. Verify that the lockfile resolves ${safe.original} after updating.`,
+    fix: `Upgrade ${pkg} from ${installed} to ${nearest}, or to a later line's fix: ${later.join(", ")}. Each is a published fix outside every affected SEMVER interval in ${advisory}; a release between them can sit inside a later affected range, so do not read any one of them as "this version or later". Verify that the lockfile resolves the chosen release after updating.`,
   };
+}
+
+/** Why an advisory's affected ranges for `pkg` are not plain SEMVER, or undefined when they are —
+ *  the range half of osvMatchTier, without a version. osv-staleness checks it for every advisory
+ *  waived as reaching the free report (src/scan/advisory-waivers.ts). */
+export function osvRangeNotPlainSemver(pkg: string, affected: OsvAffectedPackage[] | undefined, ecosystem?: string): string | undefined {
+  const parsed = parseAffected(pkg, affected, ecosystem);
+  if (typeof parsed === "string") return parsed;
+  return parsed.intervals.length === 0 ? "it states no SEMVER interval" : undefined;
+}
+
+/** Whether `version` falls inside one of the advisory's plain SEMVER intervals for `pkg`: the
+ *  interval it falls in, or why the match does not rest on one. */
+function osvSemverMatch(pkg: string, version: string, affected: OsvAffectedPackage[] | undefined, ecosystem?: string): { interval: string } | { reason: string } {
+  const current = parseSemver(version);
+  if (!current) return { reason: "the version is not an exact semantic version" };
+  const parsed = parseAffected(pkg, affected, ecosystem);
+  if (typeof parsed === "string") return { reason: parsed };
+  const hit = parsed.intervals.find((interval) => inInterval(current, interval));
+  if (!hit) {
+    return { reason: parsed.explicitlyAffected.some((listed) => compare(listed, current) === 0)
+      ? "the advisory names this version in an explicit version list, not in a SEMVER range"
+      : "no SEMVER interval of the advisory contains this version" };
+  }
+  return { interval: describeInterval(hit) };
+}
+
+/** Where the version an OSV advisory was matched against came from. */
+type OsvVersionSource =
+  // `artifactGap`: why the entry is not an npm registry artifact with an integrity hash, or false when
+  // it is (src/scan/lockfile-artifact-source.ts). Required, so no caller can skip the question.
+  | { kind: "lockfile"; path: string; artifactGap: string | false }
+  | { kind: "exact-pin"; manifest: string }
+  | { kind: "declared-range"; manifest: string; spec: string };
+
+/**
+ * GitLab #1509 (operator ruling 2026-10-22, option 2): an OSV-sourced dependency row earns HIGH
+ * (free-report) tier only when BOTH hold — the version is lockfile-resolved or exactly pinned, and
+ * the advisory's affected range for the package is plain SEMVER (no ECOSYSTEM/GIT range, no
+ * limit event, exact bounds) and contains that version. Either failing keeps the row at review. A
+ * lockfile version counts only when the lockfile records it as fetched from the npm registry with an
+ * integrity hash: OSV's npm ranges describe the registry's published artifacts, and a repository,
+ * URL or file source can share a name and version with one while carrying different code.
+ * Before the ruling every OSV-sourced row was review by doctrine (#213/#260) and 17 hand-curated
+ * entries carried the same advisories into the free report; this rule is what replaced them.
+ * `precisionTier` is confidence in the VERSION MATCH; the Dependency CVE category still stays out
+ * of the free grade (src/quick-scan.ts NON_GRADING_CATEGORIES) because a match is not proof of
+ * exploitability. `sentence` states the reason on the row, so a row that leaves the free report
+ * says why.
+ */
+export function osvMatchTier(source: OsvVersionSource, pkg: string, version: string, advisory: string, affected: OsvAffectedPackage[] | undefined, ecosystem?: string): { tier: PrecisionTier; sentence: string } {
+  if (source.kind === "declared-range") {
+    return { tier: "review", sentence: ` Review tier: ${source.manifest} declares ${pkg}@${source.spec}, a range rather than a version, so this states what the range allows; only a lockfile-resolved or exactly pinned version is tiered high.` };
+  }
+  if (source.kind === "lockfile" && source.artifactGap) {
+    return { tier: "review", sentence: ` Review tier: ${source.path} resolves ${pkg}@${version}, but that entry is ${source.artifactGap}. OSV's npm ranges describe the artifacts the npm registry published, and a package from another source can carry the same name and version with different code, so the version match is not exact; check which code is actually installed.` };
+  }
+  const subject = source.kind === "lockfile" ? `${pkg}@${version} is resolved by ${source.path}` : `${pkg}@${version} is pinned exactly in ${source.manifest}`;
+  const match = osvSemverMatch(pkg, version, affected, ecosystem);
+  if ("reason" in match) {
+    return { tier: "review", sentence: ` Review tier: ${subject}, but ${advisory}'s affected range is not a plain SEMVER range containing it that Harvey can evaluate exactly (${match.reason}).` };
+  }
+  return { tier: "high", sentence: ` High tier: ${subject}, and ${advisory} states its affected range as plain SEMVER (${match.interval}) containing that version, so the version match is exact.` };
 }

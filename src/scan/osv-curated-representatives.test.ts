@@ -18,10 +18,10 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 vi.mock("./dependencies.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./dependencies.js")>();
-  return { ...actual, checkNextVersionCVEs: vi.fn(actual.checkNextVersionCVEs) };
+  return { ...actual, checkKnownDependencyCVEs: vi.fn(actual.checkKnownDependencyCVEs) };
 });
 
-const { runOsvScanner, checkNextVersionCVEs } = await import("./dependencies.js");
+const { runOsvScanner, checkKnownDependencyCVEs } = await import("./dependencies.js");
 const { MechanicalScanContext } = await import("./mechanical-context.js");
 const { runRegisteredDependencyDetectors } = await import("./mechanical-dependency-registry.js");
 const { runRegisteredNormalizationEngines } = await import("./mechanical-normalization-registry.js");
@@ -31,18 +31,23 @@ const { buildHtml } = await import("../../report-template/render.mjs");
 const { esc } = await import("../../report-template/sections.mjs");
 const { renderFidelityBreaches } = await import("../render-fidelity.js");
 
-const ssrf = { id: "GHSA-c4j6-fc7j-m34r", aliases: ["CVE-2026-44578"], summary: "WebSocket SSRF", details: "Controlled provider advisory for a resolved dependency.", database_specific: { severity: "HIGH" } };
-const csrf = { ...ssrf, id: "GHSA-mq59-m269-xvcx", aliases: ["CVE-2026-27978"], summary: "Server Actions CSRF" };
-const rsc = { ...ssrf, id: "GHSA-fv66-9v8q-g76r", aliases: ["CVE-2025-55182"], summary: "React server components RCE" };
-const pkg = (name: string, version: string, vulnerabilities = [ssrf]) => ({ package: { ecosystem: "npm", name, version }, vulnerabilities });
-const osvId = (version: string, input = "package-lock.json", advisory = ssrf.id, name = "next") => `DEP-OSV-${advisory}-${name}@${version}${input.includes("/") ? `#${input}` : ""}`;
+// GitLab #1509 re-keyed this suite from the retired curated Next.js rows to the curated entry that
+// remains: jsonwebtoken CVE-2022-23540, kept for its #255 severity divergence. OSV carries the same
+// advisory as GHSA-qwph-4952-7xr6, so a lockfile resolving jsonwebtoken@8.5.1 draws it twice unless
+// the curated row represents the OSV occurrence (acceptance 5: an advisory never appears twice, once
+// from curated and once from OSV, or once as GHSA and once as CVE). Until #1509 only the curated Next
+// producer was offered as a representative, so this exact shape delivered both rows.
+const qwph = { id: "GHSA-qwph-4952-7xr6", aliases: ["CVE-2022-23540"], summary: "jsonwebtoken verify() accepts an unrestricted algorithm", details: "Controlled provider advisory for a resolved dependency.", database_specific: { severity: "MODERATE" } };
+const other = { ...qwph, id: "GHSA-8cf7-32gw-wr33", aliases: ["CVE-2022-23539"], summary: "jsonwebtoken unrestricted key type" };
+const pkg = (name: string, version: string, vulnerabilities = [qwph]) => ({ package: { ecosystem: "npm", name, version }, vulnerabilities });
+const osvId = (version: string, input = "package-lock.json", advisory = qwph.id, name = "jsonwebtoken") => `DEP-OSV-${advisory}-${name}@${version}${input.includes("/") ? `#${input}` : ""}`;
 
 describe("OSV occurrences require emitted exact curated representatives (#2033)", () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "harvey-osv-representatives-"));
     provider.clear();
-    vi.mocked(checkNextVersionCVEs).mockClear();
+    vi.mocked(checkKnownDependencyCVEs).mockClear();
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
   const write = (root: string, file: string, value: string | object) => {
@@ -54,7 +59,7 @@ describe("OSV occurrences require emitted exact curated representatives (#2033)"
     provider.set(join(dir, input), { results: [{ packages: reported }] });
   }
   function pnpm(input: string, version: string, reported: ReturnType<typeof pkg>[]) {
-    write(dir, input, `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      next:\n        specifier: ${version}\n        version: ${version}\npackages:\n  next@${version}:\n    resolution: {integrity: sha512-controlled}\nsnapshots:\n  next@${version}: {}\n`);
+    write(dir, input, `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      jsonwebtoken:\n        specifier: ${version}\n        version: ${version}\npackages:\n  jsonwebtoken@${version}:\n    resolution: {integrity: sha512-controlled}\nsnapshots:\n  jsonwebtoken@${version}: {}\n`);
     provider.set(join(dir, input), { results: [{ packages: reported }] });
   }
   async function scan() {
@@ -79,73 +84,84 @@ describe("OSV occurrences require emitted exact curated representatives (#2033)"
   };
 
   it("delivers the concrete source/identity replacement reason in the actual emitted curated finding", async () => {
-    write(dir, "package.json", { dependencies: { next: "14.2.35" } });
-    npm("package-lock.json", { "node_modules/next": { version: "14.2.35" } }, [pkg("next", "14.2.35")]);
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" } }, [pkg("jsonwebtoken", "8.5.1")]);
     const result = await scan();
-    expect(result.early.findings.some((finding) => finding.id === osvId("14.2.35"))).toBe(false);
-    const representative = result.doc.findings.find((finding: Finding) => finding.id === "DEP-CVE-2026-44578")!;
-    expect(representative.evidence).toContain("npm:next@14.2.35 from package-lock.json");
+    expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
+    expect(result.doc.findings.filter((finding: Finding) => finding.taxonomy === "Known-vulnerable dependency" && /23540|qwph/.test(`${finding.id} ${finding.evidence}`)).map((finding: Finding) => finding.id)).toEqual(["DEP-CVE-2022-23540"]);
+    const representative = result.doc.findings.find((finding: Finding) => finding.id === "DEP-CVE-2022-23540")!;
+    expect(representative.evidence).toContain("npm:jsonwebtoken@8.5.1 from package-lock.json");
     expect(representative.evidence).toContain(result.observed.assessment.invocations[0]!.sha256);
     expect(representative.evidence).toContain("duplicate OSV row is not delivered separately");
     expect(result.html).toContain(esc(representative.evidence));
-    expect(checkNextVersionCVEs).toHaveBeenCalledTimes(1);
+    expect(checkKnownDependencyCVEs).toHaveBeenCalledTimes(1);
+  });
+
+  it("represents only the advisory the curated row is about; another advisory on the same package is delivered", async () => {
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" } }, [pkg("jsonwebtoken", "8.5.1", [qwph, other])]);
+    const result = await scan();
+    expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
+    expectDelivered(result, osvId("8.5.1", "package-lock.json", other.id));
   });
 
   it("retains the OSV occurrence if the registered alternate producer actually emits nothing", async () => {
-    write(dir, "package.json", { dependencies: { next: "14.2.35" } });
-    npm("package-lock.json", { "node_modules/next": { version: "14.2.35" } }, [pkg("next", "14.2.35")]);
-    vi.mocked(checkNextVersionCVEs).mockReturnValueOnce([]);
-    expectDelivered(await scan(), osvId("14.2.35"));
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" } }, [pkg("jsonwebtoken", "8.5.1")]);
+    vi.mocked(checkKnownDependencyCVEs).mockReturnValueOnce([]);
+    expectDelivered(await scan(), osvId("8.5.1"));
   });
 
-  it("retains transitive Next advisories when the root declares no Next dependency", async () => {
+  // The curated check reads the root's resolved tree (#1471), so a transitive jsonwebtoken the root
+  // never declares still draws the curated row, and that row represents the OSV occurrence.
+  it("represents a transitive occurrence the curated check reads from the root's resolved tree", async () => {
     write(dir, "package.json", { name: "workspace-root" });
-    npm("package-lock.json", { "node_modules/next": { version: "14.2.35" } }, [pkg("next", "14.2.35")]);
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" } }, [pkg("jsonwebtoken", "8.5.1")]);
     const result = await scan();
-    expect(result.early.findingsByDetector["next-curated-cves"]).toEqual([]);
-    expectDelivered(result, osvId("14.2.35"));
+    expect(result.early.findingsByDetector["curated-dependency-cves"]?.map((finding) => finding.id)).toEqual(["DEP-CVE-2022-23540"]);
+    expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
   });
 
-  it("retains both nested MVP advisory occurrences when there is no root manifest", async () => {
-    write(dir, "nextjs/package.json", { dependencies: { next: "16.1.6" } });
-    pnpm("nextjs/pnpm-lock.yaml", "16.1.6", [pkg("next", "16.1.6", [ssrf, csrf])]);
+  it("retains both nested advisory occurrences when there is no root manifest", async () => {
+    write(dir, "service/package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    pnpm("service/pnpm-lock.yaml", "8.5.1", [pkg("jsonwebtoken", "8.5.1", [qwph, other])]);
     const result = await scan();
-    expect(result.early.findingsByDetector["next-curated-cves"]).toEqual([]);
-    expectDelivered(result, osvId("16.1.6", "nextjs/pnpm-lock.yaml"));
-    expectDelivered(result, osvId("16.1.6", "nextjs/pnpm-lock.yaml", csrf.id));
+    expect(result.early.findingsByDetector["curated-dependency-cves"]).toEqual([]);
+    expectDelivered(result, osvId("8.5.1", "service/pnpm-lock.yaml"));
+    expectDelivered(result, osvId("8.5.1", "service/pnpm-lock.yaml", other.id));
   });
 
-  it.each(["16.2.4", "16.2.5"])("does not borrow an alternate npm lockfile's next@%s representative for selected pnpm input", async (alternateVersion) => {
-    write(dir, "package.json", { dependencies: { next: "16.2.4" } });
-    npm("package-lock.json", { "node_modules/next": { version: alternateVersion } }, []);
-    pnpm("pnpm-lock.yaml", "16.2.4", [pkg("next", "16.2.4")]);
+  it.each(["8.5.0", "9.0.2"])("does not borrow an alternate npm lockfile's jsonwebtoken@%s representative for selected pnpm input", async (alternateVersion) => {
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: alternateVersion } }, []);
+    pnpm("pnpm-lock.yaml", "8.5.1", [pkg("jsonwebtoken", "8.5.1")]);
     const result = await scan();
     expect(result.observed.assessment.invocations.map((input) => input.path)).toEqual(["pnpm-lock.yaml"]);
-    expectDelivered(result, osvId("16.2.4", "pnpm-lock.yaml"));
+    expectDelivered(result, osvId("8.5.1", "pnpm-lock.yaml"));
   });
 
   it("preserves an additional resolved version even when the advisory has a representative for another version", async () => {
-    write(dir, "package.json", { dependencies: { next: "14.2.35" } });
-    npm("package-lock.json", { "node_modules/next": { version: "14.2.35" }, "node_modules/host/node_modules/next": { version: "16.1.6" } }, [pkg("next", "14.2.35"), pkg("next", "16.1.6")]);
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" }, "node_modules/host/node_modules/jsonwebtoken": { version: "7.4.3" } }, [pkg("jsonwebtoken", "8.5.1"), pkg("jsonwebtoken", "7.4.3")]);
     const result = await scan();
-    expectDelivered(result, osvId("16.1.6"));
-    expect(result.early.findings.some((finding) => finding.id === osvId("14.2.35"))).toBe(false);
+    expectDelivered(result, osvId("7.4.3"));
+    expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
   });
 
   it("preserves the same version and advisory in another selected dependency root", async () => {
-    write(dir, "package.json", { dependencies: { next: "14.2.35" } });
-    write(dir, "nested/package.json", { dependencies: { next: "14.2.35" } });
-    for (const input of ["package-lock.json", "nested/package-lock.json"]) npm(input, { "node_modules/next": { version: "14.2.35" } }, [pkg("next", "14.2.35")]);
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    write(dir, "nested/package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    for (const input of ["package-lock.json", "nested/package-lock.json"]) npm(input, { "node_modules/jsonwebtoken": { version: "8.5.1" } }, [pkg("jsonwebtoken", "8.5.1")]);
     const result = await scan();
-    expectDelivered(result, osvId("14.2.35", "nested/package-lock.json"));
-    expect(result.early.findings.some((finding) => finding.id === osvId("14.2.35"))).toBe(false);
+    expectDelivered(result, osvId("8.5.1", "nested/package-lock.json"));
+    expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
   });
 
-  it("keeps the upstream React package occurrence distinct from a Next finding sharing its CVE alias", async () => {
-    write(dir, "package.json", { dependencies: { next: "15.0.0" } });
-    npm("package-lock.json", { "node_modules/next": { version: "15.0.0" }, "node_modules/react-server-dom-webpack": { version: "19.0.0" } }, [pkg("next", "15.0.0", []), pkg("react-server-dom-webpack", "19.0.0", [rsc])]);
+  it("keeps another package's occurrence distinct from a curated finding sharing its CVE alias", async () => {
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" }, "node_modules/jwt-fork": { version: "1.0.0" } }, [pkg("jsonwebtoken", "8.5.1", []), pkg("jwt-fork", "1.0.0", [qwph])]);
     const result = await scan();
-    expect(result.early.findings.some((finding) => finding.id === "DEP-CVE-2025-55182")).toBe(true);
-    expectDelivered(result, osvId("19.0.0", "package-lock.json", rsc.id, "react-server-dom-webpack"));
+    expect(result.early.findings.some((finding) => finding.id === "DEP-CVE-2022-23540")).toBe(true);
+    expectDelivered(result, osvId("1.0.0", "package-lock.json", qwph.id, "jwt-fork"));
   });
 });

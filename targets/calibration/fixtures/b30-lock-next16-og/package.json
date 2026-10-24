@@ -1,0 +1,9 @@
+{
+  "name": "b30-lock-next16-og-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INERT calibration fixture (GitLab #1509 B30). A standalone project root that declares next ~16.3.0 and commits a lockfile resolving next@16.3.0, inside GHSA-vcvr-r3jv-pc5j's plain SEMVER range (>= 16.2.0 < 16.3.6, the next/og ImageResponse remote code execution). No other calibration fixture resolves a next in that range, and the GitLab #1509 scope note names this advisory as a Critical RCE that must reach the free report. Declared as DATA ONLY — NEVER installed. See GROUND-TRUTH.md §B30.",
+  "dependencies": {
+    "next": "~16.3.0"
+  }
+}

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope } from "../sbom.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { checkKnownDependencyCVEs, checkNextVersionCVEs, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, inventoryOsvInputs, validateOsvAssessment } from "./dependencies.js";
+import { checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, inventoryOsvInputs, validateOsvAssessment } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -167,24 +167,41 @@ function dependencyState(input: DependencyInput): DependencyState {
   return { ...input, emittedFindings: {}, declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess: lockfileLessManifests(input.scanDir, input.osv.assessment?.inventory ?? inventoryOsvInputs(input.scanDir, input.context.paths)) };
 }
 
+// The producers whose rows stand in for an OSV occurrence of the same advisory (curatedAdvisoryIds).
+const CURATED_PRODUCERS = ["next-curated-cves", "curated-dependency-cves"] as const;
+
 export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Object.freeze([
   definition({ id: "next-curated-cves", order: 5, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkNextVersionCVEs" }, taxonomies: ["Known-vulnerable dependency", "EOL framework version"], applicableFiles: population("the declared Next.js dependency and resolved version", ({ pkg }) => pkg?.dependencies?.next ?? pkg?.devDependencies?.next ? ["next"] : []), enabled: ({ pkg }) => Boolean(pkg?.dependencies?.next ?? pkg?.devDependencies?.next), invoke: ({ pkg, context }) => checkNextVersionCVEs((pkg?.dependencies?.next ?? pkg?.devDependencies?.next)!, "package.json", context.dependencyTree) }),
-  definition({ id: "osv-advisories", order: 10, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "parseOsvFindings" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "osvUnavailableFinding" }, { file: "src/scan/dependencies.ts", exportName: "inventoryOsvInputs" }, { file: "src/scan/dependencies.ts", exportName: "validateOsvAssessment" }, { file: "src/scan/dependencies.ts", exportName: "runOsvScanner" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"],
+  definition({ id: "curated-dependency-cves", order: 7, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkKnownDependencyCVEs" }, taxonomies: ["Known-vulnerable dependency"], applicableFiles: population("declared dependencies plus resolved candidates used when OSV is unavailable", ({ declared, license, osv }) => osv.assessment?.invocations.some((input) => input.status !== "not-assessed") ? declared : [...declared, ...license.candidates]), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ osv, license, declared, context }) => {
+    const dependencies: DependencyMap = {};
+    if (!osv.assessment?.invocations.some((input) => input.status !== "not-assessed")) for (const candidate of license.candidates) if (candidate.version) dependencies[candidate.name] ??= candidate.version;
+    for (const dependency of declared) dependencies[dependency.name] = dependency.range;
+    return checkKnownDependencyCVEs(dependencies, "package.json", context.dependencyTree);
+  } }),
+  definition({ id: "osv-advisories", order: 10, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "parseOsvFindings" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "osvUnavailableFinding" }, { file: "src/scan/dependencies.ts", exportName: "inventoryOsvInputs" }, { file: "src/scan/dependencies.ts", exportName: "validateOsvAssessment" }, { file: "src/scan/dependencies.ts", exportName: "runOsvScanner" }, { file: "src/scan/dependencies.ts", exportName: "osvLockfileReader" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"],
     applicableFiles: population("OSV-selected source/package identities from validated --all-packages output", ({ osv }) => (osv.assessment?.invocations ?? []).flatMap((input) => input.examinedPackages.map((identity) => `${input.path}#${identity}`))),
     examinedUnitIdentities: (_state, selected) => semanticExaminedUnits("osv-advisories", "resolved-dependency", selected as string[]),
-    invoke: ({ osv, context, emittedFindings }) => {
+    invoke: ({ osv, context, emittedFindings, scanDir }) => {
       const examined = new Map(osv.assessment?.invocations.map((input) => [input.path, new Set(input.examinedPackages)]));
       const assessed = { results: osv.result?.results?.map((source) => ({ ...source, packages: source.packages?.filter((pkg) => examined.get(source.source?.path ?? "")?.has(`npm:${pkg.package?.name}@${pkg.package?.version}`)) })) };
+      // GitLab #1509 criterion 5: a curated row for the same lockfile source, package, version and
+      // advisory represents the OSV occurrence, so one advisory is never delivered twice. Both
+      // curated producers run before this one (stage "early", lower order), and each of their rows
+      // names the dependency it matched, resolved from the same root lockfile osv-scanner examined.
       const tree = context.dependencyTree;
-      const version = tree?.versions.get("next");
-      const source = osv.assessment?.invocations.find((input) => input.path === tree?.source && input.examinedPackages.includes(`npm:next@${version}`));
-      const representatives = source && version ? (emittedFindings["next-curated-cves"] ?? []).map((finding) => ({ source: source.path, sourceSha256: source.sha256, name: "next", version, finding })) : [];
+      const curated = CURATED_PRODUCERS.flatMap((producer) => emittedFindings[producer] ?? []);
+      const representatives = curated.flatMap((finding) => {
+        const name = finding.dependency;
+        const version = name ? tree?.versions.get(name) : undefined;
+        const source = version ? osv.assessment?.invocations.find((input) => input.path === tree?.source && input.examinedPackages.includes(`npm:${name}@${version}`)) : undefined;
+        return source && name && version ? [{ source: source.path, sourceSha256: source.sha256, name, version, finding }] : [];
+      });
       return [
-        ...(osv.assessment ? parseOsvFindings(assessed, {
+        ...(osv.assessment ? parseOsvFindings(assessed, osvLockfileReader(scanDir, osv.assessment), {
           entries: representatives,
           record: (id, reason) => {
-            const finding = emittedFindings["next-curated-cves"]?.find((finding) => finding.id === id);
-            if (!finding) throw new Error(`OSV representative ${id} was not emitted by the curated registry producer`);
+            const finding = curated.find((finding) => finding.id === id);
+            if (!finding) throw new Error(`OSV representative ${id} was not emitted by a curated registry producer`);
             finding.evidence += ` ${reason}`;
           },
         }) : []),
@@ -194,12 +211,6 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   }),
   definition({ id: "dependency-typosquat", order: 30, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkTyposquat" }, taxonomies: ["Possible typosquat/slopsquat"], applicableFiles: population("declared and resolved dependency names", ({ allNames }) => allNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ allNames, license, declaredNames }) => checkTyposquat(allNames, { declared: new Set(declaredNames), source: license.source }) }),
   definition({ id: "dependency-ioc", order: 40, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkKnownIoc" }, taxonomies: ["Known-malicious dependency"], applicableFiles: population("declared and resolved dependency names checked against the IOC catalog", ({ allNames }) => allNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ allNames, license, declaredNames }) => checkKnownIoc(allNames, "package.json", { declared: new Set(declaredNames), source: license.source }) }),
-  definition({ id: "curated-dependency-cves", order: 50, implementation: { file: "src/scan/dependencies.ts", exportName: "checkKnownDependencyCVEs" }, taxonomies: ["Known-vulnerable dependency"], applicableFiles: population("declared dependencies plus resolved candidates used when OSV is unavailable", ({ declared, license, osv }) => osv.assessment?.invocations.some((input) => input.status !== "not-assessed") ? declared : [...declared, ...license.candidates]), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ osv, license, declared, context }) => {
-    const dependencies: DependencyMap = {};
-    if (!osv.assessment?.invocations.some((input) => input.status !== "not-assessed")) for (const candidate of license.candidates) if (candidate.version) dependencies[candidate.name] ??= candidate.version;
-    for (const dependency of declared) dependencies[dependency.name] = dependency.range;
-    return checkKnownDependencyCVEs(dependencies, "package.json", context.dependencyTree);
-  } }),
   definition({ id: "manifest-osv-advisories", order: 55, implementation: { file: "src/scan/manifest-osv.ts", exportName: "checkManifestOsvAdvisories" }, additionalImplementations: [{ file: "src/scan/manifest-osv.ts", exportName: "lockfileLessManifests" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — declared range not assessed"],
     applicableFiles: population("declared dependencies of lockfile-less manifests (OSV inventory missing-input)", ({ lockfileLess }) => lockfileLess.units),
     enabled: ({ lockfileLess }) => lockfileLess.manifests.length > 0,
@@ -208,7 +219,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
       source: manifestAdvisories ?? { unavailable: skipNetworkChecks
         ? "this run makes no network requests (skipNetworkChecks) and no committed OSV snapshot was supplied"
         : "no OSV advisory source was supplied to the dependency registry" },
-      curatedFindings: [...(priorFindings?.["next-curated-cves"] ?? emittedFindings["next-curated-cves"] ?? []), ...(emittedFindings["curated-dependency-cves"] ?? [])],
+      curatedFindings: CURATED_PRODUCERS.flatMap((producer) => priorFindings?.[producer] ?? emittedFindings[producer] ?? []),
     }),
   }),
   definition({ id: "dependency-pinning", order: 60, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkUnpinnedDependencies" }, additionalImplementations: [{ file: "src/sbom.ts", exportName: "dependencyRangeEdge" }], taxonomies: ["Unpinned dependency"], applicableFiles: declaredRanges, invoke: ({ rangeDeclarations }) => checkUnpinnedDependencies(rangeDeclarations) }),

@@ -13,10 +13,15 @@
 //      neither represented by a curated claim nor waived with a written reason. Re-checking old
 //      claims never notices a NEW advisory; this is what would have caught the 2026-10-14 Next.js
 //      release (#1499) instead of the operator.
+//   5. FREE-TIER WAIVERS (GitLab #1509): an advisory waived as reaching the free report through OSV
+//      must still have plain SEMVER ranges in OSV, because that is what tiers a lockfile-resolved
+//      or pinned match high (osvMatchTier). OSV re-expressing it as an ECOSYSTEM or limit-bearing
+//      range would silently drop it to review, the free-report loss the curated entries guarded.
 
 import type { Severity } from "../findings.js";
 import type { CuratedClaim } from "./dependencies.js";
-import type { AdvisoryWaiver } from "./advisory-waivers.js";
+import type { AdvisoryWaiver, FreeTierPromise } from "./advisory-waivers.js";
+import { osvRangeNotPlainSemver, type OsvAffectedPackage } from "./osv-remediation.js";
 
 interface Semver {
   major: bigint;
@@ -251,6 +256,9 @@ export interface AdvisorySighting {
   severity: string; // the source's own label, upper-cased ("" when it gives none)
   withdrawn: boolean;
   summary: string;
+  /** OSV sightings only: why the record's ranges for the package are not plain SEMVER, or
+   *  undefined when they are. */
+  notPlainSemver?: string;
 }
 
 interface DiscoveredAdvisory {
@@ -261,6 +269,9 @@ interface DiscoveredAdvisory {
   ratedHighBy: Source[];
   carriedBy: Source[]; // every source that publishes the record, whatever its rating
   summary: string;
+  /** Why OSV's record is not plain SEMVER for the package; undefined when it is, or when OSV does
+   *  not carry the advisory at all (carriedBy says which). */
+  notPlainSemver?: string;
 }
 
 const HIGH_OR_ABOVE = new Set(["CRITICAL", "HIGH"]);
@@ -271,6 +282,7 @@ export function sightingFromOsvRecord(pkg: string, vuln: unknown): AdvisorySight
   if (!record(vuln) || typeof vuln.id !== "string") throw new Error(`OSV returned an advisory with no id for npm/${pkg}`);
   const affected = Array.isArray(vuln.affected) ? vuln.affected : [];
   if (!affected.some((entry: unknown) => record(entry) && record(entry.package) && entry.package.ecosystem === "npm" && entry.package.name === pkg)) return undefined;
+  const notPlainSemver = osvRangeNotPlainSemver(pkg, affected as OsvAffectedPackage[], "npm");
   return {
     id: vuln.id,
     aliases: Array.isArray(vuln.aliases) ? vuln.aliases.filter((a): a is string => typeof a === "string") : [],
@@ -279,6 +291,7 @@ export function sightingFromOsvRecord(pkg: string, vuln: unknown): AdvisorySight
     severity: record(vuln.database_specific) && typeof vuln.database_specific.severity === "string" ? vuln.database_specific.severity.toUpperCase() : "",
     withdrawn: Boolean(vuln.withdrawn),
     summary: typeof vuln.summary === "string" ? vuln.summary : vuln.id,
+    ...(notPlainSemver === undefined ? {} : { notPlainSemver }),
   };
 }
 
@@ -319,7 +332,9 @@ export function discoverHighAdvisories(sightings: readonly AdvisorySighting[]): 
     if (group.some((sighting) => sighting.withdrawn)) continue;
     const high = group.filter((sighting) => HIGH_OR_ABOVE.has(sighting.severity));
     if (high.length === 0) continue;
+    const osvSighting = group.find((sighting) => sighting.source === "osv");
     discovered.push({
+      ...(osvSighting?.notPlainSemver !== undefined ? { notPlainSemver: osvSighting.notPlainSemver } : {}),
       id: group[0]!.id,
       aliases: [...new Set(group.flatMap((sighting) => sighting.aliases))],
       pkg: group[0]!.pkg,
@@ -357,12 +372,30 @@ export function judgeDiscovered(discovered: readonly DiscoveredAdvisory[], claim
     }
     used.add(waiver);
     if (!waiver.reason.trim()) verdict.invalidWaivers.push({ waiver, reason: "the waiver carries no written reason" });
-    else if (waiver.kind === "osv-delivered" && !advisory.carriedBy.includes("osv")) {
+    else if (!advisory.carriedBy.includes("osv")) {
       verdict.invalidWaivers.push({ waiver, reason: "waived as delivered by the live OSV pass, but OSV has no record of it (only the vendor repository does), so no target would get it" });
+    } else if (waiver.kind === "osv-delivered-free-tier" && advisory.notPlainSemver !== undefined) {
+      verdict.invalidWaivers.push({ waiver, reason: `waived as reaching the free report at high tier, but OSV's record for npm/${advisory.pkg} is not plain SEMVER (${advisory.notPlainSemver}), so a lockfile-resolved or pinned match is tiered review` });
     } else verdict.waived++;
   }
   for (const waiver of waivers) {
     if (!used.has(waiver)) verdict.invalidWaivers.push({ waiver, reason: "stale: no live high/critical advisory with this id was discovered for the package (withdrawn, re-rated below high, or mistyped)" });
   }
   return verdict;
+}
+
+/** GitLab #1509: each advisory promised to the free report must still be returned by OSV for its
+ *  package, unwithdrawn, with plain SEMVER ranges, whatever its severity. judgeDiscovered sees only
+ *  high/critical advisories, so a retired MODERATE or LOW advisory re-expressed as an ECOSYSTEM range
+ *  would otherwise move to the paid report unnoticed. Reads every OSV sighting, not the discovered set. */
+export function brokenFreeTierPromises(promises: readonly FreeTierPromise[], sightings: readonly AdvisorySighting[]): { promise: FreeTierPromise; reason: string }[] {
+  return promises.flatMap((promise) => {
+    const osv = sightings.filter((s) => s.source === "osv" && s.pkg === promise.pkg && (s.id === promise.advisory || s.aliases.includes(promise.advisory)));
+    const notPlainSemver = osv.map((s) => s.notPlainSemver).find((why) => why !== undefined);
+    const reason = osv.length === 0 ? `OSV's query for npm/${promise.pkg} no longer returns it (withdrawn, moved to another package, or removed), so no target gets it`
+      : osv.some((s) => s.withdrawn) ? "OSV marks it withdrawn"
+        : notPlainSemver !== undefined ? `OSV's record for npm/${promise.pkg} is not plain SEMVER (${notPlainSemver}), so a lockfile-resolved or pinned match is tiered review`
+          : undefined;
+    return reason ? [{ promise, reason }] : [];
+  });
 }
