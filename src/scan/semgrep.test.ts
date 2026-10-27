@@ -636,6 +636,180 @@ describe("parseSemgrepFindings", () => {
   });
 });
 
+// #1517: parseSemgrepFindings folds harvey-jsx-prop-allowlist-admits-type into
+// harvey-jsx-prop-spread-injection where both match ONE <input> element. The spans below are
+// synthetic but shaped exactly as semgrep 1.164.0 emits them for these rules (focus on the spread's
+// value; line/col 1-based, offset a 0-based UTF-8 byte offset; MEASURED 2026-10-23 on the #1517
+// verifier's h01-sameline.tsx), computed from the source written here so they track it.
+describe("parseSemgrepFindings folds a subsumed prop-spread finding per element (#1517)", () => {
+  const INJECTION = "src.scan.rules.semgrep.harvey-jsx-prop-spread-injection";
+  const ADMITS_TYPE = "src.scan.rules.semgrep.harvey-jsx-prop-allowlist-admits-type";
+  const NOTE = "harvey-jsx-prop-allowlist-admits-type also matched";
+  const SOURCE = [
+    "export function SameLineTwoElements() {",
+    "  return <div><input {...raw} /><input {...safe} /></div>;",
+    "}",
+    "export function MultiLineOneElement() {",
+    "  return (",
+    "    <input",
+    "      {...safe}",
+    '      title="a > b"',
+    "      onChange={(e) => { if (e.x > 1) go(); }}",
+    "      {...raw}",
+    "    />",
+    "  );",
+    "}",
+    "export function SingleLineOneElement() {",
+    "  return <input {...safe} {...raw} />;",
+    "}",
+    "export function Merged() {",
+    "  return <input {...props} />;",
+    "}",
+    "export function OtherRuleSameElement() {",
+    "  return <input {...raw} dangerouslySetInnerHTML={{ __html: raw.h }} />;",
+    "}",
+    // Lines 23-42: the #1517 round-3 verifier's f02.tsx and r01.tsx shapes. A regex literal sits
+    // between spreads on DIFFERENT elements: `\/\//` reads as a line comment and `/'/` as an open
+    // string to a walk that does not know regex literals, which then crosses the tag end.
+    "export function RegexLineComment() {",
+    "  return (",
+    "    <div>",
+    "      <input",
+    "        {...raw}",
+    String.raw`        onBlur={(e) => ok(/^https?:\/\//.test(e.target.value))}`,
+    "      />",
+    "      <input {...safe} />",
+    "    </div>",
+    "  );",
+    "}",
+    "export function RegexQuote() {",
+    "  return <div><input {...raw} onBlur={(e) => ok(/'/.test(e.target.value))} /><input {...safe} /></div>;",
+    "}",
+    "export function UrlField() {",
+    String.raw`  return <input {...raw} onBlur={(e) => ok(/^https?:\/\//.test(e.target.value))} />;`,
+    "}",
+    "export function ProfileForm() {",
+    "  return <form><input {...safe} /></form>;",
+    "}",
+    "export function BackToBackAcrossLines() {",
+    "  return (",
+    "    <input",
+    "      {...safe}",
+    "      {...raw}",
+    "    />",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
+
+  type Span = Pick<SemgrepResult, "start" | "end">;
+  function withSource(run: (file: string, at: (needle: string, line: number, nth?: number) => Span) => void): void {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-fold-"));
+    const file = join(dir, "fields.tsx");
+    writeFileSync(file, SOURCE);
+    const lines = SOURCE.split("\n");
+    const at = (needle: string, line: number, nth = 0): Span => {
+      let col = -1;
+      for (let i = 0; i <= nth; i++) col = lines[line - 1]!.indexOf(needle, col + 1);
+      if (col < 0) throw new Error(`fixture drift: ${needle} not on line ${line}`);
+      const offset = Buffer.byteLength(lines.slice(0, line - 1).map((l) => `${l}\n`).join("")) + col;
+      return { start: { line, col: col + 1, offset }, end: { line, col: col + 1 + needle.length, offset: offset + needle.length } };
+    };
+    try {
+      run(file, at);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const result = (checkId: string, file: string, span: Span): SemgrepResult =>
+    ({ check_id: checkId, path: file, ...span, extra: { message: `${checkId} matched.`, severity: "WARNING", metadata: { confidence: "MEDIUM" } } });
+
+  it("keeps two DIFFERENT elements on one line apart: no fold, no note", () => {
+    withSource((file, at) => {
+      const findings = parseSemgrepFindings({ results: [
+        result(INJECTION, file, at("raw", 2)),
+        result(ADMITS_TYPE, file, at("safe", 2)),
+      ] });
+      expect(findings.map((f) => f.title.split(":")[0])).toEqual([INJECTION, ADMITS_TYPE]);
+      expect(findings.some((f) => f.evidence.includes(NOTE))).toBe(false);
+    });
+  });
+
+  it.each([
+    ["`\\/\\//` then a sibling on the next lines (f02.tsx:29/32)", 27, 30],
+    ["`/'/` then a sibling on the same line (f02.tsx:39)", 35, 35],
+    ["`\\/\\//` then an element in the NEXT function (r01.tsx)", 38, 41],
+  ])("never folds across a regex literal onto a different element: %s", (_shape, raw, safe) => {
+    withSource((file, at) => {
+      const findings = parseSemgrepFindings({ results: [
+        result(INJECTION, file, at("raw", raw)),
+        result(ADMITS_TYPE, file, at("safe", safe)),
+      ] });
+      expect(findings.map((f) => `${f.title.split(":")[0]} ${f.location}`)).toEqual([`${INJECTION} ${file}:${raw}`, `${ADMITS_TYPE} ${file}:${safe}`]);
+      expect(findings.some((f) => f.evidence.includes(NOTE))).toBe(false);
+    });
+  });
+
+  it("folds two back-to-back spreads of ONE element across lines, and names the folded spread's line", () => {
+    withSource((file, at) => {
+      const findings = parseSemgrepFindings({ results: [
+        result(ADMITS_TYPE, file, at("safe", 46)),
+        result(INJECTION, file, at("raw", 47)),
+      ] });
+      expect(findings).toHaveLength(1);
+      expect(findings[0]?.location).toBe(`${file}:47`);
+      expect(findings[0]?.evidence).toContain("On this same <input> element (its spread at line 46)");
+    });
+  });
+
+  it("keeps both findings when one element's spreads are not back to back: a duplicate, never a drop", () => {
+    withSource((file, at) => {
+      const findings = parseSemgrepFindings({ results: [
+        result(ADMITS_TYPE, file, at("safe", 7)),
+        result(INJECTION, file, at("raw", 10)),
+      ] });
+      expect(findings.map((f) => f.title.split(":")[0])).toEqual([ADMITS_TYPE, INJECTION]);
+      expect(findings.some((f) => f.evidence.includes(NOTE))).toBe(false);
+    });
+  });
+
+  it("folds two spreads of one element on one line, and the identical span of a merged value", () => {
+    withSource((file, at) => {
+      const findings = parseSemgrepFindings({ results: [
+        result(INJECTION, file, at("raw", 15)),
+        result(ADMITS_TYPE, file, at("safe", 15)),
+        result(INJECTION, file, at("props", 18)),
+        result(ADMITS_TYPE, file, at("props", 18)),
+      ] });
+      expect(findings.map((f) => f.location)).toEqual([`${file}:15`, `${file}:18`]);
+      expect(findings.every((f) => f.title.startsWith(INJECTION) && f.evidence.includes(NOTE))).toBe(true);
+    });
+  });
+
+  it("folds ONLY allowlist-admits-type: another rule on the same element, even at the same span, is kept", () => {
+    withSource((file, at) => {
+      const raw = at("raw", 21);
+      const findings = parseSemgrepFindings({ results: [
+        result(INJECTION, file, raw),
+        result("src.scan.rules.semgrep.harvey-dangerously-set-inner-html-prop", file, raw),
+        result("src.scan.rules.semgrep.harvey-dangerously-set-inner-html-prop", file, at("raw", 21, 1)),
+      ] });
+      expect(findings).toHaveLength(3);
+      expect(findings.some((f) => f.evidence.includes(NOTE))).toBe(false);
+    });
+  });
+
+  it("without a readable source folds only an identical start line and column", () => {
+    const missing = join(tmpdir(), "harvey-fold-missing", "gone.tsx");
+    const span = (col: number): Span => ({ start: { line: 4, col, offset: 90 + col }, end: { line: 4, col: col + 3, offset: 93 + col } });
+    const apart = parseSemgrepFindings({ results: [result(INJECTION, missing, span(10)), result(ADMITS_TYPE, missing, span(30))] });
+    expect(apart).toHaveLength(2);
+    const same = parseSemgrepFindings({ results: [result(INJECTION, missing, span(10)), result(ADMITS_TYPE, missing, span(10))] });
+    expect(same).toHaveLength(1);
+    expect(same[0]?.evidence).toContain(NOTE);
+  });
+});
+
 // #1166: semgrep 1.164 emits its new 4-level taxonomy (MEASURED live: MEDIUM appears in the JSON;
 // CRITICAL/HIGH are the same taxonomy's upper bands). A registry rule with no harveySeverity override
 // must deliver at the mapped band, not fall through to the old Medium default — a Critical shipping
@@ -915,7 +1089,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       expect(excluded?.ownedRuleIds).not.toContain("fixture-overlapping-registry-rule");
       expect(excluded?.excludedRuleIds).toContain("fixture-overlapping-registry-rule");
       expect(receipt.families.flatMap((family) => family.ownedRuleIds).filter((id) => id === "fixture-overlapping-registry-rule")).toHaveLength(1);
-      expect(receipt.families.filter((family) => family.sourceKind === "local-config").flatMap((family) => family.ownedTaintRuleIds)).toHaveLength(39);
+      expect(receipt.families.filter((family) => family.sourceKind === "local-config").flatMap((family) => family.ownedTaintRuleIds)).toHaveLength(40);
       const implementation = readFileSync(new URL("./semgrep.ts", import.meta.url), "utf8");
       expect(implementation).toContain("2720a80865498f7a782b59d616a91789fee17aaa852102bc1430316a25c9f49f");
       expect(implementation).toContain('const LOCAL_INJECTION_FAMILY = "local-injection"');
@@ -930,7 +1104,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         verification: "paired-cold-exact",
         partitions: [],
       });
-      expect(xss?.ownedRuleIds).toHaveLength(12);
+      expect(xss?.ownedRuleIds).toHaveLength(13);
       expect(xss?.argv.slice(0, 4)).toEqual(["--x-ignore-semgrepignore-files", "--x-parmap", "-j", "1"]);
       expect(receipt.families.filter((family) => family.id !== "local-injection").every((family) =>
         (["registry-0-p-typescript", "local-xss", "registry-singleton-direct-response-write"].includes(family.id) && family.verification === "paired-cold-exact" && family.argv.slice(0, 4).join(" ") === "--x-ignore-semgrepignore-files --x-parmap -j 1")

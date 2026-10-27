@@ -81,6 +81,207 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — no scratch-sco
     expect(findings.some((f) => SCRATCH_PREFIX.test(f.location))).toBe(false);
   }, 120000);
 });
+// #1517 — harvey-jsx-prop-allowlist-admits-type, driven through the REAL semgrep run for the same
+// reason as the block below: what has to be proven is which fixtures a labelled-taint rule spares
+// and reports, and a corpus row is satisfied by any one hit. Counts per fixture file, because
+// "fires somewhere in the file" does not distinguish eight spellings from one.
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-type: a `type`-admitting allow-list spread onto an <input> (#1517)", () => {
+  type Row = { taxonomy: string; location: string; evidence: string };
+  async function byFile(rule: string): Promise<Map<string, number>> {
+    const findings = JSON.parse(await calibrationFindings()) as Row[];
+    const counts = new Map<string, number>();
+    for (const f of findings.filter((row) => row.taxonomy.includes(rule))) {
+      const file = (f.location.split("/").pop() ?? f.location).replace(/:\d+(:\d+)?$/, "");
+      counts.set(file, (counts.get(file) ?? 0) + 1);
+    }
+    return counts;
+  }
+
+  it("reports each recognised allow-list spelling once, and the order-reversed type override", async () => {
+    const hit = await byFile("allowlist-admits-type");
+    expect(hit.get("prop-spread-allowlist-input-type.tsx")).toBe(1);
+    // Eight spellings, one finding each. A shortfall names the arm that was dropped.
+    expect(hit.get("prop-spread-allowlist-input-type-spellings.tsx")).toBe(8);
+    // `type` written BEFORE the spread loses to it, so both stay reported: the control that the
+    // override exclusion reads order rather than the mere presence of a `type` attribute.
+    expect(hit.get("prop-spread-allowlist-input-type-before-spread.tsx")).toBe(2);
+    // Seven type checks that do not leave the function, two whose exit itself renders the unchecked
+    // value into an <input>, two fixed lists mutated after their declaration, two guards that render
+    // the input in the call before their exit, two lists mutated through `?.`, and four round-5
+    // shapes (three lists mutated through a `!` non-null assertion, a switch whose case label is read
+    // off the request): the guard sanitizers must require an exit that is not the sink, over a list
+    // nothing adds to, and a switch over literal labels only.
+    expect(hit.get("prop-spread-allowlist-input-type-guard-not-exiting.tsx")).toBe(19);
+    // ` type =` / ` type:` text where no override is, and a trailing untyped constant spread.
+    expect(hit.get("prop-spread-allowlist-input-type-text-decoys.tsx")).toBe(4);
+  }, 120000);
+
+  it("stays silent where the type is fixed, where the list omits type, and on a custom component", async () => {
+    const hit = await byFile("allowlist-admits-type");
+    expect(hit.get("prop-spread-allowlist-input-type-overridden.tsx")).toBeUndefined();
+    // A guard that leaves the function unless the type is in a fixed list (operator ruling: report
+    // only where the values are not otherwise constrained).
+    expect(hit.get("prop-spread-allowlist-input-type-guarded.tsx")).toBeUndefined();
+    expect(hit.get("prop-spread-allowlist-input-no-type.tsx")).toBeUndefined();
+    // A wrapper forwarding its OWN props is not an attacker-controlled object.
+    expect(hit.get("prop-spread-allowlist-input-own-props.tsx")).toBeUndefined();
+    // prop-spread-allowlisted.tsx and prop-spread-loop-allowlist.tsx both name `type` and spread
+    // onto the custom <Field>, where `type` is the component's own prop.
+    expect(hit.get("prop-spread-allowlisted.tsx")).toBeUndefined();
+    expect(hit.get("prop-spread-loop-allowlist.tsx")).toBeUndefined();
+  }, 120000);
+
+  // One spread, one finding. Overlap is read off the Finding's own location (file:line), the unit a
+  // client reads. The fold itself keys on the reported span (identical, or back-to-back spreads), so
+  // two DIFFERENT elements on one line keep both findings and show up here: the merge-shapes test
+  // below expects exactly that one line.
+  function overlap(findings: Row[]): string[] {
+    const first = new Set(findings.filter((f) => f.taxonomy.includes("prop-spread-injection")).map((f) => f.location));
+    return findings.filter((f) => f.taxonomy.includes("allowlist-admits-type") && first.has(f.location)).map((f) => f.location);
+  }
+
+  it("never reports the same spread as the first prop-spread rule does", async () => {
+    const findings = JSON.parse(await calibrationFindings()) as Row[];
+    expect(findings.filter((f) => f.taxonomy.includes("allowlist-admits-type")).length).toBeGreaterThan(0); // sanity: an empty set has no overlap either
+    expect(overlap(findings)).toEqual([]);
+    // ...and the unfiltered spread onto an <input> remains the first rule's.
+    expect((await byFile("prop-spread-injection")).get("prop-spread-input-unfiltered.tsx")).toBe(1);
+    expect((await byFile("allowlist-admits-type")).get("prop-spread-input-unfiltered.tsx")).toBeUndefined();
+    // Six spreads that merge an unfiltered path with a `type`-admitting allow-listed one. Both rules
+    // match each line in the raw Semgrep output; the second is folded into the first, and the kept
+    // finding names it so the client still reads that it matched.
+    expect((await byFile("prop-spread-injection")).get("prop-spread-input-merged.tsx")).toBe(6);
+    expect((await byFile("allowlist-admits-type")).get("prop-spread-input-merged.tsx")).toBeUndefined();
+    const merged = findings.filter((f) => f.taxonomy.includes("prop-spread-injection") && f.location.includes("prop-spread-input-merged.tsx"));
+    expect(merged.filter((f) => !f.evidence.includes("harvey-jsx-prop-allowlist-admits-type also matched"))).toEqual([]);
+    // The trailing-spread literal the first rule missed until its spread propagator.
+    expect((await byFile("prop-spread-injection")).get("prop-spread-literal-trailing-spread.tsx")).toBe(1);
+  }, 120000);
+
+  // The acceptance verifier's own shapes, verbatim in substance, scanned on their own so the
+  // property is not only a fact about the calibration tree.
+  it("keeps one finding per location on the merge shapes outside the calibration tree", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-prop-spread-merge-"));
+    dirs.push(target);
+    writeFileSync(join(target, "merge.tsx"), [
+      'const ALLOWED = new Set(["placeholder", "type"]);',
+      "export function Ternary({ search, cond }: { search: URLSearchParams; cond: boolean }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  const x = cond ? safe : raw;",
+      "  return <input {...x} />;",
+      "}",
+      "export function Assign({ search }: { search: URLSearchParams }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  const merged = Object.assign({}, safe, raw);",
+      "  return <input {...merged} />;",
+      "}",
+      "export function Fallback({ search, strict }: { search: URLSearchParams; strict: boolean }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  let props = raw;",
+      "  if (strict) props = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  return <input {...props} />;",
+      "}",
+      "export function Both({ search }: { search: URLSearchParams }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  return <input {...safe} {...raw} />;",
+      "}",
+      "export function FilteredOnly({ search }: { search: URLSearchParams }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  return <input {...safe} />;",
+      "}",
+      "export function TwoElementsOneLine({ search }: { search: URLSearchParams }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  return <div><input {...raw} /><input {...safe} /></div>;",
+      "}",
+      "export function BothAcrossLines({ search }: { search: URLSearchParams }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  return (",
+      "    <input",
+      "      {...safe}",
+      "      {...raw}",
+      "    />",
+      "  );",
+      "}",
+      "",
+    ].join("\n"));
+    const out = join(target, "findings.json");
+    await run([CLI, "--dir", target, "--findings-out", out, "--out", join(target, "report.txt")]);
+    const findings = JSON.parse(readFileSync(out, "utf8")) as Row[];
+    const lines = (rule: string): number[] =>
+      findings.filter((f) => f.taxonomy.includes(rule)).map((f) => Number(f.location.split(":").pop())).sort((a, b) => a - b);
+    expect(lines("prop-spread-injection")).toEqual([6, 12, 18, 23, 33, 41]);
+    // FilteredOnly is the control that the second rule still runs here. TwoElementsOneLine's
+    // filtered <input> is a different element from its unfiltered neighbour, so it keeps its own
+    // finding; BothAcrossLines spreads both onto ONE element, so its line-40 spread folds into 41.
+    expect(lines("allowlist-admits-type")).toEqual([28, 33]);
+    expect(overlap(findings).map((location) => Number(location.split(":").pop()))).toEqual([33]);
+    const injectionAt = (line: number): Row | undefined =>
+      findings.find((f) => f.taxonomy.includes("prop-spread-injection") && f.location.endsWith(`:${line}`));
+    expect(injectionAt(33)?.evidence).not.toContain("harvey-jsx-prop-allowlist-admits-type also matched");
+    expect(injectionAt(41)?.evidence).toContain("On this same <input> element (its spread at line 40) harvey-jsx-prop-allowlist-admits-type also matched");
+  }, 120000);
+
+  // The round-3 verifier's r01.tsx and f02.tsx: a regex literal between the unfiltered spread and a
+  // filtered spread on a DIFFERENT element. A fold that walked the source misread `\/\//` as a line
+  // comment and `/'/` as an open string, dropped the filtered element's finding and attached a false
+  // "On this same <input> element" note. Every finding must survive, with no note.
+  it("never folds a filtered spread on a different element across a regex literal", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-prop-spread-regex-"));
+    dirs.push(target);
+    writeFileSync(join(target, "regex.tsx"), [
+      'const ALLOWED = new Set(["placeholder", "type"]);',
+      "export function UrlField({ search, setOk }: { search: URLSearchParams; setOk: (b: boolean) => void }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      String.raw`  return <input {...raw} onBlur={(e) => setOk(/^https?:\/\//.test(e.target.value))} />;`,
+      "}",
+      "export function ProfileForm({ search }: { search: URLSearchParams }) {",
+      '  const raw = JSON.parse(search.get("q") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  return <form><input {...safe} /></form>;",
+      "}",
+      "export function RegexLineComment({ search, setOk }: { search: URLSearchParams; setOk: (b: boolean) => void }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  return (",
+      "    <div>",
+      "      <input",
+      "        {...raw}",
+      String.raw`        onBlur={(e) => setOk(/^https?:\/\//.test(e.target.value))}`,
+      "      />",
+      "      <input {...safe} />",
+      "    </div>",
+      "  );",
+      "}",
+      "export function RegexQuote({ search, setOk }: { search: URLSearchParams; setOk: (b: boolean) => void }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      "  return <div><input {...raw} onBlur={(e) => setOk(/'/.test(e.target.value))} /><input {...safe} /></div>;",
+      "}",
+      "export function SameElementNotBackToBack({ search }: { search: URLSearchParams }) {",
+      '  const raw = JSON.parse(search.get("p") ?? "{}");',
+      "  const safe = Object.fromEntries(Object.entries(raw).filter(([k]) => ALLOWED.has(k)));",
+      '  return <input {...safe} title="a /> <input b" {...raw} />;',
+      "}",
+      "",
+    ].join("\n"));
+    const out = join(target, "findings.json");
+    await run([CLI, "--dir", target, "--findings-out", out, "--out", join(target, "report.txt")]);
+    const findings = JSON.parse(readFileSync(out, "utf8")) as Row[];
+    const lines = (rule: string): number[] =>
+      findings.filter((f) => f.taxonomy.includes(rule)).map((f) => Number(f.location.split(":").pop())).sort((a, b) => a - b);
+    expect(lines("prop-spread-injection")).toEqual([4, 17, 27, 32]);
+    // 9, 20 and 27 are the filtered elements a source walk dropped. 32 is ONE element whose two
+    // spreads have an attribute between them: not provably one element, so both findings stay.
+    expect(lines("allowlist-admits-type")).toEqual([9, 20, 27, 32]);
+    expect(findings.filter((f) => f.evidence.includes("harvey-jsx-prop-allowlist-admits-type also matched"))).toEqual([]);
+  }, 120000);
+});
 // #1237(a) — the loop-copy allowlist sanitizer, driven through the REAL semgrep run rather than a
 // recorded fixture, because what it has to prove is the sanitizer's behaviour and a recording
 // does not. It lives here rather than in the calibration entries alone for a measured reason:

@@ -600,7 +600,16 @@ const SINGLETON_CATEGORY: string[] = [
  * corroborate its label — the population is the disclosure, and an unexplained row is the thing this
  * count exists to prevent.
  */
-const PROSE_ONLY: string[] = [];
+const PROSE_ONLY: string[] = [
+  // #1517. CWE-915's machine vocabulary above is a request BODY spread into a write (`$BODY`,
+  // `req.body)`): the database mass-assignment surface. This rule's machinery is a labelled-taint
+  // spread of an allow-listed object onto a JSX <input>, which is the same weakness on a different
+  // surface (element attributes) and so carries none of those tokens. Its CWE-915 evidence is the
+  // message's "mass assignment" and nothing in what the rule executes, which is exactly what this
+  // list discloses. Adding a JSX-spread signature to CWE_MACHINE_EVIDENCE just to move this row out
+  // would be writing the vocabulary to flatter the label.
+  "harvey-jsx-prop-allowlist-admits-type",
+];
 
 describe("#1521: a rule's declared CWE is bound to the rule's own id, patterns and message", () => {
   const files = readNamesSafe(RULES_DIR).filter((f) => f.endsWith(".yml"));

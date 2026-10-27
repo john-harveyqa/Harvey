@@ -125,6 +125,7 @@ const CLIENT_URL_PARAM_IN_CLASS: Record<string, string> = {
   "harvey-sql-injection-rpc": "the sink is a supabase-js .rpc(...) call, callable directly from a client component with no server hop. Takes *client_url_source — this rule is ERROR/HIGH, so an unbound receiver lands false positives in the graded free count",
   "harvey-postgrest-filter-injection": "the sink (.or/.filter/.textSearch) is the same supabase-js client object as the two rules above; takes *client_url_source for the same reason",
   "harvey-jsx-prop-spread-injection": "already carries both *dom_source and *request_source since #1237 — its sink spans both sides of the server/client boundary by design",
+  "harvey-jsx-prop-allowlist-admits-type": "the same JSX spread sink as harvey-jsx-prop-spread-injection, so it carries both *dom_source and *request_source under its RAW taint label (#1517) for the same reason",
   "harvey-code-injection-eval": "eval/new Function exist in the browser, but browser-local execution is Medium/review rather than server RCE; implemented by the distinct harvey-code-injection-eval-client-url companion",
   "harvey-csv-formula-injection": "PapaParse and SheetJS/XLSX run in browser export flows while csv-stringify, fast-csv and json2csv are Node-only; implemented by the sink-limited harvey-csv-formula-injection-client-url companion",
   "harvey-dynamic-dispatch": "computed method dispatch is client-reachable and remains at the existing WARNING/MEDIUM/Harvey Medium review band; takes the receiver-bound *client_url_source in-place",
@@ -163,6 +164,12 @@ interface Rule {
   message: string;
 }
 
+function wrapsAnchor(entry: unknown, anchor: unknown): boolean {
+  if (entry === null || typeof entry !== "object") return false;
+  const either = (entry as Record<string, unknown>)["pattern-either"];
+  return Array.isArray(either) && either.some((member) => member === anchor);
+}
+
 function parseRules(file: string): Rule[] {
   const doc = parse(readFileSync(join(RULES_DIR, file), "utf8")) as Record<string, unknown>;
   const rules = Array.isArray(doc.rules) ? doc.rules : [];
@@ -182,7 +189,10 @@ function parseRules(file: string): Rule[] {
       file,
       id: rule.id,
       taint: rule.mode === "taint",
-      sources: sourceAnchors.filter(([, value]) => value !== undefined && sourceEntries.some((entry) => entry === value)).map(([name]) => name),
+      // A labelled taint source (#1517: `label: RAW` + `requires:` in harvey-jsx-prop-allowlist-
+      // admits-type) is not the anchor object itself, because the anchor has no `label` key, so it wraps
+      // the anchor in a `pattern-either`. That is still the shared block by reference, not a copy.
+      sources: sourceAnchors.filter(([, value]) => value !== undefined && sourceEntries.some((entry) => entry === value || wrapsAnchor(entry, value))).map(([name]) => name),
       sinks: Array.isArray(rule["pattern-sinks"]) ? rule["pattern-sinks"] : [],
       sanitizers: Array.isArray(rule["pattern-sanitizers"]) ? rule["pattern-sanitizers"] : [],
       severity: typeof rule.severity === "string" ? rule.severity : "",
@@ -644,5 +654,18 @@ describe("canonical request-taint source block (#1221)", () => {
 
     const missingCompanions = Object.values(CLIENT_URL_PARAM_COMPANIONS).filter(({ id }) => !taintIds.has(id)).map(({ id }) => id);
     expect(missingCompanions, "these recorded #1708 client companions no longer exist or are no longer taint rules").toEqual([]);
+  });
+});
+
+// #1517: a folded `message: >` scalar turns a line break into a space, so a rule id split across two
+// lines reached the client as `harvey-jsx-prop-spread- injection` (dry-run SEM-200). Every harvey-*
+// token a message names must be the id of a rule that exists.
+describe("rule messages name other rules by their intact id (#1517)", () => {
+  it("every harvey-* token in a rule message is a real rule id", () => {
+    const rules = ruleFiles().flatMap(parseRules);
+    const ids = new Set(rules.map((r) => r.id));
+    const named = rules.flatMap((r) => (r.message.match(/\bharvey-[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []).map((token) => ({ rule: r.id, token })));
+    expect(named.length).toBeGreaterThan(0); // sanity: an empty population passes any filter
+    expect(named.filter(({ token }) => !ids.has(token)).map(({ rule, token }) => `${rule}: ${token}`)).toEqual([]);
   });
 });

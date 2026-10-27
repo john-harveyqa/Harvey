@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-10-21T23:43:53.898Z",
+  "generatedAt": "2026-10-24T00:02:20.966Z",
   "source": {"gitlab":"glab api projects/:id/issues?state=all (paginated)","github":"github-issue-map.csv in the local issue archive"},
-  "gitlabIssueIidRanges": [[1,1493]],
+  "gitlabIssueIidRanges": [[1,1551]],
   "githubToGitlab": {
     "1": 2,
     "2": 1,

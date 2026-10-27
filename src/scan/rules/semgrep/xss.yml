@@ -1039,10 +1039,22 @@ rules:
       test is a structural match on the filtering code, not evidence that the allowlist it uses is
       itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local
       const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is
-      NOT reported, the same one-hop indirection the .has/.includes arm has always had.
+      NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread
+      rendered anywhere inside a switch statement whose default clause is not its last clause is
+      not reached by this check at all, whichever clause renders it (GitLab #1549).
     pattern-sources:
       - *dom_source
       - *request_source
+    # #1517: Semgrep drops taint from an object literal whose LAST member is a spread of an
+    # untainted object. MEASURED 2026-10-23 (semgrep 1.164.0): `{ ...raw, ...DEFAULTS }` and
+    # `{ ...raw, ...{ id: 1 } }` spread onto an element were silent here while `{ ...raw, id: 1 }`
+    # fired. The caller's props are still in the object, so taint flows from every spread member.
+    pattern-propagators:
+      - patterns:
+          - pattern: "{..., ...$FROM, ...}"
+          - pattern: $TO
+        from: $FROM
+        to: $TO
     pattern-sanitizers:
       - pattern: Object.fromEntries(Object.entries($O).filter((...) => $ALLOW.has(...)))
       - pattern: Object.fromEntries(Object.entries($O).filter((...) => $ALLOW.includes(...)))
@@ -1086,4 +1098,460 @@ rules:
           - pattern-either:
               - pattern: <$EL {...{..., ...$X, ...}} />
               - pattern: <$EL {...{..., ...$X, ...}}>...</$EL>
+          - focus-metavariable: $X
+
+  # #1517 — A PROP ALLOW-LIST THAT ADMITS `type`, SPREAD ONTO A NATIVE <input>. OWASP React Security
+  # CS (merged), XSS Prevention, "Avoid Prop Injection via Spread Syntax": avoid `type` in allow-lists
+  # for inputs unless the permitted values are also constrained, because `type="image"` inputs accept
+  # `src` and `formAction`. The pinned revision's own example list named `type`, and the rule above
+  # treats ANY allow-list as a sanitizer, so the list the sheet now flags was cleared. MEASURED
+  # 2026-10-22, live Semgrep run: zero findings on the planted file. Operator ruling 2026-10-22
+  # (recorded on the issue): report it, at REVIEW tier, in the paid report only, never free-count,
+  # and only where `type`'s values are NOT OTHERWISE CONSTRAINED.
+  #
+  # WHY A SECOND RULE AND NOT A NARROWER SANITIZER ON THE FIRST. A taint sanitizer clears the value
+  # before the sink is consulted, so the sink's element never reaches it: an <input> and a custom
+  # component look the same to a sanitizer, and `type` is that component's own prop, so
+  # prop-spread-allowlisted.tsx must stay silent. Dropping `type`-naming lists from the first rule's
+  # sanitizers would have reported both.
+  #
+  # HOW IT TELLS THE TWO APART WITHOUT A SECOND DATAFLOW. Taint LABELS. The RAW label is the
+  # attacker-controlled object, exactly the first rule's source blocks. TYPE_ALLOWLISTED is stamped
+  # by the same allow-list spellings the first rule recognises, but only when the list names "type",
+  # and `requires: RAW` ties it to an untrusted object — an allow-list over the component's own
+  # props is not a finding. The sink requires TYPE_ALLOWLISTED, so an unfiltered spread (RAW only)
+  # and an allow-list that omits `type` (no label) both stay silent here.
+  #
+  # ONE ELEMENT, ONE FINDING. A value can carry BOTH labels when it merges an unfiltered path with
+  # an allow-listed one (`cond ? safe : raw`, `Object.assign({}, safe, raw)`, `let p = raw; if (s)
+  # p = filtered`), and an element can spread both (`<input {...safe} {...raw} />`). There the first
+  # rule reports the unfiltered spread, which already hands the caller every prop, `type` included,
+  # so this rule's finding adds nothing. MEASURED 2026-10-23 (semgrep 1.164.0): a rule-side split
+  # (an exact sanitizer plus a relabelling propagator, sink `TYPE_ALLOWLISTED and not RAW`) silences
+  # the three merges but not the two-spread element, and any constraint sanitizer below clears RAW
+  # along with TYPE_ALLOWLISTED, which re-opens the merge for a type-fixed unfiltered path. So the
+  # fold is done once, at the producer: src/scan/semgrep.ts foldSubsumedResults drops this rule's
+  # result where harvey-jsx-prop-spread-injection reports the identical span, or a spread written
+  # back to back with it (only `}`, whitespace and `{...` between them), and names it with its line
+  # in the kept finding's evidence. It fails CLOSED: one element whose two spreads have anything
+  # else between them keeps both findings, and the message says so. Two different elements are
+  # never folded. prop-spread-input-merged.tsx is the planted control.
+  #
+  # WHAT COUNTS AS CONSTRAINED, each a sanitizer below and each order- or exit-sensitive on purpose:
+  #  - a `type` attribute AFTER the spread (`<input {...safe} type="text" />`); one BEFORE it loses;
+  #  - `delete x.type` and `x.type = v`, by side effect on the variable;
+  #  - an object literal whose `type:` key comes AFTER the spread (`{ ...safe, type: v }`);
+  #  - a guard that checks `x.type` against a FIXED list and returns or throws when it fails:
+  #    `if (!SAFE.has(x.type)) return null;` (or `.includes`, braced, with one call before the exit,
+  #    or `throw`), where SAFE is a literal Set or array declared const in scope or written inline,
+  #    and `switch (x.type) { ... default: return/throw }`. A guard that only logs, whose exit is
+  #    itself conditional, that is ANDed with another condition, or whose list is built at runtime
+  #    leaves the value live — those are the adversarial positives in
+  #    prop-spread-allowlist-input-type-guard-not-exiting.tsx. A guard inside a `try` is not read at
+  #    all (the x-throw-guard argument: a catch can swallow the exit), which costs precision only.
+  #  - THE EXIT MUST NOT BE THE SINK. A by-side-effect sanitizer focused on $X clears every $X in
+  #    the guard it matched, including one in the guard's own exit, so `if (!SAFE.has(x.type))
+  #    return <input {...x} />;` and the polymorphic-field `switch (x.type) { case "checkbox": ...;
+  #    default: return <input {...x} />; }` were cleared exactly where `type` is unconstrained.
+  #    MEASURED 2026-10-23 (semgrep 1.164.0): both silent with the guard sanitizers as round 2 left
+  #    them, both reported once the pattern-nots below exclude an `if` exit or a switch `default`
+  #    that returns `<input {...$X}>` anywhere in its expression. The same holds for the one call an
+  #    `if` guard may make before it exits: `{ setEl(<input {...x} />); return null; }` renders the
+  #    unchecked value, so a call whose arguments hold that input disqualifies the guard (MEASURED
+  #    2026-10-23, the round-3 verifier's k01:90 and m02:46 were silent before it). A case-labelled
+  #    clause that renders the input is NOT excluded: its type is the label, a fixed value.
+  #  - THE LIST MUST STAY FIXED. A named list counts only if no push/unshift/splice/fill/copyWithin/
+  #    add call, index assignment or Object.assign onto it appears anywhere after its declaration,
+  #    in any function (Semgrep's deep statement matching reaches a module-level list mutated from
+  #    another function). Order is not read, so a mutation AFTER the guard also disqualifies it,
+  #    which costs precision only. Each mutation is also matched through optional chaining
+  #    (`L?.add(v)`): Semgrep does not match `$SET.add(...)` against `L?.add(v)` (MEASURED
+  #    2026-10-23, the round-3 verifier's k04:22 was silent). A list mutated through an alias or by
+  #    code it is passed to is not followed; the message says so. The same holds through a
+  #    non-null assertion (`L!.add(v)`, `L![i] = v`, `Object.assign(L!, ...)`, `L!?.add(v)`):
+  #    Semgrep does not match the bare-name pattern against it (MEASURED 2026-10-23, the round-4
+  #    verifier's n01:17,23,29,35 and g02:27 were silent). Semgrep is single-file, so a list this
+  #    file exports and another module mutates is not seen either (GitLab #1550).
+  #  - A switch is a fixed list only over string or number literal case labels: a label read off
+  #    the request (`case search.get("t"):`) is a pattern-not on the switch sanitizer (MEASURED
+  #    2026-10-23, the round-4 verifier's k02:23 was silent).
+  #  - NOT REACHED AT ALL: a sink anywhere in a switch whose `default:` is not its LAST clause,
+  #    whether the sink's clause comes before the default, is the default, or follows it. MEASURED
+  #    2026-10-23 (semgrep 1.164.0): `switch (t) { default: warn(); case "text": return <input
+  #    {...x} />; }` is silent from BOTH prop-spread rules with every sanitizer removed, and so are
+  #    a sink in a default followed by a case and a sink in a case before such a default, on a
+  #    switch over a key that is not `type` (so no guard is involved). A sink in a default that is
+  #    the last clause fires, and so does one in a switch with no default, so it is the engine's
+  #    switch dataflow, not a guard (#1549).
+  # Semgrep treats JSX attribute lists and object-literal fields as UNORDERED (MEASURED 2026-10-22,
+  # semgrep 1.164.0: the pattern-only form of each override silenced the vulnerable ordering too), so
+  # the two override exclusions are regexes over the element or literal text — the one place order
+  # is visible. Both TOKENISE rather than scan: strings and balanced `{...}` are consumed whole, so
+  # ` type =` inside an attribute string or a handler body, and ` type:` inside a string value, no
+  # longer clear the finding (MEASURED 2026-10-23, both were silent under the earlier scan-to-`>`
+  # form). They fail toward REPORTING: a literal holding a nested object or function body, or a
+  # string attribute spanning lines, does not match and the finding stays.
+  #
+  # THE SPREAD PROPAGATOR. Semgrep drops taint from an object literal whose LAST member is a spread
+  # of an untainted object: `{ ...safe, ...DEFAULTS }` reached the sink clean, MEASURED 2026-10-23,
+  # and so did `{ ...raw, ...DEFAULTS }` under the first rule. Both rules carry the propagator so
+  # their RAW populations stay the same shape. A later spread of a constant that itself sets `type`
+  # (`{ ...safe, ...FIXED }`, `<input {...safe} {...FIXED} />`) is therefore REPORTED, and the
+  # message says so and names the attribute form that clears it.
+  #
+  # CWE-915, not the first rule's CWE-79: nothing here reaches dangerouslySetInnerHTML (the list is
+  # sound against that), and the consequence is the caller steering the element's own attributes —
+  # `type="image"` unlocking `src`/`formAction` — which is a mass assignment, not script execution.
+  #
+  # SCOPE OF THIS CHECK, stated in the message so it travels with the finding: the allow-list is read
+  # only where it is spelled out in the SAME file with the literal "type" among its members, a list
+  # imported, built at runtime or spread from another list is not read, a custom component that
+  # renders an <input> is not followed, and only the constraint shapes above clear the finding.
+  #
+  # Calibration controls live in targets/calibration/src/owasp-react/prop-spread-allowlist-input-*.tsx
+  # and prop-spread-input-*.tsx; src/cli/quick-scan.test.ts counts them per file.
+  - id: harvey-jsx-prop-allowlist-admits-type
+    languages: [javascript, typescript]
+    mode: taint
+    severity: WARNING
+    metadata:
+      cwe: ["CWE-915: Improperly Controlled Modification of Dynamically-Determined Object Attributes"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+    # Never break a line inside a rule id or other hyphenated token below: a folded scalar turns the
+    # break into a space, and `harvey-jsx-prop-spread-` + `injection` reached the client as two words.
+    message: >
+      An attacker-controlled object is filtered through an allow-list that names "type" and then
+      spread onto a native <input>: a mass assignment of the caller's props onto the element, so the
+      caller still chooses the input's type. A type="image" input accepts src and formAction, so
+      this widens what the caller can make the element do even though the allow-list is otherwise
+      sound. Drop "type" from the allow-list, or constrain it in a form this check recognises:
+      write type="..." as an attribute AFTER the spread, delete or assign x.type, put a type: key
+      after the spread in an object literal, or return or throw early when the value is not in a
+      fixed list (if (!SAFE_TYPES.has(x.type)) return null; where SAFE_TYPES is a Set or array of
+      string literals that nothing adds to, or a switch on x.type whose default returns or throws).
+      A check whose own exit renders the value into an <input> (the switch default of a
+      polymorphic field, an if whose failing branch returns the input, or one that passes the input
+      to a call before it exits) is not a constraint, and neither is a list that is pushed to,
+      added to, spliced, filled, index-assigned or Object.assign-ed anywhere after its
+      declaration, directly, through optional chaining or through a non-null assertion (LIST!.add(x)).
+      Nor is a switch on x.type whose case label is anything other than a string or number literal
+      (case search.get("t"):), since the caller then chooses the value the switch admits.
+      SCOPE OF THIS CHECK (GitLab #1517), so its silence elsewhere is not read as a clean bill of
+      health: the allow-list is recognised only when it is spelled out in the same file with the
+      string "type" among its literal members, in the same three spellings
+      harvey-jsx-prop-spread-injection recognises (a .has/.includes filter over Object.entries,
+      pick(), or a for-of copy over a named list). An allow-list imported from another module,
+      built at runtime, or containing "type" only through a spread of another list is not read, so
+      a spread it clears can still reach an input unreported. The constraints above are matched by
+      their shape and do not check that what they leave is itself safe: an override to "image", or
+      a guard list or switch case that admits it, also clears the finding. Constraints in any other
+      shape stay reported: a constant object spread after the caller's (such as {...FIXED} where
+      FIXED sets type), a guard that is combined with another condition, written as an equality
+      chain, or placed inside a try block, and an object literal that also holds a nested object
+      or function body. A guard's exit that renders the value through a helper function or a
+      custom component, rather than a native <input> in the returned expression or in the call
+      before the exit, still counts as an exit, and a list mutated through another name or by code
+      it is passed to is not seen as mutated. That includes another module: Semgrep reads one file
+      at a time, so a guard list that this file exports and a file that imports it mutates
+      (LIST.add("image") there) is still read as fixed here. An <input> rendered anywhere inside a switch whose
+      default clause is not its last clause is not reached by this check at all. Only a native
+      lowercase <input> is a sink; a custom component that renders an input is not followed.
+      Where one <input> spreads both this allow-listed object and the unfiltered one,
+      harvey-jsx-prop-spread-injection reports the unfiltered spread as well; the two are merged
+      into that finding only when the spreads are written back to back, so with another attribute
+      between them the element carries both findings.
+    pattern-sources:
+      - label: RAW
+        pattern-either:
+          - *dom_source
+          - *request_source
+      - label: TYPE_ALLOWLISTED
+        requires: RAW
+        pattern-either:
+          # The named-list spellings: the list is a const in the same file, anywhere the filter can
+          # see it (module scope or the enclosing function), whose literal members include "type".
+          - patterns:
+              - pattern-either:
+                  - pattern: Object.fromEntries(Object.entries($O).filter((...) => $ALLOW.has(...)))
+                  - pattern: Object.fromEntries(Object.entries($O).filter((...) => $ALLOW.includes(...)))
+              - pattern-either:
+                  - pattern-inside: |
+                      const $ALLOW = new Set([..., "type", ...]);
+                      ...
+                  - pattern-inside: |
+                      const $ALLOW = [..., "type", ...];
+                      ...
+          # The same list written inline in the predicate, and the pick() spellings.
+          - pattern: Object.fromEntries(Object.entries($O).filter((...) => new Set([..., "type", ...]).has(...)))
+          - pattern: Object.fromEntries(Object.entries($O).filter((...) => [..., "type", ...].includes(...)))
+          - pattern: pick($O, [..., "type", ...])
+          - pattern: pick($O, ..., "type", ...)
+          # The loop-copy spelling: `for (const k of ALLOWED) if (k in raw) safe[k] = raw[k]`.
+          - patterns:
+              - pattern: $RAW[$K]
+              - pattern-inside: for (const $K of $ALLOW) ...
+              - pattern-either:
+                  - pattern-inside: |
+                      const $ALLOW = new Set([..., "type", ...]);
+                      ...
+                  - pattern-inside: |
+                      const $ALLOW = [..., "type", ...];
+                      ...
+    pattern-propagators:
+      - patterns:
+          - pattern: "{..., ...$FROM, ...}"
+          - pattern: $TO
+        from: $FROM
+        to: $TO
+    pattern-sanitizers:
+      - by-side-effect: true
+        patterns:
+          - pattern: delete $X.type
+          - focus-metavariable: $X
+      - by-side-effect: true
+        patterns:
+          - pattern: $X.type = $V
+          - focus-metavariable: $X
+      # The fixed-list guard, list declared const in scope. `$LIST` must be a literal array of string
+      # literals (optionally `as const`): a list read off the request admits whatever it carries.
+      # The pattern-nots drop a guard whose exit is the sink, and the pattern-not-insides a list
+      # mutated after its declaration (the header's WHAT COUNTS AS CONSTRAINED says why).
+      - by-side-effect: true
+        patterns:
+          - pattern-not-inside: |
+              try { ... }
+          - pattern-not-inside: |
+              try { ... } finally { ... }
+          - pattern-either: &type_guard_if_forms
+              - pattern: if (!$SET.$IN(<... $X.type ...>)) return ...;
+              - pattern: if (!$SET.$IN(<... $X.type ...>)) { return ...; }
+              - pattern: if (!$SET.$IN(<... $X.type ...>)) { $LOG(...); return ...; }
+              - pattern: if (!$SET.$IN(<... $X.type ...>)) throw $E;
+              - pattern: if (!$SET.$IN(<... $X.type ...>)) { throw $E; }
+              - pattern: if (!$SET.$IN(<... $X.type ...>)) { $LOG(...); throw $E; }
+          - pattern-not: if ($C) return <... <input {...$X} /> ...>;
+          - pattern-not: if ($C) return <... <input {...$X}>...</input> ...>;
+          - pattern-not: if ($C) { ... return <... <input {...$X} /> ...>; }
+          - pattern-not: if ($C) { ... return <... <input {...$X}>...</input> ...>; }
+          - pattern-not: if ($C) { $LOG(..., <... <input {...$X} /> ...>, ...); ... }
+          - pattern-not: if ($C) { $LOG(..., <... <input {...$X}>...</input> ...>, ...); ... }
+          - metavariable-regex:
+              metavariable: $IN
+              regex: ^(?:has|includes)$
+          - pattern-either:
+              - pattern-inside: |
+                  const $SET = new Set($LIST);
+                  ...
+              - pattern-inside: |
+                  const $SET = $LIST;
+                  ...
+          - metavariable-regex:
+              metavariable: $LIST
+              regex: ^\[\s*(?:(?:"[^"\\\n]*"|'[^'\\\n]*')\s*,?\s*)*\](?:\s+as\s+const)?$
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET.push(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET.unshift(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET.splice(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET.fill(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET.copyWithin(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET.add(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET[$I] = $V;
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              Object.assign($SET, ...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET?.push(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET?.unshift(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET?.splice(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET?.fill(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET?.copyWithin(...);
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET?.add(...);
+              ...
+          # The same mutations through a TypeScript non-null assertion (`LIST!.push(t)`,
+          # `LIST!?.add(t)`, `LIST![2] = t`, `Object.assign(LIST!, ...)`), which Semgrep does not
+          # read as the bare name. A parenthesised `(LIST!).add(t)` is the same node as `LIST!.add(t)`.
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        const $SET = $D;
+                        ...
+                        $SET!.$M(...);
+                        ...
+                    - pattern: |
+                        const $SET = $D;
+                        ...
+                        $SET!?.$M(...);
+                        ...
+                - metavariable-regex:
+                    metavariable: $M
+                    regex: ^(?:push|unshift|splice|fill|copyWithin|add)$
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              $SET![$I] = $V;
+              ...
+          - pattern-not-inside: |
+              const $SET = $D;
+              ...
+              Object.assign($SET!, ...);
+              ...
+          - focus-metavariable: $X
+      # The same guard with the list written inline: `if (!["text", "email"].includes(x.type))`.
+      - by-side-effect: true
+        patterns:
+          - pattern-not-inside: |
+              try { ... }
+          - pattern-not-inside: |
+              try { ... } finally { ... }
+          - pattern-either: *type_guard_if_forms
+          - pattern-not: if ($C) return <... <input {...$X} /> ...>;
+          - pattern-not: if ($C) return <... <input {...$X}>...</input> ...>;
+          - pattern-not: if ($C) { ... return <... <input {...$X} /> ...>; }
+          - pattern-not: if ($C) { ... return <... <input {...$X}>...</input> ...>; }
+          - pattern-not: if ($C) { $LOG(..., <... <input {...$X} /> ...>, ...); ... }
+          - pattern-not: if ($C) { $LOG(..., <... <input {...$X}>...</input> ...>, ...); ... }
+          - metavariable-regex:
+              metavariable: $IN
+              regex: ^(?:has|includes)$
+          - metavariable-regex:
+              metavariable: $SET
+              regex: ^(?:new\s+Set\(\s*)?\[\s*(?:(?:"[^"\\\n]*"|'[^'\\\n]*')\s*,?\s*)*\]\s*\)?$
+          - focus-metavariable: $X
+      # The switch whose default exits, unless that exit returns the value spread onto an <input>.
+      # `default: ... return` reads only a TOP-LEVEL exit in the default clause: MEASURED
+      # 2026-10-23, `default: if (c) return null;` does not match it.
+      - by-side-effect: true
+        patterns:
+          - pattern-not-inside: |
+              try { ... }
+          - pattern-not-inside: |
+              try { ... } finally { ... }
+          - pattern-either:
+              - pattern: |
+                  switch (<... $X.type ...>) {
+                    default:
+                      return ...;
+                  }
+              - pattern: |
+                  switch (<... $X.type ...>) {
+                    default:
+                      ...
+                      return ...;
+                  }
+              - pattern: |
+                  switch (<... $X.type ...>) {
+                    default:
+                      throw $E;
+                  }
+              - pattern: |
+                  switch (<... $X.type ...>) {
+                    default:
+                      ...
+                      throw $E;
+                  }
+          - pattern-not: |
+              switch ($E) {
+                default:
+                  return <... <input {...$X} /> ...>;
+              }
+          - pattern-not: |
+              switch ($E) {
+                default:
+                  ...
+                  return <... <input {...$X} /> ...>;
+              }
+          - pattern-not: |
+              switch ($E) {
+                default:
+                  return <... <input {...$X}>...</input> ...>;
+              }
+          - pattern-not: |
+              switch ($E) {
+                default:
+                  ...
+                  return <... <input {...$X}>...</input> ...>;
+              }
+          # A case label that is not a string or number literal (`case search.get("t"):`) lets the
+          # caller choose the value the switch admits, so such a switch is not a fixed list.
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    switch ($E) {
+                      case $L:
+                        ...
+                    }
+                - metavariable-regex:
+                    metavariable: $L
+                    regex: ^(?!(?:"[^"\\\n]*"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)$)
+          - focus-metavariable: $X
+      # `{ ...safe, type: v }`: the later key wins. Strings are consumed whole so a ` type:` inside
+      # one is not read as a key, and the key must follow a comma, i.e. come after the spread.
+      - pattern-regex: >-
+          \{(?:[^{}"'`]|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`)*?\.\.\.(?:[^{}"'`]|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`)*?,\s*(?:type|"type"|'type')\s*:(?:[^{}"'`]|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`)*+\}
+    pattern-sinks:
+      - requires: TYPE_ALLOWLISTED
+        patterns:
+          - pattern-either:
+              - pattern: <input {...$X} />
+              - pattern: <input {...$X}>...</input>
+          # A `type` attribute AFTER the spread overwrites it; one before does not. The DEFINE block
+          # names a balanced `{...}` (br) and one JSX attribute (attr), so the walk from the spread
+          # to `type=` steps over whole attributes and never lands inside a string or a handler.
+          - pattern-not-regex: >-
+              (?(DEFINE)(?<br>\{(?:[^{}"'`]++|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`|(?&br))*+\})(?<attr>[A-Za-z_][\w:.-]*+(?:\s*=\s*(?:"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`|(?&br)))?|(?&br)))<input\b(?:\s*(?&attr))*?\s*\{\s*\.\.\.(?:[^{}"'`]++|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`|(?&br))*+\}(?:\s*(?&attr))*?\s+type\s*=\s*(?:"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`|(?&br))(?:\s*(?&attr))*+\s*/?>
           - focus-metavariable: $X
