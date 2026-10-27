@@ -17,6 +17,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
 import { MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
 import { renderReport } from "../report-template/render.mjs";
+import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "./lighthouse.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -1822,6 +1823,25 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect(findings.some((f) => (f as { id?: string }).id === "M7L-01")).toBe(true);
       expect(m7?.reason).not.toMatch(/Core Web Vitals were not measured/);
       expect(m7?.reason).toMatch(/Core Web Vitals WERE measured/);
+    });
+
+    // #274: lighthouse-scan records a pass even when it could not run (only the M7L-00 disclosure).
+    // Narrating that as "WERE measured" put a false clean into the rendered client report.
+    it("M7 does NOT claim CWV were measured when the recorded Lighthouse pass is only the M7L-00 unavailable disclosure (#274)", async () => {
+      const unavailable = withPass("M7", { pass: "lighthouse", findings: [lighthouseUnavailableFinding("spawn /nonexistent/chrome ENOENT")] });
+      const { recorded, findings } = await runAudit(AUDIT_RUNNERS, unavailable);
+      const m7 = recorded.find((r) => r.module === "M7");
+      expect(findings.some((f) => (f as { id?: string }).id === "M7L-00")).toBe(true);
+      expect(m7?.reason).not.toMatch(/Core Web Vitals WERE measured/);
+      expect(m7?.reason).toMatch(/Core Web Vitals were NOT measured/);
+      expect(m7?.reason).not.toMatch(/Lighthouse\/CWV tier not run/);
+    });
+
+    it("M7 still claims CWV measured when a measured run's findings sit beside the scope disclosure (#274)", async () => {
+      const measured = withPass("M7", { pass: "lighthouse", findings: [{ id: "M7L-01", taxonomy: "M7 — LCP over Core Web Vitals \"Good\" threshold" }, lighthouseScopeDisclosureFinding()] });
+      const m7 = (await runAudit(AUDIT_RUNNERS, measured)).recorded.find((r) => r.module === "M7");
+      expect(m7?.reason).toMatch(/Core Web Vitals WERE measured/);
+      expect(m7?.reason).not.toMatch(/Core Web Vitals were NOT measured/);
     });
 
     // The status must NOT become `ran`: a Lighthouse pass is one of M7's three tiers.

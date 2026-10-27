@@ -229,7 +229,9 @@
         "src/cli/lighthouse-scan.ts",
         "src/cli/lighthouse-scan.test.ts",
         "src/lighthouse.ts",
+        "src/lighthouse-provenance.ts",
         "src/lighthouse.test.ts",
+        "src/lighthouse-provenance.test.ts",
         "src/lighthouse-chrome-candidates.ts",
         "src/lighthouse-chrome-candidates.test.ts"
       ]
@@ -331,6 +333,7 @@
         "src/readiness-process-containment.ts",
         "src/vitals-history.ts",
         "src/lighthouse.ts",
+        "src/lighthouse-provenance.ts",
         "src/local-verify.ts",
         "src/migration-sql-parse.ts",
         "src/mutation-scan.ts",
@@ -423,6 +426,7 @@
         "src/readiness-process-containment.ts",
         "src/vitals-history.ts",
         "src/lighthouse.ts",
+        "src/lighthouse-provenance.ts",
         "src/local-verify.ts",
         "src/migration-sql-parse.ts",
         "src/mutation-scan.ts",

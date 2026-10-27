@@ -6,6 +6,8 @@
 //
 //   pnpm lighthouse-scan <target-dir> [--route /path]... [--port 3000] [--out findings.lh.json]
 //   pnpm lighthouse-scan --url http://localhost:3000 --route / --route /dashboard --out …
+//   --lhr-dir <dir> keeps each route's RAW Lighthouse result plus lighthouse-run.json (target git
+//   remote/commit/package, sha256 of every LHR) so a measurement stays re-readable (#274).
 //
 // Browser resolution (#387, #488, #556, #818), in order:
 //   1. LIGHTHOUSE_CHROME_PATH — an explicit override, always wins.
@@ -51,7 +53,8 @@
 import "./sync-stdio.js";
 import { spawn, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { existsSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { Browser, detectBrowserPlatform, install as installBrowser, resolveBuildId } from "@puppeteer/browsers";
@@ -60,10 +63,11 @@ import runLighthouse from "lighthouse";
 import type { Finding } from "../findings.js";
 import { lighthouseRunErrorReason, lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding, parseLighthouseFindings, serveCommand, type LighthousePageResult, type LighthouseResult } from "../lighthouse.js";
 import { tryChromeCandidates, type ChromeCandidate } from "../lighthouse-chrome-candidates.js";
+import { buildLhrProvenance, lhrFileName, redactUrl, type SavedLhr } from "../lighthouse-provenance.js";
 import { detectTargetFramework } from "../scan/framework-detect.js";
 
 // Value-flags consume the next token; --route repeats. Anything left over is the target dir.
-const VALUE_FLAGS = new Set(["--url", "--out", "--port", "--route"]);
+const VALUE_FLAGS = new Set(["--url", "--out", "--port", "--route", "--lhr-dir"]);
 const rawArgs = process.argv.slice(2);
 const flags: Record<string, string> = {};
 const routes: string[] = [];
@@ -82,6 +86,12 @@ for (let i = 0; i < rawArgs.length; i++) {
 const baseUrl = flags["--url"];
 const targetArg = positionals[0];
 const outPath = flags["--out"];
+const lhrDir = flags["--lhr-dir"];
+// The manifest redacts a credentialed --url, but the raw LHRs carry requestedUrl/finalUrl and every
+// resource URL verbatim — so say so rather than let the directory read as safe to share.
+if (lhrDir && baseUrl && (/^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(baseUrl) || /[?#]/.test(baseUrl))) {
+  console.error("warning: --url carries credentials (userinfo, query or fragment). lighthouse-run.json redacts them, but the raw LHR files in --lhr-dir keep the URL verbatim — do not share that directory.");
+}
 const port = flags["--port"] ? Number(flags["--port"]) : 3000;
 if (routes.length === 0) routes.push("/");
 
@@ -307,17 +317,51 @@ async function resolveTarget(): Promise<{ base: string; cleanup: () => void }> {
   return { base, cleanup };
 }
 
+const savedLhrs: SavedLhr[] = [];
+
 async function auditRoute(base: string, route: string, chromePort: number): Promise<LighthousePageResult> {
   const url = `${base}${route.startsWith("/") ? route : `/${route}`}`;
-  console.error(`lighthouse: auditing ${url} …`);
+  console.error(`lighthouse: auditing ${redactUrl(url)} …`);
   const runnerResult = await runLighthouse(url, { port: chromePort, output: "json", logLevel: "error", onlyCategories: ["performance"] });
-  if (!runnerResult) throw new Error(`Lighthouse returned no result for ${url}`);
+  if (!runnerResult) throw new Error(`Lighthouse returned no result for ${redactUrl(url)}`);
   const lhr = runnerResult.lhr as unknown as LighthouseResult;
+  // Persist the RAW LHR before the error check: a NO_FCP run's LHR is exactly the evidence a
+  // reader needs to tell "unmeasured" from "clean" (#274).
+  if (lhrDir) {
+    // Saving evidence must never cost the measurement or its disclosure: an unwritable --lhr-dir is
+    // logged, and the run carries on.
+    try {
+      mkdirSync(lhrDir, { recursive: true });
+      const body = `${JSON.stringify(runnerResult.lhr, null, 2)}\n`;
+      // A route can be audited more than once per run (a browser candidate that NO_FCPs is retried on
+      // the next one, #841) — the attempt index keeps the failed attempt's LHR instead of overwriting it.
+      const attempt = savedLhrs.filter((s) => s.route === route).length + 1;
+      const file = lhrFileName(route, attempt);
+      writeFileSync(join(lhrDir, file), body);
+      savedLhrs.push({ route, attempt, file, sha256: createHash("sha256").update(body).digest("hex"), runtimeError: lhr.runtimeError?.code, lighthouseVersion: lhr.lighthouseVersion, hostUserAgent: lhr.environment?.hostUserAgent });
+    } catch (err) {
+      console.error(`--lhr-dir: could not save the raw LHR for ${route}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   // A run that errored (e.g. NO_FCP) or produced no score measured nothing; parseLighthouseFindings
   // would read its absent metrics as a clean pass. Surface it so the caller records the disclosure.
   const errReason = lighthouseRunErrorReason(lhr);
-  if (errReason) throw new Error(`Lighthouse could not measure ${url}: ${errReason}`);
+  if (errReason) throw new Error(`Lighthouse could not measure ${redactUrl(url)}: ${errReason}`);
   return { route, result: lhr };
+}
+
+function writeRunManifest(base: string, failure?: string): void {
+  if (!lhrDir) return;
+  try {
+    mkdirSync(lhrDir, { recursive: true });
+    const provenance = buildLhrProvenance({ targetDir: targetArg ? resolve(targetArg) : undefined, baseUrl: base, lhrs: savedLhrs, recordedAt: new Date().toISOString(), failure });
+    writeFileSync(join(lhrDir, "lighthouse-run.json"), `${JSON.stringify(provenance, null, 2)}\n`);
+    console.error(`saved ${savedLhrs.length} raw LHR(s) + lighthouse-run.json to ${lhrDir}`);
+  } catch (err) {
+    // Never let a manifest I/O failure replace the finding the run owes: this is called from the
+    // catch that emits the M7L-00 disclosure.
+    console.error(`--lhr-dir: could not write lighthouse-run.json: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 async function main(): Promise<void> {
@@ -335,6 +379,7 @@ async function main(): Promise<void> {
       // #1074: onlyCategories: ["performance"] below means a11y/best-practices/SEO never ran —
       // appended unconditionally whenever this tier actually produced a result, so the gap is
       // disclosed rather than silent.
+      writeRunManifest(target.base);
       const findings = [...parseLighthouseFindings(pages), lighthouseScopeDisclosureFinding()];
       console.error(`M7 Lighthouse: ${pages.length} page(s) audited -> ${findings.length} finding(s)`);
       emit(findings);
@@ -344,6 +389,9 @@ async function main(): Promise<void> {
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.error(`Lighthouse tier could not run — recording a coverage disclosure: ${reason}`);
+    // The unhappy path is the evidence that matters most: keep whatever LHRs the failed attempts
+    // produced (a NO_FCP candidate's LHR) and say why the run ended, instead of leaving no trace.
+    writeRunManifest(baseUrl?.replace(/\/$/, "") ?? `http://localhost:${port}`, reason);
     emit([lighthouseUnavailableFinding(reason)]);
   } finally {
     cleanup();

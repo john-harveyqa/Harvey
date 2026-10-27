@@ -215,6 +215,13 @@ describe("lighthouseScopeDisclosureFinding (#1074 point 4 — onlyCategories: [\
 });
 
 describe("lighthouseUnavailableFinding", () => {
+  // The reason reaches the client report; a credentialed --url embedded in it must not.
+  it("redacts a credentialed --url embedded in the reason (userinfo, query token, fragment)", () => {
+    const f = lighthouseUnavailableFinding("Lighthouse could not measure http://u:TOKSECRET@localhost:3000/p?x-vercel-protection-bypass=TOKSECRET#TOKSECRET: NO_FCP");
+    expect(f.evidence).not.toContain("SECRET");
+    expect(f.evidence).toContain("could not measure http://localhost:3000/p: NO_FCP");
+  });
+
   it("records the reason as a fail-loud disclosure finding, not a silent skip", () => {
     const f = lighthouseUnavailableFinding("next build failed: exit 1");
     expect(f.taxonomy).toBe("M7 — Core Web Vitals not measured");
