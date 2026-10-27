@@ -690,12 +690,28 @@ describe("scoreMutationBaseline (#300)", () => {
     expect(row.detail).toContain("DRIFT");
   });
 
-  it("FAILS on a kill-for-survivor swap that leaves the percentage identical", () => {
-    // Why the scorer compares killed/valid and not just the rounded score: 7/35 and 7/35 at a
-    // different mutant population is still 20%, but the suite is measuring different code. A
-    // percentage-only check would call this green.
+  it("FAILS when killed and valid both change at an identical percentage (7/35 vs 4/20 are both 20%)", () => {
+    // Why the scorer compares killed/valid and not just the rounded score: the percentage is the
+    // same but the suite is measuring a different mutant population (denominator-only drift is the next test). A percentage-only check would
+    // call this green. This is NOT a swap of which mutant survives (counts change here).
     expect(scoreMutationBaseline("boxyhq", baseline(), { mutationScore: 20, killed: 4, valid: 20 }))
       .toMatchObject({ pass: false });
+    expect(scoreMutationBaseline("boxyhq", baseline(), { mutationScore: 20, killed: 14, valid: 70 }))
+      .toMatchObject({ pass: false });
+  });
+
+  it("FAILS when the killed count changes with the denominator held fixed", () => {
+    expect(scoreMutationBaseline("boxyhq", baseline(), { mutationScore: 20, killed: 8, valid: 35 }))
+      .toMatchObject({ pass: false, drift: 1 });
+  });
+
+  it("is aggregate-only: identical score/killed/valid passes, so a survivor-identity exchange is UNMEASURED (#1271)", () => {
+    // Documents the contract's limit rather than hiding it. The report and baseline carry no mutant
+    // identity, so exchanging which mutant survives at the same counts is not representable and
+    // necessarily passes. If identity preservation is ever wanted it needs a schema change; this
+    // test then flips by design.
+    expect(scoreMutationBaseline("boxyhq", baseline(), { mutationScore: 20, killed: 7, valid: 35 }))
+      .toMatchObject({ pass: true, drift: 0 });
   });
 
   it("FAILS when the mutant population grows but nothing new is killed", () => {
