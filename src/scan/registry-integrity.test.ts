@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { inventoryOsvInputs } from "./dependencies.js";
-import { lockfileArtifactSources } from "./lockfile-artifact-source.js";
+import { lockfileArtifactSources, registryArtifactProvenance } from "./lockfile-artifact-source.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import {
   CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT,
@@ -73,6 +73,57 @@ describe("liveRegistryIntegritySource", () => {
     const answers = await Promise.all(Array.from({ length: 30 }, (_, i) => source.publishedIntegrity(`p${i}`, "1.0.0")));
     expect(answers).toEqual(Array.from({ length: 30 }, (_, i) => `sha512-${i}`));
     expect(fetch.peak()).toBe(8);
+  });
+
+  // A registry that accepts the connection and never answers. Settles only when the request's own
+  // signal aborts, which is the one thing that can end it: a request sent with no signal hangs.
+  const hangingFetch = () => {
+    const urls: string[] = [];
+    const impl = ((input: string | URL | Request, init?: RequestInit) => {
+      urls.push(String(input));
+      return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+    }) as typeof fetch;
+    return { impl, urls };
+  };
+  // A guard that rejects with a distinguishable message, so a source that never gives up fails here
+  // in a second rather than at the test runner's own timeout.
+  const withinOneSecond = <T>(work: Promise<T>): Promise<T> =>
+    Promise.race([work, new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("the lookup was still waiting after 1s")), 1000))]);
+
+  it("sends every request with a timeout signal, so a registry that never answers cannot hold a lookup forever", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const impl = (async (_input: string | URL | Request, init?: RequestInit) => {
+      signals.push(init?.signal ?? undefined);
+      return new Response(JSON.stringify({ name: "acme", version: "1.0.0", dist: { integrity: "sha512-x" } }), { status: 200 });
+    }) as typeof fetch;
+    await liveRegistryIntegritySource(impl).publishedIntegrity("acme", "1.0.0");
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[0]!.aborted).toBe(false);
+
+    const hanging = hangingFetch();
+    await expect(withinOneSecond(liveRegistryIntegritySource(hanging.impl, { requestTimeoutMs: 20 }).publishedIntegrity("acme", "1.0.0"))).rejects.toMatchObject({ name: "TimeoutError" });
+  });
+
+  it("stops asking once the overall deadline has passed, and answers the lookups it refuses with a failure", async () => {
+    const hanging = hangingFetch();
+    const source = liveRegistryIntegritySource(hanging.impl, { requestTimeoutMs: 5_000, deadlineMs: 30 });
+    // The first lookup is cut off by the deadline, not by its own 5s request timeout.
+    await expect(withinOneSecond(source.publishedIntegrity("acme", "1.0.0"))).rejects.toMatchObject({ name: "TimeoutError" });
+    // Every later lookup is refused without a request.
+    await expect(source.publishedIntegrity("other", "2.0.0")).rejects.toThrow("registry lookup deadline had passed before other@2.0.0 was asked for");
+    expect(hanging.urls).toEqual(["https://registry.npmjs.org/acme/1.0.0"]);
+  });
+
+  it("a lookup that hit the deadline keeps its row at review: the entry's provenance is a gap, never a match", async () => {
+    const source = liveRegistryIntegritySource(hangingFetch().impl, { requestTimeoutMs: 5_000, deadlineMs: 20 });
+    const first = await withinOneSecond(registryArtifactProvenance([{ kind: "integrity", integrity: "sha512-x" }], "acme", "1.0.0", source));
+    const later = await registryArtifactProvenance([{ kind: "integrity", integrity: "sha512-x" }], "other", "2.0.0", source);
+    for (const provenance of [first, later]) {
+      expect(provenance).toHaveProperty("gap");
+      expect(provenance).not.toHaveProperty("basis");
+    }
+    expect((later as { gap: string }).gap).toContain("was not compared with the npm registry's published dist.integrity for other@2.0.0 because the lookup failed");
   });
 });
 

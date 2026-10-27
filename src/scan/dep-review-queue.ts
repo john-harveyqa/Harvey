@@ -112,7 +112,7 @@ function advisoryIds(f: Finding): string[] {
   return [f.id.replace(/^DEP-/, "")];
 }
 
-function instanceVersion(f: Finding): string {
+export function instanceVersion(f: Finding): string {
   const pkg = f.dependency!;
   const marker = `${pkg}@`;
   for (const text of [f.location, f.title, f.evidence]) {
@@ -125,7 +125,7 @@ function instanceVersion(f: Finding): string {
   return "unknown";
 }
 
-function instanceSource(f: Finding): string {
+export function instanceSource(f: Finding): string {
   const resolvedFrom = /\(resolved from ([^)]+)\)/.exec(f.evidence)?.[1];
   return resolvedFrom ?? f.location.replace(/ \([^)]*\)$/, "");
 }
