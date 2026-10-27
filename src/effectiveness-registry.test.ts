@@ -592,16 +592,17 @@ describe("effectiveness producer inventory (#1910)", () => {
     const inventory = freshInventory();
     expect(await validateEffectivenessInventory(inventory)).toEqual([]);
     // 77: GitLab #1373 added configuration:path-identity-coverage (M1-PATH-00); #1498/#1499 added the runtime interpreter version producer; #1503 added dependency-advisory:manifest-osv-advisories.
+    // 119 local Semgrep rules: GitLab #1517 added harvey-jsx-prop-allowlist-admits-type (xss.yml).
     expect(inventory.receipt).toMatchObject({
       mechanicalDefinitions: 77,
       localSemgrepFamilies: 10,
-      localSemgrepRuleIds: 118,
+      localSemgrepRuleIds: 119,
       registrySemgrepPacks: 6,
     });
     expect(inventory.receipt.mechanicalProducerIds).toHaveLength(77);
     expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:path-identity-coverage");
     expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
-    expect(inventory.receipt.localSemgrepRules).toHaveLength(118);
+    expect(inventory.receipt.localSemgrepRules).toHaveLength(119);
     expect(inventory.receipt.registrySemgrepPackIds).toEqual([
       "p/nextjs",
       "p/owasp-top-ten",

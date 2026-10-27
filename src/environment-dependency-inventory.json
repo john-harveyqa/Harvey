@@ -45,36 +45,36 @@
     "authoritativeDeclaredIdentities": 74,
     "authoritativeDynamic": 86,
     "authoritativeObservedIdentities": 272,
-    "authoritativeRecords": 1972,
-    "authoritativeUnresolved": 1636,
+    "authoritativeRecords": 1983,
+    "authoritativeUnresolved": 1647,
     "authoritativeVenues": 89,
-    "candidateVenues": 3007,
+    "candidateVenues": 3018,
     "classes": [
       {
         "accepted": 0,
         "authoritativeRecords": 143,
-        "candidateRows": 661,
+        "candidateRows": 666,
         "dependencyClass": "tool",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 12,
         "recorded": 40,
-        "rows": 804,
-        "unresolved": 748,
-        "whollyUnbound": 752
+        "rows": 809,
+        "unresolved": 753,
+        "whollyUnbound": 757
       },
       {
         "accepted": 0,
         "authoritativeRecords": 263,
-        "candidateRows": 1073,
+        "candidateRows": 1074,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1336,
-        "unresolved": 1330,
-        "whollyUnbound": 1331
+        "rows": 1337,
+        "unresolved": 1331,
+        "whollyUnbound": 1332
       },
       {
         "accepted": 0,
@@ -170,15 +170,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 195,
-        "candidateRows": 81,
+        "candidateRows": 82,
         "dependencyClass": "source-revision",
         "dynamic": 4,
         "emptyReason": null,
         "pinned": 186,
         "recorded": 9,
-        "rows": 276,
-        "unresolved": 81,
-        "whollyUnbound": 81
+        "rows": 277,
+        "unresolved": 82,
+        "whollyUnbound": 82
       },
       {
         "accepted": 0,
@@ -195,27 +195,27 @@
       },
       {
         "accepted": 0,
-        "authoritativeRecords": 1198,
-        "candidateRows": 3100,
+        "authoritativeRecords": 1209,
+        "candidateRows": 3111,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4298,
-        "unresolved": 4298,
-        "whollyUnbound": 4298
+        "rows": 4320,
+        "unresolved": 4320,
+        "whollyUnbound": 4320
       }
     ],
-    "environmentAssertions": 1187,
+    "environmentAssertions": 1198,
     "integrityAssertions": 21,
-    "noAssertions": 8204,
+    "noAssertions": 8222,
     "opaqueVenues": 4,
-    "residualRows": 3100,
-    "rows": 9422,
+    "residualRows": 3111,
+    "rows": 9451,
     "schemaAssertions": 10,
-    "venues": 3100,
-    "vocabularyCandidates": 4350
+    "venues": 3111,
+    "vocabularyCandidates": 4357
   },
   "reconciliations": [
     {
@@ -8750,7 +8750,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-DSIH-NAMED-PROPS",
-            "line": 537,
+            "line": 637,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-DSIH-NAMED-PROPS",
@@ -8762,7 +8762,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-JSON-STATE-SERIALIZED",
-            "line": 515,
+            "line": 615,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-JSON-STATE-SERIALIZED",
@@ -8774,7 +8774,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST",
-            "line": 406,
+            "line": 478,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-PROP-ALLOWLIST",
@@ -8785,8 +8785,56 @@
         },
         {
           "evidence": {
+            "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-NO-TYPE",
+            "line": 492,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-NO-TYPE",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-NO-TYPE:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-OWN-PROPS",
+            "line": 499,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-OWN-PROPS",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-OWN-PROPS:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARDED",
+            "line": 506,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARDED",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARDED:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-OVERRIDDEN",
+            "line": 485,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-OVERRIDDEN",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-OVERRIDDEN:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-PROP-BENIGN-OBJECT",
-            "line": 495,
+            "line": 595,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-PROP-BENIGN-OBJECT",
@@ -8798,7 +8846,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-PROP-LITERAL-PICK",
-            "line": 423,
+            "line": 523,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-PROP-LITERAL-PICK",
@@ -8810,7 +8858,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-PROP-LOOP-ALLOWLIST",
-            "line": 436,
+            "line": 536,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-PROP-LOOP-ALLOWLIST",
@@ -8822,7 +8870,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-PROP-SHAPED",
-            "line": 488,
+            "line": 588,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-PROP-SHAPED",
@@ -8834,7 +8882,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST",
-            "line": 523,
+            "line": 623,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST",
@@ -8846,7 +8894,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-SHAPED-BOUNDARY",
-            "line": 502,
+            "line": 602,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-SHAPED-BOUNDARY",
@@ -8858,7 +8906,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-SSR-DOMPURIFY-JSDOM",
-            "line": 530,
+            "line": 630,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-SSR-DOMPURIFY-JSDOM",
@@ -8870,7 +8918,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-OWASP-REACT-URL-SAFE-HREF",
-            "line": 545,
+            "line": 645,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-OWASP-REACT-URL-SAFE-HREF",
@@ -9662,7 +9710,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-RSC-PARAM-NON-PARAM-BINDING",
-            "line": 471,
+            "line": 571,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-RSC-PARAM-NON-PARAM-BINDING",
@@ -9674,7 +9722,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/N-RSC-PARAM-PLAIN-PARAMETER",
-            "line": 463,
+            "line": 563,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "N-RSC-PARAM-PLAIN-PARAMETER",
@@ -11114,7 +11162,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-CLIENT-HOOK-URL-PARAM",
-            "line": 478,
+            "line": 578,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-CLIENT-HOOK-URL-PARAM",
@@ -14126,7 +14174,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-JSON-STATE-JSX",
-            "line": 341,
+            "line": 343,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-JSON-STATE-JSX",
@@ -14138,7 +14186,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-JSON-STATE-TEMPLATE",
-            "line": 352,
+            "line": 354,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-JSON-STATE-TEMPLATE",
@@ -14150,7 +14198,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE",
-            "line": 392,
+            "line": 394,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE",
@@ -14161,8 +14209,56 @@
         },
         {
           "evidence": {
+            "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-BEFORE-SPREAD",
+            "line": 404,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-BEFORE-SPREAD",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-BEFORE-SPREAD:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARD-NOT-EXITING",
+            "line": 434,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARD-NOT-EXITING",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARD-NOT-EXITING:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-SPELLINGS",
+            "line": 414,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-SPELLINGS",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-SPELLINGS:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-TEXT-DECOYS",
+            "line": 444,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-TEXT-DECOYS",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-TEXT-DECOYS:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-PROP-LITERAL-RESPREAD",
-            "line": 413,
+            "line": 513,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-PROP-LITERAL-RESPREAD",
@@ -14174,7 +14270,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-PROP-LOOP-ATTACKER-ALLOWLIST",
-            "line": 453,
+            "line": 553,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-PROP-LOOP-ATTACKER-ALLOWLIST",
@@ -14186,7 +14282,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-PROP-LOOP-OWN-KEYS",
-            "line": 443,
+            "line": 543,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-PROP-LOOP-OWN-KEYS",
@@ -14198,7 +14294,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-PROP-OVERSHARE",
-            "line": 305,
+            "line": 307,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-PROP-OVERSHARE",
@@ -14210,7 +14306,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-PROP-OVERSHARE-SPREAD",
-            "line": 315,
+            "line": 317,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-PROP-OVERSHARE-SPREAD",
@@ -14222,7 +14318,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-PROP-SPREAD",
-            "line": 221,
+            "line": 223,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-PROP-SPREAD",
@@ -14233,8 +14329,44 @@
         },
         {
           "evidence": {
+            "anchor": "CORPUS/P-OWASP-REACT-PROP-SPREAD-INPUT",
+            "line": 424,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "P-OWASP-REACT-PROP-SPREAD-INPUT",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-SPREAD-INPUT:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "CORPUS/P-OWASP-REACT-PROP-SPREAD-INPUT-MERGED",
+            "line": 454,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "P-OWASP-REACT-PROP-SPREAD-INPUT-MERGED",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-SPREAD-INPUT-MERGED:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
+            "anchor": "CORPUS/P-OWASP-REACT-PROP-SPREAD-TRAILING-SPREAD",
+            "line": 464,
+            "path": "src/scan/calibration/owasp-react.entries.ts"
+          },
+          "key": "P-OWASP-REACT-PROP-SPREAD-TRAILING-SPREAD",
+          "reason": "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member.",
+          "rowIds": [
+            "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-SPREAD-TRAILING-SPREAD:unresolved:calibration-execution-environment"
+          ]
+        },
+        {
+          "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-RESOURCE-URL-ORIGIN",
-            "line": 362,
+            "line": 364,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-RESOURCE-URL-ORIGIN",
@@ -14246,7 +14378,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-ROUTER-STATE-SECRET",
-            "line": 372,
+            "line": 374,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-ROUTER-STATE-SECRET",
@@ -14258,7 +14390,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-RSC-BOUNDARY",
-            "line": 231,
+            "line": 233,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-RSC-BOUNDARY",
@@ -14270,7 +14402,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-RSC-SSRF",
-            "line": 251,
+            "line": 253,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-RSC-SSRF",
@@ -14282,7 +14414,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-RSC-SSRF-VARYING-HOST",
-            "line": 331,
+            "line": 333,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-RSC-SSRF-VARYING-HOST",
@@ -14294,7 +14426,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-SCOPE-CONTROL",
-            "line": 208,
+            "line": 210,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-SCOPE-CONTROL",
@@ -14306,7 +14438,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-SSR-SANITIZER",
-            "line": 241,
+            "line": 243,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-SSR-SANITIZER",
@@ -14318,7 +14450,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-URL-SECRET",
-            "line": 295,
+            "line": 297,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-URL-SECRET",
@@ -14330,7 +14462,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-OWASP-REACT-VITE-ENV-EXPOSURE",
-            "line": 382,
+            "line": 384,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-OWASP-REACT-VITE-ENV-EXPOSURE",
@@ -15098,7 +15230,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-RSC-ARROW-TYPED-BINDING",
-            "line": 261,
+            "line": 263,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-RSC-ARROW-TYPED-BINDING",
@@ -15110,7 +15242,7 @@
         {
           "evidence": {
             "anchor": "CORPUS/P-RSC-ARROW-UNTYPED-BINDING",
-            "line": 284,
+            "line": 286,
             "path": "src/scan/calibration/owasp-react.entries.ts"
           },
           "key": "P-RSC-ARROW-UNTYPED-BINDING",
@@ -16622,7 +16754,7 @@
             "path": "dry-run/artifact-family.json"
           },
           "key": "findings-report.json",
-          "reason": "Family target tree: fb741f0312746feb7556864983cefe96fa8579cb. The family does not retain one complete toolchain/environment identity for its historical production run.",
+          "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
           "rowIds": [
             "dry-run/findings-report.json#artifact-family-member:source-revision:family-source-and-content"
           ]
@@ -16634,7 +16766,7 @@
             "path": "dry-run/artifact-family.json"
           },
           "key": "findings.json",
-          "reason": "Family target tree: fb741f0312746feb7556864983cefe96fa8579cb. The family does not retain one complete toolchain/environment identity for its historical production run.",
+          "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
           "rowIds": [
             "dry-run/findings.json#artifact-family-member:source-revision:family-source-and-content"
           ]
@@ -16646,7 +16778,7 @@
             "path": "dry-run/artifact-family.json"
           },
           "key": "pii-data-map.json",
-          "reason": "Family target tree: fb741f0312746feb7556864983cefe96fa8579cb. The family does not retain one complete toolchain/environment identity for its historical production run.",
+          "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
           "rowIds": [
             "dry-run/pii-data-map.json#artifact-family-member:source-revision:family-source-and-content"
           ]
@@ -16670,7 +16802,7 @@
             "path": "dry-run/artifact-family.json"
           },
           "key": "scorecard.json",
-          "reason": "Family target tree: fb741f0312746feb7556864983cefe96fa8579cb. The family does not retain one complete toolchain/environment identity for its historical production run.",
+          "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
           "rowIds": [
             "dry-run/scorecard.json#artifact-family-member:source-revision:family-source-and-content"
           ]
@@ -55615,10 +55747,10 @@
         "src/cli/dry-run.ts",
         "#1909"
       ],
-      "observedIdentity": "ee52754dc039e65a3099db0912f0102ea3479c7b4a4bd1408f439b10365d4f49",
+      "observedIdentity": "846df4c8871b1d0d22dcc3462761ef9c2970b3b774583e851c04ca29f8f22d96",
       "owner": "src/dry-run-artifacts.ts generated family",
       "pinSource": null,
-      "reason": "Family target tree: fb741f0312746feb7556864983cefe96fa8579cb. The family does not retain one complete toolchain/environment identity for its historical production run.",
+      "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
       "resolution": "identified",
       "schemaOwner": null,
       "state": "recorded",
@@ -55640,7 +55772,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 53845,
+        "line": 54853,
         "path": "dry-run/findings-report.json"
       },
       "freshness": {
@@ -55825,7 +55957,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 46500,
+        "line": 47508,
         "path": "dry-run/findings-report.json"
       },
       "freshness": {
@@ -55899,7 +56031,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 69465,
+        "line": 70499,
         "path": "dry-run/findings-report.json"
       },
       "freshness": {
@@ -56042,10 +56174,10 @@
         "src/cli/dry-run.ts",
         "#1909"
       ],
-      "observedIdentity": "1f6f43719e4735980cfbccef522eb7859ea8b83ebdde067b57701a844b8ac315",
+      "observedIdentity": "cdf538908a09ed5d959375721a2f9482fccab7f44edb787b3882e1d07bc4de53",
       "owner": "src/dry-run-artifacts.ts generated family",
       "pinSource": null,
-      "reason": "Family target tree: fb741f0312746feb7556864983cefe96fa8579cb. The family does not retain one complete toolchain/environment identity for its historical production run.",
+      "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
       "resolution": "identified",
       "schemaOwner": null,
       "state": "recorded",
@@ -56067,7 +56199,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 53829,
+        "line": 54837,
         "path": "dry-run/findings.json"
       },
       "freshness": {
@@ -56252,7 +56384,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 46484,
+        "line": 47492,
         "path": "dry-run/findings.json"
       },
       "freshness": {
@@ -56435,7 +56567,7 @@
       "observedIdentity": "f6ebffce42126c05a99c0ad8b3b2029be171fb17ef29af9c12678a14857d39d9",
       "owner": "src/dry-run-artifacts.ts generated family",
       "pinSource": null,
-      "reason": "Family target tree: fb741f0312746feb7556864983cefe96fa8579cb. The family does not retain one complete toolchain/environment identity for its historical production run.",
+      "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
       "resolution": "identified",
       "schemaOwner": null,
       "state": "recorded",
@@ -56563,10 +56695,10 @@
         "src/cli/dry-run.ts",
         "#1909"
       ],
-      "observedIdentity": "aab846343089215801f01e53066a2a3a6b45f15a4ec038eff210cc59372f7dea",
+      "observedIdentity": "6c30163b2c81308cf62bb6787834c58ff06c6a5ca089645b4d98afb84a68cb57",
       "owner": "src/dry-run-artifacts.ts generated family",
       "pinSource": null,
-      "reason": "Family target tree: fb741f0312746feb7556864983cefe96fa8579cb. The family does not retain one complete toolchain/environment identity for its historical production run.",
+      "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
       "resolution": "identified",
       "schemaOwner": null,
       "state": "recorded",
@@ -70762,6 +70894,43 @@
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
       "id": "src/__fixtures__/effectiveness-delivery/inventory-digest.json#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/__fixtures__/effectiveness-delivery/inventory-digest.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 5,
+        "path": "src/__fixtures__/effectiveness-delivery/inventory-digest.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/__fixtures__/effectiveness-delivery/inventory-digest.json#content-hint:tool:unresolved-reference",
       "identitySource": null,
       "links": [],
       "observedIdentity": null,
@@ -277416,7 +277585,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-DSIH-NAMED-PROPS",
-        "line": 537,
+        "line": 637,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277470,7 +277639,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-JSON-STATE-SERIALIZED",
-        "line": 515,
+        "line": 615,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277523,8 +277692,224 @@
       "dependencyClass": "unresolved",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
+        "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-NO-TYPE",
+        "line": 492,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-22",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-NO-TYPE:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-OWN-PROPS",
+        "line": 499,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-23",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-OWN-PROPS:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARDED",
+        "line": 506,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-23",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARDED:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-OVERRIDDEN",
+        "line": 485,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-23",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-OVERRIDDEN:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-PROP-ALLOWLIST",
-        "line": 406,
+        "line": 478,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277578,7 +277963,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-PROP-BENIGN-OBJECT",
-        "line": 495,
+        "line": 595,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277632,7 +278017,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-PROP-LITERAL-PICK",
-        "line": 423,
+        "line": 523,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277686,7 +278071,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-PROP-LOOP-ALLOWLIST",
-        "line": 436,
+        "line": 536,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277740,7 +278125,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-PROP-SHAPED",
-        "line": 488,
+        "line": 588,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277794,7 +278179,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST",
-        "line": 523,
+        "line": 623,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277840,7 +278225,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-SHAPED-BOUNDARY",
-        "line": 502,
+        "line": 602,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277894,7 +278279,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-SSR-DOMPURIFY-JSDOM",
-        "line": 530,
+        "line": 630,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -277948,7 +278333,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-OWASP-REACT-URL-SAFE-HREF",
-        "line": 545,
+        "line": 645,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278002,7 +278387,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-RSC-PARAM-NON-PARAM-BINDING",
-        "line": 471,
+        "line": 571,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278056,7 +278441,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/N-RSC-PARAM-PLAIN-PARAMETER",
-        "line": 463,
+        "line": 563,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278110,7 +278495,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-CLIENT-HOOK-URL-PARAM",
-        "line": 478,
+        "line": 578,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278164,7 +278549,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-JSON-STATE-JSX",
-        "line": 341,
+        "line": 343,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278218,7 +278603,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-JSON-STATE-TEMPLATE",
-        "line": 352,
+        "line": 354,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278271,8 +278656,224 @@
       "dependencyClass": "unresolved",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
+        "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-BEFORE-SPREAD",
+        "line": 404,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-22",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-BEFORE-SPREAD:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARD-NOT-EXITING",
+        "line": 434,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-23",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARD-NOT-EXITING:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-SPELLINGS",
+        "line": 414,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-SPELLINGS:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-TEXT-DECOYS",
+        "line": 444,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-23",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-TEXT-DECOYS:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE",
-        "line": 392,
+        "line": 394,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278326,7 +278927,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-PROP-LITERAL-RESPREAD",
-        "line": 413,
+        "line": 513,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278380,7 +278981,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-PROP-LOOP-ATTACKER-ALLOWLIST",
-        "line": 453,
+        "line": 553,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278434,7 +279035,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-PROP-LOOP-OWN-KEYS",
-        "line": 443,
+        "line": 543,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278488,7 +279089,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-PROP-OVERSHARE-SPREAD",
-        "line": 315,
+        "line": 317,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278542,7 +279143,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-PROP-OVERSHARE",
-        "line": 305,
+        "line": 307,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278595,8 +279196,170 @@
       "dependencyClass": "unresolved",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
+        "anchor": "CORPUS/P-OWASP-REACT-PROP-SPREAD-INPUT-MERGED",
+        "line": 454,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-23",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-SPREAD-INPUT-MERGED:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "CORPUS/P-OWASP-REACT-PROP-SPREAD-INPUT",
+        "line": 424,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-22",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-SPREAD-INPUT:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "CORPUS/P-OWASP-REACT-PROP-SPREAD-TRAILING-SPREAD",
+        "line": 464,
+        "path": "src/scan/calibration/owasp-react.entries.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": "2026-10-23",
+        "requirement": "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes."
+      },
+      "id": "src/scan/calibration/owasp-react.entries.ts#CORPUS/P-OWASP-REACT-PROP-SPREAD-TRAILING-SPREAD:unresolved:calibration-execution-environment",
+      "identitySource": null,
+      "links": [
+        "targets/calibration",
+        "src/scan/calibration.test.ts",
+        "src/cli/validate-calibration.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/scan/calibration.ts scored answer keys",
+      "pinSource": null,
+      "reason": "The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. The named assertion consumes this specific scored subset. A source-file digest is not a runtime measurement.",
+      "resolution": "unresolved",
+      "schemaOwner": "#1901 only for overlapping captured parser inputs",
+      "state": "wholly-unbound",
+      "venue": "src/scan/calibration/owasp-react.entries.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "The actual mechanicalCorpus filter admits this untagged entry to live CLI scoring. Entries requiring a live tier remain separately unresolved. The census records availability, not a run.",
+        "location": {
+          "anchor": "scoredCorpus",
+          "line": 115,
+          "path": "src/cli/validate-calibration.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "CORPUS",
+          "line": 79,
+          "path": "src/scan/calibration.ts"
+        },
+        "reason": "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "calibration-execution-environment",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-PROP-SPREAD",
-        "line": 221,
+        "line": 223,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278650,7 +279413,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-RESOURCE-URL-ORIGIN",
-        "line": 362,
+        "line": 364,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278704,7 +279467,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-ROUTER-STATE-SECRET",
-        "line": 372,
+        "line": 374,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278750,7 +279513,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-RSC-BOUNDARY",
-        "line": 231,
+        "line": 233,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278804,7 +279567,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-RSC-SSRF-VARYING-HOST",
-        "line": 331,
+        "line": 333,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278858,7 +279621,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-RSC-SSRF",
-        "line": 251,
+        "line": 253,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278912,7 +279675,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-SCOPE-CONTROL",
-        "line": 208,
+        "line": 210,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -278966,7 +279729,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-SSR-SANITIZER",
-        "line": 241,
+        "line": 243,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -279020,7 +279783,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-URL-SECRET",
-        "line": 295,
+        "line": 297,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -279074,7 +279837,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-OWASP-REACT-VITE-ENV-EXPOSURE",
-        "line": 382,
+        "line": 384,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -279128,7 +279891,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-RSC-ARROW-TYPED-BINDING",
-        "line": 261,
+        "line": 263,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -279182,7 +279945,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "CORPUS/P-RSC-ARROW-UNTYPED-BINDING",
-        "line": 284,
+        "line": 286,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -279335,7 +280098,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 249,
+        "line": 251,
         "path": "src/scan/calibration/owasp-react.entries.ts"
       },
       "freshness": {
@@ -327877,7 +328640,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 138,
+        "line": 139,
         "path": "src/scan/rules/semgrep/shared-sources.test.ts"
       },
       "freshness": {
@@ -328220,6 +328983,80 @@
         "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
       },
       "id": "src/scan/rules/semgrep/xss.yml#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/scan/rules/semgrep/xss.yml"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1426,
+        "path": "src/scan/rules/semgrep/xss.yml"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/scan/rules/semgrep/xss.yml#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/scan/rules/semgrep/xss.yml"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "source-revision",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1106,
+        "path": "src/scan/rules/semgrep/xss.yml"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/scan/rules/semgrep/xss.yml#content-hint:source-revision:unresolved-reference",
       "identitySource": null,
       "links": [],
       "observedIdentity": null,
@@ -332252,7 +333089,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 947,
+        "line": 1121,
         "path": "src/scan/semgrep.test.ts"
       },
       "freshness": {
@@ -332363,7 +333200,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 1097,
+        "line": 1271,
         "path": "src/scan/semgrep.test.ts"
       },
       "freshness": {
@@ -332511,7 +333348,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 656,
+        "line": 738,
         "path": "src/scan/semgrep.ts"
       },
       "freshness": {
@@ -332659,7 +333496,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 908,
+        "line": 990,
         "path": "src/scan/semgrep.ts"
       },
       "freshness": {
@@ -349362,7 +350199,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 2854,
+        "line": 2855,
         "path": "targets/calibration/GROUND-TRUTH.md"
       },
       "freshness": {
@@ -386829,6 +387666,376 @@
     },
     {
       "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-no-type.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-no-type.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-no-type.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-own-props.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-own-props.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-own-props.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 6,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guard-not-exiting.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guard-not-exiting.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guard-not-exiting.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guarded.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guarded.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guarded.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-overridden.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-overridden.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-overridden.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-spellings.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-spellings.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-spellings.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 3,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx"
+    },
+    {
+      "assertionVenue": null,
       "classification": "vocabulary-candidate",
       "consumer": {
         "location": null,
@@ -386977,6 +388184,117 @@
     },
     {
       "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 6,
+        "path": "targets/calibration/src/owasp-react/prop-spread-input-merged.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-input-merged.tsx#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-input-merged.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-input-merged.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-input-merged.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-input-merged.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-input-unfiltered.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-input-unfiltered.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-input-unfiltered.tsx"
+    },
+    {
+      "assertionVenue": null,
       "classification": "residual-unresolved",
       "consumer": {
         "location": null,
@@ -387048,6 +388366,80 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "targets/calibration/src/owasp-react/prop-spread-literal-respread.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 4,
+        "path": "targets/calibration/src/owasp-react/prop-spread-literal-trailing-spread.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-literal-trailing-spread.tsx#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-literal-trailing-spread.tsx"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "targets/calibration/src/owasp-react/prop-spread-literal-trailing-spread.tsx"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "targets/calibration/src/owasp-react/prop-spread-literal-trailing-spread.tsx#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "targets/calibration/src/owasp-react/prop-spread-literal-trailing-spread.tsx"
     },
     {
       "assertionVenue": null,
@@ -397399,8 +398791,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "7b1c4213220394d20f3f1440b7f9d44c2df72719",
-    "commitPayload": "dHJlZSAzOWFkZDJlM2JlMGRlNmU3NTBhMjdlZjA3ZWM0MmE0Y2FhYjhjNzVhCnBhcmVudCA3ZDc3MWY5ZjY4NDNiOTExMDE4YmJmYWI0MDYzNDdkNGIwNzYzMTNkCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODQ1Njk1IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODQ1Njk1IC0wNDAwCgpBbmNob3IgUC1ERVAtQ1ZFIHRvIHRoZSByb290IGxvY2tmaWxlIChyZWZzICMxNTQ0KQoKVGhlIGJhcmUgYGxvZGFzaGAgbG9jYXRpb24gbGV0IHRoZSBuZXcgaGlnaCBsb2Rhc2hANC4xNy4xMSByb3dzIG9uIHRoZQpCMzAgbWlycm9yIGFuZCB2ZW5kb3JlZC10YXJiYWxsIGZpeHR1cmVzIHNhdGlzZnkgUC1ERVAtQ1ZFIGFzIHdlbGwgYXMKdGhlaXIgb3duIHJvd3M6IGVmZmVjdGl2ZW5lc3MtcmVzdWx0J3MgbWFza2luZyBjaGVjayBmYWlsZWQgMy8yMCBvbgp0aGUgY29tbWl0dGVkIGFydGlmYWN0IChNRUFTVVJFRCwgaXNvbGF0ZWQsIGxvYWQgNSkuIGBtYW5pZmVzdDoKInBhY2thZ2UtbG9jay5qc29uImAgcmUta2V5cyB0aGUgcm93IHRvIGl0cyBvd24gaW5zdGFuY2U7IDEyMi8xMjIKYWNyb3NzIGVmZmVjdGl2ZW5lc3MtcmVzdWx0IGFuZCBjYWxpYnJhdGlvbiB0ZXN0cy4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1LjUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
+    "commit": "edcc485b7f1089d98e12a41367c921a16efb5b79",
+    "commitPayload": "dHJlZSBiMWNjMzBlZTVlYmI4MDVkOTdkNDdjZjdjYjg4MzUxNjM4ZWUyNGQ3CnBhcmVudCA0NGViNzU2MWJjZTQ4MjY4YjljZTdhZGYzYWVkOTQ4ODgxZjI3ZDUyCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODQ4MTE5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODQ4MTE5IC0wNDAwCgpSZS1waW4gdGhlIGVmZmVjdGl2ZW5lc3MgaW52ZW50b3J5IG9uIHRoZSByZWJhc2VkIG1haW4gKHJlZnMgIzE1MTcpCgpXcml0dGVuIGJ5IGRldGVjdG9yLWNlbnN1cy50cyAtLXdyaXRlLWVmZmVjdGl2ZW5lc3MtcGluICgwZGZkMWNhNCAtPiAzNzg1YmI5Nik7Cm1vdmVkQnkgcmVjb3JkcyB0aGUgcm93LWxldmVsIGRpZmYgYWdhaW5zdCBtYWluIGEyYTg0ZjM1MDogb25lIG5ldyBsb2NhbApTZW1ncmVwIHByb2R1Y2VyIHBsdXMgZWxldmVuIHZhbGlkYXRlLWNhbGlicmF0aW9uIGNvcnB1cyBpZHMsIG5vdGhpbmcgbG9zdC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1LjUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -397409,13 +398801,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "5d0acc620b405849c638ccbbd13872795e90dd45",
+        "gitOid": "4b6352b9fcd3370045ae5c90d9322666869e268e",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "78c1636a13744c49d7c4838f152198e491adab3be764951db255fce9198f2d42",
-    "tree": "39add2e3be0de6e750a27ef07ec42a4caab8c75a"
+    "populationSha256": "4ed45314fccad1a18af87bb207dbcecf47a50deab81300548aa3cbc55a5f8b82",
+    "tree": "b1cc30ee5ebb805d97d47cf7cb88351638ee24d7"
   },
   "venues": [
     {
@@ -400843,7 +402235,7 @@
       "disposition": "authoritative-adapter",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "1a2dbc1df36a64f7adba2c42e7a33627c283026a",
+      "gitOid": "47e5081a33765ce1438e6b0b01a8e0bdeab00e0d",
       "id": "dry-run/artifact-family.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -400851,7 +402243,7 @@
       "owner": "src/dry-run-artifacts.ts generated family",
       "path": "dry-run/artifact-family.json",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "2226c1e5ade0d265e8f0f3fec873618b979a522385ddfa18009545a74cdc1b43"
+      "sha256": "4f6d0a54b2f6a95b1b794266bdd4d82b786b5975f21a33ff475c434eeef6a0e8"
     },
     {
       "bytes": 930,
@@ -400884,11 +402276,11 @@
       "sha256": "a32656e84a19b36c6175c7d12003fdd18d42e72507e39e06daa49bed3e0eec9f"
     },
     {
-      "bytes": 4700392,
+      "bytes": 5142077,
       "disposition": "authoritative-adapter",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "fbbd646e169a9942ae6f118a09d817a1f9724996",
+      "gitOid": "fc40eca01d634e61082a4cd0c1e01ed371d3e7a3",
       "id": "dry-run/findings-report.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -400896,14 +402288,14 @@
       "owner": "src/dry-run-artifacts.ts generated family",
       "path": "dry-run/findings-report.json",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "125c4ce8cd1e25ea612ea1ad1f5c8781d7d4548f8dc0d3417137131c1a390bc0"
+      "sha256": "146378e2aeeb61938b3b3c1281c57f070817aeee0b9c40eddac34b2862956604"
     },
     {
-      "bytes": 4559534,
+      "bytes": 4999151,
       "disposition": "authoritative-adapter",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "666fbe0be4ff0050451b5e0d6b8c7e6bef383d20",
+      "gitOid": "b2f6bcc7899ac542c984d60007f2f82dbfc85051",
       "id": "dry-run/findings.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -400911,7 +402303,7 @@
       "owner": "src/dry-run-artifacts.ts generated family",
       "path": "dry-run/findings.json",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "c1d2da4d5b235d1e2fb3e9f812945c1d285b7482b5e27c1066006b5a2f28a650"
+      "sha256": "fcddf09251cab3357f62770d9785f2438629740d2b9f4bdf5a2095d01498d5d9"
     },
     {
       "bytes": 12948,
@@ -400948,7 +402340,7 @@
       "disposition": "authoritative-adapter",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "8206548833ba707ea7b4fc3361a4a1ed1761e57e",
+      "gitOid": "9fe5f20fb67ca735ac9b7b9c2387da2f7de98e87",
       "id": "dry-run/scorecard.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -400956,7 +402348,7 @@
       "owner": "src/dry-run-artifacts.ts generated family",
       "path": "dry-run/scorecard.json",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "56e2683e3b836bb8fa1ace91aadaf4adaf4a25ba751a48ba1efcc39c8d901f7b"
+      "sha256": "c04dbd7bff2631a9e3ba6b3ccf63485eea8e208ef0b3b98f8dc7a053cc9bb2c5"
     },
     {
       "bytes": 68,
@@ -403119,11 +404511,11 @@
       "sha256": "0922d41b2b529f2452cc5a53ecb03c4f93521741041d0eff51b8f5cdcec4435a"
     },
     {
-      "bytes": 12295,
+      "bytes": 14513,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "255008f07d50db277da75a2a57efcc71b19c0c19",
+      "gitOid": "a4515bdf010cefda8ad1c4d179588e0d8bf00d03",
       "id": "src/__fixtures__/effectiveness-delivery/inventory-digest.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -403131,7 +404523,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/__fixtures__/effectiveness-delivery/inventory-digest.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "fd6a9ee68ab95344342572438e08a24d62ea80aec0211e82cde5169f5bb26b4a"
+      "sha256": "2b1349e77eac896931e6c1c213befd46e2bcc8566c72dce7437915ce0d69422c"
     },
     {
       "bytes": 1107,
@@ -407229,19 +408621,19 @@
       "sha256": "f83bb55abf52e7192888eef75699d11303cab3baf614df4dc4727fb12c9a86b7"
     },
     {
-      "bytes": 7479,
+      "bytes": 20944,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "704a7f1c1842fb2bf30ad33b20fb41f34446745f",
+      "gitOid": "eb671d51d4c54ce910486b41bbff8af6a936fd32",
       "id": "src/cli/quick-scan.test.ts",
       "kind": "source",
-      "literalCount": 61,
-      "literalSha256": "ca5d37fa46168229a56c51c4ff2a2ae3393ab601dbbaba4ebba52703b19ce94c",
+      "literalCount": 241,
+      "literalSha256": "dde92cf045a95b9653f4038289ad82c5e63363136a67aaacf0082e609c44c12c",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/quick-scan.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "ea9251e640868eee68e84fca9801135507d954468b060c7e0a9c3039276424be"
+      "sha256": "3f25ec8a2bd7da89f1858f47347301bd5abb6028c620f864dbd08309a67b15de"
     },
     {
       "bytes": 37912,
@@ -417924,19 +419316,19 @@
       "sha256": "ec2bca02b1a50522a7c69e8a6f06cca04f96f1b03f8b49bf92663c32659b9208"
     },
     {
-      "bytes": 31676,
+      "bytes": 31719,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "a00dcc89f5c594c8e98ef1fc2af2ce356becf6dc",
+      "gitOid": "e8340ddda7a65d79ae5052532e672bcaece1e9a4",
       "id": "src/disclosure-venue.ts",
       "kind": "source",
-      "literalCount": 186,
-      "literalSha256": "5edcd8b9d5678fe5a6ec51a705dda3428fb1ed59c7b9f6013c857945275431f9",
+      "literalCount": 187,
+      "literalSha256": "c2da175b3e8fe63010b00b18dca477464a85e2be7b8d336116bd06dce74138a8",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/disclosure-venue.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "b3db9c5d1e90eca6488db5afddb1f0a1927a80ccb04d0e66b3a6a11cebe7b607"
+      "sha256": "c1c544a61a8fbb01f8b2880f52fd9d2ce5267cdc9382cdc9c34aeae556c83f07"
     },
     {
       "bytes": 48789,
@@ -418149,19 +419541,19 @@
       "sha256": "ae2dcf114e1b9b35720d7911b025923569e1fc946bddc3f3b1cebddee8188e83"
     },
     {
-      "bytes": 54693,
+      "bytes": 54793,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "c6258696e724030c38be13014fdb9416594ae288",
+      "gitOid": "431ef4e67e77fddce4c39f4e0712085c10341dfa",
       "id": "src/effectiveness-registry.test.ts",
       "kind": "source",
       "literalCount": 531,
-      "literalSha256": "6f3d8d5f03963135104fe1277a5d3a1e98e3dce0663d350e7d1832a882d2506a",
+      "literalSha256": "ea160e074e5adadddb20eb046a4c02617d8e70d9442dcb3bcda0e028e1ed22f2",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/effectiveness-registry.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "1da13c57531dab8fba97412cd63702a37abdd902eb17eb9e226315375e9c6daa"
+      "sha256": "9ba3809ec0936333de21a94ae99c289451900df7151919aa25aa053b02efc67c"
     },
     {
       "bytes": 80183,
@@ -419863,7 +421255,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "5dc875b58136a86c5d89691f8e8de4215346b142",
+      "gitOid": "18812667de668a1577de84ee63cd48e033750115",
       "id": "src/issue-reference-index.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -419871,7 +421263,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/issue-reference-index.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "7e345232ced015bcc3ab79afacd1c53d7cbd266f7c49aa2fde1b332fabb6dd71"
+      "sha256": "fb93d8ca232ef9a1822e0ed18ba3a55402cadbce02e54a19a6e710360dba62a6"
     },
     {
       "bytes": 6627,
@@ -425634,19 +427026,19 @@
       "sha256": "5e696f3c798e8c98f1d51e336131a5037949ba32fdcfe1083e153ad5e2e31841"
     },
     {
-      "bytes": 60140,
+      "bytes": 73125,
       "disposition": "authoritative-adapter",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "dc36014836aecadeaf6390a4902f8a3071a10292",
+      "gitOid": "875264de6e8eb56debcb4c233ec470588771e800",
       "id": "src/scan/calibration/owasp-react.entries.ts",
       "kind": "source",
-      "literalCount": 241,
-      "literalSha256": "869ece6d65e3384893982e738468363439d5d13da6df05faa52ca7a967a89340",
+      "literalCount": 317,
+      "literalSha256": "b4b76942bda416965b27c011ea4c4dcf866c5cbc3053fa71be363dd9e57be3ea",
       "owner": "calibration answer-key registry",
       "path": "src/scan/calibration/owasp-react.entries.ts",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "4c4d8c47a0f8f7811798fe0e1ccaa44a9ccc5db757ca6218f7cefe1feadd4f88"
+      "sha256": "55bf5d47b001cefb859c3862b78712d7bc2a57960e820aa8d4aedf3cc0602502"
     },
     {
       "bytes": 19480,
@@ -428049,19 +429441,19 @@
       "sha256": "2801ad24dafbd055c5dd23a3f0b86996f0e55d65a952dac0b2254b35953523a9"
     },
     {
-      "bytes": 51537,
+      "bytes": 52233,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "d243bbdc679ce7ea57b16ca1175bb36b0cfb282b",
+      "gitOid": "c6fe2199bab63e3547207ff1538451aa17ee1d47",
       "id": "src/scan/rules/semgrep/owasp-mapping.test.ts",
       "kind": "source",
-      "literalCount": 415,
-      "literalSha256": "47ef1f75c8fb5c4c6fe4b65de693ee56fb5eea2f4553b34f2021784036979f82",
+      "literalCount": 416,
+      "literalSha256": "e59d0483d17c8946ea1faafbddf669cf254064f656c45df2527117610bd0313a",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/rules/semgrep/owasp-mapping.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "aa7a84197c2262432d2c51965876fdb686dc490de73046b6c9412726cf4423c1"
+      "sha256": "297be4358fde1e0a324619d2d64b0ee7b2a7ba9355985324447dfed6910fd3e7"
     },
     {
       "bytes": 10764,
@@ -428094,19 +429486,19 @@
       "sha256": "4a71abd5c209c1decc9683ef6fd205dd0087a277f70918cbf25751560de9346d"
     },
     {
-      "bytes": 40277,
+      "bytes": 41986,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "80d903a6e43437ffbf49cc80e30bbd3a1da25f36",
+      "gitOid": "ce3ea08e892d10a5c3b67dc20e35302e11d0186c",
       "id": "src/scan/rules/semgrep/shared-sources.test.ts",
       "kind": "source",
-      "literalCount": 377,
-      "literalSha256": "146ac6038fd316c4748085a9831dc6f314dd578b3d2bc708103860ee864e3526",
+      "literalCount": 385,
+      "literalSha256": "63035b3efd957ec731b17600c6bb4135977aab1607a32a9aa67186004b5e973f",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/rules/semgrep/shared-sources.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4e32a83f806920148c1b73e3cde409c9a025b6eb374cae15803a5adad9ad13bc"
+      "sha256": "65361f021cbc10872f9fd89d1d0e2b1f550bb639d121a9b88daf2db002507004"
     },
     {
       "bytes": 5985,
@@ -428124,11 +429516,11 @@
       "sha256": "7aa10dbc354a7b26c93c0c0f2acd430864c8eb26764063dd0ef1faa16c16eb41"
     },
     {
-      "bytes": 62593,
+      "bytes": 89727,
       "disposition": "conservative-candidate",
       "format": "yaml",
       "gitMode": "100644",
-      "gitOid": "4b23d858daf7e107d02ffa92bbdab3ae24c0c06a",
+      "gitOid": "b4e56e0c461088875b9e8789a0d02591041d520c",
       "id": "src/scan/rules/semgrep/xss.yml",
       "kind": "structured-data",
       "literalCount": 0,
@@ -428136,7 +429528,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/rules/semgrep/xss.yml",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "820e1b78c63b7999ac4df4010e46cdaffebfb8f15f9a9db454931a66bd59ed51"
+      "sha256": "966e38ea9981f01388276924e02a314a467ef798009f51a20c0a389c890f5aba"
     },
     {
       "bytes": 74510,
@@ -428439,34 +429831,34 @@
       "sha256": "5e64740341e28d0aa42c9504ac4fa830025825af44358fb8a4af4714ee3d3f62"
     },
     {
-      "bytes": 150172,
+      "bytes": 158186,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "ad5f7730ffc76655bfb882a8759dffdcc35a9e30",
+      "gitOid": "2d389c26f723d568033d3f561407017cfe404a92",
       "id": "src/scan/semgrep.test.ts",
       "kind": "source",
-      "literalCount": 2224,
-      "literalSha256": "aa4d8ec2af1b3d884d476bef232495da29ccd13f4711e7224498c55467678363",
+      "literalCount": 2375,
+      "literalSha256": "08d1231d7c964ef2eb29586b63f49f5822dbaf73752a86593af4ab8ccea051db",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/semgrep.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "1a4acea497ea4b39986d8dca64efb4753b1d966f4eed13e874a2c4c04a59c78a"
+      "sha256": "384bbaa6f1de8d0350048a4c5e941f68aa2432f9c600264c3ee93ce3ab62d475"
     },
     {
-      "bytes": 137097,
+      "bytes": 142024,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "a37d40f7fdc01c71602af188d91906bfa3b09b88",
+      "gitOid": "34f9945109840d8f551383d9d36ea26479153382",
       "id": "src/scan/semgrep.ts",
       "kind": "source",
-      "literalCount": 946,
-      "literalSha256": "5350da42e419e3f2d2c91c2b4efce995b96c7129476c7908a4b9ba2dcf8a5139",
+      "literalCount": 959,
+      "literalSha256": "31c77b72f6f8f88b39788c4d9f0c5a8ad7f7a44b5592830a8a9a43fe36c8c83b",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/semgrep.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "5b302627799ec892db96401dfbd8088d6b599af8caa4db38a731331c98e2210a"
+      "sha256": "385366095e01ad6c71bae854963b1649e2b635bfda1366a738871d7122a10814"
     },
     {
       "bytes": 4516,
@@ -429238,7 +430630,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "7c0a287c9e7343c6d2f2d99b829a2af6124bc8ce",
+      "gitOid": "e9fca6332765113b2246e22ff229931288594eba",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -429246,7 +430638,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "dbadeae8965c4727e81dd5913d52b5a9674f9b9213081bcc4552d73f66fa1222"
+      "sha256": "010e0d85d024d0725c11fbc2ebcab658f89e49cbb3578afe2f228be11eff5c05"
     },
     {
       "bytes": 10289,
@@ -430569,11 +431961,11 @@
       "sha256": "7352a76427779938378b47c926fb1bb77588a51897e61c94139f97963465e90d"
     },
     {
-      "bytes": 268195,
+      "bytes": 268321,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "8824d8e2e399d622cbcc81bcea3d8d8b04c7d80a",
+      "gitOid": "86602a56c726826dd4aec56396cfe876cd737876",
       "id": "targets/calibration/GROUND-TRUTH.md",
       "kind": "document",
       "literalCount": 0,
@@ -430581,7 +431973,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "targets/calibration/GROUND-TRUTH.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "909f5785c5d17336288f465cb93831886eefc2da10751e33a1910dab0a1ada8d"
+      "sha256": "e133f382d1cfcc9d474cf72ad002b4c0178af223c0e145800f8bddea8575c67b"
     },
     {
       "bytes": 2434,
@@ -441594,6 +442986,126 @@
       "sha256": "215ccf9d0a61c8d661d737c9d31ed925f78819f3a79bed3f375e805ac75067ed"
     },
     {
+      "bytes": 884,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "651b585a5b2fcb0f0dd96b4bc8d8ee000458303d",
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-no-type.tsx",
+      "kind": "source",
+      "literalCount": 5,
+      "literalSha256": "694773c46548af54a368edab418161a0bb3e7dc953d6c91f7b2a8e49a86b1871",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-no-type.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "ccf2a69e54b2912005712074f657c363bb48099d87847bdcf40fb7a07a4988af"
+    },
+    {
+      "bytes": 939,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "74d4344391c819e477fede436ba1ed2f41cc2101",
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-own-props.tsx",
+      "kind": "source",
+      "literalCount": 4,
+      "literalSha256": "883b455df3168515f13eccf6a85e49ae1850cce12bb6ed58974d7e79316ea28d",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-own-props.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "1e1ea401cecf6d259a0d9c9e08057a097f5cd098f00f9cc1fc964593ddd4eb38"
+    },
+    {
+      "bytes": 1413,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "a4a79ae4f2d5786b7d2e38065f0e792be5b7084a",
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx",
+      "kind": "source",
+      "literalCount": 10,
+      "literalSha256": "306d437a05d4eb7643ba81175fcc8c98dd5e761a19f9cd780006367e51e707fd",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "cc357fa5d5bef60b48bf18f3ee02c4dc46a7649dc2ec493a95f10e42d30a938f"
+    },
+    {
+      "bytes": 10095,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "0c1a8633677d5d1ac3ac62577b7a8a171a8c09c1",
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guard-not-exiting.tsx",
+      "kind": "source",
+      "literalCount": 70,
+      "literalSha256": "7817a6f5572458b558752068b373495dc50f32240b30221820b765cec9c4c379",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guard-not-exiting.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "4c139ecb1f1611a66de81dc74e6b8ddb613ae7cfa47036cf68f049d6beeb55c3"
+    },
+    {
+      "bytes": 2929,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "49be91bb2ec9760ddfc819efb7bc0123564c1a2e",
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guarded.tsx",
+      "kind": "source",
+      "literalCount": 28,
+      "literalSha256": "aee0d2669a7f940766681250ebf48f2f88ecde3b2a7bdd8d4dde14c6531bd924",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-guarded.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "3db7b4c082e6110f3250c8dffbcf08bc94e8a525e2aac56947eca35ffe5d2365"
+    },
+    {
+      "bytes": 3573,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "c90e784b4acb4a0d074b9d1c987b6e2731d1deb5",
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-overridden.tsx",
+      "kind": "source",
+      "literalCount": 28,
+      "literalSha256": "d9117364b3ad34659c4e42ed354a8b9448422483858b17d6a1027d070b95a8c0",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-overridden.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "92c8a826d4b8578cf8c3c42df4597ddb629baa146f071029ebe04186569f9ce2"
+    },
+    {
+      "bytes": 3257,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "4357dac14b428484a692c139c7f2f899a6f4af30",
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-spellings.tsx",
+      "kind": "source",
+      "literalCount": 30,
+      "literalSha256": "04db17e1ab0a2640e303d2912737f9eddbdf451a4ddd4fb9ee18e79cc5f72717",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-spellings.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "1b7cb64399ccbf6e42ea299aba73611075cd5b5df97eb5a8c51065b198a24214"
+    },
+    {
+      "bytes": 2292,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "175f80645e607f6c0e19b3f7c52f943e65944ccf",
+      "id": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx",
+      "kind": "source",
+      "literalCount": 16,
+      "literalSha256": "28e9703cf50e7f7c078c5fee4314ed2e69f5be70f47368d2f45d24e4df44d91e",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "bb239617324df49a47de7d6911552643b48e841f71ff322dd435348b490623e4"
+    },
+    {
       "bytes": 927,
       "disposition": "conservative-candidate",
       "format": "source",
@@ -441639,6 +443151,36 @@
       "sha256": "7f00a31d92275db6053489ccc552a6abdb599e82aaeba396679357c80d6f6234"
     },
     {
+      "bytes": 3126,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "1f0c0e39aac0deefe2d2fd7f63bc54994e14ff6e",
+      "id": "targets/calibration/src/owasp-react/prop-spread-input-merged.tsx",
+      "kind": "source",
+      "literalCount": 16,
+      "literalSha256": "c722f0016070eff9ecb64937e4e35fcb3c60eeceefd0c6daea290c50bd4e5178",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-input-merged.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "c9e532f0eb29ab7ce87d7ff1ad0e7f5db000e6f4cd5d1f43eb11e771f59ed867"
+    },
+    {
+      "bytes": 604,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "24f7a624fbd528a3dd4adae150da71a6a88ad9e9",
+      "id": "targets/calibration/src/owasp-react/prop-spread-input-unfiltered.tsx",
+      "kind": "source",
+      "literalCount": 2,
+      "literalSha256": "501641e29daac9f05c0de42eae665dd247464d4e19f995d26f292962737032e1",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-input-unfiltered.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "542388a2631f7d5ded2092f11e877f281d2b56cd1966ac6eb03c4b73db50a309"
+    },
+    {
       "bytes": 1537,
       "disposition": "conservative-candidate",
       "format": "source",
@@ -441667,6 +443209,21 @@
       "path": "targets/calibration/src/owasp-react/prop-spread-literal-respread.tsx",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "a1cf01e398405c6e86d1ef54ddaf0383f65e10ee5c6de369596ec80b4c88fe2b"
+    },
+    {
+      "bytes": 802,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "b7024db91977824cccb6ee50c068099c9d967f03",
+      "id": "targets/calibration/src/owasp-react/prop-spread-literal-trailing-spread.tsx",
+      "kind": "source",
+      "literalCount": 4,
+      "literalSha256": "f86c66ce8edfe49f167bf3bc347ea022e4daa566615d1ea86efba43397e49787",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "targets/calibration/src/owasp-react/prop-spread-literal-trailing-spread.tsx",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "63af9d629b9bb22f18141a2c8ec4a68e5fc4f150518af279e724fb9bb8f7c53a"
     },
     {
       "bytes": 1153,

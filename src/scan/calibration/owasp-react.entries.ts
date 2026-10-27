@@ -150,12 +150,14 @@
 // THE SECOND PASS (2026-10-22) FOUND THE SAME SHAPE AGAIN, which is why it is recorded here. Seven
 // candidate plants were made for what the merged sheet added. ONE was already caught — the varying-
 // host SSRF, because the validator-guard sanitizer clears a checked id and not the unchecked host —
-// and it is an ordinary positive. The other six are open measured-gap rows, each tracked in the issue
-// its note names. Four are FACETS of items the sheet already had and Harvey already scored: the
-// origin allow-list for resource-loading props (GitLab #1514), router location state (#1515), Vite's
-// envPrefix and define (#1516), and `type` in an input allow-list (#1517). Two are one whole class,
-// JSON State Serialization, in two spellings (#1513). Five more plants are the merged sheet's own safe
-// forms, scored as negatives; each is silent at high tier.
+// and it is an ordinary positive. The other six were planted as gaps, each tracked in the issue its
+// note names; one has since been closed and the remaining rows stay open. Four were
+// FACETS of items the sheet already had and Harvey already scored: the origin allow-list for
+// resource-loading props (GitLab #1514), router location state (#1515), Vite's envPrefix and define
+// (#1516), and `type` in an input allow-list (#1517, the one closed: the operator ruled it reported
+// at review tier, so P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE is now an ordinary positive). Two are
+// one whole class, JSON State Serialization, in two spellings (#1513). Five more plants are the
+// merged sheet's own safe forms, scored as negatives; each is silent at high tier.
 //
 // ONE FALSE POSITIVE THE SECOND PASS FOUND AND DID NOT COMMIT A ROW FOR. The merged sheet's
 // recommended jsdom recipe, written with the instance named `purify` instead of `DOMPurify`, draws a
@@ -395,9 +397,79 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "Prop allow-list that admits `type`, spread onto a native input",
     location: "src/owasp-react/prop-spread-allowlist-input-type.tsx",
     match: ["allowlist-admits-type"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: "Merged sheet, XSS Prevention: 'Avoid Prop Injection via Spread Syntax' — 'Avoid `type` in allow-lists for inputs unless the permitted values are also constrained, because `type=\"image\"` inputs accept `src` and `formAction`.' The list is the pinned revision's own example (placeholder, disabled, type, aria-label), now flagged by the sheet that supplied it; the spread lands on a native <input>, which is what separates it from N-OWASP-REACT-PROP-ALLOWLIST. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings, because harvey-jsx-prop-spread-injection treats the allow-list filter as a sanitizer regardless of what the list names. The impact is narrow and the rule's precision depends on honouring allow-lists, so whether this is reported or accepted as by-design is an open ruling, tracked in GitLab #1517 — which is why this row is a gap and not a by-design boundary yet.",
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Merged sheet, XSS Prevention: 'Avoid Prop Injection via Spread Syntax' — 'Avoid `type` in allow-lists for inputs unless the permitted values are also constrained, because `type=\"image\"` inputs accept `src` and `formAction`.' The list is the pinned revision's own example (placeholder, disabled, type, aria-label), now flagged by the sheet that supplied it; the spread lands on a native <input>, which is what separates it from N-OWASP-REACT-PROP-ALLOWLIST. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings, because harvey-jsx-prop-spread-injection treats the allow-list filter as a sanitizer regardless of what the list names. CLOSED by GitLab #1517 on the operator's ruling of 2026-10-22 ('report in paid report'): reported at review tier, never free-count, by harvey-jsx-prop-allowlist-admits-type (xss.yml). It is a second rule and not a narrower sanitizer on the first because a taint sanitizer clears the value before the sink is read and so cannot tell an <input> from the custom component N-OWASP-REACT-PROP-ALLOWLIST spreads onto; labelled taint can. The adversarial controls are N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-OVERRIDDEN, P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-BEFORE-SPREAD, N-OWASP-REACT-PROP-ALLOWLIST-INPUT-NO-TYPE, N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARDED, P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARD-NOT-EXITING and P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-TEXT-DECOYS, and one-finding-per-location is P-OWASP-REACT-PROP-SPREAD-INPUT-MERGED; the spellings are P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-SPELLINGS.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-BEFORE-SPREAD",
+    kind: "positive",
+    cls: "Input `type` written BEFORE the spread of a `type`-admitting allow-list, where the spread wins",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-before-spread.tsx",
+    match: ["allowlist-admits-type"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "GitLab #1517, the adversarial half of N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-OVERRIDDEN (the #1066 lesson). `<input type=\"text\" {...safeProps} />` and `{ type: \"text\", ...safeProps }` both look like a type that was fixed, but in JSX and in an object literal the LATER key wins, so the caller's allow-listed `type` overwrites the literal. Semgrep matches JSX attribute lists and object fields without regard to order (MEASURED 2026-10-22, semgrep 1.164.0: the pattern-only form of the override exclusion silenced both of these), so the exclusion is a regex over the element and literal text; this row is what fails if it stops reading order. Two components in the file and the row is satisfied by either; the quick-scan test counts both.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-SPELLINGS",
+    kind: "positive",
+    cls: "Every allow-list spelling the first prop-spread rule clears, with `type` admitted and the spread on a native input",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-spellings.tsx",
+    match: ["allowlist-admits-type"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "GitLab #1517. harvey-jsx-prop-spread-injection recognises an allow-list in three spellings (a .has/.includes filter over Object.entries, pick(), a for-of copy over a named list), and the planted positive uses one. The file holds eight components: a named array and an `as const` array with .includes, a function-local Set, an inline array and an inline Set in the predicate, pick() with an array and with variadic keys, and the named-list loop. A corpus row is satisfied by any single hit, so this row alone would stay green with seven of the eight arms deleted; src/cli/quick-scan.test.ts counts the findings in the file and fails on any shortfall. A for-of over an INLINE array is deliberately not an arm: the first rule does not clear it (its loop sanitizer needs a bare identifier), so that spread is already reported there and a second report would count it twice.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-SPREAD-INPUT",
+    kind: "positive",
+    cls: "Unfiltered untrusted object spread onto a native input",
+    location: "src/owasp-react/prop-spread-input-unfiltered.tsx",
+    match: ["prop-spread-injection"],
+    expectedTier: "review",
+    expectedSeverity: "High",
+    note: "GitLab #1517. The control for one finding per spread: an unfiltered spread onto a native <input> is the first rule's, and harvey-jsx-prop-allowlist-admits-type must NOT also report it (its sink requires a `type`-admitting allow-list to have run). MEASURED 2026-10-22: harvey-jsx-prop-spread-injection fires here at review tier and the second rule is silent. The match keyword is the rule id fragment, which the file's own path does not contain.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARD-NOT-EXITING",
+    kind: "positive",
+    cls: "`type`-admitting allow-list spread onto a native input behind a type check that does not exit",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-guard-not-exiting.tsx",
+    match: ["allowlist-admits-type"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "GitLab #1517, the adversarial half of N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARDED (the #1066 lesson). Nineteen components each check `type` and each still lets a caller-chosen type reach the <input>: the check only logs, its exit is itself conditional, the switch default falls through, the list is read off the request, the check reads a different object, the throw is swallowed by a catch, or the check is ANDed with a flag (the first seven, which a guard sanitizer clearing on the mere presence of a type check would silence); the guard's own exit renders the unchecked value into the <input> (a polymorphic-field switch default, and an if whose failing branch returns the input); or the fixed list is mutated after its declaration (pushed to locally, or added to from another function); or the guard renders the unchecked input in the call it makes before it returns or throws; or the list is mutated through optional chaining (`PLUGIN_TYPES?.add(t)`, `PLUGIN_TYPE_LIST?.push(t)`); or the list is mutated through a TypeScript non-null assertion (`LIST!.add(t)`, `LIST![2] = t`, `(LIST!).push(t)`); or a switch case label is read off the request (`case search.get(\"t\"):`). MEASURED 2026-10-23 (semgrep 1.164.0, live run of the rule file): the round-3 four were silent under the round-2 guard sanitizers, which cleared the value in the very exit that rendered it and never asked whether the list stayed fixed, and are reported with the round-3 exclusions; the round-4 four were silent under the round-3 rule and are reported with the call-slot and optional-chain exclusions; the round-5 four were silent under the round-4 rule (a `!` assertion hid the mutation from every exclusion, and a switch with a non-literal case label was read as a fixed list) and are reported with the non-null exclusions and the case-label pattern-not. A corpus row is satisfied by any single hit, so src/cli/quick-scan.test.ts counts nineteen findings in the file.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-TEXT-DECOYS",
+    kind: "positive",
+    cls: "`type`-admitting allow-list spread onto a native input next to text that only looks like a type override",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-text-decoys.tsx",
+    match: ["allowlist-admits-type"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "GitLab #1517. The JSX and object-literal type overrides are read from the source text because Semgrep matches attributes and object fields without regard to order. Four components carry ' type =' or ' type:' where no override is (an attribute string, a handler body, a string value in the literal) or end the literal with a spread of a constant that sets no type. MEASURED 2026-10-23 (semgrep 1.164.0): the first three were silent under the earlier scan-to-`>` regexes and the fourth because Semgrep drops a literal's taint when its last member is an untainted spread; all four fire now. src/cli/quick-scan.test.ts counts four.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-SPREAD-INPUT-MERGED",
+    kind: "positive",
+    cls: "Unfiltered and `type`-admitting allow-listed paths merged into one spread onto a native input",
+    location: "src/owasp-react/prop-spread-input-merged.tsx",
+    match: ["prop-spread-injection"],
+    expectedTier: "review",
+    expectedSeverity: "High",
+    note: "GitLab #1517, the ONE LOCATION, ONE FINDING control. Six spreads each carry the caller's unfiltered object on one path and a `type`-admitting allow-listed object on another (a conditional reassignment, a ternary, Object.assign, a literal merge, two spreads on one element, and a merge whose unfiltered path had its type deleted), so both prop-spread rules match the same line in the raw Semgrep output. The unfiltered spread is the more serious defect, so harvey-jsx-prop-spread-injection keeps the finding and src/scan/semgrep.ts folds harvey-jsx-prop-allowlist-admits-type into it, naming it in the kept finding's evidence. MEASURED 2026-10-23: the verifier's first three shapes were reported twice before the fold. src/cli/quick-scan.test.ts asserts six first-rule findings, none from the second rule, and the fold note on each.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-SPREAD-TRAILING-SPREAD",
+    kind: "positive",
+    cls: "Unfiltered untrusted object spread into a literal that ends with a spread of a constant, then onto an element",
+    location: "src/owasp-react/prop-spread-literal-trailing-spread.tsx",
+    match: ["prop-spread-injection"],
+    expectedTier: "review",
+    expectedSeverity: "High",
+    note: "GitLab #1517, found en route. `{ ...userInput, ...FIELD_DEFAULTS }` still hands the caller every prop the constant does not set, but Semgrep drops taint from a literal whose last member is an untainted spread. MEASURED 2026-10-23 (semgrep 1.164.0): harvey-jsx-prop-spread-injection was silent here while `{ ...userInput, id: 1 }` fired; its spread propagator closes it.",
   },
 
   // ---------------------------------------------------------------------------------------------
@@ -409,6 +481,34 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "Untrusted props filtered against an allowlist before the spread",
     location: "src/owasp-react/prop-spread-allowlisted.tsx",
     note: "ProfileFormAllowlisted filters the parsed object through ALLOWED_PROPS before spreading — the sheet's own remedy, and the form harvey-jsx-prop-spread-injection has to clear to be shippable at all. #1237 moved it out of the positive's file: while it shared that location the positive's own finding satisfied this row's relevance and it could only score 'review-tier hit, triaged out', which reads as though the safe form was flagged. Confirmed FULLY silent 2026-07-27 against the shipped rule. KEPT AFTER THE MERGE (GitLab #707, 2026-10-22): its allow-list names `type`, which the merged sheet now says to avoid in input allow-lists unless the values are constrained. The spread here lands on a custom component, where `type` is that component's own prop and not an input's, so the row stands; the native-input form of the same list is P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE. Its companion guard is the no-op-filter probe recorded in the rule's own header: `Object.entries(x).filter(() => true)` must still FIRE, or the sanitizer is #1066 again.",
+  },
+  {
+    id: "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-OVERRIDDEN",
+    kind: "negative",
+    cls: "`type`-admitting allow-list spread onto a native input whose type is then fixed",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-overridden.tsx",
+    note: "GitLab #1517, the adversarial negative control (the #1066 lesson). Seven components, each filtering through an allow-list that names `type` and spreading onto an <input> — the shape the positive must report — and each then fixing the type: a literal `type=` after the spread (also across a multi-line element with an arrow handler), a validated expression after it, `delete safeProps.type`, `safeProps.type = \"text\"`, `{ ...safeProps, type: <validated> }`, and the quoted key `{ ...safeProps, \"type\": \"text\" }` (added 2026-10-23, when the literal override began tokenising strings). That is the sheet's own condition ('unless the permitted values are also constrained'). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): fully silent. The exclusions are order-sensitive, and P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-BEFORE-SPREAD is the positive that fails if they stop being. The exclusion does not check that the overriding value is itself safe (the rule's message says so).",
+  },
+  {
+    id: "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-NO-TYPE",
+    kind: "negative",
+    cls: "Allow-list that omits `type`, spread onto a native input",
+    location: "src/owasp-react/prop-spread-allowlist-input-no-type.tsx",
+    note: "GitLab #1517. The same shape as the positive with `type` left out of the list — the merged sheet's advice followed. Proves harvey-jsx-prop-allowlist-admits-type keys on the list naming `type` and not on every allow-list that reaches an input. MEASURED 2026-10-22: silent from both prop-spread rules.",
+  },
+  {
+    id: "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-OWN-PROPS",
+    kind: "negative",
+    cls: "`type`-admitting allow-list over a component's own props, spread onto a native input",
+    location: "src/owasp-react/prop-spread-allowlist-input-own-props.tsx",
+    note: "GitLab #1517. A design-system input wrapper forwarding a subset of its own props, `type` included. The object comes from the parent component and not from a request or the URL, so nothing attacker-controlled chooses the type. The rule's allow-list label requires an untrusted object; this row is what fails if that tie is dropped, because the rule would then report every such wrapper in every React codebase. MEASURED 2026-10-23: silent from both prop-spread rules.",
+  },
+  {
+    id: "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARDED",
+    kind: "negative",
+    cls: "`type`-admitting allow-list spread onto a native input after a guard that exits unless the type is in a fixed list",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-guarded.tsx",
+    note: "GitLab #1517, the operator's ruling applied: report only where `type`'s values are not otherwise constrained. Five components each guard the allow-listed type before the spread and leave the function when it fails: a switch whose default returns (the acceptance verifier's a01 shape), `if (!SAFE_TYPES.has(String(x.type))) return null` (its a02 shape), an `as const` list with a logging call before the return, an inline list with a throw, and a switch whose default throws. MEASURED 2026-10-23 (live Semgrep run, no SEM-00): silent from both prop-spread rules, where the first two fired before the guard sanitizers. P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-GUARD-NOT-EXITING is the positive that fails if the guard stops requiring an exit.",
   },
   {
     id: "P-OWASP-REACT-PROP-LITERAL-RESPREAD",

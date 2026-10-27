@@ -2722,10 +2722,11 @@ route-handler shape and missed the Server Component `{ params }` form the sheet'
 
 The reconciliation against the merged sheet (GitLab #707, 2026-10-22) found the same shape again.
 Of seven plants made for what the merge added, one was already caught (a varying host beside a
-validated id) and six are open gaps: JSON State Serialization in two spellings (GitLab #1513), and
-four facets of items already scored — an origin allow-list for resource-loading props (#1514),
-router location state (#1515), Vite `envPrefix`/`define` (#1516), and `type` in an input allow-list
-(#1517). A false positive on the merged sheet's own recommended jsdom recipe is tracked in #1518.
+validated id) and six were gaps when planted: JSON State Serialization in two spellings (GitLab
+#1513), and four facets of items already scored — an origin allow-list for resource-loading props
+(#1514), router location state (#1515), Vite `envPrefix`/`define` (#1516), and `type` in an input
+allow-list (#1517). For #1517 the operator ruled it reported at review tier, and
+`harvey-jsx-prop-allowlist-admits-type` now reports it. A false positive on the merged sheet's own recommended jsdom recipe is tracked in #1518.
 
 ### The scope control, and why one exists (2026-07-27)
 

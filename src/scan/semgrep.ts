@@ -401,10 +401,12 @@ export function materializeRegistryPacks(cacheDir: string, mode: "refresh" | "re
 export interface SemgrepResult {
   check_id: string;
   path: string;
-  start?: { line?: number };
+  // col/offset (#1517): foldSubsumedResults keys on the matched span, not the line. offset is a
+  // UTF-8 byte offset into the file.
+  start?: { line?: number; col?: number; offset?: number };
   // #1093: partitionGuardTokenSuppressed reads [start.line, end.line] to re-scan the whole matched
   // function span, so it needs the match's end, not just its start.
-  end?: { line?: number };
+  end?: { line?: number; col?: number; offset?: number };
   extra?: {
     message?: string;
     severity?: string; // legacy ERROR|WARNING|INFO or new CRITICAL|HIGH|MEDIUM|LOW (#1166)
@@ -578,8 +580,87 @@ function composeFix(references: string[] | undefined, source: string | undefined
   return `Review the matched code path against the rule's remediation guidance: ${links.join(", ")}.`;
 }
 
+// #1517: ONE SPREAD, ONE FINDING where both prop-spread rules see the same <input> spread. A value
+// that merges an unfiltered path with a `type`-admitting allow-list (`cond ? safe : raw`, `let p =
+// raw; if (s) p = filtered`) satisfies both rules at one spread, and an element that spreads both
+// back to back (`<input {...safe} {...raw} />`, on one line or several) satisfies them at two
+// adjacent spreads. The unfiltered spread already lets the caller set every prop, `type` included,
+// so the narrower finding is folded into the broader one: dropped as a finding, and named, with its
+// line, in the kept finding's evidence so the client still reads that it matched. Only the pair
+// listed here folds; any other rule matching the same element is untouched.
+//
+// The fold fails CLOSED. A missed fold costs a duplicate finding on one element; a wrong fold drops
+// a real finding on another. So it folds only on positive proof, never on a walk that has to parse
+// the source between two matches (round 3's walk read the regex literal `/^https?:\/\//` as a line
+// comment and folded findings on different elements). Both rules report the spread VALUE inside an
+// `<input>` spread attribute (MEASURED, semgrep 1.164.0), and two results fold only when:
+// - their reported ranges are identical: one spread value, hence one element; or
+// - the bytes between them are exactly `}`, optional whitespace, `{...`: the first spread
+//   attribute's closing brace and the second's opening. Two different elements always have a `>`
+//   between them, and anything else between the spreads (an attribute, a comment, a handler) fails
+//   the match.
+// So two DIFFERENT elements are never folded. One element whose two spreads are NOT back to back
+// keeps both findings, and the type rule's message says so. With no offsets or no readable source,
+// only identical ranges fold. The rule-side alternative was measured and left gaps; xss.yml's
+// harvey-jsx-prop-allowlist-admits-type header records why.
+const SUBSUMED_BY: readonly { ruleId: string; by: string; note: (line: string) => string }[] = [
+  {
+    ruleId: "harvey-jsx-prop-allowlist-admits-type",
+    by: "harvey-jsx-prop-spread-injection",
+    note: (line) =>
+      `On this same <input> element (its spread at line ${line}) harvey-jsx-prop-allowlist-admits-type also matched: an allow-list that admits "type" reaches the element as well. ` +
+      "It is folded into this finding rather than reported separately, because the unfiltered spread already lets the caller set every prop, type included (GitLab #1517).",
+  },
+];
+
+const BACK_TO_BACK_SPREADS = /^\}\s*\{\.\.\.$/;
+
+function foldSubsumedResults(results: SemgrepResult[]): { kept: SemgrepResult[]; notes: Map<SemgrepResult, string[]> } {
+  const sources = new Map<string, Buffer | undefined>();
+  const source = (path: string): Buffer | undefined => {
+    if (!sources.has(path)) {
+      try {
+        sources.set(path, readFileSync(path));
+      } catch {
+        sources.set(path, undefined);
+      }
+    }
+    return sources.get(path);
+  };
+  const range = (r: SemgrepResult): string | undefined =>
+    [r.start?.line, r.start?.col, r.end?.line, r.end?.col].some((n) => n === undefined)
+      ? undefined
+      : `${r.start!.line}:${r.start!.col}-${r.end!.line}:${r.end!.col}`;
+  const sameElement = (a: SemgrepResult, b: SemgrepResult): boolean => {
+    if (a.path !== b.path) return false;
+    if (range(a) !== undefined && range(a) === range(b)) return true;
+    const [first, second] = (a.start?.offset ?? 0) <= (b.start?.offset ?? 0) ? [a, b] : [b, a];
+    const from = first.end?.offset;
+    const to = second.start?.offset;
+    const bytes = source(a.path);
+    if (from === undefined || to === undefined || bytes === undefined || to <= from) return false;
+    return BACK_TO_BACK_SPREADS.test(bytes.subarray(from, to).toString("utf8"));
+  };
+  const notes = new Map<SemgrepResult, string[]>();
+  const folded = new Set<SemgrepResult>();
+  for (const { ruleId, by, note } of SUBSUMED_BY) {
+    const keepers = results.filter((r) => ruleIdMatches(r.check_id, by));
+    for (const r of results.filter((x) => ruleIdMatches(x.check_id, ruleId))) {
+      const owners = keepers.filter((k) => sameElement(k, r));
+      if (owners.length === 0) continue;
+      folded.add(r);
+      const text = note(String(r.start?.line ?? "?"));
+      for (const owner of owners) {
+        const kept = notes.get(owner) ?? [];
+        if (!kept.includes(text)) notes.set(owner, [...kept, text]);
+      }
+    }
+  }
+  return { kept: results.filter((r) => !folded.has(r)), notes };
+}
+
 export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
-  const results = output.results ?? [];
+  const { kept: results, notes } = foldSubsumedResults(output.results ?? []);
   // #1295: #984's unbuilt half — a free-count tier that rests entirely on trusting a platform-set
   // header lands at review tier instead, with the routing reason stated on the finding.
   const headerRouted = platformHeaderTrusted(results);
@@ -596,6 +677,7 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
     const base = r.extra?.message ?? "See the rule's message for the specific risk.";
     const impact = trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base;
     const references = strList(meta?.references);
+    const folded = notes.get(r);
     return mechanicalFinding({
       id: `SEM-${i + 1}`,
       title: `${r.check_id}: ${message}`,
@@ -603,7 +685,7 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
       category: ciWorkflow ? CI_PIPELINE_CATEGORY : "Next.js/web footgun",
       taxonomy: meta?.harveyTaxonomy ?? r.check_id,
       location: `${r.path}${r.start?.line ? `:${r.start.line}` : ""}`,
-      evidence: r.extra?.message ?? `Semgrep rule ${r.check_id} matched.`,
+      evidence: folded ? [(r.extra?.message ?? "").trimEnd(), ...folded].join(" ") : r.extra?.message ?? `Semgrep rule ${r.check_id} matched.`,
       impact: ciWorkflow ? impact + CI_PIPELINE_IMPACT_SUFFIX : impact,
       fix: composeFix(references, meta?.source),
       precisionTier: high ? "high" : "review",
