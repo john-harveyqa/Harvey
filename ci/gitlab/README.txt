@@ -56,7 +56,12 @@ string pnpm-store (the runner stores it as pnpm-store-protected on protected ref
 hash, so a lockfile change restores the previous store and downloads only the packages it lacks
 (a cold install is at the 1200m owned-light OOM edge, GitLab #1523). The store is not pruned:
 pnpm store prune after install deleted the allowBuilds packages the lockfile still needs, and the
-measured growth across three lockfile changes was about 1 MB. Scanner installation selects
+measured growth across three lockfile changes was about 1 MB. The install line sets
+MALLOC_MMAP_THRESHOLD_=65536 so an empty-store install survives the 1200m owned-light limit
+(GitLab #1538): glibc then returns large tarball buffers to the kernel instead of retaining them in
+per-thread arenas. pnpm's concurrency flags were measured and did not lower the sampled anon peak.
+ci/gitlab/empty-store-install-falsifier.sh replays the default before_script on the owned-light daemon
+(exit 0 survived, 127 not checkable, 1 failed). Scanner installation selects
 pinned x86_64 or ARM64 assets from the runner architecture.
 
 Corepack enables only pnpm. Yarn stays on the official Node image's native classic 1.22.22
