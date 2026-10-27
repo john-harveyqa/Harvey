@@ -233,3 +233,190 @@ describe("staleProofs — a shared-script change invalidates every OTHER marker'
     expect(staleProofs(withShas("abc123", undefined), "zzz999")).toEqual([{ marker: "m-a", recordedSha: "abc123" }]);
   });
 });
+
+// #1237: the guard census measured these decisions as unkilled. Each case asserts the WHOLE
+// violation list, so a branch that stops firing, fires for the wrong reason, or throws on a
+// malformed registry shape gets no cover from a `[0]?.detail` that happens to match.
+describe("checkAlertPaths — verdicts the census found nothing watching (#1237)", () => {
+  const one = (v: { workflow: string; detail: string }[]) => {
+    expect(v).toHaveLength(1);
+    return v[0]!;
+  };
+
+  it("rejects a path registered against a DIFFERENT workflow, naming that workflow", () => {
+    const v = one(checkAlertPaths([facts()], registry({ paths: [{ workflow: "other.yml", marker: "m-alert", provenBy: PROVEN }] })));
+    expect(v.workflow).toBe("wf.yml");
+    expect(v.detail).toBe("alert path 'm-alert' is registered against other.yml.");
+  });
+
+  it("says the condition was absent, rather than printing an empty `if:`", () => {
+    const v = one(checkAlertPaths([facts({ alertSteps: [{ marker: "m-alert", condition: "" }] })], registry()));
+    expect(v.detail).toContain("(if: none)");
+    const shown = one(checkAlertPaths([facts({ alertSteps: [{ marker: "m-alert", condition: "failure()" }] })], registry()));
+    expect(shown.detail).toContain("(if: failure())");
+    expect(shown.detail).not.toContain("none");
+  });
+
+  it("rejects an entry with neither a proof run nor the hatch, without throwing on the missing provenBy", () => {
+    const v = one(checkAlertPaths([facts()], registry({ paths: [{ workflow: "wf.yml", marker: "m-alert" }] })));
+    expect(v.detail).toContain("has no recorded proof run");
+  });
+
+  it.each([
+    ["a PENDING placeholder run", { run: "PENDING", issue: 7 }],
+    ["a run with no issue number", { run: "https://github.com/o/r/actions/runs/1", issue: 0 }],
+    ["an empty run", { run: "", issue: 7 }],
+  ])("rejects %s as a recorded proof", (_name, provenBy) => {
+    expect(one(checkAlertPaths([facts()], registry({ paths: [{ workflow: "wf.yml", marker: "m-alert", provenBy }] }))).detail).toContain("has no recorded proof run");
+  });
+
+  it("accepts a genuine proof run, so the three refusals above are not blanket rejection", () => {
+    expect(checkAlertPaths([facts()], registry({ paths: [{ workflow: "wf.yml", marker: "m-alert", provenBy: PROVEN }] }))).toEqual([]);
+  });
+
+  // JSON read from disk can omit a field the type says is required; the verdict must be a violation,
+  // not a TypeError that aborts the whole gate.
+  it.each([
+    ["missing why", { tracking: 1288, since: "2026-07-28" }],
+    ["missing since", { why: "waiting for main", tracking: 1288 }],
+    ["whitespace-only since", { why: "waiting for main", tracking: 1288, since: "   " }],
+    ["whitespace-only why", { why: "   ", tracking: 1288, since: "2026-07-28" }],
+    ["a non-positive tracker", { why: "waiting for main", tracking: -1, since: "2026-07-28" }],
+  ])("rejects a pendingProof with %s as a violation rather than throwing", (_name, pendingProof) => {
+    const reg = registry({ paths: [{ workflow: "wf.yml", marker: "m-alert", pendingProof: pendingProof as never }] });
+    expect(one(checkAlertPaths([facts()], reg)).detail).toContain("not all of why/tracking/since");
+  });
+
+  it("attributes a retired registry marker to the workflow the registry filed it under", () => {
+    const v = one(checkAlertPaths([facts({ scheduled: false, alertSteps: [] })], registry()));
+    expect(v.workflow).toBe("wf.yml");
+    expect(v.detail).toContain("registry lists 'm-alert' but no workflow uses it");
+  });
+
+  // loadRegistry is an unvalidated JSON.parse cast, so a hand-edited entry can omit `workflow`. The
+  // violation must still be attributed to something a maintainer can read, not an empty string.
+  it("attributes a retired registry marker whose entry omits `workflow` to `(registry)`", () => {
+    const reg = registry({ paths: [{ marker: "retired-alert", provenBy: PROVEN } as never] });
+    const v = one(checkAlertPaths([facts({ scheduled: false, alertSteps: [] })], reg));
+    expect(v.workflow).toBe("(registry)");
+    expect(v.detail).toContain("registry lists 'retired-alert' but no workflow uses it");
+  });
+
+  it("flags a marker listed as unconverted that a workflow now routes through the shared action", () => {
+    const reg = registry({
+      unconverted: [{ workflow: "wf.yml", marker: "m-alert", why: "inlined", provenBy: PROVEN }],
+    });
+    const v = checkAlertPaths([facts()], reg);
+    expect(v).toEqual([{ workflow: "(registry)", detail: "'m-alert' is listed as unconverted but a workflow now routes it through the shared action — move it into paths." }]);
+  });
+
+  it("does not flag an unconverted marker no workflow uses through the shared action", () => {
+    const reg = registry({ unconverted: [{ workflow: "legacy.yml", marker: "legacy-alert", why: "inlined", provenBy: PROVEN }] });
+    expect(checkAlertPaths([facts()], reg)).toEqual([]);
+  });
+});
+
+describe("workflowFacts — shapes a real workflow file takes (#1237)", () => {
+  it("reads an empty or comment-only file as a workflow with nothing in it, not as an error", () => {
+    for (const text of ["", "# nothing here\n"]) {
+      expect(workflowFacts("wf.yml", text)).toEqual({ workflow: "wf.yml", scheduled: false, hasDrillInput: false, hasDrillStep: false, alertSteps: [] });
+    }
+  });
+
+  it("reads a bare `workflow_dispatch:` (null value) as dispatchable with no inputs", () => {
+    const f = workflowFacts("wf.yml", "on:\n  workflow_dispatch:\n  schedule:\n    - cron: '0 7 * * *'\njobs: {}\n");
+    expect(f.hasDrillInput).toBe(false);
+    expect(f.scheduled).toBe(true);
+  });
+
+  it("skips jobs with no steps, or a null job body, and still finds a later job's alert step", () => {
+    const f = workflowFacts(
+      "wf.yml",
+      [
+        "on: { workflow_dispatch: { inputs: { alert_drill: { type: boolean } } } }",
+        "jobs:",
+        "  nothing:",
+        "  not-steps:",
+        "    steps: nope",
+        "  real:",
+        "    steps:",
+        "      - if: failure() && inputs.alert_drill",
+        "        uses: ./.github/actions/alert-issue",
+        "        with: { marker: m-alert }",
+        "",
+      ].join("\n"),
+    );
+    expect(f.alertSteps).toEqual([{ marker: "m-alert", condition: "failure() && inputs.alert_drill" }]);
+    expect(f.hasDrillInput).toBe(true);
+    expect(f.hasDrillStep).toBe(true);
+  });
+
+  it("reads an alert step with no `with:` and no `if:` as an empty marker and empty condition", () => {
+    const f = workflowFacts("wf.yml", "jobs:\n  j:\n    steps:\n      - uses: ./.github/actions/alert-issue\n");
+    expect(f.alertSteps).toEqual([{ marker: "", condition: "" }]);
+  });
+
+  it("does not take a step that merely mentions the drill input elsewhere than its `if:` as the drill step", () => {
+    const f = workflowFacts("wf.yml", "jobs:\n  j:\n    steps:\n      - run: echo inputs.alert_drill\n      - if: inputs.other\n        run: x\n");
+    expect(f.hasDrillStep).toBe(false);
+  });
+
+  it("does not take a different workflow_dispatch input for the drill input", () => {
+    const f = workflowFacts("wf.yml", "on:\n  workflow_dispatch:\n    inputs:\n      liveness_drill:\n        type: boolean\njobs: {}\n");
+    expect(f.hasDrillInput).toBe(false);
+  });
+});
+
+describe("expectedLabels — the label set the live gate demands (#1237)", () => {
+  it("is the sorted union of the proven paths and the inlined ones, with the hatch excluded", () => {
+    const reg = registry({
+      paths: [
+        { workflow: "a.yml", marker: "z-alert", provenBy: PROVEN },
+        { workflow: "b.yml", marker: "m-pending", pendingProof: { why: "w", tracking: 1, since: "2026-07-31" } },
+        { workflow: "c.yml", marker: "b-alert", provenBy: PROVEN },
+      ],
+      unconverted: [{ workflow: "d.yml", marker: "a-inline", why: "inlined", provenBy: PROVEN }],
+    });
+    expect(expectedLabels(reg)).toEqual(["a-inline", "b-alert", "z-alert"]);
+  });
+});
+
+describe("checkDisclosureTracking — what the violation says (#1237)", () => {
+  it("names a closed no-alarm disclosure and the state the tracker is actually in", () => {
+    const reg = registry({ paths: [], scheduledWithoutAlertPath: [{ workflow: "quiet.yml", tracking: 1333 }] });
+    const [v] = checkDisclosureTracking(reg, () => "CLOSED");
+    expect(v?.workflow).toBe("quiet.yml");
+    expect(v?.detail).toContain("is disclosed as having no alert path, tracked by #1333 — which is CLOSED");
+    expect(v?.detail).not.toContain("could not be read");
+  });
+
+  it("reports an unreadable tracker without claiming a state", () => {
+    const reg = registry({ paths: [], scheduledWithoutAlertPath: [{ workflow: "quiet.yml", tracking: 1333 }] });
+    const [v] = checkDisclosureTracking(reg, () => undefined);
+    expect(v?.detail).toContain("tracked by #1333 — which could not be read");
+    expect(v?.detail).not.toContain("which is undefined");
+  });
+
+  it("reports one violation per closed hatch, covering both hatch kinds in one registry", () => {
+    const reg = registry({
+      paths: [{ workflow: "wf.yml", marker: "m-alert", pendingProof: { why: "w", tracking: 7, since: "2026-07-31" } }],
+      scheduledWithoutAlertPath: [{ workflow: "quiet.yml", tracking: 1333 }],
+    });
+    const v = checkDisclosureTracking(reg, (n) => (n === 7 ? "CLOSED" : "OPEN"));
+    expect(v).toHaveLength(1);
+    expect(v[0]?.workflow).toBe("wf.yml");
+  });
+});
+
+describe("the synthetic hatch row and staleProofs edges (#1237)", () => {
+  it("labels the synthetic row so a reader never mistakes it for a real workflow", () => {
+    expect(SYNTHETIC_HATCH).toBe("(synthetic — no live hatch to seed)");
+    const [v] = checkDisclosureTracking(seedClosedTrackingPopulation(registry()), () => "CLOSED");
+    expect(v?.workflow).toBe("(synthetic — no live hatch to seed)");
+  });
+
+  it("skips a path carrying no provenBy at all rather than throwing", () => {
+    const reg = registry({ paths: [{ workflow: "wf.yml", marker: "m-alert", pendingProof: { why: "w", tracking: 1, since: "2026-07-31" } }] });
+    expect(staleProofs(reg, "abc123")).toEqual([]);
+  });
+});

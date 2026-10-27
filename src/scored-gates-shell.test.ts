@@ -1,0 +1,260 @@
+// #1237 — the shell recogniser behind the scored-gate cadence check, scored against real Bash.
+//
+// src/scored-gates.ts decides "this CI job runs the gate" by tokenising its `script:` text itself. A
+// wrong decision is a false green in the gate that exists to catch gates that stopped running, so its
+// only trustworthy oracle is the shell. The guard census reported most of the tokenizer's mutants as
+// surviving because the existing Bash cross-check covers sixteen shapes; each case below adds one the
+// tokenizer has a branch for, with Bash's own verdict as the measurement.
+//
+// Two things are asserted per case. SOUNDNESS: the checker never accepts a script that Bash does not
+// execute as the gate (that is the false green). COMPLETENESS, pinned rather than hoped for: whether
+// the checker accepts each script is stated explicitly, because the checker is deliberately
+// fail-closed — it refuses some scripts Bash does run (command substitution, subshells, compound
+// commands, `&&`) and the day that changes should be a visible edit to this table.
+
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { checkScoredGates, type GateInputs, type ScoredGate } from "./scored-gates.js";
+
+// A one-job pipeline `x` with no `rules` runs in every pipeline, so the row says "every pipeline".
+const VENUE = ".gitlab-ci.yml";
+const cadence = { kind: "workflow", file: VENUE, job: "x", when: "every pipeline" } as const;
+const gate: ScoredGate[] = [{ id: "validate-x", script: "validate:x", measures: "x recall", cadence }];
+const inputsFor = (workflow: string): GateInputs => ({
+  discovered: ["validate-x"],
+  scripts: { "validate:x": "tsx src/cli/validate-x.ts" },
+  workflows: { [VENUE]: workflow },
+  lightTests: [],
+});
+// A JSON string is a valid YAML double-quoted scalar and keeps the script byte-exact, including the
+// leading whitespace a block scalar would strip. One `script` entry is one script, as in the pipeline.
+const accepted = (script: string): boolean =>
+  checkScoredGates(inputsFor(`x:\n  script:\n    - ${JSON.stringify(script)}\n`), gate, [], []).length === 0;
+
+// [script, Bash executes the gate, the checker accepts it]
+const CASES: [string, boolean, boolean][] = [
+  // separators
+  // `done` anywhere on a line makes topLevelLines drop the whole line (a compound-closing word), so the
+  // checker refuses this though Bash runs the gate: the fail-closed direction, pinned as such.
+  ["pnpm validate:x; echo done", true, false],
+  ["echo a; pnpm validate:x", true, true],
+  ["echo a | pnpm validate:x", true, true],
+  ["pnpm validate:x;", true, true],
+  ["echo hi\npnpm validate:x", true, true],
+  ["echo 'a; pnpm validate:x'", false, false],
+  ['echo "a; pnpm validate:x"', false, false],
+  ["echo a\\; pnpm validate:x", false, false],
+  ["echo a'b' ; pnpm validate:x", true, true],
+  // `&&` and `||` are refused outright, in both directions of what Bash would do
+  ["false && pnpm validate:x", false, false],
+  ["true && pnpm validate:x", true, false],
+  ["true || pnpm validate:x", false, false],
+  ["false || pnpm validate:x", true, false],
+  // a single `&` ends the command; the redirection forms that contain one still read the gate
+  ["pnpm validate:x 2>&1", true, true],
+  ["pnpm validate:x >/dev/null 2>&1", true, true],
+  ["pnpm validate:x >/dev/null", true, true],
+  ["pnpm validate:x\t--json", true, true],
+  ["pnpm\tvalidate:x", true, true],
+  ["pnpm  validate:x", true, true],
+  // comments start only at the start of a token
+  ["pnpm validate:x # trailing comment", true, true],
+  ["# pnpm validate:x", false, false],
+  ["pnpm validate:x#notacomment", false, false],
+  ["echo hi # pnpm validate:x", false, false],
+  ["echo hi\n# pnpm validate:x\necho bye", false, false],
+  // escapes and continuations outside quotes
+  ["pnpm validate\\:x", true, true],
+  ["pnpm \\validate:x", true, true],
+  // topLevelLines joins a backslash-newline with a SPACE, where Bash joins with nothing: a word split by a
+  // continuation reads as two words, so the checker refuses what Bash runs (fail-closed, pinned).
+  ["pnpm valid\\\nate:x", true, false],
+  ["pnpm validate:x \\\n  --json", true, true],
+  // single and double quotes
+  ["pnpm 'validate:x'", true, true],
+  ["pnpm 'validate'':x'", true, true],
+  ["pnpm 'validate:x", false, false],
+  ["pnpm 'validate\\:x'", false, false],
+  ['pnpm "validate:x"', true, true],
+  ['pnpm "validate"":x"', true, true],
+  ['pnpm "validate:x', false, false],
+  ['pnpm "val\\idate:x"', false, false],
+  ['pnpm "validate:x\\\n"', true, false],
+  ['pnpm "validate\\$:x"', false, false],
+  ['pnpm "validate:x\\""', false, false],
+  ['pnpm "validate:x\\\\"', false, false],
+  ["pnpm 'a\nb'", false, false],
+  // substitution, subshells, braces, heredocs and compound commands are refused
+  ['pnpm "validate:x$(echo)"', true, false],
+  ['pnpm "validate:x`echo`"', true, false],
+  ["pnpm validate:x$(echo)", true, false],
+  ["pnpm validate:x`echo`", true, false],
+  ["(pnpm validate:x)", true, false],
+  ["{ pnpm validate:x; }", true, false],
+  ["cat <<EOF\npnpm validate:x\nEOF", false, false],
+  ["! pnpm validate:x", true, false],
+  ["if true; then pnpm validate:x; fi", true, false],
+  ["if false; then pnpm validate:x; fi", false, false],
+  ["for i in 1; do pnpm validate:x; done", true, false],
+  ["while false; do pnpm validate:x; done", false, false],
+  ["until true; do pnpm validate:x; done", false, false],
+  ["case x in x) pnpm validate:x;; esac", true, false],
+  ["function f { pnpm validate:x; }; f", true, false],
+  ["select i in 1; do pnpm validate:x; break; done < /dev/null", false, false],
+  ["X=validate:x; pnpm $X", true, false],
+  // assignments are recognised only when name and `=` are plain
+  ["CI=1 pnpm validate:x", true, true],
+  ["A=1 B=2 pnpm validate:x", true, true],
+  ["A=b=c pnpm validate:x", true, true],
+  ["A= pnpm validate:x", true, true],
+  ["_X1=1 pnpm validate:x", true, true],
+  ["A='x y' pnpm validate:x", true, true],
+  ['A="x y" pnpm validate:x', true, true],
+  ["1A=1 pnpm validate:x", false, false],
+  ["A-B=1 pnpm validate:x", false, false],
+  ["A\\=1 pnpm validate:x", false, false],
+  ["'A'=1 pnpm validate:x", false, false],
+  ['"A"=1 pnpm validate:x', false, false],
+  ["=1 pnpm validate:x", false, false],
+  // wrappers
+  ["env pnpm validate:x", true, true],
+  ["env -- pnpm validate:x", true, true],
+  ["env A=1 B=2 pnpm validate:x", true, true],
+  ["env -u HOME pnpm validate:x", true, false],
+  ["command -- pnpm validate:x", true, true],
+  ["command -v pnpm", false, false],
+  ["exec -a name pnpm validate:x", true, false],
+  // the invocation forms themselves
+  ["pnpm run validate:x", true, true],
+  ["pnpm exec tsx src/cli/validate-x.ts", true, true],
+  ["pnpm exec tsx ./src/cli/validate-x.ts", false, false],
+  ["pnpm exec node src/cli/validate-x.ts", false, false],
+  ["pnpm exec tsx src/cli/validate-y.ts", false, false],
+  ["pnpm validate:xy", false, false],
+  ["pnpm validate", false, false],
+  ["pnpm run", false, false],
+  ["pnpm", false, false],
+  ["npm run validate:x", false, false],
+  ["pnpm run validate:y", false, false],
+  ["echo pnpm validate:x", false, false],
+  ["echo hi && echo bye", false, false],
+  ["", false, false],
+  // leading whitespace and blank lines are not tokens
+  ["  pnpm validate:x", true, true],
+  ["\n\npnpm validate:x", true, true],
+  ["\tpnpm validate:x", true, true],
+  // a quoted or escaped assignment name is not an assignment, in ANY command of the script
+  ["echo hi; \x27A\x27=1 pnpm validate:x", false, false],
+  ["echo hi\n\"A\"=1 pnpm validate:x", false, false],
+  ["echo hi; A\\=1 pnpm validate:x", false, false],
+  ["echo hi; A=1 pnpm validate:x", true, true],
+  // substitution and heredoc markers each refuse on their own, in every quoting context
+  ["pnpm validate:x `echo`", true, false],
+  ["pnpm validate:x \"`echo`\"", true, false],
+  ["pnpm validate:x \"$(echo x)\"", true, false],
+  ["pnpm validate:x <<EOF\nx\nEOF", true, false],
+  ["pnpm validate:x < /dev/null", true, true],
+  ["pnpm validate:x $HOME", true, true],
+  ["pnpm validate:x \"$HOME\"", true, true],
+  // a comment runs to the end of ITS line only, and nothing inside it is syntax
+  ["pnpm validate:x # && true", true, true],
+  ["pnpm validate:x # (", true, true],
+  ["pnpm validate:x # `x`", true, true],
+  ["pnpm validate:x # \x27", true, true],
+  ["# note\npnpm validate:x", true, true],
+  ["pnpm validate:x #", true, true],
+  // a single & ends a command: the gate behind it is still its own command
+  ["echo hi & pnpm validate:x", true, true],
+  ["pnpm validate:x & wait", true, true],
+  // a separator followed directly by the next command, with no space to absorb a skipped character
+  ["echo hi;pnpm validate:x", true, true],
+  ["echo hi|pnpm validate:x", true, true],
+  ["echo hi&pnpm validate:x", true, true],
+  // wrappers with nothing after them, repeated builtins, and malformed pnpm forms
+  ["env", false, false],
+  ["command", false, false],
+  ["command command pnpm validate:x", true, true],
+  ["pnpm foo validate:x", false, false],
+  ["pnpm foo tsx src/cli/validate-x.ts", false, false],
+  ["pnpm exec", false, false],
+  ["pnpm exec tsx", false, false],
+  ["pnpm run run validate:x", false, false],
+  // escapes inside double quotes: only four characters are escapable, and an escaped quote keeps the string open
+  ['echo "a\\" ; pnpm validate:x', false, false],
+  ['echo "a\\\\" ; pnpm validate:x', true, true],
+  ['echo "\\$(x)"; pnpm validate:x', true, true],
+  ['echo "\\`x\\`"; pnpm validate:x', true, true],
+  ['pnpm validate:x "a(b)"', true, true],
+  // an empty quoted word is still a word
+  ["pnpm '' validate:x", false, false],
+  ['pnpm "" validate:x', false, false],
+  // an escape after a plain assignment equals sign keeps it an assignment
+  ["FOO=ba\\r pnpm validate:x", true, true],
+  // each bracket refuses on its own, balanced or not
+  ["(pnpm validate:x", false, false],
+  ["pnpm validate:x)", false, false],
+  ["{ pnpm validate:x", false, false],
+  ["pnpm validate:x }", true, false],
+  ["pnpm validate:x {", true, false],
+  ["pnpm validate:x (", false, false],
+  ["pnpm validate:x )", false, false],
+  // an escape inside the NAME of a would-be assignment makes it a command, not an assignment
+  ["A\\B=1 pnpm validate:x", false, false],
+];
+
+// A compound-command keyword anywhere in the script makes every command in it ambiguous. Each of these
+// is a syntax error or a compound command to Bash, so the gate invocation beside it is refused; the
+// keyword alone is enough, which is why each is tried on its own.
+const COMPOUND_WORDS = ["!", "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "select", "then", "until", "while"];
+
+describe("the cadence check's shell recogniser, scored against Bash itself (#1237)", () => {
+  const root = mkdtempSync(join(tmpdir(), "scored-gate-shell-oracle-"));
+  const bin = join(root, "bin");
+  const marker = join(root, "target-executed");
+  beforeAll(() => {
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pnpm"), `#!/bin/sh
+case "$1:$2:$3" in
+  validate:x:*|run:validate:x:*|exec:tsx:src/cli/validate-x.ts) printf executed > "$HARVEY_GATE_MARKER" ;;
+esac
+exit 0
+`);
+    chmodSync(join(bin, "pnpm"), 0o755);
+    symlinkSync("/usr/bin/env", join(bin, "env"));
+    symlinkSync("/bin/cat", join(bin, "cat"));
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const bashExecutesGate = (script: string): boolean => {
+    rmSync(marker, { force: true });
+    spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], { encoding: "utf8", env: { HARVEY_GATE_MARKER: marker, PATH: bin } });
+    return existsSync(marker);
+  };
+
+  it.each(CASES)("%j — Bash runs the gate: %s; the checker accepts: %s", (script, executes, accepts) => {
+    const oracle = bashExecutesGate(script);
+    expect(oracle, "the table's claim about Bash").toBe(executes);
+    const verdict = accepted(script);
+    expect(verdict, "the checker's verdict").toBe(accepts);
+    // Soundness: accepting a script Bash does not run as the gate is the false green this guard exists to prevent.
+    if (verdict) expect(oracle, "checker accepted a script Bash does not run as the gate").toBe(true);
+  });
+
+  it.each(COMPOUND_WORDS)("refuses the gate invocation sitting beside the compound keyword %j", (word) => {
+    const script = `pnpm validate:x; ${word}`;
+    expect(accepted(script)).toBe(false);
+    // Never accept what Bash would not execute as the gate either.
+    if (accepted(script)) expect(bashExecutesGate(script)).toBe(true);
+  });
+
+  it("covers more than the sixteen shapes the earlier cross-check pinned, and every verdict exists in both directions", () => {
+    const sixteen = 16;
+    expect(CASES.length).toBeGreaterThan(sixteen);
+    expect(CASES.some(([, , accepts]) => accepts)).toBe(true);
+    expect(CASES.some(([, executes, accepts]) => executes && !accepts)).toBe(true);
+    expect(CASES.some(([, executes, accepts]) => !executes && !accepts)).toBe(true);
+  });
+});

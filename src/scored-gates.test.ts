@@ -2,10 +2,16 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, loadGateInputs, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
 
-const REAL = loadGateInputs();
+// Read in a hook, not at module load: a change that makes the real repo unreadable must fail the
+// tests that use it, not abort collection of the whole file — a collection crash reports no failed
+// test, so the guard-mutation census scored such mutants as survivors (#1237).
+let REAL: GateInputs;
+beforeAll(() => {
+  REAL = loadGateInputs();
+});
 
 // #1480: cadence venues are `.gitlab-ci.yml` jobs (and the ci/gitlab helpers they call); the GitHub
 // workflow tree these fixtures were written against is gone. Every fixture below is a one-job
