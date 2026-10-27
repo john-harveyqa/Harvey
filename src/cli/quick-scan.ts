@@ -56,6 +56,7 @@ import { buildQuickScanReport, selectGradedFindings, HANDROLLED_FILES_SHOWN, HAN
 import { toSarif } from "../sarif.js";
 import { loadValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 import type { Finding } from "../findings.js";
+import type { DependencyAdvisoryRollup } from "../quick-scan-dependency-rollup.js";
 
 // What a quick-scan SARIF export does and does not cover. Stated in the export itself because a
 // SARIF file outlives the terminal session that produced it: an importer who sees only results has
@@ -292,6 +293,44 @@ function renderEvidence(d: HealthDimension): string[] {
   return lines;
 }
 
+// #1543: the dependency advisories, one block per package. The label is the worst advisory's OWN
+// severity (printing "[Info]" on a Critical RCE undersold it), and the section says in plain words
+// that none of this moves the hygiene grade, which is what the #213 framing it replaced protected.
+export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRollup[]): string[] {
+  if (rollups.length === 0) return [];
+  const advisories = rollups.reduce((sum, r) => sum + r.advisoryCount, 0);
+  const lines: string[] = ["  ── Dependency advisories — reported, not graded ─────────────"];
+  lines.push(...wrap(
+    `Known advisories for the exact dependency versions your lockfile resolves or your manifest pins, rolled up per package: ${advisories} advisor${advisories === 1 ? "y" : "ies"} across ${rollups.length} package version${rollups.length === 1 ? "" : "s"}. ` +
+      "Each severity is the advisory's own rating. Dependency findings do not move your hygiene grade: a version match is not proof that the vulnerable code is reachable or exploitable. " +
+      "Every advisory is one row in the --json output and in the paid report; none is dropped. Packages your code imports are listed first.",
+    "  ",
+  ));
+  lines.push("");
+  for (const r of rollups) {
+    const plural = r.advisoryCount === 1 ? "advisory" : "advisories";
+    const counts = SEVERITY_ORDER.filter((s) => r.severityCounts[s]).map((s) => `${r.severityCounts[s]} ${s}`).join(", ");
+    lines.push(`    [${r.worstSeverity}] ${r.package}@${r.version}${r.devStatus === "dev-only" ? " (dev dependency)" : ""} — ${r.advisoryCount} ${plural}${r.advisoryCount > 1 ? `: ${counts}` : ""}`);
+    lines.push(`      ${r.source}`);
+    const many = r.advisoryCount > 1;
+    lines.push(...wrap(
+      !r.upgrade
+        ? `No upgrade release is stated for ${many ? `these ${r.advisoryCount} advisories` : "this advisory"}; the fix${many ? " for each" : ""} is in the paid report.`
+        : r.upgrade.basis === "every-advisory"
+          ? `Upgrade to ${r.upgrade.release}${many ? `, a published fix every one of the ${r.advisoryCount} advisories names` : ""}.`
+          : `Upgrade to at least ${r.upgrade.release}, the highest fix ${many ? `any of the ${r.advisoryCount} advisories names first` : "this advisory names"}. ` +
+            "Re-scan after upgrading: a release one advisory names as fixed can still sit inside another's affected range.",
+      "      ",
+    ));
+    lines.push(...wrap(`${many ? "Most severe" : "Advisory"}: ${r.mostSevere}`, "      "));
+    if (r.devStatus === "dev-only") lines.push(...wrap("Dev dependency: the lockfile records it as reachable only through devDependencies.", "      "));
+    for (const c of r.provenanceCaveats) lines.push(...wrap(`Provenance caveat, ${c.label} (${c.rows} of ${r.advisoryCount}): ${c.sentence.replace(/\.$/, "")}.`, "      "));
+    if (r.reachability) lines.push(...wrap(`Reachability (${r.reachability.status}): ${r.reachability.justification}`, "      "));
+    lines.push("");
+  }
+  return lines;
+}
+
 export function renderScorecard(s: HealthScorecard): string[] {
   const lines: string[] = [];
   lines.push(s.grade && s.score !== undefined
@@ -327,7 +366,7 @@ export function renderScorecard(s: HealthScorecard): string[] {
   return lines;
 }
 
-function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string): string {
+export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap?: string): string {
   const lines: string[] = [];
   lines.push("");
   if (scorecard) lines.push(...renderScorecard(scorecard));
@@ -398,6 +437,8 @@ function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap
   const ciFindings = r.informational.filter((f) => f.category === CI_PIPELINE_CATEGORY);
   const informational = r.informational.filter((f) => f.category !== CI_PIPELINE_CATEGORY);
 
+  lines.push(...renderDependencyRollups(r.dependencyRollups));
+
   if (ciFindings.length > 0) {
     lines.push("  ── CI/CD pipeline hygiene — reported, not graded ─────────────");
     lines.push("  Findings in your GitHub Actions workflows. Real, and worth fixing — but they");
@@ -415,21 +456,19 @@ function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap
 
   if (informational.length > 0) {
     lines.push("  ── Informational — not graded ─────────────");
-    lines.push("  Facts we verified but won't grade you on: dependency versions matching a");
-    lines.push("  published CVE range (a version match is not proof of exploitability),");
-    lines.push("  credential-shaped strings in docs/example deployment files (near-certainly");
-    lines.push("  placeholders), and confirm-intent configuration — wildcard CORS with no");
-    lines.push("  credentials signal (correct for public endpoints) or a wildcard postMessage");
-    lines.push("  (a leak only if the data is sensitive). Reason stated per finding. The deep");
-    lines.push("  scan triages each one.");
-    // #874: the list is ordered by whether your code actually imports the package. Say so, or the
-    // ordering looks arbitrary — and say what it is NOT, or "not imported" reads as "safe".
-    lines.push("  CVE rows are ordered by reachability: packages your code imports first.");
+    lines.push(...wrap(
+      "Facts we verified but won't grade you on: dependency findings that are not a per-package advisory (a runtime version, a coverage note), " +
+        "licence terms, credential-shaped strings in docs/example deployment files (near-certainly placeholders), and confirm-intent configuration " +
+        "— wildcard CORS with no credentials signal (correct for public endpoints) or a wildcard postMessage (a leak only if the data is sensitive). " +
+        "Reason stated per finding. The deep scan triages each one.",
+      "  ",
+    ));
     lines.push("");
-    // Deliberately labeled [Info] rather than each row's underlying severity: an ungraded row
-    // printed "[Critical]" would talk over the section's own "not graded" framing (#213).
+    // A Dependency CVE row left here (a runtime-version CVE, a coverage disclosure) shows its own
+    // severity since #1543; the other ungraded classes keep [Info] so they do not talk over this
+    // section's "not graded" framing (#213).
     for (const f of informational) {
-      lines.push(`    [Info] ${f.title}`);
+      lines.push(`    [${f.category === "Dependency CVE" ? f.severity : "Info"}] ${f.title}`);
       lines.push(`      ${f.location}`);
       if (f.reachability) lines.push(...wrap(`Reachability (${f.reachability.status}): ${f.reachability.justification}`, "      "));
       lines.push("");
@@ -457,7 +496,7 @@ function render(r: QuickScanReport, scorecard?: HealthScorecard, m1AssessmentGap
     }
   }
 
-  if (r.total === 0 && r.indicators.length === 0 && r.informational.length === 0 && r.handrolled.length === 0) {
+  if (r.total === 0 && r.indicators.length === 0 && r.informational.length === 0 && r.dependencyRollups.length === 0 && r.handrolled.length === 0) {
     lines.push("  Re-scan after your next release and we'll diff it against this run.");
     lines.push("");
   }

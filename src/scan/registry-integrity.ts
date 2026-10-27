@@ -30,14 +30,23 @@ export class RegistryIntegrityAbort extends Error {}
 
 const NPM_REGISTRY = "https://registry.npmjs.org";
 const REQUEST_TIMEOUT_MS = 30_000;
+// A time budget for the whole run, not a measured capability: one request may take up to
+// REQUEST_TIMEOUT_MS, so a registry that answers slowly on every package could otherwise stretch a
+// scan by (lookups / MAX_IN_FLIGHT) x 30 s. Past it, every remaining lookup is a failed lookup.
+const LOOKUP_DEADLINE_MS = 300_000;
 const MAX_IN_FLIGHT = 8;
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Query registry.npmjs.org at engagement time: one request per name@version, at most eight in flight. */
-export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch): RegistryIntegritySource {
+/** Query registry.npmjs.org at engagement time: one request per name@version, at most eight in flight.
+ *  A request that outlives `requestTimeoutMs`, and every lookup begun or still running once
+ *  `deadlineMs` has passed since the first one, rejects: the caller keeps those rows at review. */
+export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch, limits: { requestTimeoutMs?: number; deadlineMs?: number } = {}): RegistryIntegritySource {
+  const requestTimeoutMs = limits.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const deadlineMs = limits.deadlineMs ?? LOOKUP_DEADLINE_MS;
+  let firstLookupAt: number | undefined;
   const answers = new Map<string, Promise<string | null>>();
   const waiting: (() => void)[] = [];
   let inFlight = 0;
@@ -52,8 +61,11 @@ export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch): Re
   const lookup = async (name: string, version: string): Promise<string | null> => {
     await slot();
     try {
+      firstLookupAt ??= Date.now();
+      const remaining = firstLookupAt + deadlineMs - Date.now();
+      if (remaining <= 0) throw new Error(`the ${deadlineMs / 1000}s registry lookup deadline had passed before ${name}@${version} was asked for`);
       const url = `${NPM_REGISTRY}/${name.replace("/", "%2F")}/${encodeURIComponent(version)}`;
-      const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+      const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.min(requestTimeoutMs, remaining)) });
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`${NPM_REGISTRY} returned HTTP ${res.status} for ${name}@${version}`);
       const body: unknown = await res.json();

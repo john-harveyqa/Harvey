@@ -51,7 +51,9 @@ function tarballPackageName(url: URL, version: string): string | undefined {
   return match[2] === `${name.split("/").at(-1)}-${version}.tgz` ? name : undefined;
 }
 
-const BERRY_DISCLOSURE = "Yarn Berry records an npm: registry resolution with a checksum, but Berry's checksum hashes Yarn's own cache archive, a different format from the npm registry's dist.integrity, so its bytes were not compared with the registry's; the entry is accepted on its npm: resolution, whichever registry .yarnrc.yml names";
+/** The basis sentence a Yarn Berry high row carries; the free report's per-package rollup finds its
+ *  rows by this text (src/quick-scan-dependency-rollup.ts). */
+export const BERRY_DISCLOSURE = "Yarn Berry records an npm: registry resolution with a checksum, but Berry's checksum hashes Yarn's own cache archive, a different format from the npm registry's dist.integrity, so its bytes were not compared with the registry's; the entry is accepted on its npm: resolution, whichever registry .yarnrc.yml names";
 
 /** Where a source specifier says an entry came from, for the row's reason; or a gap when the
  *  specifier names no fetched package at all (a link or a workspace). */

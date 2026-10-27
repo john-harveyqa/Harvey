@@ -24,6 +24,7 @@ import { SEVERITIES } from "./findings.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
 import { DOC_CONTEXT_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
+import { isDependencyAdvisoryRow, rollUpDependencyAdvisories, type DependencyAdvisoryRollup } from "./quick-scan-dependency-rollup.js";
 
 export type Grade = "A" | "B" | "C" | "D" | "F";
 
@@ -73,6 +74,10 @@ export interface QuickScanReport {
   categories: { category: string; count: number }[];
   findings: DiagnosisFinding[];
   informational: DiagnosisFinding[]; // seen, reported, deliberately not graded (#213)
+  // #1543: the dependency advisories among them, rolled up per package. They are NOT also in
+  // `informational`: each row is in exactly one place, here with its package's other advisories, and
+  // every row of every rollup is carried in full (`advisories`). Not graded, like the rest of #213.
+  dependencyRollups: DependencyAdvisoryRollup[];
   indicators: DiagnosisFinding[]; // source-tier tenant-isolation/authz signals, not verdicts (#220)
   handrolled: HandrolledIndicatorClass[]; // M6 "looks hand-rolled" indicators, rolled up (#267)
   sample: DiagnosisFinding | null; // the one teaser, always shown with its fix
@@ -397,7 +402,9 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const graded = free.filter((f) => !isNonGrading(f));
   // #874: the CVE list ships ordered — most-reachable first, severity as the tiebreak — so the row
   // a reader should look at first is first. The grade is untouched: these are still non-grading.
-  const informational = free.filter(isNonGrading).sort(byReachabilityThenSeverity((f) => severityRank(f.severity)));
+  const nonGrading = free.filter(isNonGrading).sort(byReachabilityThenSeverity((f) => severityRank(f.severity)));
+  const informational = nonGrading.filter((f) => !isDependencyAdvisoryRow(f));
+  const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => toDiagnosis(f, unlocked));
   const indicators = selectIndicators(findings);
   const handrolled = rollupHandrolled(findings);
   const handrolledCount = handrolled.reduce((sum, c) => sum + c.total, 0);
@@ -419,6 +426,7 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     categories: categorize(graded),
     findings: graded.map((f) => toDiagnosis(f, unlocked)),
     informational: informational.map((f) => toDiagnosis(f, unlocked)),
+    dependencyRollups,
     indicators: indicators.map((f) => toDiagnosis(f, unlocked)),
     handrolled,
     sample: sample ? toDiagnosis(sample, true) : null,

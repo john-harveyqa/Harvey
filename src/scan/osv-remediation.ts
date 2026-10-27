@@ -254,6 +254,35 @@ export function osvRemediation(pkg: string, installed: string, advisory: string,
   };
 }
 
+// The releases an osvRemediation `fix` sentence names as published fixes outside every affected
+// interval of its advisory, read back from the sentence written above (a Finding carries its advice
+// as text, so the rollup reads it here, beside the code that writes it; the round trip is tested).
+function fixTargets(fix: string): Semver[] | undefined {
+  const tail = /^Upgrade .+? from \S+ to (.+?)(?:, a published fix outside every affected SEMVER interval| \(\S+ line\), or to a later line's fix: (.+?)\. Each is a published fix outside)/.exec(fix);
+  if (!tail) return undefined;
+  const named = [tail[1]!, ...(tail[2]?.split(/,\s+/) ?? [])].map((label) => parseSemver(label.replace(/\s+\(\S+ line\)$/, "")));
+  return named.every((version) => version) ? (named as Semver[]) : undefined;
+}
+
+/**
+ * The release to name in a per-package summary of several advisories, read from each advisory's own
+ * fix sentence. `every-advisory`: the lowest release that appears in EVERY advisory's list of published
+ * fixes, so each one is established safe. Otherwise `highest-nearest`: the highest of the advisories'
+ * nearest fixes, which clears every advisory's first fix but is not established safe against an
+ * advisory whose own list does not name it (the "do not read any one of them as this version or
+ * later" warning on each row: a release between fixes can sit inside a later affected range), so the
+ * summary must say to re-scan. Undefined when any row names no concrete fix.
+ */
+export function upgradeTarget(fixes: readonly string[]): { release: string; basis: "every-advisory" | "highest-nearest" } | undefined {
+  const lists = fixes.map(fixTargets);
+  if (lists.length === 0 || lists.some((list) => !list)) return undefined;
+  const [first, ...rest] = lists as Semver[][];
+  const shared = first!.filter((candidate) => rest.every((list) => list.some((other) => compare(other, candidate) === 0))).sort(compare)[0];
+  if (shared) return { release: shared.original, basis: "every-advisory" };
+  const highest = (lists as Semver[][]).map((list) => list[0]!).sort(compare).at(-1)!;
+  return { release: highest.original, basis: "highest-nearest" };
+}
+
 /** Why an advisory's affected ranges for `pkg` are not plain SEMVER, or undefined when they are —
  *  the range half of osvMatchTier, without a version. osv-staleness checks it for every advisory
  *  waived as reaching the free report (src/scan/advisory-waivers.ts). */
@@ -278,6 +307,11 @@ function osvSemverMatch(pkg: string, version: string, affected: OsvAffectedPacka
   }
   return { interval: describeInterval(hit) };
 }
+
+/** The sentence an exact-pin high row carries about the provenance check it could not make. The free
+ *  report's per-package rollup (src/quick-scan-dependency-rollup.ts) finds the rows it applies to by
+ *  this text, so the row and the rollup stay in step. */
+export const EXACT_PIN_UNCHECKED = "No registry-provenance check was possible: with no lockfile there is no recorded integrity hash to compare with the npm registry's published one, so whether an install fetches the registry's artifact or a same-named package from a mirror or private registry an .npmrc names is not established.";
 
 /** Where the version an OSV advisory was matched against came from. */
 type OsvVersionSource =
@@ -320,6 +354,6 @@ export function osvMatchTier(source: OsvVersionSource, pkg: string, version: str
     return { tier: "review", sentence: ` Review tier: ${subject}, but ${advisory}'s affected range is not a plain SEMVER range containing it that Harvey can evaluate exactly (${match.reason}).` };
   }
   // GitLab #1544 scope note: an exact pin reaches high with no registry-provenance check, so its row says so.
-  const unchecked = source.kind === "exact-pin" ? " No registry-provenance check was possible: with no lockfile there is no recorded integrity hash to compare with the npm registry's published one, so whether an install fetches the registry's artifact or a same-named package from a mirror or private registry an .npmrc names is not established." : "";
+  const unchecked = source.kind === "exact-pin" ? ` ${EXACT_PIN_UNCHECKED}` : "";
   return { tier: "high", sentence: ` High tier: ${subject}, and ${advisory} states its affected range as plain SEMVER (${match.interval}) containing that version, so the version match is exact.${unchecked}` };
 }

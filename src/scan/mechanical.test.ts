@@ -56,6 +56,36 @@ const { buildSemgrepCommandSemanticReceipt } = await import("./semgrep-family-ca
 const { buildCoverageMatrix } = await import("./calibration.js");
 const { b2DepsEntries } = await import("./calibration/b2-deps.entries.js");
 
+// With no source injected, runMechanicalScan builds the live ones (api.osv.dev for lockfile-less
+// manifests, registry.npmjs.org for lockfile integrity), and these fixtures reached the network
+// only because every failed query degrades to a disclosure instead of an error: MEASURED 2026-10-24,
+// nine requests to api.osv.dev per run of this file with the default path. So a default-path test
+// injects these stubs, and a guard fails ANY test in this file that still reaches fetch.
+const offlineAdvisories = {
+  provenance: "an offline stub",
+  attempted: "an offline stub that answers no query",
+  advisories: async (name: string) => { throw new Error(`offline stub: no advisory lookup for ${name}`); },
+  dependencySpecs: async (name: string, version: string) => { throw new Error(`offline stub: no registry lookup for ${name}@${version}`); },
+};
+const offlineRegistry = {
+  provenance: "an offline stub",
+  publishedIntegrity: async (name: string, version: string): Promise<string | null> => { throw new Error(`offline stub: no registry lookup for ${name}@${version}`); },
+};
+const offline = { manifestAdvisories: offlineAdvisories, registryIntegrity: offlineRegistry };
+
+const networkRequests: string[] = [];
+beforeEach(() => {
+  networkRequests.length = 0;
+  vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+    networkRequests.push(String(input));
+    throw new TypeError(`network blocked in this suite: ${String(input)}`);
+  });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  expect(networkRequests).toEqual([]);
+});
+
 function stableReceipt(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableReceipt).join(",")}]`;
   if (value && typeof value === "object") return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${stableReceipt(item)}`).join(",")}}`;
@@ -199,7 +229,7 @@ describe("runMechanicalScan skipNetworkChecks", () => {
   });
 
   it("still runs the live npm-registry checks by default", async () => {
-    await runMechanicalScan({ dir });
+    await runMechanicalScan({ dir, ...offline });
     expect(checkSlopsquat).toHaveBeenCalledWith(["react"]);
     // #1213: the candidate set is the resolved tree, not the manifest. This fixture has no
     // lockfile, so collectDependencies degrades to the manifest fallback — which is exactly why
@@ -309,9 +339,9 @@ describe("runMechanicalScan skipNetworkChecks", () => {
       writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "root", workspaces: ["packages/*"], dependencies: { react: "18.2.0", "@kit/ui": "workspace:*", "@kit/auth": "1.0.0" } }));
       mkdirSync(join(ws, "packages", "auth"), { recursive: true });
       writeFileSync(join(ws, "packages", "auth", "package.json"), JSON.stringify({ name: "@kit/auth", dependencies: { zod: "3.0.0" } }));
-      await runMechanicalScan({ dir: ws });
+      await runMechanicalScan({ dir: ws, ...offline });
       expect(checkSlopsquat).toHaveBeenCalledWith(["react", "zod"]);
-      const scope = (await runMechanicalScan({ dir: ws })).find((f) => f.id === "SUP-SCOPE-00");
+      const scope = (await runMechanicalScan({ dir: ws, ...offline })).find((f) => f.id === "SUP-SCOPE-00");
       expect(scope?.evidence).toContain("@kit/ui, @kit/auth");
     } finally {
       rmSync(ws, { recursive: true, force: true });
@@ -325,7 +355,7 @@ describe("runMechanicalScan skipNetworkChecks", () => {
       join(dir, "package.json"),
       JSON.stringify({ name: "fixture", dependencies: { react: "18.2.0" }, optionalDependencies: { fsevents: "2.3.3" }, peerDependencies: { next: "14.2.5" } }),
     );
-    await runMechanicalScan({ dir });
+    await runMechanicalScan({ dir, ...offline });
     const [scope] = checkLicenseCompliance.mock.calls[0] as unknown as [{ candidates: { name: string }[] }];
     const names = scope.candidates.map((c) => c.name);
     expect(names).toEqual(["react", "fsevents", "next"]);
