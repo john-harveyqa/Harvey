@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
 import { AUTOMATED_REPLAY_IDS } from "../pentest/verify.js";
 import type { DynamicScorecard } from "../pentest/scorecard.js";
@@ -39,15 +39,18 @@ describe("dry-run planted bugs are keyed to the single gated answer key (#425)",
     }
   });
 
-  it.each(GROUND_TRUTH_BUGS.filter((b) => b.replayId).map((b) => [b.id, b.replayId!] as const))(
-    "dynamic bug %s names a real registered M2 replay (%s)",
-    (id, replayId) => {
+  // One test looping the bugs, not an `it.each` built while collecting (#1490): evaluating the table at
+  // collection would let a throw there leave no test to fail.
+  it("every dynamic bug names a real registered M2 replay", () => {
+    const dynamic = GROUND_TRUTH_BUGS.filter((b) => b.replayId);
+    expect(dynamic.length, "no dynamic bugs found — this loop would pass vacuously").toBeGreaterThan(0);
+    for (const b of dynamic) {
       // "needs a live run" is only honest while a probe for this bug exists. Delete the replay (or
       // typo the id) and the bug becomes undetectable by any tier — which must fail here, not sit in
       // scorecard.json as a live-run promise no code can keep.
-      expect(AUTOMATED_REPLAY_IDS, `${id} maps to replay "${replayId}" but no replay is registered under it`).toContain(replayId);
-    },
-  );
+      expect(AUTOMATED_REPLAY_IDS, `${b.id} maps to replay "${b.replayId}" but no replay is registered under it`).toContain(b.replayId);
+    }
+  });
 
   // Guards the two files against drifting apart, which is how GROUND-TRUTH rows 9–12 once went
   // unlisted: they were planted and nothing required the scorecard to acknowledge them, so
@@ -69,15 +72,18 @@ describe("dry-run planted bugs are keyed to the single gated answer key (#425)",
 });
 
 describe("corpus-derived verdicts over the committed dry-run findings (#425)", () => {
-  const scored = scoreCoverage(
-    GROUND_TRUTH_BUGS.map((b) => ({
-      id: b.id,
-      severity: b.severity,
-      location: b.location,
-      expectedModule: b.expectedModule,
-      detection: resolveDetection(b, findings),
-    })),
-  );
+  let scored: ReturnType<typeof scoreCoverage>;
+  beforeAll(() => {
+    scored = scoreCoverage(
+      GROUND_TRUTH_BUGS.map((b) => ({
+        id: b.id,
+        severity: b.severity,
+        location: b.location,
+        expectedModule: b.expectedModule,
+        detection: resolveDetection(b, findings),
+      })),
+    );
+  });
   const statusOf = (id: string) => scored.find((s) => s.id === id)!.status;
 
   // The exact under-selling #332 (RLS-AUTH-ROLE) and #337 (RLS-USING-TRUE) did: a class the gated

@@ -34,7 +34,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_ROOTS, collectReasons, reasonKind } from "./recorded-reasons.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -70,7 +70,9 @@ function exitCodeInEmptyDir(command: string): number {
 }
 
 describe("a falsifier that cannot run exits 127, never 'the blocker holds' (#1426)", () => {
-  const all = offlineFalsifiers();
+  // Read in a hook, not while collecting (#1490): a throw at collection leaves no test to fail.
+  let all: Falsifier[];
+  beforeAll(() => { all = offlineFalsifiers(); });
 
   // A rule with a population of zero is a guess (#1345). These counts also stop a future refactor
   // from emptying the two arms below by narrowing what offlineFalsifiers() returns.
@@ -142,9 +144,12 @@ function undeclaredNodeModules(command: string, declared: Set<string>): string[]
 
 describe("a falsifier reads node_modules only for a package Harvey installs (GitLab #1421)", () => {
   const declared = declaredDependencies();
-  const readers = collectReasons(DEFAULT_ROOTS, REPO_ROOT).flatMap((r) => {
-    const command = r.fields.FALSIFIER;
-    return reasonKind(r) === "empirical" && command && /node_modules\//.test(command) ? [{ at: `${r.file}:${r.line}`, command }] : [];
+  let readers: Falsifier[];
+  beforeAll(() => {
+    readers = collectReasons(DEFAULT_ROOTS, REPO_ROOT).flatMap((r) => {
+      const command = r.fields.FALSIFIER;
+      return reasonKind(r) === "empirical" && command && /node_modules\//.test(command) ? [{ at: `${r.file}:${r.line}`, command }] : [];
+    });
   });
 
   it("has a population to score", () => {

@@ -19,7 +19,7 @@
 // Anyone can recompute the seal, so it stops accidents, not a deliberate forgery.
 
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CALIBRATION_PLANTS } from "./audit-conservation.js";
 import { effectivenessPinSeal, effectivenessRegistryProjection, effectivenessRegistryProjectionSha256, projectEffectivenessInventory } from "./effectiveness-registry.js";
 import { SCORED_GATES } from "./scored-gates.js";
@@ -35,7 +35,12 @@ interface Pin {
 }
 
 const pin = JSON.parse(readFileSync(new URL("./__fixtures__/effectiveness-delivery/inventory-digest.json", import.meta.url), "utf8")) as Pin;
-const measured = effectivenessRegistryProjectionSha256();
+// Computed in a file-level beforeEach, not while collecting and not in a file-level beforeAll (#1490): a throw at
+// collection leaves no test to fail, and Stryker's Vitest runner only reads a hook failure off a test's enclosing
+// describe, so a top-level beforeAll failure scores the mutant Survived. A beforeEach failure fails each test.
+let measured: string;
+let measuredReady = false;
+beforeEach(() => { if (!measuredReady) { measured = effectivenessRegistryProjectionSha256(); measuredReady = true; } });
 
 /** Everything wrong with a pin file given the projection digest measured on the current tree. */
 function pinProblems(candidate: Pin, measuredProjection: string): string[] {
@@ -66,7 +71,8 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
   describe("pin validation", () => {
     const sha = "a".repeat(64);
     const proj = "b".repeat(64);
-    const sealed: Pin = { sha256: sha, registryProjectionSha256: proj, seal: effectivenessPinSeal(sha, proj) };
+    let sealed: Pin;
+    beforeAll(() => { sealed = { sha256: sha, registryProjectionSha256: proj, seal: effectivenessPinSeal(sha, proj) }; });
 
     it("accepts a pin written together by the full path", () => {
       expect(pinProblems(sealed, proj)).toEqual([]);
@@ -103,30 +109,32 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
   });
 
   // The digest must be able to move when each input family moves, or the check above guards nothing.
-  it.each([
-    ["a mechanical producer is removed", { mechanicalRegistry: MECHANICAL_REGISTRY.slice(1) }],
-    ["a conservation plant is removed", { plants: CALIBRATION_PLANTS.slice(1) }],
-    ["a scored venue is removed", { scoredGates: SCORED_GATES.filter((gate) => gate.id !== "validate-precision") }],
-    ["a registry pack is removed", { registryPacks: ["p/only-one"] }],
-    ["a scored venue's cadence is reworded", {
-      scoredGates: SCORED_GATES.map((gate) => gate.id === "validate-calibration" && gate.cadence.kind === "workflow"
-        ? { ...gate, cadence: { ...gate.cadence, when: `${gate.cadence.when} (reworded)` } }
-        : gate),
-    }],
-  ] as const)("moves when %s", (_label, inputs) => {
-    expect(effectivenessRegistryProjectionSha256(inputs as Parameters<typeof effectivenessRegistryProjectionSha256>[0])).not.toBe(measured);
+  it("moves when each input family moves", () => {
+    const cases: [string, Parameters<typeof effectivenessRegistryProjectionSha256>[0]][] = [
+      ["a mechanical producer is removed", { mechanicalRegistry: MECHANICAL_REGISTRY.slice(1) }],
+      ["a conservation plant is removed", { plants: CALIBRATION_PLANTS.slice(1) }],
+      ["a scored venue is removed", { scoredGates: SCORED_GATES.filter((gate) => gate.id !== "validate-precision") }],
+      ["a registry pack is removed", { registryPacks: ["p/only-one"] }],
+      ["a scored venue's cadence is reworded", {
+        scoredGates: SCORED_GATES.map((gate) => gate.id === "validate-calibration" && gate.cadence.kind === "workflow"
+          ? { ...gate, cadence: { ...gate.cadence, when: `${gate.cadence.when} (reworded)` } }
+          : gate),
+      }],
+    ];
+    for (const [label, inputs] of cases) expect(effectivenessRegistryProjectionSha256(inputs), label).not.toBe(measured);
   });
 
   // effectiveness-registry.ts classifies every schema field as projected or route-bound at typecheck
   // time; this proves the picker really copies each field classified as projected.
   describe("every projected schema field reaches the digest", () => {
-    const { source, projection } = effectivenessRegistryProjection();
-    const baseline = JSON.stringify(projection);
     const sentinel = "__perturbed__";
-    const producerKeys = Object.keys(source.producers[0]!).filter((key) => key !== "findingFamilies");
-    const familyProducer = source.producers.find((producer) => producer.findingFamilies.length > 0)!;
-    const familyKeys = Object.keys(familyProducer.findingFamilies[0]!);
-    const venueKeys = Object.keys(source.venues[0]!);
+    let source: ReturnType<typeof effectivenessRegistryProjection>["source"];
+    let baseline: string;
+    beforeAll(() => {
+      const built = effectivenessRegistryProjection();
+      source = built.source;
+      baseline = JSON.stringify(built.projection);
+    });
 
     const projectedAfter = (change: (draft: typeof source) => void): string => {
       const draft = structuredClone(source);
@@ -134,20 +142,35 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
       return JSON.stringify(projectEffectivenessInventory(draft));
     };
 
-    it.each(producerKeys)("producer field %s moves the projection exactly when it is route-free", (key) => {
-      const moved = projectedAfter((draft) => { (draft.producers[0] as unknown as Record<string, unknown>)[key] = sentinel; }) !== baseline;
-      expect(moved, `producer.${key}`).toBe(!["routeIds", "venueIds", "exemptionId", "executionReceiptIds", "assessmentReceiptIds"].includes(key));
+    // One test per family looping the keys: the keys come from production data, so an `it.each` over them
+    // would evaluate it while collecting (#1490).
+    it("every producer field moves the projection exactly when it is route-free", () => {
+      const keys = Object.keys(source.producers[0]!).filter((key) => key !== "findingFamilies");
+      expect(keys.length).toBeGreaterThan(0);
+      for (const key of keys) {
+        const moved = projectedAfter((draft) => { (draft.producers[0] as unknown as Record<string, unknown>)[key] = sentinel; }) !== baseline;
+        expect(moved, `producer.${key}`).toBe(!["routeIds", "venueIds", "exemptionId", "executionReceiptIds", "assessmentReceiptIds"].includes(key));
+      }
     });
 
-    it.each(familyKeys)("finding-family field %s moves the projection exactly when it is route-free", (key) => {
+    it("every finding-family field moves the projection exactly when it is route-free", () => {
+      const familyProducer = source.producers.find((producer) => producer.findingFamilies.length > 0)!;
+      const keys = Object.keys(familyProducer.findingFamilies[0]!);
+      expect(keys.length).toBeGreaterThan(0);
       const index = source.producers.indexOf(familyProducer);
-      const moved = projectedAfter((draft) => { (draft.producers[index]!.findingFamilies[0] as unknown as Record<string, unknown>)[key] = sentinel; }) !== baseline;
-      expect(moved, `family.${key}`).toBe(!["venueIds", "exemptionId"].includes(key));
+      for (const key of keys) {
+        const moved = projectedAfter((draft) => { (draft.producers[index]!.findingFamilies[0] as unknown as Record<string, unknown>)[key] = sentinel; }) !== baseline;
+        expect(moved, `family.${key}`).toBe(!["venueIds", "exemptionId"].includes(key));
+      }
     });
 
-    it.each(venueKeys)("venue field %s moves the projection exactly when it is route-free", (key) => {
-      const moved = projectedAfter((draft) => { (draft.venues[0] as unknown as Record<string, unknown>)[key] = key === "corpusIds" ? [sentinel] : sentinel; }) !== baseline;
-      expect(moved, `venue.${key}`).toBe(!["modules", "callReceiptIds", "coveredFamilyIds"].includes(key));
+    it("every venue field moves the projection exactly when it is route-free", () => {
+      const keys = Object.keys(source.venues[0]!);
+      expect(keys.length).toBeGreaterThan(0);
+      for (const key of keys) {
+        const moved = projectedAfter((draft) => { (draft.venues[0] as unknown as Record<string, unknown>)[key] = key === "corpusIds" ? [sentinel] : sentinel; }) !== baseline;
+        expect(moved, `venue.${key}`).toBe(!["modules", "callReceiptIds", "coveredFamilyIds"].includes(key));
+      }
     });
   });
 });

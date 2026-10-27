@@ -119,7 +119,10 @@ describe("the self-test corpus the CI negative control scores is discriminating 
     expect(new Set(cases.map((c) => c.name)).size).toBe(cases.length);
   });
 
-  it.each(selftestCases().map((c) => [c.name, c] as const))("%s — fails for its own reason, or carries no problem at all", (_name, c) => {
+  // Keyed by the table's own names, not by calling selftestCases() while collecting (#1490): a throw at
+  // collection leaves no test to fail, so a mutant of the guard would be scored Survived.
+  it.each(Object.keys(PR_REASON))("%s — fails for its own reason, or carries no problem at all", (name) => {
+    const c = selftestCases().find((x) => x.name === name)!;
     const report = checkAcceptance(c.body, SELFTEST_LOOKUP, undefined, SELFTEST_WORLD, c.extras);
     const found = problemsOf(report);
     const expected = PR_REASON[c.name]!;
@@ -149,7 +152,8 @@ describe("the self-test corpus the CI negative control scores is discriminating 
     expect(closeSelftestCases().map((c) => c.name).sort()).toEqual(Object.keys(CLOSE_REASON).sort());
   });
 
-  it.each(closeSelftestCases().map((c) => [c.name, c] as const))("close: %s — fails for its own reason, or carries no problem at all", (_name, c) => {
+  it.each(Object.keys(CLOSE_REASON))("close: %s — fails for its own reason, or carries no problem at all", (name) => {
+    const c = closeSelftestCases().find((x) => x.name === name)!;
     const result = checkClosedIssue(c.input, c.lookup, undefined, SELFTEST_WORLD);
     expect(["pass", "fail"], c.name).toContain(c.expect);
     expect(result.ok).toBe(c.expect === "pass");

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,12 @@ import {
 } from "./recorded-reasons.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const reasonsForCensus = collectReasons(DEFAULT_ROOTS, REPO_ROOT);
+// Read in a hook, not while collecting (#1490): a throw at collection leaves no test to fail.
+// A file-level beforeEach, not beforeAll (#1490): Stryker's Vitest runner reads a hook failure off a test's enclosing
+// describe, so a failing top-level beforeAll leaves every test Skipped and the mutant Survived.
+let reasonsForCensus: ParsedReason[];
+let censusRead = false;
+beforeEach(() => { if (!censusRead) { reasonsForCensus = collectReasons(DEFAULT_ROOTS, REPO_ROOT); censusRead = true; } });
 
 const CLAIM = "REASON: the shared source loader does not read .svelte/.vue/.astro";
 const EMPIRICAL_KIND = "KIND: empirical";
@@ -479,7 +484,8 @@ describe("revalidateReasons — seeded proof that the gate fires on a reason who
 });
 
 describe("subsystemDrift — catches the #1035 shape without re-running anything", () => {
-  const withTouches = one([...EMPIRICAL, "TOUCHES: src/detectors/load-sources.ts"]);
+  let withTouches: ParsedReason;
+  beforeAll(() => { withTouches = one([...EMPIRICAL, "TOUCHES: src/detectors/load-sources.ts"]); });
 
   it("reports a reason whose referenced subsystem moved after the reason was recorded", () => {
     const rows = subsystemDrift([withTouches], () => ["abc1234", "def5678"]);
@@ -603,7 +609,8 @@ describe("issueSources — a claim recorded outside the repo is still a claim (#
 });
 
 describe("the repo's own recorded reasons (the gate `pnpm verify` enforces)", () => {
-  const reasons = collectReasons(DEFAULT_ROOTS, REPO_ROOT);
+  let reasons: ParsedReason[];
+  beforeAll(() => { reasons = collectReasons(DEFAULT_ROOTS, REPO_ROOT); });
 
   // The exists predicate is real here on purpose: a TOUCHES: path that does not resolve makes the
   // subsystem-drift half permanently silent for that reason, which no structural check would see.
