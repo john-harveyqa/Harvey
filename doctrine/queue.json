@@ -582,5 +582,37 @@
     "approvedAt": "2026-10-23",
     "appliedAt": "2026-10-23",
     "appliedHash": "2e21c19cfe5ed99fccfda066832ff2da72a660a700d7bafc5614ce3c10db0d7a"
+  },
+  {
+    "id": "DD-0039",
+    "file": "MEMORY.md",
+    "anchor": "## D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n",
+    "recommended": "## D-003 — 2026-10-24 — Crisp OSV matches reach the free report\n\n**Decision.** An OSV-sourced dependency finding is high tier, and so appears in the free report, only when the version is lockfile-resolved or exactly pinned and the OSV affected range is plain SEMVER containing that version. A lockfile entry must also be recorded as an npm registry artifact: today that is a registry host plus an integrity hash for npm and Yarn classic, and a registry-style resolution for pnpm and Yarn Berry; GitLab #1544 replaces the host check with a content match against the registry's published hash. Exact pins without a lockfile carry no provenance check (#1544 tracks this). Declared ranges and transitive specs stay review tier. The hand-curated entries that existed only to keep advisories in the free report are removed.\n\n**Why.**\n- Once Harvey queried OSV for every target, those curated entries duplicated OSV, and Critical RCEs stayed paid-only unless someone hand-copied them.\n- A lockfile-resolved or exactly pinned version inside a plain SEMVER range is a mechanical fact, not a guess, so it meets the free tier's precision bar.\n\n**Rejected.**\n- *Remove the curated entries and leave OSV at review tier.* Moves real Critical advisories out of the free report.\n- *Keep the curated entries as free-tier stand-ins.* Hand curation lags OSV, and Critical RCEs stayed paid-only.\n\n**Related artifacts.** GitLab #1509 (operator ruling option 2, 2026-10-22), MR !76, #1543 (free-report presentation), #1544 (registry match by integrity hash), `src/scan/osv-remediation.ts`, `src/scan/lockfile-artifact-source.ts`.\n\n---\n\n## D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n",
+    "claim": "Record D-003: crisp OSV matches reach the free report (#1509)",
+    "provenance": "Operator ruling #1509 option 2 (2026-10-22); corrected D-003 wording approved verbatim 2026-10-24",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-10-24",
+    "status": "applied",
+    "approvedWording": "## D-003 — 2026-10-24 — Crisp OSV matches reach the free report\n\n**Decision.** An OSV-sourced dependency finding is high tier, and so appears in the free report, only when the version is lockfile-resolved or exactly pinned and the OSV affected range is plain SEMVER containing that version. A lockfile entry must also be recorded as an npm registry artifact: today that is a registry host plus an integrity hash for npm and Yarn classic, and a registry-style resolution for pnpm and Yarn Berry; GitLab #1544 replaces the host check with a content match against the registry's published hash. Exact pins without a lockfile carry no provenance check (#1544 tracks this). Declared ranges and transitive specs stay review tier. The hand-curated entries that existed only to keep advisories in the free report are removed.\n\n**Why.**\n- Once Harvey queried OSV for every target, those curated entries duplicated OSV, and Critical RCEs stayed paid-only unless someone hand-copied them.\n- A lockfile-resolved or exactly pinned version inside a plain SEMVER range is a mechanical fact, not a guess, so it meets the free tier's precision bar.\n\n**Rejected.**\n- *Remove the curated entries and leave OSV at review tier.* Moves real Critical advisories out of the free report.\n- *Keep the curated entries as free-tier stand-ins.* Hand curation lags OSV, and Critical RCEs stayed paid-only.\n\n**Related artifacts.** GitLab #1509 (operator ruling option 2, 2026-10-22), MR !76, #1543 (free-report presentation), #1544 (registry match by integrity hash), `src/scan/osv-remediation.ts`, `src/scan/lockfile-artifact-source.ts`.\n\n---\n\n## D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n",
+    "approvedBy": "operator, 2026-10-24 (\"1 approved\", replying to the exact corrected D-003 text presented in session; Decision paragraph revised after the !79 verifier found the registry-provenance overstatement; supersedes the earlier no-objection record)",
+    "approvedAt": "2026-10-24",
+    "appliedAt": "2026-10-24",
+    "appliedHash": "93241cfe2f1fe8c442cd68e8c411f30e0e893909b85ec8b130e234ec13ef1578"
+  },
+  {
+    "id": "DD-0040",
+    "file": "MEMORY-INDEX.md",
+    "anchor": "- D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n",
+    "recommended": "- D-003 — 2026-10-24 — Crisp OSV matches reach the free report\n- D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n",
+    "claim": "Mirror the D-003 header into the lean index",
+    "provenance": "Exact header text of the D-003 entry",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-10-24",
+    "status": "applied",
+    "approvedWording": "- D-003 — 2026-10-24 — Crisp OSV matches reach the free report\n- D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight\n",
+    "approvedBy": "operator, 2026-10-24 (\"1 approved\", replying to the exact corrected D-003 text presented in session; Decision paragraph revised after the !79 verifier found the registry-provenance overstatement; supersedes the earlier no-objection record)",
+    "approvedAt": "2026-10-24",
+    "appliedAt": "2026-10-24",
+    "appliedHash": "4d55cdf5db31bb1c8e15067a85fb7a684f5b122031f038638f7eb2a4e998e05f"
   }
 ]
