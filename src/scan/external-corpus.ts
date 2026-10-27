@@ -1427,8 +1427,15 @@ interface DriftRow {
 // #300: scores a REAL Stryker run against a target's recorded MutationBaseline. Exact equality on
 // killed/valid is the DEFAULT (tolerance 0): the target tree is pinned, so a change in the count
 // should mean something moved, and comparing counts (not just the rounded score) means a change
-// that swaps a killed mutant for a survivor at a constant percentage still fails — that is a real
-// test-quality movement, and the percentage alone would hide it.
+// in the killed count or in the mutant population (denominator) fails even when the rounded
+// percentage is unchanged (7/35 vs 4/20 are both 20%).
+//
+// CONTRACT (#1271): this gate is AGGREGATE-ONLY. The baseline stores score/killed/valid, never a
+// mutant identity or per-mutant status, so a run that kills a different mutant while keeping the
+// same killed and valid counts is indistinguishable from the baseline and PASSES. Which mutants
+// survive is UNMEASURED by this gate; the comparison has no field for that exchange, and no test
+// here pretends otherwise. Identity preservation would be a schema change to MutationBaseline,
+// the corpus producer and corpus-drift, and is not promised.
 //
 // #432 corrected this comment's original claim that "the mutators are deterministic, so the same
 // suite against the same code kills the same mutants" — that is false in general. boxyhq's suite
