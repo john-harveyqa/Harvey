@@ -65,8 +65,8 @@ describe("OSV release-line remediation (#2042)", () => {
   // GitLab #1509 (the !66 multi-range guidance, moved onto the OSV path): every later line's safe fix
   // is named, labelled by line, because "0.6.11 or later" would admit 0.7.0..0.7.4.
   it("names every later line's safe fix, not only the nearest one", async () => {
-    expect((await finding("0.6.10")).fix).toBe("Upgrade fflate from 0.6.10 to 0.6.11 (0.6.x line), or to a later line's fix: 0.7.5 (0.7.x line), 0.8.3 (0.8.x line). Each is a published fix outside every affected SEMVER interval in GHSA-px8p-9vwx-vf98; a release between them can sit inside a later affected range, so do not read any one of them as \"this version or later\". Verify that the lockfile resolves the chosen release after updating.");
-    expect((await finding("0.8.2")).fix).toBe("Upgrade fflate from 0.8.2 to 0.8.3, a published fix outside every affected SEMVER interval in GHSA-px8p-9vwx-vf98. Verify that the lockfile resolves 0.8.3 after updating.");
+    expect((await finding("0.6.10")).fix).toBe("Upgrade fflate from 0.6.10 to 0.6.11 (0.6.x line), or to a later line's fix: 0.7.5 (0.7.x line), 0.8.3 (0.8.x line). Each is a published fix outside every affected SEMVER interval in GHSA-px8p-9vwx-vf98; a release between them can sit inside a later affected range, so do not read any one of them as \"this version or later\". Affected SEMVER range: {< 0.4.9} {>= 0.5.0 < 0.5.4} {>= 0.6.0 < 0.6.11} {>= 0.7.0 < 0.7.5} {>= 0.8.0 < 0.8.3}. Verify that the lockfile resolves the chosen release after updating.");
+    expect((await finding("0.8.2")).fix).toBe("Upgrade fflate from 0.8.2 to 0.8.3, a published fix outside every affected SEMVER interval in GHSA-px8p-9vwx-vf98. Affected SEMVER range: {< 0.4.9} {>= 0.5.0 < 0.5.4} {>= 0.6.0 < 0.6.11} {>= 0.7.0 < 0.7.5} {>= 0.8.0 < 0.8.3}. Verify that the lockfile resolves 0.8.3 after updating.");
   });
 
   it("sorts and deduplicates fixed events before choosing the installed release line", async () => {

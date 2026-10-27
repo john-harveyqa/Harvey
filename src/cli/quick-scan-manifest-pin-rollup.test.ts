@@ -28,6 +28,18 @@ const ADVISORIES: Record<string, OsvVulnerability[]> = {
   "two-line-pkg": [advisory("GHSA-two-0001", "two-line-pkg", [{ introduced: "0" }, { fixed: "0.2.4" }], [{ introduced: "1.0.0" }, { fixed: "1.2.6" }])],
   // Overlapping ranges in ONE advisory: 1.2.0 closes the first interval but sits inside the second.
   "overlap-pkg": [advisory("GHSA-ovl-0001", "overlap-pkg", [{ introduced: "0" }, { fixed: "1.2.0" }], [{ introduced: "1.1.0" }, { fixed: "1.6.0" }])],
+  // GitLab #1565, next's shape: both advisories fix a 15.x release and a 16.x release, no release in common,
+  // so the rollup names the highest nearest fix (15.5.28) and 16.0.0 is still affected by both.
+  "multi-line-pkg": [
+    advisory("GHSA-ml-0001", "multi-line-pkg", [{ introduced: "0" }, { fixed: "15.5.16" }], [{ introduced: "16.0.0" }, { fixed: "16.2.5" }]),
+    advisory("GHSA-ml-0002", "multi-line-pkg", [{ introduced: "0" }, { fixed: "15.5.28" }], [{ introduced: "16.0.0" }, { fixed: "16.4.1" }]),
+  ],
+  // The same shape, but the first advisory is affected AGAIN across 15.5.20 to 15.5.30, so the highest
+  // nearest fix (15.5.28) is inside that advisory's affected range and only the second one clears it.
+  "reaffected-pkg": [
+    advisory("GHSA-re-0001", "reaffected-pkg", [{ introduced: "0" }, { fixed: "15.5.16" }], [{ introduced: "15.5.20" }, { fixed: "15.5.30" }]),
+    advisory("GHSA-re-0002", "reaffected-pkg", [{ introduced: "0" }, { fixed: "15.5.28" }]),
+  ],
   "unfixed-pkg": [advisory("GHSA-unf-0001", "unfixed-pkg", [{ introduced: "0" }])],
 };
 
@@ -120,10 +132,26 @@ describe("lockfile-less exact pins in the free report", () => {
 
   it("never calls a fix 'the highest' unless it is the highest of several advisories' nearest fixes (#1559)", async () => {
     const { rollups } = await render({ dependencies: { "two-line-pkg": "0.2.2" } });
-    const wording = (advisoryCount: number): string => renderDependencyRollups([{ ...rollups[0]!, advisoryCount, upgrade: { release: "0.2.4", basis: "highest-nearest" } }]).join(" ").replace(/\s+/g, " ");
+    const wording = (advisoryCount: number): string => renderDependencyRollups([{ ...rollups[0]!, advisoryCount, upgrade: { release: "0.2.4", basis: "highest-nearest", outside: 1 } }]).join(" ").replace(/\s+/g, " ");
     expect(wording(1)).toContain("Upgrade to 0.2.4, the nearest fix this advisory names.");
     expect(wording(1)).not.toMatch(/highest|at least/);
-    expect(wording(3)).toContain("Upgrade to at least 0.2.4, the highest of the nearest fixes the 3 advisories name.");
+    expect(wording(3)).toContain("Upgrade to 0.2.4, the highest of the nearest fixes the 3 advisories name. It is outside the affected range of 1 of them; for the other 2 it is not shown to be outside their affected range");
+    expect(wording(3)).not.toMatch(/at least/i);
+  });
+
+  it("says the release is outside the affected range of every advisory when each advisory's own range proves it, and still says to re-scan (#1565)", async () => {
+    const { text, rollups } = await render({ dependencies: { "multi-line-pkg": "14.2.5" } });
+    expect(rollups[0]?.upgrade).toEqual({ release: "15.5.28", basis: "highest-nearest", outside: 2 });
+    expect(text).toContain("Upgrade to 15.5.28: it is outside the affected range of all 2 advisories. Re-scan after upgrading");
+    expect(text).not.toMatch(/at least|not shown to be/i);
+  });
+
+  it("counts the advisories that establish the release and hedges only for the rest, in the singular for one (#1565)", async () => {
+    const { text, rollups } = await render({ dependencies: { "reaffected-pkg": "14.2.5" } });
+    expect(rollups[0]?.upgrade).toEqual({ release: "15.5.28", basis: "highest-nearest", outside: 1 });
+    expect(text).toContain("Upgrade to 15.5.28, the highest of the nearest fixes the 2 advisories name. It is outside the affected range of 1 of them; for the other 1 it is not shown to be outside its affected range");
+    expect(text).not.toContain("their affected range");
+    expect(text).toContain("Re-scan after upgrading");
   });
 
   it("still says no upgrade release is stated when the advisory names no fixed version (#1559)", async () => {
