@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
-import { recordMeasured } from "./ci-liveness.js";
+import { recordDeclaredNoOp, recordMeasured } from "./ci-liveness.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(REPO_ROOT, "ci", "gitlab", "gate-liveness.sh");
@@ -151,6 +151,97 @@ describe("gate-liveness.sh — the three verdicts a reader has to tell apart", (
 
   it("an assert that expects nothing is refused rather than passing vacuously", () => {
     expect(run({ MODE: "assert", EXPECT: "", HARVEY_LIVENESS_RECEIPT: receipt() }).status).toBe(1);
+  });
+});
+
+// #1237: the guard census measured these producer behaviors as unkilled — a gate id of any shape
+// passed, and recordDeclaredNoOp had no test at all.
+describe("ci-liveness producer — id shape, declared no-op, and receipt-line hygiene (#1237)", () => {
+  const record = (fn: () => void): string => {
+    const path = receipt();
+    process.env.HARVEY_LIVENESS_RECEIPT = path;
+    try {
+      fn();
+    } finally {
+      delete process.env.HARVEY_LIVENESS_RECEIPT;
+    }
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return "";
+    }
+  };
+
+  // The asserter matches the id literally in bash, so an id with a space, an uppercase letter or a
+  // leading dash could never be found again: the receipt would carry a line nobody could match.
+  it.each(["Bad-gate", "-leading-dash", "gate with space", "gate_underscore", "gate\nnewline", ""])(
+    "refuses the malformed gate id %j from both recorders, and writes nothing",
+    (id) => {
+      const written = record(() => {
+        expect(() => recordMeasured(id, 3, "things")).toThrow(/must be lowercase \[a-z0-9-\]/);
+        expect(() => recordDeclaredNoOp(id, "why")).toThrow(/must be lowercase \[a-z0-9-\]/);
+      });
+      expect(written).toBe("");
+    },
+  );
+
+  it("names the offending id in the refusal", () => {
+    expect(() => recordMeasured("Bad-gate", 3, "things")).toThrow('gate id "Bad-gate" must be lowercase');
+  });
+
+  it("accepts the id shapes the workflows actually use", () => {
+    const written = record(() => {
+      recordMeasured("heavy-cli-tests", 1, "tests");
+      recordMeasured("9-lives", 1, "tests");
+    });
+    expect(written.split("\n").filter(Boolean)).toHaveLength(2);
+  });
+
+  it("writes a declared no-op line the bash asserter reads as DECLARED NO-OP, never as measured", () => {
+    const path = receipt();
+    process.env.HARVEY_LIVENESS_RECEIPT = path;
+    try {
+      recordDeclaredNoOp("corpus-drift", "PR closes no issue");
+    } finally {
+      delete process.env.HARVEY_LIVENESS_RECEIPT;
+    }
+    expect(readFileSync(path, "utf8")).toBe("harvey-liveness gate=corpus-drift status=declared-no-op scope=PR closes no issue\n");
+    const r = run({ MODE: "assert", EXPECT: "corpus-drift", HARVEY_LIVENESS_RECEIPT: path });
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("GATE LIVENESS: DECLARED NO-OP");
+    expect(r.out).not.toContain("GATE LIVENESS: MEASURED");
+  });
+
+  it("refuses a declared no-op that gives no reason, and leaves the receipt empty so the assert still fails", () => {
+    const path = receipt();
+    process.env.HARVEY_LIVENESS_RECEIPT = path;
+    try {
+      expect(() => recordDeclaredNoOp("corpus-drift", "")).toThrow(/declared a no-op with no reason/);
+      expect(() => recordDeclaredNoOp("corpus-drift", " \t\n ")).toThrow(/declared a no-op with no reason/);
+    } finally {
+      delete process.env.HARVEY_LIVENESS_RECEIPT;
+    }
+    expect(run({ MODE: "assert", EXPECT: "corpus-drift", HARVEY_LIVENESS_RECEIPT: path }).status).toBe(1);
+  });
+
+  it("still validates a declared no-op off CI, where nothing is written", () => {
+    delete process.env.HARVEY_LIVENESS_RECEIPT;
+    expect(() => recordDeclaredNoOp("corpus-drift", "")).toThrow(/no reason/);
+    expect(() => recordDeclaredNoOp("corpus-drift", "filter found nothing")).not.toThrow();
+  });
+
+  // The receipt is line-oriented: a newline inside a scope would let a caller forge a second record.
+  it.each([
+    ["recordMeasured", (scope: string) => recordMeasured("g", 2, scope), "harvey-liveness gate=g status=measured units=2 scope="],
+    ["recordDeclaredNoOp", (scope: string) => recordDeclaredNoOp("g", scope), "harvey-liveness gate=g status=declared-no-op scope="],
+  ] as const)("%s collapses a run of line breaks and tabs to one space and trims the ends", (_name, call, prefix) => {
+    const written = record(() => call("  first\r\n\n\tsecond\t\tthird  "));
+    expect(written).toBe(`${prefix}first second third\n`);
+  });
+
+  it("cannot be made to forge a second record through the scope text", () => {
+    const written = record(() => recordMeasured("g", 1, "real\nharvey-liveness gate=other status=measured units=9 scope=fake"));
+    expect(written.split("\n").filter(Boolean)).toHaveLength(1);
   });
 });
 
