@@ -96,3 +96,9 @@ may NO_FCP. `LIGHTHOUSE_CHROME_PATH` still overrides both. Combined with fix #1,
   Part 2: `safeLaunch()` converts the promoted `uncaughtException` into a rejected promise, so a bad
   path now routes through the M7L-00 disclosure and exits 0. See `docs/design/m7-chrome-provisioning.md`
   Part 2, pinned by the child-process test in `src/cli/lighthouse-scan.test.ts`.**
+
+## Later validation (2026-10-21, GitLab #274, !51)
+
+- `lighthouse-scan --lhr-dir <dir>` keeps each route's raw Lighthouse result and a `lighthouse-run.json` provenance manifest (target remote with credentials stripped, commit, installed next and react versions, LHR sha256, Lighthouse version, Chrome user agent), one file per route and attempt. The manifest is also written when the run fails.
+- A recorded `lighthouse` pass holding only the `M7L-00` disclosure is reported on the M7 coverage row as "NOT measured", not as measured.
+- Live row: `vercel/next-learn` @ `bb2558441a66`, `basics/basics-final` (Next 16.4.2). The bundled Chrome/149 returned NO_FCP; system Chrome/155 measured (LCP 1954 ms). Raw artifacts are under `~/.cache/claude-raw-logs/Harvey/2026-10-21-274-live/`. A live Poor LCP/TTFB grade was not reached (#1466).

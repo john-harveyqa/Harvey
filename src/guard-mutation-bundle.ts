@@ -171,6 +171,9 @@ export function guardExclusionCheck(shard: GuardShard, result: GuardCommandResul
   const detail = failedAt >= 0 ? plain.slice(failedAt).split(/\n(?=\d\d:\d\d:\d\d\b)/, 1)[0]!.trim() : `instrumented dry run exited ${result.exitCode ?? "without status"}; see shards/${shard.id}/stryker.stderr.log`;
   const healthy = result.state === "exited" && result.terminationAcknowledged && !result.error;
   const outcome = healthy && attempted > 0 && result.exitCode === 0 ? "measurable" : healthy && attempted > 0 && result.exitCode === 1 && failedAt >= 0 ? "blocked" : "uncheckable";
+  // Stryker takes its config file positionally: `pnpm exec stryker run stryker.guards.config.json …`.
+  // `-c` is silently ignored, the run falls back to the command runner and dies at the 5-minute default.
+  // An in-place guard dry run of `recorded-reasons` needs a tree with no uncommitted claim-vocabulary lines.
   return { file: shard.guard, outcome, attempted, exitCode: result.exitCode ?? 127, command: `node_modules/.bin/stryker run ../../${shard.configPath}`, outputSha256: guardMutationDigest(output), detail };
 }
 

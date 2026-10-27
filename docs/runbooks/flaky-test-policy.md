@@ -31,6 +31,7 @@ assertion is attached. The shared key lives in ci-infrastructure's
   a **measurement of the machine** (elapsed time, CPU progress, throughput),
   or a **worker RPC timeout with zero failed tests**
   (`[vitest-worker]: Timeout calling "onTaskUpdate"`, #1431).
+  `vitest.infrastructure-errors.ts` classifies that signature itself: after the summary it prints `INFRASTRUCTURE FAILURE, NOT A TEST FAILURE (GitLab #1431)` when no test failed. It does not change the exit code.
 - **Evidence of a defect at any load.** An assertion about a process's
   **output** or a computed value.
 
@@ -152,6 +153,7 @@ Anchoring a timing window to the child's first byte (not `spawn()`) is necessary
 enough. When the child is CPU-bound and its own event loop is blocked, a wall-clock window after
 readiness still measures host load, not the child. Bound such children by CPU progress instead of
 wall time (see `cpuProgress` in `src/cli/dry-run-registry-input-cli.test.ts`, GitLab #1395).
+Production children started through `runGuardCommand` take `cpuBound: { budgetMs, stallMs }` in place of a wall deadline (`src/process-group-cpu.ts`, GitLab #1497). When selecting processes to stop under SIGSTOP starvation, select by ancestry, never by title: vitest workers retitle themselves `node (vitest N)` and look identical across sessions.
 
 On macOS, `kill(-pgid)` answers EPERM (not ESRCH) while a process group's only members are
 zombies. Signal groups the test owns through `src/process-group-signal.ts` rather than calling

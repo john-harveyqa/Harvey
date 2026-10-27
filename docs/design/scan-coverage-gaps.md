@@ -34,6 +34,7 @@ Parse `package.json`/lockfile → compare to advisory ranges. Vibe coders pin wh
 - **2.3 CVE-2026-44578 WebSocket-upgrade SSRF** — HIGH (CVSS 8.6) · MECHANICAL. `next` `>=13.4.13 <15.5.16` or `>=16.0.0 <16.2.5`. Framework-level SSRF (distinct from our app-level stored-URL SSRF). Self-hosted Node only.
 - **2.4 May-2026 advisory batch — cache poisoning + DoS + image-optimizer CVEs** — MEDIUM · MECHANICAL. Same version surface (GHSA-wfc6-r584-vfw7, CVE-2025-49826, CVE-2025-57752, CVE-2025-59471, etc.). We cover cache config as *logic*, not known-CVE cache poisoning.
 - **2.5 EOL / unsupported Next.js major** — MEDIUM · MECHANICAL. Flag `< 14.x`.
+- **2.6 2026-10-14 Next.js security release (GitLab #1499, !64)** · MECHANICAL. CVE-2026-96889 / GHSA-2464-fhr4-w9xw (RCE in the Image Optimization API through SVG), GHSA-673q-mjm6-r5xr (RCE in `use cache` functions) and GHSA-p3m5-59mp-jv5r (Server Actions DoS); fixed in 15.5.28 and 16.4.1. Reported for a lockfile-resolved version and for a version `package.json` declares; a declared range is reported at review tier and never described as installed. **Runtime interpreter check (#1498):** the PHP or Node.js version a repo pins (`composer.json`, `.php-version`, `.tool-versions`, Dockerfile `FROM`, `engines.node`, `.nvmrc`) is compared with a dated table (PHP2Shell CVE-2026-109618/109619; the Node.js October 2026 releases). An unpinned, unevaluable or uncovered runtime emits a `RUNTIME-VERSION-00` not-assessed row.
 
 ## 3. Supabase misconfigs beyond RLS — the project/config surface
 

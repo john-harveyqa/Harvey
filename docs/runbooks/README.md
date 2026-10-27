@@ -1,6 +1,6 @@
 # Runbooks
 
-The forge is GitLab (`gitlab.com/harvieux-enterprises-group/Harvey`): use `glab`, merge requests (MRs), and `.gitlab-ci.yml` plus `ci/gitlab/`. Issue autoclose is disabled, so issues are closed explicitly after acceptance verification. The legacy `.github/` tree is dead GitHub-era configuration pending operator-approved removal (#1384); runbooks below that still say `gh`, PR, or GitHub Actions predate the migration and should be read as the GitLab equivalents.
+The forge is GitLab (`gitlab.com/harvieux-enterprises-group/Harvey`): use `glab`, merge requests (MRs), and `.gitlab-ci.yml` plus `ci/gitlab/`. Issue autoclose is disabled, so issues are closed explicitly after acceptance verification. The legacy `.github/` tree was removed (#1480); workflow names survive only as provenance rows of `ci/gitlab/migration-map.json`; runbooks below that still say `gh`, PR, or GitHub Actions predate the migration and should be read as the GitLab equivalents.
 
 ## Ported from ATC
 

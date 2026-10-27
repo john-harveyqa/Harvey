@@ -59,9 +59,9 @@ Context: Next.js + Supabase + TypeScript; audience = solo devs / small shops / v
 
 **How to calibrate FP rate:** build a labeled corpus / deliberately-broken calibration target (issue #9) containing known planted true positives (service-role key in a client component, `NEXT_PUBLIC_` secret, tainted `dangerouslySetInnerHTML`, a public table with RLS off, a pinned vulnerable `next@15.2.1`) **and** known benign lookalikes (anon key in `NEXT_PUBLIC_*`, index+id JSX keys, a dev-only vulnerable dep — NOT a `nosemgrep`-annotated one, per #1066: a marker the target writes is a suppression to disclose, never a corpus label). Run the toolchain, compute per-rule precision. **Promote a rule into the free count only when its corpus precision is ~100%.** Re-run the corpus on every rule/version bump.
 
-**NOT trustworthy for the raw free count (needs LLM triage):** all `eslint-plugin-security` heuristics; Semgrep `.audit.*` and MEDIUM/LOW-confidence + heuristic taxonomy rules; gitleaks unverified regex/entropy; generic transitive-dep CVEs and any "vulnerable version" whose exploitability depends on deployment context; SonarQube code smells and React-FP rules (S3776/S6479/S6853/S1481).
+**NOT trustworthy for the raw free count (needs LLM triage):** all `eslint-plugin-security` heuristics; Semgrep `.audit.*` and MEDIUM/LOW-confidence + heuristic taxonomy rules; gitleaks unverified regex/entropy; dependency CVEs on a declared range or a transitive spec and any "vulnerable version" whose exploitability depends on deployment context; SonarQube code smells and React-FP rules (S3776/S6479/S6853/S1481).
 
-**Trustworthy for the raw free count:** TruffleHog `--only-verified` secrets; gitleaks custom service-role-JWT (decoded `role` claim); OSV-Scanner exact match on a specific known-critical CVE range; Supabase Advisor security lints; `eslint-plugin-no-unsanitized`; Semgrep HIGH-confidence ERROR-severity non-audit security rules.
+**Trustworthy for the raw free count:** TruffleHog `--only-verified` secrets; gitleaks custom service-role-JWT (decoded `role` claim); OSV-Scanner match on a lockfile-resolved or exactly pinned version whose OSV affected range is plain SEMVER (D-003); Supabase Advisor security lints; `eslint-plugin-no-unsanitized`; Semgrep HIGH-confidence ERROR-severity non-audit security rules.
 
 ## Recommended toolchain
 
