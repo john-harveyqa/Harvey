@@ -185756,7 +185756,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 46,
+        "line": 8,
         "path": "src/process-group-signal.test.ts"
       },
       "freshness": {
@@ -399124,8 +399124,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "8f71a3ec5259460c9d43effd1512c12844caae10",
-    "commitPayload": "dHJlZSBiNmQ1ZGVkMjQzMWE0YmE0OTU2ZmRmMzczNDNjOTM3ZGQ5ODNiM2JmCnBhcmVudCBkODZlNDAzY2UxZTY0YTllZDk1YjRjZDMwOTczZDFiOTg4Mjg3MDIxCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODA4Mjg0IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMDY1OTA3IC0wNDAwCgpSZWdpc3RlciB0aGUgbmV3IGNpL2dpdGxhYiB2ZW51ZXMgaW4gdGhlIGNlbnN1cyBwb3B1bGF0aW9uIHRlc3QgKHJlZnMgIzE1MzgpCgpJbmxpbmUgZml4OiBzcmMvZW52aXJvbm1lbnQtZGVwZW5kZW5jeS1jZW5zdXMudGVzdC50cyBlbnVtZXJhdGVzIGV2ZXJ5IGNpL2dpdGxhYiB2ZW51ZS4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgU29ubmV0IDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxRDU2ZUR1VzZLdk5VZGNGODloOVh5aQo=",
+    "commit": "fb4487125a147c6769f39d901777253cbf346bc8",
+    "commitPayload": "dHJlZSAwMzAwZGY2MDExNzAxNzI3NzQ0Yzk4OWFkZjQ2NGIxYWYyZWQyOWU5CnBhcmVudCA3ODk1ZTA1ZGZjYmJjZTcyYzY0OWI2NWFmOWFkNjkwMDkyYjUzMDA2CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMDY1NjQ3IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMDk3MDE2IC0wNDAwCgpXYWl0IG91dCBFUEVSTSBpbiBwcm9jZXNzLWdyb3VwIHRlc3QgY2xlYW51cCAocmVmcyAjMTU2MCkKClRoZSBhZnRlckVhY2ggY2xlYW51cCB0b2xlcmF0ZWQgb25seSBFU1JDSCwgYnV0IGEgZGFyd2luIGdyb3VwIHdob3NlCmxhc3QgbWVtYmVyIGlzIHN0aWxsIGJlaW5nIHJlYXBlZCBhbnN3ZXJzIEVQRVJNLCBzbyB0aGUgaG9vayB0aHJldwphZnRlciB0aGUgdGVzdCBib2R5IGhhZCBwYXNzZWQuIENsZWFudXAgbm93IGdvZXMgdGhyb3VnaApzaWduYWxPd25lZEdyb3VwLCB0aGUgcHJvZHVjdGlvbiBFUEVSTSBwb2xpY3k6IEVQRVJNIGlzIHdhaXRlZCBvdXQsCmFueSBvdGhlciBlcnJubyBzdGlsbCB0aHJvd3MuCgpBIG5ldyBkYXJ3aW4gdGVzdCBsZWF2ZXMgYSB6b21iaWUtb25seSBncm91cCBmb3IgdGhlIGhvb2suIFJldmVydGluZwp0aGUgY2xlYW51cCB0byBFU1JDSC1vbmx5IGZhaWxzIGl0IHdpdGggImtpbGwgRVBFUk0iICgxIGZhaWxlZCwgNwpwYXNzZWQpOyB0aGUgZml4IHBhc3NlcyBpdCAoOCBwYXNzZWQsIDEgc2tpcHBlZCkuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIEhhaWt1IDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxOUdHMlJiMXh4WkxiWUFiaHl0WFRTQQo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -399134,13 +399134,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "fb288e069510270fb230852eb8752197561dc9cd",
+        "gitOid": "7cec7b97c4732f9464e4ed99960baa41308a77c7",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "71e80faf34ec01814f36ab1dc23f3a24ce5d43faee9209fb35d567fadafbf253",
-    "tree": "b6d5ded2431a4ba4956fdf37343c937dd983b3bf"
+    "populationSha256": "90485279a4daee6920e56cba609f423eedec14c3089d8de62797013c40d814c9",
+    "tree": "0300df6011701727744c989adf464b1af2ed29e9"
   },
   "venues": [
     {
@@ -424389,19 +424389,19 @@
       "sha256": "3a719374fa9f36f57182380728baeb47ab03bdb1231c95300b421d457cc259ff"
     },
     {
-      "bytes": 5969,
+      "bytes": 6494,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "3a487098579bbc85322f2eea7cc1ec1fb99cd176",
+      "gitOid": "511ab677cdcd23c7ea63a3913702a8e0a5c29164",
       "id": "src/process-group-signal.test.ts",
       "kind": "source",
-      "literalCount": 103,
-      "literalSha256": "91becdde45ebcdeed36d6141b8f54f18dbf184491dacae30515898506ba41c13",
+      "literalCount": 104,
+      "literalSha256": "a226fe9814f8fcafa176dd0d470f187b1d0054778bf092cc50ec502165b2a20f",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/process-group-signal.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "05243d79ba143542da04671f3408a9b0fe21eeb59e5adab5740b3d3fed46fed2"
+      "sha256": "f4171ff76b55de5304c453249419e405e71995a7c182db4dda76704b068072e0"
     },
     {
       "bytes": 1954,
