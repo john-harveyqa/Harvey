@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { cpSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -525,8 +525,12 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
 
   it("rechecks exact ownership, source pins and paired bytes after an internally rehashed import", () => {
     const defects = ["null", "unknown", "version", "availability", "source", "carrier", "pair", "owner", "duplicate-owner", ...Object.keys(state.source.expected)] as const;
+    // The written bundle is identical for every defect; write it once and corrupt a byte-for-byte copy,
+    // so each case pays one rewrite and one read instead of a full fixture build and write (#1561).
+    const pristine = retention(state); pristine.write();
     for (const defect of defects) {
-      const f = retention(state); f.write();
+      const f = { ...pristine, bundle: join(pristine.root, `defect-${defect}`) };
+      cpSync(pristine.bundle, f.bundle, { recursive: true });
       rewriteManifest(f.bundle, (manifest) => {
         const member = manifest.builtBundle as Record<string, unknown>;
         const source = member.source as Record<string, unknown>;
