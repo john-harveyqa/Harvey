@@ -48,72 +48,72 @@
     "authoritativeRecords": 1983,
     "authoritativeUnresolved": 1647,
     "authoritativeVenues": 89,
-    "candidateVenues": 3036,
+    "candidateVenues": 3037,
     "classes": [
       {
         "accepted": 0,
         "authoritativeRecords": 143,
-        "candidateRows": 673,
+        "candidateRows": 674,
         "dependencyClass": "tool",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 12,
         "recorded": 40,
-        "rows": 816,
-        "unresolved": 760,
-        "whollyUnbound": 764
+        "rows": 817,
+        "unresolved": 761,
+        "whollyUnbound": 765
       },
       {
         "accepted": 0,
         "authoritativeRecords": 263,
-        "candidateRows": 1088,
+        "candidateRows": 1089,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1351,
-        "unresolved": 1345,
-        "whollyUnbound": 1346
+        "rows": 1352,
+        "unresolved": 1346,
+        "whollyUnbound": 1347
       },
       {
         "accepted": 0,
         "authoritativeRecords": 77,
-        "candidateRows": 707,
+        "candidateRows": 708,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 784,
-        "unresolved": 773,
-        "whollyUnbound": 781
+        "rows": 785,
+        "unresolved": 774,
+        "whollyUnbound": 782
       },
       {
         "accepted": 0,
         "authoritativeRecords": 34,
-        "candidateRows": 825,
+        "candidateRows": 826,
         "dependencyClass": "database",
         "dynamic": 10,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 1,
-        "rows": 859,
-        "unresolved": 849,
-        "whollyUnbound": 858
+        "rows": 860,
+        "unresolved": 850,
+        "whollyUnbound": 859
       },
       {
         "accepted": 0,
         "authoritativeRecords": 9,
-        "candidateRows": 89,
+        "candidateRows": 90,
         "dependencyClass": "runner-image",
         "dynamic": 6,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 8,
-        "rows": 98,
-        "unresolved": 90,
-        "whollyUnbound": 90
+        "rows": 99,
+        "unresolved": 91,
+        "whollyUnbound": 91
       },
       {
         "accepted": 0,
@@ -144,28 +144,28 @@
       {
         "accepted": 0,
         "authoritativeRecords": 20,
-        "candidateRows": 274,
+        "candidateRows": 275,
         "dependencyClass": "clock",
         "dynamic": 18,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 1,
-        "rows": 294,
-        "unresolved": 275,
-        "whollyUnbound": 293
+        "rows": 295,
+        "unresolved": 276,
+        "whollyUnbound": 294
       },
       {
         "accepted": 0,
         "authoritativeRecords": 26,
-        "candidateRows": 403,
+        "candidateRows": 404,
         "dependencyClass": "mutable-data",
         "dynamic": 25,
         "emptyReason": null,
         "pinned": 17,
         "recorded": 0,
-        "rows": 429,
-        "unresolved": 404,
-        "whollyUnbound": 412
+        "rows": 430,
+        "unresolved": 405,
+        "whollyUnbound": 413
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1209,
-        "candidateRows": 3129,
+        "candidateRows": 3130,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4338,
-        "unresolved": 4338,
-        "whollyUnbound": 4338
+        "rows": 4339,
+        "unresolved": 4339,
+        "whollyUnbound": 4339
       }
     ],
     "environmentAssertions": 1198,
     "integrityAssertions": 21,
-    "noAssertions": 8295,
+    "noAssertions": 8303,
     "opaqueVenues": 4,
-    "residualRows": 3129,
-    "rows": 9524,
+    "residualRows": 3130,
+    "rows": 9532,
     "schemaAssertions": 10,
-    "venues": 3129,
-    "vocabularyCandidates": 4412
+    "venues": 3130,
+    "vocabularyCandidates": 4419
   },
   "reconciliations": [
     {
@@ -350947,6 +350947,302 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
+      "dependencyClass": "clock",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 8,
+        "path": "sweeps/2026-10-27-round-3.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/2026-10-27-round-3.json#content-hint:clock:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/2026-10-27-round-3.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "database",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 512,
+        "path": "sweeps/2026-10-27-round-3.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/2026-10-27-round-3.json#content-hint:database:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/2026-10-27-round-3.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "mutable-data",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 438,
+        "path": "sweeps/2026-10-27-round-3.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/2026-10-27-round-3.json#content-hint:mutable-data:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/2026-10-27-round-3.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 302,
+        "path": "sweeps/2026-10-27-round-3.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/2026-10-27-round-3.json#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/2026-10-27-round-3.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runner-image",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 512,
+        "path": "sweeps/2026-10-27-round-3.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/2026-10-27-round-3.json#content-hint:runner-image:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/2026-10-27-round-3.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 312,
+        "path": "sweeps/2026-10-27-round-3.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/2026-10-27-round-3.json#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/2026-10-27-round-3.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 297,
+        "path": "sweeps/2026-10-27-round-3.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/2026-10-27-round-3.json#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/2026-10-27-round-3.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "sweeps/2026-10-27-round-3.json"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "sweeps/2026-10-27-round-3.json#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "sweeps/2026-10-27-round-3.json"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
       "dependencyClass": "package-manager",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -401492,8 +401788,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "765cad58cce0c90f0582245d9d635231d03f9592",
-    "commitPayload": "dHJlZSBlOWEyODZiZGIwNDE3MDk2Zjg3ZWIwOWQxZDNmY2ZkMjI5ODQwNjFkCnBhcmVudCAxYjI0ODYzMTkxMDJkNWE5MzdhNDM1N2RhNGM5NjUxOTFkMWM3MTc0CmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTM0NTEzIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTM0NTEzIC0wNDAwCgpSZWdlbmVyYXRlIHRoZSBjYWxpYnJhdGlvbiBkcnktcnVuIGZhbWlseSBmb3IgdGhlIGFmZmVjdGVkLXJhbmdlIHNlbnRlbmNlICgjMTU2NSkKCk9ubHkgdGhlIGZpeCB0ZXh0IG9mIDQzOSBkZXBlbmRlbmN5IHJvd3MgY2hhbmdlcyBhZ2FpbnN0IG1haW4ncyBzb3VyY2UgcnVuCnRvZGF5LiBGb3VyIERFUC1PU1Ygcm93cyAodW5kaWNpQDUuNy4wIHgyLCBxcyB4MikgYXJlIG5ldyBsaXZlIG9zdi1zY2FubmVyCmFkdmlzb3JpZXMgdGhhdCBtYWluJ3Mgb3duIHNvdXJjZSBhbHNvIGVtaXRzIG5vdzsgdGhleSBhcmUgbm90IGZyb20gdGhpcwpjaGFuZ2UuCgpDby1BdXRob3JlZC1CeTogQ2xhdWRlIE9wdXMgNS41IDxub3JlcGx5QGFudGhyb3BpYy5jb20+CkNsYXVkZS1TZXNzaW9uOiBodHRwczovL2NsYXVkZS5haS9jb2RlL3Nlc3Npb25fMDE5R0cyUmIxeHhaTGJZQWJoeXRYVFNBCg==",
+    "commit": "a0b4c91197cb5a8c348be5368c4c312eb0b01831",
+    "commitPayload": "dHJlZSA0OTk3NDQxMzJjOTQ3NTA2YzM5NGRmZTQ4NmYwNWZiOTFlOTAyMzY0CnBhcmVudCA5NDk0Y2U4OGQ5Mjg1MTc4ODcwZGVkNjkwMzI5NWQ0MTA5Mzk3MzIwCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTM2MzcyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTM2MzcyIC0wNDAwCgpSZWNvcmQgdGhlIDIwMjYtMTAtMjAuLjI3IGlzc3VlLXN3ZWVwIGRpZ2VzdCAoODUgY2xvc2VkLCAxNDMgZmlsZWQpCgpEaWdlc3Qgb2YgdGhlIHN3ZWVwIGxlZGdlciAoYXJjaGl2ZSBjb3B5IHNoYSAwMjk5OWNkZSssIHN3ZWVwLWxlZGdlcnMvMjAyNi0xMC0yNy1pc3N1ZS1zd2VlcC1sZWRnZXIuanNvbikuCkNsb3NlZCBhbmQgZmlsZWQgc2V0cyB3ZXJlIHJlY29uY2lsZWQgYWdhaW5zdCBHaXRMYWIgaXNzdWUgcXVlcmllcyBvbiAyMDI2LTEwLTI3CmFuZCBtYXRjaCBleGFjdGx5LgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxOUdHMlJiMXh4WkxiWUFiaHl0WFRTQQo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -401502,13 +401798,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "75777767b3995b694dcd8305c3e6ce1932593823",
+        "gitOid": "e4c73c666f9da6737140f47face7943071c56aa2",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "1ebc23c2d5a01f43546e234c5e0d82a35ecbfe1214675b3b1cd5ab166ef84a01",
-    "tree": "e9a286bdb0417096f87eb09d1d3fcfd22984061d"
+    "populationSha256": "9b2666734e79fffdae5364867aca935470450516d1359224fda111a36fe47fc7",
+    "tree": "499744132c947506c394dfe486f05fb91e902364"
   },
   "venues": [
     {
@@ -434735,6 +435031,21 @@
       "path": "sweeps/2026-10-17-round-3.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "85809b3f170973cdf59f3d1dd34e3885f8f068f8058ceb3a6999177c686d1f88"
+    },
+    {
+      "bytes": 18185,
+      "disposition": "conservative-candidate",
+      "format": "json",
+      "gitMode": "100644",
+      "gitOid": "3d165a2cbe50e01f522799144fa01ddf40ae2d81",
+      "id": "sweeps/2026-10-27-round-3.json",
+      "kind": "structured-data",
+      "literalCount": 0,
+      "literalSha256": null,
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "sweeps/2026-10-27-round-3.json",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "b28f9f170ddcdeab556deee2d9f0f6412f27f0ff16cb9f7ea6c45629764b2f57"
     },
     {
       "bytes": 3200,
