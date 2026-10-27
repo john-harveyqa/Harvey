@@ -18,7 +18,7 @@ import type { DiagnosisFinding } from "./quick-scan.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { instanceSource, instanceVersion } from "./scan/dep-review-queue.js";
 import { BERRY_DISCLOSURE } from "./scan/lockfile-artifact-source.js";
-import { EXACT_PIN_UNCHECKED, upgradeTarget } from "./scan/osv-remediation.js";
+import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, upgradeTarget } from "./scan/osv-remediation.js";
 
 /** A limit on what a row's high tier rests on, restated once per package so a reader of the free report,
  *  which prints no per-row evidence, can tell these rows from content-matched ones. The sentence is the
@@ -41,8 +41,10 @@ export interface DependencyAdvisoryRollup {
   severityCounts: Partial<Record<Severity, number>>;
   /** The release to upgrade to, from the advisories' own fix sentences; absent when a row names no concrete fix. */
   upgrade?: { release: string; basis: "every-advisory" | "highest-nearest" };
-  /** From the lockfile proof the review queue recorded (DEP-REVIEW-00): only "dev-only" is labelled. */
+  /** From the lockfile proof the review queue recorded (DEP-REVIEW-00), or the manifest declaration for a lockfile-less pin: only "dev-only" is labelled. */
   devStatus: "dev-only" | "production-graph" | "unproven";
+  /** What a "dev-only" status rests on: the lockfile's graph proof, or the manifest's own devDependencies declaration (GitLab #1558). */
+  devBasis?: "lockfile" | "manifest";
   provenanceCaveats: ProvenanceCaveat[];
   reachability?: DependencyReachability;
   /** The most severe advisory's one-line summary. */
@@ -86,6 +88,10 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
     for (const f of members) severityCounts[f.severity] = (severityCounts[f.severity] ?? 0) + 1;
     const statuses = members.map((f) => devOnly.get(f.id) ?? "unknown");
     const upgrade = upgradeTarget(members.map((f) => f.fix));
+    const lockfileDev = statuses.every((s) => s === true);
+    // A lockfile-less pin has no graph proof, so the row's own sentence says what the manifest declares;
+    // dependencies/optionalDependencies win over devDependencies at the producer, never here.
+    const manifestDev = members.every((f) => f.evidence.includes(DEV_ONLY_DECLARED));
     const rollup: DependencyAdvisoryRollup = {
       package: worst.dependency!,
       version: instanceVersion(worst),
@@ -94,7 +100,8 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
       worstSeverity: worst.severity,
       severityCounts,
       ...(upgrade ? { upgrade } : {}),
-      devStatus: statuses.every((s) => s === true) ? "dev-only" : statuses.some((s) => s === "unknown") ? "unproven" : "production-graph",
+      devStatus: lockfileDev || manifestDev ? "dev-only" : statuses.some((s) => s === "unknown") ? "unproven" : "production-graph",
+      ...(lockfileDev ? { devBasis: "lockfile" as const } : manifestDev ? { devBasis: "manifest" as const } : {}),
       provenanceCaveats: CAVEATS.flatMap(({ kind, label, sentence }) => {
         const count = members.filter((f) => f.evidence.includes(sentence)).length;
         return count > 0 ? [{ kind, label, rows: count, sentence }] : [];

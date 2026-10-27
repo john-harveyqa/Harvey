@@ -22,6 +22,8 @@ export interface OsvAffectedPackage {
 interface OsvRemediation {
   fixedVersions: string[];
   fix: string;
+  /** True when `fix` names releases the record proves outside every affected interval of the advisory. */
+  establishedSafe: boolean;
 }
 
 interface Semver {
@@ -116,6 +118,7 @@ function remediationUnavailable(pkg: string, installed: string, advisory: string
   const prefix = fixedVersions.length === 0 ? `No fixed version is published for ${pkg} in ${advisory}. ` : "";
   return {
     fixedVersions,
+    establishedSafe: false,
     fix: `${prefix}A safe concrete upgrade cannot be established from the advisory's OSV ranges for ${pkg}@${installed}: ${reason}. Review ${advisory}, select a published version outside every affected interval, and verify the resolved lockfile version.`,
   };
 }
@@ -211,7 +214,7 @@ function lineLabels(fixes: readonly Semver[]): string[] {
  * nearest fix read as "upgrade past it", and a release on a later line can sit inside that line's
  * own affected range (next@16.0.0..16.2.4 for CVE-2026-44578, whose 15.x fix is 15.5.16).
  */
-export function osvRemediation(pkg: string, installed: string, advisory: string, affected: OsvAffectedPackage[] | undefined, ecosystem?: string): OsvRemediation {
+export function osvRemediation(pkg: string, installed: string, advisory: string, affected: OsvAffectedPackage[] | undefined, ecosystem?: string, resolution: "lockfile" | "no-lockfile" = "lockfile"): OsvRemediation {
   const rawFixed = (affected ?? []).filter((entry) =>
     entry.package?.name === pkg && (!ecosystem || !entry.package.ecosystem || entry.package.ecosystem === ecosystem))
     .flatMap((entry) => entry.ranges ?? []).flatMap((range) => range.events ?? [])
@@ -241,16 +244,22 @@ export function osvRemediation(pkg: string, installed: string, advisory: string,
       ? "no affected interval has a published fixed boundary"
       : "no published fixed boundary is newer than the installed version and outside every affected interval");
   }
+  // A manifest with no lockfile has nothing to "resolve" the release; the install does, and a lockfile is what would record it.
+  const verify = (release: string): string => resolution === "lockfile"
+    ? `Verify that the lockfile resolves ${release} after updating.`
+    : `Verify that an install resolves ${release} after updating, and commit a lockfile so the version that resolves is auditable.`;
   if (safe.length === 1) {
     return {
       fixedVersions,
-      fix: `Upgrade ${pkg} from ${installed} to ${safe[0]!.original}, a published fix outside every affected SEMVER interval in ${advisory}. Verify that the lockfile resolves ${safe[0]!.original} after updating.`,
+      establishedSafe: true,
+      fix: `Upgrade ${pkg} from ${installed} to ${safe[0]!.original}, a published fix outside every affected SEMVER interval in ${advisory}. ${verify(safe[0]!.original)}`,
     };
   }
   const [nearest, ...later] = lineLabels(safe);
   return {
     fixedVersions,
-    fix: `Upgrade ${pkg} from ${installed} to ${nearest}, or to a later line's fix: ${later.join(", ")}. Each is a published fix outside every affected SEMVER interval in ${advisory}; a release between them can sit inside a later affected range, so do not read any one of them as "this version or later". Verify that the lockfile resolves the chosen release after updating.`,
+    establishedSafe: true,
+    fix: `Upgrade ${pkg} from ${installed} to ${nearest}, or to a later line's fix: ${later.join(", ")}. Each is a published fix outside every affected SEMVER interval in ${advisory}; a release between them can sit inside a later affected range, so do not read any one of them as "this version or later". ${verify("the chosen release")}`,
   };
 }
 
@@ -312,6 +321,11 @@ function osvSemverMatch(pkg: string, version: string, affected: OsvAffectedPacka
  *  report's per-package rollup (src/quick-scan-dependency-rollup.ts) finds the rows it applies to by
  *  this text, so the row and the rollup stay in step. */
 export const EXACT_PIN_UNCHECKED = "No registry-provenance check was possible: with no lockfile there is no recorded integrity hash to compare with the npm registry's published one, so whether an install fetches the registry's artifact or a same-named package from a mirror or private registry an .npmrc names is not established.";
+
+/** Stated on a row whose package the manifest lists only under devDependencies. The free report's
+ *  per-package rollup finds the rows it labels "(dev dependency)" by this text (GitLab #1558), the way
+ *  it finds exact-pin rows by EXACT_PIN_UNCHECKED. */
+export const DEV_ONLY_DECLARED = "The manifest declares it only under devDependencies, not dependencies or optionalDependencies.";
 
 /** Where the version an OSV advisory was matched against came from. */
 type OsvVersionSource =

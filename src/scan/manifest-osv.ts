@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { curatedAdvisoryIds, osvImpact, resolveOsvSeverity, upstreamRefs, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
-import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
+import { DEV_ONLY_DECLARED, osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 
 // ---- version algebra (npm semver, the subset a manifest specifier and an OSV event can carry) ----
 
@@ -433,6 +433,8 @@ function validateManifestOsvSnapshot(value: unknown, label: string): ManifestOsv
 export interface DeclaredManifest {
   path: string;
   dependencies: Readonly<Record<string, string>>;
+  /** Names declared under devDependencies and under neither dependencies nor optionalDependencies. */
+  devOnly?: readonly string[];
   /** Why the manifest's declarations could not be read; the manifest is then disclosed whole. */
   unreadable?: string;
 }
@@ -447,17 +449,25 @@ export function lockfileLessManifests(scanDir: string, inventory: OsvInputInvent
     const bytes = readFileSync(join(scanDir, entry.path));
     if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new Error(`${entry.path} changed after the OSV input inventory`);
     const dependencies: Record<string, string> = {};
+    const runtime = new Set<string>();
+    const dev = new Set<string>();
     let unreadable: string | undefined;
     try {
       const pkg = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
       for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
         const entries = pkg[section];
-        if (record(entries)) for (const [name, spec] of Object.entries(entries)) if (typeof spec === "string") dependencies[name] = spec;
+        if (record(entries)) for (const [name, spec] of Object.entries(entries)) if (typeof spec === "string") {
+          // A name in both sections is the runtime one: the dev spec never replaces it in the query.
+          if (section === "devDependencies" && Object.hasOwn(dependencies, name)) continue;
+          dependencies[name] = spec;
+          (section === "devDependencies" ? dev : runtime).add(name);
+        }
       }
     } catch (error) {
       unreadable = `the manifest is not valid JSON (${error instanceof Error ? error.message : String(error)})`;
     }
-    manifests.push({ path: entry.path, dependencies: unreadable ? {} : dependencies, ...(unreadable ? { unreadable } : {}) });
+    const devOnly = [...dev].filter((name) => !runtime.has(name));
+    manifests.push({ path: entry.path, dependencies: unreadable ? {} : dependencies, ...(devOnly.length && !unreadable ? { devOnly } : {}), ...(unreadable ? { unreadable } : {}) });
     units.push(...(unreadable ? [{ manifest: entry.path, name: "(unreadable manifest)" }] : Object.keys(dependencies).map((name) => ({ manifest: entry.path, name }))));
   }
   return { manifests, units };
@@ -520,7 +530,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
   const declared = input.manifests.flatMap((manifest) => Object.entries(manifest.dependencies).map(([name, raw]) => {
     // An npm alias ("npm:real-name@^1.2.3") installs the aliased package, so that is what is queried.
     const alias = /^npm:((?:@[^/@]+\/)?[^@]+)@(.+)$/.exec(raw.trim());
-    return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw };
+    return { manifest: manifest.path, declaredAs: name, name: alias?.[1] ?? name, spec: alias?.[2] ?? raw, devOnly: manifest.devOnly?.includes(name) === true };
   }));
   const unassessed: Unassessed[] = input.manifests.filter((m) => m.unreadable).map((m) => ({ subject: m.path, reason: m.unreadable! }));
   const represented: string[] = [];
@@ -629,9 +639,10 @@ function fixBoundaries(name: string, allowed: Version, vuln: OsvVulnerability): 
   return osvRemediation(name, show(allowed), vuln.id!, vuln.affected, "npm").fixedVersions;
 }
 
-function declaredRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; range: DeclaredRange }, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
+function declaredRow(dep: { manifest: string; declaredAs: string; name: string; spec: string; range: DeclaredRange; devOnly: boolean }, vuln: OsvVulnerability, match: Match, provenance: string): Finding {
   const { severity, sentence } = rating(vuln);
-  const fixed = fixBoundaries(dep.name, match.allowed, vuln);
+  const remediation = osvRemediation(dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm", "no-lockfile");
+  const fixed = remediation.fixedVersions;
   const pinned = dep.range.exact !== undefined;
   const tier = osvMatchTier(pinned ? { kind: "exact-pin", manifest: dep.manifest } : { kind: "declared-range", manifest: dep.manifest, spec: dep.range.spec }, dep.name, show(match.allowed), vuln.id!, vuln.affected, "npm");
   const subjectText = pinned
@@ -646,11 +657,15 @@ function declaredRow(dep: { manifest: string; declaredAs: string; name: string; 
     location: `${dep.manifest} (${dep.declaredAs})`,
     dependency: dep.name,
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
-    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? PINNED_CAVEAT : DECLARED_CAVEAT}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,
+    evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? PINNED_CAVEAT : DECLARED_CAVEAT}${dep.devOnly ? ` ${DEV_ONLY_DECLARED}` : ""}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,
     impact: osvImpact(vuln),
-    fix: fixed.length
+    // An exact pin is one known version, so the advisory's own ranges decide which published fixes sit
+    // outside every affected interval, and the row carries that sentence (GitLab #1559). "OSV fix
+    // boundaries" lists every boundary, older lines and ones another interval still covers included,
+    // so it is never read as an upgrade target.
+    fix: (pinned && remediation.establishedSafe ? remediation.fix : undefined) ?? (fixed.length
       ? `Declare ${dep.name} at a version outside every affected range of ${vuln.id} (OSV fix boundaries: ${fixed.join(" / ")}), and commit a lockfile so the version that resolves is auditable.`
-      : `${vuln.id} names no fixed version for ${dep.name}; replace or remove the dependency, and commit a lockfile so the version that resolves is auditable.`,
+      : `${vuln.id} names no fixed version for ${dep.name}; replace or remove the dependency, and commit a lockfile so the version that resolves is auditable.`),
     precisionTier: tier.tier,
   });
 }

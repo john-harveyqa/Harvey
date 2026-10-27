@@ -318,12 +318,14 @@ export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRoll
         ? `No upgrade release is stated for ${many ? `these ${r.advisoryCount} advisories` : "this advisory"}; the fix${many ? " for each" : ""} is in the paid report.`
         : r.upgrade.basis === "every-advisory"
           ? `Upgrade to ${r.upgrade.release}${many ? `, a published fix every one of the ${r.advisoryCount} advisories names` : ""}.`
-          : `Upgrade to at least ${r.upgrade.release}, the highest fix ${many ? `any of the ${r.advisoryCount} advisories names first` : "this advisory names"}. ` +
+          : (many ? `Upgrade to at least ${r.upgrade.release}, the highest of the nearest fixes the ${r.advisoryCount} advisories name. ` : `Upgrade to ${r.upgrade.release}, the nearest fix this advisory names. `) +
             "Re-scan after upgrading: a release one advisory names as fixed can still sit inside another's affected range.",
       "      ",
     ));
     lines.push(...wrap(`${many ? "Most severe" : "Advisory"}: ${r.mostSevere}`, "      "));
-    if (r.devStatus === "dev-only") lines.push(...wrap("Dev dependency: the lockfile records it as reachable only through devDependencies.", "      "));
+    if (r.devStatus === "dev-only") lines.push(...wrap(r.devBasis === "manifest"
+      ? "Dev dependency: the manifest declares it only under devDependencies; with no lockfile, whether anything else pulls it into production is not established."
+      : "Dev dependency: the lockfile records it as reachable only through devDependencies.", "      "));
     for (const c of r.provenanceCaveats) lines.push(...wrap(`Provenance caveat, ${c.label} (${c.rows} of ${r.advisoryCount}): ${c.sentence.replace(/\.$/, "")}.`, "      "));
     if (r.reachability) lines.push(...wrap(`Reachability (${r.reachability.status}): ${r.reachability.justification}`, "      "));
     lines.push("");
