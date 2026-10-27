@@ -102,24 +102,24 @@
   },
   "artifacts": {
     "findings.json": {
-      "sha256": "897962245b66faa5e4217627f519ae596857a5b57c2c1cf854854a0f7ccea317"
+      "sha256": "7a29835ba9d5c6121206f97f86681e11c41c90a17d62c8b047bfd06a61889ecc"
     },
     "pii-data-map.json": {
       "sha256": "f6ebffce42126c05a99c0ad8b3b2029be171fb17ef29af9c12678a14857d39d9"
     },
     "scorecard.json": {
-      "sha256": "4fd85009d0052bba8bccbf5b68c25a92eeab5687af8d26c3429f3d3b81c5c17e"
+      "sha256": "0de41b9f16b91eb425a4d37a85ec9bce40ad686e91194cca85a5fea640b8eb1d"
     },
     "findings-report.json": {
-      "sha256": "7193b7a08c2cb791cb11091deb781ef6d74ff6d7596977c4ad8a885756f95849"
+      "sha256": "73fc12f0e452b01540363699c246ad5172b3706e6001910e242d5a65ce589244"
     }
   },
   "transformations": {
     "report": {
       "kind": "findings-envelope-v1",
       "reason": "Add report metadata and source linkage; preserve every raw finding occurrence and field. Rendering rollups remain downstream of this artifact seam.",
-      "produced": 1335,
-      "delivered": 1335,
+      "produced": 1339,
+      "delivered": 1339,
       "deduped": 0,
       "suppressed": 0,
       "capped": 0,

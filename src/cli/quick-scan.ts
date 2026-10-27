@@ -293,6 +293,21 @@ function renderEvidence(d: HealthDimension): string[] {
   return lines;
 }
 
+// The release is named exactly, never as "at least": a later line can still be affected (#1565). What it
+// says about each advisory is only what that advisory's own fix sentence established, and the re-scan
+// line stays on every case because an advisory published after this scan can still reach the release.
+function upgradeSentence(r: DependencyAdvisoryRollup): string {
+  const many = r.advisoryCount > 1;
+  const rescan = "Re-scan after upgrading: an advisory published after this scan can still affect that release.";
+  if (!r.upgrade) return `No upgrade release is stated for ${many ? `these ${r.advisoryCount} advisories` : "this advisory"}; the fix${many ? " for each" : ""} is in the paid report.`;
+  if (r.upgrade.basis === "every-advisory") return `Upgrade to ${r.upgrade.release}${many ? `, a published fix every one of the ${r.advisoryCount} advisories names` : ""}. ${rescan}`;
+  if (!many) return `Upgrade to ${r.upgrade.release}, the nearest fix this advisory names. ${rescan}`;
+  const { release, outside } = r.upgrade;
+  if (outside === r.advisoryCount) return `Upgrade to ${release}: it is outside the affected range of all ${r.advisoryCount} advisories. ${rescan}`;
+  const others = r.advisoryCount - outside;
+  return `Upgrade to ${release}, the highest of the nearest fixes the ${r.advisoryCount} advisories name. It is outside the affected range of ${outside} of them; for the other ${others} it is not shown to be outside ${others === 1 ? "its" : "their"} affected range, and a later release can be affected too, so do not read it as "this version or later". Re-scan after upgrading: a release one advisory names as fixed can still sit inside another's affected range.`;
+}
+
 // #1543: the dependency advisories, one block per package. The label is the worst advisory's OWN
 // severity (printing "[Info]" on a Critical RCE undersold it), and the section says in plain words
 // that none of this moves the hygiene grade, which is what the #213 framing it replaced protected.
@@ -313,15 +328,7 @@ export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRoll
     lines.push(`    [${r.worstSeverity}] ${r.package}@${r.version}${r.devStatus === "dev-only" ? " (dev dependency)" : ""} — ${r.advisoryCount} ${plural}${r.advisoryCount > 1 ? `: ${counts}` : ""}`);
     lines.push(`      ${r.source}`);
     const many = r.advisoryCount > 1;
-    lines.push(...wrap(
-      !r.upgrade
-        ? `No upgrade release is stated for ${many ? `these ${r.advisoryCount} advisories` : "this advisory"}; the fix${many ? " for each" : ""} is in the paid report.`
-        : r.upgrade.basis === "every-advisory"
-          ? `Upgrade to ${r.upgrade.release}${many ? `, a published fix every one of the ${r.advisoryCount} advisories names` : ""}.`
-          : (many ? `Upgrade to at least ${r.upgrade.release}, the highest of the nearest fixes the ${r.advisoryCount} advisories name. ` : `Upgrade to ${r.upgrade.release}, the nearest fix this advisory names. `) +
-            "Re-scan after upgrading: a release one advisory names as fixed can still sit inside another's affected range.",
-      "      ",
-    ));
+    lines.push(...wrap(upgradeSentence(r), "      "));
     lines.push(...wrap(`${many ? "Most severe" : "Advisory"}: ${r.mostSevere}`, "      "));
     if (r.devStatus === "dev-only") lines.push(...wrap(r.devBasis === "manifest"
       ? "Dev dependency: the manifest declares it only under devDependencies; with no lockfile, whether anything else pulls it into production is not established."

@@ -18,7 +18,7 @@ import type { DiagnosisFinding } from "./quick-scan.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { instanceSource, instanceVersion } from "./scan/dep-review-queue.js";
 import { BERRY_DISCLOSURE } from "./scan/lockfile-artifact-source.js";
-import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, upgradeTarget } from "./scan/osv-remediation.js";
+import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, upgradeTarget, type UpgradeTarget } from "./scan/osv-remediation.js";
 
 /** A limit on what a row's high tier rests on, restated once per package so a reader of the free report,
  *  which prints no per-row evidence, can tell these rows from content-matched ones. The sentence is the
@@ -40,7 +40,7 @@ export interface DependencyAdvisoryRollup {
   worstSeverity: Severity;
   severityCounts: Partial<Record<Severity, number>>;
   /** The release to upgrade to, from the advisories' own fix sentences; absent when a row names no concrete fix. */
-  upgrade?: { release: string; basis: "every-advisory" | "highest-nearest" };
+  upgrade?: UpgradeTarget;
   /** From the lockfile proof the review queue recorded (DEP-REVIEW-00), or the manifest declaration for a lockfile-less pin: only "dev-only" is labelled. */
   devStatus: "dev-only" | "production-graph" | "unproven";
   /** What a "dev-only" status rests on: the lockfile's graph proof, or the manifest's own devDependencies declaration (GitLab #1558). */
