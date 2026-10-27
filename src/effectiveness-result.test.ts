@@ -6,7 +6,7 @@
 // implementation the clean run uses, so a ratchet softened in production turns a control red.
 
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import { PRODUCER_TIERS } from "./effectiveness-schema.js";
@@ -26,9 +26,20 @@ import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 
 const NOW = new Date("2026-10-20T12:00:00Z");
 // The bindings are the slow half (≈0.5 s); build them once and hand them to every control.
-const bindings = effectivenessProducerBindings();
-const committed = committedScanFindings();
-const clean = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW });
+// Built in a file-level beforeEach (#1490), not while collecting and not in a file-level beforeAll: a throw at collection
+// leaves no test to fail, and a top-level beforeAll failure is invisible to Stryker's Vitest runner (it reads hook
+// failures off a test's enclosing describe), so the mutant scores Survived. A beforeEach failure fails every test.
+let bindings: ReturnType<typeof effectivenessProducerBindings>;
+let committed: ReturnType<typeof committedScanFindings>;
+let clean: EffectivenessResult;
+let built = false;
+beforeEach(() => {
+  if (built) return;
+  bindings = effectivenessProducerBindings();
+  committed = committedScanFindings();
+  clean = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW });
+  built = true;
+});
 
 const scored = (r: EffectivenessResult, id: string): ScoredObservation => {
   const o = r.observations.find((x) => x.id === id);

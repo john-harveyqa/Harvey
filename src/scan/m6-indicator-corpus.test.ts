@@ -7,7 +7,7 @@
 // So the negative controls below matter more than the pass: each one forces the exact silent shape
 // the issue exists to prevent and asserts the scorer goes red.
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { declaredIndicatorClasses, scoreM6IndicatorCorpus } from "./m6-indicator-corpus.js";
 import { m6HandrolledEntries } from "./calibration/m6-handrolled.entries.js";
 import { m5PolyglotQualityEntries } from "./calibration/m5-polyglot-quality.entries.js";
@@ -15,7 +15,8 @@ import { CORPUS, corpusMatchKeyedRows, moduleCensus, parityVerdict, selfMatching
 import type { CorpusEntry } from "./calibration/types.js";
 
 describe("M6 indicator corpus (#1371)", () => {
-  const result = scoreM6IndicatorCorpus();
+  let result: ReturnType<typeof scoreM6IndicatorCorpus>;
+  beforeAll(() => { result = scoreM6IndicatorCorpus(); });
 
   it("catches every planted indicator positive and clears every boundary negative", () => {
     const failures = result.rows.filter((r) => !r.pass).map((r) => `${r.id}: ${r.detail}`);

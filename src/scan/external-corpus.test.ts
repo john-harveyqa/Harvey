@@ -12,7 +12,7 @@
 // cloning anything, Layer 2 supplies the real movement.
 
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { parseRecordedReasons, validateRecordedReason } from "../recorded-reasons.js";
 import { classifyColumn } from "../../tools/pii-classify.mjs";
 import {
@@ -1300,7 +1300,8 @@ describe("free-tier loudness invariant is channel-agnostic and can fail (#1473)"
 // while the object survives, and then the module is silently unwatched again.
 describe("#1436 — every recorded not-run carries a falsifier the reason registry can see", () => {
   const source = readFileSync(new URL("./external-corpus.ts", import.meta.url), "utf8");
-  const blocks = parseRecordedReasons(source, "src/scan/external-corpus.ts");
+  let blocks: ReturnType<typeof parseRecordedReasons>;
+  beforeAll(() => { blocks = parseRecordedReasons(source, "src/scan/external-corpus.ts"); });
   const notRuns = EXTERNAL_CORPUS.flatMap((t) =>
     Object.entries(t.modules)
       .filter(([, m]) => m !== undefined && isNotRun(m))

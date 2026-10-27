@@ -12,6 +12,7 @@ import {
   compareGuardMutationCensus, guardMutationDigest, normalizeGuardMutationCensus,
   parseGuardMutationBaseline, updateGuardMutationBaseline,
 } from "../guard-mutation-baseline.js";
+import { scanCoveringTests } from "../guard-collection-shape.js";
 import { DEFAULT_GUARD_SHARD_BOUNDS, guardShardBounds, readGuardMutationBundle } from "../guard-mutation-bundle.js";
 import { runGuardMutationShards } from "../guard-mutation-shards.js";
 import { GUARD_SHARD_VITEST_CONFIG } from "../guard-shard-vitest.js";
@@ -110,6 +111,9 @@ function outsideBundle(bundle: string, protectedPaths: string[]): void {
 }
 
 async function runFresh(configPath: string, receiptPath: string, protectedPaths: string[]) {
+  // #1490: a covering test that throws while collecting, or in a top-level beforeAll, leaves no test Stryker can see fail: the mutant scores Survived.
+  const collecting = scanCoveringTests(REPO_ROOT, GUARD_SET).reads;
+  if (collecting.length > 0) throw new Error(`covering guard tests read production code while collecting, or in a file-level beforeAll/afterAll (#1490); move each read into a test body, a file-level beforeEach, or a describe-level hook:\n${collecting.map((r) => `  ${r.file}:${r.line} ${r.call}`).join("\n")}`);
   const config = readJson(configPath) as { jsonReporter?: { fileName?: string } };
   if (!config.jsonReporter?.fileName) throw new Error("guard config must name its JSON report");
   const reportPath = resolve(REPO_ROOT, config.jsonReporter.fileName);

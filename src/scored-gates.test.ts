@@ -2,15 +2,18 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, loadGateInputs, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
 
 // Read in a hook, not at module load: a change that makes the real repo unreadable must fail the
 // tests that use it, not abort collection of the whole file — a collection crash reports no failed
-// test, so the guard-mutation census scored such mutants as survivors (#1237).
+// test, so the guard-mutation census scored such mutants as survivors (#1237). The hook is a file-level
+// beforeEach, not beforeAll (#1490): Stryker's Vitest runner reads a hook failure off a test's enclosing
+// describe, so a failing top-level beforeAll leaves every test Skipped and the mutant Survived.
 let REAL: GateInputs;
-beforeAll(() => {
-  REAL = loadGateInputs();
+let realLoaded = false;
+beforeEach(() => {
+  if (!realLoaded) { REAL = loadGateInputs(); realLoaded = true; }
 });
 
 // #1480: cadence venues are `.gitlab-ci.yml` jobs (and the ci/gitlab helpers they call); the GitHub
