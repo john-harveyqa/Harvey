@@ -6,6 +6,21 @@ and search this file only when a relevant index line points here.
 
 ---
 
+## D-004 — 2026-10-27 — Registry provenance is decided by content, not by host
+
+**Decision.** A lockfile-resolved npm entry counts as the registry artifact, and so can reach high tier, when the lockfile's recorded integrity hash equals the npm registry's published `dist.integrity` for that name@version, whichever server delivered it. A mismatch (a fork or an internally patched build) stays review, with a reason naming the mismatch. A registry lookup that fails, a run with no network, or an entry with no integrity stays review. Yarn Berry checksums are a different format and are never compared: they keep the registry-style-resolution rule, and every such row says the bytes were not compared. Exact pins without a lockfile stay high tier with no provenance check, and their rows say so. This supersedes the host check described in D-003.
+
+**Why.**
+- Before this, a client on a private npm mirror had every lockfile vulnerability hidden from the free report by its hostname, while a pnpm client on the same mirror was trusted without any check.
+
+**Rejected.**
+- *A host allow-list* (MR !76).
+- *A per-engagement mirror setting.*
+
+**Related artifacts.** GitLab #1544 (operator ruling 2026-10-23), MR !80, #1509, D-003, `src/scan/lockfile-artifact-source.ts`.
+
+---
+
 ## D-003 — 2026-10-24 — Crisp OSV matches reach the free report
 
 **Decision.** An OSV-sourced dependency finding is high tier, and so appears in the free report, only when the version is lockfile-resolved or exactly pinned and the OSV affected range is plain SEMVER containing that version. A lockfile entry must also be recorded as an npm registry artifact: today that is a registry host plus an integrity hash for npm and Yarn classic, and a registry-style resolution for pnpm and Yarn Berry; GitLab #1544 replaces the host check with a content match against the registry's published hash. Exact pins without a lockfile carry no provenance check (#1544 tracks this). Declared ranges and transitive specs stay review tier. The hand-curated entries that existed only to keep advisories in the free report are removed.

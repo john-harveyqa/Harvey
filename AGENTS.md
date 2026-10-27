@@ -11,14 +11,15 @@ The canonical remote is GitLab: `origin` = `gitlab.com/harvieux-enterprises-grou
 - Use `glab`, not `gh`. Say merge request (MR), not pull request. `gh` calls will fail.
 - Issue numbers on GitLab differ from the GitHub numbers quoted throughout `docs/`, `MEMORY.md`, and code comments. Treat every old `#N` as a GitHub number, not a GitLab one. The old-to-new mapping is not yet verified (see `docs/runbooks/github-migration-handoff.md`).
 - Issue autoclose is disabled project-wide until that mapping is verified. Do not rely on `Closes #N` in an MR body, and do not write one: it can close an unrelated GitLab issue.
-- CI is `.gitlab-ci.yml`. `.github/workflows/` is a dead legacy tree kept as source for the port; it does not run.
+- CI is `.gitlab-ci.yml` plus `ci/gitlab/`. The GitHub `.github/` tree was removed (#1480); `ci/gitlab/migration-map.json` keeps its workflow names as provenance.
 - Do not quote required-check names or counts from memory. Read the project's current protected-branch and pipeline settings (`glab api`) immediately before merging.
+- Client-facing text names the host of an issue reference: `GitLab #N`, or `GitHub #N (archived)` for a GitHub issue with no GitLab counterpart. `src/issue-references.test.ts` enforces it.
 
 ## Shell commands
 
 Use native commands by default. Do not route verification, tests, diffs, issue/MR queries, or machine-readable output through RTK. RTK is display-only: if used at all, independently verify the native exit status and output. Never use it as acceptance evidence.
 
-Launch Harvey CLIs with `tools/harvey-tsx src/cli/<name>.ts …` whenever the environment carries secrets (engagement credentials, `HARVEY_*` tokens): it refuses (exit 78) unsafe NODE_DEBUG/NODE_DEBUG_NATIVE/inspector-style NODE_OPTIONS before any Node process starts. `pnpm exec tsx` and `pnpm <script>` are not fully guarded — pnpm itself prints the environment under NODE_DEBUG=child_process before the guard runs (GitLab #1359).
+Launch Harvey CLIs with `tools/harvey-tsx src/cli/<name>.ts …` whenever the environment carries secrets (engagement credentials, `HARVEY_*` tokens): it refuses (exit 78) unsafe NODE_DEBUG/NODE_DEBUG_NATIVE/inspector-style NODE_OPTIONS before any Node process starts. In the root workspace, `pnpm exec` and `pnpm <script>` are also refused (exit 78) for the same settings by the root `.pnpmfile.mjs` (GitLab #1459), but that guard runs inside pnpm's own Node process, so NODE_OPTIONS has already acted on pnpm. Still unguarded, so use `tools/harvey-tsx`: `epic-builder-web/` (#1477), `npm run`, `npx` and `npm exec`, `pnpm --ignore-pnpmfile` and the other ways to skip the pnpmfile, and `pnpm_config_node_options` (#1572). Every CLI that imports `./sync-stdio.js` also refuses at its first import, which stops Harvey's own first spawn but cannot retract what a launcher already printed.
 
 ## What this repository is
 
@@ -47,6 +48,7 @@ Do not duplicate these files into prompts or rely on remembered counts.
 | Record a durable decision | `.agents/skills/memory-entry/SKILL.md` |
 | Doctrine rationale and incident history | `docs/runbooks/agent-doctrine.md`, then `git show df39a7b0:CLAUDE.md` |
 | Detector counts per module | run `pnpm detector-census` |
+| Per-module, per-tier effectiveness | run `tools/harvey-tsx src/cli/effectiveness-result.ts` |
 | Heavy-test routing | `src/heavy-test-plan.mjs` and `src/heavy-test-workloads.json` |
 
 When a task matches a skill or runbook, read it fully before acting.
@@ -64,7 +66,7 @@ useful recall hit in the current `MEMORY.md` before relying on it.
 ## Audit invariants
 
 - Account for every module M1–M10 against every enumerated target. A tier that does not run is `partial` or `requires-live-run` with a concrete reason, provenance, and falsifier; it is never silently skipped.
-- Prefer `pnpm exec tsx src/cli/run-audit.ts <target>`; it derives coverage from probe results. `pnpm audit-coverage` is only for modules that ran outside the orchestrator, and its ledger proves bookkeeping, not ground truth.
+- Prefer `tools/harvey-tsx src/cli/run-audit.ts <target>`; it derives coverage from probe results. `pnpm audit-coverage` is only for modules that ran outside the orchestrator, and its ledger proves bookkeeping, not ground truth.
 - A disclosure row is incomplete unless its reason reaches the rendered client deliverable. An internal finding or green ledger is not sufficient.
 - Preserve the conservation equation: `produced == delivered + deduped + suppressed + capped + not-applicable`. Every non-delivered finding needs a reason. A requested export that produced no file is a failure.
 - A probe reports what it examined, not only what it found: `Examined { findings, unitsExamined, scope }` or `NotAssessed { reason, provenance, falsifier }`. Zero examined units is invalid.
@@ -74,7 +76,7 @@ useful recall hit in the current `MEMORY.md` before relying on it.
 - Measure claims against the current tree. Dates, finding counts, test counts, recall figures, required contexts, runner timings, and open-gap lists go stale; rerun the owning command or read the current status document. A recorded number is a claim about the past: if you did not re-measure it, say so.
 - ORM routing is detection-gated: Prisma, Drizzle, Kysely, TypeORM, Sequelize, Knex, Mongoose, and raw SQL drivers route to the app-layer tier (Supabase RLS detectors are not-applicable by architecture and emit an `M1-ARCH-<LAYER>` row). See `MODULES.md`; do not restate coverage claims from memory.
 
-**Live mechanical scans on `main` currently emit `SEM-00` for the whole tree (GitLab #1394)** until the direct-response-write pin is re-admitted. Do not read a zero-Semgrep engagement as clean while that row is present — the row is the disclosure that the pass did not run, not evidence that it found nothing.
+**A whole-tree `SEM-00` can still occur when host load stalls the registry-snapshot validator (GitLab #1397, reproduced 2026-10-21 at load average 14.3 despite load-scaled budgets).** A changed pinned registry rule no longer causes it: that case is excluded and disclosed as `SEM-PIN-00` (#1394). Do not read a zero-Semgrep engagement as clean while an `SEM-00` row is present — the row is the disclosure that the pass did not run, not evidence that it found nothing. Check `uptime` and rerun.
 
 ## Roles and delegation
 
@@ -130,9 +132,15 @@ pnpm verify:changed
 
 It compares against the merge base of `origin/main` (override with `HARVEY_VERIFY_BASE`). `origin/main` is now the GitLab main, so the comparison is correct. Only root operating Markdown, `docs/**/*.md`, and `.codex/agents/*.toml` take the focused path; any source, test, manifest, workflow, generated artifact, mixed, empty, or unknown change set fails safe to the full `pnpm verify`.
 
+A daily `schedule:freshness` pipeline (`HARVEY_SCHEDULE_KIND=freshness`) is the advisory-freshness alarm (#1503): at sweep start read its latest run (`glab api projects/:id/pipeline_schedules`) and file or route any failure.
+
 `pnpm verify` is the full light suite (typecheck, lint, tests, knip, test-only-export ratchet, precision validation). Heavy child-process tests are separate; run `HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run` or `pnpm exec tsx src/cli/heavy-shard.ts --shard N --of 3`, and do not quote file counts. Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn. For CPU-bound children and process-group signalling see `docs/runbooks/flaky-test-policy.md` ("Child processes: CPU progress and process groups").
 
+`pnpm verify:steps` is an `&&` chain and stops at the first failing step. A failing test step, including a timeout under load, skips the steps after it (`knip`, `test-only-exports`, `validate:precision`, `validate:doctrine`, `validate:env-census`): after re-running the failed file isolated, run those individually before reporting the gate.
+
 Every `src/cli` entry point that may exit non-zero imports `./sync-stdio.js` as its first import. Add it for new CLIs; do not edit the discovery ratchet to avoid it.
+
+Guard-mutation shards run under `vitest.guards.config.ts`, the committed config minus the tests listed in `src/guard-shard-vitest.ts`; the census output discloses that exclusion.
 
 After changing a detector, Semgrep rule, finding schema, or calibration fixture, regenerate and commit the complete artifact family (`findings.json`, `pii-data-map.json`, `scorecard.json`, `findings-report.json`, `artifact-family.json`; timing stays untracked) on a machine with the mechanical binaries installed, then validate linkage:
 
@@ -141,7 +149,9 @@ pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run
 pnpm validate:findings dry-run/findings-report.json
 ```
 
-**Regeneration order, and one file that is not generated (MEASURED 2026-10-17, both learned the hard way in one sweep).** Regenerate in this order and commit between the steps: **dry-run family -> commit -> environment census -> commit.** The census reads the COMMITTED revision — check mode never rewrites evidence — so regenerating it before the artifacts it fingerprints produces a census of bytes that then change, and `--check` fails on a tree that looks correct. `src/environment-dependency-inventory.json` is generated; resolve a rebase conflict in it by regenerating, never by picking a side.
+OSV advisory data is live and unpinned (GitLab #1036), so a regenerated artifact family can differ from the committed one for reasons unrelated to your change. Diff your regenerated rows against a regeneration of the unchanged parent, and attribute any difference that remains to #1036.
+
+**Regeneration order, and one file that is not generated (MEASURED 2026-10-17, both learned the hard way in one sweep).** Regenerate in this order and commit between the steps: **dry-run family -> commit -> environment census -> commit.** The census reads the COMMITTED revision — check mode never rewrites evidence — so regenerating it before the artifacts it fingerprints produces a census of bytes that then change, and `--check` fails on a tree that looks correct. The census fingerprints test files too, so it must be the LAST commit on a branch: regenerate and commit it again after any later commit, including a lint-only or comment-only test edit (MEASURED 2026-10-20, MR !40). `src/environment-dependency-inventory.json` is generated; resolve a rebase conflict in it by regenerating, never by picking a side.
 
 **`src/secret-spawn-policy.json` is AUDITED, not generated.** Taking either side of a rebase conflict in it is wrong in both directions: `--theirs` reinstates stale fingerprints for files the branch never touched, and `--ours` drops real re-stamps. Take `main`'s version as the base and re-derive only the rows whose input files the branch actually changed. Re-derivation keys on the FULL call key including its occurrence suffix — `path|symbol|primitive` is NOT unique, a single file can hold two calls sharing symbol and primitive, and the environment census does not catch a row silently re-pointed from one occurrence to the other.
 
@@ -151,7 +161,7 @@ Never commit a degraded artifact; pin or fix a nondeterministic input instead. O
 
 Require explicit user authorization (the current request naming the file, or approval of a clearly described set of edits) before changing:
 
-- `.github/workflows/**` and `.gitlab-ci.yml`
+- `.gitlab-ci.yml` (and any reintroduced `.github/workflows/**`)
 - `supabase/migrations/**`
 - `package.json`, lockfiles, dependency manifests, version constraints
 - `docs/**/*.md`, `README.md`, `CLAUDE.md`, `AGENTS.md`

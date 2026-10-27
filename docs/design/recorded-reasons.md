@@ -76,11 +76,9 @@ Three constraints on writing one:
   than passing green on a query that never ran.
 - **Exercise it in both directions before shipping it.** Confirm it exits non-zero today for the
   right reason, and confirm it exits 0 against a state where the blocker is gone (swap in an
-  already-merged PR number, an already-published version). Worked example: the block at the head of
-  `src/scan/calibration/owasp-react.entries.ts`, wired for #1241 / OWASP/CheatSheetSeries#2196.
+  already-merged PR number, an already-published version). Worked example (retired 2026-10-22, when OWASP/CheatSheetSeries#2196 merged and GitLab #707 re-pinned the corpus): the block that stood at the head of `src/scan/calibration/owasp-react.entries.ts`. The file's header (`owasp-react.entries.ts:76-83`) records why its alarm fired late: the falsifier read the PR through `gh api`, which exited 127 once the GitHub account was suspended.
 
-A **decisional** deferral is different and stays a label: #920/#921 (cost with no current demand),
-#882 and #4 (operator go/no-go) wait on a human ruling, not on an event a command can observe.
+A **decisional** item is different and stays a label, but which one depends on who decided: an item waiting on a human ruling is `awaiting-decision`; `deferred` is applied only by a human who has ruled the work will not be done (operator ruling 2026-10-17, GitLab #1426), with a note giving the reason. Automation never applies `deferred`.
 
 **PROVENANCE is the register.** The four blockers falsified on 2026-07-24 were all ASSUMED written in
 MEASURED's confident register; the tag makes the difference legible instead of leaving it to prose

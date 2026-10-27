@@ -61,7 +61,7 @@ Preserve both broad exports, not just the larger one:
 
 The exports overlap on 157 issues. Their filenames and preserved content are evidence of historical queries, not a statement that all rows remain open today. The historical root ledger also records an August 14 inventory of 163 open issues and plans spanning 57 distinct issue numbers. That count is a different observation, not a current open-issue total.
 
-`issues/recovered-issues.json` preserves the combined recovery inventory, exact description variants, and source observations. `issues/import-records.ndjson` is a platform-neutral transfer file; `issues/issue-mapping.csv` supplies a destination mapping worksheet. All 206 recoverable descriptions are checked against independently inventoried hashes. The two description-only records are #2189 and #2209. Labels are available for 162 records, assignee and milestone fields for eight each, historical state observations for 62, and comment counts for ten; no actual issue-comment bodies were found in this issue inventory. Raw files and their hashes remain alongside the normalized records so that reconstruction can be checked without trusting this prose.
+`issues/recovered-issues.json` preserves the combined recovery inventory, exact description variants, and source observations. `issues/import-records.ndjson` is a platform-neutral transfer file; `issues/issue-mapping.csv` supplies a destination mapping worksheet. All 206 recoverable descriptions are checked against independently inventoried hashes. The two description-only records are #2189 and #2209. Labels are available for 162 records, assignee and milestone fields for eight each, historical state observations for 62, and comment counts for ten; no actual issue-comment bodies were found in this issue inventory. Raw files and their hashes remain alongside the normalized records so that reconstruction can be checked without trusting this prose. A recovered issue can already be fixed on `main` yet still be open on GitLab: GitHub 2158 (GitLab #1322) stayed open until the 2026-10-21 sweep verified it stale and closed it. Check a recovered issue against current `main` before planning work on it, and close it explicitly with the evidence.
 
 Use these import rules:
 
@@ -96,7 +96,7 @@ The portability census examines immutable cached main and inventories **20 autho
 | --- | --- |
 | JavaScript toolchain | Node 24.19.0, Node constraint `>=24`, pnpm 11.1.3, frozen root lockfile. Root workspace includes `site`; `epic-builder-web` has a separate manifest, lockfile, and workspace. |
 | Main runners | Linux x86_64 with Bash, GNU utilities, Git, curl, jq, SSH, Python 3 with `tomllib`, venv/pip, and pipx. Preserve full history when merge-base routers need it. |
-| Special capability | One manual macOS ARM64 preflight relies on Seatbelt and `/usr/bin/sandbox-exec`. A Linux runner is not an equivalent implementation. Port or explicitly replace this responsibility. |
+| Special capability | One manual macOS ARM64 preflight relies on Seatbelt and `/usr/bin/sandbox-exec`. A Linux runner is not an equivalent implementation. Ported as the manual `macos:arm64-capability-preflight` job (`ci/gitlab/macos-arm64-preflight.sh`, hardened in !74), which needs a runner tagged `harvey-macos-arm64`; none is registered, and D-002 (2026-10-23) declines to register one. |
 | Mechanical binaries | Committed installer pins Semgrep 1.173.0, TruffleHog 3.97.0, OSV Scanner 2.3.8, Gitleaks 8.30.1, and Actionlint 1.7.12. Preserve version and completeness checks before saving caches. |
 | Browser and PDF checks | Playwright Chromium plus system dependencies; Python `pypdf` 6.10.0 in an isolated environment. |
 | Local gates | `pnpm verify:changed` must compare to the destination's actual main merge base. `pnpm verify` remains the full light suite; heavy CLI shards are separate. |
@@ -123,7 +123,7 @@ Moving the repository alone does not remove all GitHub dependencies:
 
 | Dependency | Transfer requirement |
 | --- | --- |
-| Private corpus mirror | Preserve the pinned commits and read-only authorization. Move or separately reauthorize the mirror; replace GitHub host-key/API discovery with trusted destination host keys. Availability of the private mirror is not established by the Harvey bundle. |
+| Private corpus mirror | Preserve the pinned commits and read-only authorization. Move or separately reauthorize the mirror; replace GitHub host-key/API discovery with trusted destination host keys. Availability of the private mirror is not established by the Harvey bundle. Rebound 2026-10-23 at `harvieux-enterprises-group/harvey-corpus-mirror` (private, 15 pin tags), but no CI credential can read it, so `corpus-drift` and `corpus-m8` stay blocked in `ci/gitlab/migration-map.json`. |
 | Public corpus and tool downloads | Some clones, codeload archives, and binary releases still come from GitHub. Decide whether to retain public upstream access or mirror exact sources and releases with license and digest provenance. |
 | CI history and cache receipts | Replace GitHub run, attempt, job, and artifact APIs while preserving identity and admissibility rules. Saved logs are partial historical evidence. |
 | Issue-close and alert policy | Translate provider-specific relationships and mutations before allowing automated closure or scheduled write actions. |

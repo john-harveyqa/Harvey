@@ -72,8 +72,10 @@ ACCEPTANCE #<issue> no-stated-criteria: <what the bar was>
 An inline heredoc is not a file, so nothing can be pre-checked and the body is easy to get wrong. Write the body to a file, re-read it, then pass it by file:
 
 ```bash
-glab mr create --target-branch main --title "<summary>" --description-file /tmp/mr-body.md
+glab mr create --target-branch main --title "<summary>" --description-file <scratchpad>/<your-agent-id>/mr-body.md
 ```
+
+Write every scratch file (the MR body, edit scripts) under an executor-unique directory, `<scratchpad>/<your-agent-id>/`: never at the scratchpad root, never under a generic name, and never inside the worktree (an untracked file fails `pnpm validate:env-census`).
 
 Never pass the body inline with `--description`. Delegated executors open MRs and never merge.
 

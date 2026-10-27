@@ -23,10 +23,6 @@ const CLAUDE_ONLY: ReadonlyArray<readonly [string, string]> = [
     "self-reference and cross-pointer to the other file",
   ],
   [
-    "| Execute an audit or determine tier/prerequisites | `.agents/skills/run-audit/SKILL.md` (current; `.claude/skills/run-audit/` is a stale copy) |",
-    "skill-copy note is worded per file",
-  ],
-  [
     "| Sweep open issues | `.claude/agents/` (`sweep-executor`, `acceptance-verifier`) and the user-level issue-sweep skill; its GitHub commands need a GitLab adapter |",
     "Claude uses .claude/agents; Codex uses .codex/agents",
   ],
@@ -63,10 +59,6 @@ const AGENTS_ONLY: ReadonlyArray<readonly [string, string]> = [
   [
     "useful recall hit in the current `MEMORY.md` before relying on it.",
     "Codex-wired memory tool; Codex-only by design, 17a93ee03",
-  ],
-  [
-    "| Execute an audit or determine tier/prerequisites | `.agents/skills/run-audit/SKILL.md` (the single copy; `.claude/skills/run-audit/SKILL.md` is a symlink to it) |",
-    "skill-copy note is worded per file",
   ],
   [
     "| Sweep open issues | `source-command-issue-sweep` skill and `.codex/agents/`; treat any `gh` command in them as its `glab` equivalent |",
