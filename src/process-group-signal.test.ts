@@ -5,10 +5,10 @@ import { signalOwnedGroup } from "./process-group-signal.js";
 
 const leaders: number[] = [];
 
-afterEach(() => {
-  for (const pid of leaders.splice(0)) {
-    try { process.kill(-pid, "SIGKILL"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
-  }
+// Cleanup goes through the same EPERM policy as production: a darwin group still being reaped answers EPERM
+// (#1560), which is waited out; any other errno, or an EPERM that never clears, still fails the hook.
+afterEach(async () => {
+  for (const pid of leaders.splice(0)) await signalOwnedGroup(pid, "SIGKILL");
 });
 
 function errno(code: string): NodeJS.ErrnoException {
@@ -87,6 +87,14 @@ describe.runIf(process.platform === "darwin")("signalOwnedGroup (#1333/#1389) â€
     expect(rawProbe(zombie)).toBe("EPERM");
     setTimeout(() => process.kill(-leader, "SIGKILL"), 50);
     await expect(signalOwnedGroup(zombie, "SIGKILL", 2_000)).resolves.toBe("gone");
+  });
+
+  it("cleanup waits out the EPERM of a zombie-only group it is handed (#1560)", async () => {
+    // The leader is SIGKILLed by afterEach just before this group, so the zombie is still unreaped when the
+    // hook signals it: the exact window the old ESRCH-only cleanup threw in.
+    const { zombie } = await zombieGroup();
+    leaders.push(zombie);
+    expect(rawProbe(zombie)).toBe("EPERM");
   });
 
   it("keeps a real permission denial that never clears a failure", async () => {
