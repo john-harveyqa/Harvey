@@ -7,13 +7,16 @@
 # silently start shipping. `src` is here deliberately — it is what makes the site able to import
 # shared logic (site/app/supabase-security-checker/page.tsx -> src/supabase-write-probe.ts) instead
 # of keeping a relocated copy. The three root manifests are what pnpm needs to resolve the
-# workspace; the build fails loudly, not silently, if any is missing.
+# workspace; the build fails loudly, not silently, if any is missing. .pnpmfile.mjs (#1459) is
+# a pnpm input too: pnpm-lock.yaml carries its checksum, and a frozen install without it fails
+# with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH (MEASURED 2026-10-21, pnpm 11.1.3). It imports from src/.
 /*
 !/site
 !/src
 !/package.json
 !/pnpm-lock.yaml
 !/pnpm-workspace.yaml
+!/.pnpmfile.mjs
 
 # Build output and local env inside the allowlisted dirs.
 site/.next

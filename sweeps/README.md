@@ -40,8 +40,10 @@ pnpm sweep-digest --ledger issue-sweep-ledger.json --out sweeps/<date>-round-<n>
 ```
 
 **In an environment carrying secrets** (engagement credentials, `HARVEY_*` tokens), use the
-guarded launcher instead — `pnpm` prints the inherited environment under
-`NODE_DEBUG=child_process` before any guard runs (GitLab #1359):
+guarded launcher instead. The root `.pnpmfile.mjs` refuses unsafe Node diagnostics inside
+`pnpm` in the root workspace (GitLab #1459), but only `tools/harvey-tsx` refuses before Node
+starts. These are not guarded at all: a `pnpm` run with its pnpmfile skipped, `pnpm` in
+`epic-builder-web/` (its own workspace root), and `npm run`/`npx` (GitLab #1359):
 
 ```
 tools/harvey-tsx src/cli/sweep-digest.ts --ledger issue-sweep-ledger.json --out sweeps/<date>-round-<n>.json

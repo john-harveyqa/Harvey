@@ -1,16 +1,19 @@
 // GitLab #1359: inherited Node diagnostic settings disclose the environment through the launcher,
 // before any Harvey module runs. These tests drive real launcher processes with a minimal
 // environment and a synthetic canary the fixture module never reads. They prove tools/harvey-tsx
-// refuses before the first Node process exists, that removing its guard reproduces the disclosure,
-// and they pin which launch modes remain unguarded, so a stale table turns this file red.
+// refuses before the first Node process exists, that the root .pnpmfile.mjs refuses before pnpm's
+// first spawn (GitLab #1459), that removing either guard reproduces the disclosure, and they pin
+// which launch modes remain unguarded, so a stale table turns this file red.
 // Scope: launcher diagnostics only. This is not target-process environment approval
 // (audit-readiness-authority) and not client-artifact validation.
 import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readNamesSafe } from "./fs-walk.js";
 import { unsafeNodeDiagnostic } from "./launch-diagnostics.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -28,16 +31,24 @@ writeFileSync(preload, "");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 interface Outcome { code: number | null; stdout: string; stderr: string }
+// pnpm on PATH is Corepack's shim. With HOME pointed at scratch it would download pnpm on every run
+// and print a notice; pointing it at the existing Corepack cache keeps runs offline and quiet.
+const COREPACK_HOME = process.env.COREPACK_HOME ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "node/corepack");
 function launch(file: string, args: string[], diagnostics: Record<string, string>, cwd = scratch): Promise<Outcome> {
   // Minimal environment: PATH to find node, the canary, and only the diagnostic setting under test.
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, SYNTHETIC_PRIVATE_VALUE: CANARY, ...diagnostics };
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, ...(file === "pnpm" ? { COREPACK_HOME } : {}), SYNTHETIC_PRIVATE_VALUE: CANARY, ...diagnostics };
   return new Promise((resolve) => {
     execFile(file, args, { env, cwd, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
       const code = error && typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : error ? null : 0;
-      resolve({ code, stdout, stderr });
+      // A cold Corepack cache prints this one notice before pnpm starts; it carries no environment.
+      resolve({ code, stdout, stderr: stderr.replace(/^! Corepack is about to download \S+\n/, "") });
     });
   });
 }
+
+const PNPMFILE = join(ROOT, ".pnpmfile.mjs");
+const pnpmRefusal = (name: string): string =>
+  `pnpm (.pnpmfile.mjs): refusing to start: ${name} can disclose inherited environment or child I/O before Harvey runs (GitLab #1359). Unset it and retry.\n`;
 
 describe("guarded launcher tools/harvey-tsx (GitLab #1359)", () => {
   it("runs the module, passes argv through and propagates its exit code with no diagnostics set", async () => {
@@ -112,8 +123,6 @@ describe("unguarded launch modes stay disclosed, not silently assumed safe (GitL
   it.each([
     ["node_modules/.bin/tsx", () => [join(ROOT, "node_modules/.bin/tsx"), [uncached(), "0"]] as const],
     ["node --import tsx", () => [process.execPath, ["--import", "tsx", uncached(), "0"]] as const],
-    // No repository byte runs here: pnpm itself is the first Node process to spawn.
-    ["pnpm exec node", () => ["pnpm", ["exec", "node", "-e", `process.stdout.write(${JSON.stringify(ENTRY)})`]] as const],
   ])("%s discloses the inherited canary under NODE_DEBUG=child_process", async (_mode, command) => {
     const [file, args] = command();
     const outcome = await launch(file, [...args], { NODE_DEBUG: "child_process" }, ROOT);
@@ -122,9 +131,9 @@ describe("unguarded launch modes stay disclosed, not silently assumed safe (GitL
   });
 });
 
-// A package.json script is the documented way to run most Harvey CLIs. pnpm still discloses its
-// own spawn (pinned above), but a script that reaches tsx through the guard refuses before tsx and
-// esbuild add their disclosures, and exits 78 instead of finishing as though nothing happened.
+// A package.json script is the documented way to run most Harvey CLIs. The root .pnpmfile.mjs
+// refuses before pnpm's own first spawn (GitLab #1459, pinned below); routing every tsx script
+// through tools/harvey-tsx is the second line, for a pnpm launched with that file skipped.
 const unguardedTsx = (script: string): boolean =>
   script.split(/\s+/).some((token) => /(^|[/=])tsx(\/|$)/.test(token.replace(/^['"]|['"]$/g, "")));
 
@@ -144,10 +153,144 @@ describe("package.json scripts reach tsx only through tools/harvey-tsx (GitLab #
     expect(Object.entries(scripts).filter(([, script]) => unguardedTsx(script)).map(([name]) => name)).toEqual([]);
   });
 
-  it("a script run under NODE_DEBUG=child_process is refused by the guard", async () => {
+  it("a script run under NODE_DEBUG=child_process is refused by .pnpmfile.mjs before pnpm spawns anything", async () => {
     const outcome = await launch("pnpm", ["run", "--silent", "detector-census"], { NODE_DEBUG: "child_process" }, ROOT);
-    expect(outcome.code, outcome.stderr.slice(-400)).toBe(78);
-    expect(outcome.stderr).toContain("harvey-tsx: refusing to start: NODE_DEBUG");
+    expect(outcome).toEqual({ code: 78, stdout: "", stderr: pnpmRefusal("NODE_DEBUG") });
+  });
+});
+
+// pnpm is the first Node process of `pnpm exec` and `pnpm <script>`, and under
+// NODE_DEBUG=child_process its first spawn prints the inherited environment. The root .pnpmfile.mjs
+// is loaded before that spawn and refuses there. These run the real pnpm against the real file.
+describe("pnpm exec and pnpm <script> refuse through the root .pnpmfile.mjs before pnpm's first spawn (GitLab #1459)", () => {
+  const entry = join(scratch, "pnpm-entry.mjs");
+  writeFileSync(entry, `process.stdout.write(${JSON.stringify(ENTRY)} + "\\n"); process.exitCode = Number(process.argv[2] ?? 0);`);
+  const modes = { exec: ["exec", "node", entry, "0"], run: ["run", "--silent", "detector-census"] } as const;
+
+  it("ordinary pnpm exec runs the module and propagates its exit code", async () => {
+    const ok = await launch("pnpm", ["exec", "node", entry, "0"], {}, ROOT);
+    expect(ok.code, ok.stderr.slice(-400)).toBe(0);
+    expect(ok.stdout).toBe(`${ENTRY}\n`);
+    const failing = await launch("pnpm", ["exec", "node", entry, "7"], {}, ROOT);
+    expect(failing.code).toBe(7);
+    expect(failing.stdout).toBe(`${ENTRY}\n`);
+  });
+
+  it.each((["exec", "run"] as const).flatMap((mode) => [
+    [mode, "NODE_DEBUG", "child_process"], [mode, "NODE_DEBUG", "*"], [mode, "NODE_DEBUG_NATIVE", "*"],
+    [mode, "NODE_OPTIONS", REPORT_TO_STDERR], [mode, "NODE_OPTIONS", "--trace_warnings"],
+  ] as const))("pnpm %s with %s=%j exits 78 at the refusal line with no canary", async (mode, name, value) => {
+    const refused = await launch("pnpm", [...modes[mode]], { [name]: value }, ROOT);
+    expect(refused).toMatchObject({ code: 78, stdout: "" });
+    // NODE_DEBUG=* also enables the module and timer channels, which Node prints for pnpm's own
+    // startup before the hook runs; every other row writes the refusal line and nothing else.
+    if (value === "*" && name === "NODE_DEBUG") expect(refused.stderr.endsWith(`\n${pnpmRefusal(name)}`)).toBe(true);
+    else expect(refused.stderr).toBe(pnpmRefusal(name));
+    expect(refused.stdout + refused.stderr).not.toContain(CANARY);
+  });
+
+  it.each(["src", "site"])("refuses from the %s subdirectory too, where pnpm finds the file at the workspace root", async (dir) => {
+    const refused = await launch("pnpm", ["exec", "node", entry, "0"], { NODE_DEBUG: "child_process" }, join(ROOT, dir));
+    expect(refused).toEqual({ code: 78, stdout: "", stderr: pnpmRefusal("NODE_DEBUG") });
+  });
+
+  it.each(["module", "timer"])("preserves the measured-safe diagnostic NODE_DEBUG=%j through pnpm exec without disclosing the canary", async (value) => {
+    const kept = await launch("pnpm", ["exec", "node", entry, "0"], { NODE_DEBUG: value }, ROOT);
+    expect(kept.code, kept.stderr.slice(-400)).toBe(0);
+    expect(kept.stdout).toBe(`${ENTRY}\n`);
+    expect(kept.stderr).not.toContain(CANARY);
+  });
+
+  it("pnpm-lock.yaml records the checksum of the committed .pnpmfile.mjs, so CI's frozen install accepts it", () => {
+    const checksum = `sha256-${createHash("sha256").update(readFileSync(PNPMFILE)).digest("base64")}`;
+    expect(readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8")).toContain(`\npnpmfileChecksum: ${checksum}\n`);
+  });
+
+  it("the Vercel upload allowlist ships .pnpmfile.mjs and the src/ it imports, or the site's frozen install fails on that checksum", () => {
+    const shipped = readFileSync(join(ROOT, ".vercelignore"), "utf8").split("\n").map((line) => line.trim());
+    expect(shipped).toEqual(expect.arrayContaining(["!/.pnpmfile.mjs", "!/pnpm-lock.yaml", "!/src"]));
+  });
+});
+
+// The same .pnpmfile.mjs bytes, with only its import pointed back at this checkout, in a throwaway
+// pnpm project: one copy as committed, one with only its refusal disabled, and one for the bypass
+// modes, which leave pnpm's checksum stale and so must not share a project with the other two.
+describe("removing the .pnpmfile.mjs guard reproduces pnpm's disclosure (GitLab #1459)", () => {
+  const source = readFileSync(PNPMFILE, "utf8");
+  const project = (name: string, pnpmfile: string): string => {
+    const dir = join(scratch, `pnpm-project-${name}`);
+    mkdirSync(dir, { recursive: true });
+    const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { packageManager: string };
+    // postinstall gives `pnpm install` a spawn of its own to disclose through.
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `p-${name}`, private: true, packageManager: manifest.packageManager, scripts: { entry: "node entry.mjs", postinstall: "node -e 0" } }));
+    writeFileSync(join(dir, "entry.mjs"), `process.stdout.write(${JSON.stringify(ENTRY)} + "\\n"); process.exitCode = Number(process.argv[2] ?? 0);`);
+    const pointed = pnpmfile.replace('"./src/launch-diagnostics.ts"', JSON.stringify(pathToFileURL(join(ROOT, "src/launch-diagnostics.ts")).href));
+    if (pointed === pnpmfile) throw new Error(".pnpmfile.mjs no longer imports ./src/launch-diagnostics.ts; update this harness");
+    writeFileSync(join(dir, ".pnpmfile.mjs"), pointed);
+    return dir;
+  };
+  const unguardedSource = source.replace("if (unsafe !== null) {", "if (false) {");
+  const projects = { guarded: project("guarded", source), unguarded: project("unguarded", unguardedSource), bypass: project("bypass", source) };
+
+  beforeAll(async () => {
+    expect(unguardedSource).not.toBe(source);
+    // Settle each project's lockfile once, so no test below pays for or prints pnpm's install.
+    for (const dir of Object.values(projects)) expect((await launch("pnpm", ["install", "--silent"], {}, dir)).code).toBe(0);
+  });
+
+  it("the committed file leaves ordinary pnpm exec and pnpm run working, exit codes included", async () => {
+    for (const args of [["exec", "node", "entry.mjs"], ["run", "--silent", "entry"]]) {
+      const ok = await launch("pnpm", args, {}, projects.guarded);
+      expect(ok).toMatchObject({ code: 0, stdout: `${ENTRY}\n` });
+      const failing = await launch("pnpm", [...args, "7"], {}, projects.guarded);
+      expect(failing).toMatchObject({ code: 7, stdout: `${ENTRY}\n` });
+    }
+  });
+
+  it.each([["exec", "node", "entry.mjs"], ["run", "--silent", "entry"]])("pnpm %s: the committed file refuses, and the copy without its refusal prints the canary", async (...args) => {
+    const refused = await launch("pnpm", args, { NODE_DEBUG: "child_process" }, projects.guarded);
+    expect(refused).toEqual({ code: 78, stdout: "", stderr: pnpmRefusal("NODE_DEBUG") });
+    const leaked = await launch("pnpm", args, { NODE_DEBUG: "child_process" }, projects.unguarded);
+    expect(leaked.code).toBe(0);
+    expect(leaked.stdout).toBe(`${ENTRY}\n`);
+    expect(leaked.stderr).toContain(CANARY);
+  });
+
+  // Disclosed unsupported modes: each skips the file, and with it the guard. If one stops
+  // disclosing, the "Not covered" list in .pnpmfile.mjs is stale.
+  it.each<[string, string[], Record<string, string>]>([
+    ["pnpm install --ignore-pnpmfile", ["install", "--ignore-pnpmfile"], {}],
+    ["pnpm --config.ignore-pnpmfile=true exec", ["--config.ignore-pnpmfile=true", "exec", "node", "entry.mjs"], {}],
+    ["pnpm_config_ignore_pnpmfile=true pnpm exec", ["exec", "node", "entry.mjs"], { pnpm_config_ignore_pnpmfile: "true" }],
+    ["pnpm_config_pnpmfile=<other> pnpm exec", ["exec", "node", "entry.mjs"], { pnpm_config_pnpmfile: "/dev/null" }],
+  ])("%s skips the guard and discloses the canary", async (_mode, args, config) => {
+    const leaked = await launch("pnpm", args, { NODE_DEBUG: "child_process", ...config }, projects.bypass);
+    expect(leaked.stderr).toContain(CANARY);
+  });
+
+  // epic-builder-web/ is its own pnpm workspace root, so pnpm there never loads the root file.
+  // When someone guards it, this flips and the "Not covered" list must lose that entry.
+  // verify-deps-before-run is off so pnpm does not install that app's dependencies first (a network
+  // install inside the test budget); the disclosure is pnpm's own spawn of node either way.
+  it.each<[string, string[], string]>([
+    ["cd epic-builder-web && pnpm exec", [], join(ROOT, "epic-builder-web")],
+    ["pnpm -C epic-builder-web exec", ["-C", "epic-builder-web"], ROOT],
+  ])("%s never loads the root .pnpmfile.mjs and discloses the canary", async (_mode, prefix, cwd) => {
+    const leaked = await launch("pnpm", [...prefix, "exec", "node", "-e", "0"], { NODE_DEBUG: "child_process", pnpm_config_verify_deps_before_run: "false" }, cwd);
+    expect(leaked.stderr).not.toContain("refusing to start");
+    expect(leaked.stderr).toContain(CANARY);
+  });
+
+  // Disclosed residual: Node applies NODE_OPTIONS to pnpm's own process before the hook can run.
+  // The hook still refuses before pnpm's first spawn, but these side effects have already happened.
+  it("NODE_OPTIONS still acts on pnpm itself first: --inspect opens a debugger and --cpu-prof writes a profile before the refusal", async () => {
+    const inspected = await launch("pnpm", ["exec", "node", "entry.mjs"], { NODE_OPTIONS: "--inspect=0" }, projects.guarded);
+    expect(inspected).toMatchObject({ code: 78, stdout: "" });
+    expect(inspected.stderr).toMatch(/^Debugger listening on ws:\/\/127\.0\.0\.1:\d+\//);
+    expect(inspected.stderr.endsWith(pnpmRefusal("NODE_OPTIONS"))).toBe(true);
+    const profiled = await launch("pnpm", ["exec", "node", "entry.mjs"], { NODE_OPTIONS: "--cpu-prof" }, projects.guarded);
+    expect(profiled).toEqual({ code: 78, stdout: "", stderr: pnpmRefusal("NODE_OPTIONS") });
+    expect(readNamesSafe(projects.guarded).filter((name) => name.endsWith(".cpuprofile"))).toHaveLength(1);
   });
 });
 
@@ -164,8 +307,12 @@ describe("a quoted NODE_OPTIONS report is a real disclosure, not a hypothetical 
   });
 });
 
-// The launcher (sh) and the in-process layer (src/launch-diagnostics.ts) must give one verdict.
-describe("tools/harvey-tsx and src/launch-diagnostics.ts refuse exactly the same settings (GitLab #1359)", () => {
+// The launcher (sh), the in-process layer (src/launch-diagnostics.ts) and the pnpm hook
+// (.pnpmfile.mjs, GitLab #1459) must give one verdict. The hook is imported by a plain Node process
+// with the setting placed in process.env after start: launched through pnpm, Node would act on
+// rows like --inspect-brk in pnpm's own process first (it halts there), which is not the hook's
+// verdict. Real pnpm launches are pinned in the pnpm describe blocks above.
+describe("tools/harvey-tsx, src/launch-diagnostics.ts and .pnpmfile.mjs refuse exactly the same settings (GitLab #1359, #1459)", () => {
   it.each<Record<string, string>>([
     {}, { NODE_DEBUG: "" }, { NODE_DEBUG: "module" }, { NODE_DEBUG: "Timer, MODULE" }, { NODE_DEBUG: "child_process" },
     { NODE_DEBUG: "module,http" }, { NODE_DEBUG: "*" }, { NODE_DEBUG_NATIVE: "fs" }, { NODE_DEBUG_NATIVE: "" },
@@ -178,12 +325,15 @@ describe("tools/harvey-tsx and src/launch-diagnostics.ts refuse exactly the same
   ])("%j", async (diagnostics) => {
     const verdict = unsafeNodeDiagnostic(diagnostics);
     const shell = await launch(LAUNCHER, [fixture, "0"], diagnostics);
+    const hook = await launch(process.execPath, ["--input-type=module", "-e", "Object.assign(process.env, JSON.parse(process.argv[1])); await import(process.argv[2]);", JSON.stringify(diagnostics), pathToFileURL(PNPMFILE).href], {});
     if (verdict === null) {
       expect(shell.code, shell.stderr.slice(0, 400)).toBe(0);
       expect(shell.stdout).toContain(ENTRY);
+      expect(hook).toEqual({ code: 0, stdout: "", stderr: "" });
     } else {
       expect(shell.code).toBe(78);
       expect(shell.stderr).toContain(`refusing to start: ${verdict} can disclose`);
+      expect(hook).toEqual({ code: 78, stdout: "", stderr: pnpmRefusal(verdict) });
     }
   });
 });

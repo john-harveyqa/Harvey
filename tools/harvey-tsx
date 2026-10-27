@@ -11,10 +11,16 @@
 #   tools/harvey-tsx                 guarded here, before the first Node process   SUPPORTED
 #   node_modules/.bin/tsx            tsx relaunch + esbuild spawn disclose env     UNGUARDED
 #   node --import tsx                esbuild service spawn discloses env           UNGUARDED
-#   pnpm exec / pnpm <script>        pnpm itself (a Node process Harvey does not   UNGUARDED
-#                                    own) discloses env before any repo byte runs
+#   pnpm exec / pnpm <script>,       refused by the root .pnpmfile.mjs before      GUARDED (#1459)
+#     root workspace only            pnpm's first spawn, with the same rules
+#   pnpm in epic-builder-web/        its own workspace root: pnpm never loads the  UNGUARDED
+#     (cwd there, or -C to it)       root .pnpmfile.mjs and discloses env
+#   pnpm with its pnpmfile skipped   --ignore-pnpmfile, ignore-pnpmfile config,    UNGUARDED
+#                                    or another pnpmfile: pnpm discloses env
+#   npm run / npx / npm exec -- pnpm npm's own spawn discloses env before pnpm     UNGUARDED
 # Unguarded modes are not refused by anything in this repository. Launch through this file
-# whenever the environment carries values that must not reach stderr.
+# whenever the environment carries values that must not reach stderr: it is also the only layer
+# that refuses before Node acts on NODE_OPTIONS (.pnpmfile.mjs runs inside pnpm's Node process).
 #
 # Refused (exit 78, nothing written but one fixed line naming the variable):
 #   NODE_DEBUG       any channel outside SAFE_NODE_DEBUG. child_process prints spawn env;
