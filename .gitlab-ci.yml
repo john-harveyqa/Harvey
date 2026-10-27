@@ -46,7 +46,10 @@ default:
     # allowlist admits Harvey. Scoped to that one repo URL so no other gitlab.com URL gets the token.
     # Run as the unprivileged user: that is the user whose `pnpm install` performs the git fetch.
     - ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
-    - ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
+    # MALLOC_MMAP_THRESHOLD_ makes glibc hand large buffers (tarballs) straight back to the kernel instead of
+    # keeping them in per-thread arenas. An empty-store install on the 1200m owned-light runner was OOM-killed
+    # with pnpm's RSS ~450 MB above its live heap; with this the sampled anon peak is ~950 MiB (#1538).
+    - MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
   cache:
     # One stable key, not the lockfile hash. A hash key starts every lockfile change from an empty
     # store, and a cold install on the 1200m owned-light runner is at the OOM edge (#1523). A
@@ -129,7 +132,7 @@ light:delivery:
     # allowlist admits Harvey. Scoped to that one repo URL so no other gitlab.com URL gets the token.
     # Run as the unprivileged user: that is the user whose `pnpm install` performs the git fetch.
     - ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
-    - ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
+    - MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
     - pnpm exec playwright install-deps chromium
 
 light:site-build:
