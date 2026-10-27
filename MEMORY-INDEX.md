@@ -11,5 +11,6 @@ as an exact move, keeping this startup view bounded.
 
 ## Entries
 
+- D-003 — 2026-10-24 — Crisp OSV matches reach the free report
 - D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight
 - D-001 — 2026-09-07 — Add project-owned durable decision memory

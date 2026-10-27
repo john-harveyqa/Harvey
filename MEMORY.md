@@ -6,6 +6,22 @@ and search this file only when a relevant index line points here.
 
 ---
 
+## D-003 — 2026-10-24 — Crisp OSV matches reach the free report
+
+**Decision.** An OSV-sourced dependency finding is high tier, and so appears in the free report, only when the version is lockfile-resolved or exactly pinned and the OSV affected range is plain SEMVER containing that version. A lockfile entry must also be recorded as an npm registry artifact: today that is a registry host plus an integrity hash for npm and Yarn classic, and a registry-style resolution for pnpm and Yarn Berry; GitLab #1544 replaces the host check with a content match against the registry's published hash. Exact pins without a lockfile carry no provenance check (#1544 tracks this). Declared ranges and transitive specs stay review tier. The hand-curated entries that existed only to keep advisories in the free report are removed.
+
+**Why.**
+- Once Harvey queried OSV for every target, those curated entries duplicated OSV, and Critical RCEs stayed paid-only unless someone hand-copied them.
+- A lockfile-resolved or exactly pinned version inside a plain SEMVER range is a mechanical fact, not a guess, so it meets the free tier's precision bar.
+
+**Rejected.**
+- *Remove the curated entries and leave OSV at review tier.* Moves real Critical advisories out of the free report.
+- *Keep the curated entries as free-tier stand-ins.* Hand curation lags OSV, and Critical RCEs stayed paid-only.
+
+**Related artifacts.** GitLab #1509 (operator ruling option 2, 2026-10-22), MR !76, #1543 (free-report presentation), #1544 (registry match by integrity hash), `src/scan/osv-remediation.ts`, `src/scan/lockfile-artifact-source.ts`.
+
+---
+
 ## D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight
 
 **Decision.** Harvey will not port the manual macOS ARM64 Seatbelt/sandbox-exec preflight to GitLab CI and will not register a macOS shell runner for it. The preflight script (`ci/gitlab/macos-arm64-preflight.sh`, hardened in !74 against a vacuous pass) stays in the repository for a manual run if a future feature needs macOS sandboxing.

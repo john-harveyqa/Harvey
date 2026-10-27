@@ -79,15 +79,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 77,
-        "candidateRows": 693,
+        "candidateRows": 694,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 770,
-        "unresolved": 759,
-        "whollyUnbound": 767
+        "rows": 771,
+        "unresolved": 760,
+        "whollyUnbound": 768
       },
       {
         "accepted": 0,
@@ -157,15 +157,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 26,
-        "candidateRows": 394,
+        "candidateRows": 395,
         "dependencyClass": "mutable-data",
         "dynamic": 25,
         "emptyReason": null,
         "pinned": 17,
         "recorded": 0,
-        "rows": 420,
-        "unresolved": 395,
-        "whollyUnbound": 403
+        "rows": 421,
+        "unresolved": 396,
+        "whollyUnbound": 404
       },
       {
         "accepted": 0,
@@ -209,13 +209,13 @@
     ],
     "environmentAssertions": 1198,
     "integrityAssertions": 21,
-    "noAssertions": 8222,
+    "noAssertions": 8224,
     "opaqueVenues": 4,
     "residualRows": 3111,
-    "rows": 9451,
+    "rows": 9453,
     "schemaAssertions": 10,
     "venues": 3111,
-    "vocabularyCandidates": 4357
+    "vocabularyCandidates": 4359
   },
   "reconciliations": [
     {
@@ -20611,6 +20611,80 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "MEMORY-INDEX.md"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "mutable-data",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 11,
+        "path": "MEMORY.md"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "MEMORY.md#content-hint:mutable-data:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "MEMORY.md"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 11,
+        "path": "MEMORY.md"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "MEMORY.md#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "MEMORY.md"
     },
     {
       "assertionVenue": null,
@@ -398791,8 +398865,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "edcc485b7f1089d98e12a41367c921a16efb5b79",
-    "commitPayload": "dHJlZSBiMWNjMzBlZTVlYmI4MDVkOTdkNDdjZjdjYjg4MzUxNjM4ZWUyNGQ3CnBhcmVudCA0NGViNzU2MWJjZTQ4MjY4YjljZTdhZGYzYWVkOTQ4ODgxZjI3ZDUyCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODQ4MTE5IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODQ4MTE5IC0wNDAwCgpSZS1waW4gdGhlIGVmZmVjdGl2ZW5lc3MgaW52ZW50b3J5IG9uIHRoZSByZWJhc2VkIG1haW4gKHJlZnMgIzE1MTcpCgpXcml0dGVuIGJ5IGRldGVjdG9yLWNlbnN1cy50cyAtLXdyaXRlLWVmZmVjdGl2ZW5lc3MtcGluICgwZGZkMWNhNCAtPiAzNzg1YmI5Nik7Cm1vdmVkQnkgcmVjb3JkcyB0aGUgcm93LWxldmVsIGRpZmYgYWdhaW5zdCBtYWluIGEyYTg0ZjM1MDogb25lIG5ldyBsb2NhbApTZW1ncmVwIHByb2R1Y2VyIHBsdXMgZWxldmVuIHZhbGlkYXRlLWNhbGlicmF0aW9uIGNvcnB1cyBpZHMsIG5vdGhpbmcgbG9zdC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1LjUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUQ1NmVEdVc2S3ZOVWRjRjg5aDlYeWkK",
+    "commit": "e3b37c8f1840a8709e439d19b903cd2b4602fcf8",
+    "commitPayload": "dHJlZSA0NzY3ODQ0MzdhNDA5NmRjOTVkMGViMDBlYjY5OTU3ZGMzNzk4NjA0CnBhcmVudCAwYWI1NWY3MzY3YmQ5ZDg1ZjI0NDc1YmU1MmNlZTFhM2VmMDk5ZTIxCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyODM3MDkxIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMDYxOTA1IC0wNDAwCgpSZWNvcmQgRC0wMDM6IGNyaXNwIE9TViBtYXRjaGVzIHJlYWNoIHRoZSBmcmVlIHJlcG9ydCAocmVmcyAjMTUwOSkKCk9wZXJhdG9yIHJ1bGluZyBvbiAjMTUwOSAob3B0aW9uIDIpLiBUaGUgY29ycmVjdGVkIEQtMDAzIHdvcmRpbmcgd2FzCmFwcHJvdmVkIHZlcmJhdGltIGJ5IHRoZSBvcGVyYXRvciBvbiAyMDI2LTEwLTI0ICgiMSBhcHByb3ZlZCIpLCBhZnRlcgp0aGUgITc5IHZlcmlmaWVyIGZvdW5kIHRoZSBmaXJzdCB3b3JkaW5nIG92ZXJzdGF0ZWQgcmVnaXN0cnktcHJvdmVuYW5jZQplbmZvcmNlbWVudC4gQXBwbGllZCB0aHJvdWdoIHBucG0gZG9jdHJpbmUgKERELTAwMzksIERELTAwNDApLgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxRDU2ZUR1VzZLdk5VZGNGODloOVh5aQo=",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -398801,13 +398875,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "4b6352b9fcd3370045ae5c90d9322666869e268e",
+        "gitOid": "8cd4639b66e35a8ef18c17af80fd974f1fc8c3ff",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "4ed45314fccad1a18af87bb207dbcecf47a50deab81300548aa3cbc55a5f8b82",
-    "tree": "b1cc30ee5ebb805d97d47cf7cb88351638ee24d7"
+    "populationSha256": "20cc7f3a43d0237c7d1fda836d33ebf65a9b8b813e22741957469ae848ce819d",
+    "tree": "476784437a4096dc95d0eb00eb69957dc3798604"
   },
   "venues": [
     {
@@ -399096,11 +399170,11 @@
       "sha256": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc"
     },
     {
-      "bytes": 685,
+      "bytes": 752,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "909cb018a25a73d285b70b817f1a4f8dbcebeed2",
+      "gitOid": "7c98200b05b6d17d3eae39c7e9a4e78a1c94478b",
       "id": "MEMORY-INDEX.md",
       "kind": "document",
       "literalCount": 0,
@@ -399108,14 +399182,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "MEMORY-INDEX.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "2e21c19cfe5ed99fccfda066832ff2da72a660a700d7bafc5614ce3c10db0d7a"
+      "sha256": "4d55cdf5db31bb1c8e15067a85fb7a684f5b122031f038638f7eb2a4e998e05f"
     },
     {
-      "bytes": 3169,
+      "bytes": 4787,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "d03f9dea73a06ad3007d115eac7efbf55e5c48be",
+      "gitOid": "5a1dbc583a522af9c234ce9ff2d7b319410cfe99",
       "id": "MEMORY.md",
       "kind": "document",
       "literalCount": 0,
@@ -399123,7 +399197,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "MEMORY.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "4748237933034969e27a2cc3c52107b4d8947ef4c6c5f6c3c44903d286ae027a"
+      "sha256": "93241cfe2f1fe8c442cd68e8c411f30e0e893909b85ec8b130e234ec13ef1578"
     },
     {
       "bytes": 19931,
@@ -402205,7 +402279,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "4c81d364539e4304704e64530ca203e327a87f8e",
+      "gitOid": "bd58342e5b7f9dfd9a73adc24c0c50c6cba1a877",
       "id": "doctrine/baseline.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -402213,14 +402287,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "doctrine/baseline.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "92bf997e6724f395603eefd1c0b1ec69772d47003177592cc36bef88489e51ae"
+      "sha256": "451a37d9872aef238928d1fe5020f8bafa5f4cdc653e9dddf49bd80e705d2ede"
     },
     {
-      "bytes": 58650,
+      "bytes": 64120,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "c9d2a1a2d93b297bf3b3a5a2f9d8d79df2a7e98b",
+      "gitOid": "ae454e043329b77ebc8d15a65206708f50482195",
       "id": "doctrine/queue.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -402228,7 +402302,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "doctrine/queue.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "6f7fff1af39d8817410ae1f0aaedac18eb2696c23b3e41e9a8cbcdef14b28762"
+      "sha256": "0cb41b0ebd846648ba947d75263cb578776f34c8d31db2dd5e2402d9b82246ad"
     },
     {
       "bytes": 2995411,
