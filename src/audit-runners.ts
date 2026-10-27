@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
-import { findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, rejectedPassLabel } from "./audit-pass-artifact.js";
+import { findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
@@ -1307,9 +1307,24 @@ const m7: ModuleRunner = {
     const lhFresh = lhCensus.fresh;
     const lighthouse = lhFresh.filter((pass) => pass.pass === "lighthouse");
     const otherPasses = lhFresh.filter((pass) => pass.pass !== "lighthouse");
-    const cwv = lighthouse.length
-      ? `Core Web Vitals WERE measured — recorded ${lighthouse.map(passLabel).join(", ")} supplied ${lighthouse.flatMap((p) => p.findings ?? []).length} finding(s), merged into this deliverable (#1042)`
-      : undefined;
+    // #274: lighthouse-scan records a pass even when it could not run, holding only the M7L-00
+    // "not measured" disclosure (plus nothing else — M7-SCOPE-00 is appended only to a run that
+    // measured). Narrating that pass as "WERE measured" put a false clean into the client report
+    // (MEASURED 2026-10-21: bad LIGHTHOUSE_CHROME_PATH -> record-pass -> run-audit -> rendered HTML).
+    const isUnmeasuredPass = (p: RecordedPass): boolean =>
+      (p.findings ?? []).length > 0 && (p.findings ?? []).every((f) => (f as { id?: string }).id === "M7L-00");
+    const measuredLh = lighthouse.filter((p) => !isUnmeasuredPass(p));
+    const unmeasuredLh = lighthouse.filter(isUnmeasuredPass);
+    const cwv = [
+      measuredLh.length
+        ? `Core Web Vitals WERE measured — recorded ${measuredLh.map(passLabel).join(", ")} supplied ${measuredLh.flatMap((p) => p.findings ?? []).length} finding(s), merged into this deliverable (#1042)`
+        : undefined,
+      unmeasuredLh.length
+        ? `Core Web Vitals were NOT measured — recorded ${unmeasuredLh.map(passLabel).join(", ")} reports the Lighthouse tier could not run (M7L-00 disclosure merged into this deliverable, #274)`
+        : undefined,
+    ]
+      .filter(Boolean)
+      .join(". ") || undefined;
     const recordedNote = [cwv, ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
     const rejectedCwv = lh.fresh ? lhCensus.stale.map((pass) => rejectedPassLabel(pass, ctx.now ?? Date.now())).join(", ") : lh.reason;
     // Only a fresh pass changes a row (merging its findings, upgrading a not-run to partial because
@@ -1366,7 +1381,11 @@ const m7: ModuleRunner = {
       // this is `partial` with that reason, never a bare `ran`. With one (#1042), the reason names
       // what ran instead of asserting a tier did not. The advisor findings flow in either way.
       const detail = `pnpm detect-static (code) + pnpm perf-scan ${ref} (advisors)`;
-      const reason = cwv ? "code + DB advisor tiers ran; the Lighthouse/CWV tier came from a recorded pass (#527/#1042)" : M7_LIGHTHOUSE_NOT_RUN;
+      const reason = measuredLh.length
+        ? "code + DB advisor tiers ran; the Lighthouse/CWV tier came from a recorded pass (#527/#1042)"
+        : unmeasuredLh.length
+          ? "code + DB advisor tiers ran; a recorded Lighthouse pass reports the CWV tier could not run, so Core Web Vitals were not measured (#274)"
+          : M7_LIGHTHOUSE_NOT_RUN;
       return fold(codeTier({ detail, reason, findings: readCaptured(ctx, advisorsOut), ...instance }));
     });
   },

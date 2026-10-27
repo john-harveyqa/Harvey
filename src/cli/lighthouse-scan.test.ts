@@ -7,7 +7,7 @@
 // not just a unit test of the wrapper in isolation.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,6 +62,49 @@ describe("lighthouse-scan: a bad LIGHTHOUSE_CHROME_PATH degrades to M7L-00 (#556
     expect(findings[0].id).toBe("M7L-00");
     expect(findings[0].taxonomy).toBe("M7 — Core Web Vitals not measured");
     expect(findings[0].evidence).toMatch(/ENOENT|not-a-real-chrome-binary/);
+  });
+});
+
+// #274: the unhappy path is where saved evidence matters most — a run that fails before any LHR
+// exists must still leave a lighthouse-run.json saying why, not no trace at all.
+describe("lighthouse-scan: --lhr-dir records the run even when it fails (#274)", () => {
+  let workDir: string;
+  beforeEach(() => (workDir = mkdtempSync(join(tmpdir(), "harvey-lh-"))));
+  afterEach(() => rmSync(workDir, { recursive: true, force: true }));
+
+  it("writes lighthouse-run.json with the failure reason when no Chrome can launch", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LIGHTHOUSE_CHROME_PATH: join(workDir, "not-a-real-chrome-binary") };
+    await run([CLI, "--url", "http://localhost:1", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")], env);
+
+    const manifest = JSON.parse(readFileSync(join(lhrDir, "lighthouse-run.json"), "utf8"));
+    expect(manifest.baseUrl).toBe("http://localhost:1");
+    expect(manifest.failure).toMatch(/ENOENT|not-a-real-chrome-binary/);
+    expect(manifest.lhrs).toEqual([]);
+  });
+
+  it("writes no credential from a --url into lighthouse-run.json", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LIGHTHOUSE_CHROME_PATH: join(workDir, "not-a-real-chrome-binary") };
+    await run([CLI, "--url", "http://u:TOKSECRET@localhost:1/?x-vercel-protection-bypass=TOKSECRET", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")], env);
+
+    const text = readFileSync(join(lhrDir, "lighthouse-run.json"), "utf8");
+    expect(text).not.toContain("SECRET");
+    expect(JSON.parse(text).baseUrl).toBe("http://localhost:1/");
+    expect(JSON.parse(text).rawLhrsMayContainCredentials).toBe(true);
+  });
+
+  // The catch that emits the M7L-00 disclosure also writes the manifest; an I/O error there used to
+  // replace the finding with an uncaught exit.
+  it("still emits the M7L-00 disclosure when --lhr-dir cannot be written", async () => {
+    const blocker = join(workDir, "a-file");
+    writeFileSync(blocker, "not a directory");
+    const outPath = join(workDir, "findings.json");
+    const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LIGHTHOUSE_CHROME_PATH: join(workDir, "not-a-real-chrome-binary") };
+    await run([CLI, "--url", "http://localhost:1", "--lhr-dir", join(blocker, "lhr"), "--out", outPath], env);
+
+    const findings = JSON.parse(readFileSync(outPath, "utf8"));
+    expect(findings[0].id).toBe("M7L-00");
   });
 });
 

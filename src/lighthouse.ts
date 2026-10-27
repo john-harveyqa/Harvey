@@ -13,6 +13,7 @@
 // field data or multiple runs.
 
 import type { Finding, Severity } from "./findings.js";
+import { redactUrlsInText } from "./lighthouse-provenance.js";
 import type { TargetFramework } from "./scan/framework-detect.js";
 
 // An opportunity audit's named offending resource (details.items — #1074). Lighthouse's own shape
@@ -54,6 +55,8 @@ interface LighthouseAudit {
 // The subset of the Lighthouse result object (LHR) this transform reads. The real object is large;
 // only these fields matter for CWV finding shaping.
 export interface LighthouseResult {
+  lighthouseVersion?: string;
+  environment?: { hostUserAgent?: string };
   finalDisplayedUrl?: string;
   finalUrl?: string;
   requestedUrl?: string;
@@ -423,7 +426,7 @@ export function lighthouseUnavailableFinding(reason: string): Finding {
     confidence: "N/A",
     taxonomy: "M7 — Core Web Vitals not measured",
     location: "target app",
-    evidence: `The Lighthouse (Core Web Vitals) tier could not run: ${reason}`,
+    evidence: `The Lighthouse (Core Web Vitals) tier could not run: ${redactUrlsInText(reason)}`,
     impact: "LCP/CLS/TBT were not measured for this engagement — a coverage disclosure, not a clean result. The other M7 tiers (code, bundle, DB advisors) still ran.",
     fix: "Supply a buildable/servable target (or a running URL via --url) and a Chrome/Chromium binary, then re-run `pnpm lighthouse-scan`.",
     value: 1,
