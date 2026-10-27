@@ -48,7 +48,7 @@
     "authoritativeRecords": 1983,
     "authoritativeUnresolved": 1647,
     "authoritativeVenues": 89,
-    "candidateVenues": 3023,
+    "candidateVenues": 3024,
     "classes": [
       {
         "accepted": 0,
@@ -66,28 +66,28 @@
       {
         "accepted": 0,
         "authoritativeRecords": 263,
-        "candidateRows": 1077,
+        "candidateRows": 1078,
         "dependencyClass": "runtime",
         "dynamic": 1,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 4,
-        "rows": 1340,
-        "unresolved": 1334,
-        "whollyUnbound": 1335
+        "rows": 1341,
+        "unresolved": 1335,
+        "whollyUnbound": 1336
       },
       {
         "accepted": 0,
         "authoritativeRecords": 77,
-        "candidateRows": 698,
+        "candidateRows": 699,
         "dependencyClass": "package-manager",
         "dynamic": 8,
         "emptyReason": null,
         "pinned": 1,
         "recorded": 2,
-        "rows": 775,
-        "unresolved": 764,
-        "whollyUnbound": 772
+        "rows": 776,
+        "unresolved": 765,
+        "whollyUnbound": 773
       },
       {
         "accepted": 0,
@@ -157,15 +157,15 @@
       {
         "accepted": 0,
         "authoritativeRecords": 26,
-        "candidateRows": 399,
+        "candidateRows": 400,
         "dependencyClass": "mutable-data",
         "dynamic": 25,
         "emptyReason": null,
         "pinned": 17,
         "recorded": 0,
-        "rows": 425,
-        "unresolved": 400,
-        "whollyUnbound": 408
+        "rows": 426,
+        "unresolved": 401,
+        "whollyUnbound": 409
       },
       {
         "accepted": 0,
@@ -196,26 +196,26 @@
       {
         "accepted": 0,
         "authoritativeRecords": 1209,
-        "candidateRows": 3116,
+        "candidateRows": 3117,
         "dependencyClass": "unresolved",
         "dynamic": 0,
         "emptyReason": null,
         "pinned": 0,
         "recorded": 0,
-        "rows": 4325,
-        "unresolved": 4325,
-        "whollyUnbound": 4325
+        "rows": 4326,
+        "unresolved": 4326,
+        "whollyUnbound": 4326
       }
     ],
     "environmentAssertions": 1198,
     "integrityAssertions": 21,
-    "noAssertions": 8242,
+    "noAssertions": 8246,
     "opaqueVenues": 4,
-    "residualRows": 3116,
-    "rows": 9471,
+    "residualRows": 3117,
+    "rows": 9475,
     "schemaAssertions": 10,
-    "venues": 3116,
-    "vocabularyCandidates": 4372
+    "venues": 3117,
+    "vocabularyCandidates": 4375
   },
   "reconciliations": [
     {
@@ -56080,7 +56080,7 @@
         "src/cli/dry-run.ts",
         "#1909"
       ],
-      "observedIdentity": "846df4c8871b1d0d22dcc3462761ef9c2970b3b774583e851c04ca29f8f22d96",
+      "observedIdentity": "7193b7a08c2cb791cb11091deb781ef6d74ff6d7596977c4ad8a885756f95849",
       "owner": "src/dry-run-artifacts.ts generated family",
       "pinSource": null,
       "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
@@ -56507,7 +56507,7 @@
         "src/cli/dry-run.ts",
         "#1909"
       ],
-      "observedIdentity": "cdf538908a09ed5d959375721a2f9482fccab7f44edb787b3882e1d07bc4de53",
+      "observedIdentity": "897962245b66faa5e4217627f519ae596857a5b57c2c1cf854854a0f7ccea317",
       "owner": "src/dry-run-artifacts.ts generated family",
       "pinSource": null,
       "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
@@ -57028,7 +57028,7 @@
         "src/cli/dry-run.ts",
         "#1909"
       ],
-      "observedIdentity": "6c30163b2c81308cf62bb6787834c58ff06c6a5ca089645b4d98afb84a68cb57",
+      "observedIdentity": "4fd85009d0052bba8bccbf5b68c25a92eeab5687af8d26c3429f3d3b81c5c17e",
       "owner": "src/dry-run-artifacts.ts generated family",
       "pinSource": null,
       "reason": "Family target tree: ec2502b142007da1260da057302c53c4a6cf1ec9. The family does not retain one complete toolchain/environment identity for its historical production run.",
@@ -103745,6 +103745,154 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/cli/quick-scan-inventory.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "mutable-data",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 16,
+        "path": "src/cli/quick-scan-manifest-pin-rollup.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/quick-scan-manifest-pin-rollup.test.ts#content-hint:mutable-data:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/quick-scan-manifest-pin-rollup.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 9,
+        "path": "src/cli/quick-scan-manifest-pin-rollup.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/quick-scan-manifest-pin-rollup.test.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/quick-scan-manifest-pin-rollup.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 1,
+        "path": "src/cli/quick-scan-manifest-pin-rollup.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/quick-scan-manifest-pin-rollup.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/quick-scan-manifest-pin-rollup.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/cli/quick-scan-manifest-pin-rollup.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/cli/quick-scan-manifest-pin-rollup.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/cli/quick-scan-manifest-pin-rollup.test.ts"
     },
     {
       "assertionVenue": null,
@@ -324847,7 +324995,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 115,
+        "line": 25,
         "path": "src/scan/osv-remediation.ts"
       },
       "freshness": {
@@ -399531,8 +399679,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "4ae88fc85d768bd4067e1595e0976c500b1fcd76",
-    "commitPayload": "dHJlZSBiOWY0NTM0MjlhN2ZjYTI5NDRiZmNkM2FiZTU2YWIzZGI0ZjUzOGY5CnBhcmVudCA1YmM3OGUyYjU3M2YzNGMzMDQ3ZjY2OTE3NmE0MDQ2MmYwOTcwMjFmCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkyNTk1MjM2IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTAzNjI4IC0wNDAwCgpBbGlnbiBjb3JwdXMgbXV0YXRpb24gc3dhcCB0ZXN0IHdpdGggaXRzIGFnZ3JlZ2F0ZS1vbmx5IGRyaWZ0IGNvbnRyYWN0IChyZWZzICMxMjcxKQoKUmVuYW1lIHRoZSBtaXNkZXNjcmliZWQga2lsbC1mb3Itc3Vydml2b3IgdGVzdCwgYWRkIGtpbGxlZC1vbmx5IGFuZAphZ2dyZWdhdGUtb25seSBjb250cm9scywgc3RhdGUgaW4gc2NvcmVNdXRhdGlvbkJhc2VsaW5lIHRoYXQgc3Vydml2b3IKaWRlbnRpdHkgaXMgdW5tZWFzdXJlZC4gUmUtc3RhbXBlZCB0aGUgZXh0ZXJuYWwtY29ycHVzLnRzIGlucHV0IGhhc2ggb24KdGhlIHNlY3JldC1zcGF3biBwb2xpY3kgcm93cyB0aGF0IGxpc3QgaXQgKGhhc2ggb25seSwgbm8gY2FsbCBjaGFuZ2VzKS4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgU29ubmV0IDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgo=",
+    "commit": "a1b22dc5ad988d507495ed12906aa8ae80c9a835",
+    "commitPayload": "dHJlZSBiMmY2NWU4NWI4YzZkNDIxYTllNjUxNzM4NjAyMTlmMjQ0MTZhZjZlCnBhcmVudCA3M2UyODFmOTgzZTc0ZTk5ZTlmN2E2YTdhODg2MWVhMzE2ZmMwMGMxCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTA0ODIxIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTA3ODAzIC0wNDAwCgpOYW1lIGFuIGV4YWN0IHBpbidzIHVwZ3JhZGUgZnJvbSB0aGUgYWR2aXNvcnkncyBvd24gcmFuZ2VzLCBub3QgaXRzIGZpeCBib3VuZGFyaWVzIChyZWZzICMxNTU5KQoKVGhlIHBpbiByb3cncyBmaXggc2VudGVuY2UgbGlzdGVkIGV2ZXJ5IE9TViBmaXggYm91bmRhcnkgYW5kIHRoZSByb2xsdXAgdG9vayB0aGUKbmVhcmVzdCBuZXdlciBvbmUgYXMgJ3RoZSBoaWdoZXN0IGZpeCcuIEZvciBtaW5pbWlzdEAwLjIuMiB0aGF0IHJlbmRlcmVkICdhdApsZWFzdCAwLjIuNCcsIGEgc3BhbiB0aGF0IGluY2x1ZGVzIDEuMC4wLTEuMi41LCB3aGljaCB0aGUgc2FtZSBhZHZpc29yeSBtYXJrcwphZmZlY3RlZC4gQSBwaW4gaXMgb25lIGtub3duIHZlcnNpb24sIHNvIG9zdlJlbWVkaWF0aW9uIGFscmVhZHkgY29tcHV0ZXMgdGhlCnJlbGVhc2VzIG91dHNpZGUgZXZlcnkgYWZmZWN0ZWQgaW50ZXJ2YWw7IHRoZSByb3cgbm93IGNhcnJpZXMgdGhhdCBzZW50ZW5jZSBhbmQKdGhlIHJvbGx1cCByZWFkcyBpdCBhcyBpdCBkb2VzIGZvciBhIGxvY2tmaWxlIHJvdy4gVGhlIHNpbmdsZS1hZHZpc29yeQpoaWdoZXN0LW5lYXJlc3Qgd29yZGluZyBubyBsb25nZXIgc2F5cyAnaGlnaGVzdCcsIGFuZCBhIG5hbWUgaW4gYm90aApkZXBlbmRlbmNpZXMgYW5kIGRldkRlcGVuZGVuY2llcyBrZWVwcyBpdHMgcnVudGltZSBzcGVjIGluIHRoZSBxdWVyeSAocmVmcyAjMTU1OCkuCkNhbGlicmF0aW9uIGFydGlmYWN0IGZhbWlseSByZWdlbmVyYXRlZDogb25seSA4MCBwaW5uZWQgcm93cycgZml4IHRleHQgY2hhbmdlZC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1LjUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMTlHRzJSYjF4eFpMYllBYmh5dFhUU0EK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -399541,13 +399689,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "2fdef856ef318470de19ba0ccd7f62604ecc255d",
+        "gitOid": "cb4de9e2fcd722db7fb8a89658e5edfdc016a4fc",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "13c89aa440c2287c1267c2fad03e8ef81881a486021d9bd341aa1bf984316f77",
-    "tree": "b9f453429a7fca2944bfcd3abe56ab3db4f538f9"
+    "populationSha256": "a8e62ede89c455342c33d1d89b4fee1e985a87cdb5b9696ea1443588bc86ab29",
+    "tree": "b2f65e85b8c6d421a9e65173860219f24416af6e"
   },
   "venues": [
     {
@@ -403005,7 +403153,7 @@
       "disposition": "authoritative-adapter",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "47e5081a33765ce1438e6b0b01a8e0bdeab00e0d",
+      "gitOid": "5937b225ad23316502820895f874b8f9945e9c25",
       "id": "dry-run/artifact-family.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -403013,7 +403161,7 @@
       "owner": "src/dry-run-artifacts.ts generated family",
       "path": "dry-run/artifact-family.json",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "4f6d0a54b2f6a95b1b794266bdd4d82b786b5975f21a33ff475c434eeef6a0e8"
+      "sha256": "e3b776f5b422af7bab9a31a66d90bbe4cddb636d94242af203a410c86fdc04c6"
     },
     {
       "bytes": 930,
@@ -403046,11 +403194,11 @@
       "sha256": "a32656e84a19b36c6175c7d12003fdd18d42e72507e39e06daa49bed3e0eec9f"
     },
     {
-      "bytes": 5142077,
+      "bytes": 5161242,
       "disposition": "authoritative-adapter",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "fc40eca01d634e61082a4cd0c1e01ed371d3e7a3",
+      "gitOid": "bf9d1ec80fc9c2d403ccad330d28fc5a7226cb7e",
       "id": "dry-run/findings-report.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -403058,14 +403206,14 @@
       "owner": "src/dry-run-artifacts.ts generated family",
       "path": "dry-run/findings-report.json",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "146378e2aeeb61938b3b3c1281c57f070817aeee0b9c40eddac34b2862956604"
+      "sha256": "5f5c486f41305a9a664653aec73d7710fd8725ea84c2fade3bd61315ee257060"
     },
     {
-      "bytes": 4999151,
+      "bytes": 5018316,
       "disposition": "authoritative-adapter",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "b2f6bcc7899ac542c984d60007f2f82dbfc85051",
+      "gitOid": "c9c9581e8f97b091c2b7c6fcf1d7b495876d39f2",
       "id": "dry-run/findings.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -403073,7 +403221,7 @@
       "owner": "src/dry-run-artifacts.ts generated family",
       "path": "dry-run/findings.json",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "fcddf09251cab3357f62770d9785f2438629740d2b9f4bdf5a2095d01498d5d9"
+      "sha256": "4403c3297d57b387c683759904d0be9a1f8f5fbf9fb5afdf0162183442771f9c"
     },
     {
       "bytes": 12948,
@@ -403110,7 +403258,7 @@
       "disposition": "authoritative-adapter",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "9fe5f20fb67ca735ac9b7b9c2387da2f7de98e87",
+      "gitOid": "c564a2d3b6e270f96aaf5a290193e85deab24655",
       "id": "dry-run/scorecard.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -403118,7 +403266,7 @@
       "owner": "src/dry-run-artifacts.ts generated family",
       "path": "dry-run/scorecard.json",
       "reason": "An adapter resolves identified records to their authoritative consumer. The independent unresolved-content row still covers identities and literals outside that adapter's proven scope.",
-      "sha256": "c04dbd7bff2631a9e3ba6b3ccf63485eea8e208ef0b3b98f8dc7a053cc9bb2c5"
+      "sha256": "b3255af59aed7295bf7ac120508367fba344bbc5b9c39ab66434440640ba7b4a"
     },
     {
       "bytes": 68,
@@ -409331,6 +409479,21 @@
       "sha256": "2f7b3b7401be54b67629983d3dab790ec79e13be076973e319349d645b6a8d5a"
     },
     {
+      "bytes": 8825,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "21899e87ecbfe5c2e06bfe773c59307c1dc52b72",
+      "id": "src/cli/quick-scan-manifest-pin-rollup.test.ts",
+      "kind": "source",
+      "literalCount": 160,
+      "literalSha256": "9c0a4849c12d28f64ac941f030fcb636ef9569b62991834ba3fdf37386db71da",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/cli/quick-scan-manifest-pin-rollup.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "004e159ce372dea93dd8206b12cceedba83b683dcafc2584d8042abd4d1c0314"
+    },
+    {
       "bytes": 5824,
       "disposition": "conservative-candidate",
       "format": "source",
@@ -409421,19 +409584,19 @@
       "sha256": "3f25ec8a2bd7da89f1858f47347301bd5abb6028c620f864dbd08309a67b15de"
     },
     {
-      "bytes": 40960,
+      "bytes": 41209,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "88fbda314fcee75f8a944d8941c15a6f83f286fe",
+      "gitOid": "f1c9c83758b78d961db19a59c87d18877ba778d3",
       "id": "src/cli/quick-scan.ts",
       "kind": "source",
-      "literalCount": 330,
-      "literalSha256": "cf5fdebf1ae733b5b2be5a11a064ba6e5e6e47f9ee5f824122406ff13f3e6804",
+      "literalCount": 331,
+      "literalSha256": "0ae0234b5be12c7819c649cd6ba5807c0b973c4be973cfa27c5cb5a6001580cb",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/quick-scan.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "bb38172a7e411bbd2f723c8dadaed480f76985990bcf42a5526b9774cdadd17f"
+      "sha256": "21fcfe61b400f512d231cdb09e7f8190d61a360f5333f481d44053fe93c6486d"
     },
     {
       "bytes": 3099,
@@ -424901,19 +425064,19 @@
       "sha256": "7af3b02be59cb9c447fed479cfba42b88b5f57b24c69b03ddfd731ce592dd83d"
     },
     {
-      "bytes": 6383,
+      "bytes": 7085,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "b747f7ec7e590b5a70e465bfee6657de6d5c7c4d",
+      "gitOid": "35143076dc72ac96c4ad2de029f59a2a0a7b25ff",
       "id": "src/quick-scan-dependency-rollup.ts",
       "kind": "source",
-      "literalCount": 36,
-      "literalSha256": "67e5a299e9eaed0b0273f7d1d88a999e72860d10c96dc30f50500a852f0b9384",
+      "literalCount": 40,
+      "literalSha256": "bb1ea53906315d28c616f9b7c0f82ed44e12587aeb3545efffd162e3ff81f91f",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/quick-scan-dependency-rollup.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "2fd449769b1abb2b0fae068e0614cb11a94d79c3cc7e079e6751afed8735d49a"
+      "sha256": "b9ab3ba786530f6c007b478b64ddf882351309b96ca016d34ba70af442cad70a"
     },
     {
       "bytes": 24241,
@@ -429146,19 +429309,19 @@
       "sha256": "a95739875db9e925f41ab1f6fa73c783074236ecec53c8afcaf479b722c4833b"
     },
     {
-      "bytes": 42691,
+      "bytes": 43966,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "b9e89d6a7c3eeee341d47bd4fd62b7041adfa23c",
+      "gitOid": "1cf9000a7aa2061d3262bb9d8d51c69362c2e1e1",
       "id": "src/scan/manifest-osv.ts",
       "kind": "source",
-      "literalCount": 263,
-      "literalSha256": "31611a694f77aff73b1c32f675f9fcd6025ae2320da29afdcfee12ef132b6bba",
+      "literalCount": 269,
+      "literalSha256": "20ee65323aea8a7a9f829439ff3ce15c7a8a6fd9edc7809b63b701a446505e5e",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/manifest-osv.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "ad2bae4678ae79594e2aa119f39290174dc0f936a9b87faf139f9f03f2e3a088"
+      "sha256": "b4d7b43e5640b616f97ba8981ca169c4ae1bc907d9641236d639d074f86d6040"
     },
     {
       "bytes": 4059,
@@ -429701,19 +429864,19 @@
       "sha256": "a764a195dd4887c8cbde19d14912246170db08a8a6b2b19c4a77f3199bd7476a"
     },
     {
-      "bytes": 20599,
+      "bytes": 21585,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "7c353b4a1b2f32c85fbd426cc24c85524349284f",
+      "gitOid": "c52077cb0a736074bd93981a9361c51bdfc4f2fe",
       "id": "src/scan/osv-remediation.ts",
       "kind": "source",
-      "literalCount": 139,
-      "literalSha256": "6ec45b8e24a7741a2526b12f7fb931a4f35bd5c6fce5ba440664a9289b223de5",
+      "literalCount": 148,
+      "literalSha256": "5a5136216335f337a73b0ef1384725266bc11f70ef27ccac532f223d6d3ceb9b",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/osv-remediation.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "5b83db1cd1dff8a1af38ddef9cb99674e10407bedf742583ccfad199f3e8e80e"
+      "sha256": "1d79ed33d443531125d84ddde9fdb87360891590c98e4e0ab32f0afa9c747965"
     },
     {
       "bytes": 2969,
