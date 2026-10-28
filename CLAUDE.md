@@ -151,12 +151,11 @@ Require explicit user authorization (the current request naming the file, or app
 
 - `.gitlab-ci.yml` (and any reintroduced `.github/workflows/**`)
 - `supabase/migrations/**`
-- `package.json`, lockfiles, dependency manifests, version constraints
 - `docs/**/*.md`, `README.md`, `CLAUDE.md`, `AGENTS.md`
 - `report-template/findings.*.json` (client engagement data)
 - baseline files such as `test-only-exports.baseline.json`
 
-`briefs/` is functional scanner input, deliberately not protected. A sensitive path stops the edit, never the acceptance criterion: relay the operator question on the issue and in the MR body. Never infer authorization for a materially broader change. Generated artifacts are not hand-edited; regenerate them through their owning command.
+`briefs/` is functional scanner input, deliberately not protected. Dependency manifests and lockfiles (`package.json`, `pnpm-lock.yaml`) are deliberately not protected either (operator rulings 2026-07-27 and 2026-10-27): adding, removing or bumping a dependency is an ordinary change, reviewed in its MR like any other. A sensitive path stops the edit, never the acceptance criterion: relay the operator question on the issue and in the MR body. Never infer authorization for a materially broader change. Generated artifacts are not hand-edited; regenerate them through their owning command.
 
 ## User preferences
 

@@ -401788,8 +401788,8 @@
   ],
   "schemaVersion": 1,
   "source": {
-    "commit": "a0b4c91197cb5a8c348be5368c4c312eb0b01831",
-    "commitPayload": "dHJlZSA0OTk3NDQxMzJjOTQ3NTA2YzM5NGRmZTQ4NmYwNWZiOTFlOTAyMzY0CnBhcmVudCA5NDk0Y2U4OGQ5Mjg1MTc4ODcwZGVkNjkwMzI5NWQ0MTA5Mzk3MzIwCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTM2MzcyIC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTM2MzcyIC0wNDAwCgpSZWNvcmQgdGhlIDIwMjYtMTAtMjAuLjI3IGlzc3VlLXN3ZWVwIGRpZ2VzdCAoODUgY2xvc2VkLCAxNDMgZmlsZWQpCgpEaWdlc3Qgb2YgdGhlIHN3ZWVwIGxlZGdlciAoYXJjaGl2ZSBjb3B5IHNoYSAwMjk5OWNkZSssIHN3ZWVwLWxlZGdlcnMvMjAyNi0xMC0yNy1pc3N1ZS1zd2VlcC1sZWRnZXIuanNvbikuCkNsb3NlZCBhbmQgZmlsZWQgc2V0cyB3ZXJlIHJlY29uY2lsZWQgYWdhaW5zdCBHaXRMYWIgaXNzdWUgcXVlcmllcyBvbiAyMDI2LTEwLTI3CmFuZCBtYXRjaCBleGFjdGx5LgoKQ28tQXV0aG9yZWQtQnk6IENsYXVkZSBPcHVzIDUuNSA8bm9yZXBseUBhbnRocm9waWMuY29tPgpDbGF1ZGUtU2Vzc2lvbjogaHR0cHM6Ly9jbGF1ZGUuYWkvY29kZS9zZXNzaW9uXzAxOUdHMlJiMXh4WkxiWUFiaHl0WFRTQQo=",
+    "commit": "cc6d8723006309e41577f97a797d77bcc50a963a",
+    "commitPayload": "dHJlZSBiNDI3YWQ5YmQzNTlmNDUzZDFkYTNlYTcwYzQ1NzU4YmM0ZTJjM2UwCnBhcmVudCAyMmY0OWZhYjBhZWU3NWUwYzkxODM0MjlmZTRlMzc3NWM3ZGNjOTdhCmF1dGhvciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTUzNTE0IC0wNDAwCmNvbW1pdHRlciBKb2huIEhhcnZpZXV4IDxqaGFydmlldXhAZ21haWwuY29tPiAxNzkzMTUzNTE0IC0wNDAwCgpBR0VOVFMubWQ6IG1pcnJvciBERC0wMDY0IChkZXBlbmRlbmN5IG1hbmlmZXN0cyBub3Qgc2Vuc2l0aXZlKQoKSWRlbnRpY2FsIHdvcmRpbmcgdG8gdGhlIENMQVVERS5tZCBjaGFuZ2U7IHNyYy9pbnN0cnVjdGlvbi1taXJyb3ItZHJpZnQKLnRlc3QudHMgKCM5MzkpIHJlcXVpcmVzIHRoZSBDb2RleCBtaXJyb3IgdG8gY2FycnkgdGhlIHNhbWUgZmFjdC4KCkNvLUF1dGhvcmVkLUJ5OiBDbGF1ZGUgT3B1cyA1LjUgPG5vcmVwbHlAYW50aHJvcGljLmNvbT4KQ2xhdWRlLVNlc3Npb246IGh0dHBzOi8vY2xhdWRlLmFpL2NvZGUvc2Vzc2lvbl8wMUhQTkFva1BzQ2FzbXAzQWFpNHBhZnUK",
     "excludedObjects": [
       {
         "gitMode": "100644",
@@ -401798,13 +401798,13 @@
       },
       {
         "gitMode": "100644",
-        "gitOid": "e4c73c666f9da6737140f47face7943071c56aa2",
+        "gitOid": "264431aa202b024b54b4151061bab70a9a937b0c",
         "path": "src/environment-dependency-inventory.json"
       }
     ],
     "mode": "committed",
-    "populationSha256": "9b2666734e79fffdae5364867aca935470450516d1359224fda111a36fe47fc7",
-    "tree": "499744132c947506c394dfe486f05fb91e902364"
+    "populationSha256": "5764085ef3bc3b3d674874e60b214f57d3cf64b89b36bf8bc5d21c7f2e7ddda8",
+    "tree": "b427ad9bd359f453d1da3ea70c45758bc4e2c3e0"
   },
   "venues": [
     {
@@ -402048,11 +402048,11 @@
       "sha256": "096695bd6a318c6fb56071806867b361ece1c441d8124b9ed9bf27f14a85abd8"
     },
     {
-      "bytes": 21959,
+      "bytes": 22141,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "c38d649e657f3dc802e1b297397af6d0de698c29",
+      "gitOid": "4cf60efb857424058c9bec99d3ce68a1c2e52a06",
       "id": "AGENTS.md",
       "kind": "document",
       "literalCount": 0,
@@ -402060,14 +402060,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "AGENTS.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "58eba261b747c6eefb984f5c68521394846913302bb3130640214ca235f1d7eb"
+      "sha256": "0ead713a043ac0c9b78195a4c7c7047b958afe9080dce2657dab84b18748c1f5"
     },
     {
-      "bytes": 21193,
+      "bytes": 21375,
       "disposition": "conservative-candidate",
       "format": "text",
       "gitMode": "100644",
-      "gitOid": "44131a437951416efccdf92984a657b52ea27f10",
+      "gitOid": "f6c45fb8a7a51368b5e5a79a69c131b9da6d1277",
       "id": "CLAUDE.md",
       "kind": "document",
       "literalCount": 0,
@@ -402075,7 +402075,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "CLAUDE.md",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "505f5710af8fd365e429ef86a3dcf1c4a1740711c89da38b7506753e0921764a"
+      "sha256": "38154a227660b3f878c600fabe617a3898c42725bf6ddd4d3a14c33c5b94c3d4"
     },
     {
       "bytes": 1698,
@@ -405247,7 +405247,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "ee47cc49598d8fdd1fe5b0a700e7f72a4b50165a",
+      "gitOid": "d77c6328632c37e7257eb1eae410b3a29093bfed",
       "id": "doctrine/baseline.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -405255,14 +405255,14 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "doctrine/baseline.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "d39d7608951485e971e6bbf9d4fd4c72a72b3ed5b63d482cc5c3268e60d80807"
+      "sha256": "97c8bceffa86fa469b64ede6cc0f0e52f142971aa53cd02e5e3c8755bced79d0"
     },
     {
-      "bytes": 109591,
+      "bytes": 111684,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "bf4b74946a4c1713cca994b76e2073dae1132d92",
+      "gitOid": "c9be46f57a90c058cfecb8676ad2351bd7331b31",
       "id": "doctrine/queue.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -405270,7 +405270,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "doctrine/queue.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "23f2b7f24b340c651ad219a8fd6977e2d8d8bdfe681e2d1fb96b45d8802dcc9b"
+      "sha256": "1301b98827ce41a9664bb2d359b132d7b849ff0014d43815f2494e53b07d3b95"
     },
     {
       "bytes": 2995411,
