@@ -16,6 +16,7 @@ import {
   type PrismaLayout,
   type PrismaStandUpRunner,
   prismaCliMajor,
+  prismaCliSpec,
   prismaV7ApplyArgs,
   prismaV7ConfigSource,
   readPrismaLayout,
@@ -107,8 +108,29 @@ describe("prismaCliMajor", () => {
     expect(prismaCliMajor("prisma               : 7.9.0\n@prisma/client       : Not found\n")).toBe(7);
     expect(prismaCliMajor("prisma                  : 5.18.0")).toBe(5);
   });
-  it("returns null when no prisma version line is present (⇒ pre-v7, unchanged path)", () => {
+  it("parses the Prisma 8 rc's bare version and JSON envelope (GitLab #1401)", () => {
+    expect(prismaCliMajor("8.0.0-rc.28\n")).toBe(8);
+    expect(prismaCliMajor('{"kind":"result","envelope":{"ok":true,"commandId":"version","result":{"version":"8.0.0-rc.23"}}}')).toBe(8);
+  });
+  it("returns null when no version is present, which the stand-up refuses rather than guessing", () => {
     expect(prismaCliMajor("no version here")).toBeNull();
+    expect(prismaCliMajor("node v24.19.0 is required")).toBeNull();
+  });
+});
+
+describe("prismaCliSpec (GitLab #1401)", () => {
+  const withManifest = (manifest: unknown) => { writeFileSync(join(dir, "package.json"), JSON.stringify(manifest)); return prismaCliSpec(dir); };
+  it("pins Prisma 7 when the target declares no prisma, or has no readable manifest", () => {
+    expect(prismaCliSpec(dir)).toBe("prisma@7");
+    expect(withManifest({ dependencies: { next: "14.0.0" } })).toBe("prisma@7");
+  });
+  it("uses the target's declared registry range", () => {
+    expect(withManifest({ devDependencies: { prisma: "^6.2.1" } })).toBe("prisma@^6.2.1");
+    expect(withManifest({ dependencies: { prisma: "7.10.1" } })).toBe("prisma@7.10.1");
+  });
+  it("falls back to the target's installed bin for a spec npx cannot resolve from the registry alone", () => {
+    expect(withManifest({ devDependencies: { prisma: "workspace:*" } })).toBe("prisma");
+    expect(withManifest({ devDependencies: { prisma: "catalog:" } })).toBe("prisma");
   });
 });
 

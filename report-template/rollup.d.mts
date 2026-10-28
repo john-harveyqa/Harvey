@@ -4,6 +4,7 @@
 // the full src/findings.ts Finding and the renderer's enriched plain objects.
 
 export interface RollupShape {
+  id?: string;
   taxonomy: string;
   severity: string;
   category: string;

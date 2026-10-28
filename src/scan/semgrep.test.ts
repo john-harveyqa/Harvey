@@ -1906,7 +1906,9 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         scope: "controlled source fixture", methodology: "shipping registry through report assembly", outOfScope: "No live target or browser export",
       }, [], {});
       const html = buildHtml(document);
-      expect(html).toContain("11 more Info finding(s) of this shape are not individually rendered");
+      // GitLab #1461 — NotAssessed rows are disclosures and render in full rather than rolling up.
+      expect(html).not.toContain("more Info finding(s) of this shape are not individually rendered");
+      expect(html.match(/Next\.js\/web footgun — coverage not assessed/g)?.length ?? 0).toBeGreaterThanOrEqual(cold.findings.length);
       expect(html).toContain("Rule language selection is unresolved for: xml.");
       expect(html).toContain(xml!.id);
       expect(semgrepArgvs().length - afterCold).toBe(afterCold - before);

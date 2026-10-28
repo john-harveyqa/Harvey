@@ -65,10 +65,37 @@ export function selectPrismaMigrateCommand(layout: PrismaLayout): string[] {
   return layout.migrationsDir ? ["migrate", "deploy"] : ["db", "push", "--skip-generate"];
 }
 
-// #1163 — the resolved prisma CLI major version, parsed from `prisma --version` ("prisma : 7.9.0").
-// Null when the line is absent (an unexpected --version format ⇒ treat as pre-v7, the unchanged path).
+// GitLab #1401 — the Prisma CLI the stand-up runs, as an `npx --yes` package spec. Schema apply
+// happens BEFORE the app's `npm install`, so a bare `npx --yes prisma` resolved the npm `latest`
+// tag for EVERY target, pinned or not. MEASURED 2026-10-27: `latest` is 8.0.0-rc.28, whose
+// `--version` prints a bare "8.0.0-rc.28" and whose `db` command registers no `push`, so a live
+// stand-up of targets/prisma-xtenant-app (which declares ^6.2.1) failed with CLI.UNKNOWN_COMMAND.
+// DECISION: honour the target's declared range when it is a registry semver range; a target that
+// declares none gets Prisma 7, the newest major whose command surface the stand-up drives. Prisma 8
+// had no GA release to design against (npm `latest` was still an rc), so supporting it is deferred
+// until one exists; prismaCliMajor's caller refuses an 8.x CLI loudly rather than misdriving it.
+const PRISMA_UNPINNED_CLI = "prisma@7";
+
+export function prismaCliSpec(targetDir: string): string {
+  let declared: unknown;
+  try {
+    const pkg = JSON.parse(readFileSync(join(targetDir, "package.json"), "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+    declared = pkg.devDependencies?.prisma ?? pkg.dependencies?.prisma;
+  } catch { /* no readable manifest: treated as declaring nothing */ }
+  if (typeof declared !== "string") return PRISMA_UNPINNED_CLI;
+  // workspace:, catalog:, file:, git and tag specs are not ranges npx can resolve from the registry
+  // on their own; fall back to the target's own installed bin, whose version is still checked.
+  return /^[\s\d.^~<>=|xX*-]+$/.test(declared) ? `prisma@${declared.trim()}` : "prisma";
+}
+
+// #1163 — the resolved prisma CLI major version. Prisma ≤7 prints a "prisma : 7.9.0" line; the
+// Prisma 8 rc prints a bare version ("8.0.0-rc.28", MEASURED 2026-10-27) and an earlier rc printed a
+// JSON envelope with "version" (GitLab #1401). Null when none is present: the caller must fail loud
+// rather than guess a branch.
 export function prismaCliMajor(versionOutput: string): number | null {
-  const m = versionOutput.match(/^\s*prisma\s*:\s*(\d+)\.\d+\.\d+/im);
+  const m = versionOutput.match(/^\s*prisma\s*:\s*(\d+)\.\d+\.\d+/im)
+    ?? versionOutput.match(/^\s*v?(\d+)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\s*$/m)
+    ?? versionOutput.match(/"version"\s*:\s*"(\d+)\.\d+\.\d+/);
   return m ? Number(m[1]) : null;
 }
 

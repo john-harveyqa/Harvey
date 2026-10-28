@@ -33,6 +33,18 @@ export const ROLLUP_REPRESENTATIVES = 5;
 // (capActionPlan returns the number, the renderer prints it).
 export const ACTION_PLAN_MAX_ROWS = 40;
 
+// GitLab #1461 — a disclosure row (coverage / scope / not-assessed) never rolls up. Its evidence IS
+// the reason a module or probe did not fully assess something, and CLAUDE.md holds a disclosure
+// incomplete unless that reason reaches the rendered deliverable. MEASURED 2026-10-27 on a live
+// vuln-seam-app run: 18 Info "M2 — Scope disclosure" rows crossed the threshold and six were withheld
+// to an id+location list, among them M2-SCOPE-RECONSTRUCTION and every Realtime NOT ASSESSED verdict.
+// Rollup exists for defect volume (thousands of one clone shape), not for these, which arrive at a
+// handful per producer. Matched on explicit disclosure wording only, not findingFamilyKind's bare
+// "coverage": "M8 — Module has no mutation test coverage" is a per-module DEFECT that must still
+// roll up at volume.
+const DISCLOSURE_TAXONOMY = /— scope disclosure$|^coverage —|\bnot assessed\b|— scope of assessment$/i;
+const isDisclosure = (f) => DISCLOSURE_TAXONOMY.test(f.taxonomy ?? "");
+
 const shapeKey = (f) => `${f.taxonomy}\u0000${f.severity}\u0000${f.assessment?.disposition ?? "legacy"}`;
 
 // findings: the renderer's already-sorted list. Returns presentation items in the same order:
@@ -45,6 +57,7 @@ export function rollupFindings(findings, opts = {}) {
 
   const byShape = new Map();
   for (const f of findings) {
+    if (isDisclosure(f)) continue;
     const key = shapeKey(f);
     const list = byShape.get(key) ?? [];
     list.push(f);
@@ -56,7 +69,7 @@ export function rollupFindings(findings, opts = {}) {
   for (const f of findings) {
     const key = shapeKey(f);
     const group = byShape.get(key);
-    if (group.length <= threshold) {
+    if (!group || group.length <= threshold) {
       items.push({ kind: "finding", finding: f });
       continue;
     }
