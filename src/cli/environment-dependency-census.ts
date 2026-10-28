@@ -27,7 +27,7 @@ try {
   if (check) {
     const recorded = JSON.parse(readFileSync(resolve(options["--inventory"] ?? `${root}/src/environment-dependency-inventory.json`), "utf8")) as unknown;
     const comparison = compareEnvironmentInventory(inventory, recorded);
-    console.log(summarizeEnvironmentInventory(inventory));
+    console.log(summarizeEnvironmentInventory(inventory, snapshot));
     if (!comparison.ok) {
       console.error(comparison.problems.join("\n"));
       console.error("Census differs. Review changed evidence and unresolved rows, then regenerate from a committed revision; check mode never rewrites evidence.");
@@ -35,7 +35,7 @@ try {
     } else console.log("Completeness comparison passed; unresolved/dynamic rows remain disclosed.");
   } else if (options["--out"]) {
     writeFileSync(resolve(options["--out"]), censusJson(inventory));
-    console.log(summarizeEnvironmentInventory(inventory));
+    console.log(summarizeEnvironmentInventory(inventory, snapshot));
   } else process.stdout.write(censusJson(inventory));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

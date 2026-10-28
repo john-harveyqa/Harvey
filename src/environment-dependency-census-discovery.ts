@@ -18,7 +18,7 @@ export interface CensusFile {
   source?: ts.SourceFile; data?: unknown; literalCount: number; literalSha256: string | null;
   limitation: string | null;
 }
-export interface CensusSnapshot { commit: string; tree: string; commitPayload: string; excludedObjects: { path: string; gitMode: string; gitOid: string }[]; mode: "committed" | "working-tree"; files: CensusFile[] }
+export interface CensusSnapshot { commit: string; mode: "committed" | "working-tree"; files: CensusFile[] }
 
 function decode(path: string, bytes: Buffer, gitMode = "100644", gitOid = censusGitObject("blob", bytes)): CensusFile {
   const result: CensusFile = { path, bytes, gitMode, gitOid, text: null, format: "opaque", literalCount: 0, literalSha256: null, limitation: null };
@@ -60,9 +60,7 @@ function decode(path: string, bytes: Buffer, gitMode = "100644", gitOid = census
 export function readCensusSnapshot(root: string, ref: string | undefined, workingTree = false): CensusSnapshot {
   const git = (args: string[], input?: string): Buffer => execFileSync("git", args, { cwd: root, input, maxBuffer: 512 * 1024 * 1024 });
   const commit = git(["rev-parse", "--verify", "--end-of-options", `${ref ?? "HEAD"}^{commit}`]).toString().trim();
-  const tree = git(["rev-parse", "--verify", "--end-of-options", `${commit}^{tree}`]).toString().trim();
-  const commitPayload = git(["cat-file", "commit", commit]).toString("base64");
-  if (!/^[a-f0-9]{40}$/.test(commit) || !/^[a-f0-9]{40}$/.test(tree)) throw new Error("census requires exact Git object identities");
+  if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("census requires exact Git object identities");
   const entries = git(["ls-tree", "--full-tree", "-r", "-z", commit]).toString().split("\0").filter(Boolean).map((entry) => {
     const tab = entry.indexOf("\t");
     const [mode, kind, oid] = entry.slice(0, tab).split(" ");
@@ -115,8 +113,7 @@ export function readCensusSnapshot(root: string, ref: string | undefined, workin
     for (const entry of entries.filter((e) => e.kind !== "blob" && !self.has(e.path))) files.push({ ...decode(entry.path, Buffer.from(`${entry.kind} ${entry.oid}`), "160000", entry.oid), text: null, format: "gitlink", limitation: "Gitlink contents are outside this committed tree; the target identity is retained, dependency contents unresolved." });
   }
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  const excludedObjects = entries.filter((e) => self.has(e.path)).map((e) => ({ path: e.path, gitMode: e.mode!, gitOid: e.oid }));
-  return { commit, tree, commitPayload, excludedObjects, mode: workingTree ? "working-tree" : "committed", files };
+  return { commit, mode: workingTree ? "working-tree" : "committed", files };
 }
 
 export function censusLocation(file: CensusFile, anchor: string, needle?: string): EvidenceLocation {

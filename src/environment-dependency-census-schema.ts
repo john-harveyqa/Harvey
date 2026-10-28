@@ -58,41 +58,36 @@ export interface CensusReconciliation {
   reason: string;
 }
 
+/**
+ * The committed inventory holds only per-file, content-addressed data, so two branches that change
+ * disjoint census inputs change disjoint lines of it and merge without a conflict (GitLab #1570).
+ * Schema 1 also serialized a source-commit pin, a tree proof, a population digest and whole-tree
+ * totals. Every regeneration rewrote those lines, so each merge conflicted every open MR; and two
+ * branches that each added a file made the same `venues: N+1` edit, which merges cleanly to a wrong
+ * total. `--check` compared none of them. Totals are derived on demand (`censusPopulation`), and the
+ * revision a run read is printed by the CLI rather than stored.
+ */
 export interface EnvironmentInventory {
-  schemaVersion: 1;
-  source: { commit: string; tree: string; commitPayload: string; excludedObjects: { path: string; gitMode: string; gitOid: string }[]; mode: "committed" | "working-tree"; populationSha256: string };
+  schemaVersion: 2;
   analyzer: { version: 1; classes: EnvironmentClass[]; scope: "all-git-blobs" };
   venues: EvidenceVenue[];
   rows: EnvironmentDependencyRow[];
   reconciliations: CensusReconciliation[];
-  population: {
-    venues: number; rows: number; authoritativeVenues: number; candidateVenues: number; opaqueVenues: number; environmentAssertions: number; schemaAssertions: number; integrityAssertions: number; noAssertions: number;
-    residualRows: number; vocabularyCandidates: number; authoritativeRecords: number; authoritativeObservedIdentities: number; authoritativeDeclaredIdentities: number; authoritativeUnresolved: number; authoritativeDynamic: number;
-    classes: { dependencyClass: EnvironmentClass; rows: number; authoritativeRecords: number; candidateRows: number; pinned: number; recorded: number; accepted: number; whollyUnbound: number; dynamic: number; unresolved: number; emptyReason: string | null }[];
-  };
   exclusions: { path: string; owner: string; reason: string }[];
   limitations: string[];
 }
 
-export function censusDigest(value: string | Buffer): string { return createHash("sha256").update(value).digest("hex"); }
-
-/** Git's object hash authenticates a retained commit/tree even after a squash or shallow clone. */
-export function censusGitObject(kind: "commit" | "tree" | "blob", bytes: Buffer): string {
-  return createHash("sha1").update(`${kind} ${bytes.length}\0`).update(bytes).digest("hex");
+interface EnvironmentPopulation {
+  venues: number; rows: number; authoritativeVenues: number; candidateVenues: number; opaqueVenues: number; environmentAssertions: number; schemaAssertions: number; integrityAssertions: number; noAssertions: number;
+  residualRows: number; vocabularyCandidates: number; authoritativeRecords: number; authoritativeObservedIdentities: number; authoritativeDeclaredIdentities: number; authoritativeUnresolved: number; authoritativeDynamic: number;
+  classes: { dependencyClass: EnvironmentClass; rows: number; authoritativeRecords: number; candidateRows: number; pinned: number; recorded: number; accepted: number; whollyUnbound: number; dynamic: number; unresolved: number; emptyReason: string | null }[];
 }
 
-function treeIdentity(entries: { path: string; gitMode: string; gitOid: string }[]): string {
-  const members = new Map<string, { gitMode: string; gitOid: string }>();
-  const directories = new Map<string, typeof entries>();
-  for (const entry of entries) {
-    if (!entry.path || entry.path.split("/").some((p) => !p || p === "." || p === "..") || entry.path.includes("\0")) throw new Error("environment census: invalid Git tree path");
-    const slash = entry.path.indexOf("/");
-    if (slash < 0) { if (members.has(entry.path)) throw new Error("environment census: duplicate Git tree path"); members.set(entry.path, entry); }
-    else { const name = entry.path.slice(0, slash); directories.set(name, [...(directories.get(name) ?? []), { ...entry, path: entry.path.slice(slash + 1) }]); }
-  }
-  for (const [name, children] of directories) { if (members.has(name)) throw new Error("environment census: conflicting Git tree path"); members.set(name, { gitMode: "40000", gitOid: treeIdentity(children) }); }
-  const ordered = [...members.entries()].sort(([a, x], [b, y]) => Buffer.compare(Buffer.from(a + (x.gitMode === "40000" ? "/" : "")), Buffer.from(b + (y.gitMode === "40000" ? "/" : ""))));
-  return censusGitObject("tree", Buffer.concat(ordered.flatMap(([name, entry]) => [Buffer.from(`${entry.gitMode} ${name}\0`), Buffer.from(entry.gitOid, "hex")])));
+export function censusDigest(value: string | Buffer): string { return createHash("sha256").update(value).digest("hex"); }
+
+/** Git's blob hash, so a working-tree receipt carries the same identity as its committed object. */
+export function censusGitObject(kind: "blob", bytes: Buffer): string {
+  return createHash("sha1").update(`${kind} ${bytes.length}\0`).update(bytes).digest("hex");
 }
 
 export function censusJson(value: unknown): string {
@@ -101,7 +96,7 @@ export function censusJson(value: unknown): string {
   return `${JSON.stringify(ordered(value), null, 2)}\n`;
 }
 
-export function censusPopulation(venues: EvidenceVenue[], rows: EnvironmentDependencyRow[]): EnvironmentInventory["population"] {
+export function censusPopulation(venues: EvidenceVenue[], rows: EnvironmentDependencyRow[]): EnvironmentPopulation {
   return {
     venues: venues.length, rows: rows.length,
     authoritativeVenues: venues.filter((v) => v.disposition === "authoritative-adapter").length,
@@ -141,14 +136,10 @@ export function validateEnvironmentInventory(value: unknown): asserts value is E
   const text = (v: unknown, name: string): string => typeof v === "string" && v.trim() ? v : fail(`${name} must be nonempty`);
   const location = (v: unknown, name: string): void => { const x = record(v, name); text(x.path, `${name}.path`); text(x.anchor, `${name}.anchor`); if (!Number.isInteger(x.line) || Number(x.line) < 1) fail(`${name}.line must be positive`); };
   const x = record(value, "inventory");
-  if (x.schemaVersion !== 1) fail("unsupported schemaVersion");
-  const source = record(x.source, "source");
-  for (const key of ["commit", "tree"] as const) if (!/^[a-f0-9]{40}$/.test(text(source[key], `source.${key}`))) fail(`source.${key} must be immutable`);
-  if (!["committed", "working-tree"].includes(String(source.mode))) fail("unknown source mode");
-  if (!/^[a-f0-9]{64}$/.test(String(source.populationSha256))) fail("invalid population digest");
-  const commitPayload = Buffer.from(text(source.commitPayload, "source.commitPayload"), "base64");
-  if (censusGitObject("commit", commitPayload) !== source.commit || !commitPayload.toString().startsWith(`tree ${source.tree}\n`)) fail("immutable commit proof does not reconcile");
-  if (!Array.isArray(source.excludedObjects)) fail("excluded Git objects must be retained");
+  if (x.schemaVersion !== 2) fail("unsupported schemaVersion");
+  const keys = ["analyzer", "exclusions", "limitations", "reconciliations", "rows", "schemaVersion", "venues"];
+  // Any whole-tree key would conflict every concurrent merge again (GitLab #1570).
+  for (const key of Object.keys(x)) if (!keys.includes(key)) fail(`unregistered top-level key ${key}; whole-tree state is derived, never serialized`);
   const analyzer = record(x.analyzer, "analyzer");
   if (analyzer.version !== 1 || analyzer.scope !== "all-git-blobs" || censusJson(analyzer.classes) !== censusJson(ENVIRONMENT_CLASSES)) fail("unregistered dependency class or analyzer");
   if (![x.venues, x.rows, x.reconciliations, x.exclusions, x.limitations].every(Array.isArray)) fail("population arrays are required");
@@ -202,9 +193,4 @@ export function validateEnvironmentInventory(value: unknown): asserts value is E
     for (const member of r.members) { location(member.evidence, "registry.evidence"); text(member.key, "registry.key"); text(member.reason, "registry.member.reason"); if (!member.rowIds.length || member.rowIds.some((id) => !ids.has(id))) fail(`registry orphan ${member.key}`); }
     if (new Set(r.members.map((m) => m.key)).size !== r.members.length) fail(`duplicate registry member ${r.registry}`);
   }
-  if (censusJson(censusPopulation(inventory.venues, inventory.rows)) !== censusJson(inventory.population)) fail("population does not reconcile");
-  if (censusDigest(censusJson(inventory.venues.map(({ path, sha256, bytes }) => ({ path, sha256, bytes })))) !== inventory.source.populationSha256) fail("population receipt does not reconcile");
-  const exclusions = new Set(inventory.exclusions.map((e) => e.path));
-  for (const entry of inventory.source.excludedObjects) if (!exclusions.has(entry.path) || !/^[a-f0-9]{40}$/.test(entry.gitOid) || !["100644", "100755", "120000", "160000"].includes(entry.gitMode)) fail("unregistered excluded Git object");
-  if (source.mode === "committed" && treeIdentity([...inventory.venues, ...inventory.source.excludedObjects]) !== source.tree) fail("immutable tree proof does not reconcile");
 }

@@ -28,6 +28,26 @@ function repository(files: Record<string, string | Buffer> = { "unusual/place.ts
   return { root, git, committed, current };
 }
 
+/** Two branches off one census commit, each changing inputs then regenerating as the last commit, as an MR does. */
+function mergeControl(files: Record<string, string>, left: Record<string, string>, right: Record<string, string>) {
+  const p = repository(files);
+  const identity = ["-c", "user.name=Census test", "-c", "user.email=census@example.invalid", "-c", "commit.gpgsign=false"];
+  // --allow-empty: an unchanged inventory must reach the merge assertion rather than fail a commit.
+  const commit = (message: string) => { p.git(["add", "."]); p.git([...identity, "commit", "--quiet", "--allow-empty", "-m", message]); };
+  const inventoryPath = join(p.root, "src/environment-dependency-inventory.json");
+  const branch = (name: string, start: string, edits: Record<string, string>) => {
+    p.git(["checkout", "--quiet", "-b", name, start]);
+    for (const [path, text] of Object.entries(edits)) { mkdirSync(dirname(join(p.root, path)), { recursive: true }); writeFileSync(join(p.root, path), text); }
+    commit(`${name} inputs`);
+    mkdirSync(dirname(inventoryPath), { recursive: true }); writeFileSync(inventoryPath, censusJson(p.committed()));
+    commit(`${name} census`);
+  };
+  branch("base", "HEAD", {});
+  branch("left", "base", left);
+  branch("right", "base", right);
+  return { p, inventoryPath, merge: () => p.git([...identity, "merge", "--quiet", "--no-edit", "left"]) };
+}
+
 describe("environment census discovery and typed completeness (#1906)", () => {
   it("discovers all blob formats and ordinary inline literals without filename evidence hints", () => {
     const p = repository({
@@ -43,8 +63,9 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     expect(inventory.venues.find((v) => v.path.endsWith("capture.dat"))?.format).toBe("gzip/json");
     expect(inventory.venues.find((v) => v.path.endsWith("opaque.bin"))?.disposition).toBe("opaque-unresolved");
     for (const venue of inventory.venues) expect(inventory.rows.some((r) => r.venue === venue.id && r.dependency === "unclassified-content" && r.state === "wholly-unbound")).toBe(true);
-    expect(inventory.population.classes.find((r) => r.dependencyClass === "hardware")?.rows).toBe(1);
-    expect(inventory.population.classes.find((r) => r.dependencyClass === "database")?.emptyReason).toContain("not proof");
+    const { classes } = censusPopulation(inventory.venues, inventory.rows);
+    expect(classes.find((r) => r.dependencyClass === "hardware")?.rows).toBe(1);
+    expect(classes.find((r) => r.dependencyClass === "database")?.emptyReason).toContain("not proof");
     expect(compareEnvironmentInventory(p.current(), inventory)).toEqual({ ok: true, problems: [] });
   });
 
@@ -135,12 +156,10 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     const inventory = p.committed();
     const declaration = inventory.rows.find((r) => r.dependency === "hosted-runner")!;
     expect(declaration).toMatchObject({ observedIdentity: null, identitySource: null, declaredIdentity: "macos-15", pinSource: null, state: "recorded", resolution: "dynamic" });
-    expect(inventory.population.authoritativeObservedIdentities).toBe(0);
-    expect(inventory.population.authoritativeDeclaredIdentities).toBe(4);
+    expect(censusPopulation(inventory.venues, inventory.rows)).toMatchObject({ authoritativeObservedIdentities: 0, authoritativeDeclaredIdentities: 4 });
     const decision = inventory.rows.find((r) => r.dependency === "recorded-decision")!;
     expect(decision).toMatchObject({ state: "wholly-unbound", decision: { owner: "operator", disposition: "unverified" } });
     const bad = structuredClone(inventory); bad.rows.find((r) => r.id === decision.id)!.state = "accepted";
-    bad.population = censusPopulation(bad.venues, bad.rows);
     expect(() => validateEnvironmentInventory(bad)).toThrow("unverified decision cannot be accepted");
   });
 
@@ -155,16 +174,42 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     expect(() => compareEnvironmentInventory(before, missing)).toThrow("empty examined population");
   });
 
-  it("authenticates immutable provenance without trusting a rewritten SHA or requiring local history", () => {
+  it("serializes no whole-tree state, so a pin or total cannot be reintroduced unnoticed (GitLab #1570)", () => {
     const p = repository(); const before = p.committed();
-    const badCommit = structuredClone(before); badCommit.source.commit = "a".repeat(40);
-    expect(() => validateEnvironmentInventory(badCommit)).toThrow("immutable commit proof");
-    const badBlob = structuredClone(before); badBlob.venues[0]!.gitOid = "b".repeat(40);
-    expect(() => validateEnvironmentInventory(badBlob)).toThrow("immutable tree proof");
-    const transient = p.current();
-    expect(() => compareEnvironmentInventory(transient, transient)).toThrow("must come from an immutable committed revision");
+    expect(Object.keys(before).sort()).toEqual(["analyzer", "exclusions", "limitations", "reconciliations", "rows", "schemaVersion", "venues"]);
+    for (const key of ["source", "population"]) {
+      const bad = { ...structuredClone(before), [key]: { commit: "a".repeat(40) } };
+      expect(() => validateEnvironmentInventory(bad), key).toThrow(`unregistered top-level key ${key}`);
+    }
     rmSync(join(p.root, ".git"), { recursive: true, force: true });
     expect(() => validateEnvironmentInventory(before)).not.toThrow();
+  });
+
+  // The defect this pins: schema 1 rewrote a commit pin on every regeneration, so every merge left
+  // every other open MR in conflict even when their inputs were disjoint (GitLab #1570, MEASURED
+  // 2026-10-27: two hunks, both in `source`). Each branch below also adds a file, which under schema
+  // 1 made the identical `venues: N+1` edit on both sides: a clean merge to a wrong total.
+  it("branches with disjoint census inputs merge cleanly into exactly the regenerated inventory (GitLab #1570)", () => {
+    const { p, inventoryPath, merge } = mergeControl({ "left/a.ts": "export const a = 1;\n", "right/b.ts": "export const b = 2;\n" },
+      { "left/a.ts": "export const a = 11;\n", "left/new.ts": "export const added = 'left';\n" },
+      { "right/b.ts": "export const b = 22;\n", "right/new.ts": "export const added = 'right';\n" });
+    merge();
+    const merged = readFileSync(inventoryPath, "utf8");
+    expect(merged).toBe(censusJson(p.committed()));
+    expect(compareEnvironmentInventory(p.current(), JSON.parse(merged))).toEqual({ ok: true, problems: [] });
+    // The guarantee survives the merge: evidence that changes without a regeneration is still red.
+    writeFileSync(join(p.root, "left/a.ts"), "export const a = 111;\n");
+    expect(compareEnvironmentInventory(p.current(), JSON.parse(merged)).problems).toContain("changed-venue: left/a.ts; content, literal receipt, ownership or format changed");
+  });
+
+  it("branches that change the same census input still conflict in the inventory, forcing a regeneration (GitLab #1570)", () => {
+    const original = "export const first = 1;\nexport const pad1 = 0;\nexport const pad2 = 0;\nexport const pad3 = 0;\nexport const pad4 = 0;\nexport const last = 9;\n";
+    const { p, merge } = mergeControl({ "shared.ts": original },
+      { "shared.ts": original.replace("first = 1", "first = 2") },
+      { "shared.ts": original.replace("last = 9", "last = 8") });
+    // The source edits are far apart and merge; the file's single receipt holds one digest, not both.
+    expect(merge).toThrow();
+    expect(p.git(["diff", "--name-only", "--diff-filter=U"]).trim()).toBe("src/environment-dependency-inventory.json");
   });
 
   it("removing identity, pin, owner, consumer or assertion cannot leave a pinned classification", () => {
@@ -175,9 +220,8 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     inventory.rows.push(r);
     const location = { path: "unusual/place.ts", anchor: "physical", line: 1 };
     Object.assign(r, { state: "pinned", resolution: "identified", observedIdentity: "1.2.3", identitySource: location, pinSource: { location, identity: "1.2.3", scope: "output-schema" }, assertionVenue: { location, scope: "output-schema", claim: "Only shape checked" }, consumer: { location, resolution: "authoritative", reason: "Control parser" } });
-    inventory.population = censusPopulation(inventory.venues, inventory.rows);
     expect(() => validateEnvironmentInventory(inventory)).not.toThrow();
-    expect(inventory.population.environmentAssertions).toBe(0);
+    expect(censusPopulation(inventory.venues, inventory.rows).environmentAssertions).toBe(0);
     for (const key of ["observedIdentity", "pinSource", "identitySource", "assertionVenue", "owner"] as const) {
       const bad = structuredClone(inventory); (bad.rows.at(-1) as unknown as Fields)[key] = null;
       expect(() => validateEnvironmentInventory(bad), key).toThrow();
@@ -219,7 +263,7 @@ describe("committed environment population and existing owner seams (#1906)", ()
   it("committed inventory validates and preserves actual narrower populations and historical identities", () => {
     const inventory = JSON.parse(readFileSync(join(ROOT, "src/environment-dependency-inventory.json"), "utf8")) as EnvironmentInventory;
     expect(() => validateEnvironmentInventory(inventory)).not.toThrow();
-    expect(inventory.population.classes.map((c) => c.dependencyClass)).toEqual([...ENVIRONMENT_CLASSES]);
+    expect(censusPopulation(inventory.venues, inventory.rows).classes.map((c) => c.dependencyClass)).toEqual([...ENVIRONMENT_CLASSES]);
     expect(inventory.reconciliations.find((r) => r.registry === "#1853 external-corpus schema")?.members.map((m) => m.key)).toEqual(EXTERNAL_CORPUS.flatMap((t) => Object.keys(t.modules).map((module) => `${t.slug}:${module}`)).sort());
     expect(inventory.reconciliations.find((r) => r.registry === "CORPUS imported/spread entries")?.members.map((m) => m.key)).toEqual(CORPUS.map((r) => r.id).sort());
     expect(inventory.reconciliations.find((r) => r.registry === "SEMANTIC_CORPUS")?.members.map((m) => m.key)).toEqual(SEMANTIC_CORPUS.map((r) => r.slug).sort());
