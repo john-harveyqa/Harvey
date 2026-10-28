@@ -12,6 +12,7 @@ import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
 import { createReadinessReceiptContext, readinessStageConfigurationSha256 } from "./audit-readiness-receipts.js";
 import { discloseReadinessSetupFailure, executeBoundReadinessPlan } from "./audit-readiness-run.js";
 import { captureSourceSentinel } from "./disposable-target.js";
+import { countListings } from "./directory-race-test-support.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { openOwnedMechanicalScanSession, withOwnedMechanicalSourceScan, type OwnedMechanicalScanSession } from "./scan/mechanical-session.js";
 import type { ReadinessContainmentConfig } from "./readiness-process-containment.js";
@@ -46,7 +47,7 @@ afterEach(async () => {
   if (retained.length) throw new Error(`Fixture cleanup requires confirmed owned-work termination: ${retained.join(", ")}`);
 });
 
-type Mode = "positive" | "clean" | "server" | "failed" | "incomplete-zero" | "missing" | "empty" | "binary" | "symlink" | "hardlink" | "special" | "deep" | "maps" | "overwrite" | "identity" | "prefix-identity";
+type Mode = "positive" | "clean" | "server" | "failed" | "incomplete-zero" | "missing" | "empty" | "binary" | "symlink" | "hardlink" | "special" | "deep" | "maps" | "overwrite" | "identity" | "prefix-identity" | "wide";
 async function fixture(options: { mode?: Mode; monorepo?: boolean; missingSecond?: boolean; staleCustom?: boolean; secret?: string } = {}) {
   const parent = process.env.HARVEY_READINESS_SHARED_TEMP_PARENT ?? process.env.HARVEY_READINESS_SHARED_PARENT ?? tmpdir();
   const root = await realpath(await mkdtemp(join(parent, "harvey-built-bundles-"))); roots.push(root);
@@ -90,6 +91,7 @@ if (mode !== 'missing') for (const [index, root] of roots.entries()) {
   fs.mkdirSync(root + nested, { recursive: true });
   fs.writeFileSync(root + nested + '/' + (mode === 'identity' ? secret : mode === 'prefix-identity' ? secret.slice(0, 12) : 'client') + '.js', client);
   fs.writeFileSync(root + '/style.css', 'body{color:black}');
+  if (mode === 'wide') for (let i = 0; i < 200; i++) fs.writeFileSync(root + '/w' + i + '.js', client);
   if (mode === 'binary') fs.writeFileSync(root + '/client.wasm', Buffer.from([0,97,115,109]));
   if (mode === 'maps') fs.writeFileSync(root + '/client.js.map', JSON.stringify({version:3,sourcesContent:[client]}));
 }
@@ -492,6 +494,22 @@ describe.skipIf(!containment)("physical passed build to private bundle capture",
     const result = await state.run();
     expect(result.execution.stages.find((stage) => stage.stageId === state.build.id)).toMatchObject({ status: "passed" });
     expect(parsed(result).assessment).toMatchObject({ captures: [], gaps: [{ reasonCode: "capture-resource-limit" }], summary: { examinedFiles: 0 } });
+  });
+
+  // The capture enumeration of the output root is bounded by the traversal limit (#1441). The refusal alone
+  // does not show that: a directory wider than maxEntries is refused after a full listing too, because
+  // every child costs one entry. What the bound changes is how much of it was read first.
+  it("stops reading a wide output directory at the declared entry bound instead of listing all of it", async () => {
+    const LIMIT = 20;
+    const state = await fixture({ mode: "wide" });
+    state.selection.limits.maxEntries = LIMIT;
+    const listings = countListings((path) => path.endsWith("/dist"));
+    const result = await state.run();
+    expect(result.execution.stages.find((stage) => stage.stageId === state.build.id)).toMatchObject({ status: "passed" });
+    expect(parsed(result).assessment).toMatchObject({ captures: [], gaps: [{ reasonCode: "capture-resource-limit" }], summary: { examinedFiles: 0 } });
+    // 202 names exist. The run-root verification lists all of them (a different bound, 203 reads); the capture's
+    // own listing is the one that stops at LIMIT + 1. Without the bound no listing is that short.
+    expect(listings).toContain(LIMIT + 1);
   });
 
   it.each(["include", "exclude"] as const)("accounts for source maps under the exact %s policy", async (sourceMaps) => {

@@ -6,8 +6,8 @@ import { type ReadinessPlanV1 } from "./audit-readiness.js";
 import { type ReadinessPlanBindingV1 } from "./audit-readiness-authority.js";
 import { parseReadinessArtifactsV1, type ReadinessValidationDescriptorV1 } from "./audit-readiness-artifacts.js";
 import { readinessStageConfigurationSha256, type ReadinessReceiptContext, type StageReceiptV1 } from "./audit-readiness-receipts.js";
-import { verifyRunRoot, type DisposableTarget } from "./disposable-target.js";
-import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
+import { directoryEntryLimit, verifyRunRoot, type DisposableTarget } from "./disposable-target.js";
+import { readNamesBounded } from "./fs-walk.js";
 import type { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { claimMechanicalSourceBinding, type OwnedMechanicalScanSession } from "./scan/mechanical-session.js";
 import {
@@ -196,7 +196,7 @@ const GAP_DETAILS: Record<GapCode, readonly [string, string]> = {
   "output-missing": ["The passed build did not create this selected client-output root.", "Make the selected production build emit this reviewed client-output root and rerun it."],
   "output-empty": ["This selected client-output root contained no files; no bundle-file examination is claimed.", "Produce nonempty client assets in the selected output root and rerun the build and scan."],
   "capture-confinement-failed": ["Output capture refused a replaced, linked, escaping or special filesystem entry.", "Produce only confined regular files with one link beneath unchanged selected output directories."],
-  "capture-resource-limit": ["Output capture exceeded a declared entry, depth, file or byte limit; no partial capture is credited.", "Narrow the selected client outputs or reduce their size within the declared bounded capture policy."],
+  "capture-resource-limit": ["Output capture exceeded a declared entry, per-directory enumeration, depth, file or byte limit; no partial capture is credited.", "Narrow the selected client outputs or reduce their size within the declared bounded capture policy."],
   "capture-read-failed": ["Output capture could not retain a complete stable byte snapshot; no partial capture is credited.", "Rerun with stable readable client-output files throughout the bounded capture window."],
   "workspace-outside-mechanical-scope": ["This requested readiness workspace has no admitted manifest in the exact shared mechanical context; its bundle outputs were not captured or examined.", "Admit the workspace manifest through the reviewed original source scope, then create a new bound mechanical session and repeat the build and capture."],
 };
@@ -275,7 +275,7 @@ async function snapshot(target: DisposableTarget, stageId: string, requested: re
       let count = 0;
       // Every child costs one traversal entry, so a directory wider than maxEntries can never be
       // captured: clamping the enumeration bound to it changes no outcome, only when the refusal lands.
-      for (const name of readNamesBounded(absolute, Math.min(DIRECTORY_ENTRY_LIMIT, limits.maxEntries), () => new CaptureError("capture-resource-limit")).sort(compare)) {
+      for (const name of readNamesBounded(absolute, Math.min(directoryEntryLimit(target), limits.maxEntries), () => new CaptureError("capture-resource-limit")).sort(compare)) {
         path(name);
         count += await visit(`${rel}/${name}`, depth + 1, reference);
       }

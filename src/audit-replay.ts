@@ -200,13 +200,13 @@ function sealManifest(manifest: Omit<AuditReplayManifest, "sha256">): AuditRepla
   return { ...manifest, sha256: objectDigest(manifest) };
 }
 
-function writeRaw(dir: string, source: string): FileReceipt {
+/** Reads a raw artifact and derives its retained identity; nothing is written until the bundle has been fully validated. */
+function stageRaw(source: string, pending: Map<string, Buffer>): { ref: FileReceipt; bytes: Buffer } {
   const bytes = readFileSync(source);
   const sha256 = digest(bytes);
-  const path = `raw/${sha256}`;
-  mkdirSync(join(dir, "raw"), { recursive: true });
-  writeFileSync(join(dir, path), bytes);
-  return { path, sha256, sourcePath: resolve(source) };
+  const ref: FileReceipt = { path: `raw/${sha256}`, sha256, sourcePath: resolve(source) };
+  pending.set(ref.path, bytes);
+  return { ref, bytes };
 }
 
 interface RawArtifactBytes { ref: FileReceipt; bytes: Buffer }
@@ -343,12 +343,18 @@ function readTypedText(dir: string, value: unknown): string {
   } finally { closeSync(fd); }
 }
 
-function writeTypedText(dir: string, text: string): RetainedByteReference {
+/** The pure half of writeTypedText: validates the text and derives its reference without touching the filesystem. */
+function typedTextReference(text: string): RetainedByteReference {
   if (typeof text !== "string" || Buffer.byteLength(text, "utf8") === 0 || Buffer.byteLength(text, "utf8") > MAX_TYPED_ARTIFACT_BYTES) throw new Error("Retained typed artifact needs bounded exact UTF-8 text");
   const bytes = Buffer.from(text, "utf8");
   if (new TextDecoder("utf-8", { fatal: true }).decode(bytes) !== text) throw new Error("Retained typed artifact is not exact UTF-8");
   const sha256 = digest(bytes);
-  const ref = { path: `raw/${sha256}`, sha256, bytes: bytes.length };
+  return { path: `raw/${sha256}`, sha256, bytes: bytes.length };
+}
+
+function writeTypedText(dir: string, text: string): RetainedByteReference {
+  const ref = typedTextReference(text);
+  const bytes = Buffer.from(text, "utf8");
   const root = realpathSync(dir);
   const parent = join(root, "raw");
   mkdirSync(parent, { recursive: true });
@@ -428,10 +434,10 @@ function parseRetainedReadiness(carrierJson: string, bindings?: ReadinessDeliver
   return delivery;
 }
 
-function writeReadiness(dir: string, input: AuditReplayReadinessInput): NonNullable<AuditReplayManifest["readiness"]> {
+function prepareReadiness(input: AuditReplayReadinessInput): { ref: NonNullable<AuditReplayManifest["readiness"]>; delivery: ReadinessDeliveryV1 } {
   if (typeof input.carrierJson !== "string") throw new Error("Retained readiness needs exact UTF-8 carrier text");
-  parseRetainedReadiness(input.carrierJson, input.bindings);
-  return { artifact: writeTypedText(dir, input.carrierJson), ...(Object.hasOwn(input, "bindings") ? { bindings: structuredClone(input.bindings) } : {}) };
+  const delivery = parseRetainedReadiness(input.carrierJson, input.bindings);
+  return { delivery, ref: { artifact: typedTextReference(input.carrierJson), ...(Object.hasOwn(input, "bindings") ? { bindings: structuredClone(input.bindings) } : {}) } };
 }
 
 function readReadiness(dir: string, input: AuditReplayManifest["readiness"]): { delivery: ReadinessDeliveryV1; retained?: AuditReplayReadinessInput } {
@@ -441,19 +447,25 @@ function readReadiness(dir: string, input: AuditReplayManifest["readiness"]): { 
   return { delivery: parseRetainedReadiness(carrierJson, input.bindings), retained: { carrierJson, ...(Object.hasOwn(input, "bindings") ? { bindings: structuredClone(input.bindings) } : {}) } };
 }
 
-function writeBuiltBundle(dir: string, input: AuditReplayBuiltBundleInputV1, readiness: ReadinessDeliveryV1, passes: readonly RetainedPass[], binding: AuditReplayBinding, generatedAt: string): RetainedBuiltBundleV1 {
+interface PreparedBuiltBundle { retained: RetainedBuiltBundleV1; texts: string[] }
+
+/** Every refusal in built-bundle retention, with no filesystem write: the texts to persist come back for the caller to write afterwards. */
+function prepareBuiltBundle(input: AuditReplayBuiltBundleInputV1, readiness: ReadinessDeliveryV1, passes: readonly RetainedPass[], binding: AuditReplayBinding, generatedAt: string): PreparedBuiltBundle {
   closed(input, ["original", "carrierJson"], ["imports"]);
   const original = validateReadinessBuiltBundleDocumentV1(input.original, readiness);
   if (typeof input.carrierJson !== "string") throw new Error("Built-bundle retention needs exact carrier text");
   assertReadinessBuiltBundlePreservedV1(original, { delivery: JSON.parse(input.carrierJson), source: original.source }, readiness);
   const ownerReceiptIds = assertBuiltBundleOwnership(original, readiness, passes);
-  const carrier = writeTypedText(dir, input.carrierJson);
+  const carrier = typedTextReference(input.carrierJson);
+  const texts = [input.carrierJson];
   const source: RetainedBuiltBundleV1["source"] = original.source.availability === "available"
-    ? { availability: "available", companion: writeTypedText(dir, original.source.companionJson), expected: structuredClone(original.source.expected) }
+    ? { availability: "available", companion: typedTextReference(original.source.companionJson), expected: structuredClone(original.source.expected) }
     : { availability: "not-assessed", reasonCode: original.source.reasonCode };
-  return { schemaVersion: 1, kind: "harvey-replay-built-bundle", carrier, source,
+  if (original.source.availability === "available") texts.push(original.source.companionJson);
+  const retained: RetainedBuiltBundleV1 = { schemaVersion: 1, kind: "harvey-replay-built-bundle", carrier, source,
     ownership: { module: "M1", surface: "built-client-assets", wholeModule: false, ownerReceiptIds },
     ...(Object.hasOwn(input, "imports") ? { imports: validateImports(input.imports, binding, generatedAt, original, carrier.sha256) } : {}) };
+  return { retained, texts };
 }
 
 function readBuiltBundle(dir: string, input: RetainedBuiltBundleV1 | undefined, readiness: ReadinessDeliveryV1, passes: readonly RetainedPass[], binding: AuditReplayBinding, generatedAt: string) {
@@ -503,8 +515,11 @@ export function writeAuditReplayBundle(dir: string, input: {
     const candidates = input.passes.filter((pass) => scopeKey(pass.scope) === scopeKey(scope));
     if (candidates.length) selectScope(candidates);
   }
-  mkdirSync(output, { recursive: true });
+  // Every refusal happens in this pure phase, so a refused bundle leaves no output path behind (#1438).
+  // The write phase below only persists what was already validated.
+  const rawWrites = new Map<string, Buffer>();
   const retainedPasses: RetainedPass[] = [];
+  const receiptWrites: { path: string; bytes: string }[] = [];
   const receipts = input.passes.map((pass): FileReceipt => {
     assertScope(pass.scope);
     assertFresh(pass.generatedAt, now);
@@ -514,7 +529,7 @@ export function writeAuditReplayBundle(dir: string, input: {
     if (!pass.producer.name?.trim() || !pass.producer.version?.trim() || !pass.rawArtifacts.length) throw new Error("Pass needs a producer version and raw owning-run artifacts");
     const rawInputs = pass.rawArtifacts.map((artifact) => {
       const path = typeof artifact === "string" ? artifact : artifact.path;
-      const ref = writeRaw(output, path);
+      const { ref, bytes } = stageRaw(path, rawWrites);
       if (typeof artifact !== "string") {
         if (ref.sha256 !== artifact.sha256) throw new Error("Tampered retained raw artifact");
         if (artifact.sourcePath !== undefined) {
@@ -522,7 +537,7 @@ export function writeAuditReplayBundle(dir: string, input: {
           ref.sourcePath = artifact.sourcePath;
         } else delete ref.sourcePath;
       }
-      return { ref, bytes: readFileSync(path) };
+      return { ref, bytes };
     });
     assertCommandReceiptBindings(pass, rawInputs);
     const rawArtifacts = rawInputs.map(({ ref }) => ref);
@@ -532,24 +547,33 @@ export function writeAuditReplayBundle(dir: string, input: {
     retainedPasses.push({ receipt, raw: rawInputs });
     const bytes = `${JSON.stringify(receipt, null, 2)}\n`;
     const path = `${pass.scope.module}-${id}.receipt.json`;
-    writeFileSync(join(output, path), bytes);
+    receiptWrites.push({ path, bytes });
     return { path, sha256: digest(bytes) };
   });
-  const readinessRef = Object.hasOwn(input, "readiness") ? writeReadiness(output, input.readiness!) : undefined;
-  const readiness = readReadiness(output, readinessRef).delivery;
+  const prepared = Object.hasOwn(input, "readiness") ? prepareReadiness(input.readiness!) : undefined;
+  const readinessRef = prepared?.ref;
+  const readiness = prepared?.delivery ?? createReadinessDisclosureV1("legacy-evidence-unavailable");
   const generatedAt = new Date(now).toISOString();
-  const builtBundle = Object.hasOwn(input, "builtBundle") ? writeBuiltBundle(output, input.builtBundle!, readiness, retainedPasses, input.binding, generatedAt) : undefined;
+  const preparedBuiltBundle = Object.hasOwn(input, "builtBundle") ? prepareBuiltBundle(input.builtBundle!, readiness, retainedPasses, input.binding, generatedAt) : undefined;
+  const builtBundle = preparedBuiltBundle?.retained;
   if (builtBundle === undefined) assertBuiltBundleOwnership(undefined, readiness, retainedPasses);
+  const sbom = input.sbomPath ? stageRaw(input.sbomPath, rawWrites).ref : undefined;
   const manifest = sealManifest({
     schemaVersion: builtBundle === undefined ? 1 : 2, binding: input.binding, generatedAt, scopes: input.scopes, receipts,
     ...(input.meta ? { meta: input.meta } : {}),
-    ...(input.sbomPath ? { sbom: writeRaw(output, input.sbomPath) } : {}),
+    ...(sbom ? { sbom } : {}),
     ...(readinessRef === undefined ? {} : { readiness: readinessRef }),
     ...(builtBundle === undefined ? {} : { builtBundle }),
   });
-  const path = join(output, "audit-replay.json");
   const manifestBytes = `${JSON.stringify(manifest, null, 2)}\n`;
   if (builtBundle?.imports?.some((lineage) => lineage.manifestSha256 === digest(manifestBytes))) throw new Error("Built-bundle import lineage cannot reference its new manifest");
+
+  mkdirSync(join(output, "raw"), { recursive: true });
+  for (const [path, bytes] of rawWrites) writeFileSync(join(output, path), bytes);
+  for (const { path, bytes } of receiptWrites) writeFileSync(join(output, path), bytes);
+  if (readinessRef !== undefined) writeTypedText(output, input.readiness!.carrierJson);
+  for (const text of preparedBuiltBundle?.texts ?? []) writeTypedText(output, text);
+  const path = join(output, "audit-replay.json");
   writeFileSync(path, manifestBytes);
   return path;
 }

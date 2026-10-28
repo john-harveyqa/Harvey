@@ -13,8 +13,9 @@
 //
 // SCOPE, stated rather than implied:
 //   - BANNED below, outside src/fs-walk.ts. `lstatSync` is deliberately NOT banned: it does not
-//     follow the link. `stat` is matched only as a bare call or on an `fs/promises` receiver
-//     (`fs.promises.stat`, `fsp.stat` for a namespace import of it): `handle.stat()` on an open
+//     follow the link. `stat` is matched only as a bare call or on an `fs`/`fs/promises` receiver
+//     (`fs.promises.stat`, `fsp.stat`, and the callback `fs.stat(p, cb)` for a namespace or default
+//     import of either): `handle.stat()` on an open
 //     FileHandle is an fstat of a descriptor already opened no-follow, not a path stat.
 //   - UNBANNED below: every other token in the same hazard family, each with its own reason. The
 //     population a row claims is RE-DERIVED by src/fs-walk.test.ts, so a row that says "zero" fails
@@ -49,11 +50,11 @@ interface UnbannedToken {
 // TOUCHES: src/residual-scope.ts src/mutation-workspace.ts src/journey-discovery.ts src/journey-run.ts tools/funes-memory.ts
 //
 // realpath (promise form):
-// REASON: async realpath is not banned because every call sits at a readiness confinement boundary (disposable-target, audit-readiness-bundles, audit-readiness-authority, guard-mutation-shards) whose throw becomes a disclosed not-assessed refusal rather than a crash that discards a completed pass
+// REASON: async realpath is not banned because every call over a scanned target sits at a readiness confinement boundary (disposable-target, audit-readiness-bundles, audit-readiness-authority, and the container socket resolution in readiness-process-containment) whose throw becomes a disclosed not-assessed refusal rather than a crash that discards a completed pass; the one other population, guard-mutation-shards linkDependencies, resolves entries of Harvey's own node_modules/.bin and so is not a walk over a scanned target, and a dangling entry there is a broken Harvey install that surfaces as a raw ENOENT from the guard CLI
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-10-20 — AST census on 8243a389 (23 non-test call sites), each read by hand, and createDisposableTarget run against a source holding a committed dangling link in src/fs-walk.test.ts
+// PROVENANCE: MEASURED 2026-10-28 — git grep of `realpath(` over src/ and tools/ outside tests and excluding realpathSync finds 23 lines, all in the five files under TOUCHES (readiness-process-containment.ts:301 and :376 resolve config.socketPath, the first inside a probe whose catch returns an unavailable() disclosure; guard-mutation-shards.ts:38-39 read by hand); createDisposableTarget run against a source holding a committed dangling link in src/fs-walk.test.ts
 // FALSIFIER: pnpm exec vitest run src/fs-walk.test.ts -t "realpath boundary refuses" > /tmp/harvey-fs-walk-realpath.log 2>&1; grep -q " passed" /tmp/harvey-fs-walk-realpath.log && ! grep -q " failed" /tmp/harvey-fs-walk-realpath.log && exit 1 || { grep -q " failed" /tmp/harvey-fs-walk-realpath.log && exit 0 || exit 127; }
-// TOUCHES: src/disposable-target.ts src/audit-readiness-bundles.ts src/audit-readiness-authority.ts src/guard-mutation-shards.ts
+// TOUCHES: src/disposable-target.ts src/audit-readiness-bundles.ts src/audit-readiness-authority.ts src/guard-mutation-shards.ts src/readiness-process-containment.ts
 export const UNBANNED: readonly UnbannedToken[] = [
   { token: "statfsSync", population: "zero", why: "filesystem-level stat, not a walk primitive; absent, so a ban would be a rule with no population (#1345) — the zero is re-derived, not recalled" },
   { token: "statfs", population: "zero", why: "promise form of statfsSync; same reason" },
@@ -88,17 +89,19 @@ export function discoverSourceFiles(repoRoot: string): string[] {
 }
 
 // Local name -> imported name for `fs` named imports, plus the local names that are the promise API.
-function fsBindings(sf: ts.SourceFile): { renamed: Map<string, string>; promiseApis: Set<string> } {
+function fsBindings(sf: ts.SourceFile): { renamed: Map<string, string>; promiseApis: Set<string>; callbackApis: Set<string> } {
   const renamed = new Map<string, string>();
   const promiseApis = new Set<string>();
+  const callbackApis = new Set<string>();
   for (const statement of sf.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
     const from = statement.moduleSpecifier.text;
     if (!FS_MODULES.has(from)) continue;
     const clause = statement.importClause;
-    if (clause?.name && PROMISE_MODULES.has(from)) promiseApis.add(clause.name.text);
+    const receivers = PROMISE_MODULES.has(from) ? promiseApis : callbackApis;
+    if (clause?.name) receivers.add(clause.name.text);
     const bindings = clause?.namedBindings;
-    if (bindings && ts.isNamespaceImport(bindings) && PROMISE_MODULES.has(from)) promiseApis.add(bindings.name.text);
+    if (bindings && ts.isNamespaceImport(bindings)) receivers.add(bindings.name.text);
     if (bindings && ts.isNamedImports(bindings)) {
       for (const element of bindings.elements) {
         const imported = (element.propertyName ?? element.name).text;
@@ -107,7 +110,7 @@ function fsBindings(sf: ts.SourceFile): { renamed: Map<string, string>; promiseA
       }
     }
   }
-  return { renamed, promiseApis };
+  return { renamed, promiseApis, callbackApis };
 }
 
 function calleeName(callee: ts.Expression, bindings: ReturnType<typeof fsBindings>): string | undefined {
@@ -117,9 +120,11 @@ function calleeName(callee: ts.Expression, bindings: ReturnType<typeof fsBinding
   if (name === "native") return calleeName(callee.expression, bindings);
   if (name !== "stat") return name;
   const receiver = callee.expression;
-  const promiseReceiver = (ts.isIdentifier(receiver) && bindings.promiseApis.has(receiver.text))
-    || (ts.isPropertyAccessExpression(receiver) && receiver.name.text === "promises");
-  return promiseReceiver ? name : undefined;
+  // `fs.stat(p, cb)` on a namespace or default import of node:fs is the callback form of the same
+  // link-following stat; `handle.stat()` on an open FileHandle is not (see the SCOPE note).
+  const fsReceiver = ts.isIdentifier(receiver) && (bindings.promiseApis.has(receiver.text) || bindings.callbackApis.has(receiver.text));
+  const promiseReceiver = ts.isPropertyAccessExpression(receiver) && receiver.name.text === "promises";
+  return fsReceiver || promiseReceiver ? name : undefined;
 }
 
 function callSites(file: string, text: string, names: readonly string[]): WalkSite[] {

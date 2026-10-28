@@ -1,5 +1,6 @@
 {
   "files": [
+    "src/directory-race-test-support.ts",
     "src/fix/acceptance.ts",
     "src/pentest/calibration-fixture.ts",
     "src/suite-scope.ts",
