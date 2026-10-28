@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified } from "./source-copy.js";
+import { raceOnListing } from "./directory-race-test-support.js";
 
 const hooks = vi.hoisted(() => ({
   beforeOpen: undefined as ((path: string, flags: string | number) => void) | undefined,
@@ -40,6 +41,7 @@ vi.mock("node:fs", async (importOriginal) => {
 const dirs: string[] = [];
 const temp = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-source-copy-"))); dirs.push(dir); return dir; };
 afterEach(() => {
+  vi.restoreAllMocks();
   hooks.beforeOpen = undefined; hooks.afterRead = undefined; hooks.coarseFileTimestamps = false;
   hooks.unchangedMetadata.clear();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -422,6 +424,21 @@ describe("verified source projections", () => {
       const after = lstatSync(join(dest, "a.ts"), { bigint: true });
       expect([after.size, after.mtimeNs, after.ctimeNs]).toEqual([before.size, before.mtimeNs, before.ctimeNs]);
     }
+  });
+
+  it("final revalidation reads no further than the admitted population when a directory is widened mid-validation (#1441)", () => {
+    const root = temp(), dest = temp();
+    mkdirSync(join(root, "a-dir"));
+    writeFileSync(join(root, "a-dir/member.ts"), "member");
+    const receipt = copyFilteredSourceTreeVerified(root, dest, () => true);
+    const directory = join(dest, "a-dir");
+    hooks.unchangedMetadata.set(directory, lstatSync(directory, { bigint: true }));
+    // Listing 1 admits one name; listing 2 is the final revalidation, which a racing writer widens by 2,000.
+    const race = raceOnListing(directory, 2, 2_000);
+    expect(() => assertVerifiedSourceProjection(receipt)).toThrow(/directory population changed during validation: a-dir/);
+    expect(race.injected()).toBe(true);
+    // One name plus end-of-stream, then the first name past it. Without the bound the revalidation pulls all 2,001.
+    expect(race.listings).toEqual([2, 2]);
   });
 
   it.each(["added", "renamed"])("rechecks directory child names after a %s entry with modeled unchanged metadata", (kind) => {

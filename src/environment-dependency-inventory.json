@@ -17188,6 +17188,19 @@
         },
         {
           "evidence": {
+            "anchor": "REASON@8",
+            "line": 8,
+            "path": "src/directory-race-test-support.ts"
+          },
+          "key": "src/directory-race-test-support.ts:8",
+          "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
+          "rowIds": [
+            "src/directory-race-test-support.ts#REASON@8:tool:empirical-falsifier",
+            "src/directory-race-test-support.ts#REASON@8:package-manager:empirical-falsifier"
+          ]
+        },
+        {
+          "evidence": {
             "anchor": "REASON@33",
             "line": 33,
             "path": "src/disclosure-venue.ts"
@@ -17263,26 +17276,26 @@
         },
         {
           "evidence": {
-            "anchor": "REASON@45",
-            "line": 45,
+            "anchor": "REASON@46",
+            "line": 46,
             "path": "src/fs-walk-guard.ts"
           },
-          "key": "src/fs-walk-guard.ts:45",
+          "key": "src/fs-walk-guard.ts:46",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "src/fs-walk-guard.ts#REASON@45:package-manager:empirical-falsifier"
+            "src/fs-walk-guard.ts#REASON@46:package-manager:empirical-falsifier"
           ]
         },
         {
           "evidence": {
-            "anchor": "REASON@52",
-            "line": 52,
+            "anchor": "REASON@53",
+            "line": 53,
             "path": "src/fs-walk-guard.ts"
           },
-          "key": "src/fs-walk-guard.ts:52",
+          "key": "src/fs-walk-guard.ts:53",
           "reason": "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run.",
           "rowIds": [
-            "src/fs-walk-guard.ts#REASON@52:package-manager:empirical-falsifier"
+            "src/fs-walk-guard.ts#REASON@53:package-manager:empirical-falsifier"
           ]
         },
         {
@@ -84749,7 +84762,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 114,
+        "line": 116,
         "path": "src/audit-readiness-bundles.test.ts"
       },
       "freshness": {
@@ -84786,7 +84799,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 124,
+        "line": 126,
         "path": "src/audit-readiness-bundles.test.ts"
       },
       "freshness": {
@@ -84823,7 +84836,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 57,
+        "line": 58,
         "path": "src/audit-readiness-bundles.test.ts"
       },
       "freshness": {
@@ -152227,6 +152240,266 @@
       "venue": "src/detectors/vitest-intent.ts"
     },
     {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; test -f src/directory-race-test-support.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"src/directory-race-test-support.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 741,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 133,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@8",
+        "line": 8,
+        "path": "src/directory-race-test-support.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 741,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-28",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/directory-race-test-support.ts#REASON@8:package-manager:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. src/directory-race-test-support.ts's exports have no production caller and are listed by the test-only-exports gate, because they are Vitest spies on `Dir.prototype.readSync` that exist only to let tests race a writer against a directory listing (#1441); their callers are *.test.ts files, which knip.production.json deliberately does not treat as production. Same shape as src/suite-scope.ts and src/vitest-event-loop-probe.ts.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/directory-race-test-support.ts"
+    },
+    {
+      "assertionVenue": {
+        "claim": "Declared falsifier, not executed by the offline census: test -f knip.production.json || exit 127; test -f src/directory-race-test-support.ts || exit 127; o=$(pnpm test-only-exports --list 2>&1); case \"$o\" in *\"test-only-exports gate (#1307)\"*) ;; *) exit 127;; esac; case \"$o\" in *\"src/directory-race-test-support.ts — every export unreachable\"*) exit 1;; *) exit 0;; esac",
+        "location": {
+          "anchor": "revalidateReasons",
+          "line": 741,
+          "path": "src/recorded-reasons.ts"
+        },
+        "scope": "environment-behavior"
+      },
+      "classification": "authoritative-record",
+      "consumer": {
+        "location": {
+          "anchor": "parseRecordedReasons",
+          "line": 133,
+          "path": "src/recorded-reasons.ts"
+        },
+        "reason": "The existing recorded-reason parser supplies the block fields; its usual directory/extension and execution-tier scope is not extended by this census.",
+        "resolution": "authoritative"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "empirical-falsifier",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "REASON@8",
+        "line": 8,
+        "path": "src/directory-race-test-support.ts"
+      },
+      "freshness": {
+        "enforcedBy": {
+          "anchor": "revalidateReasons",
+          "line": 741,
+          "path": "src/recorded-reasons.ts"
+        },
+        "expiresAt": null,
+        "observedAt": "2026-10-28",
+        "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
+      },
+      "id": "src/directory-race-test-support.ts#REASON@8:tool:empirical-falsifier",
+      "identitySource": null,
+      "links": [
+        "src/cli/validate-reasons.ts",
+        "#1909"
+      ],
+      "observedIdentity": null,
+      "owner": "src/recorded-reasons.ts reason policy",
+      "pinSource": null,
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. src/directory-race-test-support.ts's exports have no production caller and are listed by the test-only-exports gate, because they are Vitest spies on `Dir.prototype.readSync` that exist only to let tests race a writer against a directory listing (#1441); their callers are *.test.ts files, which knip.production.json deliberately does not treat as production. Same shape as src/suite-scope.ts and src/vitest-event-loop-probe.ts.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/directory-race-test-support.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 10,
+        "path": "src/directory-race-test-support.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/directory-race-test-support.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/directory-race-test-support.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 14,
+        "path": "src/directory-race-test-support.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/directory-race-test-support.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/directory-race-test-support.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "tool",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 8,
+        "path": "src/directory-race-test-support.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/directory-race-test-support.ts#content-hint:tool:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/directory-race-test-support.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/directory-race-test-support.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/directory-race-test-support.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/directory-race-test-support.ts"
+    },
+    {
       "assertionVenue": null,
       "classification": "vocabulary-candidate",
       "consumer": {
@@ -152818,7 +153091,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 66,
+        "line": 67,
         "path": "src/disposable-target.test.ts"
       },
       "freshness": {
@@ -152855,7 +153128,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 104,
+        "line": 105,
         "path": "src/disposable-target.test.ts"
       },
       "freshness": {
@@ -152966,7 +153239,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 490,
+        "line": 494,
         "path": "src/disposable-target.ts"
       },
       "freshness": {
@@ -153003,7 +153276,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 661,
+        "line": 665,
         "path": "src/disposable-target.ts"
       },
       "freshness": {
@@ -153077,7 +153350,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 251,
+        "line": 255,
         "path": "src/disposable-target.ts"
       },
       "freshness": {
@@ -163905,8 +164178,8 @@
       "dependencyClass": "package-manager",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@45",
-        "line": 45,
+        "anchor": "REASON@46",
+        "line": 46,
         "path": "src/fs-walk-guard.ts"
       },
       "freshness": {
@@ -163919,7 +164192,7 @@
         "observedAt": "2026-10-20",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "src/fs-walk-guard.ts#REASON@45:package-manager:empirical-falsifier",
+      "id": "src/fs-walk-guard.ts#REASON@46:package-manager:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -163961,8 +164234,8 @@
       "dependencyClass": "package-manager",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
-        "anchor": "REASON@52",
-        "line": 52,
+        "anchor": "REASON@53",
+        "line": 53,
         "path": "src/fs-walk-guard.ts"
       },
       "freshness": {
@@ -163972,10 +164245,10 @@
           "path": "src/recorded-reasons.ts"
         },
         "expiresAt": null,
-        "observedAt": "2026-10-20",
+        "observedAt": "2026-10-28",
         "requirement": "Revalidate the reason with its declared falsifier in its declared tier. This census records the command, never executes it."
       },
-      "id": "src/fs-walk-guard.ts#REASON@52:package-manager:empirical-falsifier",
+      "id": "src/fs-walk-guard.ts#REASON@53:package-manager:empirical-falsifier",
       "identitySource": null,
       "links": [
         "src/cli/validate-reasons.ts",
@@ -163984,7 +164257,7 @@
       "observedIdentity": null,
       "owner": "src/recorded-reasons.ts reason policy",
       "pinSource": null,
-      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. async realpath is not banned because every call sits at a readiness confinement boundary (disposable-target, audit-readiness-bundles, audit-readiness-authority, guard-mutation-shards) whose throw becomes a disclosed not-assessed refusal rather than a crash that discards a completed pass",
+      "reason": "Empirical reason with environment/tool identities not supplied by the reason format. async realpath is not banned because every call over a scanned target sits at a readiness confinement boundary (disposable-target, audit-readiness-bundles, audit-readiness-authority, and the container socket resolution in readiness-process-containment) whose throw becomes a disclosed not-assessed refusal rather than a crash that discards a completed pass; the one other population, guard-mutation-shards linkDependencies, resolves entries of Harvey's own node_modules/.bin and so is not a walk over a scanned target, and a dangling entry there is a broken Harvey install that surfaces as a raw ENOENT from the guard CLI",
       "resolution": "unresolved",
       "schemaOwner": null,
       "state": "wholly-unbound",
@@ -164006,7 +164279,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 21,
+        "line": 22,
         "path": "src/fs-walk-guard.ts"
       },
       "freshness": {
@@ -409589,19 +409862,19 @@
       "sha256": "b91fdf3fd08aba2e66ce531079f167c4618a3a5f6e932d943612f67f6e4a6dce"
     },
     {
-      "bytes": 25507,
+      "bytes": 29111,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "c1e1f97e852a16fd84dc975826cafc4ecbf1a486",
+      "gitOid": "12af538fa51c25623f2098a5e97d13f9187cd40a",
       "id": "src/audit-evidence-import.test.ts",
       "kind": "source",
-      "literalCount": 352,
-      "literalSha256": "dfe8d62a518eb7a537e482c68e4e04ddbc251d56faee4b51aae5a393edcb717e",
+      "literalCount": 398,
+      "literalSha256": "85bd87a8c9a2e0c897a626483bc49b717e3764434c958d456cac8c81c5a30c9e",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/audit-evidence-import.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e345a994e88796e34f09ece6391076f6ed015404401bd1c42e553a90fe7498e4"
+      "sha256": "674c1caa9bd67583ff049443286d83a47a208e30df5c81c3b1eb29b09a5ca8e0"
     },
     {
       "bytes": 15252,
@@ -409784,34 +410057,34 @@
       "sha256": "8673416693a1682af984cc9f7310bb56d9b98f0b9292d6daa6653e216692b398"
     },
     {
-      "bytes": 39674,
+      "bytes": 41040,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "960b4bfc3c5189721b1015576e8a916acc8d6728",
+      "gitOid": "0d5ca14bcd9e0a32fd3d1545b5697a2937d0d8a8",
       "id": "src/audit-readiness-bundles.test.ts",
       "kind": "source",
-      "literalCount": 490,
-      "literalSha256": "c212ff60def5b59c53088b4373c0cbde899f1a7b49b22ef855e03478384a9d01",
+      "literalCount": 500,
+      "literalSha256": "9e4763bb078fa995682f1273885464f7c6a722a7ecc3a6648e1f88f0869aadae",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/audit-readiness-bundles.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "8f7ddf21084819e3bd50aace2be43d4441acb02dad033ce0774fee01ad8fe45c"
+      "sha256": "d7641d63ca4715baec4f2858526c0656ebf47bd5ada97772bd19d941dcb5ddce"
     },
     {
-      "bytes": 48639,
+      "bytes": 48670,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "84b1a1395c9bfd804951cb9922c0603695c88cd0",
+      "gitOid": "ebb652d5fdfc56858a96bd3a6344f53848483779",
       "id": "src/audit-readiness-bundles.ts",
       "kind": "source",
       "literalCount": 463,
-      "literalSha256": "91841111ec95ce350dc3a3121dd4fa589fd6f4e542e5f8e81e657ee0c1431604",
+      "literalSha256": "32683cbf2d641ab3599c9bda8ed7a26829e0325e7f0ed3d570f490255462d2a9",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/audit-readiness-bundles.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "c200540b3191d46bfa618caba1b9c88c5d80c0f60592876bf533cee25f9ee93e"
+      "sha256": "42a8eaff50b7d1499d537df83363484c6fe737171bfe420ec4abf17ac516f68c"
     },
     {
       "bytes": 3449,
@@ -410069,19 +410342,19 @@
       "sha256": "6f0f524391b64e770627c8b9ae16a15aa4ae5fc92e4034e46f14fa489e0375f7"
     },
     {
-      "bytes": 41455,
+      "bytes": 43686,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "ac0419aa5927e77be2542bcb570dffd0bad85463",
+      "gitOid": "42352e3fcd6547c1df51069971a2193add205a01",
       "id": "src/audit-replay-delivery.test.ts",
       "kind": "source",
-      "literalCount": 546,
-      "literalSha256": "a36ffb149d254d110ffed1bd9df83ffc39797e91f66b253f9eea3778b6b66f0c",
+      "literalCount": 565,
+      "literalSha256": "ffa145d31b2f36002613d7e8837ebea81a8607bea764c53224ca924efe219b83",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/audit-replay-delivery.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "6cdcceed02554c56563898f5c151ec1602907a9db286b2ad82f0fdbb5f7a2a21"
+      "sha256": "ee47da3fe0abbef13ca6fe301979f2adbdad20f0a67ee837ce5e29a48ab706c8"
     },
     {
       "bytes": 12317,
@@ -410114,19 +410387,19 @@
       "sha256": "8537d773a5a2cc72c9a076504f5f71386ee1d79b7bea4eda79bf23ada1901c72"
     },
     {
-      "bytes": 52440,
+      "bytes": 54100,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "d7a8a1f18acd4eca4dae22a01da5df517c2cfbb4",
+      "gitOid": "98914a8f7f656d8753ae5b218f82e805bfb83a66",
       "id": "src/audit-replay.ts",
       "kind": "source",
-      "literalCount": 418,
-      "literalSha256": "02b4946384d4d036f06213d2c4826508a2d4b01e0a84ce809c5b85ea3103bf10",
+      "literalCount": 420,
+      "literalSha256": "38b2b3eb9311c3f6d60358ef849afca99c9a3d56bb28f305bfe7e000c371c3f2",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/audit-replay.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "455ec984cff168e2faf1e630ba5981dc5d21e03a0da5c7f5961da3bbb4def62a"
+      "sha256": "ee2396284ba15514cf99a8f82530ac489a75d05a82481e2791c40e0a59ca6e36"
     },
     {
       "bytes": 23740,
@@ -422729,6 +423002,21 @@
       "sha256": "cbd2eb90a524dd3a51decfaf4b975ccdd58e4816a6612895ce1c55560585b1b3"
     },
     {
+      "bytes": 3583,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "121d2ea956397b565d4afdefd8703e10d55d4657",
+      "id": "src/directory-race-test-support.ts",
+      "kind": "source",
+      "literalCount": 11,
+      "literalSha256": "a123fb971203e5ca1b243f6bb0c31f7dd9c12024a2e0ab12535ee5b6d0d5347c",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/directory-race-test-support.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "eff3932e7254570e9eaa4e211c7a5cf234795e10db761c64c44ec0f91449c283"
+    },
+    {
       "bytes": 12736,
       "disposition": "conservative-candidate",
       "format": "source",
@@ -422759,26 +423047,26 @@
       "sha256": "c1c544a61a8fbb01f8b2880f52fd9d2ce5267cdc9382cdc9c34aeae556c83f07"
     },
     {
-      "bytes": 48789,
+      "bytes": 53128,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "c82f011c3d9ab2f39151f8d77e07853355034a70",
+      "gitOid": "ada93ffb94497145d10560cede682d86b1789008",
       "id": "src/disposable-target.test.ts",
       "kind": "source",
-      "literalCount": 753,
-      "literalSha256": "29a5e0043ec3512ca080f87d59c5a1c90ebaface41c42d5c89d66a6d3b55d46f",
+      "literalCount": 805,
+      "literalSha256": "57f74ae7abd260a3252602d9046dc982bc6ab5334113ecdf9054d525b8807b02",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/disposable-target.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "a212040990968a6dc4923444bdda0976b35e88b4f2b16f0ff8e7add2a5b5ac15"
+      "sha256": "2c844e331c709d5ff728fb33c1e41fc55ec76133b595e7a16e9ad2c8edf7fbdb"
     },
     {
-      "bytes": 55111,
+      "bytes": 55422,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "934a84f3d1c32bdf1ff90d3c9eceb9e27a2b6b69",
+      "gitOid": "85d578085bbaa01f4b47558e1d598de45874496a",
       "id": "src/disposable-target.ts",
       "kind": "source",
       "literalCount": 598,
@@ -422786,7 +423074,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/disposable-target.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "fe379b6a1137e7e27cb41c00e57db0e2582fdd739e07347213ca914fa2068677"
+      "sha256": "b51d1974886f0a9ffa2e76c1ddb0e6bc02823ab9e33deb87d90a0a3f761a3f6a"
     },
     {
       "bytes": 27597,
@@ -424139,11 +424427,11 @@
       "sha256": "a94ab6d0ca73a52240b88c4207d178666e26acaf163f261b2fffda4853be0c9e"
     },
     {
-      "bytes": 10408,
+      "bytes": 11463,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "06441b06330e823561e6d97025c3f3bd3c708fd3",
+      "gitOid": "c5a1c58a241f769004bd4927ed3a0533884fa7d1",
       "id": "src/fs-walk-guard.ts",
       "kind": "source",
       "literalCount": 60,
@@ -424151,22 +424439,22 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/fs-walk-guard.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e886d3dca3176298148a769fb59826808b6ccbb2a8bca419a8daf96f8b21faef"
+      "sha256": "375667869e3a412ee672abf6bfe9bb6833977c68ab4554f9531b9bcc6ee86c46"
     },
     {
-      "bytes": 20183,
+      "bytes": 21938,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "950174a856349314e1e269a973defa08e407ceea",
+      "gitOid": "4d8e3bbffbe00d27f902d8ee1d540de44a4e1442",
       "id": "src/fs-walk.test.ts",
       "kind": "source",
-      "literalCount": 304,
-      "literalSha256": "888cbd4044d3a1e5e89dc23894f098885b855613562afe5bcfc0306e4bcb7280",
+      "literalCount": 318,
+      "literalSha256": "9c46deae238e2086fe49795641365a0c4db8b3f77867f74726f6a88d86cfd433",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/fs-walk.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "f33e68eaf3e997bbe9e3d5218975e8d089006aca70c4cb7e561a1b28ee4540f4"
+      "sha256": "3b94801daef0eee519d2c04488fa3ae7c7432f79c8a5473f466f08c7cb8bd53a"
     },
     {
       "bytes": 8587,
@@ -434208,7 +434496,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "665db71be3f9fcb54d384552343412afea2bbb55",
+      "gitOid": "45829edd49506be252300f2fe4f2bb39c6403010",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -434216,7 +434504,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "a22c4ee71291c9d460b1e2e447cba9bf92bd2798623cf4a95f1c72db3bf2fe1f"
+      "sha256": "76aa0a61d896283d8165b0cfa4a4c22d4b7996f6d4db49893b4299f0e454ba08"
     },
     {
       "bytes": 10289,
@@ -434354,19 +434642,19 @@
       "sha256": "d8dcef9ff29f0cf2ee7f2303339b1bf792d8ae36fcadc498bc010c6c4aa7d09f"
     },
     {
-      "bytes": 29498,
+      "bytes": 30553,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "418028302cfc7e2b4cfd56131d8638044c7b11d0",
+      "gitOid": "2b017ae552bb1649912adc940f8420e69da00980",
       "id": "src/source-copy.test.ts",
       "kind": "source",
-      "literalCount": 636,
-      "literalSha256": "95ccaadfe7ac8a3ae0334c54aef66a241e5648a701f13171badf2bb6c3181854",
+      "literalCount": 649,
+      "literalSha256": "4f757036e3ec10674bcc4aaf977c01d4f7443422f9178cf1b41f89e4e86779e1",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/source-copy.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "14ca941f9e73d1f8b0e635c2807a42ac8e5e647063a412a5fe3d6ff61d9f5939"
+      "sha256": "7a929999bb8f3fa4638861fbdb34cf5c55293d9c4bb36e7af6c4672f75a17d63"
     },
     {
       "bytes": 37272,
@@ -448724,11 +449012,11 @@
       "sha256": "c65882fe072b1c8fbe8bdee2dabcbd5995a0ecd8a5abeccbe13228f2eddcbbba"
     },
     {
-      "bytes": 635,
+      "bytes": 677,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "e51c7b3a4f52951dbb41584031c7713693ec0455",
+      "gitOid": "e808be23a1bc033df171bfdf7dd14d8f5bfec025",
       "id": "test-only-exports.baseline.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -448736,7 +449024,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "test-only-exports.baseline.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "269eba44e18ff6619c34a0a41ba9f08050303a07bca2cc415ce3a619e3fe2a0a"
+      "sha256": "35851a1dc01f9f7452b70158c5407f447810ad271bba98001712dad8b34879a4"
     },
     {
       "bytes": 21576,

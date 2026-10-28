@@ -6,10 +6,11 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, retainDisposableTarget, type DisposableTarget, verifyRunRoot } from "./disposable-target.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, directoryEntryLimit, retainDisposableTarget, type DisposableTarget, verifyRunRoot } from "./disposable-target.js";
 import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
 import { runGuardCommand } from "./guard-mutation-process.js";
+import { raceOnListing } from "./directory-race-test-support.js";
 
 const exec = promisify(execFile);
 // Keeps dangling links visible, unlike readNamesSafe: an "empty" scratch must really be empty.
@@ -784,5 +785,75 @@ process.stdout.write(JSON.stringify({attacked, admitted, reason}));
     await git(source, ["init", "-q"]);
     await git(source, ["config", key!, value!]);
     await expect(captureSourceSentinel(source)).rejects.toMatchObject({ code: "git-control-unsupported" });
+  });
+});
+
+// #1441: each production enumeration site needs a test that goes red when ITS bound is removed. Static
+// wide directories reach only the sites that run on a first listing; the revalidation and copy sites
+// run on a population that was already admitted, so they are reached with a writer that races the
+// observer (raceOnListing) and with the entries each listing pulled counted.
+describe("per-directory bound at each production boundary (#1441)", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const BOUND = 20;
+  const WIDE = 60;
+  const fill = async (dir: string, count: number): Promise<void> => {
+    await mkdir(dir, { recursive: true });
+    for (let i = 0; i < count; i++) await writeFile(join(dir, `f${i}`), "");
+  };
+  const bounded = async (source: string, scratch: string): Promise<DisposableTarget> => {
+    const result = await createDisposableTarget(source, { tempParent: scratch, limits: { maxDirectoryEntries: BOUND } });
+    if (result.status !== "ready") throw new Error(JSON.stringify(result));
+    return result.target;
+  };
+
+  it("verifyRunRoot refuses a directory wider than the target's bound and admits one that fits (3a)", async () => {
+    const { source, scratch } = await fixture();
+    const target = await bounded(source, scratch);
+    await fill(join(target.targetRoot, "fits"), BOUND);
+    expect(await verifyRunRoot(target, "fits")).toMatchObject({ status: "verified" });
+    await fill(join(target.targetRoot, "wide"), WIDE);
+    expect(await verifyRunRoot(target, "wide")).toMatchObject({ status: "not-assessed", reasonCode: "run-root-limit" });
+  });
+
+  it("the Git control directory is read under the configured bound, not the module constant (#1442)", async () => {
+    const { source } = await fixture();
+    await git(source, ["init", "-q"]);
+    await fill(join(source, ".git", "wide-control"), 1);
+    for (let i = 0; i < WIDE; i++) await writeFile(join(source, ".git", `junk${i}`), "");
+    await expect(captureSourceSentinel(source, { maxDirectoryEntries: BOUND })).rejects.toMatchObject({ code: "source-limit" });
+    expect((await captureSourceSentinel(source)).git).toMatchObject({ status: "present" });
+  });
+
+  it("exposes the bound a target was created with so enumerating callers can honour it (#1442)", async () => {
+    const { source, scratch } = await fixture();
+    expect(directoryEntryLimit(await bounded(source, scratch))).toBe(BOUND);
+    expect(directoryEntryLimit(await ready(source, scratch))).toBe(DIRECTORY_ENTRY_LIMIT);
+  });
+
+  it("held-entry revalidation stops reading one name past the admitted population (3c, assertEntries)", async () => {
+    const { source, scratch } = await fixture();
+    const target = await bounded(source, scratch);
+    const dir = join(target.targetRoot, "grows");
+    await fill(dir, BOUND);
+    // Listing 1 admits BOUND names; listing 2 is verifyRunRoot's final assertEntries, which a racing writer widens.
+    const race = raceOnListing(dir, 2, 5_000);
+    expect(await verifyRunRoot(target, "grows")).toMatchObject({ status: "not-assessed", reasonCode: "source-changed" });
+    expect(race.injected()).toBe(true);
+    // BOUND entries + end-of-stream, then BOUND + 1 entries: the bound lands on the first name past the population.
+    // Without it the revalidation pulls all 5,000 raced names before it notices.
+    expect(race.listings).toEqual([BOUND + 1, BOUND + 1]);
+  });
+
+  it.each([["a nested directory", "nested"], ["the source root", ""]])("the copy refuses a population that grew past the bound after sentinel admission: %s (3d)", async (_name, sub) => {
+    const { source, scratch } = await fixture();
+    await fill(join(source, "nested"), 3);
+    const dir = sub ? join(source, sub) : source;
+    // Listings of `dir` before the copy's own: the sentinel's enumeration, its per-entry
+    // revalidation, and the whole-operation revalidation. The copy's is the next one.
+    const race = raceOnListing(dir, 4, 5_000);
+    const result = await createDisposableTarget(source, { tempParent: scratch, limits: { maxDirectoryEntries: BOUND } });
+    expect(race.injected()).toBe(true);
+    expect(result).toMatchObject({ status: "not-assessed", reasonCode: "copy-limit" });
+    expect(race.listings[3]).toBe(BOUND + 1);
   });
 });

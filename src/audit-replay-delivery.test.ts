@@ -525,6 +525,28 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
 
   it("rechecks exact ownership, source pins and paired bytes after an internally rehashed import", () => {
     const defects = ["null", "unknown", "version", "availability", "source", "carrier", "pair", "owner", "duplicate-owner", ...Object.keys(state.source.expected)] as const;
+    // MEASURED 2026-10-28 by running readAuditReplayBundle over each defect on main (5d71a508c); each line names the
+    // production check that refuses it. A defect added to the list without a line here fails as `undefined`.
+    const expectedRefusal: Record<string, string> = {
+      null: "Malformed retained bundle object",
+      unknown: "Malformed retained bundle fields",
+      version: "Unsupported retained built-bundle member",
+      availability: "Malformed retained bundle fields",
+      source: "Malformed retained bundle fields",
+      carrier: "Malformed retained bundle fields",
+      pair: "Invalid built-bundle document: available source requires available readiness.",
+      owner: "Retained built-bundle ownership differs from its original M1 reports",
+      "duplicate-owner": "Retained built-bundle ownership differs from its original M1 reports",
+      companionSha256: "Invalid built-bundle evidence: companion byte binding.",
+      descriptorSha256: "Invalid built-bundle document: readiness descriptorSha256 cross-join.",
+      executionSha256: "Invalid built-bundle document: readiness executionSha256 cross-join.",
+      originalPlanSha256: "Invalid built-bundle document: readiness originalPlanSha256 cross-join.",
+      sourceContentSha256: "Invalid built-bundle document: readiness sourceContentSha256 cross-join.",
+      sourceGitHead: "Invalid built-bundle document: readiness Git cross-join.",
+      mechanicalContextSha256: "Invalid built-bundle evidence: companion source/plan binding.",
+      selectionSha256: "Invalid built-bundle evidence: selection digest/population binding.",
+      requestedWorkspaceIds: "Invalid built-bundle evidence: selection digest/population binding.",
+    };
     // The written bundle is identical for every defect; write it once and corrupt a byte-for-byte copy,
     // so each case pays one rewrite and one read instead of a full fixture build and write (#1561).
     const pristine = retention(state); pristine.write();
@@ -546,7 +568,13 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
         else if (defect === "duplicate-owner") owner.ownerReceiptIds.push(owner.ownerReceiptIds[0]!);
         else (source.expected as Record<string, unknown>)[defect] = defect === "sourceGitHead" ? "f".repeat(40) : defect === "requestedWorkspaceIds" ? ["workspace:forged"] : "f".repeat(64);
       });
-      expect(() => readAuditReplayBundle(f.bundle, f.target), defect).toThrow();
+      // Name the check that refused, not just that something did: another layer still throws when one
+      // check is removed, and a crash (TypeError) from a skipped check must not count as a refusal (#1563).
+      let refusal: unknown;
+      try { readAuditReplayBundle(f.bundle, f.target); } catch (error) { refusal = error; }
+      expect(refusal, `${defect} was not refused`).toBeInstanceOf(Error);
+      expect(refusal, `${defect} crashed instead of being refused`).not.toBeInstanceOf(TypeError);
+      expect((refusal as Error).message, defect).toBe(expectedRefusal[defect]);
     }
   });
 

@@ -299,3 +299,46 @@ it("still refuses ambiguous simultaneous and cyclic receipts in the shared selec
   expect(() => writeAuditReplayBundle(join(f.root, "cyclic"), { binding: f.binding, scopes: [f.scope], passes: cycle })).toThrow(/Cyclic evidence supersession/);
   expect(existsSync(join(f.root, "ambiguous")) || existsSync(join(f.root, "cyclic"))).toBe(false);
 });
+
+function plainBundleInputs() {
+  const root = mkdtempSync(join(tmpdir(), "harvey-refusal-test-")); roots.push(root);
+  const target = join(root, "source"); mkdirSync(target);
+  writeFileSync(join(target, "source.ts"), "export const a = 1;");
+  const raw = join(root, "producer.json"); writeFileSync(raw, "original output");
+  const binding = createAuditReplayBinding(target, {});
+  const scope: AuditEvidenceScope = { module: "M3", workspace: ".", tier: "source", surface: "ranked-files", wholeModule: false };
+  const pass: AuditEvidenceInput = { scope, generatedAt: new Date().toISOString(), producer: { name: "original", version: "1" }, rawArtifacts: [raw], result: { kind: "examined", unitsExamined: 4, scope: "ranked files", detail: "Original command", findings: [] } };
+  return { root, raw, binding, scope, pass, out: join(root, "out") };
+}
+
+// One row per refusal class in writeAuditReplayBundle. Each refuses with a distinct message and none may
+// leave the output path behind: a half-written directory looks like a bundle (#1438).
+it.each<[string, (f: ReturnType<typeof plainBundleInputs>) => { scopes?: AuditEvidenceScope[]; passes: AuditEvidenceInput[]; sbomPath?: string }, RegExp]>([
+  ["a stale pass", (f) => ({ passes: [{ ...f.pass, generatedAt: "2001-01-01T00:00:00Z" }] }), /Stale or invalid evidence timestamp/],
+  ["a scope outside the plan", (f) => ({ scopes: [{ ...f.scope, workspace: "other" }], passes: [f.pass] }), /Pass scope is not in the bound evidence plan/],
+  ["a pass with no producer version", (f) => ({ passes: [{ ...f.pass, producer: { name: "original", version: "" } }] }), /Pass needs a producer version/],
+  ["a pass with no raw artifacts", (f) => ({ passes: [{ ...f.pass, rawArtifacts: [] }] }), /raw owning-run artifacts/],
+  ["a tampered raw artifact", (f) => ({ passes: [{ ...f.pass, rawArtifacts: [{ path: f.raw, sha256: "0".repeat(64) }] }] }), /Tampered retained raw artifact/],
+  ["a relative raw source identity", (f) => ({ passes: [{ ...f.pass, rawArtifacts: [{ path: f.raw, sha256: createHash("sha256").update(readFileSync(f.raw)).digest("hex"), sourcePath: "relative.json" }] }] }), /absolute original identity/],
+  ["an unreadable SBOM after every pass validated", (f) => ({ passes: [f.pass], sbomPath: join(f.root, "missing-sbom.json") }), /ENOENT/],
+])("refuses %s before writing any bundle file (#1438)", (_name, build, message) => {
+  const f = plainBundleInputs();
+  const { scopes, ...rest } = build(f);
+  expect(() => writeAuditReplayBundle(f.out, { binding: f.binding, scopes: scopes ?? [f.scope], ...rest })).toThrow(message);
+  expect(existsSync(f.out)).toBe(false);
+});
+
+it("refuses an invalid readiness member before writing any bundle file (#1438)", () => {
+  const f = plainBundleInputs();
+  expect(() => writeAuditReplayBundle(f.out, { binding: f.binding, scopes: [f.scope], passes: [f.pass], readiness: { carrierJson: "{not json" } })).toThrow();
+  expect(existsSync(f.out)).toBe(false);
+});
+
+it("refuses a later invalid pass without leaving the earlier valid pass's raw files behind (#1438)", () => {
+  const f = plainBundleInputs();
+  const otherScope = { ...f.scope, workspace: "other" };
+  const bad = { ...f.pass, scope: otherScope, producer: { name: "second", version: "" } };
+  expect(() => writeAuditReplayBundle(f.out, { binding: f.binding, scopes: [f.scope, otherScope], passes: [f.pass, bad] })).toThrow(/Pass needs a producer version/);
+  expect(existsSync(f.out)).toBe(false);
+  expect(writeAuditReplayBundle(f.out, { binding: f.binding, scopes: [f.scope], passes: [f.pass] })).toBe(join(f.out, "audit-replay.json"));
+});

@@ -193,21 +193,39 @@ describe("realpath boundary refuses a committed dangling symlink rather than cra
 
 describe("readNamesBounded — the per-directory enumeration bound (#1375)", () => {
   afterEach(() => vi.restoreAllMocks());
-  // 5,000 names is 50x the limit used here; it is the measured fixture for "wider than the bound".
-  const WIDTH = 5_000;
+  // Directory CREATION is the cost, not enumeration or the bound: MEASURED 2026-10-28 (darwin, idle host)
+  // 5,000 empty files took 249 ms to create, 2 ms to enumerate, 159 ms to remove; 100,000 took 7,092 /
+  // 126 / 5,831 ms. Every create is a synchronous syscall, so under host load (GitLab #1531: one
+  // window blocked 1,149 s) the population size is the multiplier. The bound is injected (LIMIT), so
+  // WIDTH only has to exceed it: 3x is enough to separate "stopped at limit+1" from "read everything"
+  // and the directory is built once and shared, since every consumer only reads it.
   const LIMIT = 100;
+  const WIDTH = LIMIT * 3;
+  let shared: string | undefined;
   const wide = (): string => {
+    if (shared) return shared;
     const dir = mkdtempSync(join(tmpdir(), "harvey-wide-"));
     dirs.push(dir);
     for (let i = 0; i < WIDTH; i++) writeFileSync(join(dir, `f${i}`), "");
+    shared = dir;
     return dir;
   };
+
+  it("builds the wide fixture once and keeps it near the injected bound (#1531)", () => {
+    const first = wide();
+    expect(wide()).toBe(first);
+    const reads = vi.spyOn(Dir.prototype, "readSync");
+    expect(readNamesBounded(first, WIDTH + 1, () => new Error("too wide"))).toHaveLength(WIDTH);
+    // WIDTH names plus the end-of-stream read. A fixture grown back to 5,000 files fails here.
+    expect(reads).toHaveBeenCalledTimes(WIDTH + 1);
+    expect(WIDTH).toBeLessThanOrEqual(LIMIT * 5);
+  });
 
   it("stops reading at limit+1 names: the bound lands before the listing exists", () => {
     const dir = wide();
     const reads = vi.spyOn(Dir.prototype, "readSync");
     expect(() => readNamesBounded(dir, LIMIT, () => new Error("too wide"))).toThrow("too wide");
-    // Exactly limit+1 entries pulled. Removing the bound reads all 5,000 (+1 end-of-stream); a
+    // Exactly limit+1 entries pulled. Removing the bound reads all WIDTH (+1 end-of-stream); a
     // materialise-then-check rewrite (readdirSync, then .length) pulls zero through Dir — both fail.
     expect(reads).toHaveBeenCalledTimes(LIMIT + 1);
   });
@@ -228,7 +246,7 @@ describe("readNamesBounded — the per-directory enumeration bound (#1375)", () 
     );
   });
 
-  it("refuses a wide directory at every readiness boundary, with that boundary's reason", async () => {
+  it("refuses a wide directory at the source-sentinel and source-copy plan boundaries, with each boundary's reason (the other sites: see src/disposable-target.test.ts #1441)", async () => {
     const dir = wide();
     await expect(captureSourceSentinel(dir, { maxDirectoryEntries: LIMIT })).rejects.toMatchObject({ code: "source-limit" });
     const scratch = mkdtempSync(join(tmpdir(), "harvey-wide-dest-"));
@@ -287,9 +305,12 @@ describe("the gate (#1451)", () => {
       { path: "src/d.ts", text: "import { stat } from \"node:fs/promises\";\nif ((await stat(p)).isDirectory()) walk(p);\n" },
       { path: "src/e.ts", text: "import * as fsp from \"node:fs/promises\";\nawait fsp.stat(p); await fsp.readdir(d);\n" },
       { path: "src/f.ts", text: "import { readdir as list } from \"node:fs/promises\";\nawait list(d);\n" },
+      // The callback form of the link-following stat, on a default and on a namespace import of node:fs (#1442).
+      { path: "src/g.ts", text: "import fs from \"node:fs\";\nfs.stat(p, (err, info) => walk(info));\n" },
+      { path: "src/h.ts", text: "import * as nfs from \"node:fs\";\nnfs.stat(p, cb);\n" },
     ];
     expect(findBannedStatSites(planted).map((h) => `${h.file}:${h.line}`)).toEqual([
-      "src/a.ts:2", "src/b.ts:2", "src/b.ts:2", "src/c.ts:2", "src/c.ts:2", "src/d.ts:2", "src/e.ts:2", "src/e.ts:2", "src/f.ts:2",
+      "src/a.ts:2", "src/b.ts:2", "src/b.ts:2", "src/c.ts:2", "src/c.ts:2", "src/d.ts:2", "src/e.ts:2", "src/e.ts:2", "src/f.ts:2", "src/g.ts:2", "src/h.ts:2",
     ]);
   });
 
@@ -298,6 +319,8 @@ describe("the gate (#1451)", () => {
       { path: "src/scan/a.ts", text: "if (lstatSync(p).isSymbolicLink()) skip(p);\n" },
       { path: "src/scan/b.ts", text: "// a bare statSync(p).isDirectory() throws on a dangling link\nconst s = \"statSync(x)\";\n" },
       { path: "src/scan/c.ts", text: "const handle = await open(p, O_NOFOLLOW); const info = await handle.stat();\n" },
+      // A stat on something that is not the fs module, even when fs is imported in the same file.
+      { path: "src/scan/d.ts", text: "import fs from \"node:fs\";\nconst info = await handle.stat(); cache.stat(p); fs.lstat(p, cb);\n" },
       { path: GUARD_MODULE, text: "export const s = statSync(p, { throwIfNoEntry: false });\nopendirSync(d);\n" },
     ];
     expect(findBannedStatSites(benign)).toEqual([]);

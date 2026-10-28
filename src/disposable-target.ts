@@ -87,6 +87,10 @@ const sourceObservations = new WeakMap<SourceSentinelV1, SourceObservation>();
 class BoundaryError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
+/** The per-directory bound this target was created with, for callers that enumerate inside it. */
+export function directoryEntryLimit(target: DisposableTarget): number {
+  return targets.get(target)?.limits.maxDirectoryEntries ?? DIRECTORY_ENTRY_LIMIT;
+}
 const wideDirectory = (code: string) => (): BoundaryError =>
   new BoundaryError(code, "A directory holds more entries than the per-directory enumeration bound; reading stopped at the bound instead of listing the rest.");
 // Revalidation reads no further than the admitted child count: one name more is already a change.
@@ -370,7 +374,7 @@ function configText(settings: readonly GitSetting[]): Buffer {
 }
 
 /** Every Git child reads a private control view. Original config is never its repository config. */
-async function gitSentinel(sourceRoot: string): Promise<{ git: SourceSentinelV1["git"]; assertStable: () => void }> {
+async function gitSentinel(sourceRoot: string, maxDirectoryEntries: number): Promise<{ git: SourceSentinelV1["git"]; assertStable: () => void }> {
   const observations: EntryObservation[] = [];
   const chains: DirectoryChain[] = [];
   const absent = new Set<string>();
@@ -603,7 +607,7 @@ async function gitSentinel(sourceRoot: string): Promise<{ git: SourceSentinelV1[
     if (!headText.startsWith("ref: ") && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headText)) throw new BoundaryError("git-control-unsupported", "Git HEAD is not a supported object identity.");
     const index = await readControl(join(gitDir, "index"), GIT_CONTROL_MAX_BYTES, true);
     if (index) await putFile(owner, join(owner.root, "index"), index, observations.find((entry) => entry.path === join(gitDir, "index"))!.info.mtimeNs);
-    const sharedIndexes = (): string[] => readNamesBounded(gitDir, DIRECTORY_ENTRY_LIMIT, wideDirectory("source-limit")).filter((name) => /^sharedindex\.(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(name)).sort();
+    const sharedIndexes = (): string[] => readNamesBounded(gitDir, maxDirectoryEntries, wideDirectory("source-limit")).filter((name) => /^sharedindex\.(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(name)).sort();
     const shared = sharedIndexes();
     extraChecks.push(() => { if (JSON.stringify(sharedIndexes()) !== JSON.stringify(shared)) throw new BoundaryError("source-changed", "Git shared-index dependencies changed during observation."); });
     for (const name of shared) {
@@ -678,7 +682,7 @@ export async function captureSourceSentinel(source: string, requestedLimits: Dis
     assertChain(chain);
   };
   await visit(sourceRoot, ".", 0);
-  const gitObservation = await gitSentinel(sourceRoot);
+  const gitObservation = await gitSentinel(sourceRoot, limits.maxDirectoryEntries);
   const git = Object.freeze(gitObservation.git);
   // No await follows this whole-operation check: earlier entries and ancestors remain
   // admitted through later reads, Git observation, and private-control cleanup.
