@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { assertCorpusCachePreflight } from "./corpus-cache-preflight.js";
+import { signalOwnedInvocation, terminateAndReap } from "./cli/corpus-preflight-teardown-test-support.js";
 import { assertPreparedTargetUnchanged, prepareCurrentMechanicalTarget, semgrepPackReceipt } from "./corpus-mechanical-readiness.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { mechanicalPhasePayloadDigest } from "./scan/mechanical-phase-cache.js";
@@ -14,6 +15,22 @@ import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
 
 const root = process.cwd();
 const fixtures = join(root, "src", "__fixtures__", "corpus-cache-preflight");
+// GitLab #1533: a budget for the three seed hooks only, deliberately not a change to the suite-wide
+// 30 s hookTimeout (src/vitest-timeout-budget.test.ts holds that to one measured number).
+// MEASURED 2026-10-28 (darwin arm64, 10 cores; each figure is in ~/.cache/claude-raw-logs/Harvey/
+// 2026-10-28-sweep-1323-baseline.log, except the CPU row, which is in ...-cpu.log):
+//   hook wall time   main seed 27.5 s at load ~6 (the run then passed its hooks); snapshot seed 11.0 s;
+//                    no-install seed 21.5 s
+//   CPU              18.2 s user + 5.6 s sys had been spent when the main seed was cut off at the
+//                    30 s timeout at load ~32, so the seed needs at least that much CPU
+// The seed runs the shipping corpus CLI over both targets with real scanner children; cutting that work
+// would drop targets or scanners from the 45-comparison contract. THE REAL LIMIT: 50 s only rescues a
+// run whose seed lands between 30 s and 50 s. It gives no headroom under heavy contention: an acceptance
+// verifier measured 168 s for the seed at load 35-41, far past any budget under the 60 s worker RPC-ack
+// window (#1120). Ordinary load stays inside it; load several times the core count does not, and GitLab
+// #1533 stays open for that case. The budget stays under 60 s so an overrun is a hook failure, not a
+// wedged worker.
+const HOOK_BUDGET_MS = 50_000;
 const directories: string[] = [];
 const activeInvocations = new Set<TrackedInvocation>();
 
@@ -55,58 +72,8 @@ function targetScans(invocations: ExternalInvocation[]): ExternalInvocation[] {
   return invocations.filter((invocation) => !isRegistryValidation(invocation));
 }
 
-function signalOwnedInvocation(invocation: TrackedInvocation, signal: NodeJS.Signals): boolean {
-  const pid = invocation.child.pid;
-  if (pid === undefined) return false;
-  try {
-    // `detached` below makes this pid the group leader. Never signal a bare PID on POSIX: the
-    // corpus CLI can have scanner grandchildren that must leave before its fixture is removed.
-    if (process.platform === "win32") return invocation.child.kill(signal);
-    process.kill(-pid, signal);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
-  }
-}
-
-function ownedInvocationGroupExists(invocation: TrackedInvocation): boolean {
-  const pid = invocation.child.pid;
-  if (pid === undefined || process.platform === "win32") return false;
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-    throw error;
-  }
-}
-
-async function terminateAndReap(invocation: TrackedInvocation): Promise<void> {
-  if (invocation.cleanup !== undefined) return invocation.cleanup;
-  invocation.cleanup = (async () => {
-    if (!invocation.finished) {
-      signalOwnedInvocation(invocation, "SIGTERM");
-      await Promise.race([invocation.result.then(() => undefined), wait(250)]);
-      if (!invocation.finished) signalOwnedInvocation(invocation, "SIGKILL");
-      await invocation.result;
-    }
-    // A successfully closed CLI should not have any process left in its own group either.
-    // This remains scoped to its detached group and is a no-op after ordinary completion.
-    if (ownedInvocationGroupExists(invocation)) {
-      signalOwnedInvocation(invocation, "SIGKILL");
-      const deadline = Date.now() + 500;
-      while (ownedInvocationGroupExists(invocation)) {
-        if (Date.now() >= deadline) throw new Error(`corpus cache preflight left owned process group ${invocation.child.pid} alive`);
-        await wait(10);
-      }
-    }
-  })();
-  return invocation.cleanup;
-}
-
 async function reapActiveInvocations(): Promise<void> {
-  await Promise.all([...activeInvocations].map(terminateAndReap));
+  await Promise.all([...activeInvocations].map((invocation) => terminateAndReap(invocation)));
 }
 
 function reportInterruptedInvocations(): void {
@@ -205,7 +172,8 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       }
       outputBytes += chunk.length;
       if (outputBytes > 8 * 1024 * 1024) {
-        signalOwnedInvocation(invocation, "SIGKILL");
+        // Fire and forget: a refusal here resurfaces from terminateAndReap, which signals again.
+        void signalOwnedInvocation(invocation, "SIGKILL").catch(() => undefined);
         finish(null, "\npreflight CLI output exceeded 8 MiB\n");
         return;
       }
@@ -322,7 +290,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(targetScans(seeded.children).some((child) => child.binary === "semgrep")).toBe(true);
     expect(seeded.output).toContain("CACHE MISS semgrep family");
     expect(seeded.output).toContain("CACHE MISS quality-scan");
-  });
+  }, HOOK_BUDGET_MS);
 
   afterEach(async ({ task }) => {
     if (task.result?.state === "fail") reportInterruptedInvocations();
@@ -411,7 +379,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       snapshotSeed = temporary("harvey-preflight-snapshot-cache-");
       const seeded = await invoke(snapshotSeed, flags, snapshot);
       expect(seeded.status, seeded.output).toBe(0);
-    });
+    }, HOOK_BUDGET_MS);
 
     it("compares the additional reproducible phase consumers in snapshot mode", async () => {
       const result = await invoke(copyCache(snapshotSeed), [...flags, "--force-cold-cache"], snapshot);
@@ -551,7 +519,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       sourceSeed = temporary("harvey-preflight-without-install-");
       const seeded = await invoke(sourceSeed, [], {}, false);
       expect(seeded.status, seeded.output).toBe(0);
-    });
+    }, HOOK_BUDGET_MS);
 
     it("plans eligible source scanners across the population without installing dependencies", async () => {
       const verified = await invoke(copyCache(sourceSeed), ["--force-cold-cache"], {}, false);
