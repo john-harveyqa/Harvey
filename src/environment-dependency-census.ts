@@ -1,20 +1,19 @@
 import { applyCensusAdapters } from "./environment-dependency-census-adapters.js";
 import { CENSUS_SELF_PATHS, discoverCensusVenue, type CensusSnapshot } from "./environment-dependency-census-discovery.js";
-import { censusDigest, censusJson, censusPopulation, ENVIRONMENT_CLASSES, validateEnvironmentInventory, type EnvironmentInventory } from "./environment-dependency-census-schema.js";
+import { censusJson, censusPopulation, ENVIRONMENT_CLASSES, validateEnvironmentInventory, type EnvironmentInventory } from "./environment-dependency-census-schema.js";
 
 export function buildEnvironmentInventory(snapshot: CensusSnapshot): EnvironmentInventory {
   const venues = snapshot.files.map(discoverCensusVenue);
   const { rows, reconciliations } = applyCensusAdapters(snapshot, venues);
   const inventory: EnvironmentInventory = {
-    schemaVersion: 1,
-    source: { commit: snapshot.commit, tree: snapshot.tree, commitPayload: snapshot.commitPayload, excludedObjects: snapshot.excludedObjects, mode: snapshot.mode, populationSha256: censusDigest(censusJson(venues.map(({ path, sha256, bytes }) => ({ path, sha256, bytes })))) },
+    schemaVersion: 2,
     analyzer: { version: 1, classes: [...ENVIRONMENT_CLASSES], scope: "all-git-blobs" },
-    venues, rows, reconciliations, population: censusPopulation(venues, rows),
+    venues, rows, reconciliations,
     exclusions: CENSUS_SELF_PATHS.map((path) => ({ path, owner: "#1906 generated census outputs", reason: "Derived census output excluded to prevent a recursive content digest. Implementation, CLI, tests and unknown future census files are ordinary measured inputs. The inventory schema and semantic comparison validate this output separately." })),
     limitations: [
       "This is an offline immutable-source inventory, not a new audit, tool run, live falsifier, current freshness verdict or behavioral equivalence certification. A static assertion venue records code availability, not execution.",
       "Every committed blob is counted by path, original byte digest and content-format disposition. File receipts are a discovery denominator, not a count of known evidence consumers. Every file, including adapted files, retains an unresolved-content row.",
-      "Retained commit payload and per-path Git object identities reconstruct the immutable commit/tree, including excluded circular outputs. This proof survives a squash/shallow checkout and rejects relabelled source SHAs; it does not prove an environment assertion executed.",
+      "Per-path byte digests and Git object identities identify each file's content. No commit, tree or whole-population total is retained: that state changes on every commit and would make every concurrent merge conflict (GitLab #1570). The CLI prints the revision a run read; the current-tree check compares per-file receipts and rows, not a revision. Neither proves an environment assertion executed.",
       "Content hints are conservative candidates. Unlabelled numbers/strings, arbitrary computation, indirect consumers, reflection, generated-at-runtime inputs and external state cannot be exhaustively classified statically. Regeneration preserves these residuals rather than accepting them.",
       "Known fixture, reason, target/module, advisory, baseline and family adapters add positively identified records with separate schema and environment owners. An identity pin, artifact-integrity check and environment-behavior assertion are different facts.",
       "Registry membership is interpreted from finite source data construction after every committed relative value-import module is admitted, including unused bindings. Unknown effects fail generation. The inertness pass reads JSON only from retained snapshot bytes; opaque location/package values cannot determine membership or control admission. Native/package initialization and exact standalone-entry-point branches remain explicit unresolved dependency rows, not a runtime import certification.",
@@ -31,7 +30,6 @@ export function buildEnvironmentInventory(snapshot: CensusSnapshot): Environment
 export function compareEnvironmentInventory(current: EnvironmentInventory, recorded: unknown): { ok: boolean; problems: string[] } {
   validateEnvironmentInventory(current);
   validateEnvironmentInventory(recorded);
-  if (recorded.source.mode !== "committed") throw new Error("environment census: the retained inventory must come from an immutable committed revision");
   const problems: string[] = [];
   const before = new Map(recorded.venues.map((v) => [v.id, v]));
   const after = new Map(current.venues.map((v) => [v.id, v]));
@@ -54,10 +52,10 @@ export function compareEnvironmentInventory(current: EnvironmentInventory, recor
   return { ok: problems.length === 0, problems };
 }
 
-export function summarizeEnvironmentInventory(inventory: EnvironmentInventory): string {
-  const p = inventory.population;
+export function summarizeEnvironmentInventory(inventory: EnvironmentInventory, snapshot: Pick<CensusSnapshot, "commit" | "mode">): string {
+  const p = censusPopulation(inventory.venues, inventory.rows);
   return [
-    `Environment dependency census: ${inventory.source.commit} (${inventory.source.mode})`,
+    `Environment dependency census: ${snapshot.commit} (${snapshot.mode})`,
     `Discovery receipts: ${p.venues} blobs; ${p.authoritativeVenues} with authoritative adapters, ${p.candidateVenues} conservative candidates, ${p.opaqueVenues} opaque unresolved.`,
     `Rows are separate populations: ${p.residualRows} residual-content rows, ${p.vocabularyCandidates} vocabulary candidates, ${p.authoritativeRecords} authoritative records.`,
     `Authoritative records: ${p.authoritativeObservedIdentities} observed identities, ${p.authoritativeDeclaredIdentities} declared identities; ${p.authoritativeUnresolved} unresolved, ${p.authoritativeDynamic} dynamic. Every blob retains a residual unresolved-content row.`,
