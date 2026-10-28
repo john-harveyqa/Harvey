@@ -160,6 +160,25 @@ describe("the light suite has one measured timeout, not a literal per incident (
     expect(Number((declared ?? "0").replaceAll("_", ""))).toBeLessThan(60_000);
   });
 
+  // GitLab #1533: the one heavy file whose seed hooks carry a deliberate, measured budget. Heavy files
+  // are outside the ratchet above, so this pins the shape: every seed hook names the budget constant,
+  // and the constant stays above the 30s default (else it is pointless) and under the 60s RPC ack.
+  it("the corpus-cache-preflight seed hooks all carry the bounded #1533 budget", () => {
+    const source = readFileSync(join(REPO_ROOT, "src/corpus-cache-preflight.test.ts"), "utf8");
+    const file = ts.createSourceFile("preflight.test.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const hooks: Array<string | undefined> = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "beforeAll") hooks.push(node.arguments[1]?.getText(file));
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    expect(hooks.length, "the preflight file no longer has its three seed hooks - update this guard with it").toBe(3);
+    expect(hooks.filter((budget) => budget !== "HOOK_BUDGET_MS"), "a seed hook lost its explicit budget and is back on the 30s default").toEqual([]);
+    const budget = Number(/const HOOK_BUDGET_MS = ([\d_]+);/.exec(source)?.[1]?.replaceAll("_", ""));
+    expect(budget).toBeGreaterThan(30_000);
+    expect(budget).toBeLessThan(60_000);
+  });
+
   it("NEGATIVE CONTROL: the AST detector covers positional and object timeout literals without matching unrelated options", () => {
     expect(timeoutLiteralsIn("import { it } from 'vitest';\nit('x', async () => {\n  await go();\n}, 30_000);\n")).toEqual(["30_000"]);
     expect(timeoutLiteralsIn("import { test as spec } from 'vitest';\nspec('x', { timeout: 30_000 }, async () => {\n  await go();\n});\n")).toEqual(["30_000"]);

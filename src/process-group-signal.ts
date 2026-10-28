@@ -13,8 +13,8 @@
 // still EPERM after `settleMs` is thrown unchanged: a genuine permission denial stays a failure.
 // `kill` is injectable so that policy is tested on every platform, not only where the kernel shows it.
 export async function signalOwnedGroup(
-  pid: number, signal: NodeJS.Signals, settleMs = 1_000,
-  kill: (target: number, signal: NodeJS.Signals) => void = (target, sent) => { process.kill(target, sent); },
+  pid: number, signal: NodeJS.Signals | 0, settleMs = 1_000,
+  kill: (target: number, signal: NodeJS.Signals | 0) => void = (target, sent) => { process.kill(target, sent); },
 ): Promise<"signalled" | "gone"> {
   if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`refusing to signal process group ${pid}`);
   const deadline = performance.now() + settleMs;
