@@ -337,6 +337,15 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(r.coverage).toBe("postgrest-only");
     expect(r.limitations.join(" ")).toMatch(/app failed to run/);
     expect(r.artifactPath).not.toBeNull();
+    // GitLab #1461 — the reason reaches the delivered findings, not only the console limitation.
+    const row = r.findings.find((f) => f.id === "M2-APP-ROUTE-COVERAGE");
+    expect(row?.evidence).toMatch(/^NOT ASSESSED: the app-route and inter-service seam replays/);
+    expect(row?.evidence).toContain("the app failed to run (build error)");
+  });
+
+  it("emits no app-route not-run row when the app booted (GitLab #1461)", () => {
+    const booted = run({});
+    expect(booted.findings.map((f) => f.id)).not.toContain("M2-APP-ROUTE-COVERAGE");
   });
 
   it("a failed pen-test writes no artifact — no evidence, no ran", () => {

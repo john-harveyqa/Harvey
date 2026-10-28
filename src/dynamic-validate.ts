@@ -324,6 +324,27 @@ export interface PrunedDep {
   reason: string;
 }
 
+// GitLab #1461 — the app-route and seam replays need a running app. When it did not run, the reason
+// (a failed build, an occupied port, no server surface) used to reach only the stand-up's console
+// `limitation:` lines, and the deliverable carried no app-route row at all: MEASURED 2026-10-27 on a
+// live stand-up of a vuln-seam-app copy whose route did not compile, the assembled M2 rows named the
+// four app-behaviour suites as not probed and said nothing about the twelve replay classes.
+function appRouteNotRunFinding(appDir: string, coverage: string, reason: string): Finding {
+  return mechanicalFinding({
+    id: "M2-APP-ROUTE-COVERAGE",
+    title: "App-route/seam probes: not run, the application did not serve",
+    severity: "Info",
+    category: "Dynamic pen-test (M2)",
+    taxonomy: "M2 — Scope disclosure",
+    location: appDir,
+    evidence: `NOT ASSESSED: the app-route and inter-service seam replays (rate limiting, missing auth, object-level authorization, CSRF, mass assignment, admin-function access, shadow API versions, cross-user caching, and service-to-service trust) need the target application running, and it was not, so none of them sent a request. Coverage was ${coverage}. Reason: ${reason}`,
+    impact: "On an application whose API routes are the tenancy and authorization gate, these classes are the M2 surface. A run that never reached them has not assessed them, which is different from assessing them and finding nothing.",
+    fix: "Resolve the reason above (fix the build, free the port, or supply the start command) and re-run the M2 stand-up.",
+    precisionTier: "high",
+    confidence: "N/A",
+  });
+}
+
 // The disclosure the ruling's condition requires: `confidence: "N/A"` so it lands in the rendered
 // report's "Checked & ruled out (not applicable)" section, naming EVERY pruned dependency and why,
 // rather than living only in the stand-up log.
@@ -463,12 +484,14 @@ function probeOneProject(opts: {
   // #1672 — pruned deps are disclosed whether or not the app then booted: the install DID happen
   // against a modified manifest, so the narrowing is a fact about the run either way.
   let prunedDeps: PrunedDep[] = [];
+  let appNotRun = coverage === "full" ? undefined : verdict.limitations.join("; ") || `the stand-up verdict was ${coverage}`;
   if (coverage === "full") {
     const app = runner.runApp(appDir);
     prunedDeps = app.prunedDeps ?? [];
     if (!app.ok) {
       coverage = "postgrest-only";
-      limitations.push(`the app failed to run (${app.output}) — degraded to PostgREST-only probing`);
+      appNotRun = `the app failed to run (${app.output})`;
+      limitations.push(`${appNotRun} — degraded to PostgREST-only probing`);
     }
   }
 
@@ -479,6 +502,7 @@ function probeOneProject(opts: {
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
 
   const findings = [...pt.findings];
+  if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(appDir, coverage, appNotRun));
 
   if (prunedDeps.length) {
     findings.push(prunedDepsFinding(appDir, prunedDeps));

@@ -68,6 +68,22 @@ describe("rollupFindings (#935)", () => {
     expect(items.filter((x) => x.kind === "finding")).toHaveLength(2);
   });
 
+  it("never rolls up a disclosure row: a scope / coverage / not-assessed reason reaches the rendered report (GitLab #1461)", () => {
+    // The live vuln-seam-app shape: 18 Info "M2 — Scope disclosure" rows, which used to roll up and
+    // withhold M2-SCOPE-RECONSTRUCTION and the Realtime NOT ASSESSED verdicts to an id list.
+    const disclosures = make("M2 — Scope disclosure", "Info", ROLLUP_THRESHOLD + 8);
+    const notAssessed = make("Next.js/web footgun — coverage not assessed", "Info", ROLLUP_THRESHOLD + 1);
+    const coverageRows = make("Coverage — source files semgrep did not scan", "Info", ROLLUP_THRESHOLD + 1);
+    const defects = make("M4 — Duplication", "Low", ROLLUP_THRESHOLD + 1);
+    // A defect whose taxonomy merely mentions coverage still rolls up at volume.
+    const coverageDefects = make("M8 — Module has no mutation test coverage", "Medium", ROLLUP_THRESHOLD + 1);
+    const items = rollupFindings([...disclosures, ...notAssessed, ...coverageRows, ...defects, ...coverageDefects]);
+    const singles = items.filter((x) => x.kind === "finding").map((x) => x.finding.id);
+    expect(singles).toEqual([...disclosures, ...notAssessed, ...coverageRows].map((f) => f.id));
+    const groups = items.filter((x): x is RollupGroup<F> => x.kind === "group");
+    expect(groups.map((g) => g.taxonomy)).toEqual(["M4 — Duplication", "M8 — Module has no mutation test coverage"]);
+  });
+
   it("CONSERVATION at carbon scale — 8k findings across mixed shapes, every one present exactly once", () => {
     // The measured carbon mix, order of magnitude: one huge M4 shape, a huge M5 shape, a mid M7
     // shape, and a tail of small shapes.
