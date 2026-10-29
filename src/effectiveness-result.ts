@@ -701,11 +701,11 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   // --- M1 ---
   observations.push(...m1Observations(root, corpus, committed, committedIsDefault, gates));
   // Rows that carry an EXPLICIT `module: "M1"` (the exception-flow detector's auth-boundary family,
-  // #1929) fall outside mechanicalCorpus()'s `module === undefined` filter, so the live gate never
-  // scores them even though runMechanicalScan emits them. The committed artifact does, so they are
-  // scored here rather than left as fixture presence.
+  // #1929) fall outside mechanicalCorpus()'s `module === undefined` filter. Since #1447 the live gate
+  // scores them in its own named block (m1TaggedMechanicalCorpus); this row scores the same rows
+  // against the committed offline scan, a different producer run.
   const m1Tagged = corpus.filter((e) => e.module === "M1");
-  if (m1Tagged.length) observations.push(artifactRow("M1/free/module-tagged-rows-committed-artifact", "M1", m1Tagged, "src/detectors/m5-exception-flow.ts (M1EXC-* auth-boundary family) via the committed dry-run", `${m1Tagged.length} explicitly M1-tagged answer-key rows, excluded from the live validate-calibration matrix by mechanicalCorpus(), scored against the committed offline scan`, ["the live gate's verdict — mechanicalCorpus() excludes these rows, so validate-calibration does not score them (#1447)", "precision of the auth-boundary family — see the unpaired reason on this row"], { side: "negatives", reason: M1_TAGGED_UNPAIRED }));
+  if (m1Tagged.length) observations.push(artifactRow("M1/free/module-tagged-rows-committed-artifact", "M1", m1Tagged, "src/detectors/m5-exception-flow.ts (M1EXC-* auth-boundary family) via the committed dry-run", `${m1Tagged.length} explicitly M1-tagged answer-key rows, scored against the committed offline scan (validate-calibration scores the same rows live in its own M1-tagged block, #1447)`, ["the live gate's verdict — this row reads the committed artifact; the live scan of these rows is validate-calibration's M1-tagged block (#1447), whose result this row does not carry", "precision of the auth-boundary family — see the unpaired reason on this row"], { side: "negatives", reason: M1_TAGGED_UNPAIRED }));
   observations.push(...heuristicObservations(root, gates));
   observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
     module: "M1", tier: "connected", id: "M1/connected/live-tier-corpus", producerIds: producersAt("M1", "connected"), rows: liveRows(corpus, "M1"),
@@ -746,28 +746,13 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   const m5Static = rowsOf("M5", (e) => !knipIds.has(e.id));
   observations.push(artifactRow("M5/free/static-detectors-committed-artifact", "M5", m5Static, "src/scan/mechanical-engine-registry.ts structural-ast M5 detectors (exception flow, type escape, hardcoded deployment, polyglot quality, unused CSS) via the committed dry-run", `${m5Static.length} M5 answer-key rows for the pure-source M5 detectors scored against the committed offline scan`, ["knip dead-code recall — see M5/free/knip-corpus-rows"]));
   const knipRows = rowsOf("M5", (e) => knipIds.has(e.id));
-  const knipCaught = buildCoverageMatrix([...tiered], knipRows.filter((e) => e.kind === "positive")).rows.filter((r) => r.pass);
-  observations.push({
-    state: "not-assessed",
-    id: "M5/free/knip-corpus-rows",
-    module: "M5",
-    tier: "free",
-    observation: `${knipRows.filter((e) => e.kind === "positive").length} knip positives and ${knipRows.filter((e) => e.kind === "negative").length} knip negatives exist in the answer key (m4-m5.entries.ts) and no venue scores them`,
-    population: { producers: ["quality:knip"].filter((id) => producersAt("M5", "free").includes(id)).length, positives: knipRows.filter((e) => e.kind === "positive").length, negatives: knipRows.filter((e) => e.kind === "negative").length },
-    producerIds: producersAt("M5", "free").filter((id) => id === "quality:knip"),
-    rowIds: ids(knipRows),
-    reason: {
-      kind: "empirical",
-      claim: "src/cli/dry-run.ts runs no knip, so the committed artifact cannot contain the dead/orphan.ts and dead/never-imported.ts findings, and no test suite reads the M5 knip rows — fixture presence is all they have",
-      provenance: `MEASURED ${measuredAt} — buildCoverageMatrix over dry-run/findings.json leaves ${knipRows.filter((e) => e.kind === "positive").length - knipCaught.length} of ${knipRows.filter((e) => e.kind === "positive").length} knip positives uncaught; \`git grep -l M5-P-DEAD-EXPORT -- 'src/*.test.ts'\` is empty; src/cli/quality-scan.test.ts runs knip only over temporary repos`,
-      falsifier: "test -f dry-run/findings.json || exit 127; grep -q 'dead/orphan.ts' dry-run/findings.json && exit 0; git grep -q -e M5-P-DEAD-EXPORT -- ':(glob)src/**/*.test.ts' && exit 0; exit 1",
-    },
-    substituteGates: [{ what: "src/cli/quality-scan.test.ts (heavy suite) executes knip end-to-end over temporary repositories it writes itself — a runner proof, not a scoring of these rows", cadence: "heavy:cli (.gitlab-ci.yml manual controlled-compute job), by changed-path ownership" }],
-    doesNotEstablish: ["knip's dead-code recall — nothing measures it; the rows above are the only honest statement", NOT_OTHER_TIERS],
-    // The claim is re-tested against the artifact every build: a knip row the artifact now catches
-    // means dry-run grew a knip pass and this reason has decayed.
-    problems: knipCaught.length ? [`stale reason: ${ids(knipCaught).join(", ")} now caught by the committed artifact — score them in M5/free/static-detectors-committed-artifact and retire this row`] : [],
-  });
+  // #1448: scored by validate-calibration's M5 knip block (src/scan/knip-calibration.ts), which runs the real
+  // quality-scan CLI over targets/calibration's dead/ + pages/ subtree. dry-run still runs no knip, so the
+  // committed artifact carries none of these findings; the venue, not the artifact, holds their verdict.
+  observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-calibration"), "validate-calibration", {
+    module: "M5", tier: "free", id: "M5/free/knip-corpus-rows", producerIds: producersAt("M5", "free").filter((id) => id === "quality:knip"), rows: knipRows,
+    what: "the knip dead-code rows (dead/orphan.ts, dead/never-imported.ts and their framework-magic, dynamic-reference and public-API negatives), scored by validate-calibration's M5 knip block running the real quality-scan CLI over targets/calibration's dead/ and pages/ subtree; dry-run runs no knip", issue: "#1448", measuredAt,
+  }));
 
   // --- M6 ---
   const m6 = scoreM6IndicatorCorpus(corpus.filter((e) => e.module === "M6" && m6HandrolledEntries.some((h) => h.id === e.id)));

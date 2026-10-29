@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import type {
@@ -880,6 +880,23 @@ interface EffectivenessRouteGraph {
  * spelling used at the call site. A registry member counts only when its function value is referenced
  * from a reachable production module; imports and textual mentions do not.
  */
+/**
+ * #1508: with `node_modules` a symlink to another checkout's install, TypeScript resolves imports through the
+ * real path, outside `root`, so a call target is not mappable to a repository file and surfaces as
+ * "finding-bearing dispatch has no resolvable declaration" — which reads as a source defect. MEASURED
+ * 2026-10-28: the same revision, under the same /private/tmp path, exits 0 with a real install and fails with
+ * the symlink, so the symlink (not the checkout path) is the trigger. Empty when node_modules is a real directory.
+ */
+export function symlinkedNodeModulesNote(root: string): string {
+  const modules = join(root, "node_modules");
+  try {
+    if (!lstatSync(modules).isSymbolicLink()) return "";
+    return `\nnote: ${modules} is a symlink to ${realpathSync(modules)}. TypeScript resolves imports through the real path, outside this checkout, so call targets in dependencies cannot be mapped to repository files and are reported as unresolved. This is an environment problem, not a source defect: run a real \`CI=true pnpm install\` in this checkout.`;
+  } catch {
+    return "";
+  }
+}
+
 export function discoverEffectivenessRouteGraph(
   root: string,
   implementations: readonly RouteGraphImplementation[],

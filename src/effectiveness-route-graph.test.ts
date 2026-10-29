@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { discoverEffectivenessRouteGraph, discoverEffectivenessRouteGraphs, discoverEffectivenessVenueRouteGraphs } from "./effectiveness-route-graph.js";
+import { discoverEffectivenessRouteGraph, discoverEffectivenessRouteGraphs, discoverEffectivenessVenueRouteGraphs, symlinkedNodeModulesNote } from "./effectiveness-route-graph.js";
 import { createProducerExecutionReceipt, PRODUCER_ROUTE_EDGE_KINDS } from "./producer-execution-receipt.js";
 
 const roots: string[] = [];
@@ -844,5 +844,22 @@ export function unrelatedOuter(command: string, args: string[]) {
     const edges = PRODUCER_ROUTE_EDGE_KINDS.map((kind, ordinal) => ({ kind, from: `n${ordinal}`, to: `n${ordinal + 1}` }));
     const receipt = createProducerExecutionReceipt({ executionId: "all-edges", producerId: "one", implementationId: "src/producer.ts#produce", module: "M1", tier: "free", findingFamilyIds: ["ONE"], findingIds: [], edges });
     expect(receipt.edges.map((edge) => edge.kind)).toEqual(PRODUCER_ROUTE_EDGE_KINDS);
+  });
+});
+
+describe("symlinked node_modules is named as the cause of unresolved dispatches (#1508)", () => {
+  it("says so when node_modules is a symlink, and is silent for a real directory or an absent one", () => {
+    const real = fixture("export {};\n");
+    expect(symlinkedNodeModulesNote(real)).toBe("");
+    mkdirSync(join(real, "node_modules"));
+    expect(symlinkedNodeModulesNote(real)).toBe("");
+    const elsewhere = mkdtempSync(join(tmpdir(), "effectiveness-route-install-"));
+    roots.push(elsewhere);
+    const linked = fixture("export {};\n");
+    symlinkSync(elsewhere, join(linked, "node_modules"));
+    const note = symlinkedNodeModulesNote(linked);
+    expect(note).toContain("is a symlink to");
+    expect(note).toContain("environment problem, not a source defect");
+    expect(note).toContain("pnpm install");
   });
 });

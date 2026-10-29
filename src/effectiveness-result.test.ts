@@ -131,12 +131,14 @@ describe("effectiveness result — the clean build (#1167)", () => {
     for (const id of connected.rowIds) expect(m1Free.rows.find((r) => r.id === id)?.notScored, `${id} is listed but not scored in the free row`).toBe(true);
   });
 
-  it("discloses the answer-key rows that have no venue at all, with a re-testable reason", () => {
-    const knip = notAssessed(clean, "M5/free/knip-corpus-rows");
-    expect(knip.rowIds).toEqual(expect.arrayContaining(["M5-P-DEAD-EXPORT", "M5-P-DEAD-FILE"]));
-    expect(knip.reason.kind).toBe("empirical");
-    expect(knip.reason.provenance).toMatch(/^MEASURED \d{4}-\d{2}-\d{2}/);
-    expect(knip.reason.falsifier).toContain("exit 127");
+  it("scores the knip answer-key rows through validate-calibration's live knip block, not as a not-assessed gap (#1448)", () => {
+    const knip = clean.observations.find((o) => o.id === "M5/free/knip-corpus-rows");
+    expect(knip?.state).toBe("scored-by-venue");
+    if (knip?.state !== "scored-by-venue") throw new Error("unreachable");
+    expect(knip.rowIds).toEqual(expect.arrayContaining(["M5-P-DEAD-EXPORT", "M5-P-DEAD-FILE", "M5-N-NEXT-MAGIC", "M5-N-DYNAMIC-REF", "M5-N-PUBLIC-API"]));
+    expect(knip.population).toEqual({ positives: 2, negatives: 3 });
+    expect(knip.venue.invokes).toBe("src/cli/validate-calibration.ts");
+    expect(knip.venue.cadence).toContain("heavy:calibration-and-recall");
   });
 
   it("reads every one-sided row only through a structured unpaired reason, and records how each scored row was checked for masking (criterion 3)", () => {
@@ -264,9 +266,9 @@ describe("effectiveness result — every ratchet has a failing direction", () =>
     const venue = clean.observations.find((o) => o.state === "scored-by-venue")!;
     const gone = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === venue.id && o.state === "scored-by-venue" ? { ...o, venue: { ...o.venue, invokes: "src/does-not-exist.test.ts" } } : o)) }, { bindings });
     expect(gone.some((p) => p.includes("does not exist in this checkout"))).toBe(true);
-    const knip = notAssessed(clean, "M5/free/knip-corpus-rows");
-    const unfalsifiable = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === knip.id ? { ...knip, reason: { kind: "empirical", claim: knip.reason.claim, provenance: knip.reason.provenance } } : o)) }, { bindings });
-    expect(unfalsifiable.some((p) => p.startsWith(`${knip.id}:`) && p.includes("FALSIFIER"))).toBe(true);
+    const open = notAssessed(clean, "M1/connected/live-tier-corpus");
+    const unfalsifiable = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === open.id ? { ...open, reason: { kind: "empirical", claim: open.reason.claim, provenance: open.reason.provenance } } : o)) }, { bindings });
+    expect(unfalsifiable.some((p) => p.startsWith(`${open.id}:`) && p.includes("FALSIFIER"))).toBe(true);
   });
 
   it("fails when an answer-key row has no home and when a row is scored twice", () => {

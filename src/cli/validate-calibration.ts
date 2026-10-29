@@ -7,6 +7,8 @@
 //   pnpm validate:calibration --json     # emit the raw matrix as JSON
 //   pnpm validate:calibration --seed-dark-review   # negative control: darken one caught review-tier
 //                                                  # positive and require this gate to exit 1
+//   pnpm validate:calibration --seed-dark-m1-tagged  # the same, on an explicitly M1-tagged row (#1447)
+//   pnpm validate:calibration --seed-dark-knip       # delete dead/orphan.ts's planted dead export; the M5 knip block must fail (#1448)
 //
 // Exit code: 1 (gate FAIL) if any benign NEGATIVE is flagged in the free count, or any planted
 // POSITIVE is not caught — at "high" for a high-expected row, at any tier for a review-expected one.
@@ -24,7 +26,8 @@ import { dirname, join, resolve } from "node:path";
 import { unnamedRecallMisses } from "../calibration-verdict.js";
 import { recordMeasured } from "../ci-liveness.js";
 import { readEntriesSafe } from "../fs-walk.js";
-import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, unkeyedPositives, validateParityExemptions, type CorpusEntry, type MatrixRow } from "../scan/calibration.js";
+import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, unkeyedPositives, validateParityExemptions, type CorpusEntry, type MatrixRow } from "../scan/calibration.js";
+import { scoreKnipCalibration } from "../scan/knip-calibration.js";
 import { allSelfMatchingKeys, undeclaredMatchKeyedShapes } from "../scan/match-keyed-corpora.js";
 import { misplacedNeighbourDeclarations, scoreGraduationGuards } from "../scan/calibration/graduation.js";
 import { describeCadence, loadGateInputs } from "../scored-gates.js";
@@ -49,6 +52,8 @@ const FLAGS = [
   "--json",
   "--seed-dark-review",
   "--seed-untiered-miss",
+  "--seed-dark-m1-tagged",
+  "--seed-dark-knip",
 ] as const;
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -115,9 +120,10 @@ const SEEDED_UNTIERED: CorpusEntry = {
 const scoredCorpus = process.argv.includes("--seed-untiered-miss")
   ? [...mechanicalCorpus(CORPUS), SEEDED_UNTIERED]
   : mechanicalCorpus(CORPUS);
+const m1Tagged = m1TaggedMechanicalCorpus(CORPUS);
 console.log(
-  `Scoring ${scoredCorpus.length}/${CORPUS.length} corpus entries against runMechanicalScan (M1 mechanical); ` +
-    `${CORPUS.length - scoredCorpus.length} module-tagged entries are excluded by design — see the per-module census below for where each is gated instead.`,
+  `Scoring ${scoredCorpus.length}/${CORPUS.length} corpus entries against runMechanicalScan (M1 mechanical), plus ${m1Tagged.length} explicitly M1-tagged entries in their own block below (#1447); ` +
+    `${CORPUS.length - scoredCorpus.length - m1Tagged.length} module-tagged entries are excluded by design — see the per-module census below for where each is gated instead.`,
 );
 
 // GitLab #1503: the calibration target's lockfile-less fixture manifests replay the committed OSV
@@ -161,6 +167,21 @@ if (seedDarkReview && !seededVictim) {
 if (seededVictim) console.log(`\n⚠ --seed-dark-review: dropping every finding that scores ${seededVictim.id} (${seededVictim.expectedTier}). This run MUST exit 1.`);
 const findings = seededVictim ? darkenEntry(seededVictim, scanned) : scanned;
 const matrix = buildCoverageMatrix(findings, scoredCorpus);
+
+// #1447: explicitly M1-tagged rows (M1EXC-*) are produced by runMechanicalScan but fall outside
+// mechanicalCorpus(), which is why a regression in that family used to leave this gate green. Scored
+// here against the same scan, and fatal on a miss exactly like the matrix above. The seeded control
+// darkens the first CAUGHT tagged row, so a green seeded run means the block is able to fail.
+const seedDarkM1Tagged = process.argv.includes("--seed-dark-m1-tagged");
+const m1TaggedVictim = seedDarkM1Tagged ? m1Tagged.find((e) => e.kind === "positive" && buildCoverageMatrix(scanned, [e]).rows[0]?.pass === true) : undefined;
+if (seedDarkM1Tagged && !m1TaggedVictim) {
+  console.error("✗ --seed-dark-m1-tagged: no CAUGHT M1-tagged positive on this run to darken, so the control cannot plant anything.");
+  process.exit(2);
+}
+if (m1TaggedVictim) console.log(`\n⚠ --seed-dark-m1-tagged: dropping every finding that scores ${m1TaggedVictim.id}. This run MUST exit 1.`);
+const m1TaggedMatrix = buildCoverageMatrix(m1TaggedVictim ? darkenEntry(m1TaggedVictim, scanned) : scanned, m1Tagged);
+const m1TaggedMisses = fatalRecallMisses(m1TaggedMatrix.rows);
+const m1TaggedFps = m1TaggedMatrix.rows.filter((r) => r.kind === "negative" && r.highFlagged);
 
 if (process.argv.includes("--json")) {
   console.log(JSON.stringify(matrix, null, 2));
@@ -284,6 +305,8 @@ if (liveRows.length > 0) {
   );
 }
 console.log(`M1 negatives cleared: ${matrix.negativesCleared}/${matrix.negativesTotal} static`);
+console.log(`M1 EXPLICITLY-TAGGED ROWS (#1447, M1EXC-* exception-flow auth boundary) — positives caught: ${m1TaggedMatrix.positivesCaught}/${m1TaggedMatrix.positivesTotal} against runMechanicalScan`);
+for (const r of m1TaggedMatrix.rows.filter((r) => !r.pass)) console.log(`  FAIL  ${r.id.padEnd(24)} ${r.detail}`);
 
 // #881: the same two counts in the metric set a prospect's security lead already reads (the OWASP
 // Benchmark scoring model — precision/recall/F1 plus Youden's Index, TPR − FPR). Printed under an
@@ -335,6 +358,19 @@ console.log(
     `indicator classes declared by handrolled.ts: ${m6.classesDeclared}, uncovered by a positive row: ${m6.uncovered.length}`,
 );
 for (const r of m6.rows.filter((r) => !r.pass || r.severityMismatch)) console.log(`  FAIL  ${r.id.padEnd(24)} ${r.detail}`);
+
+// #1448: the five M5 knip rows. dry-run runs no knip and no suite scored them, so they were fixture
+// presence only. The real quality-scan CLI runs over the dead/ + pages/ subtree of the calibration
+// target; --seed-dark-knip runs it over a copy with the planted dead export deleted, which MUST fail.
+// Only the default calibration target carries those fixtures, so another --dir skips the block.
+const seedDarkKnip = process.argv.includes("--seed-dark-knip");
+const knip = isCalibration ? scoreKnipCalibration(repoRoot, CORPUS, seedDarkKnip) : undefined;
+const knipFailures = knip ? knip.rows.filter((r) => !r.pass) : [];
+if (knip) {
+  console.log(`\nM5 KNIP ROWS (#1448) — real quality-scan over targets/calibration dead/ + pages/${seedDarkKnip ? " WITH the planted dead export DELETED (--seed-dark-knip; this run MUST exit 1)" : ""}:`);
+  console.log(`  positives caught: ${knip.positivesCaught}/${knip.positivesTotal}   negatives cleared: ${knip.negativesCleared}/${knip.negativesTotal}`);
+  for (const r of knipFailures) console.log(`  FAIL  ${r.id.padEnd(24)} ${r.detail}`);
+}
 
 // P-SECRET-GIT-HISTORY (#129): a dedicated pass, not part of the matrix above — TruffleHog's
 // git-history scan needs a clonable repo ROOT, which targets/calibration (a subdirectory of
@@ -582,7 +618,7 @@ console.log(
 // before the verdict: reaching the measuring phase is true of a failing gate too.
 recordMeasured("calibration-gate", scoredCorpus.length, "corpus entries scored against a real mechanical scan");
 
-const gatePass = graduationBroken.length === 0 && misplacedNeighbours.length === 0 && graduationControl.ok && neighbourControl.ok && unkeyed.length === 0 && exemptionErrors.length === 0 && unpaired.length === 0 && newTwinless.length === 0 && staleTwinBacklog.length === 0 && parityControl.ok && parity.stale.length === 0 && selfMatching.length === 0 && undeclaredShapes.length === 0 && negFps.length === 0 && negReviewDrift.length === 0 && recallMisses.length === 0 && noRuleBroken.length === 0 && gitHistoryGate.pass && parityThin.length === 0 && heuristic.ok && m6.ok && severityMismatches.length === 0 && severityControl.ok && reviewRatchetControl.ok && reviewRecallControl.ok;
+const gatePass = graduationBroken.length === 0 && misplacedNeighbours.length === 0 && graduationControl.ok && neighbourControl.ok && unkeyed.length === 0 && exemptionErrors.length === 0 && unpaired.length === 0 && newTwinless.length === 0 && staleTwinBacklog.length === 0 && parityControl.ok && parity.stale.length === 0 && selfMatching.length === 0 && undeclaredShapes.length === 0 && negFps.length === 0 && knipFailures.length === 0 && m1TaggedMisses.length === 0 && m1TaggedFps.length === 0 && negReviewDrift.length === 0 && recallMisses.length === 0 && noRuleBroken.length === 0 && gitHistoryGate.pass && parityThin.length === 0 && heuristic.ok && m6.ok && severityMismatches.length === 0 && severityControl.ok && reviewRatchetControl.ok && reviewRecallControl.ok;
 if (!gatePass) {
   if (mustCatchMisses.length) console.log(`\nGATE FAIL — soundness positive not caught (#1248): ${mustCatchMisses.map((r) => r.id).join(", ")}. These rows are adversarial fixtures planted to prove a sanitizer's exclusions still work, not review-recall aspirations — a miss means a guard was widened into clearing a live bug, never "we don't catch that yet".`);
   if (reviewMisses.length) console.log(`\nGATE FAIL — review-tier positives not caught by any rule (#1628): ${reviewMisses.map((r) => r.id).join(", ")}. A review-tier row is a claim that this class IS detected, at review confidence; the tier for a gap we accept is \`expectedTier: "none"\` with a gapKind. Re-tier the row with its tracking issue, or restore the detection.`);
@@ -593,6 +629,8 @@ if (!gatePass) {
   if (unkeyed.length) console.log(`\nGATE FAIL — unkeyed positive (#1388): ${unkeyed.map((e) => e.id).join(", ")} — a positive with no \`match\` list accepts every finding at its own location, so the detection it exists to score can go silent while the row stays green. Give it a key from the taxonomy vocabulary of the finding it scores.`);
   if (selfMatching.length) console.log(`\nGATE FAIL — corpus self-match (#1355/#1560): ${selfMatching.map((r) => r.id).join(", ")} — a key that is a substring of its own location scores every finding on that fixture`);
   if (undeclaredShapes.length) console.log(`\nGATE FAIL — unregistered match-keyed corpus (#1560): ${undeclaredShapes.join(", ")} declare(s) a \`match: string[]\` answer-key field, so it carries location+keyword rows this sweep never reads. Register it in src/scan/match-keyed-corpora.ts — that is how SemanticEntry stayed unswept while the rule read as repo-wide.`);
+  if (m1TaggedMisses.length || m1TaggedFps.length) console.log(`\nGATE FAIL — explicitly M1-tagged rows (#1447): ${[...m1TaggedMisses, ...m1TaggedFps].map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
+  if (knipFailures.length) console.log(`\nGATE FAIL — M5 knip rows (#1448): ${knipFailures.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (negFps.length) console.log(`\nGATE FAIL — free-count false positives: ${negFps.map((r) => r.id).join(", ")}`);
   if (negReviewDrift.length) console.log(`GATE FAIL — review-tier regression on planted negatives (#1344): ${negReviewDrift.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (!heuristic.ok) console.log(`GATE FAIL — M7/M8 heuristic precision corpus (#823): ${heuristic.rows.filter((r) => !r.pass).map((r) => r.id).join(", ")} — run pnpm exec tsx src/cli/validate-precision.ts`);

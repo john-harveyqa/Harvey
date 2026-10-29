@@ -250,6 +250,7 @@
         "src/scan/calibration/",
         "src/scan/detection-metrics.ts",
         "src/scan/detection-metrics.test.ts",
+        "src/scan/knip-calibration.ts",
         "src/scan/heuristic-precision.ts",
         "src/scan/heuristic-precision.test.ts",
         "src/scan/match-keyed-corpora.ts",
