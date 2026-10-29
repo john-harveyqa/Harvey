@@ -255,6 +255,25 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
  * `harveyNotAssessedOwasp`, and the rule may carry no `external/cwe/*` tag and no bare identifier
  * string — the forms CWE-indexing consumers bucket as an assessed weakness. Empty array = pass.
  */
+/**
+ * GitLab #1041 — the seeded failing direction for validate-render-fidelity's CI venue: the rendered
+ * report with ONE coverage row's own words removed, so `renderFidelityBreaches` must report that row
+ * as `coverage-text-dropped`. A physical loss at the render seam, not a stub: the CLI scores the
+ * returned HTML with the same check it scores the real one. Undefined when the document carries no
+ * coverage text that the report renders, in which case there is nothing to seed and the control
+ * must fail rather than pass by absence.
+ */
+export function seedRenderLoss(doc: FindingsDocument, html: string): { html: string; module: string; dropped: string } | undefined {
+  for (const r of doc.coverage ?? []) {
+    for (const text of [r.detail, r.reason]) {
+      if (text && text.trim() && html.includes(esc(text))) {
+        return { html: html.replaceAll(esc(text), ""), module: r.module, dropped: text };
+      }
+    }
+  }
+  return undefined;
+}
+
 export function sarifNotAssessedCweBreaches(doc: FindingsDocument, sarif: unknown): FidelityBreach[] {
   const run = (sarif as { runs?: Array<{ results?: Array<{ ruleId?: string; properties?: Record<string, unknown> }>; tool?: { driver?: { rules?: Array<{ id?: string; properties?: Record<string, unknown> & { tags?: string[] } }> } } }> }).runs?.[0];
   const breaches: FidelityBreach[] = [];

@@ -38,7 +38,7 @@ if (process.argv.includes("--seed-missing-script")) {
 if (process.argv.includes("--seed-broken-cadence")) {
   const workflows = { ...inputs.workflows };
   const helper = "ci/gitlab/run-scored-source-gates.sh";
-  workflows[helper] = (workflows[helper] ?? "").replace(/^pnpm validate:calibration$/m, "");
+  workflows[helper] = (workflows[helper] ?? "").replace(/^gate calibration-gate pnpm validate:calibration$/m, "");
   inputs = { ...inputs, workflows };
 }
 

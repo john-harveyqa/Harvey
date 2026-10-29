@@ -20,11 +20,19 @@ provenance="${CI_PROJECT_DIR:-$PWD}/.scored-source-gates.provenance.json"
 rm -f "$receipt" "$shared_report" "$provenance"
 export HARVEY_LIVENESS_RECEIPT="$receipt"
 
-pnpm validate:calibration
-pnpm validate:source-recall
-pnpm exec tsx src/cli/pentest.ts --mode=coverage --repo targets/vuln-seam-app --tested app:root
-HARVEY_REQUIRE_SEMGREP=1 pnpm exec vitest run src/scan/rules/semgrep/shared-sources.test.ts \
+# Four independent scored gates (GitLab #1042): each runs whatever the one before it did, and the
+# verdict at the end is red if any failed. Without this a red calibration gate retired the recall,
+# M2 and shared-source gates for that run, and the liveness assert below never ran at all.
+source ci/gitlab/independent-gates.sh
+gate calibration-gate pnpm validate:calibration
+gate source-recall-gate pnpm validate:source-recall
+gate m2-coverage-gate pnpm exec tsx src/cli/pentest.ts --mode=coverage --repo targets/vuln-seam-app --tested app:root
+gate shared-source-match env HARVEY_REQUIRE_SEMGREP=1 pnpm exec vitest run src/scan/rules/semgrep/shared-sources.test.ts \
   --reporter=verbose --reporter=json --outputFile.json="$shared_report"
+# The verdict table prints before the report and liveness checks below, which run under -e: a vitest
+# run that left no JSON report must not hide which gate went red.
+verdict=0
+gates_verdict calibration-gate source-recall-gate m2-coverage-gate shared-source-match || verdict=$?
 test -s "$shared_report"
 shared_ran=$(jq -er '(.numPassedTests // 0) + (.numFailedTests // 0) | select(type == "number" and . > 0)' "$shared_report")
 jq -n --arg sourceHead "$source_head" --arg sourceTree "$source_tree" --argjson sharedSourceTests "$shared_ran" \
@@ -35,3 +43,4 @@ MODE=record GATE=shared-source-match UNITS="$shared_ran" STATUS=measured \
   JOB="GitLab heavy:calibration-and-recall" bash ci/gitlab/gate-liveness.sh
 MODE=assert EXPECT="calibration-gate source-recall-gate m2-coverage-gate shared-source-match" \
   JOB="GitLab heavy:calibration-and-recall" bash ci/gitlab/gate-liveness.sh
+exit "$verdict"

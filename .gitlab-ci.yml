@@ -3,11 +3,13 @@ workflow:
     # The migration does not install unattended schedules. Three reviewed kinds are admitted, each
     # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
     # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
-    # daily advisory-freshness check (#1503), and HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
-    # shards on main (#1323). Any other schedule is inert.
+    # daily advisory-freshness check (#1503), HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
+    # shards (#1323) and heavy:render-fidelity (#1041) on main, and HARVEY_SCHEDULE_KIND=connected
+    # runs heavy:connected, the live-tier corpus gate (#887), on main. Any other schedule is inert.
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -83,8 +85,10 @@ ci:migration-contract:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      node ci/gitlab/validate-migration.mjs
-      node --test ci/gitlab/validate-migration.test.mjs
+      source ci/gitlab/independent-gates.sh
+      gate migration-contract node ci/gitlab/validate-migration.mjs
+      gate migration-contract-tests node --test ci/gitlab/validate-migration.test.mjs
+      gates_verdict migration-contract migration-contract-tests
       HARVEY_CI_SCRIPT
 
 # light:verify, light:delivery, light:site-build and policy:disclosure-and-conditional-scans carry
@@ -108,11 +112,13 @@ light:delivery:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/independent-gates.sh
       pnpm exec playwright install chromium
-      pnpm test:site-forms
+      gate site-forms pnpm test:site-forms
       python3 -m venv "$CI_PROJECT_DIR/.report-pdf-venv"
       "$CI_PROJECT_DIR/.report-pdf-venv/bin/pip" install pypdf==6.10.0
-      HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"
+      gate report-pdf-acceptance env HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"
+      gates_verdict site-forms report-pdf-acceptance
       HARVEY_CI_SCRIPT
   artifacts:
     when: always
@@ -200,10 +206,12 @@ policy:disclosure-and-conditional-scans:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      tools/harvey-tsx src/cli/validate-disclosure-venue.ts --list
-      ci/gitlab/expect-failure.sh "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation
-      tools/harvey-tsx src/cli/validate-conditional-scan.ts --list
-      ci/gitlab/expect-failure.sh "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission
+      source ci/gitlab/independent-gates.sh
+      gate disclosure-venue tools/harvey-tsx src/cli/validate-disclosure-venue.ts --list
+      gate disclosure-venue-seeded-violation ci/gitlab/expect-failure.sh "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation
+      gate conditional-scan tools/harvey-tsx src/cli/validate-conditional-scan.ts --list
+      gate conditional-scan-seeded-omission ci/gitlab/expect-failure.sh "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission
+      gates_verdict disclosure-venue disclosure-venue-seeded-violation conditional-scan conditional-scan-seeded-omission
       HARVEY_CI_SCRIPT
 
 security:semgrep-ast:
@@ -296,13 +304,46 @@ heavy:conservation:
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       source ci/gitlab/install-mechanical-binaries.sh
       source ci/gitlab/install-vitals.sh
-      tools/harvey-tsx src/cli/validate-conservation.ts
-      HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts
-      ci/gitlab/expect-failure.sh "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7
-      ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted
+      source ci/gitlab/independent-gates.sh
+      gate conservation tools/harvey-tsx src/cli/validate-conservation.ts
+      gate conservation-e2e env HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts
+      gate conservation-seeded-m7-loss ci/gitlab/expect-failure.sh "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7
+      gate conservation-seeded-unaccounted ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted
+      gates_verdict conservation conservation-e2e conservation-seeded-m7-loss conservation-seeded-unaccounted
       HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "conservation"'
+
+# GitLab #1041: the render-seam check over a REAL ten-module deliverable, not the fixture that
+# src/render-fidelity.test.ts scores inside `pnpm verify`. It runs on demand and nightly on main from
+# the HARVEY_SCHEDULE_KIND=heavy schedule, never in a merge-request pipeline, so it reports and does
+# not block a merge; a red nightly run fails that pipeline and GitLab emails the schedule owner, as
+# for heavy:cli. Whether it should block is an open operator question recorded on #1041. The seeded
+# arm removes one coverage row's own words from the rendered report and must turn the CLI red.
+heavy:render-fidelity:
+  extends: .manual-controlled-compute
+  stage: heavy
+  timeout: 20m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      source ci/gitlab/install-vitals.sh
+      source ci/gitlab/independent-gates.sh
+      mkdir -p "$CI_PROJECT_DIR/.render-fidelity"
+      tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out "$CI_PROJECT_DIR/.render-fidelity/findings.json"
+      gate render-fidelity tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json"
+      gate render-fidelity-seeded-loss ci/gitlab/expect-failure.sh "render-seam seeded coverage-row loss" tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json" --seed-loss
+      gates_verdict render-fidelity render-fidelity-seeded-loss
+      HARVEY_CI_SCRIPT
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - .render-fidelity/
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "render-fidelity"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
 
 heavy:dry-run-drift:
   extends: .manual-controlled-compute
@@ -353,14 +394,45 @@ heavy:prisma-cli-e2e:
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "prisma-cli-e2e"'
 
+# GitLab #887: the live-tier corpus gate against a real Supabase stack, on its own daily schedule
+# (operator ruling 2026-07-31: a scheduled job, not a per-merge-request step). The stack runs inside
+# the rootless dind service, so the CLI publishes on the service's address and the gate connects to
+# `docker`. A red run fails the scheduled pipeline, and GitLab's pipeline-failure email to the
+# schedule owner is the alert, as for schedule:freshness and heavy:cli. The cadence is registered in
+# src/scored-gates.ts only once a real run has executed and scored (#887's own rule).
+heavy:connected:
+  extends: .manual-controlled-compute
+  stage: heavy
+  timeout: 30m
+  services:
+    - name: docker:28.5.1-dind-rootless
+      alias: docker
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+    HARVEY_CONNECTED_DB_HOST: "docker"
+  script:
+    - ci/gitlab/install-psql.sh
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-docker-cli.sh
+      source ci/gitlab/install-supabase-cli.sh
+      ci/gitlab/run-connected-gate.sh
+      HARVEY_CI_SCRIPT
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "connected"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'
+
 manual:semantic-freshness:
   extends: .manual-controlled-compute
   stage: campaign
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      pnpm validate:semantic-freshness
-      ci/gitlab/semantic-freshness-negative-control.sh
+      source ci/gitlab/independent-gates.sh
+      gate semantic-freshness pnpm validate:semantic-freshness
+      gate semantic-freshness-future-clock ci/gitlab/semantic-freshness-negative-control.sh
+      gates_verdict semantic-freshness semantic-freshness-future-clock
       HARVEY_CI_SCRIPT
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "semantic-freshness"'

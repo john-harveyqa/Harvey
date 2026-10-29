@@ -47,6 +47,83 @@ policy:disclosure-and-conditional-scans carry needs: [] (GitLab #1492) because n
 from the validate stage: they start with the pipeline instead of queueing behind
 ci:migration-contract. Merge gating is unchanged, since a pipeline succeeds only when every job
 does, and validate-migration.mjs asserts the needs shape.
+
+A job that carries two or more INDEPENDENT gates sources ci/gitlab/independent-gates.sh and runs
+each through `gate <id> <command>`, closing with `gates_verdict <id>...` (GitLab #1042). Under
+`bash -euo pipefail` the first failing command ends the body, which is the GitHub `success()`
+masking shape ported: a red calibration gate retired the recall, M2 and shared-source gates behind
+it, and a red production gate skipped the negative control that proves it can fail. `gate` records
+a gate's exit status without ending the body; the verdict prints one row per gate and is red when
+any gate failed, when a claimed id never ran, or when a gate ran unclaimed. Setup lines stay bare,
+so a setup failure still dies loud. The jobs in that shape: ci:migration-contract (validator and
+its node tests), light:delivery (site forms, PDF acceptance), policy:disclosure-and-conditional-scans
+(two production gates, two seeded controls), heavy:conservation (gate, E2E, two seeded losses),
+manual:semantic-freshness (gate, future-clock control) and heavy:calibration-and-recall through
+run-scored-source-gates.sh (four scored gates). schedule:freshness keeps its earlier `|| status=$?`
+form because its checks pipe through tee. Checked and NOT in that shape, with the reason: heavy:cli
+(one Vitest run; the receipt depends on it), heavy:dry-run-drift (compare depends on regenerate),
+heavy:prisma-cli-e2e (the jq check reads the run's own report), and every single-command job. The
+scored-gates checker (src/scored-gates.ts) reads through the `gate <id>` wrapper when it asks
+whether a job invokes a gate. validate-migration.mjs pins every wrapped body and proves, with the
+real helper under bash, that a failing first gate still runs the second and still fails the job.
+
+heavy:render-fidelity (GitLab #1041) is the render-seam check over a REAL deliverable: it installs
+the mechanical binaries and vitals, runs tools/harvey-tsx src/cli/run-audit.ts over
+targets/calibration with --findings-out, scores that assembled findings.json with
+src/cli/validate-render-fidelity.ts, and then runs the same CLI with --seed-loss (one coverage
+row's own words removed from the rendered report) under expect-failure.sh, as two independent
+gates. The fixture gate src/render-fidelity.test.ts inside `pnpm verify` proves the renderer keeps
+ITS rows; this job proves it keeps the rows a real engagement produced. It starts on demand
+(HARVEY_RUN_JOB=render-fidelity) and nightly on main from the HARVEY_SCHEDULE_KIND=heavy schedule,
+never in a merge-request pipeline, so it reports and does not block a merge; its alert is the
+scheduled pipeline's failure email, as for heavy:cli. Whether it should block is an operator
+question recorded on GitLab #1041; the contract rejects allow_failure on it, so if the ruling is
+"block", the change is a merge-request rule, not a weakening.
+
+heavy:connected (GitLab #887) is the live-tier corpus gate's venue, the shape the operator ruled
+for on 2026-07-31 (a scheduled job of its own, not a per-merge-request heavy:cli step). It runs in
+the dind-rootless service like heavy:prisma-cli-e2e: install-psql.sh as root first (Debian's
+postgresql-client-15; the product's Advisor pass shells out to psql, and without it the scan
+discloses SB-SPLINTER-FAIL-00 and 12 advisor-backed rows miss, MEASURED 2026-10-28 on the third
+hosted run and locally with psql hidden), then in the unprivileged body install-docker-cli.sh,
+install-supabase-cli.sh (hash-pinned 2.102.0), and run-connected-gate.sh, which stands the
+targets/calibration stack up with `supabase start --workdir targets/calibration -x ...` excluding
+what the gate does not score (storage-api stays: `supabase start` seeds config.toml's
+[storage.buckets.*] through it, and P-STORAGE-PUBLIC is the `avatars` bucket declared there;
+MEASURED 2026-10-28, excluding it leaves the stand-up green and the gate at 20/24 with 1 failing).
+The exclusion names are the ones 2.102.0 accepts; an unknown name is a printed WARNING and the
+service starts anyway, so a CLI bump must re-read that line. Edge-runtime is excluded in particular: config.toml declares
+[functions.admin-refund] and [functions.user-profile] with no handler directory (the
+P-EDGEFN-VERIFY-JWT-OFF plant reads config.toml only) and every CLI since the 2026-07-31 attempt,
+2.122.0 re-measured 2026-10-27, aborts at the edge-runtime step on that declaration. The CLI pin is
+load-bearing and MEASURED 2026-10-28 on an isolated copy of the fixture: 2.102.0 (Postgres image
+17.6.1.131) stands the stack up and the gate scores 20 of 24 live rows; 2.122.0 (17.11.0.006) gets
+past edge-runtime and then fails migration 20260728000001_connected_postgrest_realtime.sql, the
+P-REALTIME-NO-AUTHZ plant, with `must be owner of table messages (SQLSTATE 42501)`. Adapting that
+plant to the newer image, or keeping the pin, is an operator decision on #887's remainder. The gate then
+scores with `pnpm validate:connected --db ... --rest-url ...` against the published host
+(HARVEY_CONNECTED_DB_HOST=docker, the service alias), and a second independent gate runs the same
+CLI against a closed port under `expect-failure.sh --exit 2`, so a run proves both that it scored
+and that it can report UNVERIFIABLE. On demand (HARVEY_RUN_JOB=connected) and from the connected
+schedule on main. Its cadence row in src/scored-gates.ts is registered only after a real GitLab run
+has executed and scored, which is #887's own rule; until then the gate's recorded reason names
+that, and `pnpm validate-scored-gates` still counts it among the gates with no cadence.
+
+light:verify carries no path filter, and the contract rejects one (GitLab #1105). The GitHub-era
+verify job short-circuited to a green no-op on a workflows-only diff while light tests read the
+workflow tree as their input. MEASURED 2026-10-27 by tracing every fs read of the light suite
+(480 files, 12,177 tests, run under vitest with the public fs surface patched): 178 test files read
+at least one repository file outside src/ and node_modules/; 12 read .gitlab-ci.yml, 13 read
+ci/gitlab/*, 14 read one or the other (site/ci-build-inputs, src/ci-liveness, src/cwe-map,
+src/effectiveness-result, src/greppable-sources, src/heavy-test-plan, src/knip-script-entries,
+src/macos-arm64-preflight, src/mechanical-binaries-install, src/recorded-reasons,
+src/scan/parity-exemptions, src/scored-gates, src/workflow-command-substitution,
+src/workflow-pipefail), and 36 read a root manifest (package.json, pnpm-lock.yaml,
+pnpm-workspace.yaml, tsconfig, eslint, vitest or knip config, .pnpmfile.mjs). So no diff is
+irrelevant to the light suite, and the only automatic jobs a merge request may lack are the two
+path-filtered ones, light:site-build and light:runtime-freshness, which ci:migration-contract names
+in its output on every pipeline so their absence is never read as a suite that ran. Those counts
+are a measurement of that day's tree, not a contract; re-trace before quoting them.
 Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
 and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
 checks the remaining image-provided shell, Git, archive, compiler, and process tools before any
@@ -94,7 +171,11 @@ Renovate uses the dependency-maintenance environment with action verify so its p
 be scoped to that job without opening a production deployment. They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
-Two schedule kinds are admitted, and each runs exactly one job. A pipeline schedule carrying
+Four schedule kinds are admitted: dependencies and freshness below, heavy (heavy:cli's three shards
+and heavy:render-fidelity on main, #1323 and #1041), and connected (heavy:connected, the live-tier
+corpus gate against a Supabase stack stood up inside the dind service, #887; its schedule is
+operator-created, daily, on the default branch, carrying HARVEY_SCHEDULE_KIND=connected, and its
+alert is the pipeline-failure email). Every job the kind names runs by its own rules. A pipeline schedule carrying
 HARVEY_SCHEDULE_KIND=dependencies runs only dependency:renovate (protected default branch,
 RENOVATE_TOKEN); the bot token and .gitlab/renovate.json policy (npm only, seven-day release
 cooldown, grouped minor/patch updates, majors gated on the dependency dashboard, no automerge) go

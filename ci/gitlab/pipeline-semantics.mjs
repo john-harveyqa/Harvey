@@ -7,13 +7,22 @@ const sitePaths = ["site/**/*", "src/**/*", ".nvmrc", "package.json", "pnpm-lock
 // #1503 ruling (c): the runtime table's date gate blocks only a merge request touching these files.
 const runtimePaths = ["src/scan/runtime-version.ts", "src/scan/runtime-feeds.ts", "src/cli/runtime-feed-staleness.ts"];
 const changeDomains = { "light:site-build": sitePaths, "light:runtime-freshness": runtimePaths };
+// GitLab #1105: the only automatic jobs a merge request can omit, with the domains that decide it.
+// validate-migration.mjs prints them so an absent job reads as path-filtered, never as a green
+// no-op. light:verify is deliberately not among them: the light suite reads .gitlab-ci.yml and
+// ci/gitlab/** (MEASURED 2026-10-27, 14 test files), so no diff is irrelevant to it.
+export function pathFilteredJobs() {
+  return Object.entries(changeDomains).map(([job, paths]) => ({ job, paths }));
+}
 const sources = ["merge_request_event", "push", "web", "api", "schedule", "parent_pipeline", "trigger", "pipeline", "external", "unknown"];
 const selectors = {
   "heavy:cli": "heavy-cli",
   "heavy:calibration-and-recall": "calibration-recall",
   "heavy:conservation": "conservation",
+  "heavy:render-fidelity": "render-fidelity",
   "heavy:dry-run-drift": "dry-run-drift",
   "heavy:prisma-cli-e2e": "prisma-cli-e2e",
+  "heavy:connected": "connected",
   "manual:semantic-freshness": "semantic-freshness",
   "manual:osv-staleness": "osv-staleness",
   "manual:site-smoke": "site-smoke",
@@ -47,12 +56,20 @@ const extras = {
     timeout: "30m", artifacts: artifact("14 days", [".vitest-shared-sources.json", ".liveness-scored-source-gates.receipt", ".scored-source-gates.provenance.json"]),
   },
   "heavy:conservation": { timeout: "30m" },
+  "heavy:render-fidelity": { timeout: "20m", artifacts: artifact("14 days", [".render-fidelity/"]) },
   "heavy:dry-run-drift": { timeout: "20m", artifacts: artifact("14 days", [".dry-run-regen/"]) },
-  // The only job with a service: the runner allowlists exactly this privileged dind-rootless image.
+  // The two jobs with a service: the runner allowlists exactly this privileged dind-rootless image.
   "heavy:prisma-cli-e2e": {
     timeout: "20m", artifacts: artifact("14 days", [".vitest-prisma-cli.json"]),
     services: [{ name: "docker:28.5.1-dind-rootless", alias: "docker" }],
     variables: { ...globalVariables, DOCKER_HOST: "tcp://docker:2375", DOCKER_TLS_CERTDIR: "", HARVEY_DOCKER_PUBLISH_ADDRESS: "0.0.0.0" },
+  },
+  // GitLab #887: the live-tier corpus gate stands its Supabase stack up inside the same dind service
+  // and connects to it at the service alias.
+  "heavy:connected": {
+    timeout: "30m",
+    services: [{ name: "docker:28.5.1-dind-rootless", alias: "docker" }],
+    variables: { ...globalVariables, DOCKER_HOST: "tcp://docker:2375", DOCKER_TLS_CERTDIR: "", HARVEY_CONNECTED_DB_HOST: "docker" },
   },
   "manual:osv-staleness": { artifacts: artifact("14 days", ["osv-staleness.log"]) },
   "schedule:freshness": { artifacts: artifact("30 days", ["osv-staleness.log", "runtime-feed-staleness.log"]) },
@@ -146,7 +163,7 @@ const atomDomains = {
   CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
   HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
   HARVEY_DEPLOY: ["", "true", "false"],
-  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "unknown"],
+  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "connected", "unknown"],
 };
 function compileCondition(expression) {
   if (typeof expression !== "string") fail("rule condition must be a string");
@@ -254,8 +271,8 @@ export function validateEffectivePipeline(config, scripts) {
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
       const scheduled = source === "schedule";
-      // Only the three reviewed schedule kinds may run; every other schedule is inert.
-      const admitted = scheduled ? ["dependencies", "freshness", "heavy"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
+      // Only the four reviewed schedule kinds may run; every other schedule is inert.
+      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
       const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
@@ -271,6 +288,10 @@ export function validateEffectivePipeline(config, scripts) {
         if (name === "light:runtime-freshness" && source === "merge_request_event" && changedIn(runtimePaths, path)) expected = "on_success";
         if (name === "schedule:freshness" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
         if (name === "heavy:cli" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
+        // GitLab #1041: the render-seam check over a real deliverable rides the same nightly schedule.
+        if (name === "heavy:render-fidelity" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
+        // GitLab #887: the live-tier corpus gate has a schedule kind of its own, on main only.
+        if (name === "heavy:connected" && scheduled && scheduleKind === "connected" && defaultRef) expected = "on_success";
         if (selectors[name] === selector && selected) {
           if (name !== "dependency:renovate" && name !== "macos:arm64-capability-preflight") expected = "on_success";
           if (name === "macos:arm64-capability-preflight" && defaultRef) expected = "on_success";

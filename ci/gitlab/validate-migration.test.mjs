@@ -34,8 +34,10 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /25 configuration and 10 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /42 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
+  // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
+  assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
 });
 
 test("real validator CLI resolves multilevel and ordered multiple inheritance", () => {
@@ -102,6 +104,8 @@ mutation("site runs for irrelevant paths", (c) => { delete c["light:site-build"]
 mutation("site rule allowed failure", (c) => { c["light:site-build"].rules[1].allow_failure = true; }, /rule must block every failure/);
 mutation("rule-level allow_failure object", (c) => { c["light:site-build"].rules[1].allow_failure = { exit_codes: [1] }; }, /rule must block every failure/);
 mutation("job-level when suppresses inherited automatic rules", (c) => { c["light:verify"].when = "never"; }, /light:verify first-match/);
+// GitLab #1105: the light suite reads CI config, so a path filter on it is a green no-op for CI-only diffs.
+mutation("light suite path-filtered to a source domain (#1105)", (c) => { c["light:verify"].rules = [{ if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"', changes: ["src/**/*"] }, { if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }]; }, /light:verify has unreviewed change paths/);
 mutation("controlled selector omitted", (c) => { c["heavy:cli"].rules = [{ if: '$CI_PIPELINE_SOURCE == "web"' }]; }, /heavy:cli first-match/);
 mutation("controlled job weakened only on the API path", (c) => { c["heavy:cli"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "api"', when: "never" }); }, /heavy:cli first-match/);
 mutation("selector bypass through unsupported expression", (c) => { c["heavy:cli"].rules[0].if = '$UNREVIEWED_VARIABLE == "true"'; }, /finite event contract/);
@@ -156,6 +160,50 @@ mutation("heavy:cli runs on the freshness schedule", (c) => { c["heavy:cli"].rul
 mutation("heavy:cli runs on every main push", (c) => { c["heavy:cli"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); }, /heavy:cli first-match/);
 
 mutation("Renovate loses the scoped maintenance environment", (c) => { delete c["dependency:renovate"].environment; }, /dependency:renovate.environment/);
+
+// GitLab #887: the live-tier corpus gate has its own schedule kind, on main only, never on a merge request.
+mutation("connected schedule kind dropped from the workflow (#887)", (c) => { c.workflow.rules.splice(3, 1); }, /workflow rules must exactly preserve/);
+mutation("connected job runs from any schedule kind (#887)", (c) => { c["heavy:connected"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /heavy:connected first-match/);
+mutation("connected schedule leaves the default branch (#887)", (c) => { c["heavy:connected"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'; }, /heavy:connected first-match/);
+mutation("connected schedule never reaches heavy:connected (#887)", (c) => { c["heavy:connected"].rules.pop(); }, /heavy:connected first-match/);
+mutation("connected job runs on merge requests (#887)", (c) => { c["heavy:connected"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /heavy:connected first-match/);
+mutation("connected job allowed to fail (#887)", (c) => { c["heavy:connected"].allow_failure = true; }, /heavy:connected must block every failure/);
+mutation("connected job loses its dind service (#887)", (c) => { delete c["heavy:connected"].services; }, /heavy:connected.services/);
+mutation("connected gate dials the job container instead of the published host (#887)", (c) => { c["heavy:connected"].variables.HARVEY_CONNECTED_DB_HOST = "127.0.0.1"; }, /heavy:connected.variables/);
+mutation("connected job skips the stand-up helper (#887)", (c) => { c["heavy:connected"].script = [c["heavy:connected"].script[0].replace(/^ci\/gitlab\/run-connected-gate\.sh\n/m, "")]; }, /heavy:connected.script/);
+
+// GitLab #1041: the render-seam check over a real deliverable rides the heavy schedule on main only and never gates a merge request.
+mutation("render-fidelity runs from any schedule kind (#1041)", (c) => { c["heavy:render-fidelity"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /heavy:render-fidelity first-match/);
+mutation("render-fidelity schedule leaves the default branch (#1041)", (c) => { c["heavy:render-fidelity"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; }, /heavy:render-fidelity first-match/);
+mutation("heavy schedule never reaches render-fidelity (#1041)", (c) => { c["heavy:render-fidelity"].rules.pop(); }, /heavy:render-fidelity first-match/);
+mutation("render-fidelity blocks merge requests (#1041)", (c) => { c["heavy:render-fidelity"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /heavy:render-fidelity first-match/);
+mutation("render-fidelity allowed to fail (#1041)", (c) => { c["heavy:render-fidelity"].allow_failure = true; }, /heavy:render-fidelity must block every failure/);
+mutation("render-fidelity scores a fixture instead of the assembled deliverable (#1041)", (c) => { c["heavy:render-fidelity"].script = [c["heavy:render-fidelity"].script[0].replace(/^tools\/harvey-tsx src\/cli\/run-audit\.ts.*\n/m, "")]; }, /heavy:render-fidelity.script/);
+
+// GitLab #1042: a job with independent gates must keep `gate <id>` on each and claim them all.
+for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity"]) {
+  mutation(`${job} stops at its first failing gate (#1042)`, (c) => { c[job].script = [c[job].script[0].replace(/^gate [a-z0-9-]+ /gm, "")]; }, new RegExp(`${job}.script`));
+  mutation(`${job} drops the verdict that claims its gates (#1042)`, (c) => { c[job].script = [c[job].script[0].replace(/^gates_verdict .*\n/m, "")]; }, new RegExp(`${job}.script`));
+}
+
+test("actual shell proves a failing gate no longer skips its siblings (#1042)", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "harvey-gitlab-gates-test-"));
+  try {
+    const marker = join(temporary, "sibling-ran");
+    const body = (lines) => spawnSync("bash", ["-euo", "pipefail", "-c", lines.join("\n")], { cwd: root, encoding: "utf8" });
+    // The masking shape, in this shell: under `set -e` the sibling never runs.
+    const masked = body(["false", `touch '${marker}'`]);
+    assert.notEqual(masked.status, 0); assert.equal(existsSync(marker), false);
+    // The shipped helper: the sibling runs, the verdict names the failed gate, the job is still red.
+    const independent = body(["source ci/gitlab/independent-gates.sh", "gate first false", `gate second touch '${marker}'`, "gates_verdict first second"]);
+    assert.equal(independent.status, 1, independent.stderr); assert.equal(existsSync(marker), true);
+    assert.match(independent.stdout, /GATE first: FAIL \(exit 1\)[\s\S]*GATE second: PASS \(exit 0\)/);
+    assert.match(independent.stderr, /GATES FAILED: first/);
+    // Claiming a gate that never ran is red too: a deleted gate line cannot pass by absence.
+    const unrun = body(["source ci/gitlab/independent-gates.sh", "gate first true", "gates_verdict first second"]);
+    assert.equal(unrun.status, 1); assert.match(unrun.stderr, /claimed gate\(s\) never ran: second/);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+});
 mutation("Renovate becomes a deployment action", (c) => { c["dependency:renovate"].environment.action = "start"; }, /dependency:renovate.environment/);
 
 test("actual shell proves early success suppresses a failing production command", () => {
