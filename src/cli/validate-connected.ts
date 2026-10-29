@@ -78,9 +78,19 @@ console.log(`Live corpus gate (#1428) — db ${dbUrl}, rest ${restUrl}\n`);
 let extensions: ExtensionInfo[] = [];
 try {
   extensions = await readExtensions();
-  findings.push(...(await runSupabaseScan({ local: true })));
+  // GitLab #887: the product scan dials --db too. It used to dial the default local socket whatever
+  // --db said, so against a stack published anywhere else (CI's dind service, a second local stack
+  // on other ports) the extensions probe connected and the local venue then scored nothing.
+  findings.push(...(await runSupabaseScan({ local: true, connectionString: dbUrl, restUrl })));
   venues.add("local");
-  console.log(`VENUE local      — connected; the product's own scanLocal produced ${findings.length} finding(s)`);
+  // The Advisor pass shells out to psql and discloses SB-SPLINTER-FAIL-00 instead of findings when
+  // it did not run; say so here, because its 12 corpus rows then read as detector misses (GitLab #887:
+  // the first hosted run with no psql on PATH scored 20/24 with 12 failing, and nothing named why).
+  const advisorPassFailure = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00");
+  console.log(
+    `VENUE local      — connected; the product's own scanLocal produced ${findings.length} finding(s)` +
+      (advisorPassFailure ? `; ADVISOR PASS DID NOT RUN (${advisorPassFailure.evidence.split(".")[0]}): every advisor-backed row below will miss` : ""),
+  );
 } catch (e) {
   unavailable.push({ venue: "local", why: `${dbUrl} unreachable — ${e instanceof Error ? e.message : String(e)}. Bring the stack up: \`cd targets/calibration && supabase start\`` });
 }

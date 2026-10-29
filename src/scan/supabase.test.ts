@@ -384,6 +384,23 @@ describe("runSupabaseScan", () => {
   // #54 — local mode now runs Splinter (via the injectable splinterImpl, mirroring fetchImpl
   // above) alongside the SQL-derived checks (postgres mocked via vi.mock at the top of this file).
   describe("local mode — Splinter wiring (#54)", () => {
+    // GitLab #887: the live gate dials a stack published anywhere (CI's dind service alias `docker`,
+    // a second local stack on other ports). Both the SQL client and the Advisor pass must receive
+    // the caller's connection string, not the default local socket, or the local venue scores
+    // against the wrong database and every advisor-backed row misses.
+    it("threads the caller's connection string into both the SQL client and the Splinter pass", async () => {
+      const target = "postgresql://postgres:postgres@docker:54322/postgres";
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      const { default: postgres } = await import("postgres");
+      vi.mocked(postgres).mockClear();
+
+      await runSupabaseScan({ local: true, connectionString: target, splinterImpl });
+
+      expect(splinterImpl).toHaveBeenCalledTimes(1);
+      expect(splinterImpl).toHaveBeenCalledWith(target);
+      expect(vi.mocked(postgres).mock.calls.map((call) => call[0])).toEqual([target]);
+    });
+
     it("merges Splinter advisor findings with the SQL-derived checks Splinter doesn't cover", async () => {
       const splinterImpl = () => ({
         lints: [{ name: "unused_index", title: "Unused Index", level: "INFO" as const, metadata: { name: "widgets", schema: "public" }, cache_key: "unused_index_public_widgets_idx" }],

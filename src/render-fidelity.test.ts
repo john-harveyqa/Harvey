@@ -41,7 +41,7 @@ import { toSarif } from "./sarif.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./scan/mechanical-dependency-registry.js";
 import { runRegisteredConfigurationDetectors } from "./scan/mechanical-configuration-registry.js";
-import { renderFidelityBreaches, sarifNotAssessedCweBreaches } from "./render-fidelity.js";
+import { renderFidelityBreaches, sarifNotAssessedCweBreaches, seedRenderLoss } from "./render-fidelity.js";
 import type { RunContext } from "./audit-runner.js";
 import type { EngagementEnv, ModuleCoverage } from "./audit-coverage.js";
 import { validateFindings, type CoverageRow, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
@@ -830,6 +830,22 @@ describe("#1435 a finding's own words survive the render seam", () => {
     const h = buildHtml(d);
     expect(h).toContain(esc("M3 ran but the clone was shallow"));
     expect(h).toContain(esc("M2 got as far as provisioning the stack"));
+  });
+
+  // GitLab #1041: the CI venue's seeded failing direction, on the same real deliverable. It must
+  // remove exactly one row's text, the check must name that row, and the intact report must not
+  // trip it — a seed that fires on a clean report proves nothing about the venue.
+  it("the seeded loss drops one coverage row's own words and the check reports exactly that row (#1041)", () => {
+    const seeded = seedRenderLoss(doc, html);
+    expect(seeded, "the real deliverable must carry coverage text to seed").toBeDefined();
+    const { html: lost, module, dropped } = seeded as NonNullable<typeof seeded>;
+    expect(lost).not.toBe(html);
+    expect(html).toContain(esc(dropped));
+    expect(lost).not.toContain(esc(dropped));
+    const caught = renderFidelityBreaches(doc, lost).filter((b) => b.kind === "coverage-text-dropped");
+    expect(caught.map((b) => b.id)).toEqual([module]);
+    expect(renderFidelityBreaches(doc, html).filter((b) => b.kind === "coverage-text-dropped")).toEqual([]);
+    expect(seedRenderLoss({ ...doc, coverage: [] }, html)).toBeUndefined();
   });
 
   it("CONTROL — a report with no Module coverage table at all fails on every row", () => {

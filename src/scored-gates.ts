@@ -51,17 +51,20 @@
 // is worse than the gap it papers over, because `validate-scored-gates` then prints GATE PASS over
 // it. #1491 stays open, now with a measured cause rather than a supervised-path deferral.
 
-// REASON: validate-connected has no CI cadence because `supabase start` in targets/calibration cannot come up under a current Supabase CLI — config.toml declares [functions.admin-refund] and [functions.user-profile] and neither directory exists in git, so the CLI aborts before the stack the gate scores against exists
+// REASON: validate-connected's cadence is not registered because its GitLab job heavy:connected has not yet executed and scored on the forge; registering a venue that has never run would print GATE PASS over an untested stand-up, the inversion #887 recorded on 2026-07-31
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-07-31 — the step ran in ci.yml heavy-cli shard 2 on feature/sweep-ci-1333 and died with `failed to read file: open targets/calibration/supabase/functions/admin-refund/index.ts: no such file or directory`. `git ls-files targets/calibration/supabase/functions` lists only send-billing-email, send-email, send-email-safe, send-welcome-email. The 2.102.0 CLI on the authoring machine tolerates the declaration, which is why the same step passed locally; supabase/setup-cli@v1 at `version: latest` does not. The GATE itself is not the blocker — it scored 16 of 20 live rows on 2026-07-28 against a stack stood up by hand.
-// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-connected\.ts|validate:connected' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
-// TOUCHES: src/cli/validate-connected.ts targets/calibration/supabase/config.toml .gitlab-ci.yml ci/gitlab
+// PROVENANCE: TRIED 2026-10-28 — heavy:connected landed on feature/sweep-1105-ci-workflow with ci/gitlab/run-connected-gate.sh standing the fixture up without edge-runtime, the step every CLI since 2026-07-31 aborts on (`failed to read file: open targets/calibration/supabase/functions/admin-refund/index.ts`, re-measured on 2.122.0 on 2026-10-27 with `supabase functions serve`), under a CLI pinned to 2.102.0 because 2.122.0's Postgres image 17.11.0.006 fails migration 20260728000001 with `must be owner of table messages (SQLSTATE 42501)` (MEASURED 2026-10-28, isolated copy of the fixture). Under that pin the exact stand-up exits 0 and the gate scores 20 of 24 live rows, all held; the stack-down control exits 2 through pnpm; the helper's shape passes validate-migration.mjs's modelled controls. No GitLab pipeline had run the job to completion when this was written.
+// FALSIFIER: test -f .gitlab-ci.yml && grep -q '^heavy:connected:' .gitlab-ci.yml || exit 127; command -v glab >/dev/null && command -v jq >/dev/null || exit 127; jobs=$(glab api 'projects/87481294/jobs?scope[]=success&per_page=100' 2>/dev/null) || exit 127; printf '%s' "$jobs" | jq -e '[.[] | select(.name == "heavy:connected")] | length > 0' >/dev/null && exit 0 || exit 1
+// TOUCHES: src/cli/validate-connected.ts ci/gitlab/run-connected-gate.sh .gitlab-ci.yml ci/gitlab
 
-// The falsifier watches the VENUE, not the fixture, deliberately. Two different fixes clear this
-// blocker — commit the two Edge Function directories, or pin the CLI — and a falsifier keyed to
-// either one would keep reporting "still blocked" after the other landed. What makes the reason
-// stale is a job invoking the gate, whichever way that became possible; this is the same shape as
-// validate-secbench's retired falsifier, which is what retired that row.
+// The falsifier watches EXECUTION on the forge, not the file: the job and its helper already name
+// the gate, so a file grep would call this blocker gone while no pipeline had run it, which is the
+// exact inversion the reason exists to stop. It exits 0 once a successful heavy:connected job is in
+// the project's last hundred successful jobs; 127 in a checkout that does not define the job (there
+// is nothing to ask about there, #1426) and without glab, jq or the API. The earlier
+// blocker here, `supabase start` aborting on the fixture's declared-but-absent Edge Functions, was
+// MEASURED 2026-07-31 and again 2026-10-27 and is cleared by not starting edge-runtime, which the
+// gate never scored (run-connected-gate.sh says why).
 //
 // #1420 moved every falsifier in this header from `.github/workflows/` to `.gitlab-ci.yml` and the
 // `ci/gitlab/*.sh` helpers its jobs call. The GitHub tree is frozen: a falsifier watching it could
@@ -714,6 +717,9 @@ function commandInvokesGate(command: ShellCommand, gate: ScoredGate): boolean {
   if (command.ambiguous) return false;
   const tokens = [...command.tokens];
   while (tokens[0]?.assignment) tokens.shift();
+  // ci/gitlab/independent-gates.sh (GitLab #1042): `gate <id> <command…>` runs its command exactly
+  // once, whatever an earlier gate did, and records the status. The wrapped command is the invocation.
+  if (tokens[0]?.value === "gate" && tokens.length > 2) tokens.splice(0, 2);
   let shellBuiltinsAvailable = true;
   while (tokens[0]?.value === "env"
     || (shellBuiltinsAvailable && ["command", "exec"].includes(tokens[0]?.value ?? ""))) {
@@ -742,6 +748,7 @@ function commandInvokesGate(command: ShellCommand, gate: ScoredGate): boolean {
 export function lineRunsPath(line: string, path: string): boolean {
   return shellCommands(line)?.some((command) => {
     const words = command.tokens.filter((token) => !token.assignment).map((token) => token.value);
+    if (words[0] === "gate" && words.length > 2) words.splice(0, 2);
     return !command.ambiguous && words[0] !== "ci/gitlab/expect-failure.sh" && words.includes(path);
   }) === true;
 }

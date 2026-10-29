@@ -3,32 +3,56 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
-import { validateEffectivePipeline } from "./pipeline-semantics.mjs";
+import { pathFilteredJobs, validateEffectivePipeline } from "./pipeline-semantics.mjs";
 
 const frozenCommit = "c432bb45a230b668d9ab0238eea61daead6704eb";
 const exactScripts = new Map([
-  ["ci:migration-contract", ["node ci/gitlab/validate-migration.mjs", "node --test ci/gitlab/validate-migration.test.mjs"]],
+  // GitLab #1042: a job with two or more independent gates sources ci/gitlab/independent-gates.sh,
+  // runs each through `gate <id>` so a failing one does not end the body, and closes with a
+  // `gates_verdict` that claims every id. Setup lines stay bare so a setup failure still dies loud.
+  ["ci:migration-contract", [
+    "source ci/gitlab/independent-gates.sh",
+    "gate migration-contract node ci/gitlab/validate-migration.mjs",
+    "gate migration-contract-tests node --test ci/gitlab/validate-migration.test.mjs",
+    "gates_verdict migration-contract migration-contract-tests",
+  ]],
   ["light:verify", ["pnpm verify"]],
   ["light:delivery", [
-    "pnpm exec playwright install chromium", "pnpm test:site-forms",
+    "source ci/gitlab/independent-gates.sh",
+    "pnpm exec playwright install chromium", "gate site-forms pnpm test:site-forms",
     'python3 -m venv "$CI_PROJECT_DIR/.report-pdf-venv"',
     '"$CI_PROJECT_DIR/.report-pdf-venv/bin/pip" install pypdf==6.10.0',
-    'HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"',
+    'gate report-pdf-acceptance env HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"',
+    "gates_verdict site-forms report-pdf-acceptance",
   ]],
   ["light:site-build", ["cd site", "pnpm run build"]],
   ["policy:disclosure-and-conditional-scans", [
-    "tools/harvey-tsx src/cli/validate-disclosure-venue.ts --list",
-    'ci/gitlab/expect-failure.sh "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation',
-    "tools/harvey-tsx src/cli/validate-conditional-scan.ts --list",
-    'ci/gitlab/expect-failure.sh "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission',
+    "source ci/gitlab/independent-gates.sh",
+    "gate disclosure-venue tools/harvey-tsx src/cli/validate-disclosure-venue.ts --list",
+    'gate disclosure-venue-seeded-violation ci/gitlab/expect-failure.sh "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation',
+    "gate conditional-scan tools/harvey-tsx src/cli/validate-conditional-scan.ts --list",
+    'gate conditional-scan-seeded-omission ci/gitlab/expect-failure.sh "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission',
+    "gates_verdict disclosure-venue disclosure-venue-seeded-violation conditional-scan conditional-scan-seeded-omission",
   ]],
   ["heavy:cli", ["source ci/gitlab/install-mechanical-binaries.sh", 'HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 3']],
   ["heavy:calibration-and-recall", ["source ci/gitlab/install-mechanical-binaries.sh", "ci/gitlab/run-scored-source-gates.sh"]],
   ["heavy:conservation", [
     "source ci/gitlab/install-mechanical-binaries.sh", "source ci/gitlab/install-vitals.sh",
-    "tools/harvey-tsx src/cli/validate-conservation.ts", "HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts",
-    'ci/gitlab/expect-failure.sh "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7',
-    'ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted',
+    "source ci/gitlab/independent-gates.sh",
+    "gate conservation tools/harvey-tsx src/cli/validate-conservation.ts",
+    "gate conservation-e2e env HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts",
+    'gate conservation-seeded-m7-loss ci/gitlab/expect-failure.sh "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7',
+    'gate conservation-seeded-unaccounted ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted',
+    "gates_verdict conservation conservation-e2e conservation-seeded-m7-loss conservation-seeded-unaccounted",
+  ]],
+  // GitLab #1041: the real deliverable is assembled first (setup, bare), then scored and seeded as two independent gates.
+  ["heavy:render-fidelity", [
+    "source ci/gitlab/install-mechanical-binaries.sh", "source ci/gitlab/install-vitals.sh", "source ci/gitlab/independent-gates.sh",
+    'mkdir -p "$CI_PROJECT_DIR/.render-fidelity"',
+    'tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out "$CI_PROJECT_DIR/.render-fidelity/findings.json"',
+    'gate render-fidelity tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json"',
+    'gate render-fidelity-seeded-loss ci/gitlab/expect-failure.sh "render-seam seeded coverage-row loss" tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json" --seed-loss',
+    "gates_verdict render-fidelity render-fidelity-seeded-loss",
   ]],
   ["heavy:dry-run-drift", [
     "source ci/gitlab/install-mechanical-binaries.sh",
@@ -40,7 +64,14 @@ const exactScripts = new Map([
     'HARVEY_PRISMA_CLI_E2E=1 pnpm exec vitest run src/pentest/prisma-v7-cli.test.ts --reporter=default --reporter=json --outputFile.json="$CI_PROJECT_DIR/.vitest-prisma-cli.json"',
     `jq -e '.numTotalTests > 0 and .numPassedTests == .numTotalTests' "$CI_PROJECT_DIR/.vitest-prisma-cli.json"`,
   ]],
-  ["manual:semantic-freshness", ["pnpm validate:semantic-freshness", "ci/gitlab/semantic-freshness-negative-control.sh"]],
+  // GitLab #887: the live-tier corpus gate, with the stack stood up by its helper inside the dind service.
+  ["heavy:connected", ["source ci/gitlab/install-docker-cli.sh", "source ci/gitlab/install-supabase-cli.sh", "ci/gitlab/run-connected-gate.sh"]],
+  ["manual:semantic-freshness", [
+    "source ci/gitlab/independent-gates.sh",
+    "gate semantic-freshness pnpm validate:semantic-freshness",
+    "gate semantic-freshness-future-clock ci/gitlab/semantic-freshness-negative-control.sh",
+    "gates_verdict semantic-freshness semantic-freshness-future-clock",
+  ]],
   ["manual:osv-staleness", ["set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log"]],
   ["light:runtime-freshness", ["tools/harvey-tsx src/cli/runtime-feed-staleness.ts"]],
   // Every check runs even after an earlier one fails; the job exits with the last failing status.
@@ -66,6 +97,9 @@ for (const [name, commands] of exactScripts) {
   if (["dependency:renovate", "macos:arm64-capability-preflight", "deploy:production"].includes(name)) continue;
   exactScripts.set(name, ["ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n" + commands.join("\n") + "\nHARVEY_CI_SCRIPT"]);
 }
+// heavy:connected installs psql as root first (apt), before its unprivileged body: the product's
+// Advisor pass shells out to psql, and without it 12 live rows miss (GitLab #887, job 17558989927).
+exactScripts.set("heavy:connected", ["ci/gitlab/install-psql.sh", ...exactScripts.get("heavy:connected")]);
 
 function fail(message) { throw new Error(message); }
 // CLIs whose exit 127 means "could not check, not stale". pnpm 11 rewrites a script's exit 127 to 1
@@ -105,6 +139,7 @@ function validate(config, map, sourceWorkflows) {
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"' },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
     { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' }, { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' }, { when: "never" },
   ];
@@ -138,6 +173,9 @@ case "$*" in
     exit "$code" ;;
   "validate:calibration") gate=calibration-gate ;;
   "validate:source-recall") gate=source-recall-gate ;;
+  # GitLab #887: the live gate against a closed port scores nothing (exit 2, modelled); against the stack it scores.
+  "validate:connected --db postgresql://postgres:postgres@127.0.0.1:1/postgres --rest-url http://127.0.0.1:1/rest/v1") touch "$FAKE_STACK_DOWN_MARKER"; exit "\${FAKE_STACK_DOWN_EXIT:-2}" ;;
+  "validate:connected --db "*) printf 'pnpm %s\\n' "$*" >> "$FAKE_INVOCATION_LOG"; exit "\${FAKE_CONNECTED_EXIT:-0}" ;;
   "exec tsx src/cli/pentest.ts --mode=coverage --repo targets/vuln-seam-app --tested app:root") gate=m2-coverage-gate ;;
   "exec vitest run "*)
     out=""; for arg in "$@"; do case "$arg" in --outputFile.json=*) out="\${arg#--outputFile.json=}" ;; esac; done
@@ -148,6 +186,8 @@ esac
 if [ -n "\${gate:-}" ] && [ "\${FAKE_SKIP_GATE:-}" != "$gate" ]; then
   printf 'harvey-liveness gate=%s status=measured units=1 scope=functional-control\\n' "$gate" >> "$HARVEY_LIVENESS_RECEIPT"
 fi
+# A scored gate that measured and FAILED: the receipt is written, the exit is 1 (GitLab #1042).
+if [ -n "\${gate:-}" ] && [ "\${FAKE_FAIL_GATE:-}" = "$gate" ]; then exit 1; fi
 `);
     chmodSync(fakePnpm, 0o755);
     for (const binary of ["semgrep", "trufflehog", "gitleaks", "osv-scanner"]) {
@@ -168,6 +208,101 @@ fi
     if (run("ci/gitlab/run-scored-source-gates.sh", [], { ...baseEnv, CI_PROJECT_DIR: scored, FAKE_TEST_COUNT: "3" }).status !== 0) fail("scored-source helper did not reach every liveness consumer");
     const missing = join(root, "missing"); mkdirSync(missing);
     if (run("ci/gitlab/run-scored-source-gates.sh", [], { ...baseEnv, CI_PROJECT_DIR: missing, FAKE_SKIP_GATE: "source-recall-gate" }).status === 0) fail("scored-source helper accepted a missing liveness receipt");
+    // GitLab #1042: a red calibration gate must not retire the three gates behind it. The helper
+    // exits non-zero AND the receipt carries every sibling's record, so each sibling ran.
+    const siblings = join(root, "siblings"); mkdirSync(siblings);
+    const siblingRun = run("ci/gitlab/run-scored-source-gates.sh", [], { ...baseEnv, CI_PROJECT_DIR: siblings, FAKE_FAIL_GATE: "calibration-gate" });
+    const siblingReceipt = existsSync(join(siblings, ".liveness-scored-source-gates.receipt")) ? readFileSync(join(siblings, ".liveness-scored-source-gates.receipt"), "utf8") : "";
+    for (const gate of ["source-recall-gate", "m2-coverage-gate", "shared-source-match"]) {
+      if (!siblingReceipt.includes(`gate=${gate} `)) fail(`a failing calibration gate skipped its sibling ${gate}: ${siblingRun.stderr}`);
+    }
+    if (siblingRun.status === 0 || !/GATES FAILED: calibration-gate/.test(siblingRun.stderr)) fail(`scored-source helper did not fail on a failing calibration gate (status ${siblingRun.status}): ${siblingRun.stderr}`);
+    // The sourced helper itself, in both directions: under plain `set -e` the second command never
+    // runs after the first fails; through `gate` it runs, and the verdict is still red.
+    const gateBody = (lines) => spawnSync("bash", ["-euo", "pipefail", "-c", ["source ci/gitlab/independent-gates.sh", ...lines].join("\n")], { cwd: process.cwd(), encoding: "utf8" });
+    const reached = join(root, "second-gate-reached");
+    const masked = spawnSync("bash", ["-euo", "pipefail", "-c", `false\ntouch '${reached}'`], { cwd: process.cwd(), encoding: "utf8" });
+    if (masked.status === 0 || existsSync(reached)) fail("bash -e control: the second command ran after the first failed, so the masking shape this helper removes is not real here");
+    const independent = gateBody([`gate first false`, `gate second touch '${reached}'`, "gates_verdict first second"]);
+    if (independent.status === 0 || !existsSync(reached) || !/GATES FAILED: first/.test(independent.stderr)) fail(`independent-gates.sh did not run the second gate after the first failed, or passed (status ${independent.status}): ${independent.stderr}`);
+    if (gateBody(["gate first true", "gate second true", "gates_verdict first second"]).status !== 0) fail("independent-gates.sh failed a job whose gates all passed");
+    if (gateBody(["gate first true", "gates_verdict first second"]).status === 0) fail("independent-gates.sh accepted a claimed gate that never ran");
+    if (gateBody(["gate first true", "gate second true", "gates_verdict first"]).status === 0) fail("independent-gates.sh accepted a gate that ran unclaimed");
+    // GitLab #887: the connected helper's shape with a modelled CLI and stack. The stand-up must
+    // exclude edge-runtime (the fixture declares handlers it does not carry), the gate must dial the
+    // published host, a red score must still run the stack-down control, and that control must
+    // demand exit 2 exactly.
+    const invocationLog = join(root, "connected-invocations");
+    const fakeSupabase = join(bin, "supabase");
+    writeFileSync(fakeSupabase, `#!/usr/bin/env bash\nprintf 'supabase %s\\n' "$*" >> "$FAKE_INVOCATION_LOG"\n`); chmodSync(fakeSupabase, 0o755);
+    const fakeDocker = join(bin, "docker"); writeFileSync(fakeDocker, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(fakeDocker, 0o755);
+    // psql is the product's Advisor pass (runSplinter shells out to it). The helper must refuse to
+    // run without it: the third hosted run (job 17558989927) had no psql, the scan disclosed
+    // SB-SPLINTER-FAIL-00 and 12 advisor-backed rows missed, which reads as a red score, not setup.
+    const fakePsql = join(bin, "psql"); writeFileSync(fakePsql, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(fakePsql, 0o755);
+    const binWithoutPsql = join(root, "bin-without-psql"); mkdirSync(binWithoutPsql);
+    for (const binary of ["pnpm", "docker", "supabase"]) writeFileSync(join(binWithoutPsql, binary), readFileSync(join(bin, binary), "utf8"), { mode: 0o755 });
+    const connected = (env) => {
+      const marker = join(root, `stack-down-${Object.entries(env).map(([k, v]) => (k === "PATH" ? k : `${k}-${v}`)).join("-") || "default"}`);
+      const result = run("ci/gitlab/run-connected-gate.sh", [], { ...baseEnv, HARVEY_CONNECTED_DB_HOST: "docker", FAKE_INVOCATION_LOG: invocationLog, FAKE_STACK_DOWN_MARKER: marker, ...env });
+      return { ...result, controlRan: existsSync(marker) };
+    };
+    const green = connected({});
+    if (green.status !== 0 || !green.controlRan) fail(`connected helper did not pass with a scoring stack and a firing control: ${green.stderr}`);
+    // Only the fakes and the system directories: a developer host may hold a real psql further down PATH.
+    const noPsql = connected({ PATH: `${binWithoutPsql}:/usr/bin:/bin` });
+    if (noPsql.status === 0 || !/psql is not on PATH/.test(noPsql.stderr) || noPsql.controlRan) fail(`connected helper ran without psql instead of dying at setup: ${noPsql.stderr}`);
+    const invocations = readFileSync(invocationLog, "utf8");
+    if (!/^supabase start --workdir targets\/calibration -x (?:[\w-]+,)*edge-runtime(?:,[\w-]+)*$/m.test(invocations)) fail(`connected helper did not stand the fixture up without edge-runtime: ${invocations}`);
+    if (!/^pnpm validate:connected --db postgresql:\/\/postgres:postgres@docker:54322\/postgres --rest-url http:\/\/docker:54321\/rest\/v1$/m.test(invocations)) fail(`connected helper did not dial the published host: ${invocations}`);
+    const redScore = connected({ FAKE_CONNECTED_EXIT: "1" });
+    if (redScore.status === 0 || !redScore.controlRan || !/GATES FAILED: connected-gate/.test(redScore.stderr)) fail(`a red live score skipped the stack-down control or passed: ${redScore.stderr}`);
+    if (connected({ FAKE_STACK_DOWN_EXIT: "0" }).status === 0) fail("connected helper accepted a stack-down control that passed");
+    if (connected({ FAKE_STACK_DOWN_EXIT: "1" }).status === 0) fail("connected helper accepted a stack-down control that crashed (exit 1) in place of UNVERIFIABLE (exit 2)");
+    // heavy:connected sources install-docker-cli.sh and then install-supabase-cli.sh into ONE shell,
+    // so a `readonly` name both files declare ends the body at the second declaration (job
+    // 17557747229 died at `bin_dir: readonly variable`). Source them together with the downloads
+    // modelled: curl writes an archive, sha256sum accepts it, and tar extracts ONLY the members it is
+    // asked for from the real archives' member lists (docker/docker; supabase and supabase-go, the
+    // 2.102.0 Linux tarballs' two members), as version-printing stand-ins. The `supabase` stand-in
+    // is a shim like the real one: it dies without `supabase-go` beside it (job 17558368754, where
+    // the installer extracted the shim alone). Two planted copies: one re-declares the Docker
+    // installer's readonly name, one extracts the shim alone.
+    const toolBin = join(root, "tool-bin"); mkdirSync(toolBin);
+    const fakeCurl = join(bin, "curl"); writeFileSync(fakeCurl, `#!/usr/bin/env bash\nout=""; while [ "$#" -gt 0 ]; do case "$1" in --output) out="$2"; shift ;; esac; shift; done\ntest -n "$out"; printf 'archive\\n' > "$out"\n`); chmodSync(fakeCurl, 0o755);
+    const fakeSha = join(bin, "sha256sum"); writeFileSync(fakeSha, "#!/usr/bin/env bash\ncat >/dev/null; exit 0\n"); chmodSync(fakeSha, 0o755);
+    const fakeTar = join(bin, "tar"); writeFileSync(fakeTar, `#!/usr/bin/env bash
+dir=""; members=()
+while [ "$#" -gt 0 ]; do case "$1" in -xzf) shift ;; -C) dir="$2"; shift ;; -*) ;; *) members+=("$1") ;; esac; shift; done
+test -n "$dir"
+for member in "\${members[@]}"; do
+  case "$member" in
+    docker/docker) printf '#!/usr/bin/env bash\\ncase "$1" in version) printf "28.5.1\\\\n" ;; *) exit 0 ;; esac\\n' > "$dir/docker"; chmod +x "$dir/docker" ;;
+    supabase) printf '#!/usr/bin/env bash\\ntest -x "$(dirname "$0")/supabase-go" || { printf "Could not find the supabase-go binary\\\\n" >&2; exit 1; }\\nprintf "2.102.0\\\\n"\\n' > "$dir/supabase"; chmod +x "$dir/supabase" ;;
+    supabase-go) printf '#!/usr/bin/env bash\\nprintf "2.102.0\\\\n"\\n' > "$dir/supabase-go"; chmod +x "$dir/supabase-go" ;;
+    *) printf 'tar: %s: Not found in archive\\n' "$member" >&2; exit 1 ;;
+  esac
+done
+`); chmodSync(fakeTar, 0o755);
+    const installerEnv = { ...baseEnv, HARVEY_TOOL_BIN: toolBin, DOCKER_HOST: "tcp://docker:2375" };
+    const sourced = (supabaseInstaller) => {
+      rmSync(toolBin, { recursive: true, force: true }); mkdirSync(toolBin);
+      return spawnSync("bash", ["-euo", "pipefail", "-c", `source ci/gitlab/install-docker-cli.sh; source '${supabaseInstaller}'`], { cwd: process.cwd(), env: { ...process.env, ...installerEnv }, encoding: "utf8" });
+    };
+    const together = sourced("ci/gitlab/install-supabase-cli.sh");
+    if (together.status !== 0 || !/Supabase CLI 2\.102\.0 installed/.test(together.stdout)) fail(`install-docker-cli.sh and install-supabase-cli.sh do not source into one shell: ${together.stderr}`);
+    if (!existsSync(join(toolBin, "supabase-go"))) fail("install-supabase-cli.sh did not leave supabase-go next to the shim");
+    const supabaseInstaller = readFileSync("ci/gitlab/install-supabase-cli.sh", "utf8");
+    const collidingInstaller = join(root, "install-supabase-cli-colliding.sh");
+    writeFileSync(collidingInstaller, supabaseInstaller.replaceAll("supabase_bin_dir", "bin_dir"));
+    const colliding = sourced(collidingInstaller);
+    if (colliding.status === 0 || !/bin_dir: readonly variable/.test(colliding.stderr)) fail(`the installer control did not catch a re-declared readonly name: ${colliding.stderr}`);
+    const shimOnlyInstaller = join(root, "install-supabase-cli-shim-only.sh");
+    const shimOnlySource = supabaseInstaller.replace(/^tar -xzf "\$archive" -C "\$supabase_bin_dir" supabase supabase-go$/m, 'tar -xzf "$archive" -C "$supabase_bin_dir" supabase').replace(/^for member in supabase supabase-go; do$/m, "for member in supabase; do");
+    if (shimOnlySource === supabaseInstaller) fail("the shim-only planted installer is identical to the shipped one; the control cannot be exercised");
+    writeFileSync(shimOnlyInstaller, shimOnlySource);
+    const shimOnly = sourced(shimOnlyInstaller);
+    if (shimOnly.status === 0 || !/supabase-go/.test(shimOnly.stderr)) fail(`the installer control did not catch a tarball extraction that leaves out supabase-go: ${shimOnly.stderr}`);
     // #1503: the scheduled freshness body runs every check, keeps both logs, and fails if any fails.
     const freshness = /<<'HARVEY_CI_SCRIPT'\n([\s\S]*?)\nHARVEY_CI_SCRIPT/.exec(exactScripts.get("schedule:freshness")[0])[1];
     const freshnessProject = (name) => {
@@ -222,6 +357,9 @@ expectRejected("automatic rules shadowed", config, map, sourceWorkflows, (c) => 
 expectRejected("deploy rule tautology", config, map, sourceWorkflows, (c) => { c["deploy:production"].rules[0].if = `$CI_COMMIT_BRANCH == $CI_COMMIT_BRANCH || (${c["deploy:production"].rules[0].if})`; });
 expectRejected("deploy moved before acceptance", config, map, sourceWorkflows, (c) => { c["deploy:production"].stage = "validate"; });
 expectRejected("required job disabled", config, map, sourceWorkflows, (c) => { c["light:verify"].rules = [{ if: '$CI_PIPELINE_SOURCE == "merge_request_event"', when: "never" }]; });
+// GitLab #1105: the light suite reads .gitlab-ci.yml and ci/gitlab/** (14 test files, MEASURED
+// 2026-10-27), so a path filter on it would let a CI-only diff merge with those tests never run.
+expectRejected("light suite path-filtered to a source domain", config, map, sourceWorkflows, (c) => { c["light:verify"].rules = [{ if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"', changes: ["src/**/*"] }, { if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }]; });
 expectRejected("required job allowed to fail", config, map, sourceWorkflows, (c) => { c["light:verify"].allow_failure = true; });
 expectRejected("controlled job allowed to fail", config, map, sourceWorkflows, (c) => { c["heavy:cli"].allow_failure = true; });
 expectRejected("heavy job stops executing tests", config, map, sourceWorkflows, (c) => { c["heavy:cli"].script[1] = 'pnpm exec tsx src/cli/heavy-shard.ts --shard "$SHARD" --of 3'; });
@@ -242,6 +380,27 @@ expectRejected("scheduled Renovate runs on the freshness schedule", config, map,
 expectRejected("heavy schedule runs heavy:cli off the default branch", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; });
 expectRejected("heavy:cli runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("heavy schedule never reaches heavy:cli", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules.pop(); });
+// GitLab #887: the live-tier corpus gate has its own schedule kind, admitted by the workflow, on main only.
+expectRejected("connected schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(3, 1); });
+expectRejected("connected job runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("connected schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'; });
+expectRejected("connected schedule never reaches heavy:connected", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules.pop(); });
+expectRejected("connected job runs on merge requests", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+expectRejected("connected job skips the psql install", config, map, sourceWorkflows, (c) => { c["heavy:connected"].script.shift(); });
+// GitLab #1041: the render-seam check rides the heavy schedule on main only, from that kind only.
+expectRejected("render-fidelity runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("render-fidelity schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; });
+expectRejected("heavy schedule never reaches render-fidelity", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules.pop(); });
+expectRejected("render-fidelity blocks merge requests", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+// GitLab #1042: every job with independent gates keeps the `gate <id>` wrapper on each of them and
+// the verdict that claims them; stripping the wrappers restores the first-failure masking shape.
+for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity"]) {
+  expectRejected(`${job} stops at its first failing gate`, config, map, sourceWorkflows, (c) => { c[job].script = [c[job].script[0].replace(/^gate [a-z0-9-]+ /gm, "").replace(/^gates_verdict .*\n/m, "").replace(/^source ci\/gitlab\/independent-gates\.sh\n/m, "")]; });
+}
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 25 configuration and 10 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 42 configuration and 22 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
+// GitLab #1105: say which automatic jobs a pipeline may lack and why, so their absence is read as a
+// path filter and not as a suite that ran. Every other automatic job runs on every merge-request
+// and default-branch pipeline whatever the diff touches; light:verify has no skip path.
+console.log(`Path-filtered automatic jobs (GitLab #1105), absent from a pipeline whose diff misses their domain and never a green no-op: ${pathFilteredJobs().map(({ job, paths }) => `${job} [${paths.join(", ")}]`).join("; ")}. light:verify and every other automatic job run on every merge-request and default-branch pipeline.`);
