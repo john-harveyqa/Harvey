@@ -1,0 +1,74 @@
+// Reviewed path policy for light-suite test selection (GitLab #1603).
+//
+// Selection runs a test when something it was MEASURED to depend on changed (src/test-deps.ts). Two
+// lists sit outside that measurement, and both are deliberately short and hand-reviewed:
+//
+//   ALWAYS_FULL      a change here invalidates the measurement itself (what the suite collects, how
+//                    it runs, how children are launched, the tracer and the selector) or is the
+//                    #1105 shape (CI configuration), so the whole suite runs.
+//   AFFECTS_NOTHING  a change here is known to be read by no test, so an MR touching only these
+//                    files is not forced to the full suite by the uncovered-path rule. Every entry
+//                    names why; an entry without a measured reason is a guess, and a guess here is
+//                    exactly the green-without-running failure the uncovered-path rule exists for.
+//
+// Patterns are anchored regular expressions over repo-relative paths.
+
+export interface PathPolicy {
+  pattern: RegExp;
+  reason: string;
+}
+
+export const ALWAYS_FULL: readonly PathPolicy[] = [
+  { pattern: /^package\.json$/, reason: "dependency manifest and scripts: the suite's toolchain" },
+  { pattern: /^pnpm-lock\.yaml$/, reason: "lockfile: every dependency version" },
+  { pattern: /^pnpm-workspace\.yaml$/, reason: "workspace membership and build allowlist" },
+  { pattern: /^\.npmrc$/, reason: "pnpm configuration" },
+  { pattern: /^\.pnpmfile\.mjs$/, reason: "launch guard applied to every pnpm child" },
+  { pattern: /^\.gitignore$/, reason: "defines git's file universe, which every listing and content receipt is computed over" },
+  { pattern: /^vitest(?:\..*)?\.config\.ts$/, reason: "vitest configuration: collection, pools, timeouts" },
+  { pattern: /^vitest\.[^/]+\.ts$/, reason: "root vitest setup or reporter loaded by every test file" },
+  { pattern: /^tsconfig(?:\..*)?\.json$/, reason: "TypeScript configuration" },
+  { pattern: /^\.gitlab-ci\.yml$/, reason: "CI configuration (GitLab #1105): 14 light tests read it" },
+  { pattern: /^ci\/gitlab\//, reason: "CI scripts and contract (GitLab #1105)" },
+  { pattern: /^tools\/harvey-tsx$/, reason: "launcher every CLI child runs through" },
+  { pattern: /^tools\/test-deps/, reason: "the tracer and its vitest config" },
+  { pattern: /^src\/test-deps(?:[^/]*)\.ts$/, reason: "the selector and manifest logic" },
+  { pattern: /^src\/test-selection-policy\.ts$/, reason: "this policy" },
+  { pattern: /^src\/cli\/test-deps\.ts$/, reason: "the selection CLI" },
+  { pattern: /^src\/suite-scope\.ts$/, reason: "light-suite collection allowlist" },
+  { pattern: /^src\/heavy-cli-tests\.ts$/, reason: "heavy/light split" },
+  { pattern: /^src\/heavy-test-workloads\.json$/, reason: "heavy/light split registry" },
+];
+
+export const AFFECTS_NOTHING: readonly PathPolicy[] = [
+];
+
+/**
+ * Programs the tracer does not enter (not Node, not a shell) that read no repo file beyond the
+ * arguments it already records, matched by executable name. Any other untraceable child keeps its
+ * test on every selection (an `opaque` edge).
+ */
+const UNTRACED_NON_READERS: readonly PathPolicy[] = [
+  { pattern: /^esbuild$/, reason: "tsx's transform service: it compiles exactly the modules the child's loader hooks already record" },
+  { pattern: /^sysctl$/, reason: "kernel parameters (core count); no file input" },
+  { pattern: /^(?:ps|pgrep)$/, reason: "process table; no file input" },
+  { pattern: /^which$/, reason: "PATH lookup; no repo input" },
+  { pattern: /^mkfifo$/, reason: "creates a pipe; no file input" },
+  { pattern: /^(?:sleep|echo)$/, reason: "no input" },
+  { pattern: /^(?:chmod|tar)$/, reason: "acts on its arguments, which the argument scan records" },
+  { pattern: /^curl$/, reason: "network only" },
+  { pattern: /^chrome-headless-shell$/, reason: "browser driven over a socket; no repo file input" },
+  { pattern: /^gh$/, reason: "a stub written to a scratch directory by the tests that spawn it (src/cli/validate-acceptance.test.ts); the real GitHub CLI is network-only and dead since the GitLab migration" },
+];
+
+export function isUntracedNonReader(name: string, policy: readonly PathPolicy[] = UNTRACED_NON_READERS): boolean {
+  return policy.some((rule) => rule.pattern.test(name));
+}
+
+export function alwaysFullReason(path: string, policy: readonly PathPolicy[] = ALWAYS_FULL): string | null {
+  return policy.find((rule) => rule.pattern.test(path))?.reason ?? null;
+}
+
+export function affectsNothingReason(path: string, policy: readonly PathPolicy[] = AFFECTS_NOTHING): string | null {
+  return policy.find((rule) => rule.pattern.test(path))?.reason ?? null;
+}

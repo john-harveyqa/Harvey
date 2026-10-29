@@ -30,8 +30,8 @@ function capture(command: string, args: string[]): string | null {
   return result.status === 0 ? result.stdout.trim() : null;
 }
 
-function run(command: string, args: string[]): void {
-  const result = spawnSync(command, args, { stdio: "inherit" });
+function run(command: string, args: string[], env: NodeJS.ProcessEnv = process.env): void {
+  const result = spawnSync(command, args, { stdio: "inherit", env });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
@@ -59,7 +59,10 @@ export function main(): void {
   const changed = changedPaths(base);
   if (!changed || localVerificationTier(changed.paths) === "full") {
     console.log(`local verify: full gate (base ${base}; source, executable input, or unknown path changed)`);
-    run("pnpm", ["verify"]);
+    // The test step inside `pnpm verify` selects against the same merge base this gate diffed
+    // (GitLab #1603, src/cli/test-deps.ts); without a base it runs the whole suite.
+    const env = changed ? { ...process.env, HARVEY_TEST_SELECTION_BASE: process.env.HARVEY_TEST_SELECTION_BASE ?? changed.mergeBase } : process.env;
+    run("pnpm", ["verify"], env);
     return;
   }
 

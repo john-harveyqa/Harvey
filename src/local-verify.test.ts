@@ -46,9 +46,11 @@ function fixture(changes: Record<string, string>, options: { failDiff?: boolean;
   mkdirSync(bin);
   const marker = join(root, "children");
   const gitMarker = join(root, "git-calls");
+  // The selection base the full gate hands to `pnpm verify` (GitLab #1603) is recorded on the same
+  // line, so a test can see whether the child was told which merge base to select against.
   const child = [
     "#!/bin/sh",
-    'printf "%s %s\\n" "$(basename "$0")" "$*" >> "$HARVEY_LOCAL_VERIFY_MARKER"',
+    'printf "%s %s%s\\n" "$(basename "$0")" "$*" "${HARVEY_TEST_SELECTION_BASE:+ [HARVEY_TEST_SELECTION_BASE=$HARVEY_TEST_SELECTION_BASE]}" >> "$HARVEY_LOCAL_VERIFY_MARKER"',
     '[ "$HARVEY_LOCAL_VERIFY_FAIL" = "$(basename "$0")" ] && exit 37',
     "exit 0",
   ].join("\n");
@@ -77,11 +79,15 @@ function fixture(changes: Record<string, string>, options: { failDiff?: boolean;
 }
 
 function runFixture(f: ReturnType<typeof fixture>, options: { base?: string; fail?: string } = {}) {
+  // When this file itself runs under `pnpm verify:changed`, the parent carries a selection base;
+  // the fixture must only see the one the entrypoint under test derives.
+  const inherited = { ...process.env };
+  delete inherited.HARVEY_TEST_SELECTION_BASE;
   return spawnSync(process.execPath, ["--import", "tsx", LOCAL_VERIFY], {
     cwd: f.root,
     encoding: "utf8",
     env: {
-      ...process.env,
+      ...inherited,
       PATH: f.bin + ":" + process.env.PATH,
       HARVEY_VERIFY_BASE: options.base ?? f.base,
       HARVEY_LOCAL_VERIFY_MARKER: f.marker,
@@ -159,17 +165,22 @@ describe("local-verify CLI entrypoint", () => {
     expect(marker(f.gitMarker)).toContain("diff --check " + f.base);
   });
 
-  it("selects the full gate for source, mixed, empty, missing-base, and failed-diff states", () => {
+  it("selects the full gate for source, mixed, empty, missing-base, and failed-diff states, handing the merge base to the test step when it has one", () => {
+    // With a merge base in hand, the full gate tells `pnpm verify` which base to select tests
+    // against (GitLab #1603); without one (failed diff, unknown ref) it must not invent a base.
     for (const f of [
       fixture({ "src/example.ts": "export {};\n" }),
       fixture({ "docs/policy.md": "changed\n", "src/example.ts": "export {};\n" }),
       fixture({}),
-      fixture({ "docs/policy.md": "changed\n" }, { failDiff: true }),
     ]) {
       const result = runFixture(f);
       expect(result.status, result.stderr).toBe(0);
-      expect(marker(f.marker)).toEqual(["pnpm verify"]);
+      expect(marker(f.marker)).toEqual([`pnpm verify [HARVEY_TEST_SELECTION_BASE=${f.base}]`]);
     }
+    const failedDiff = fixture({ "docs/policy.md": "changed\n" }, { failDiff: true });
+    const failedDiffResult = runFixture(failedDiff);
+    expect(failedDiffResult.status, failedDiffResult.stderr).toBe(0);
+    expect(marker(failedDiff.marker)).toEqual(["pnpm verify"]);
     const missing = fixture({ "docs/policy.md": "changed\n" });
     const missingResult = runFixture(missing, { base: "definitely-not-a-ref" });
     expect(missingResult.status, missingResult.stderr).toBe(0);
@@ -195,6 +206,6 @@ describe("local-verify CLI entrypoint", () => {
     const f = fixture({ "src/example.ts": "export {};\n" });
     const result = runFixture(f, { fail: "pnpm" });
     expect(result.status).toBe(37);
-    expect(marker(f.marker)).toEqual(["pnpm verify"]);
+    expect(marker(f.marker)).toEqual([`pnpm verify [HARVEY_TEST_SELECTION_BASE=${f.base}]`]);
   });
 });
