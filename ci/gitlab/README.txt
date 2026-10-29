@@ -124,6 +124,20 @@ irrelevant to the light suite, and the only automatic jobs a merge request may l
 path-filtered ones, light:site-build and light:runtime-freshness, which ci:migration-contract names
 in its output on every pipeline so their absence is never read as a suite that ran. Those counts
 are a measurement of that day's tree, not a contract; re-trace before quoting them.
+Inside light:verify the TEST step is selected, not path-filtered (GitLab #1603): `pnpm verify`
+runs `pnpm test:select` (src/cli/test-deps.ts), which reads src/test-deps-manifest.json, a
+committed trace of every light test file's imports, runtime reads (src/ included), child-process
+loads and reads, directory listings and git commands (tools/test-deps-trace.mjs), and runs exactly
+the files whose measured inputs the merge request changed, printing "N of M" and the reason for
+each file. It prints "FULL: <reason>" and runs everything when the manifest is missing or stale
+(`pnpm validate:test-deps`, in the same chain, fails that case), when a changed path is covered by
+no measured edge and is not on the reviewed list in src/test-selection-policy.ts, when the change
+touches the toolchain or CI configuration (package.json, the lockfile, vitest/tsconfig, the tracer,
+.gitlab-ci.yml, ci/gitlab/**), on the default branch, on schedules, and whenever there is no
+merge-request diff base. The job itself still runs on every pipeline with no `changes:` rule, so
+the contract above is unchanged: selection is a property of the test step, backstopped by the
+full run on every main pipeline, and a miss found there is a manifest defect to file and fix.
+Typecheck, lint, knip, test-only-exports, precision, doctrine and both census checks run in full.
 Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
 and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
 checks the remaining image-provided shell, Git, archive, compiler, and process tools before any
