@@ -7,7 +7,7 @@
 // happy path of each function. Each case below pins one decision at the exported seam that consumes
 // it, with an input on which the alternative behavior is visibly wrong.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   AUDIT_MODULES,
   buildCoverageMatrix,
@@ -37,7 +37,6 @@ describe("relevantFindings — which findings an answer-key row may score (#1237
   const e = entry({ id: "P", kind: "positive", cls: "c", location: "targets/app/a.ts", match: ["sqli"], expectedTier: "high" });
   const hit = (location: string) => finding({ location, taxonomy: "SQLI", precisionTier: "high" });
   const originalCwd = process.cwd();
-  afterEach(() => process.chdir(originalCwd));
 
   it("strips the checkout's cwd prefix, so a keyword cannot match the checkout's own directory name", () => {
     // `match: ["tmp"]` would be satisfied by any finding if the absolute prefix stayed in the text.

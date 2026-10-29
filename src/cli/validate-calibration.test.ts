@@ -70,7 +70,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
 
   it("exits 1 when one caught review-tier positive is darkened, naming the row", async () => {
     const { code, out } = await run(["--seed-dark-review"]);
-    const seeded = /--seed-dark-review: dropping every finding that scores (\S+)/.exec(out)?.[1];
+    const seeded = /--seed-dark-review: dropping every finding that scores ([^\s.]+)/.exec(out)?.[1];
     // Exit 2 is the CLI's "could not plant anything" code, kept distinct so a control that failed
     // for its own reasons can never be read as the regression it was meant to plant.
     expect(code, `--seed-dark-review could not plant a victim:\n${out.slice(-2000)}`).not.toBe(2);
@@ -99,6 +99,30 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
     expect(out).not.toContain("GATE PASS");
     expect(code).toBe(1);
   }, 180000);
+
+  // #1447: the explicitly M1-tagged rows (M1EXC-*) are scored by their own block, not by mechanicalCorpus().
+  // Darkening one of them must fail the process, naming the row: a green seeded run means the block is inert.
+  it("exits 1 when a caught explicitly M1-tagged row is darkened, naming the row", async () => {
+    const { code, out } = await run(["--seed-dark-m1-tagged"]);
+    const seeded = /--seed-dark-m1-tagged: dropping every finding that scores ([^\s.]+)/.exec(out)?.[1];
+    expect(code, `--seed-dark-m1-tagged could not plant a victim:\n${out.slice(-2000)}`).not.toBe(2);
+    expect(seeded, "the seeded run must name the row it darkened").toBeTruthy();
+    expect(out).toContain(`GATE FAIL — explicitly M1-tagged rows (#1447): ${seeded}`);
+    expect(out).not.toContain("GATE PASS");
+    expect(code).toBe(1);
+  }, 180000);
+
+  // #1448: the five M5 knip rows are scored by running the real quality-scan over the calibration target's
+  // dead/ + pages/ subtree. Deleting dead/orphan.ts's planted dead export from the scanned copy must fail
+  // the process and name M5-P-DEAD-EXPORT; the unseeded run (above) reports both positives caught.
+  it("scores the M5 knip rows, and exits 1 when the planted dead export is deleted (--seed-dark-knip)", async () => {
+    const clean = await run([]);
+    expect(clean.out).toMatch(/M5 KNIP ROWS \(#1448\).*:\n\s+positives caught: 2\/2\s+negatives cleared: 3\/3/);
+    const { code, out } = await run(["--seed-dark-knip"]);
+    expect(out).toContain("GATE FAIL — M5 knip rows (#1448): M5-P-DEAD-EXPORT");
+    expect(out).not.toContain("GATE PASS");
+    expect(code).toBe(1);
+  }, 360000);
 
   // #1664: the wiring of the SCAN-DID-NOT-RUN halt, proven through the process like the two runs
   // above — the unit tests on scanDidNotRun cover the predicate, and #1407's lesson is that a

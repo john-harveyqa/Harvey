@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
+import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
 import { b2DepsEntries } from "./calibration/b2-deps.entries.js";
 import { b9SecretsEntries } from "./calibration/b9-secrets.entries.js";
 import { b10DepsEntries } from "./calibration/b10-deps.entries.js";
@@ -1217,6 +1217,18 @@ describe("mechanicalCorpus (#398 — a module-tagged entry must never go silentl
     // contain module-tagged entries for "excluded, not dropped" to mean anything.
     expect(CORPUS.some((e) => e.module !== undefined)).toBe(true);
     expect(scored.length).toBeLessThan(CORPUS.length);
+  });
+
+  // #1447: the three M1EXC-* rows carry an explicit `module: "M1"`, so mechanicalCorpus() leaves them out
+  // and, before the named block, nothing live scored them. Every explicitly-M1 row must be in the named
+  // set, and no row may be in both it and the untagged set (that would score it twice).
+  it("m1TaggedMechanicalCorpus holds exactly the explicitly M1-tagged rows, disjoint from mechanicalCorpus", () => {
+    const tagged = m1TaggedMechanicalCorpus(CORPUS);
+    expect(tagged.map((e) => e.id)).toEqual(expect.arrayContaining(["M1EXC-P-AUTH-BOUNDARY", "M1EXC-P-BILLING-BOUNDARY", "M1EXC-P-REQUEST-BOUNDARY"]));
+    expect(tagged.every((e) => e.module === "M1")).toBe(true);
+    expect(tagged).toHaveLength(CORPUS.filter((e) => e.module === "M1").length);
+    const untagged = new Set(mechanicalCorpus(CORPUS).map((e) => e.id));
+    expect(tagged.filter((e) => untagged.has(e.id))).toEqual([]);
   });
 
   it("every entry mechanicalCorpus excludes is still accounted for in the per-module census — excluded is not the same as gone", () => {

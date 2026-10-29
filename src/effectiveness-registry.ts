@@ -12,9 +12,10 @@ import {
   discoverEffectivenessRouteGraphs,
   discoverEffectivenessVenueRouteGraphs,
   type RouteGraphImplementation,
+  symlinkedNodeModulesNote,
 } from "./effectiveness-route-graph.js";
 import { HEURISTIC_CORPUS } from "./scan/heuristic-precision.js";
-import { CORPUS, mechanicalCorpus } from "./scan/calibration.js";
+import { CORPUS, m1TaggedMechanicalCorpus, mechanicalCorpus } from "./scan/calibration.js";
 import { m6HandrolledEntries } from "./scan/calibration/m6-handrolled.entries.js";
 import { sourceTierCorpus } from "./scan/source-recall.js";
 import { FREE_RECALL_CORPUS } from "./scan/free-recall-corpus.js";
@@ -382,7 +383,7 @@ function corpusRow(value: { id: string; module?: string; cls?: string; taxonomy?
 }
 
 function scorerCorpus(gateId: string): ScorerCorpusRow[] {
-  if (gateId === "validate-calibration") return [...mechanicalCorpus(CORPUS), ...m6HandrolledEntries].map(corpusRow).sort((a, b) => a.id.localeCompare(b.id));
+  if (gateId === "validate-calibration") return [...mechanicalCorpus(CORPUS), ...m1TaggedMechanicalCorpus(CORPUS), ...m6HandrolledEntries].map(corpusRow).sort((a, b) => a.id.localeCompare(b.id));
   if (gateId === "validate-precision") return HEURISTIC_CORPUS.map(corpusRow).sort((a, b) => a.id.localeCompare(b.id));
   if (gateId === "validate-source-recall") return sourceTierCorpus().map(corpusRow).sort((a, b) => a.id.localeCompare(b.id));
   if (gateId === "validate-free-recall") return FREE_RECALL_CORPUS.flatMap((target) => target.entries.map(corpusRow)).sort((a, b) => a.id.localeCompare(b.id));
@@ -952,7 +953,7 @@ export function buildEffectivenessInventory(inputs: RegistryInputs = {}): Effect
     },
   };
   const problems = validateEffectivenessInventory(inventory, { root, scoredGates });
-  if (problems.length > 0) throw new Error(`effectiveness inventory is invalid:\n${problems.join("\n")}`);
+  if (problems.length > 0) throw new Error(`effectiveness inventory is invalid:\n${problems.join("\n")}${symlinkedNodeModulesNote(root)}`);
   return deepFreeze(inventory);
 }
 

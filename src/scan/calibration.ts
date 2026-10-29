@@ -809,6 +809,13 @@ export function mechanicalCorpus(corpus: CorpusEntry[] = CORPUS): CorpusEntry[] 
   return corpus.filter((e) => e.module === undefined);
 }
 
+// The rows that carry an EXPLICIT `module: "M1"` (the exception-flow auth-boundary family, #1929).
+// runMechanicalScan emits their findings, but mechanicalCorpus() admits only untagged rows, so they
+// are scored by their own named block in validate-calibration.ts instead (#1447) — never by neither.
+export function m1TaggedMechanicalCorpus(corpus: CorpusEntry[] = CORPUS): CorpusEntry[] {
+  return corpus.filter((e) => e.module === "M1");
+}
+
 // `scoredVenues` names the live venues THIS run has (empty for every static run). A live row in a
 // venue this run has is scored — and counted — exactly like a static one; a live row in a venue it
 // does not have is `notScored` and excluded from every denominator, so it can neither inflate a
