@@ -3,7 +3,8 @@ workflow:
     # The migration does not install unattended schedules. Five reviewed kinds are admitted, each
     # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
     # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
-    # daily advisory-freshness check (#1503), HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
+    # daily advisory-freshness check (#1503), and schedule:dry-run-advisory, the daily live-OSV
+    # measurement against the dry-run's pinned snapshot (#1036), HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
     # shards (#1323) and heavy:render-fidelity (#1041) on main, and HARVEY_SCHEDULE_KIND=connected
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613). Any
@@ -375,6 +376,30 @@ heavy:dry-run-drift:
       - .dry-run-regen/
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "dry-run-drift"'
+
+# GitLab #1036: the daily measurement of the OSV advisory database against the committed calibration
+# snapshot the dry-run replays (src/dry-run-advisory-snapshot.ts). osv-scanner runs LIVE over the
+# calibration lockfiles, the shipping parser compares both sides, and the retained receipt names every
+# delivered row the database would change. Red means the committed dry-run family is stale: recapture
+# with src/cli/dry-run-advisory-snapshot.ts and regenerate. It rides the freshness schedule on main and
+# GitLab's pipeline-failure email to the schedule owner is the alert, as for schedule:freshness.
+schedule:dry-run-advisory:
+  extends: .manual-controlled-compute
+  stage: campaign
+  timeout: 20m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-advisory/live-family" --observe-live-osv "$CI_PROJECT_DIR/.dry-run-advisory/observation.json"
+      HARVEY_CI_SCRIPT
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .dry-run-advisory/
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
 
 # The real pinned Prisma 6/7 CLIs against a real Postgres (#1267, #1416). The database runs inside the
 # rootless dind service, so the stand-up publishes on the service's address and connects to `docker`.

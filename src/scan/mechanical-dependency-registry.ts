@@ -52,7 +52,7 @@ interface DependencyInput {
 }
 
 /** Bind live and replayed observations to the same prepared dependency population. */
-export function observeOsvInputs(scanDir: string, context: MechanicalScanContext, snapshot?: { result: OsvScanResult; assessment: OsvAssessment }, paritySnapshot?: { result: OsvScanResult; assessment: OsvAssessment }): { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt; failure?: string } {
+export function observeOsvInputs(scanDir: string, context: MechanicalScanContext, snapshot?: { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt }, paritySnapshot?: { result: OsvScanResult; assessment: OsvAssessment }): { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt; failure?: string } {
   const inventory = inventoryOsvInputs(scanDir, context.paths);
   if (snapshot) validateOsvAssessment(snapshot.assessment, snapshot.result, inventory);
   if (paritySnapshot) validateOsvAssessment(paritySnapshot.assessment, paritySnapshot.result, inventory);

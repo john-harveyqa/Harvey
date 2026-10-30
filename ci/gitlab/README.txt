@@ -193,10 +193,14 @@ alert is the pipeline-failure email). Every job the kind names runs by its own r
 HARVEY_SCHEDULE_KIND=dependencies runs only dependency:renovate (protected default branch,
 RENOVATE_TOKEN); the bot token and .gitlab/renovate.json policy (npm only, seven-day release
 cooldown, grouped minor/patch updates, majors gated on the dependency dashboard, no automerge) go
-with it. A daily schedule carrying HARVEY_SCHEDULE_KIND=freshness on the default branch runs only
+with it. A daily schedule carrying HARVEY_SCHEDULE_KIND=freshness on the default branch runs exactly two jobs:
 schedule:freshness (#1503): tools/harvey-tsx src/cli/osv-staleness.ts and
 tools/harvey-tsx src/cli/runtime-feed-staleness.ts, each to completion, failing if either fails (called
-directly because pnpm 11 rewrites a script exit 127, their "could not check, not stale" signal, to 1); its alert is GitLab's pipeline-failure email to the schedule owner. Both
+directly because pnpm 11 rewrites a script exit 127, their "could not check, not stale" signal, to 1); and
+schedule:dry-run-advisory (#1036): the dry-run with --observe-live-osv, which runs osv-scanner live over the
+calibration lockfiles, compares it with the committed capture the dry-run replays
+(src/scan/__fixtures__/dry-run-osv/), retains the observation receipt for 30 days, and fails when the
+database would change a delivered row. Both alert through GitLab's pipeline-failure email to the schedule owner. Both
 schedules are operator-created. Every other job refuses schedule pipelines, and any other schedule
 stays inert. light:runtime-freshness runs the runtime-feed check on a merge request only when it
 changes the runtime table or that check, so the table's age never blocks an unrelated one. Provider-specific

@@ -34,7 +34,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /42 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /52 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
   // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
   assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
@@ -173,6 +173,15 @@ mutation("light schedule leaves the default branch (#1613)", (c) => { c["light:v
 mutation("connected schedule never reaches heavy:connected (#887)", (c) => { c["heavy:connected"].rules.pop(); }, /heavy:connected first-match/);
 mutation("connected job runs on merge requests (#887)", (c) => { c["heavy:connected"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /heavy:connected first-match/);
 mutation("connected job allowed to fail (#887)", (c) => { c["heavy:connected"].allow_failure = true; }, /heavy:connected must block every failure/);
+
+// GitLab #1036: the daily live-OSV measurement against the dry-run's pinned snapshot rides the freshness schedule on main only.
+mutation("dry-run advisory observation runs from any schedule kind (#1036)", (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /schedule:dry-run-advisory first-match/);
+mutation("dry-run advisory observation leaves the default branch (#1036)", (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'; }, /schedule:dry-run-advisory first-match/);
+mutation("dry-run advisory observation runs on merge requests (#1036)", (c) => { c["schedule:dry-run-advisory"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /schedule:dry-run-advisory first-match/);
+mutation("dry-run advisory observation stops observing live OSV (#1036)", (c) => { c["schedule:dry-run-advisory"].script = [c["schedule:dry-run-advisory"].script[0].replace(/ --observe-live-osv "[^"]+"/, "")]; }, /schedule:dry-run-advisory.script/);
+mutation("dry-run advisory observation allowed to fail (#1036)", (c) => { c["schedule:dry-run-advisory"].allow_failure = true; }, /schedule:dry-run-advisory must block every failure/);
+mutation("dry-run advisory receipt not retained (#1036)", (c) => { c["schedule:dry-run-advisory"].artifacts.paths = []; }, /schedule:dry-run-advisory.artifacts/);
+mutation("dry-run advisory observation rides the light schedule (#1036/#1613)", (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; }, /schedule:dry-run-advisory first-match/);
 mutation("connected job loses its dind service (#887)", (c) => { delete c["heavy:connected"].services; }, /heavy:connected.services/);
 mutation("connected gate dials the job container instead of the published host (#887)", (c) => { c["heavy:connected"].variables.HARVEY_CONNECTED_DB_HOST = "127.0.0.1"; }, /heavy:connected.variables/);
 mutation("connected job skips the stand-up helper (#887)", (c) => { c["heavy:connected"].script = [c["heavy:connected"].script[0].replace(/^ci\/gitlab\/run-connected-gate\.sh\n/m, "")]; }, /heavy:connected.script/);

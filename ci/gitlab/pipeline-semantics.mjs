@@ -73,6 +73,8 @@ const extras = {
   },
   "manual:osv-staleness": { artifacts: artifact("14 days", ["osv-staleness.log"]) },
   "schedule:freshness": { artifacts: artifact("30 days", ["osv-staleness.log", "runtime-feed-staleness.log"]) },
+  // GitLab #1036: the daily live-OSV observation keeps its receipt and the live-built family for the refresh-rate series.
+  "schedule:dry-run-advisory": { timeout: "20m", artifacts: artifact("30 days", [".dry-run-advisory/"]) },
   "dependency:renovate": { image: "renovate/renovate:44.88.0", before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
   "deploy:production": {
@@ -289,6 +291,8 @@ export function validateEffectivePipeline(config, scripts) {
         // GitLab #1613: the weekly full light suite, on main only, from its own schedule kind.
         if (name === "light:verify" && scheduled && scheduleKind === "light" && defaultRef) expected = "on_success";
         if (name === "schedule:freshness" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
+        // GitLab #1036: the live-OSV measurement against the dry-run's pinned snapshot rides the same daily schedule.
+        if (name === "schedule:dry-run-advisory" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
         if (name === "heavy:cli" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
         // GitLab #1041: the render-seam check over a real deliverable rides the same nightly schedule.
         if (name === "heavy:render-fidelity" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";

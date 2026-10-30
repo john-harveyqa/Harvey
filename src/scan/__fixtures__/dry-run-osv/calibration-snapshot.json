@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "subject": {
+    "target": "targets/calibration",
+    "inventorySha256": "1de223808959d48fb7f9ac55c1643eb6deb69acbf1096aed8ab4853572406749"
+  },
+  "file": "calibration-snapshot.a537bb727e984197be95f45b4aa62d092cbb845100f79fb3549d3c0b89b81d42.osv.json.gz",
+  "sha256": "a537bb727e984197be95f45b4aa62d092cbb845100f79fb3549d3c0b89b81d42",
+  "capturedAt": "2026-10-29T21:15:48.000Z",
+  "expiresAt": "2026-11-28T21:15:48.000Z",
+  "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
+}

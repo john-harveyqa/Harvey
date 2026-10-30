@@ -75,9 +75,9 @@
     {
       "source": ".github/workflows/dry-run-drift.yml",
       "status": "translated",
-      "replacementJobs": ["heavy:dry-run-drift"],
-      "reason": "The complete deterministic family is regenerated with pinned scanners and compared by the owning comparator; it remains manual until controlled compute is available.",
-      "falsifier": "Fresh output fails family validation, a deterministic member differs, a requested member is absent, or any pinned scanner cannot execute."
+      "replacementJobs": ["heavy:dry-run-drift", "schedule:dry-run-advisory"],
+      "reason": "The complete deterministic family is regenerated with pinned scanners and a pinned OSV advisory capture (GitLab #1036) and compared by the owning comparator; it remains manual until controlled compute is available. The scheduled job measures the live OSV database against that capture daily and is red when a delivered row would change, which is the refresh signal.",
+      "falsifier": "Fresh output fails family validation, a deterministic member differs, a requested member is absent, any pinned scanner cannot execute, or the scheduled observation exits 0 while its retained receipt reports finding-change."
     },
     {
       "source": ".github/workflows/free-recall.yml",

@@ -10,7 +10,7 @@ import { basename, join, sep } from "node:path";
 import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { statSafe } from "../fs-walk.js";
-import { assertOsvExecution, type OsvAssessment, type OsvScanResult } from "./dependencies.js";
+import { assertOsvExecution, type OsvAssessment, type OsvExecutionReceipt, type OsvScanResult } from "./dependencies.js";
 import { resolveScanScope } from "./scan-scope.js";
 import type { TenancyOverride } from "./supabase-static.js";
 import type { DependencyMap } from "./supply-chain.js";
@@ -95,7 +95,10 @@ interface MechanicalScanOptions {
   /** A complete, validated six-pack snapshot selected by a deterministic caller. */
   semgrepRegistry?: ValidatedSemgrepRegistryInput;
   phaseCache?: MechanicalPhaseCacheOptions;
-  advisorySnapshot?: { result: OsvScanResult; assessment: OsvAssessment; digest: string; capturedAt: string; expiresAt: string; osvScannerVersion: string };
+  /** An immutable OSV capture replayed instead of a live osv-scanner run. `execution` is the capture's
+   *  own live-call receipt (GitLab #1036): with it, `requireOsvExecution` proves every selected
+   *  lockfile's call completed at capture time; without it, that option refuses the replay. */
+  advisorySnapshot?: { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt; digest: string; capturedAt: string; expiresAt: string; osvScannerVersion: string };
   advisoryParitySnapshot?: { result: OsvScanResult; assessment: OsvAssessment; digest: string; capturedAt: string };
   advisoryFindingChangeDisposition?: "throw" | "record";
   onAdvisoryObservation?: (receipt: CorpusAdvisoryComparisonReceipt) => void;
@@ -250,10 +253,23 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     const osv = context.toolResult<typeof observedOsv>("osv")!;
     if (opts.requireOsvExecution) assertOsvExecution(osv.assessment, osv.execution);
     let advisoryObservation: CorpusAdvisoryComparisonReceipt | undefined;
+    // GitLab #1036: a live run that did not complete can only be compared with a capture that did
+    // not complete in the SAME way. A planted empty lockfile (targets/calibration/fixtures/
+    // supported-app, 68ab18ab4) is a static input gap recorded identically on both sides and is not
+    // drift; a live call that failed, or a gap the capture does not have, is, and stops the run
+    // rather than being read as "no change".
     if (advisoryParitySnapshot && osv.failure) {
-      throw new Error(`live OSV advisory verification did not complete: ${osv.failure}`);
+      const incomplete = (assessment: OsvAssessment): string[] => assessment.invocations
+        .filter((invocation) => invocation.status !== "assessed")
+        .map((invocation) => `${invocation.path} [${invocation.status}]${invocation.reason ? `: ${invocation.reason}` : ""}`)
+        .sort();
+      const live = incomplete(osv.assessment);
+      const pinned = incomplete(advisoryParitySnapshot.assessment);
+      if (JSON.stringify(live) !== JSON.stringify(pinned)) {
+        throw new Error(`live OSV advisory verification did not complete: ${osv.failure}. The committed snapshot recorded ${pinned.length === 0 ? "no incomplete input" : `these incomplete inputs: ${pinned.join("; ")}`}; the live run's are: ${live.join("; ")}`);
+      }
     }
-    const parityLiveRaw = advisoryParitySnapshot && !osv.failure ? canonicalizeCorpusOsvInput(osv.result) : undefined;
+    const parityLiveRaw = advisoryParitySnapshot ? canonicalizeCorpusOsvInput(osv.result) : undefined;
     const dependencyInput = {
       context,
       scanDir,
@@ -264,7 +280,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       registryIntegrity: opts.registryIntegrity ?? (skipNetworkChecks ? undefined : liveRegistryIntegritySource()),
     };
     const earlyDependency = await runRegisteredDependencyDetectors(dependencyInput, "early");
-    if (advisoryParitySnapshot && !osv.failure) {
+    if (advisoryParitySnapshot) {
       const liveRaw = parityLiveRaw!;
       const snapshotRaw = canonicalizeCorpusOsvInput(advisoryParitySnapshot.result);
       const snapshotDependency = await runRegisteredDependencyDetectors({
