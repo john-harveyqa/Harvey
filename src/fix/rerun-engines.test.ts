@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
-import { AST_ENGINES, globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner } from "./rerun-engines.js";
+import { AST_ENGINES, globMatch, M1_WITHHELD_SCOPE, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, REPLAYED_M1_PRODUCERS, rerunOwner } from "./rerun-engines.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -104,6 +104,37 @@ describe("mechanical producer registry ownership (#1482)", () => {
         if (definition.module === "M1" && owner.kind === "withheld") expect(owner.producer).toContain(definition.id);
       }
     }
+  });
+
+  // GitLab #1493: an M1 producer added to the registry must be classified here before it ships, as
+  // replayed (with its measured pair) or withheld (with what blocks it).
+  it("every M1 registry producer is either replayed or withheld with a recorded scope, never both and never neither", () => {
+    const m1 = MECHANICAL_DETECTORS.filter((d) => d.module === "M1").map((d) => d.id);
+    expect(m1.length).toBeGreaterThan(0);
+    const unclassified = m1.filter((id) => !REPLAYED_M1_PRODUCERS.has(id) && M1_WITHHELD_SCOPE[id] === undefined);
+    const both = m1.filter((id) => REPLAYED_M1_PRODUCERS.has(id) && M1_WITHHELD_SCOPE[id] !== undefined);
+    const stale = [...REPLAYED_M1_PRODUCERS, ...Object.keys(M1_WITHHELD_SCOPE)].filter((id) => !m1.includes(id));
+    expect({ unclassified, both, stale }).toEqual({ unclassified: [], both: [], stale: [] });
+  });
+
+  it("no M1 registry taxonomy resolves to an engine or another producer; a withheld one names its producer and the #1620 ruling it waits on", () => {
+    for (const definition of MECHANICAL_DETECTORS.filter((d) => d.module === "M1")) {
+      for (const pattern of definition.taxonomies) {
+        const owner = rerunOwner({ taxonomy: sample(pattern), category: "Security" });
+        expect(owner.kind, `${definition.id}: ${pattern}`).not.toBe("engine");
+        expect(owner.kind, `${definition.id}: ${pattern}`).not.toBe("unowned");
+        if (owner.kind === "producer") {
+          expect(owner.producer.id).toBe(definition.id);
+          expect(REPLAYED_M1_PRODUCERS.has(definition.id), definition.id).toBe(true);
+        }
+        if (owner.kind === "withheld") {
+          expect(owner.producer, pattern).toContain(definition.id);
+          // A `Coverage — …` row is withheld as a disclosure (and is also claimed by path-scope-disclosure).
+          if (!pattern.startsWith("Coverage — ")) expect(owner.why, pattern).toContain("GitLab #1620");
+        }
+      }
+    }
+    for (const engine of AST_ENGINES) expect(engine.taxonomies.filter((t) => t.startsWith("M1")), engine.id).toEqual([]);
   });
 
   it("coverage rows are withheld whichever producer emits them", () => {

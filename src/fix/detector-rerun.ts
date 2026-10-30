@@ -22,8 +22,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Finding } from "../findings.js";
 import { loadValidatedSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
-import type { SourceInput } from "../detectors/common.js";
-import { isGeneratedSource, loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
+import ts from "typescript";
+import { parseFresh, type SourceInput } from "../detectors/common.js";
+import { isGeneratedSource, loadSources, NON_PRODUCT, SOURCE_FILE } from "../detectors/load-sources.js";
+import { pythonLexicalProblem } from "../detectors/m8-vacuous-assertion.js";
 import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistrySnapshotOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
@@ -247,6 +249,21 @@ export class ProducerReplay {
   }
 }
 
+// GitLab #1496: the JS/TS parser does not throw on broken syntax, it recovers (one stray backtick
+// turns the rest of a file into a template string), and the Python lexer the M8 classifier uses
+// blanks everything after an unclosed quote. Either way the detector walks a partial or empty tree
+// and reports nothing. Returns what the detector's own parser rejected, or undefined.
+function syntaxProblem(file: string, text: string): string | undefined {
+  if (SOURCE_FILE.test(file)) {
+    const sf = parseFresh(file, text);
+    const [first] = (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
+    if (first === undefined) return undefined;
+    const line = first.start === undefined ? undefined : sf.getLineAndCharacterOfPosition(first.start).line + 1;
+    return `${line === undefined ? "" : `line ${line}: `}${ts.flattenDiagnosticMessageText(first.messageText, " ")}`;
+  }
+  return /\.py$/i.test(file) ? pythonLexicalProblem(text) : undefined;
+}
+
 // "No finding at this file" is a clean verdict only for a file the detector actually looked at. An
 // absent file, a file outside the set the detector examines (wrong target root, generated/minified,
 // test or fixture), and a file the detector examined-then-could-not-parse all read as zero hits too —
@@ -257,7 +274,12 @@ function notExaminedReason(file: string, targetDir: string, examined: ReadonlySe
   if (!existsSync(abs)) return `${file} does not exist under ${targetDir}, so no detector could have examined it`;
   const swallowed = unexamined.get(file);
   if (swallowed !== undefined) return `${file} was not examined: ${swallowed}`;
-  if (examined.has(file)) return undefined;
+  if (examined.has(file)) {
+    const problem = syntaxProblem(file, readFileSync(abs, "utf8"));
+    return problem === undefined
+      ? undefined
+      : `${file} no longer parses (${problem}), so ${scope} read a partial or empty file and its silence is not evidence of a fix; an unparseable file is not a fixed file`;
+  }
   let why = `${file} is outside the files ${scope} examines under ${targetDir}`;
   try {
     const text = readFileSync(abs, "utf8");

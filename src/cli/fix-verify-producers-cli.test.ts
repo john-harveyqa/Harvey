@@ -258,10 +258,10 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     plant(root, files);
     return root;
   };
-  const producerFindings = (root: string, taxonomy: RegExp): Finding[] => {
+  const producerFindings = (root: string, taxonomy: RegExp, options: Parameters<typeof runRegisteredMechanicalDetectors>[1] = {}): Finding[] => {
     const context = new MechanicalScanContext(root);
     try {
-      return runRegisteredMechanicalDetectors(context).findings.filter((f) => taxonomy.test(f.taxonomy) && f.category !== "Coverage");
+      return runRegisteredMechanicalDetectors(context, options).findings.filter((f) => taxonomy.test(f.taxonomy) && f.category !== "Coverage");
     } finally {
       context.dispose();
     }
@@ -276,6 +276,7 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     expect(findings.length).toBeGreaterThan(0);
     const { out, report } = await verify(target, write(`u${verified.size}`, findings));
     expect(report.counts.resolved, out).toBe(0);
+    expect(out, "a reason names a path in Harvey's own checkout").not.toContain(REPO_ROOT);
     for (const f of findings) {
       const row = report.results.find((r) => r.findingId === f.id);
       expect(row?.status, `${f.id} ${f.taxonomy}: ${row?.detail}`).toBe("unverifiable");
@@ -312,7 +313,9 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     const findings = producerFindings(original, /^M5 — Unused CSS selector$/);
     expect(findings.map((f) => f.location.replace(/:\d+$/, ""))).toEqual(["src/app.css"]);
     const broken = planted("css-broken", { ...consumer, "src/app.css": ".live-class { color: red; }\n.dead-class { color: blue;\n" });
-    await expectNothingClosed(broken, findings, /could not be parsed/);
+    // The reason names the client's path, not one resolved against Harvey's working directory, and
+    // keeps postcss's whole parse error (GitLab #1496).
+    await expectNothingClosed(broken, findings, /the stylesheet could not be parsed \(src\/app\.css:2:1: Unclosed block\)/);
     // The same gate does resolve the stylesheet once the dead selector is genuinely removed.
     const cleaned = planted("css-fixed", { ...consumer, "src/app.css": ".live-class { color: red; }\n" });
     const { out, report } = await verify(cleaned, write("css-fixed", findings));
@@ -328,6 +331,41 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     await expectNothingClosed(planted("css-gap-target", { "src/app.css": css }), findings, /nothing to judge|no source or markup/);
   });
 
+  // GitLab #1496: a parser that recovers instead of throwing turns a syntax error into an empty tree,
+  // so the producer reports nothing and the row read as `resolved` with a planned close.
+  it("an unfixed file with a stray backtick (the parser recovers to a template string) is unverifiable, not resolved", async () => {
+    const findings = producerFindings(planted("parse-orig", unsafe), typeEscape);
+    const target = planted("parse-broken", { "src/unsafe.ts": `\`\n${UNFIXED["src/unsafe.ts"]}` });
+    await expectNothingClosed(target, findings, /src\/unsafe\.ts no longer parses \(line \d+: Unterminated template literal\.\)/);
+  });
+
+  it("the same guard covers the exception-flow, hardcoded-deployment, M6 indicator and M8 producers, JS/TS and Python", async () => {
+    const tests = {
+      "src/orders.test.ts": "import { expect, it } from 'vitest';\nit('works', () => {\n  expect(true).toBe(true);\n});\n",
+      "tests/test_orders.py": "def test_works():\n    assert True\n",
+    };
+    const equal = "export const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);\n";
+    const original = planted("parse-multi-orig", { ...UNFIXED, ...tests, "src/equal.ts": equal });
+    const findings = producerFindings(original, /^(M5 — (Empty catch|Hardcoded deployment endpoint)|M6 — Indicator: JSON deep-equal|M8 — )/, { handrolledIndicators: true });
+    expect(new Set(findings.map((f) => f.location.replace(/:\d+$/, "")))).toEqual(new Set(["src/swallow.ts", "lib/admin.js", "src/equal.ts", "src/orders.test.ts", "tests/test_orders.py"]));
+    const broken = planted("parse-multi-broken", {
+      ...UNFIXED,
+      "src/equal.ts": `\`${equal}`,
+      "src/swallow.ts": `/* ${UNFIXED["src/swallow.ts"]}`,
+      "lib/admin.js": `/* ${UNFIXED["lib/admin.js"]}`,
+      "src/orders.test.ts": `\`${tests["src/orders.test.ts"]}`,
+      "tests/test_orders.py": `"""\n${tests["tests/test_orders.py"]}`,
+    });
+    await expectNothingClosed(broken, findings, /no longer parses \((line \d+: |unterminated string literal opened at line 1)/);
+  });
+
+  it("an engine finding (slop) in a file that no longer parses is unverifiable, not resolved", async () => {
+    const handler = "export async function GET(request: Request) {\n  return new Response('x');\n}\n";
+    const findings = detectSlopFindings(loadSources(planted("slop-parse-orig", { "src/handler.ts": handler }))).filter((f) => f.taxonomy === "M5 — Unused parameter");
+    expect(findings.length).toBeGreaterThan(0);
+    await expectNothingClosed(planted("slop-parse-broken", { "src/handler.ts": `\`\n${handler}` }), findings, /no longer parses \(line \d+: Unterminated template literal\.\)/);
+  });
+
   it("an engine finding (slop) at a file absent from the target is unverifiable, not resolved", async () => {
     const original = planted("slop-orig", { "src/handler.ts": "export async function GET(request: Request) {\n  return new Response('x');\n}\n" });
     const findings = detectSlopFindings(loadSources(original)).filter((f) => f.taxonomy === "M5 — Unused parameter");
@@ -338,5 +376,15 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     const fixedTarget = planted("slop-fixed", { "src/handler.ts": "export async function GET() {\n  return new Response('x');\n}\n" });
     const { report } = await verify(fixedTarget, write("slop-fixed", findings));
     expect(report.results.map((r) => r.status)).toEqual(findings.map(() => "resolved"));
+  });
+
+  // GitLab #1493: an M1 registry row is withheld, so even a genuinely fixed copy plans no close. A
+  // file-scoped replay would also close it on a copy whose defect merely moved to another file.
+  it("an M1 registry finding stays unverifiable on a fixed copy, naming its producer and the #1620 ruling it waits on", async () => {
+    const app = 'import express from "express";\nconst app = express();\napp.get("/", (_q, r) => r.send("ok"));\nexport default app;\n';
+    const findings = producerFindings(planted("m1-orig", { "src/app.ts": app }), /X-Powered-By/);
+    expect(findings.map((f) => f.id)).toEqual([expect.stringMatching(/^SEC-POWERED-BY-/)]);
+    const fixedApp = planted("m1-fixed", { "src/app.ts": app.replace("const app = express();\n", 'const app = express();\napp.disable("x-powered-by");\n') });
+    await expectNothingClosed(fixedApp, findings, /producer express-powered-by .*GitLab #1620 decides whether a fix is judged by the finding's file/);
   });
 });
