@@ -1062,5 +1062,21 @@
     "approvedAt": "2026-10-29",
     "appliedAt": "2026-10-29",
     "appliedHash": "a1db12f76987153383e0b813d7b24830381325c8b726815a117207991e684642"
+  },
+  {
+    "id": "DD-0069",
+    "file": "CLAUDE.md",
+    "anchor": "and file or route any failure.\n",
+    "recommended": "and file or route any failure. A weekly (Wednesday) `HARVEY_SCHEDULE_KIND=light` schedule runs the full `light:verify` on main with no test selection (#1613); it is the merge-independent backstop behind merge-request test selection (#1603). A failure there is a real regression the selection missed: file it.\n",
+    "claim": "Verification: record the weekly light schedule (#1613)",
+    "provenance": "MEASURED 2026-10-29 — !99 merged b6a5acd46; schedule 4522730 cron '23 6 * * 3' UTC",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-10-30",
+    "status": "applied",
+    "approvedWording": "and file or route any failure. A weekly (Wednesday) `HARVEY_SCHEDULE_KIND=light` schedule runs the full `light:verify` on main with no test selection (#1613); it is the merge-independent backstop behind merge-request test selection (#1603). A failure there is a real regression the selection missed: file it.\n",
+    "approvedBy": "operator 2026-10-29, reply 'the claude.md change is approved' to the exact text shown in the sweep session",
+    "approvedAt": "2026-10-30",
+    "appliedAt": "2026-10-30",
+    "appliedHash": "94ed8e84209fdabe30e5ffd65e7a5d47e5e47ff1c4c0468fabb56385a9129e3e"
   }
 ]
