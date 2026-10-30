@@ -8,6 +8,7 @@ import {
   classifyVacuousAssertions,
   detectM8VacuousAssertionFindings,
   M8_VACUOUS_ASSERTION_TAXONOMY,
+  pythonLexicalProblem,
   type VacuousAssertionClassification,
 } from "./m8-vacuous-assertion.js";
 import { m8VacuousPolyglotEntries } from "../scan/calibration/m8-vacuous-polyglot.entries.js";
@@ -160,5 +161,24 @@ describe("calibration population and failing directions", () => {
       "M8VAC-P-PYTHON-FIXED",
       "M8VAC-N-PYTHON-OBSERVED",
     ]);
+  });
+});
+
+// GitLab #1496: fix-verify reads this as "the M8 classifier saw an empty file". A false problem on
+// valid Python would withhold a real fix; a missed one would close a ticket on a broken file.
+describe("pythonLexicalProblem", () => {
+  it.each([
+    ["quotes of the other kind, apostrophes in comments, and triple-quoted strings", "# it's fine\nx = \"it's\"\ny = '\"q\"'\nz = \"\"\"a\n'b'\nc\"\"\"\n"],
+    ["a backslash-newline continuation inside a single-quoted literal", "x = 'a\\\nb'\n"],
+    ["a backslash-CRLF continuation", "x = 'a\\\r\nb'\r\ny = 1\r\n"],
+  ])("accepts %s", (_label, text) => {
+    expect(pythonLexicalProblem(text)).toBeUndefined();
+  });
+
+  it.each([
+    ["a triple quote never closed", '"""\ndef test_works():\n    assert True\n', /opened at line 1 runs to the end of the file/],
+    ["a single quote that runs past its line", "x = 'abc\ny = 'def'\n", /opened at line 1 runs past the end of its line/],
+  ])("names %s", (_label, text, problem) => {
+    expect(pythonLexicalProblem(text)).toMatch(problem);
   });
 });

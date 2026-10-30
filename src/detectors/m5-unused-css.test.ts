@@ -406,6 +406,55 @@ describe("M5 unused-CSS classifier (#1184)", () => {
       .toContain(`${used.length} selector(s) suppressed because a recorded dynamic class fragment covers the name`);
   });
 
+  // GitLab #1454: the seven sites the !46 verifier measured. Each holds incidental text that shares a
+  // prefix with a dead selector; on 6f279284 the template-syntax patterns recorded it as a dynamic
+  // class fragment and the dead selector disappeared into the scope row's suppressed count.
+  const INCIDENTAL_FRAGMENT_CASES: { site: string; path: string; text: string; dead: string }[] = [
+    { site: "Python logging %s", path: "app/service.py", text: 'import logging\n\ndef login(uid):\n    logging.info("user-%s logged in", uid)\n', dead: "user-dead" },
+    { site: "Go fmt.Errorf %d", path: "pkg/toast.go", text: 'package toast\n\nimport "fmt"\n\nfunc Show(id int) error {\n\treturn fmt.Errorf("toast-%d failed", id)\n}\n', dead: "toast-dead" },
+    { site: "Node log %s", path: "src/cache.js", text: 'export function hit(key) {\n  log("cache-%s hit", key);\n}\n', dead: "cache-dead" },
+    { site: "Vue text interpolation", path: "src/List.vue", text: "<template>\n  <p>item-{{ count }}</p>\n</template>\n", dead: "item-dead" },
+    { site: "React JSX text", path: "src/Steps.jsx", text: "export const Steps = ({ n }) => <p>step-{n}</p>;\n", dead: "step-dead" },
+    { site: "TS regex quantifier", path: "src/match.ts", text: "export const many = /user-{2,}/;\n", dead: "user-dead" },
+    { site: "Python f-string", path: "app/done.py", text: 'def done(uid):\n    print(f"user-{uid} done")\n', dead: "user-dead" },
+  ];
+
+  it.each(INCIDENTAL_FRAGMENT_CASES)("still reports the dead selector beside incidental text in a $site", ({ path, text, dead }) => {
+    const sheet = css("src/site.css", ".live { x: 1 }\n.user-dead { x: 1 }\n.toast-dead { x: 1 }\n.cache-dead { x: 1 }\n.item-dead { x: 1 }\n.step-dead { x: 1 }\n");
+    const findings = detectM5UnusedCssFindings({ stylesheets: [sheet], references: [sheet, tsx("src/index.ts", 'export const used = "live";\n'), { path, text }] });
+    const titles = defects(findings).map((finding) => finding.title);
+    expect(titles).toContain(`Unused CSS selector: .${dead}`);
+    expect(titles).toHaveLength(5);
+    expect(findings.find((finding) => finding.id === M5_UNUSED_CSS_SCOPE_ID)!.evidence)
+      .toContain("0 selector(s) suppressed because a recorded dynamic class fragment covers the name");
+  });
+
+  // The narrowing must not cost a class genuinely built from printf or interpolation outside a
+  // markup file: in a class attribute or helper argument, in an HTML string, or as a class list.
+  const CLASS_LITERAL_CASES: { shape: string; path: string; text: string; used: string[] }[] = [
+    { shape: "Python class_= keyword argument", path: "app/widgets.py", text: 'tag("a", class_=f"card btn-{variant}")\n', used: ["btn-primary"] },
+    { shape: "clsx() argument", path: "src/a.js", text: 'export const c = clsx("rounded", "btn-%s shadow");\n', used: ["btn-primary"] },
+    { shape: "HTML class attribute inside a Python f-string", path: "app/views.py", text: "def link(v):\n    return f'<a class=\"btn-{v}\">go</a>'\n", used: ["btn-primary"] },
+    { shape: "Go Sprintf class list of defined names", path: "web/ui.go", text: 'package ui\n\nimport "fmt"\n\nfunc Cls(v string) string { return fmt.Sprintf("btn btn-%s", v) }\n', used: ["btn", "btn-primary"] },
+    { shape: "C# interpolated string", path: "Views/Ui.cs", text: 'class Ui { string Cls(string v) => $"btn-{v}"; }\n', used: ["btn-primary"] },
+    { shape: "Twig set tag after element text", path: "views/a.twig", text: "<p>notice</p>\n{% set cls = 'alert-' ~ level %}\n<div class=\"{{ cls }}\"></div>\n", used: ["alert-warn"] },
+    { shape: "Svelte attribute after element text", path: "src/A.svelte", text: '<p>hello</p>\n<a class="btn-{variant}">go</a>\n', used: ["btn-primary"] },
+  ];
+
+  it.each(CLASS_LITERAL_CASES)("treats a class built in a $shape as dynamic, and still reports the dead selector", ({ path, text, used }) => {
+    const sheet = css("public/site.css", [...used.map((name) => `.${name} { x: 1 }`), ".dead-one { x: 1 }"].join("\n"));
+    const findings = detectM5UnusedCssFindings({ stylesheets: [sheet], references: [sheet, { path, text }] });
+    expect(defects(findings).map((finding) => finding.title)).toEqual(["Unused CSS selector: .dead-one"]);
+  });
+
+  it("names the remaining recall cost of the narrowed fragment patterns in the scope row's known bounds", () => {
+    const sheet = css("src/site.css", ".live { x: 1 }\n.dead-one { x: 1 }\n");
+    const scope = detectM5UnusedCssFindings({ stylesheets: [sheet], references: [sheet, tsx("src/index.ts", 'export const used = "live";\n')] })
+      .find((finding) => finding.id === M5_UNUSED_CSS_SCOPE_ID)!.evidence;
+    expect(scope).toContain("in a template without tag delimiters (Pug, HAML, Slim, plain MDX text) or inside a template code block incidental text that happens to open with a dead selector's name still hides it (a recall cost)");
+    expect(scope).toContain('a literal that is exactly such a fragment, like a log line "user-%s", still hides a dead selector (a recall cost)');
+  });
+
   it("reproduces the round-3 verifier probe through the live registry: PHP-built classes are dynamic, the dead one still fires", () => {
     const root = materialize([
       css("public/site.css", ".btn-primary { x: 1 }\n.alert-warn { x: 1 }\n.dead-one { x: 1 }\n"),

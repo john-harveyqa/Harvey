@@ -62,6 +62,21 @@ const TEMPLATE_SYNTAX_PREFIX = /([A-Za-z_][A-Za-z0-9_-]*[-_])(?:\{|<\?|<%|<[#@]|
 const CONCAT_SYNTAX_PREFIX = /["']([A-Za-z_][A-Za-z0-9_-]*[-_])["']\s*[.~]/g;
 const TEMPLATE_SYNTAX_SUFFIX = /(?:\?>|%>|#)([-_][A-Za-z0-9_-]*[A-Za-z0-9_])/g;
 const CONCAT_SYNTAX_SUFFIX = /[.~]\s*["']([-_][A-Za-z0-9_-]*[A-Za-z0-9_])["']/g;
+// GitLab #1454: the four patterns above also matched incidental text — a Python log line
+// `"user-%s logged in"`, a Go `fmt.Errorf("toast-%d failed")`, JSX text `<p>step-{n}</p>`, a regex
+// `/user-{2,}/` — and each match hid a dead selector. They now read markup/template files only, and
+// there only outside element text (TEMPLATE_CODE_BLOCKS, markupTextAt). In other source the
+// printf (`%s`, `%d`, `%(name)s`) and interpolated-string (Python f"", C# $"") forms are read only
+// from a single-line string literal that is a class list: in a class attribute or class-helper
+// argument, or made only of the fragment and names the admitted stylesheets define.
+const TEMPLATE_CODE_BLOCKS: readonly (readonly [string, string])[] = [["{{", "}}"], ["{%", "%}"], ["{!!", "!!}"], ["<?", "?>"], ["<%", "%>"]];
+const STRING_LITERAL = /(?<![A-Za-z0-9_$@])([rRbBfFuU]{1,2}|\$@?|@\$)?(["'])((?:\\.|(?!\2)[^\\\r\n])*)\2/g;
+const PRINTF_PREFIX = /([A-Za-z_][A-Za-z0-9_-]*[-_])%(?:[sd]|\()/g;
+const INTERPOLATED_PREFIX = /([A-Za-z_][A-Za-z0-9_-]*[-_])(?:%(?:[sd]|\()|\{)/g;
+const PRINTF_PLACEHOLDER = /%\([A-Za-z_][A-Za-z0-9_]*\)[sd]|%[sd]/g;
+const INTERPOLATED_PLACEHOLDER = /%\([A-Za-z_][A-Za-z0-9_]*\)[sd]|%[sd]|\{[^{}]*\}/g;
+const CLASS_LITERAL_CONTEXT = /(?:\bclass(?:Name|_)?\s*[=:]\s*\(?\s*|\b(?:cn|clsx|cx|classnames|classNames|twMerge|cva)\s*\((?:[^()]*,\s*)?)$/;
+const CLASS_ATTRIBUTE_OPEN = /\bclass(?:Name)?\s*=\s*\\?["'][^"']*$/;
 // A two-character prefix such as `x-` would suppress most of a stylesheet; anything shorter than
 // three characters (separator included) is recorded as seen but not applied.
 const MIN_DYNAMIC_FRAGMENT = 3;
@@ -166,7 +181,45 @@ function addTokens(text: string, tokens: Set<string>): void {
   for (const match of text.matchAll(TOKEN)) tokens.add(match[0]);
 }
 
-function indexReferences(references: readonly SourceInput[]): ReferenceIndex {
+// True when `at` sits in a markup file's element text: after a closing `>` of an HTML tag and
+// outside every template code block. A file with no tag delimiters at all (Pug, HAML, Slim) has no
+// text to tell apart, so nothing in it is treated as text.
+function markupTextAt(text: string, at: number): boolean {
+  if (TEMPLATE_CODE_BLOCKS.some(([open, close]) => text.lastIndexOf(open, at - 1) > text.lastIndexOf(close, at - 1))) return false;
+  for (let index = at - 1; index >= 0; index -= 1) {
+    if (text[index] === ">" && !"?%-=".includes(text[index - 1] ?? "")) return true;
+    if (text[index] === "<" && /[A-Za-z/!]/.test(text[index + 1] ?? "")) return false;
+  }
+  return false;
+}
+
+function addMarkupSyntaxFragments(file: SourceInput, index: ReferenceIndex): void {
+  for (const [patterns, into] of [[[TEMPLATE_SYNTAX_PREFIX, CONCAT_SYNTAX_PREFIX], index.prefixes], [[TEMPLATE_SYNTAX_SUFFIX, CONCAT_SYNTAX_SUFFIX], index.suffixes]] as const) {
+    for (const pattern of patterns) {
+      for (const match of file.text.matchAll(pattern)) {
+        if (match[1]!.length >= MIN_DYNAMIC_FRAGMENT && !markupTextAt(file.text, match.index)) into.add(match[1]!);
+      }
+    }
+  }
+}
+
+function addLiteralClassFragments(file: SourceInput, index: ReferenceIndex, definedNames: ReadonlySet<string>): void {
+  for (const literal of file.text.matchAll(STRING_LITERAL)) {
+    const interpolated = /[fF$]/.test(literal[1] ?? "");
+    const body = literal[3]!;
+    const fragments = [...body.matchAll(interpolated ? INTERPOLATED_PREFIX : PRINTF_PREFIX)].filter((match) => match[1]!.length >= MIN_DYNAMIC_FRAGMENT);
+    if (fragments.length === 0) continue;
+    const tokens = body.replace(interpolated ? INTERPOLATED_PLACEHOLDER : PRINTF_PLACEHOLDER, "\0").trim().split(/\s+/);
+    const classList = tokens.every((token) => /^[A-Za-z0-9_\0-]+$/.test(token) && (token.includes("\0") || definedNames.has(token)));
+    const lineStart = file.text.lastIndexOf("\n", literal.index - 1) + 1;
+    const classContext = CLASS_LITERAL_CONTEXT.test(file.text.slice(lineStart, literal.index));
+    for (const fragment of fragments) {
+      if (classList || classContext || CLASS_ATTRIBUTE_OPEN.test(body.slice(0, fragment.index))) index.prefixes.add(fragment[1]!);
+    }
+  }
+}
+
+function indexReferences(references: readonly SourceInput[], definedNames: ReadonlySet<string>): ReferenceIndex {
   const index: ReferenceIndex = {
     tokens: new Set(), prefixes: new Set(), suffixes: new Set(),
     sourceFiles: 0, markupFiles: 0, stylesheetFiles: 0, sfcStyleBlocks: 0, utilityConfigs: [], utilityDirectives: [],
@@ -188,14 +241,22 @@ function indexReferences(references: readonly SourceInput[]): ReferenceIndex {
       if (UTILITY_FRAMEWORK_CONFIG.test(file.path)) index.utilityConfigs.push(file);
     }
     addTokens(file.text, index.tokens);
-    for (const pattern of [TEMPLATE_PREFIX, CONCAT_PREFIX, TEMPLATE_SYNTAX_PREFIX, CONCAT_SYNTAX_PREFIX]) {
+    for (const pattern of [TEMPLATE_PREFIX, CONCAT_PREFIX]) {
       for (const match of file.text.matchAll(pattern)) if (match[1]!.length >= MIN_DYNAMIC_FRAGMENT) index.prefixes.add(match[1]!);
     }
-    for (const pattern of [TEMPLATE_SUFFIX, CONCAT_SUFFIX, TEMPLATE_SYNTAX_SUFFIX, CONCAT_SYNTAX_SUFFIX]) {
+    for (const pattern of [TEMPLATE_SUFFIX, CONCAT_SUFFIX]) {
       for (const match of file.text.matchAll(pattern)) if (match[1]!.length >= MIN_DYNAMIC_FRAGMENT) index.suffixes.add(match[1]!);
     }
+    if (MARKUP_FILE.test(file.path)) addMarkupSyntaxFragments(file, index);
+    else addLiteralClassFragments(file, index, definedNames);
   }
   return index;
+}
+
+function definedSelectorNames(stylesheets: readonly SourceInput[]): Set<string> {
+  const names = new Set<string>();
+  for (const file of stylesheets) for (const match of file.text.matchAll(SELECTOR_TOKEN)) names.add(match[2]!);
+  return names;
 }
 
 function dynamicFragmentFor(name: string, index: ReferenceIndex): string | undefined {
@@ -223,8 +284,13 @@ function inKeyframes(rule: Rule): boolean {
 
 const parseStylesheet = (file: SourceInput) => postcss.parse(file.text, { from: file.path });
 
-function firstLine(error: unknown): string {
-  return (error as Error).message.split("\n")[0]!.slice(0, 160);
+// GitLab #1496: postcss resolves `from` against Harvey's own working directory, so its message
+// opens with a path the client never had, and a length cut then dropped the parse error itself.
+// Name the client's path and keep postcss's whole reason.
+function firstLine(error: unknown, file: SourceInput): string {
+  const { reason, line, column, message } = error as Error & { reason?: string; line?: number; column?: number };
+  if (reason === undefined) return message.split("\n")[0]!;
+  return `${file.path}${line === undefined ? "" : `:${line}${column === undefined ? "" : `:${column}`}`}: ${reason}`;
 }
 
 // The admitted sheets the detector could not parse. detectM5UnusedCssFindings swallows the parse
@@ -236,7 +302,7 @@ export function m5UnusedCssUnparseable(stylesheets: readonly SourceInput[]): { p
     try {
       parseStylesheet(file);
     } catch (error) {
-      failures.push({ path: file.path, message: firstLine(error) });
+      failures.push({ path: file.path, message: firstLine(error, file) });
     }
   }
   return failures;
@@ -394,7 +460,7 @@ function scopeFinding(counts: ScopeCounts): Finding {
     utilitySignals > 0
       ? `A utility CSS framework is in use (${index.utilityConfigs.length} config file(s)${shownPaths(index.utilityConfigs)}; ${index.utilityDirectives.length} stylesheet(s) with framework directives${shownPaths(index.utilityDirectives)}): its build-generated utility classes are not source selectors and sit outside this population; authored @layer/@apply rules remain in scope.`
       : "",
-    `Known bounds on this model: a class whose name also occurs as an unrelated identifier is treated as referenced (a recall cost, never a false report); a class name computed entirely at runtime with no literal fragment cannot be modelled, so a selector matching only such a name would be reported and must be triaged; a class referenced only from a file type outside the markup extensions read (${MARKUP_EXTENSIONS.map((extension) => `.${extension}`).join(", ")}) is not seen either, so its selector would also be reported and must be triaged — the unread class-bearing count above measures that population on this target.`,
+    `Known bounds on this model: a class whose name also occurs as an unrelated identifier is treated as referenced (a recall cost, never a false report); a class name computed entirely at runtime with no literal fragment cannot be modelled, so a selector matching only such a name would be reported and must be triaged; a class referenced only from a file type outside the markup extensions read (${MARKUP_EXTENSIONS.map((extension) => `.${extension}`).join(", ")}) is not seen either, so its selector would also be reported and must be triaged — the unread class-bearing count above measures that population on this target; template-syntax fragments (\`{\`, \`<?\`, \`<%\`, \`#{\`, \`$v\`, \`@v\`, PHP \`.\`/Twig \`~\` concatenation) are recorded from markup and template files outside element text, so in a template without tag delimiters (Pug, HAML, Slim, plain MDX text) or inside a template code block incidental text that happens to open with a dead selector's name still hides it (a recall cost); printf (\`%s\`, \`%d\`, \`%(name)s\`) and interpolated-string (Python f"", C# $"") fragments in other source are recorded only from a single-line string literal in a class attribute or class-helper argument (class=, className=, cn(), clsx() …) or made only of the fragment and names the admitted stylesheets define, so a literal that is exactly such a fragment, like a log line "user-%s", still hides a dead selector (a recall cost), and a class assembled from such a literal outside those shapes is not recorded, so its selector would be reported and must be triaged.`,
     "Provenance: MEASURED by src/detectors/m5-unused-css.ts over the shared stylesheet, markup and source inventories of this scan. Falsifier: compile preprocessor sources to tracked CSS, replace escaped or dynamically built class names with literal references, and add each counted unread class-bearing file type to MARKUP_EXTENSIONS (src/detectors/load-sources.ts), then rerun — the bounded counts above, the unread class-bearing count included, must fall to zero.",
   ].filter(Boolean);
   return mechanicalFinding({
@@ -418,7 +484,7 @@ export function detectM5UnusedCssFindings(input: UnusedCssInput, options: { enab
   const receipt = m5UnusedCssNotAssessed(input.stylesheets) ?? referencePopulationGap(input.stylesheets, bounds.admitted.length, input.references);
   if (receipt) return [notAssessedFinding(receipt)];
   if (bounds.admitted.length === 0) return [];
-  const index = indexReferences(input.references);
+  const index = indexReferences(input.references, definedSelectorNames(bounds.admitted));
   const findings: Finding[] = [];
   const counts: ScopeCounts = { bounds, unparseable: [], escapedSelectors: 0, dynamicSuppressed: [], index, unread: input.unreadClassBearing ?? [], framework: input.framework };
   let id = 0;
@@ -427,7 +493,7 @@ export function detectM5UnusedCssFindings(input: UnusedCssInput, options: { enab
     try {
       walk = walkStylesheet(file, index);
     } catch (error) {
-      counts.unparseable.push({ path: file.path, message: firstLine(error) });
+      counts.unparseable.push({ path: file.path, message: firstLine(error, file) });
       continue;
     }
     counts.escapedSelectors += walk.escapedSelectors;

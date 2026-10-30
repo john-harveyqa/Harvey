@@ -287,10 +287,15 @@ interface PythonComment {
   text: string;
 }
 
-function maskPython(text: string): { code: string; comments: PythonComment[] } {
+// `problem` names the first string literal this lexer could not close. Everything after it is
+// blanked as string body, so the classifier sees an empty file: a caller deciding whether silence
+// means "fixed" (fix-verify, GitLab #1496) must read it as "not examined" instead.
+function maskPython(text: string): { code: string; comments: PythonComment[]; problem?: string } {
   const chars = [...text];
   const comments: PythonComment[] = [];
+  let problem: string | undefined;
   let index = 0;
+  const lineAt = (position: number): number => chars.slice(0, position).filter((c) => c === "\n").length + 1;
   const blank = (position: number): void => {
     if (chars[position] !== "\n" && chars[position] !== "\r") chars[position] = " ";
   };
@@ -310,27 +315,38 @@ function maskPython(text: string): { code: string; comments: PythonComment[] } {
       continue;
     }
     const quote = char;
+    const opened = index;
     const triple = chars[index + 1] === quote && chars[index + 2] === quote;
     const width = triple ? 3 : 1;
     for (let offset = 0; offset < width; offset += 1) blank(index + offset);
     index += width;
+    let closed = false;
     while (index < chars.length) {
+      if (!triple && (chars[index] === "\n" || chars[index] === "\r")) problem ??= `unterminated string literal opened at line ${lineAt(opened)} runs past the end of its line`;
       if (!triple && chars[index] === "\\") {
-        blank(index);
-        if (index + 1 < chars.length) blank(index + 1);
-        index += 2;
+        // A backslash-newline continues the literal; a CRLF ending is one newline, not two characters.
+        const width = chars[index + 1] === "\r" && chars[index + 2] === "\n" ? 3 : 2;
+        for (let offset = 0; offset < width && index + offset < chars.length; offset += 1) blank(index + offset);
+        index += width;
         continue;
       }
       if (chars[index] === quote && (!triple || (chars[index + 1] === quote && chars[index + 2] === quote))) {
         for (let offset = 0; offset < width; offset += 1) blank(index + offset);
         index += width;
+        closed = true;
         break;
       }
       blank(index);
       index += 1;
     }
+    if (!closed) problem ??= `unterminated string literal opened at line ${lineAt(opened)} runs to the end of the file`;
   }
-  return { code: chars.join(""), comments };
+  return { code: chars.join(""), comments, ...(problem !== undefined ? { problem } : {}) };
+}
+
+/** The first Python string literal the M8 lexer could not close, or undefined when it closed every one. */
+export function pythonLexicalProblem(text: string): string | undefined {
+  return maskPython(text).problem;
 }
 
 function stripOuterParens(text: string): string {
