@@ -41,6 +41,36 @@ x-request-source: &request_source
     - pattern: $U.searchParams
     # #1221: the App Router request body — the shape 17 of 21 rules were blind to.
     - pattern: await $REQ.json()
+    # GitLab #1093: the multipart/urlencoded half of the request body, the Remix / React Router
+    # `action`, Next route-handler and Server Action form POST. The receiver is BOUND, never free: a
+    # `.get()`/`.getAll()` is a source only on a name assigned from `await <request>.formData()` in
+    # the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
+    # multipart call is the benign twin a name test would admit, so it stays silent
+    # (N-FORMDATA-OUTBOUND), as does a same-named `formData` that no request produced.
+    - patterns:
+        - pattern-either:
+            - pattern: $FD.get(...)
+            - pattern: $FD.getAll(...)
+        - pattern-either:
+            - pattern-inside: |
+                $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                const $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                let $FD = await $REQ.formData();
+                ...
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    - patterns:
+        - pattern-either:
+            - pattern: (await $REQ.formData()).get(...)
+            - pattern: (await $REQ.formData()).getAll(...)
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
     # #984: App Router next/headers request sources.
     - pattern: cookies()
     - pattern: headers()
@@ -326,7 +356,9 @@ x-throw-schema-guard: &throw_schema_guard
 # corpus-drift baselines on 17 targets; carrying it here would also make this rule's own carbon
 # delta unattributable to one variable. Relative to `main` nothing is lost — `main` reported none of
 # the eleven — so this is an accidental half-closure withdrawn, not a regression. Tracked with the
-# eleven file:line rows and their acceptance criteria as #1814.
+# eleven file:line rows and their acceptance criteria as #1814 (GitLab #1093), which since added a
+# RECEIVER-BOUND `request.formData()` arm to the canonical request block above: all eleven rows are
+# back on carbon through `*request_source`, and this block still carries no FormData arm.
 x-client-url-source: &client_url_source
   pattern-either:
     - pattern: location.hash

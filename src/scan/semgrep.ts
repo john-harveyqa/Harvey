@@ -84,6 +84,7 @@ export const REGISTRY_PACK_FETCH_POLICY = {
   validatorIdentityBudgetMs: 10_000,
   validationBudgetMs: 20_000,
   maxValidatorLoadFactor: 6,
+  validatorAttempts: 3,
   backoffMs: [250, 750] as const,
 } as const;
 
@@ -192,12 +193,28 @@ export function validatorBudget(baseMs: number, load = loadavg()[0] ?? 0, cpus =
   return { ms: Math.round(baseMs * factor), baseMs, factor, load, cpus };
 }
 
-function semgrepValidationFailure(error: unknown, budget: ValidatorBudget): string {
+// #1397, REOPENED 2026-10-21: load scaling alone still lost the race. An acceptance verifier
+// reproduced whole-tree SEM-00 at 1-minute load 14.3 against a 28.6s scaled budget: the load average
+// lags the burst the validator actually runs in, so one sample taken before the child starts can
+// undershoot by more than the margin. A TIMEOUT is therefore retried, re-reading load and doubling
+// the base each time, up to `validatorAttempts`. Nothing else is retried: a pack Semgrep rejects or
+// a missing binary fails on the first attempt, exactly as before. A stuck validator is still killed,
+// within a finite, disclosed bound: the last attempt's capped budget.
+function validatorAttemptBudget(baseMs: number, attempt: number): ValidatorBudget {
+  return validatorBudget(baseMs * 2 ** (attempt - 1));
+}
+
+function retryValidatorTimeout(error: unknown, attempt: number): boolean {
+  return (error as { code?: unknown }).code === "ETIMEDOUT" && attempt < REGISTRY_PACK_FETCH_POLICY.validatorAttempts;
+}
+
+function semgrepValidationFailure(error: unknown, budget: ValidatorBudget, attempt = 1): string {
   const failure = error as { code?: string | number; status?: number | null; signal?: string | null };
   if (failure.code === "ENOENT") return "semgrep validator not found on PATH";
   if (failure.code === "ETIMEDOUT") {
     return `semgrep validator exceeded its ${budget.ms / 1000}s budget and was killed by signal ${failure.signal ?? "unknown"} `
       + `(base ${budget.baseMs / 1000}s x${budget.factor.toFixed(2)} for load average ${budget.load.toFixed(1)} on ${budget.cpus} CPUs; `
+      + `attempt ${attempt} of ${REGISTRY_PACK_FETCH_POLICY.validatorAttempts}, each retry doubling the base; `
       + `the scale is capped at x${REGISTRY_PACK_FETCH_POLICY.maxValidatorLoadFactor}, so a validator still running at the cap is treated as stuck)`;
   }
   const status = failure.status ?? (typeof failure.code === "number" ? failure.code : undefined);
@@ -207,8 +224,8 @@ function semgrepValidationFailure(error: unknown, budget: ValidatorBudget): stri
 /** Validate the exact local files with Semgrep's own versioned rule parser. */
 export function validateRegistryPackConfigs(files: readonly string[], source = "Semgrep registry pack"): void {
   if (files.length !== REGISTRY_PACKS.length) throw new Error(`${source} contains ${files.length} configs, expected ${REGISTRY_PACKS.length}`);
-  if (!semgrepValidatorIdentity) {
-    const identityBudget = validatorBudget(REGISTRY_PACK_FETCH_POLICY.validatorIdentityBudgetMs);
+  for (let attempt = 1; !semgrepValidatorIdentity; attempt += 1) {
+    const identityBudget = validatorAttemptBudget(REGISTRY_PACK_FETCH_POLICY.validatorIdentityBudgetMs, attempt);
     try {
       semgrepValidatorIdentity = execFileSync("semgrep", ["--version", "--disable-version-check"], {
         encoding: "utf8",
@@ -216,8 +233,10 @@ export function validateRegistryPackConfigs(files: readonly string[], source = "
         timeout: identityBudget.ms,
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
+      break;
     } catch (error) {
-      throw new Error(`${source} cannot be validated: ${semgrepValidationFailure(error, identityBudget)}`);
+      if (retryValidatorTimeout(error, attempt)) continue;
+      throw new Error(`${source} cannot be validated: ${semgrepValidationFailure(error, identityBudget, attempt)}`);
     }
   }
   const exactBytes = registryPackIdentity(files.map((path, index) => {
@@ -233,26 +252,32 @@ export function validateRegistryPackConfigs(files: readonly string[], source = "
   // --validate fetches p/semgrep-rule-lints even for local configs. A strict scan parses every
   // rule and pattern without that mutable input; the empty cwd/target excludes project content.
   const validationTarget = mkdtempSync(join(tmpdir(), "harvey-semgrep-registry-validation-"));
-  const validationBudget = validatorBudget(REGISTRY_PACK_FETCH_POLICY.validationBudgetMs);
   try {
-    execFileSync("semgrep", [
-      "scan",
-      ...files.flatMap((path) => ["--config", resolve(path)]),
-      "--json", "--strict",
-      "--metrics", "off",
-      "--disable-version-check",
-      validationTarget,
-    ], {
-      cwd: validationTarget,
-      encoding: "utf8",
-      maxBuffer: 1024 * 1024,
-      timeout: validationBudget.ms,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch (error) {
-    // A timeout says nothing about the bytes, so it must not read as a defective pack or carrier.
-    const verdict = (error as { code?: unknown }).code === "ETIMEDOUT" ? "could not be validated in time by" : "is not loadable by";
-    throw new Error(`${source} ${verdict} Semgrep ${semgrepValidatorIdentity}: ${semgrepValidationFailure(error, validationBudget)}`);
+    for (let attempt = 1; ; attempt += 1) {
+      const validationBudget = validatorAttemptBudget(REGISTRY_PACK_FETCH_POLICY.validationBudgetMs, attempt);
+      try {
+        execFileSync("semgrep", [
+          "scan",
+          ...files.flatMap((path) => ["--config", resolve(path)]),
+          "--json", "--strict",
+          "--metrics", "off",
+          "--disable-version-check",
+          validationTarget,
+        ], {
+          cwd: validationTarget,
+          encoding: "utf8",
+          maxBuffer: 1024 * 1024,
+          timeout: validationBudget.ms,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        break;
+      } catch (error) {
+        if (retryValidatorTimeout(error, attempt)) continue;
+        // A timeout says nothing about the bytes, so it must not read as a defective pack or carrier.
+        const verdict = (error as { code?: unknown }).code === "ETIMEDOUT" ? "could not be validated in time by" : "is not loadable by";
+        throw new Error(`${source} ${verdict} Semgrep ${semgrepValidatorIdentity}: ${semgrepValidationFailure(error, validationBudget, attempt)}`);
+      }
+    }
   } finally {
     rmSync(validationTarget, { recursive: true, force: true });
   }

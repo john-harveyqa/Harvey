@@ -249,6 +249,9 @@ describe("canonical request-taint source block (#1221)", () => {
     // A bare `$SP.get(...)` was MEASURED to fire on Map/Headers/config/FormData `.get()` even
     // behind ssrf-fetch's http-client guard. It must never re-enter the shared block.
     expect(canonical).not.toContain("- pattern: $SP.get(...)");
+    // GitLab #1093: the FormData arm must stay bound to the request.formData() call that produced
+    // its receiver. The executed probes below are the real check; this names the binding.
+    expect(canonical).toContain("$FD = await $REQ.formData();");
   });
 
   it("carries the Server Component request props, guarded by the not-inside that makes them safe", () => {
@@ -316,6 +319,11 @@ describe("canonical request-taint source block (#1221)", () => {
       "arrow-untyped-block.ts": "export const loader = async ({ params }) => {\n  const res = await fetch(`/x/${params.id}`);\n  return res.json();\n};\n",
       "arrow-typed-block.ts": "export const c = async ({ params }: P) => {\n  const res = await fetch(`/x/${params.id}`);\n  return res.json();\n};\n",
       "in-body-destructure.ts": "export function Page(props) {\n  const { params } = props;\n  return fetch(`/x/${params.id}`);\n}\n",
+      // GitLab #1093: the request.formData() arm, in each receiver spelling it binds.
+      "formdata-direct.ts": "export async function POST(request) {\n  const formData = await request.formData();\n  return fetch(`/x/${formData.get(\"a\")}`);\n}\n",
+      "formdata-alias.ts": "export async function action({ request }) {\n  const body = await request.formData();\n  return fetch(`/x/${body.getAll(\"a\")}`);\n}\n",
+      "formdata-assigned.ts": "export async function POST(req) {\n  let fields;\n  fields = await req.formData();\n  return fetch(`/x/${fields.get(\"a\")}`);\n}\n",
+      "formdata-chained.ts": "export async function POST(request) {\n  const v = (await request.formData()).get(\"a\");\n  return fetch(`/x/${v}`);\n}\n",
     };
 
     // The shapes the binding requirement exists to SPARE. Each was measured firing before #1544.
@@ -326,6 +334,12 @@ describe("canonical request-taint source block (#1221)", () => {
       "benign-array-destructure.ts": "export function h() {\n  const [params] = useUrlParams();\n  return fetch(`/x/${params.id}`);\n}\n",
       "benign-import-const.ts": 'import { params } from "./config";\nexport const u = () => fetch(`/x/${params.id}`);\n',
       "benign-local-assign.ts": "export function s(q) {\n  const searchParams = new URLSearchParams(q);\n  return fetch(`/x/${searchParams.get(\"a\")}`);\n}\n",
+      // GitLab #1093: a FormData nobody's request produced. The outbound multipart body is the one
+      // benign shape a `formData` name test still admits; the other two keep the name and drop the
+      // request.formData() provenance.
+      "benign-formdata-outbound.ts": "export async function up(file) {\n  const formData = new FormData();\n  formData.append(\"f\", file);\n  await fetch(\"https://api.example.com/u\", { method: \"POST\", body: formData });\n  return fetch(`/x/${formData.get(\"f\")}`);\n}\n",
+      "benign-formdata-param.ts": "export function h(formData) {\n  return fetch(`/x/${formData.get(\"a\")}`);\n}\n",
+      "benign-formdata-not-request.ts": "export async function POST(request) {\n  const formData = await loadSavedForm(\"x\");\n  return fetch(`/x/${formData.get(\"a\")}`);\n}\n",
     };
 
     let matched: Set<string>;

@@ -151,10 +151,10 @@
 // candidate plants were made for what the merged sheet added. ONE was already caught — the varying-
 // host SSRF, because the validator-guard sanitizer clears a checked id and not the unchecked host —
 // and it is an ordinary positive. The other six were planted as gaps, each tracked in the issue its
-// note names; one has since been closed and the remaining rows stay open. Four were
+// note names; four have since been closed (#1513, #1514, #1515, #1517) and #1516 stays open. Four were
 // FACETS of items the sheet already had and Harvey already scored: the origin allow-list for
 // resource-loading props (GitLab #1514), router location state (#1515), Vite's envPrefix and define
-// (#1516), and `type` in an input allow-list (#1517, the one closed: the operator ruled it reported
+// (#1516), and `type` in an input allow-list (#1517, closed first: the operator ruled it reported
 // at review tier, so P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE is now an ordinary positive). Two are
 // one whole class, JSON State Serialization, in two spellings (#1513). Five more plants are the
 // merged sheet's own safe forms, scored as negatives; each is silent at high tier.
@@ -172,7 +172,7 @@
 // THE ARITHMETIC, so nothing hides in it. The merged sheet has 16 actionable items (14 `###`
 // subsections, the Authentication and Authorization paragraph, and the Content Security Policy
 // paragraph). 9 are covered above, 6 were the earlier gaps — all six now closed — and 1, JSON State
-// Serialization, is a new open gap: 9 + 6 + 1 = 16, and every item is in exactly one bucket. The four
+// Serialization, was a new gap, now closed by GitLab #1513: 9 + 6 + 1 = 16, and every item is in exactly one bucket. The four
 // facet rows are extra rows inside items already counted, not further items.
 //
 // JSON STATE SERIALIZATION IS THE __NEXT_DATA__ / INITIAL-STATE ITEM. #1192 flagged it as overlapping
@@ -346,10 +346,9 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "Server-side state embedded in an inline script with JSON.stringify and no HTML escaping, in JSX",
     location: "src/owasp-react/ssr-json-state-unescaped.tsx",
     match: ["json-state-injection"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    neighbourTaxonomies: ["src.scan.rules.semgrep.harvey-dangerously-set-inner-html-prop"],
-    note: "Merged sheet, Server-Side Rendering Security: 'JSON State Serialization' — `JSON.stringify` does not escape `<`, so a state string containing `</script>` closes the element and injects markup; use serialize-javascript with HTML escaping. In the PINNED revision this subsection was only a dangling cross-reference to a section cut in review, which is why it sat in the out-of-universe list; the merge turned it into a real recommendation, and it is the __NEXT_DATA__ / `window.__INITIAL_STATE__` item #1192 flagged, scored here ONCE (a Next.js corpus must cross-reference this row). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): the only finding on the fixture is the review-tier harvey-dangerously-set-inner-html-prop, which fires on any non-literal reaching __html and is therefore NOT this class — it is declared a neighbour so a real graduation still fails loud. The proof it is not this class: the safe twin ssr-json-state-serialized.tsx, the same payload through serialize-javascript, draws the identical finding. A rule that cannot tell a defect from its remedy has not detected the defect. Tracked in GitLab #1513.",
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Merged sheet, Server-Side Rendering Security: 'JSON State Serialization' — `JSON.stringify` does not escape `<`, so a state string containing `</script>` closes the element and injects markup; use serialize-javascript with HTML escaping. In the PINNED revision this subsection was only a dangling cross-reference to a section cut in review, which is why it sat in the out-of-universe list; the merge turned it into a real recommendation, and it is the __NEXT_DATA__ / `window.__INITIAL_STATE__` item #1192 flagged, scored here ONCE (a Next.js corpus must cross-reference this row). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): the only finding on the fixture is the review-tier harvey-dangerously-set-inner-html-prop, which fires on any non-literal reaching __html and is therefore NOT this class — it is declared a neighbour so a real graduation still fails loud. The proof it is not this class: the safe twin ssr-json-state-serialized.tsx, the same payload through serialize-javascript, draws the identical finding. A rule that cannot tell a defect from its remedy has not detected the defect. GRADUATED by GitLab #1513 to harvey-json-state-injection (xss.yml), which keys on the serializer rather than the sink: it fires here and stays silent on the serialize-javascript twin. Review tier, because whether any field of the state is attacker-controlled is not something the rule reads.",
   },
   {
     id: "P-OWASP-REACT-JSON-STATE-TEMPLATE",
@@ -357,9 +356,31 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "Server-side state embedded in an inline script with JSON.stringify and no HTML escaping, in a template literal",
     location: "src/owasp-react/ssr-json-state-template.ts",
     match: ["json-state-injection"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: "The string-built spelling of P-OWASP-REACT-JSON-STATE-JSX: a hand-rolled SSR shell returning `<script>window.__STATE__ = ${JSON.stringify(state)}</script>` from a template literal. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the file, so unlike the JSX spelling nothing even adjacent fires. Its own file so the two spellings cannot satisfy each other's relevance check. Tracked in GitLab #1513.",
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "The string-built spelling of P-OWASP-REACT-JSON-STATE-JSX: a hand-rolled SSR shell returning `<script>window.__STATE__ = ${JSON.stringify(state)}</script>` from a template literal. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the file, so unlike the JSX spelling nothing even adjacent fires. Its own file so the two spellings cannot satisfy each other's relevance check. GRADUATED by GitLab #1513: harvey-json-state-injection's template-literal arm, which requires the string to open <script> and interpolate the serializer before any </script> closes it.",
+  },
+  {
+    id: "P-OWASP-REACT-JSON-STATE-PASSTHROUGH",
+    kind: "positive",
+    cls: "Hydration state embedded through a locally defined pass-through named serialize",
+    location: "src/owasp-react/ssr-json-state-passthrough.tsx",
+    match: ["json-state-injection"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    mustCatch: true,
+    note: "GitLab #1513, the #1066 shape: `const serialize = (v) => JSON.stringify(v)` in the same file, then `${serialize(state)}` inside the inline script. The name is the remedy's and the behaviour is the defect's. harvey-json-state-injection clears `serialize(...)` only when it is the serialize-javascript import, so this must be reported; a rule that cleared the name would turn this row red.",
+  },
+  {
+    id: "P-OWASP-REACT-JSON-STATE-REPLACE-PASSTHROUGH",
+    kind: "positive",
+    cls: "JSON-LD payload passed through a .replace() that escapes the wrong character",
+    location: "src/owasp-react/ssr-json-state-replace-passthrough.tsx",
+    match: ["json-state-injection"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    mustCatch: true,
+    note: "GitLab #1513: `JSON.stringify(product).replace(/\"/g, ...)` inside a JSON-LD <script>. It has the shape of the Next.js escape remedy and none of its effect, because `<` survives. harvey-json-state-injection clears only an escape of `<` itself (`.replace(/</g, ...)` / `.replaceAll(\"<\", ...)`), so this must fire; an exclusion of any `.replace` chain would turn this row red.",
   },
   {
     id: "P-OWASP-REACT-RESOURCE-URL-ORIGIN",
@@ -367,9 +388,20 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "URL-derived value that passes a scheme check reaches iframe src / form action with no origin allow-list",
     location: "src/owasp-react/resource-url-untrusted-origin.tsx",
     match: ["unvalidated-resource-origin"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: "Merged sheet, XSS Prevention: 'Validate URLs Before Rendering' — scheme validation 'is not enough for props that load or submit to a resource, such as `script src`, `iframe src`, `object data`, and `form action`: an arbitrary `https:` URL can still load attacker-controlled code or content, or send form data to an attacker, so those props need an allow-list of expected origins.' A FACET of an item Harvey already scores (P-XSS-HREF-JS covers the navigation half). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture, which reads ?widget= and ?submitTo= from the query string and renders them into an iframe and a form after the sheet's own scheme-only check. N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST is the remedy. Tracked in GitLab #1514.",
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Merged sheet, XSS Prevention: 'Validate URLs Before Rendering' — scheme validation 'is not enough for props that load or submit to a resource, such as `script src`, `iframe src`, `object data`, and `form action`: an arbitrary `https:` URL can still load attacker-controlled code or content, or send form data to an attacker, so those props need an allow-list of expected origins.' A FACET of an item Harvey already scores (P-XSS-HREF-JS covers the navigation half). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture, which reads ?widget= and ?submitTo= from the query string and renders them into an iframe and a form after the sheet's own scheme-only check. N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST is the remedy. GRADUATED by GitLab #1514 to harvey-unvalidated-resource-origin (xss.yml): *dom_source into iframe/script/embed src, object data and form action/formAction, cleared only by a same-file function whose return is gated on an origin/host membership test, so the scheme-only check here does not clear either prop. Review tier: an allow-list in another module or a CSP directive is not read.",
+  },
+  {
+    id: "P-OWASP-REACT-RESOURCE-URL-PASSTHROUGH",
+    kind: "positive",
+    cls: "An origin allow-list that is a pass-through: the membership test does not gate the returned URL",
+    location: "src/owasp-react/resource-url-origin-passthrough.tsx",
+    match: ["unvalidated-resource-origin"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    mustCatch: true,
+    note: "GitLab #1514: `allowedOrigin()` parses the URL and calls `ALLOWED_ORIGINS.has(url.origin)`, then returns `url.href` regardless. The remedy's look with none of its effect. harvey-unvalidated-resource-origin clears only a function whose RETURN is gated on the test (a ternary on it, or an early return when it fails), so this must fire; a sanitizer keyed on the function containing the test at all would turn this row red.",
   },
   {
     id: "P-OWASP-REACT-ROUTER-STATE-SECRET",
@@ -377,9 +409,9 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "Password-reset token passed in router location state",
     location: "src/owasp-react/router-state-secret.tsx",
     match: ["secret-in-router-state"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: "Merged sheet, Sensitive Data Exposure: 'Keep Sensitive Data Out of URLs' — 'Router location state is not a hiding place either: React Router documents the `state` option as `history.state`, so it persists in session history across reloads and is readable by any script on the page.' The pinned revision warned only about the query string, which P-OWASP-REACT-URL-SECRET scores. `navigate(\"/verify\", { state: { passwordResetToken } })` is the same exposure through the other door. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture. Tracked in GitLab #1515.",
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Merged sheet, Sensitive Data Exposure: 'Keep Sensitive Data Out of URLs' — 'Router location state is not a hiding place either: React Router documents the `state` option as `history.state`, so it persists in session history across reloads and is readable by any script on the page.' The pinned revision warned only about the query string, which P-OWASP-REACT-URL-SECRET scores. `navigate(\"/verify\", { state: { passwordResetToken } })` is the same exposure through the other door. MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture. GRADUATED by GitLab #1515 to harvey-secret-in-router-state (secrets.yml), a sibling of harvey-secret-in-url-param at the same review tier and with the same vocabulary, read as a word of the state object's key. The query-string row's silent twin, useResetRedirectSafe in sensitive-data-in-url.tsx, stays silent.",
   },
   {
     id: "P-OWASP-REACT-VITE-ENV-EXPOSURE",
@@ -618,14 +650,29 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "The same hydration payload serialized with serialize-javascript instead of JSON.stringify",
     location: "src/owasp-react/ssr-json-state-serialized.tsx",
     reviewTierHits: ["src.scan.rules.semgrep.harvey-dangerously-set-inner-html-prop"],
-    note: "Merged sheet's remedy for P-OWASP-REACT-JSON-STATE-JSX: serialize-javascript escapes `<`, `>`, `/` and the U+2028/2029 separators, so `</script>` inside a state string cannot end the element. MEASURED 2026-10-22: silent at high tier. It draws the review-tier harvey-dangerously-set-inner-html-prop row, recorded as accepted noise because that rule reports ANY non-literal reaching __html and says in its own message that it cannot see what produced the value — and it is the evidence for the positive's gap: the identical finding appears on the unescaped twin, so the rule does not distinguish the two. When a real detector lands, this row must stay silent of it.",
+    note: "Merged sheet's remedy for P-OWASP-REACT-JSON-STATE-JSX: serialize-javascript escapes `<`, `>`, `/` and the U+2028/2029 separators, so `</script>` inside a state string cannot end the element. MEASURED 2026-10-22: silent at high tier. It draws the review-tier harvey-dangerously-set-inner-html-prop row, recorded as accepted noise because that rule reports ANY non-literal reaching __html and says in its own message that it cannot see what produced the value — and it is the evidence for the positive's gap: the identical finding appears on the unescaped twin, so the rule does not distinguish the two. GitLab #1513 landed that detector, harvey-json-state-injection: MEASURED 2026-10-27 it is silent here, so this row now fails if the new rule stops telling the remedy from the defect.",
+  },
+  {
+    id: "N-OWASP-REACT-JSON-STATE-ESCAPED",
+    kind: "negative",
+    cls: "Hydration and JSON-LD payloads with `<` escaped after JSON.stringify",
+    location: "src/owasp-react/ssr-json-state-unescaped-fixed.tsx",
+    reviewTierHits: ["src.scan.rules.semgrep.harvey-dangerously-set-inner-html-prop"],
+    note: "GitLab #1513: the remedy Next.js documents for JSON-LD, `JSON.stringify(x).replace(/</g, ...)`, plus the template-literal spelling with `.replaceAll(\"<\", ...)`. MEASURED 2026-10-27: harvey-json-state-injection is silent on both. The review-tier harvey-dangerously-set-inner-html-prop row is the same accepted noise N-OWASP-REACT-JSON-STATE-SERIALIZED records: that rule reports any non-literal reaching __html.",
+  },
+  {
+    id: "N-OWASP-REACT-ROUTER-STATE-BENIGN",
+    kind: "negative",
+    cls: "Router state carrying a return path, a session id, an OAuth code and vocabulary look-alikes",
+    location: "src/owasp-react/router-state-secret-safe.tsx",
+    note: "GitLab #1515: `navigate(to, { state: { from, sessionId, code } })` and a Link whose state holds `tokenizer`, `secretary` and `passwordlessEnabled`. The first proves the url-param rule's deliberate omissions (`session`, `code`) carried over unchanged; the second that the vocabulary is matched as a WORD of the key, not a substring. A widening of either fails this row.",
   },
   {
     id: "N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST",
     kind: "negative",
     cls: "Query-string URL checked against an allow-list of origins before it reaches an iframe src",
     location: "src/owasp-react/resource-url-origin-allowlist.tsx",
-    note: "Merged sheet's remedy for P-OWASP-REACT-RESOURCE-URL-ORIGIN: the destination is compared against a fixed set of expected ORIGINS, not just a scheme. MEASURED 2026-10-22: fully silent. It is silent today for the trivial reason that nothing reads the class yet; it is here so the rule GitLab #1514 asks for has the clean form to clear from the start.",
+    note: "Merged sheet's remedy for P-OWASP-REACT-RESOURCE-URL-ORIGIN: the destination is compared against a fixed set of expected ORIGINS, not just a scheme. MEASURED 2026-10-22: fully silent. It was silent before GitLab #1514 for the trivial reason that nothing read the class; harvey-unvalidated-resource-origin now reads it and clears this form through its origin-gated-return sanitizer, so the row fails if that sanitizer stops recognising the remedy.",
   },
   {
     id: "N-OWASP-REACT-SSR-DOMPURIFY-JSDOM",

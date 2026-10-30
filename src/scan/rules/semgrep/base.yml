@@ -32,6 +32,29 @@
 # `formData.get()`, `response.body` and `builder.query` into taint sources — it fired on all six
 # benign probes. The name constraint keeps the App Router's conventional `request` parameter, which
 # the old literal `req.` form was blind to (#1220), while all six stay silent.
+#
+# The `request.formData()` arm (GitLab #1093) waited two months on a recorded blocker that turned
+# out to be FALSE. Recorded 2026-08-08: "Semgrep 1.164.0 treats subexpressions of a compound source
+# match as sources, so the request receiver becomes tainted", offered as the cause of 78 unrelated
+# carbon rows (71 open redirects, 3 log injections, 3 SSRF, 1 dynamic dispatch), with a toolchain
+# change proposed as the fix. Re-tested 2026-10-27 on BOTH 1.164.0 and the production pin 1.173.0:
+# a chained `(await request.formData()).get(...)` source does not make `request.url` reach a
+# redirect. 61 of the 71 open redirects were harvey-open-redirect binding Remix's
+# `redirect(url, init)` INIT argument as the URL (fixed at that sink, below); the other 10 are
+# one-argument `redirect(<form field>)` calls and stay. The other seven were read against carbon's
+# source: each is a `formData.get(...)` value reaching that rule's sink (one of them, printing.tsx,
+# through a DB row the form field selects, which harvey-ssrf-fetch follows for every source), so
+# they are the source working, not collateral.
+#
+# BLAST RADIUS, MEASURED 2026-10-27 the sound way (#1710): Semgrep 1.173.0, `--json --metrics=off
+# --no-git-ignore -j 1 --timeout 0`, the full rule directory, 15 of the 17 pinned corpus clones
+# (flori-web and effective are unreachable on the suspended GitHub host, GitLab #1399), 3 repeats per
+# arm, every repeat set-identical. Arms: A = before #1093, B = A plus the open-redirect sink fix,
+# C = B plus this arm. 14 targets are identical in all three arms. Only carbon moves: A->B adds 20
+# and removes 18 harvey-open-redirect rows (12 init-argument rows gone, 6 moved onto the same call's
+# URL argument, 14 new URL-argument rows), and B->C adds 37 and removes none (the 11 path-traversal
+# rows GitLab #1093 listed, all present; 19 open redirects; 3 SSRF; 3 log injection; 1 dynamic dispatch).
+# Every added row is review tier, so no graded free count moves.
 x-request-source: &request_source
   pattern-either:
     # Express / Pages-Router accessors, plus the App Router handler parameter.
@@ -61,6 +84,36 @@ x-request-source: &request_source
     - pattern: $U.searchParams
     # #1221: the App Router request body — the shape 17 of 21 rules were blind to.
     - pattern: await $REQ.json()
+    # GitLab #1093: the multipart/urlencoded half of the request body, the Remix / React Router
+    # `action`, Next route-handler and Server Action form POST. The receiver is BOUND, never free: a
+    # `.get()`/`.getAll()` is a source only on a name assigned from `await <request>.formData()` in
+    # the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
+    # multipart call is the benign twin a name test would admit, so it stays silent
+    # (N-FORMDATA-OUTBOUND), as does a same-named `formData` that no request produced.
+    - patterns:
+        - pattern-either:
+            - pattern: $FD.get(...)
+            - pattern: $FD.getAll(...)
+        - pattern-either:
+            - pattern-inside: |
+                $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                const $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                let $FD = await $REQ.formData();
+                ...
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    - patterns:
+        - pattern-either:
+            - pattern: (await $REQ.formData()).get(...)
+            - pattern: (await $REQ.formData()).getAll(...)
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
     # #984: App Router next/headers request sources.
     - pattern: cookies()
     - pattern: headers()
@@ -612,7 +665,17 @@ rules:
       - patterns:
           - pattern-either:
               - pattern: $RES.redirect($URL)
-              - pattern: $RES.redirect($CODE, $URL)
+              # GitLab #1093: Express's two-argument form puts the STATUS first, but semgrep also
+              # resolves an imported bare `redirect(url, init)` (Remix / React Router / Next) to
+              # `$RES.redirect`, which bound the RESPONSE INIT to $URL. MEASURED 2026-10-27 (semgrep
+              # 1.173.0): a request value reaching only a flash-cookie init fired while a tainted
+              # FIRST argument was silent (N-REDIRECT-REMIX-INIT-ARG / P-REDIRECT-REMIX-URL-ARG). It
+              # was 61 of the 71 open-redirect rows the first FormData source cut added on carbon. The
+              # receiver-less form takes the URL first.
+              - patterns:
+                  - pattern: $RES.redirect($CODE, $URL)
+                  - pattern-not: redirect($CODE, $URL)
+              - pattern: redirect($URL, $INIT)
               - pattern: NextResponse.redirect($URL)
               - pattern: "$RES.writeHead($CODE, { Location: $URL })"
               - pattern: '$RES.setHeader("Location", $URL)'
