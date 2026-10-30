@@ -38,7 +38,7 @@ async function expectStopped(pidsPath: string) {
 
 describe("quick-scan child ownership", () => {
   it("keeps the event loop responsive after the first byte and decodes complete UTF-8", async () => {
-    const harness = createQuickScanTestHarness({ timeoutMs: 3_000 });
+    const harness = createQuickScanTestHarness();
     let observed = false;
     let ticks = 0;
     const heartbeat = setInterval(() => { if (observed) ticks += 1; }, 10);
@@ -51,7 +51,7 @@ describe("quick-scan child ownership", () => {
 
   it("ends a timed-out parent and its TERM-resistant descendant before fixture cleanup", async () => {
     const tree = processTree();
-    const harness = createQuickScanTestHarness({ timeoutMs: 1_200, killGraceMs: 100 });
+    const harness = createQuickScanTestHarness({ afterFirstByteMs: 1_200, killGraceMs: 100 });
     harness.dirs.push(tree.fixture);
     let firstByte = 0;
     try {
@@ -69,7 +69,7 @@ describe("quick-scan child ownership", () => {
 
   it("cancels and awaits every owned group when an outer test ends early", async () => {
     const tree = processTree();
-    const harness = createQuickScanTestHarness({ timeoutMs: 3_000, killGraceMs: 100 });
+    const harness = createQuickScanTestHarness({ killGraceMs: 100 });
     harness.dirs.push(tree.fixture);
     let ready!: () => void;
     const firstByte = new Promise<void>((done) => { ready = done; });

@@ -164,7 +164,10 @@ describe("the event-loop probe attributes a blocking window (#1695)", () => {
   });
 
   it("ENFORCES: a real guarded file retains its measured maximum and frozen limit", async () => {
-    const child = await runVitestChild(["run", "src/cli/fix-verify-cli.test.ts"]);
+    // One test of the guarded file is enough: the line under test comes from the file's afterAll, not
+    // from how many tests it ran. The whole file is five child CLI runs, which at load pushed this
+    // test past its 30 s budget on a host measurement and not on the probe (#1615).
+    const child = await runVitestChild(["run", "src/cli/fix-verify-cli.test.ts", "-t", "the main guard actually fires"]);
     const out = child.out;
     expect(child.status, out).toBe(0);
     expect(out).toContain("harvey-eventloop ENFORCED max");
