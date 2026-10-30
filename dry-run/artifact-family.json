@@ -56,6 +56,12 @@
           }
         ]
       }
+    },
+    "advisorySnapshot": {
+      "digest": "a537bb727e984197be95f45b4aa62d092cbb845100f79fb3549d3c0b89b81d42",
+      "capturedAt": "2026-10-29T21:15:48.000Z",
+      "expiresAt": "2026-11-28T21:15:48.000Z",
+      "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
     }
   },
   "retainedDynamic": {
@@ -102,24 +108,24 @@
   },
   "artifacts": {
     "findings.json": {
-      "sha256": "7a29835ba9d5c6121206f97f86681e11c41c90a17d62c8b047bfd06a61889ecc"
+      "sha256": "6907166cbe29e9e7835b88f4ea66d2eb4b6b40c94172ffdd44b4f88076269bb1"
     },
     "pii-data-map.json": {
       "sha256": "f6ebffce42126c05a99c0ad8b3b2029be171fb17ef29af9c12678a14857d39d9"
     },
     "scorecard.json": {
-      "sha256": "0de41b9f16b91eb425a4d37a85ec9bce40ad686e91194cca85a5fea640b8eb1d"
+      "sha256": "ef81382244890fe474741852f25ff7a3bcfa2364a1879c9599d7ac9fba2af919"
     },
     "findings-report.json": {
-      "sha256": "73fc12f0e452b01540363699c246ad5172b3706e6001910e242d5a65ce589244"
+      "sha256": "d22422151ec09ed9e842d8cc0ee2f6c2cbe891c27de709b836377a6795942041"
     }
   },
   "transformations": {
     "report": {
       "kind": "findings-envelope-v1",
       "reason": "Add report metadata and source linkage; preserve every raw finding occurrence and field. Rendering rollups remain downstream of this artifact seam.",
-      "produced": 1339,
-      "delivered": 1339,
+      "produced": 1340,
+      "delivered": 1340,
       "deduped": 0,
       "suppressed": 0,
       "capped": 0,

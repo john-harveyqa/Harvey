@@ -81,6 +81,11 @@ const exactScripts = new Map([
     "tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || status=$?",
     'exit "$status"',
   ]],
+  // GitLab #1036: live osv-scanner against the dry-run's pinned snapshot; the receipt is the measurement.
+  ["schedule:dry-run-advisory", [
+    "source ci/gitlab/install-mechanical-binaries.sh",
+    'tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-advisory/live-family" --observe-live-osv "$CI_PROJECT_DIR/.dry-run-advisory/observation.json"',
+  ]],
   ["manual:site-smoke", ["pnpm site-smoke"]],
   ["manual:supervised-declines-selftest", ["tools/harvey-tsx src/cli/validate-supervised-declines.ts --selftest"]],
   ["security:semgrep-ast", ["source ci/gitlab/install-mechanical-binaries.sh", "semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools"]],
@@ -377,6 +382,14 @@ expectRejected("runtime table gate calls its 127-signalling CLI through pnpm", c
 expectRejected("freshness job calls osv-staleness through pnpm", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm osv-staleness")]; });
 expectRejected("runtime table gate blocks every merge request", config, map, sourceWorkflows, (c) => { delete c["light:runtime-freshness"].rules[0].changes; });
 expectRejected("scheduled Renovate runs on the freshness schedule", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule"'; });
+// GitLab #1036: the live-OSV measurement rides the freshness schedule on main only, never a merge request, and must observe live.
+expectRejected("dry-run advisory observation runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("dry-run advisory observation leaves the default branch", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'; });
+expectRejected("dry-run advisory observation blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+expectRejected("dry-run advisory observation stops observing live OSV", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].script = [c["schedule:dry-run-advisory"].script[0].replace(/ --observe-live-osv "[^"]+"/, "")]; });
+expectRejected("dry-run advisory observation drops its receipt artifact", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].artifacts.paths = []; });
+// The `light` kind (#1613) runs light:verify only; the OSV observation must not ride it.
+expectRejected("dry-run advisory observation rides the light schedule", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; });
 // #1323: the heavy schedule runs heavy:cli on main only, and only from its own schedule kind.
 expectRejected("heavy schedule runs heavy:cli off the default branch", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; });
 expectRejected("heavy:cli runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
@@ -405,7 +418,7 @@ for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure
 }
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 42 configuration and 22 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 52 configuration and 22 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
 // GitLab #1105: say which automatic jobs a pipeline may lack and why, so their absence is read as a
 // path filter and not as a suite that ran. Every other automatic job runs on every merge-request
 // and default-branch pipeline whatever the diff touches; light:verify has no skip path.

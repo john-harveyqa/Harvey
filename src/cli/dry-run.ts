@@ -16,11 +16,14 @@
 
 import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordMeasured } from "../ci-liveness.js";
+import { committedDryRunAdvisorySnapshotPath, describeDryRunAdvisoryDrift, loadDryRunAdvisorySnapshot, type DryRunAdvisoryObservation, type LoadedDryRunAdvisorySnapshot } from "../dry-run-advisory-snapshot.js";
+import type { CorpusAdvisoryComparisonReceipt } from "../corpus-advisory-snapshot.js";
+import { binaryVersion } from "../scan/mechanical-phase-cache.js";
 import { readEntriesSafe, readRecursiveSafe } from "../fs-walk.js";
 import { classifyMigrationSql } from "../../tools/pii-classify.mjs";
 import { classifyDefinerFunctions, definerFindings, type DefinerFunction } from "../definer-classifier.js";
@@ -150,13 +153,36 @@ function arg(flag: string, fallback: string): string {
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1]! : fallback;
 }
 
-export async function generateDryRun(targetDir: string, outDir: string, dynamic?: DynamicScorecard, semgrepRegistryDir?: string): Promise<void> {
-  // Resolve this before making a scratch target or starting any producer. A bad deterministic
+/** GitLab #1036: where the lockfile OSV rows come from, and whether this run measures the live database against it. */
+export interface DryRunAdvisoryOptions {
+  /** Manifest path of the pinned osv-scanner capture to replay. Default: the committed calibration
+   *  snapshot for the calibration target, none (live osv-scanner) for any other target. `null` forces live. */
+  snapshot?: string | null;
+  /** Run osv-scanner LIVE, compare it with the snapshot through the shipping parser, and write the
+   *  observation receipt here. The published family is then built from the live rows, so its diff
+   *  against the committed family is the drift the receipt names. */
+  observeLive?: string;
+}
+
+function selectAdvisorySnapshot(targetDir: string, options: DryRunAdvisoryOptions): LoadedDryRunAdvisorySnapshot | undefined {
+  const isCalibration = resolve(targetDir) === resolve(import.meta.dirname, "../../targets/calibration");
+  const manifestPath = options.snapshot === undefined ? (isCalibration ? committedDryRunAdvisorySnapshotPath() : undefined) : options.snapshot ?? undefined;
+  if (manifestPath === undefined) {
+    if (options.observeLive !== undefined) throw new Error("--observe-live-osv needs a snapshot to compare against; pass --osv-snapshot or run against targets/calibration");
+    return undefined;
+  }
+  return loadDryRunAdvisorySnapshot(manifestPath);
+}
+
+export async function generateDryRun(targetDir: string, outDir: string, dynamic?: DynamicScorecard, semgrepRegistryDir?: string, advisory: DryRunAdvisoryOptions = {}): Promise<{ advisoryObservation?: DryRunAdvisoryObservation }> {
+  // Resolve these before making a scratch target or starting any producer. A bad deterministic
   // input must leave a previous complete output untouched and must never refresh from the public
-  // registry.
+  // registry (Semgrep) or report an expired advisory capture as current (OSV, GitLab #1036).
   const semgrepRegistry = semgrepRegistryDir === undefined
     ? loadValidatedSemgrepRegistryReceipt(resolve(import.meta.dirname, "../scan/__fixtures__/dry-run-semgrep-registry-receipt.json"))
     : loadValidatedSemgrepRegistryInput(semgrepRegistryDir);
+  const advisorySnapshot = selectAdvisorySnapshot(targetDir, advisory);
+  let advisoryComparison: CorpusAdvisoryComparisonReceipt | undefined;
   const phases: PhaseResult[] = [];
   const allFindings: Finding[] = [];
 
@@ -169,6 +195,10 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
       target: relative(resolve(import.meta.dirname, "../.."), resolve(targetDir)).replaceAll("\\", "/"),
       targetTree: execFileSync("git", ["write-tree"], { cwd: join(scratch.scanDir, ".."), encoding: "utf8" }).trim(),
       semgrepRegistry: semgrepRegistryProvenance(semgrepRegistry),
+      // Recorded only when the rows were replayed; an observation run builds its family from live OSV.
+      ...(advisorySnapshot && advisory.observeLive === undefined
+        ? { advisorySnapshot: { digest: advisorySnapshot.digest, capturedAt: advisorySnapshot.capturedAt, expiresAt: advisorySnapshot.expiresAt, osvScannerVersion: advisorySnapshot.osvScannerVersion } }
+        : {}),
     };
     // Retain the same snapshot until all producers and derived artifacts finish. Previously the
     // mechanical scratch was removed here and M1/M10 reread a potentially changed original target.
@@ -186,9 +216,25 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
       // target gets no source under skipNetworkChecks and discloses that in DEP-OSVQ-00.
       // GitLab #1544: the registry integrity a lockfile entry's must equal is replayed the same way;
       // another target gets none, and its lockfile OSV rows stay review, each saying why.
-      runMechanicalScan({ dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry, manifestAdvisories: calibrationManifestAdvisories(targetDir), registryIntegrity: calibrationRegistryIntegrity(targetDir) }),
+      // GitLab #1036: the lockfile osv-scanner pass itself was the last live input. The same pinned
+      // binary returns different rows on different days because the OSV database moves (measured:
+      // one feed-caused change of this artifact per ~10 days over 93 days, see
+      // src/dry-run-advisory-snapshot.ts). The calibration target replays a committed, sha256-pinned
+      // capture whose expiry enforces the 30-day staleness bound; --observe-live-osv is the daily
+      // scheduled measurement that runs osv-scanner live and names any delivered row the database
+      // would change. Real engagement scans never receive this snapshot.
+      runMechanicalScan({
+        dir: scratch.scanDir, requireOsvExecution: true, skipNetworkChecks: true, skipBundleScan: true, semgrepRegistry,
+        manifestAdvisories: calibrationManifestAdvisories(targetDir), registryIntegrity: calibrationRegistryIntegrity(targetDir),
+        ...(advisorySnapshot && advisory.observeLive === undefined ? { advisorySnapshot } : {}),
+        ...(advisorySnapshot && advisory.observeLive !== undefined ? {
+          advisoryParitySnapshot: advisorySnapshot,
+          advisoryFindingChangeDisposition: "record" as const,
+          onAdvisoryObservation: (receipt: CorpusAdvisoryComparisonReceipt) => { advisoryComparison = receipt; },
+        } : {}),
+      }),
     );
-    mech.report.notes = "secrets (trufflehog+gitleaks), dependency CVEs (osv-scanner over every lockfile, the Next EOL check and the curated table for advisories OSV lacks or Harvey re-rates, and lockfile-less manifests' declared ranges against a committed OSV snapshot), semgrep, supply-chain, leftover-auth grep — all ran live against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran), the declared-range OSV queries and the npm registry integrity lookups that decide a lockfile OSV row's tier, which are skipped or replayed from committed snapshots to keep this artifact network-independent.";
+    mech.report.notes = `secrets (trufflehog+gitleaks), dependency CVEs (${advisorySnapshot && advisory.observeLive === undefined ? `osv-scanner replayed from the committed snapshot ${advisorySnapshot.digest} captured ${advisorySnapshot.capturedAt} with ${advisorySnapshot.osvScannerVersion}, expiring ${advisorySnapshot.expiresAt}` : "osv-scanner live over every lockfile"}, the Next EOL check and the curated table for advisories OSV lacks or Harvey re-rates, and lockfile-less manifests' declared ranges against a committed OSV snapshot), semgrep, supply-chain, leftover-auth grep — all ran against the target, except the live npm-registry lookups (slopsquat entirely, and license compliance's registry fallback — its lockfile classification still ran), the declared-range OSV queries, the npm registry integrity lookups that decide a lockfile OSV row's tier${advisorySnapshot && advisory.observeLive === undefined ? ", and the lockfile osv-scanner pass" : ""}, which are skipped or replayed from committed snapshots so this artifact depends on no network state at generation time.`;
     phases.push(mech.report);
     allFindings.push(...mech.findings);
 
@@ -247,6 +293,25 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
     console.log(`dry-run complete: ${allFindings.length} findings, ${Object.keys(dataMap).length} PII-bearing tables`);
     for (const p of phases) console.log(`  ${p.phase.padEnd(20)} ${String(p.ms).padStart(8)}ms  ${p.module}`);
     console.log(`\nPublished ${outDir}/{findings.json,pii-data-map.json,scorecard.json,findings-report.json,artifact-family.json,timing.json} as one validated family`);
+
+    if (advisory.observeLive === undefined) return {};
+    // The receipt is the measurement: a run that compared nothing (the producer never reached the
+    // comparison) must not be read as "no change".
+    if (!advisorySnapshot || !advisoryComparison) throw new Error("live OSV observation was requested but the mechanical producer recorded no comparison; the receipt was not written");
+    const advisoryObservation: DryRunAdvisoryObservation = {
+      schema: "dry-run-advisory-observation/v1",
+      capturedAt: new Date().toISOString(),
+      target: source.target,
+      inventorySha256: advisorySnapshot.subject.inventorySha256,
+      liveOsvScannerVersion: binaryVersion("osv-scanner"),
+      provenance: { headSha: process.env.CI_COMMIT_SHA ?? "local", pipelineId: process.env.CI_PIPELINE_ID ?? "local", jobId: process.env.CI_JOB_ID ?? "local" },
+      snapshot: { digest: advisorySnapshot.digest, capturedAt: advisorySnapshot.capturedAt, expiresAt: advisorySnapshot.expiresAt, osvScannerVersion: advisorySnapshot.osvScannerVersion },
+      comparison: advisoryComparison,
+    };
+    mkdirSync(dirname(advisory.observeLive), { recursive: true });
+    writeFileSync(advisory.observeLive, `${JSON.stringify(advisoryObservation, null, 2)}\n`);
+    console.log(`Live OSV observation (${advisoryComparison.status}) written to ${advisory.observeLive}: ${describeDryRunAdvisoryDrift(advisoryComparison)}`);
+    return { advisoryObservation };
   } finally {
     scratch.cleanup();
   }
@@ -265,11 +330,24 @@ async function main(): Promise<void> {
   if (explicit && !existsSync(dynamicPath)) throw new Error(`--dynamic-scorecard ${dynamicPath} does not exist`);
   const dynamic = (explicit || resolve(targetDir) === calibration) && existsSync(dynamicPath)
     ? JSON.parse(readFileSync(dynamicPath, "utf8")) as DynamicScorecard : undefined;
-  for (const binary of ["semgrep", "trufflehog", "gitleaks", "osv-scanner"]) {
+  // GitLab #1036: --osv-snapshot <manifest.json> replays a pinned capture for any target (the
+  // calibration target replays the committed one by default; --osv-snapshot live forces osv-scanner);
+  // --observe-live-osv <receipt.json> runs osv-scanner live, compares it with the snapshot and exits
+  // 1 when the database would change a delivered row, so the scheduled job turns red.
+  const snapshotFlag = process.argv.includes("--osv-snapshot") ? arg("--osv-snapshot", "") : undefined;
+  if (snapshotFlag === "") throw new Error("--osv-snapshot requires a manifest path, or `live`");
+  const observeLive = process.argv.includes("--observe-live-osv") ? arg("--observe-live-osv", "") : undefined;
+  if (observeLive === "") throw new Error("--observe-live-osv requires an output path for the observation receipt");
+  const advisory: DryRunAdvisoryOptions = { ...(snapshotFlag === undefined ? {} : { snapshot: snapshotFlag === "live" ? null : resolve(snapshotFlag) }), ...(observeLive === undefined ? {} : { observeLive: resolve(observeLive) }) };
+  const replaysOsv = observeLive === undefined && snapshotFlag !== "live" && (snapshotFlag !== undefined || resolve(targetDir) === calibration);
+  for (const binary of ["semgrep", "trufflehog", "gitleaks", ...(replaysOsv ? [] : ["osv-scanner"])]) {
     try { execFileSync(binary, ["--version"], { stdio: "pipe" }); }
     catch { throw new Error(`Dry-run generation requires a working ${binary} binary on PATH; previous artifacts were not updated.`); }
   }
-  await generateDryRun(targetDir, outDir, dynamic, semgrepRegistryDir);
+  const { advisoryObservation } = await generateDryRun(targetDir, outDir, dynamic, semgrepRegistryDir, advisory);
+  if (advisoryObservation?.comparison.status === "finding-change") {
+    throw new Error(`Live OSV advisories moved against the committed snapshot captured ${advisoryObservation.snapshot.capturedAt}: ${describeDryRunAdvisoryDrift(advisoryObservation.comparison)}`);
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((err: unknown) => {

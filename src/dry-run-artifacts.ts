@@ -36,6 +36,9 @@ interface DryRunSource {
   targetTree: string;
   /** Exact validated Semgrep six-pack selected before the mechanical producer started. */
   semgrepRegistry: SemgrepRegistryProvenance;
+  /** GitLab #1036: the pinned osv-scanner capture the lockfile OSV rows were replayed from, when one
+   *  was; absent when osv-scanner ran live (a non-calibration target, or --osv-snapshot live). */
+  advisorySnapshot?: { digest: string; capturedAt: string; expiresAt: string; osvScannerVersion: string };
 }
 
 interface RetainedDynamicInput {
@@ -108,7 +111,7 @@ export function buildDryRunFamily(findings: Finding[], dataMap: unknown, source:
       authModel: "N/A — not evaluated in this pass.",
       headline: `This is NOT a scored audit. It demonstrates the findings.json -> report render pipeline using real output from one partial scan. ${summary.asserted} of ${plantedTotal} planted bugs were asserted; ${summary["surfaced-for-review"]} were surfaced for review; ${summary.missed} missed; ${summary["requires-live-run"]} require a live run. ${retainedDynamic ? `M2 outcomes use historical evidence recorded ${retainedDynamic.document.generatedAt} against ${retainedDynamic.document.target}; this invocation ran no dynamic probes.` : "No historical M2 evidence was supplied; this invocation ran no dynamic probes."} See scorecard.json and artifact-family.json for the source linkage.`,
       scope: `${source.target} (mechanical scan; M1 detect-deeper grant/definer classifiers fed from the same retained migration SQL; M10 PII data map).`,
-      methodology: "src/cli/dry-run.ts — findings are retained in full inside the report envelope; the scorecard is a separate classification of planted bugs, not a filtered finding set.",
+      methodology: `src/cli/dry-run.ts — findings are retained in full inside the report envelope; the scorecard is a separate classification of planted bugs, not a filtered finding set.${source.advisorySnapshot ? ` Lockfile OSV advisories were replayed from the committed osv-scanner capture ${source.advisorySnapshot.digest} (${source.advisorySnapshot.osvScannerVersion.split("\n")[0]}, captured ${source.advisorySnapshot.capturedAt}, valid until ${source.advisorySnapshot.expiresAt}); no live advisory query ran in this invocation, so advisories published after the capture are absent by design (GitLab #1036).` : ""}`,
       outOfScope: "Live DB, dynamic probes, built-bundle scanning, and the interactive semantic review were not executed by this invocation.",
     },
     findings: structuredClone(raw),
