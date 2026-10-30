@@ -121,18 +121,25 @@ describe("CPU-bounded guard processes (#1497)", () => {
     return rest;
   };
   // Holds the child stopped for `stopMs` of every `stopMs + runMs`: a controlled stand-in for a busy
-  // host, which a wall deadline confuses with a stuck child.
-  async function starve(pidFile: string, finished: () => boolean, stopMs = 90, runMs = 10): Promise<void> {
+  // host, which a wall deadline confuses with a stuck child. The child may not finish until the
+  // starver releases it `holdMs` after it reported its pid, so how long it takes is set by this test
+  // and not by how fast the host runs the child (#1617: a CPU-work target finished inside the wall
+  // deadline on a runner with a cold, CPU-heavy node start).
+  async function starve(dir: string, finished: () => boolean, holdMs: number, stopMs = 90, runMs = 10): Promise<void> {
+    const pidFile = join(dir, "child.pid");
     while (!existsSync(pidFile) || readFileSync(pidFile, "utf8") === "") { if (finished()) return; await sleep(5); }
     const pid = Number(readFileSync(pidFile, "utf8"));
+    const heldSince = Date.now();
     while (!finished()) {
+      if (Date.now() - heldSince >= holdMs) writeFileSync(join(dir, "release"), "");
       try { process.kill(pid, "SIGSTOP"); await sleep(stopMs); } catch { return; } finally { try { process.kill(pid, "SIGCONT"); } catch { /* already exited */ } }
       await sleep(runMs);
     }
   }
-  const worker = (cpuMs: number) => `const fs=require('node:fs'); fs.writeFileSync('child.pid',String(process.pid));
-const spent=()=>{const u=process.cpuUsage(); return (u.user+u.system)/1000;};
-while(spent()<${cpuMs}){} process.stdout.write('DONE\\n');`;
+  // Keeps spending CPU (so it is progressing, never stuck) until released.
+  const worker = `const fs=require('node:fs'); fs.writeFileSync('child.pid',String(process.pid));
+const spin=()=>{const end=performance.now()+1; while(performance.now()<end){}};
+while(!fs.existsSync('release')) spin(); process.stdout.write('DONE\\n');`;
 
   it("terminates a group that stops making CPU progress, and not before the stall bound", async () => {
     const p = fixture("process.stdout.write('READY\\n'); setInterval(()=>{},1000);");
@@ -151,9 +158,10 @@ while(spent()<${cpuMs}){} process.stdout.write('DONE\\n');`;
 
   it("lets a starved child that keeps progressing finish, where a wall deadline of the stall bound kills it", async () => {
     const run = async (bound: { timeoutMs: number } | { cpuBound: { budgetMs: number; stallMs: number } }) => {
-      const p = fixture(worker(200));
+      const p = fixture(worker);
       let finished = false;
-      const starved = starve(join(p.dir, "child.pid"), () => finished);
+      // Released 1.5 s after it starts, which is past the 1 s stall bound and the 1 s wall deadline.
+      const starved = starve(p.dir, () => finished, 1_500);
       try { return await runGuardCommand({ ...cpuOnly(p.options), ...bound }); } finally { finished = true; await starved; }
     };
     const cpu = await run({ cpuBound: { budgetMs: 5_000, stallMs: 1_000 } });

@@ -227,22 +227,23 @@ describe("M6 local corpus reporting (#2105/#2103)", () => {
     expect(result.stdout).toContain("...not self-admitted                 : 7");
   });
 
-  it("rejects malformed command lines before any corpus clone can begin", async () => {
-    const cases: Array<{ cli: string; args: string[]; error: string }> = [
-      { cli: FREQUENCY_CLI, args: ["--loacl", "missing-tree"], error: "unknown argument" },
-      { cli: FREQUENCY_CLI, args: ["--local"], error: "requires exactly one" },
-      { cli: FREQUENCY_CLI, args: ["--local", "one", "--local", "two"], error: "requires exactly one" },
-      { cli: ADMISSION_CLI, args: ["--loacl", "missing-tree"], error: "unknown argument" },
-      { cli: ADMISSION_CLI, args: ["--local"], error: "requires exactly one" },
-      { cli: ADMISSION_CLI, args: ["--local", "one", "--local", "two"], error: "only once" },
-      { cli: ADMISSION_CLI, args: ["--density", "--density"], error: "only once" },
-    ];
-    for (const { cli, args, error } of cases) {
-      const { bin, sentinel } = gitSentinel();
-      const result = await run(cli, args, { PATH: `${bin}:${process.env.PATH}`, HARVEY_M6_GIT_SENTINEL: sentinel });
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain(error);
-      expect(existsSync(sentinel), `${cli} ${args.join(" ")}`).toBe(false);
-    }
+  // One test per command line: each spawns a real CLI whose cost is module loading, which scales with
+  // host load (about 5 s at load 12 against about 1 s idle). Seven of them in one test were bounded by
+  // one 30 s budget, so the test measured the host (#1615); each now owns a budget for one child.
+  const malformed: Array<{ cli: string; args: string[]; error: string }> = [
+    { cli: FREQUENCY_CLI, args: ["--loacl", "missing-tree"], error: "unknown argument" },
+    { cli: FREQUENCY_CLI, args: ["--local"], error: "requires exactly one" },
+    { cli: FREQUENCY_CLI, args: ["--local", "one", "--local", "two"], error: "requires exactly one" },
+    { cli: ADMISSION_CLI, args: ["--loacl", "missing-tree"], error: "unknown argument" },
+    { cli: ADMISSION_CLI, args: ["--local"], error: "requires exactly one" },
+    { cli: ADMISSION_CLI, args: ["--local", "one", "--local", "two"], error: "only once" },
+    { cli: ADMISSION_CLI, args: ["--density", "--density"], error: "only once" },
+  ];
+  it.each(malformed)("rejects malformed command line $args before any corpus clone can begin ($cli)", async ({ cli, args, error }) => {
+    const { bin, sentinel } = gitSentinel();
+    const result = await run(cli, args, { PATH: `${bin}:${process.env.PATH}`, HARVEY_M6_GIT_SENTINEL: sentinel });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(error);
+    expect(existsSync(sentinel), `${cli} ${args.join(" ")}`).toBe(false);
   });
 });

@@ -500,15 +500,20 @@ describe("bounded guard shards through the production CLI (#1891)", () => {
     expect(result.output).not.toContain("GUARD BUNDLE"); expect(readFileSync(output)).toEqual(before);
   });
 
-  it("rejects every bundle/output collision before any subprocess or destructive output cleanup", async () => {
-    const p = freshProject(); const bundle = join(p.dir, "reports", "guard-mutation", "capture");
-    const before = readFileSync(p.reportPath);
-    for (const relative of ["manifest.json", "base.config.json", "shards/guard-01/config.json", "shards/guard-01/terminal.json", "shards/guard-05/stryker.stderr.log", "aggregate.json", "comparison.json"]) {
+  // One test per collision: each is a real CLI child, and eight of them in one test were bounded by one
+  // 30 s budget that moves with host load, not with the collision check (#1615).
+  it.each(["manifest.json", "base.config.json", "shards/guard-01/config.json", "shards/guard-01/terminal.json", "shards/guard-05/stryker.stderr.log", "aggregate.json", "comparison.json"])(
+    "rejects a bundle/output collision with %s before any subprocess or destructive output cleanup", async (relative) => {
+      const p = freshProject(); const bundle = join(p.dir, "reports", "guard-mutation", "capture");
+      const before = readFileSync(p.reportPath);
       const result = await run(["--bundle-dir", bundle, "--normalized-out", join(bundle, relative)], process.env, p.cli, p.dir);
       expect(result.status, result.output).toBe(1); expect(result.output).toContain("bundle output would overwrite");
       expect(existsSync(bundle)).toBe(false); expect(readFileSync(p.reportPath)).toEqual(before);
-    }
-    mkdirSync(bundle); const alias = join(p.dir, "bundle-alias"); symlinkSync(bundle, alias);
+    });
+
+  it("rejects an output that reaches the bundle through a symlinked bundle directory", async () => {
+    const p = freshProject(); const bundle = join(p.dir, "reports", "guard-mutation", "capture");
+    mkdirSync(bundle, { recursive: true }); const alias = join(p.dir, "bundle-alias"); symlinkSync(bundle, alias);
     const aliased = await run(["--bundle-dir", alias, "--normalized-out", join(bundle, "manifest.json")], process.env, p.cli, p.dir);
     expect(aliased.status, aliased.output).toBe(1); expect(aliased.output).toContain("bundle output would overwrite");
     expect(readEntriesSafe(bundle)).toEqual({ entries: [], dangling: [] });
