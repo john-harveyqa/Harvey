@@ -1,15 +1,18 @@
 workflow:
   rules:
-    # The migration does not install unattended schedules. Three reviewed kinds are admitted, each
+    # The migration does not install unattended schedules. Five reviewed kinds are admitted, each
     # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
     # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
     # daily advisory-freshness check (#1503), HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
     # shards (#1323) and heavy:render-fidelity (#1041) on main, and HARVEY_SCHEDULE_KIND=connected
-    # runs heavy:connected, the live-tier corpus gate (#887), on main. Any other schedule is inert.
+    # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
+    # runs light:verify, the full light suite with no test selection, weekly on main (#1613). Any
+    # other schedule is inert.
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -95,9 +98,18 @@ ci:migration-contract:
 # needs: [] (GitLab #1492): none consumes a validate-stage artifact, so they start with the pipeline
 # instead of queueing behind ci:migration-contract. light:runtime-freshness is also test-stage but
 # keeps the default stage ordering. Pipeline success still needs every job.
+# light:verify also runs on main from a HARVEY_SCHEDULE_KIND=light weekly schedule (#1613): the test
+# selector (src/test-deps.ts) returns FULL on schedule pipelines, so this is the merge-independent
+# backstop behind merge-request test selection (#1603). Its rules restate .automatic and add that kind.
 light:verify:
   extends: .automatic
   stage: test
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   needs: []
   script:
     - |-

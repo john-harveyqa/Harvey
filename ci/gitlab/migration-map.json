@@ -174,6 +174,11 @@
       "activation": "Create a pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=heavy, owned by the account that should receive GitLab's pipeline-failure email. The three shards share the owned-linux runner with merge-request light jobs, so schedule it outside working hours."
     },
     {
+      "job": "light:verify",
+      "purpose": "Weekly full light suite on the default branch (#1613): merge-request pipelines select tests from a dependency manifest (#1603), and the selector returns FULL on schedule pipelines, so this schedule is the merge-independent backstop behind that selection.",
+      "activation": "Create a weekly (Wednesday) pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=light, owned by the account that should receive GitLab's pipeline-failure email."
+    },
+    {
       "job": "light:runtime-freshness",
       "purpose": "Merge-request-only runtime table gate (#1503 ruling (c)): runs tools/harvey-tsx src/cli/runtime-feed-staleness.ts only when a merge request changes src/scan/runtime-version.ts, src/scan/runtime-feeds.ts or src/cli/runtime-feed-staleness.ts, so the table's age never blocks an unrelated merge request.",
       "activation": "None; it starts on any qualifying merge-request pipeline."

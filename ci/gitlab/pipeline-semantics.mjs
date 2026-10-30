@@ -163,7 +163,7 @@ const atomDomains = {
   CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
   HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
   HARVEY_DEPLOY: ["", "true", "false"],
-  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "connected", "unknown"],
+  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "connected", "light", "unknown"],
 };
 function compileCondition(expression) {
   if (typeof expression !== "string") fail("rule condition must be a string");
@@ -271,8 +271,8 @@ export function validateEffectivePipeline(config, scripts) {
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
       const scheduled = source === "schedule";
-      // Only the four reviewed schedule kinds may run; every other schedule is inert.
-      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
+      // Only the five reviewed schedule kinds may run; every other schedule is inert.
+      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected", "light"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
       const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
@@ -286,6 +286,8 @@ export function validateEffectivePipeline(config, scripts) {
         if (name === "light:site-build" && automaticEvent && (!["push", "merge_request_event"].includes(source) || siteChanged(path))) expected = "on_success";
         // Merge requests only, and only those touching the runtime table or its check (#1503 ruling (c)).
         if (name === "light:runtime-freshness" && source === "merge_request_event" && changedIn(runtimePaths, path)) expected = "on_success";
+        // GitLab #1613: the weekly full light suite, on main only, from its own schedule kind.
+        if (name === "light:verify" && scheduled && scheduleKind === "light" && defaultRef) expected = "on_success";
         if (name === "schedule:freshness" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
         if (name === "heavy:cli" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
         // GitLab #1041: the render-seam check over a real deliverable rides the same nightly schedule.

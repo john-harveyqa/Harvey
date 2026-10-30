@@ -185,7 +185,7 @@ Renovate uses the dependency-maintenance environment with action verify so its p
 be scoped to that job without opening a production deployment. They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
-Four schedule kinds are admitted: dependencies and freshness below, heavy (heavy:cli's three shards
+Five schedule kinds are admitted: dependencies and freshness below, light (light:verify, the full light suite with no test selection, weekly on Wednesday on the default branch, #1613; operator-created, alert is the pipeline-failure email), heavy (heavy:cli's three shards
 and heavy:render-fidelity on main, #1323 and #1041), and connected (heavy:connected, the live-tier
 corpus gate against a Supabase stack stood up inside the dind service, #887; its schedule is
 operator-created, daily, on the default branch, carrying HARVEY_SCHEDULE_KIND=connected, and its
