@@ -21,6 +21,10 @@ const OFFICIAL_CWE_TO_OWASP_2021: Record<string, string> = {
   "CWE-668": "A01:2021 - Broken Access Control",
   "CWE-862": "A01:2021 - Broken Access Control",
   "CWE-863": "A01:2021 - Broken Access Control",
+  // GitLab #1515, MEASURED 2026-10-27 against MITRE's own CWE-922 page (cwe.mitre.org/data/
+  // definitions/922.html): Memberships lists "OWASP Top Ten 2021 Category A01:2021 - Broken Access
+  // Control" (CWE-1345). It is also in the A01:2021 mapped-CWE list quoted under NO_OWASP_CWES below.
+  "CWE-922": "A01:2021 - Broken Access Control",
   // #1661, MEASURED 2026-07-31 against MITRE's own CWE-1275 Memberships section: MemberOf category
   // 1345, "OWASP Top Ten 2021 Category A01:2021 - Broken Access Control". It sits in a DIFFERENT
   // category from the two CWEs declared beside it on harvey-cookie-insecure, which is precisely why
@@ -335,6 +339,8 @@ const OFFICIAL_CWE_NAMES: Record<string, string> = {
   "CWE-798": "Use of Hard-coded Credentials",
   "CWE-829": "Inclusion of Functionality from Untrusted Control Sphere",
   "CWE-862": "Missing Authorization",
+  // GitLab #1515, read from cwe.mitre.org/data/definitions/922.html on 2026-10-27.
+  "CWE-922": "Insecure Storage of Sensitive Information",
   "CWE-863": "Incorrect Authorization",
   "CWE-915": "Improperly Controlled Modification of Dynamically-Determined Object Attributes",
   "CWE-917": "Improper Neutralization of Special Elements used in an Expression Language Statement ('Expression Language Injection')",
@@ -439,6 +445,10 @@ const CWE_EVIDENCE: Record<string, RegExp> = {
   // "a template engine with autoescaping on" is an XSS rule's REMEDIATION, not an SSTI defect.
   "CWE-917": /\bSSTI\b|as a server-side template|as template source/i,
   "CWE-918": /\bSSRF\b|server-side request forgery/i,
+  // GitLab #1515. The storage this weakness is about, named: browser history state, which persists
+  // across reloads and is readable by any script on the page. Not `storage` alone, which would also
+  // name localStorage rules and the Supabase Storage sinks.
+  "CWE-922": /history\.state|session history|location state/i,
   "CWE-942": /\bCORS\b|Access-Control-Allow-Origin|cross-domain/i,
   "CWE-943": /\bNoSQL\b|PostgREST|query operator|filter clause|MongoDB/i,
   "CWE-1021": /X-Frame-Options|frame-ancestors|clickjack|\bframed\b/i,
@@ -528,6 +538,12 @@ const CWE_MACHINE_EVIDENCE: Record<string, RegExp> = {
   "CWE-915": /\$BODY|req\.body\)/,
   // The template engines on which server-side template injection occurs.
   "CWE-917": /(ejs|pug)\.(render|compile)\(|Handlebars\.compile\(\$\w+, \.\.\.\)|nunjucks\.renderString/i,
+  // GitLab #1514: the resource-LOADING and form-SUBMIT props, the surface on which a page includes
+  // or posts to functionality from another control sphere. The dynamic-require rule reaches CWE-829
+  // through CWE_EVIDENCE's `require(` instead.
+  "CWE-829": /iframe\|frame\|script\|embed|<object data=|<form action=|formAction=/,
+  // GitLab #1515: a router navigation's `state` object, which React Router stores as history.state.
+  "CWE-922": /state: \$STATE|state=\{\$STATE\}/,
   // Next's image remotePatterns, the config surface whose wildcard host is the SSRF.
   "CWE-918": /remotePatterns|hostname: \$/,
   // The recursive-merge helpers through which a `__proto__` key reaches Object.prototype.
@@ -566,6 +582,11 @@ const UNDISCRIMINATED: string[] = [
   "harvey-prod-sourcemaps", // CWE-540 vs CWE-200, of which MITRE makes 540 a descendant
   "harvey-public-bucket", // CWE-668 vs CWE-200 — both "exposure", differing in what is exposed
   "harvey-secret-in-url-param", // CWE-598 vs CWE-256: its sink list names `password` as a param
+  // GitLab #1515: CWE-922 vs CWE-601. Its sinks ARE navigation calls (navigate/redirect/Link), the
+  // surface open redirect also lives on, so a relabel to CWE-601 would stay green. What separates the
+  // two is which argument carries the defect (the state object, not the destination), and that is
+  // not something either vocabulary can express.
+  "harvey-secret-in-router-state",
   // #1294 — and this one JOINED, which is the correction's honest cost. CWE-636 has no OWASP
   // Top-10-2021 category, so this rule moved out of A01 (where CWE-285's only sibling shapes were
   // authorization ones) into the NO_CATEGORY bucket, whose members share nothing but their absence

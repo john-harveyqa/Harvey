@@ -132,6 +132,9 @@ describe("the live rule set", () => {
       "harvey-jwt-verify-noalg",
       "harvey-ldap-injection",
       "harvey-path-traversal",
+      // GitLab #1515: `session` and `code`, named as the vocabulary words it deliberately does NOT
+      // read, the same disclosure (and the same two tokens) as harvey-secret-in-url-param below.
+      "harvey-secret-in-router-state",
       "harvey-secret-in-url-param",
       "harvey-template-injection",
       "harvey-xxe-parse",

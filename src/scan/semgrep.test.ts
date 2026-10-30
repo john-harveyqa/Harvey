@@ -318,6 +318,51 @@ describe("registry validator budget under host load (#1397)", () => {
     }
   });
 
+  // #1397 REOPENED: the 2026-10-21 recurrence. A verifier hit whole-tree SEM-00 at load 14.3 on a
+  // 10-CPU host because the validator outran its 28.613s scaled budget. Modelled here as a validator
+  // that needs 35s of wall time at that load: the first attempt must time out, the retry must pass.
+  it("retries a validator that outruns its load-scaled budget instead of turning it into SEM-00", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-validation-retry-"));
+    const previous = semgrepMock.handler;
+    const budgets: number[] = [];
+    try {
+      const seeded = seedRegistrySnapshot(root);
+      writeFileSync(seeded.files[5]!, `${readFileSync(seeded.files[5]!, "utf8")}# retry control\n`);
+      semgrepMock.handler = (args, opts) => {
+        if (args.includes("--version")) return "1.173.0\n";
+        const { timeout } = opts as { timeout: number };
+        budgets.push(timeout);
+        if (timeout < 35_000) throw genuineTimeout();
+        return JSON.stringify({ errors: [], paths: { scanned: [] }, skipped_rules: [] });
+      };
+      withHost(14.3, 10, () => expect(() => validateRegistryPackConfigs(seeded.files, "fresh Semgrep registry snapshot")).not.toThrow());
+      expect(budgets).toEqual([28_600, 57_200]);
+    } finally {
+      semgrepMock.handler = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not retry a validator that REJECTS the pack: only a timeout is load-shaped", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-validation-noretry-"));
+    const previous = semgrepMock.handler;
+    let scans = 0;
+    try {
+      const seeded = seedRegistrySnapshot(root);
+      writeFileSync(seeded.files[5]!, `${readFileSync(seeded.files[5]!, "utf8")}# no-retry control\n`);
+      semgrepMock.handler = (args) => {
+        if (args.includes("--version")) return "1.173.0\n";
+        scans += 1;
+        throw Object.assign(new Error("invalid rule"), { status: 7 });
+      };
+      expect(() => withHost(14.3, 10, () => validateRegistryPackConfigs(seeded.files))).toThrow(/is not loadable by Semgrep .*: semgrep validator exited with code 7$/);
+      expect(scans).toBe(1);
+    } finally {
+      semgrepMock.handler = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("still kills a stuck validator within the capped budget and discloses it as a timeout, not a bad pack", () => {
     const root = mkdtempSync(join(tmpdir(), "harvey-semgrep-validation-stuck-"));
     const previous = semgrepMock.handler;
@@ -330,12 +375,18 @@ describe("registry validator budget under host load (#1397)", () => {
         budgets.push((opts as { timeout: number }).timeout);
         throw genuineTimeout();
       };
-      const run = (): void => withHost(1_000, 10, () => validateRegistryPackConfigs(seeded.files, "fresh Semgrep registry snapshot"));
-      expect(run).toThrow(/^fresh Semgrep registry snapshot could not be validated in time by Semgrep /);
-      expect(run).toThrow("exceeded its 120s budget and was killed by signal SIGTERM (base 20s x6.00 for load average 1000.0 on 10 CPUs");
-      expect(run).not.toThrow(/is not loadable/);
-      expect(budgets.length).toBeGreaterThan(0);
-      expect(budgets.every((ms) => ms === 120_000)).toBe(true);
+      let failure: unknown;
+      try {
+        withHost(1_000, 10, () => validateRegistryPackConfigs(seeded.files, "fresh Semgrep registry snapshot"));
+      } catch (error) {
+        failure = error;
+      }
+      const message = (failure as Error | undefined)?.message ?? "";
+      expect(message).toMatch(/^fresh Semgrep registry snapshot could not be validated in time by Semgrep /);
+      expect(message).toContain("exceeded its 480s budget and was killed by signal SIGTERM (base 80s x6.00 for load average 1000.0 on 10 CPUs; attempt 3 of 3");
+      expect(message).not.toMatch(/is not loadable/);
+      // #1397: bounded, not open-ended. Exactly validatorAttempts tries, each base doubled, each capped.
+      expect(budgets).toEqual([120_000, 240_000, 480_000]);
     } finally {
       semgrepMock.handler = previous;
       rmSync(root, { recursive: true, force: true });
@@ -356,9 +407,9 @@ describe("registry validator budget under host load (#1397)", () => {
         throw genuineTimeout();
       };
       expect(() => withHost(46, 10, () => fresh.validateRegistryPackConfigs(seeded.files))).toThrow(
-        "Semgrep registry pack cannot be validated: semgrep validator exceeded its 46s budget and was killed by signal SIGTERM",
+        "Semgrep registry pack cannot be validated: semgrep validator exceeded its 184s budget and was killed by signal SIGTERM",
       );
-      expect(budgets).toEqual([46_000]);
+      expect(budgets).toEqual([46_000, 92_000, 184_000]);
     } finally {
       semgrepMock.handler = previous;
       rmSync(root, { recursive: true, force: true });
@@ -1089,7 +1140,8 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       expect(excluded?.ownedRuleIds).not.toContain("fixture-overlapping-registry-rule");
       expect(excluded?.excludedRuleIds).toContain("fixture-overlapping-registry-rule");
       expect(receipt.families.flatMap((family) => family.ownedRuleIds).filter((id) => id === "fixture-overlapping-registry-rule")).toHaveLength(1);
-      expect(receipt.families.filter((family) => family.sourceKind === "local-config").flatMap((family) => family.ownedTaintRuleIds)).toHaveLength(40);
+      // 41 since GitLab #1514 added harvey-unvalidated-resource-origin (xss.yml, mode: taint).
+      expect(receipt.families.filter((family) => family.sourceKind === "local-config").flatMap((family) => family.ownedTaintRuleIds)).toHaveLength(41);
       const implementation = readFileSync(new URL("./semgrep.ts", import.meta.url), "utf8");
       expect(implementation).toContain("2720a80865498f7a782b59d616a91789fee17aaa852102bc1430316a25c9f49f");
       expect(implementation).toContain('const LOCAL_INJECTION_FAMILY = "local-injection"');
@@ -1104,7 +1156,8 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
         verification: "paired-cold-exact",
         partitions: [],
       });
-      expect(xss?.ownedRuleIds).toHaveLength(13);
+      // 15 since GitLab #1513/#1514 added harvey-json-state-injection and harvey-unvalidated-resource-origin.
+      expect(xss?.ownedRuleIds).toHaveLength(15);
       expect(xss?.argv.slice(0, 4)).toEqual(["--x-ignore-semgrepignore-files", "--x-parmap", "-j", "1"]);
       expect(receipt.families.filter((family) => family.id !== "local-injection").every((family) =>
         (["registry-0-p-typescript", "local-xss", "registry-singleton-direct-response-write"].includes(family.id) && family.verification === "paired-cold-exact" && family.argv.slice(0, 4).join(" ") === "--x-ignore-semgrepignore-files --x-parmap -j 1")

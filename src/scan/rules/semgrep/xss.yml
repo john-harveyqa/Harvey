@@ -60,6 +60,36 @@ x-request-source: &request_source
     - pattern: $U.searchParams
     # #1221: the App Router request body — the shape 17 of 21 rules were blind to.
     - pattern: await $REQ.json()
+    # GitLab #1093: the multipart/urlencoded half of the request body, the Remix / React Router
+    # `action`, Next route-handler and Server Action form POST. The receiver is BOUND, never free: a
+    # `.get()`/`.getAll()` is a source only on a name assigned from `await <request>.formData()` in
+    # the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
+    # multipart call is the benign twin a name test would admit, so it stays silent
+    # (N-FORMDATA-OUTBOUND), as does a same-named `formData` that no request produced.
+    - patterns:
+        - pattern-either:
+            - pattern: $FD.get(...)
+            - pattern: $FD.getAll(...)
+        - pattern-either:
+            - pattern-inside: |
+                $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                const $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                let $FD = await $REQ.formData();
+                ...
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    - patterns:
+        - pattern-either:
+            - pattern: (await $REQ.formData()).get(...)
+            - pattern: (await $REQ.formData()).getAll(...)
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
     # #984: App Router next/headers request sources.
     - pattern: cookies()
     - pattern: headers()
@@ -780,6 +810,80 @@ rules:
                 ...
       - focus-metavariable: $VAL
 
+  # GitLab #1513 — OWASP React Security Cheat Sheet (merged), Server-Side Rendering Security, "JSON
+  # State Serialization": the SSR hydration payload (`window.__INITIAL_STATE__`, the __NEXT_DATA__
+  # family) embedded in an inline <script> with JSON.stringify. JSON.stringify does not escape `<`,
+  # so a state string holding `</script>` ends the element and the rest parses as markup.
+  #
+  # Why harvey-dangerously-set-inner-html-prop above is not this rule: it fires on ANY non-literal
+  # reaching __html, and MEASURED 2026-10-22 it drew the identical finding on the serialize-javascript
+  # remedy (N-OWASP-REACT-JSON-STATE-SERIALIZED). This rule keys on the SERIALIZER, so it can tell the
+  # two apart. `serialize(...)` is cleared only when it is the serialize-javascript import (the #1066
+  # rule: a locally defined pass-through named `serialize` is not a sanitizer), and never with
+  # `unsafe: true`, the option that turns serialize-javascript's escaping off. The other remedy, the
+  # one Next.js documents for JSON-LD, is `JSON.stringify(x).replace(/</g, "\\u003c")`: that exact
+  # escape of `<` (or `.replaceAll("<", ...)`) directly on the call clears it, and a `.replace` of
+  # anything else is a pass-through and still fires. MEASURED 2026-10-27 on the pinned corpus before
+  # this exclusion: 15 rows on 6 targets, all JSON.stringify with no escape at all.
+  #
+  # Review tier: whether any field of the state is attacker-controlled is not something a syntactic
+  # rule reads (a DB row a user wrote, or a constant config object, look the same here).
+  - id: harvey-json-state-injection
+    languages: [javascript, typescript]
+    severity: WARNING
+    metadata:
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      owasp: ["A03:2021 - Injection"]
+    message: >
+      Server state is serialized with JSON.stringify (or a serializer that does not escape `<`) into
+      an inline <script>. JSON.stringify leaves `</script>` intact, so any attacker-influenced string
+      in the state closes the element and injects markup (OWASP React Security Cheat Sheet, "JSON
+      State Serialization"). Serialize with serialize-javascript (its default HTML escaping on), or
+      escape every `<` in the serialized string (as \u003c) before embedding.
+      SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it reads a
+      JSON.stringify(...) or serialize(...) call written directly inside the body of an inline
+      <script>, in a JSX dangerouslySetInnerHTML on a <script> element or in a template literal that
+      opens a <script> tag in the same string. State serialized earlier into a variable and then
+      embedded, an escaping step applied after the call, and whether any field of the state is
+      attacker-controlled are not read, so it can both miss a case and report a state that holds only
+      server constants.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: "<script dangerouslySetInnerHTML={{ __html: $HTML }} />"
+              - pattern-inside: "<script dangerouslySetInnerHTML={{ __html: $HTML }}>...</script>"
+          - pattern: JSON.stringify($STATE, ...)
+          - pattern-not-inside: JSON.stringify(...).replace(/</g, ...)
+          - pattern-not-inside: JSON.stringify(...).replaceAll("<", ...)
+          - metavariable-regex:
+              metavariable: $STATE
+              regex: ^(?!["'`0-9]|true$|false$|null$|undefined$)
+      - patterns:
+          - pattern-either:
+              - pattern-inside: "<script dangerouslySetInnerHTML={{ __html: $HTML }} />"
+              - pattern-inside: "<script dangerouslySetInnerHTML={{ __html: $HTML }}>...</script>"
+          - pattern-either:
+              - patterns:
+                  - pattern: serialize($STATE, ...)
+                  - pattern-not-inside: |
+                      import serialize from "serialize-javascript";
+                      ...
+              - pattern: "$SER($STATE, { ..., unsafe: true, ... })"
+      # The string-built spelling. A regex, because a template literal's static text is not something
+      # a structural pattern can constrain: it must open <script> and interpolate the serializer
+      # before any </script> closes it, all inside ONE template literal (no backtick crossed, so a
+      # JSX <script> element never pairs with an interpolation in a later string). The lookahead is
+      # the same `<` escape the JSX arm excludes, and only when it sits right on a simple argument.
+      - pattern-regex: (?s)<script\b[^>`]*>(?:(?!</script)[^`])*?\$\{\s*JSON\.stringify\((?![^()`]*\)\.replace(?:All)?\(\s*(?:/<|["']<))\s*(?!["'`0-9])
+      - patterns:
+          - pattern-regex: (?s)<script\b[^>`]*>(?:(?!</script)[^`])*?\$\{\s*serialize\(
+          - pattern-not-inside: |
+              import serialize from "serialize-javascript";
+              ...
+
   # javascript: URL XSS via a native <a href>. Review — a static rule can't see whether a scheme
   # allowlist runs elsewhere before render; the sink is scoped to a plain <a>, not next/link's
   # <Link> (an internal-route string on <Link> is a different element and not a scheme sink).
@@ -807,6 +911,88 @@ rules:
           - pattern-either:
               - pattern: "<a href={$URL}>...</a>"
               - pattern: "<a href={$URL} />"
+          - focus-metavariable: $URL
+
+  # GitLab #1514 — OWASP React Security Cheat Sheet (merged), "Validate URLs Before Rendering": scheme
+  # validation "is not enough for props that load or submit to a resource, such as `script src`,
+  # `iframe src`, `object data`, and `form action`". An arbitrary `https:` URL still loads attacker
+  # code or content, or posts the form to the attacker, so those props need an allow-list of ORIGINS.
+  # harvey-href-js-url above is the navigation half (a javascript: href); this is the resource half.
+  #
+  # Deliberately NOT *dom_url_guard: its anchored-regex arm clears `/^https:\/\/.*$/`, which is a
+  # scheme test, the exact check the sheet says is insufficient. The one sanitizer is a same-file
+  # function whose RETURN is gated on an origin/host membership test (a ternary on it, or an early
+  # return when it fails). A function that runs the test and returns the URL anyway is a pass-through
+  # and does not clear (P-OWASP-REACT-RESOURCE-URL-PASSTHROUGH).
+  - id: harvey-unvalidated-resource-origin
+    languages: [javascript, typescript]
+    mode: taint
+    severity: WARNING
+    metadata:
+      cwe: ["CWE-829: Inclusion of Functionality from Untrusted Control Sphere"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+    message: >
+      A URL taken from the page's own address (query string, hash, router query) reaches a prop that
+      LOADS or SUBMITS TO a resource: iframe/script/embed src, object data, or a form action or
+      formAction. A scheme check does not make that safe: any https: URL can load attacker-controlled
+      code or content, or send the form's data to the attacker, so the page includes functionality
+      from an untrusted control sphere. Compare the parsed URL's origin
+      against an allow-list of expected origins and render only an allowed value.
+      SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it follows the
+      value within this file, and it recognises one remedy, a function in the same file whose return
+      is gated on an origin, host or hostname membership test (`allowed.has(url.origin)`). An
+      allow-list applied in another module, in middleware or in a CSP frame-src/form-action directive
+      is not read, so a correctly restricted value can still appear here; a URL arriving as a
+      component prop from a caller is not treated as untrusted, so that case is not assessed.
+    pattern-sources:
+      - *dom_source
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  function $F(...) {
+                    ...
+                    return $ALLOW.$HAS($U.$PART) ? $OK : $NO;
+                  }
+                  ...
+              - pattern-inside: |
+                  function $F(...) {
+                    ...
+                    if (!$ALLOW.$HAS($U.$PART)) return $NO;
+                    ...
+                  }
+                  ...
+          - metavariable-regex:
+              metavariable: $HAS
+              regex: ^(has|includes)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(origin|host|hostname)$
+          - pattern: $F(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: "<$EL src={$URL} />"
+                      - pattern: "<$EL src={$URL}>...</$EL>"
+                  - metavariable-regex:
+                      metavariable: $EL
+                      regex: ^(iframe|frame|script|embed)$
+              - pattern: "<object data={$URL} />"
+              - pattern: "<object data={$URL}>...</object>"
+              - pattern: "<form action={$URL}>...</form>"
+              - pattern: "<form action={$URL} />"
+              - patterns:
+                  - pattern-either:
+                      - pattern: "<$EL formAction={$URL} />"
+                      - pattern: "<$EL formAction={$URL}>...</$EL>"
+                  - metavariable-regex:
+                      metavariable: $EL
+                      regex: ^(button|input)$
           - focus-metavariable: $URL
 
   # Open-URL sink: a request-controlled value assigned directly to window.location. Review — any
