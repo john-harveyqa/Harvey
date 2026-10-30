@@ -140,6 +140,7 @@ function validate(config, map, sourceWorkflows) {
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"' },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"' },
     { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
     { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' }, { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' }, { when: "never" },
   ];
@@ -384,6 +385,11 @@ expectRejected("heavy schedule never reaches heavy:cli", config, map, sourceWork
 expectRejected("connected schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(3, 1); });
 expectRejected("connected job runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("connected schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'; });
+// GitLab #1613: the weekly full light suite has its own schedule kind, and light:verify must keep running on it.
+expectRejected("light schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(4, 1); });
+expectRejected("light:verify stops running on the light schedule", config, map, sourceWorkflows, (c) => { c["light:verify"].rules.shift(); });
+expectRejected("light:verify runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["light:verify"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("light schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["light:verify"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; });
 expectRejected("connected schedule never reaches heavy:connected", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules.pop(); });
 expectRejected("connected job runs on merge requests", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("connected job skips the psql install", config, map, sourceWorkflows, (c) => { c["heavy:connected"].script.shift(); });

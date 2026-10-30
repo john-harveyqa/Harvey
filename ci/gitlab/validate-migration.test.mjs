@@ -165,6 +165,11 @@ mutation("Renovate loses the scoped maintenance environment", (c) => { delete c[
 mutation("connected schedule kind dropped from the workflow (#887)", (c) => { c.workflow.rules.splice(3, 1); }, /workflow rules must exactly preserve/);
 mutation("connected job runs from any schedule kind (#887)", (c) => { c["heavy:connected"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /heavy:connected first-match/);
 mutation("connected schedule leaves the default branch (#887)", (c) => { c["heavy:connected"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'; }, /heavy:connected first-match/);
+// GitLab #1613: the weekly full light suite. Each mutation removes or widens the one rule that makes light:verify run on the light kind.
+mutation("light schedule kind dropped from the workflow (#1613)", (c) => { c.workflow.rules.splice(4, 1); }, /workflow rules must exactly preserve/);
+mutation("light:verify stops running on the light schedule (#1613)", (c) => { c["light:verify"].rules.shift(); }, /light:verify first-match/);
+mutation("light:verify runs from any schedule kind (#1613)", (c) => { c["light:verify"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /light:verify first-match/);
+mutation("light schedule leaves the default branch (#1613)", (c) => { c["light:verify"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; }, /light:verify first-match/);
 mutation("connected schedule never reaches heavy:connected (#887)", (c) => { c["heavy:connected"].rules.pop(); }, /heavy:connected first-match/);
 mutation("connected job runs on merge requests (#887)", (c) => { c["heavy:connected"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /heavy:connected first-match/);
 mutation("connected job allowed to fail (#887)", (c) => { c["heavy:connected"].allow_failure = true; }, /heavy:connected must block every failure/);
