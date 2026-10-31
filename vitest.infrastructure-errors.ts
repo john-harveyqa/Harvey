@@ -1,4 +1,5 @@
 import { writeSync } from "node:fs";
+import { relative } from "node:path";
 import type { Reporter, TestModule } from "vitest/node";
 
 // GitLab #1431: a run with ZERO failed tests can still exit 1, because vitest counts an unhandled
@@ -60,10 +61,65 @@ export function tallyRun(modules: ReadonlyArray<TestModule>): RunTally {
   return tally;
 }
 
+// GitLab #1573: a forks-pool worker that dies mid-file (MEASURED in 10 of 10 CI occurrences: the
+// container's memory-cgroup OOM killer) leaves tinypool sending on a closed IPC channel. That surfaces
+// in the main process as an anonymous `Unhandled Rejection: Error: Channel closed`
+// (ERR_IPC_CHANNEL_CLOSED), and vitest's handler calls process.exit() at once: no summary, no
+// onTestRunEnd, nothing that names a file. So the files a worker was running are tracked here, and the
+// `exit` listener (which process.exit() still runs) names them when the run never reached its end.
+const WORKER_DEATH = /Channel closed|Worker exited unexpectedly/;
+
+function isWorkerDeath(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return code === "ERR_IPC_CHANNEL_CLOSED" || WORKER_DEATH.test(String(message ?? ""));
+}
+
+/**
+ * The lines to print when the run exits before its end on a worker death, or null for any other early
+ * exit (an interrupt, a config error), which this has nothing to say about.
+ */
+export function workerDeathVerdict(inFlight: readonly string[], error: unknown): string[] | null {
+  if (!isWorkerDeath(error)) return null;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  const files = inFlight.length > 0 ? [...inFlight].sort().join(", ") : "(none recorded: the worker died before any file was queued)";
+  return [
+    "TEST WORKER DIED MID-FILE, NO TEST ASSERTION FAILED (GitLab #1573)",
+    `The run stopped before its summary on: ${String(message)}${code ? ` (${String(code)})` : ""}.`,
+    `Test file(s) in flight: ${files}. One of them was running in the worker that died.`,
+    "If the output above shows `FATAL ERROR: Reached heap limit`, a named file outgrew the worker heap cap (LIGHT_WORKER_HEAP_MB in vitest.config.ts).",
+    "Otherwise the worker was killed from outside, usually by the kernel OOM killer. On the owned runner the job container is capped at 3 GiB: look for an oom-kill at this time in the runner VM's kernel log (`colima ssh -p gitlab-ci -- sudo dmesg -T | grep -i oom-kill`), and measure the named files' peak memory before re-running.",
+  ];
+}
+
 export default class InfrastructureErrorReporter implements Reporter {
   private verdict: string[] | null = null;
+  private readonly inFlight = new Set<string>();
+  private runEnded = false;
+  private lastError: unknown = undefined;
+
+  onInit(): void {
+    // Prepended so it records the error before vitest's own listener calls process.exit(). It only
+    // observes: vitest's listener still decides the exit.
+    process.prependListener("unhandledRejection", (reason) => { this.lastError ??= reason; });
+    // Prepended too: vitest's own `exit` listener calls process.exit() again, which ends the process
+    // without running any listener registered after it.
+    process.prependOnceListener("exit", () => {
+      if (this.runEnded) return;
+      const lines = workerDeathVerdict([...this.inFlight], this.lastError);
+      if (lines) writeSync(2, `\n${lines.map((line) => `  ${line}`).join("\n")}\n\n`);
+    });
+  }
+
+  onTestModuleQueued(module: TestModule): void {
+    this.inFlight.add(relative(process.cwd(), module.moduleId));
+  }
+
+  onTestModuleEnd(module: TestModule): void {
+    this.inFlight.delete(relative(process.cwd(), module.moduleId));
+  }
 
   onTestRunEnd(modules: ReadonlyArray<TestModule>, unhandledErrors: ReadonlyArray<{ message?: string }>): void {
+    this.runEnded = true;
     const first = this.verdict === null;
     this.verdict = infrastructureVerdict(tallyRun(modules), unhandledErrors);
     // The default reporter prints its summary concurrently with this hook, after its own awaits, so the

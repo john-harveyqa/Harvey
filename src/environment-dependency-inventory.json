@@ -350416,7 +350416,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 231,
+        "line": 241,
         "path": "src/source-inventory.test.ts"
       },
       "freshness": {
@@ -350490,7 +350490,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 687,
+        "line": 697,
         "path": "src/source-inventory.test.ts"
       },
       "freshness": {
@@ -350527,7 +350527,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 636,
+        "line": 646,
         "path": "src/source-inventory.test.ts"
       },
       "freshness": {
@@ -442866,19 +442866,19 @@
       "sha256": "4d5215852265f844e2622ab50d17853e4cec526e20c379b9d467157b5438a1a5"
     },
     {
-      "bytes": 51373,
+      "bytes": 53585,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "18c055c5a720857c690b08443c9afbf76d15fd74",
+      "gitOid": "bfd973e9672859135809d8ee34938bd9a54aac7f",
       "id": "src/source-inventory.test.ts",
       "kind": "source",
-      "literalCount": 946,
-      "literalSha256": "8941b8bc5023f181f1963a7b2748e7a754220241c23a2a753bdf4408be8ad261",
+      "literalCount": 959,
+      "literalSha256": "0af0de85337698e0b3007e1d4061e1218d798397004104f168f935fdd5f2a32a",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/source-inventory.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "ef785d76a91fcadb498f09caa1a6c357f71be400ceb7ca2b9ee496e60a904655"
+      "sha256": "3c10b9adb0e43ffce28f7cb6174835cb158b0a3d0ae43325a5d23d272cace09c"
     },
     {
       "bytes": 52175,
@@ -443091,11 +443091,11 @@
       "sha256": "b2aed6be812cd72f3428301cc0502af6ace9580c19d80895ae89f697931e81a5"
     },
     {
-      "bytes": 2192590,
+      "bytes": 2193001,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "5350e4ed69296eb986ee882f9d8e2743b422e4d3",
+      "gitOid": "4a4849a35930c51fddbd3a3598c1961b7822825b",
       "id": "src/test-deps-manifest.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -443103,7 +443103,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/test-deps-manifest.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "23480423582fbb4234b8d281c436704e866877c3093c0bfe392f27cfbccc90f7"
+      "sha256": "0e458a14eef88e98490ba13c451e73a651c08d7fafe17efdfc95f7672647fc69"
     },
     {
       "bytes": 26335,
@@ -443706,19 +443706,19 @@
       "sha256": "e4423136dc2185c1fe1cc50fe2f59c5037a3264513819a7129c06ad06bbb1657"
     },
     {
-      "bytes": 4168,
+      "bytes": 8654,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "d28bab5c44e535cefe8ebd2aa4a902fd93690d1d",
+      "gitOid": "afd24916db0368c24b7dad7eea20f712c84b8e91",
       "id": "src/vitest-infrastructure-errors.test.ts",
       "kind": "source",
-      "literalCount": 59,
-      "literalSha256": "cec9ea46df5c7734c76145521b82a04af02dce658ec7027c82bd7c649698d0b5",
+      "literalCount": 118,
+      "literalSha256": "f8c10301d7b73405b14b5840421564156dd8f82de55a93b5b59977a052cc6067",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/vitest-infrastructure-errors.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "3ced3d11e300f364952600578354490ab4b909db3f77eb102385baa8ca11e844"
+      "sha256": "16ac0411177237d4df9dbf49c1587911781401adab55d91f666b9648f67db18a"
     },
     {
       "bytes": 1484,
@@ -457971,19 +457971,19 @@
       "sha256": "c5260b2b1487631561903a84c20dced0f381646755f0cd13af4e32e5fa3b65aa"
     },
     {
-      "bytes": 14365,
+      "bytes": 16231,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "68a4ac75f8ea631df981b9ace3e51bc671435586",
+      "gitOid": "c9f8d256d8a9db70732970bf5d4b110dd27a0f1c",
       "id": "vitest.config.ts",
       "kind": "source",
-      "literalCount": 24,
-      "literalSha256": "a99f543d7f38767459d6a8062d8e608961f692f3e9cc3da3158575530a50cf70",
+      "literalCount": 25,
+      "literalSha256": "203bd55fa1c922867688537207f0abd2a36c09b2affa6990bd3bae1650569f5e",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "vitest.config.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "cc6b108b9617d02c46f4cb8f9bab97987ff55b7fae95481c3f54f2197b7c6633"
+      "sha256": "21c6936800da8c385e5ee22ba38035cb3293605b74d18b41c6dde02beecea4af"
     },
     {
       "bytes": 576,
@@ -458001,19 +458001,19 @@
       "sha256": "a9e83f4d77cbb1352bce878111330f0b1ebef8785683bcd9efb212d86af4ca04"
     },
     {
-      "bytes": 4459,
+      "bytes": 7757,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "2553fc70626a45de4799f25f816ecbdc208d0ef9",
+      "gitOid": "f942d469f9fe9732346122d4b9698e7d49793a7c",
       "id": "vitest.infrastructure-errors.ts",
       "kind": "source",
-      "literalCount": 29,
-      "literalSha256": "0be2f2772a80a3a18ac26d6f9e1c053e046b7a92ea29f66e3d4060b6a8bdbcc0",
+      "literalCount": 45,
+      "literalSha256": "97b73e81332511bbbb33a4896e445beea8ed70cba0f4695c3f6ce4c641eacc94",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "vitest.infrastructure-errors.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "eb00b88aacc0edd912c7952e1e516031d864c398f8b512dd5c49db7581117907"
+      "sha256": "67439f147e22de13a51495d0209c469615864025dacda79565e1effca12155e4"
     },
     {
       "bytes": 1981,

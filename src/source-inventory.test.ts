@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSourceInventory, loadSources } from "./detectors/load-sources.js";
@@ -55,6 +57,14 @@ beforeEach(() => {
   setImmediate(() => { loopServiced = true; });
 });
 
+// GitLab #1573: `emit` is wrapped by plain assignment, not vi.spyOn. @vitest/spy 3.2.6 adds every spy to
+// a module-level Set it never prunes, and a spy keeps its target object, so spying on each program's
+// `emit` kept every observed program (and its parsed lib files) alive for the rest of the file. MEASURED
+// on macOS: 699 MB of heap still live after a forced GC at the end of this file, and a 1.78 GB peak RSS;
+// with the assignment, 32 MB and 0.79 GB. In CI that peak, beside effectiveness-route-graph.test.ts,
+// was what the 3 GiB job container's OOM killer ended (10 of 10 ERR_IPC_CHANNEL_CLOSED runs).
+// The program a plain assignment wraps is collectable as soon as the test drops it; the last test in
+// this describe proves that.
 function observeCompiler() {
   const createProgram = ts.createProgram;
   const observations = { programs: 0, emissions: 0 };
@@ -62,10 +72,10 @@ function observeCompiler() {
     observations.programs++;
     const program = Reflect.apply(createProgram, ts, args) as ts.Program;
     const emit = program.emit;
-    vi.spyOn(program, "emit").mockImplementation((...emitArgs) => {
+    program.emit = (...emitArgs) => {
       observations.emissions++;
       return Reflect.apply(emit, program, emitArgs) as ts.EmitResult;
-    });
+    };
     return program;
   });
   return observations;
@@ -878,5 +888,31 @@ describe("productSourceInventory (#2132/#2125)", () => {
     const inventory = productSourceInventory(root);
     expect(inventory.excludedDirectoryFor("patches/one.ts")).toBeUndefined();
     expect(inventory.excludedDirectoryFor("patches/two.ts")).toBeUndefined();
+  });
+});
+
+// GitLab #1573: the guard for observeCompiler's retention. A program observed through it must be
+// collectable once the test drops it; a vi.spyOn on the program pins it in @vitest/spy's registry.
+describe("observeCompiler does not keep the programs it observed alive (GitLab #1573)", () => {
+  it("lets an observed program be garbage-collected after the mocks are restored", async () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const root = fixture({ "main.ts": "export const value = 1;\n" });
+    const observed = observeCompiler();
+    const observe = (): WeakRef<ts.Program> => {
+      const program = ts.createProgram({ rootNames: [join(root, "main.ts")], options: {} });
+      program.emit(undefined, () => {});
+      return new WeakRef(program);
+    };
+    const program = observe();
+    expect(observed).toEqual({ programs: 1, emissions: 1 });
+    vi.restoreAllMocks();
+    // A WeakRef target stays alive until the job that created it ends, and one full GC is not always
+    // enough to clear it; a spy keeps it alive through any number of them.
+    for (let attempt = 0; attempt < 5 && program.deref() !== undefined; attempt++) {
+      await new Promise((resolveTurn) => setImmediate(resolveTurn));
+      gc();
+    }
+    expect(program.deref(),"an observed ts.Program outlived its test: a spy is holding it").toBeUndefined();
   });
 });

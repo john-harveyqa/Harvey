@@ -1,7 +1,30 @@
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { getHeapStatistics } from "node:v8";
+import { afterEach, describe, expect, it } from "vitest";
 import type { TestModule } from "vitest/node";
-import { infrastructureVerdict, type RunTally, tallyRun } from "../vitest.infrastructure-errors.js";
+import { infrastructureVerdict, type RunTally, tallyRun, workerDeathVerdict } from "../vitest.infrastructure-errors.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// Awaited, not spawnSync, so this worker keeps servicing its RPC channel while the child runs (#1348).
+const running = new Set<ChildProcess>();
+afterEach(() => { for (const child of running) child.kill("SIGKILL"); running.clear(); });
+
+function runVitestChild(args: string[], env: NodeJS.ProcessEnv): Promise<{ status: number | null; out: string }> {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn("node_modules/.bin/vitest", args, { cwd: REPO_ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+    running.add(child);
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; });
+    const deadline = setTimeout(() => child.kill("SIGTERM"), 25_000);
+    child.once("error", (error) => { clearTimeout(deadline); running.delete(child); rejectRun(error); });
+    child.once("close", (status) => { clearTimeout(deadline); running.delete(child); resolveRun({ status, out }); });
+  });
+}
 
 // GitLab #1431: the exact unhandled error two consecutive full verifies exited 1 on with zero failed tests.
 const RPC = { message: '[vitest-worker]: Timeout calling "onTaskUpdate"' };
@@ -41,6 +64,59 @@ describe("classifying a run that failed on vitest's reporter channel (GitLab #14
     expect(config).toMatch(
       /reporters:\s*\[\s*"default",\s*fileURLToPath\(new URL\("\.\/vitest\.infrastructure-errors\.ts", import\.meta\.url\)\)\s*\]/,
     );
+  });
+});
+
+// GitLab #1573: ten CI runs died with nothing but `Unhandled Rejection: Error: Channel closed`
+// (ERR_IPC_CHANNEL_CLOSED), because the container's OOM killer SIGKILLed a forks-pool worker and
+// vitest exits on that rejection before any summary. The verdict must name the in-flight files.
+describe("naming the files a dead test worker was running (GitLab #1573)", () => {
+  const CHANNEL_CLOSED = Object.assign(new Error("Channel closed"), { code: "ERR_IPC_CHANNEL_CLOSED" });
+
+  it("names every in-flight file and the likely cause on a closed IPC channel", () => {
+    const lines = workerDeathVerdict(["src/source-inventory.test.ts", "src/effectiveness-route-graph.test.ts"], CHANNEL_CLOSED)!;
+    expect(lines[0]).toBe("TEST WORKER DIED MID-FILE, NO TEST ASSERTION FAILED (GitLab #1573)");
+    const text = lines.join("\n");
+    expect(text).toContain("Channel closed (ERR_IPC_CHANNEL_CLOSED)");
+    expect(text).toContain("src/effectiveness-route-graph.test.ts, src/source-inventory.test.ts");
+    expect(text).toContain("OOM killer");
+  });
+
+  it("recognises tinypool's own exit error, and says so when no file had been queued", () => {
+    const text = workerDeathVerdict([], new Error("Worker exited unexpectedly"))!.join("\n");
+    expect(text).toContain("Worker exited unexpectedly");
+    expect(text).toContain("none recorded");
+  });
+
+  it("stays silent on an early exit that is not a worker death", () => {
+    expect(workerDeathVerdict(["src/a.test.ts"], undefined)).toBeNull();
+    expect(workerDeathVerdict(["src/a.test.ts"], new Error("Interrupted"))).toBeNull();
+  });
+
+  it("REPORTS: a real run whose worker is SIGKILLed mid-file exits non-zero and names that file", async () => {
+    const { status, out } = await runVitestChild(
+      ["run", "src/vitest-infrastructure-errors.test.ts", "-t", "worker death fixture"],
+      { ...process.env, HARVEY_WORKER_DEATH_FIXTURE: "1" },
+    );
+    expect(status, out).not.toBe(0);
+    expect(out).toContain("TEST WORKER DIED MID-FILE");
+    expect(out).toContain("Test file(s) in flight: src/vitest-infrastructure-errors.test.ts.");
+  });
+
+  it("runs this light-suite worker under the heap cap vitest.config.ts sets", () => {
+    // Uncapped, V8 sized the limit at 4288 MiB on a macOS host and 1728 MiB in a node:24.19.0-bookworm
+    // container capped at 3 GiB like CI's (MEASURED 2026-10-31), and two workers' garbage grew until
+    // CI's OOM killer ended them. The reported limit is the old-space cap plus young space: 960 MiB
+    // under the 768 MiB cap on both.
+    const limitMiB = getHeapStatistics().heap_size_limit / 1024 / 1024;
+    expect(limitMiB).toBeGreaterThanOrEqual(768);
+    expect(limitMiB, "the light-suite worker heap cap is gone (vitest.config.ts LIGHT_WORKER_HEAP_MB)").toBeLessThan(1536);
+  });
+
+  // Runs only inside the child above: the shape an OOM kill has, a SIGKILL with no JavaScript error.
+  it.runIf(process.env.HARVEY_WORKER_DEATH_FIXTURE === "1")("worker death fixture: the kernel kills this worker mid-file", async () => {
+    process.kill(process.pid, "SIGKILL");
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
   });
 });
 

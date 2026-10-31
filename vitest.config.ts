@@ -158,6 +158,30 @@ if (!heavyRun) {
 // per-test timeout literal in a light-suite file, and on a backlog row that no longer has one.
 const TIMEOUT_MS = 30_000;
 
+// GitLab #1573 — a heap cap for each light-suite worker, so V8 collects garbage before a worker's
+// footprint reaches what the CI job container can hold. MEASURED, 10 of 10 light:verify runs that
+// died with `Error: Channel closed` (ERR_IPC_CHANNEL_CLOSED) and no failed test: the owned runner's
+// memory-cgroup OOM killer (job container capped at 3 GiB) SIGKILLed a `node (vitest N)` worker
+// holding 0.84-1.6 GB, every time with src/effectiveness-route-graph.test.ts and
+// src/source-inventory.test.ts in flight on CI's two workers.
+//
+// Uncapped, V8 lets garbage pile up long before it collects: effectiveness-route-graph peaked at
+// 1180 MiB RSS with 31 MiB live after a forced GC. The whole light suite, MEASURED per file on macOS
+// (2026-10-31, 480 files, process.resourceUsage().maxRSS in each file's afterAll, full run at 9
+// workers, with source-inventory's own retention leak already fixed):
+//
+//                                 largest peak RSS                live heap after GC, max   suite
+//   uncapped                      1180 MiB (route-graph)          122 MiB (cwe-map)          545 s
+//   --max-old-space-size=768       749 MiB (mechanical-wiring)    121 MiB (cwe-map)          509 s
+//
+// Every file passed under the cap except one test in src/audit-replay-delivery.test.ts, which passed
+// alone under the same cap (its exception sensitivity is GitLab #1563), and the run was no slower.
+// 768 MiB is 6x the largest live heap, so a file that genuinely outgrows it fails as a V8 heap-limit
+// crash whose in-flight files vitest.infrastructure-errors.ts names, not as an anonymous OOM kill of
+// a run that otherwise passes. src/vitest-infrastructure-errors.test.ts reads the cap back from a
+// running worker.
+const LIGHT_WORKER_HEAP_MB = 768;
+
 export default defineConfig({
   test: {
     // #1695 — measures the longest uninterrupted block of each worker's event loop and names what
@@ -186,6 +210,6 @@ export default defineConfig({
     // inside a collected root.
     ...(heavyRun
       ? { include: HEAVY_CLI_TESTS, poolOptions: { forks: { maxForks: 1 } } }
-      : { include: SUITE_INCLUDE }),
+      : { include: SUITE_INCLUDE, poolOptions: { forks: { execArgv: [`--max-old-space-size=${LIGHT_WORKER_HEAP_MB}`] } } }),
   },
 });
