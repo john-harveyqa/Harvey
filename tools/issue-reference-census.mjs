@@ -79,7 +79,7 @@ function lineOf(text, offset) {
   return line;
 }
 
-function tokenReferences(path, text) {
+export function tokenReferences(path, text) {
   const out = [];
   const push = (kind, body, start) => {
     for (const match of body.matchAll(REF)) {
@@ -97,13 +97,29 @@ function tokenReferences(path, text) {
     }
     return out;
   }
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
-  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
-    const isComment = kind === ts.SyntaxKind.SingleLineCommentTrivia || kind === ts.SyntaxKind.MultiLineCommentTrivia;
-    const isString = kind === ts.SyntaxKind.StringLiteral || kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral
-      || kind === ts.SyntaxKind.TemplateHead || kind === ts.SyntaxKind.TemplateMiddle || kind === ts.SyntaxKind.TemplateTail;
-    if (isComment || isString) push(isComment ? "comment" : "string", scanner.getTokenText(), scanner.getTokenPos());
-  }
+  // A standalone scanner has no template-literal context: after a `${...}` it re-reads the rest of the
+  // template as code, so comments inside and after a template were classed as strings (GitLab #1495).
+  // The parser knows which tokens are strings. Comments are trivia: the leading trivia of a token, and
+  // a same-line trailing comment, which TypeScript does not report as leading trivia of the next token.
+  // Every token is walked (getChildren), not only AST nodes, so a comment before `}` or inside `f(/* */)`
+  // is reached too.
+  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const seen = new Set();
+  const comments = (ranges) => {
+    for (const range of ranges ?? []) {
+      if (!seen.has(range.pos)) { seen.add(range.pos); push("comment", text.slice(range.pos, range.end), range.pos); }
+    }
+  };
+  const visit = (node) => {
+    if (ts.isJSDoc(node)) return;
+    comments(ts.getLeadingCommentRanges(text, node.getFullStart()));
+    comments(ts.getTrailingCommentRanges(text, node.getEnd()));
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      push("string", text.slice(node.getStart(file), node.getEnd()), node.getStart(file));
+    }
+    for (const child of node.getChildren(file)) visit(child);
+  };
+  visit(file);
   return out;
 }
 
