@@ -375,6 +375,7 @@ const ghsaOf = (cve: CuratedDepCve): string => /^GHSA-/.test(cve.id) ? cve.id : 
 // (#1503). #212 is why: the fabricated "14.2 fixed in 14.2.35" row asserted a fix version the
 // advisory had never listed, and #1506 is why the other bounds count too.
 export interface CuratedClaim extends CuratedAffectedRange {
+  id?: string; // the curated finding's id, before its DEP- prefix
   advisory: string; // OSV id to query (GHSA preferred — the record CVE ids alias to)
   pkg: string;
   note: string;
@@ -388,6 +389,7 @@ export interface CuratedClaim extends CuratedAffectedRange {
 export const CURATED_CLAIMS: CuratedClaim[] = CURATED_DEP_CVES.flatMap((c) =>
   c.ranges.map((r) => ({
     ...r,
+    id: c.id,
     advisory: ghsaOf(c),
     pkg: c.name,
     note: `${c.id} — ${c.name} (${describeCuratedRange(r)})`,

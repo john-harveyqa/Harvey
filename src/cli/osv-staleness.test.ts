@@ -74,6 +74,10 @@ describe("shipping OSV staleness checker (#2054)", () => {
     // GitLab #1506: a mutated bound exits non-zero with a message naming the bound.
     ["mutated_introduced", "introduced bound: the claim opens from the first release but OSV opens >= 0.0.1", 1],
     ["mutated_last_affected", "lastAffected bound: the claim records none but OSV records <= 0.0.1", 1],
+    // GitLab #1520: OSV -> claim. A range OSV adds that no claim mirrors names the advisory and the range.
+    ["new_range", "OSV states the affected range >= 50.0.0 < 51.0.0 for npm/jsonwebtoken that no curated claim of this advisory mirrors", 1],
+    // GitLab #1527: a GHSA-keyed claim whose OSV record has gained a CVE alias.
+    ["ghsa_keyed_claim", "is a GHSA, but OSV now aliases CVE-2022-23540: key the entry by its CVE", 1],
   ])("fails the %s scenario naming the drift", async (scenario, reason, drifted) => {
     const result = await runCli(scenario);
     expect(result.output).toContain(reason);
@@ -96,6 +100,15 @@ describe("shipping OSV staleness checker (#2054)", () => {
     const waiver = ADVISORY_WAIVERS.find((candidate) => candidate.kind === "osv-delivered-free-tier")!;
     const result = await runCli("free_tier_ecosystem");
     expect(result.output).toContain(`INVALID WAIVER  ${waiver.pkg} ${waiver.advisory}: waived as reaching the free report at high tier, but OSV's record for npm/${waiver.pkg} is not plain SEMVER (it includes an unsupported ECOSYSTEM range)`);
+    expect(result.output).toContain("1 waivers in src/scan/advisory-waivers.ts no longer hold.");
+    expect(result.code).toBe(1);
+  });
+
+  // GitLab #1520: every waiver's stated reason says OSV carries it with SEMVER ranges, not only the free-tier ones.
+  it("fails an osv-delivered waiver whose OSV range is no longer SEMVER, naming the waiver", async () => {
+    const waiver = ADVISORY_WAIVERS.find((candidate) => candidate.kind === "osv-delivered")!;
+    const result = await runCli("delivered_ecosystem");
+    expect(result.output).toContain(`INVALID WAIVER  ${waiver.pkg} ${waiver.advisory}: waived as delivered by the live OSV pass with SEMVER ranges, but OSV's record for npm/${waiver.pkg} is not plain SEMVER (it includes an unsupported ECOSYSTEM range)`);
     expect(result.output).toContain("1 waivers in src/scan/advisory-waivers.ts no longer hold.");
     expect(result.code).toBe(1);
   });

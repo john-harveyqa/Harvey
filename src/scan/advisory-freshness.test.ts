@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { brokenFreeTierPromises, discoverHighAdvisories, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, type AdvisorySighting } from "./advisory-freshness.js";
+import { brokenFreeTierPromises, discoverHighAdvisories, idConventionDrift, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, unmirroredOsvRanges, type AdvisorySighting } from "./advisory-freshness.js";
 import { ADVISORY_WAIVERS, type AdvisoryWaiver, type FreeTierPromise } from "./advisory-waivers.js";
 import { CURATED_CLAIMS, type CuratedClaim } from "./dependencies.js";
 
@@ -59,6 +59,60 @@ describe("osvRecordDrift compares every bound of a curated claim (#1506)", () =>
 
   it("still fails a fixed version OSV does not list", () => {
     expect(osvRecordDrift({ ...claim("GHSA-2464-fhr4-w9xw", "15.5.28"), fixed: "15.5.29" }, osvRecord("GHSA-2464-fhr4-w9xw"))).toContain("lists no fixed event at 15.5.29");
+  });
+});
+
+// #1520 gap 1: OSV -> claim. The captured 2026-10-14 records carry two intervals each (or one) and the
+// October claims mirror them; every mutation below is a way OSV moves that a claim -> OSV check never sees.
+describe("unmirroredOsvRanges checks OSV's ranges against the claims (#1520)", () => {
+  const claimsFor = (advisory: string): CuratedClaim[] => OCTOBER_CLAIMS.filter((c) => c.advisory === advisory);
+  const recordWith = (advisory: string, mutate: (ranges: { type: string; events: Record<string, string>[] }[]) => void): unknown => {
+    const copy = structuredClone(osvRecord(advisory)) as { affected: { package: { name: string }; ranges: { type: string; events: Record<string, string>[] }[] }[] };
+    mutate(copy.affected.find((a) => a.package.name === "next")!.ranges);
+    return copy;
+  };
+
+  it("finds nothing while every OSV interval of the captured records is mirrored", () => {
+    for (const advisory of OCTOBER) expect(unmirroredOsvRanges(claimsFor(advisory), osvRecord(advisory)), advisory).toEqual([]);
+  });
+
+  it("names an interval OSV states that the claims do not carry, in a new range or a second interval", () => {
+    expect(unmirroredOsvRanges(claimsFor("GHSA-p3m5-59mp-jv5r").slice(0, 1), osvRecord("GHSA-p3m5-59mp-jv5r")))
+      .toEqual(["OSV states the affected range >= 16.0.0 < 16.4.1 for npm/next that no curated claim of this advisory mirrors, so the curated row under-states the affected versions"]);
+    const newRange = recordWith("GHSA-673q-mjm6-r5xr", (ranges) => ranges.push({ type: "SEMVER", events: [{ introduced: "17.0.0" }, { fixed: "17.1.0" }] }));
+    expect(unmirroredOsvRanges(claimsFor("GHSA-673q-mjm6-r5xr"), newRange)).toEqual([expect.stringContaining(">= 17.0.0 < 17.1.0 for npm/next")]);
+    const secondInterval = recordWith("GHSA-673q-mjm6-r5xr", (ranges) => ranges[0]!.events.push({ introduced: "17.0.0" }, { fixed: "17.1.0" }));
+    expect(unmirroredOsvRanges(claimsFor("GHSA-673q-mjm6-r5xr"), secondInterval)).toEqual([expect.stringContaining(">= 17.0.0 < 17.1.0 for npm/next")]);
+  });
+
+  it("names a range that moved its fixed version or opening bound, an open-ended one, and a last_affected-only one", () => {
+    const moved = recordWith("GHSA-673q-mjm6-r5xr", (ranges) => { ranges[0]!.events = [{ introduced: "15.0.0" }, { fixed: "16.4.2" }]; });
+    expect(unmirroredOsvRanges(claimsFor("GHSA-673q-mjm6-r5xr"), moved)).toEqual([expect.stringContaining(">= 15.0.0 < 16.4.2 for npm/next")]);
+    const open = recordWith("GHSA-673q-mjm6-r5xr", (ranges) => { ranges[0]!.events = [{ introduced: "16.0.0" }]; });
+    expect(unmirroredOsvRanges(claimsFor("GHSA-673q-mjm6-r5xr"), open)).toEqual([expect.stringContaining(">= 16.0.0 with no end for npm/next")]);
+    const lastOnly = recordWith("GHSA-673q-mjm6-r5xr", (ranges) => { ranges[0]!.events = [{ introduced: "16.0.0" }, { last_affected: "16.4.0" }]; });
+    expect(unmirroredOsvRanges(claimsFor("GHSA-673q-mjm6-r5xr"), lastOnly)).toEqual([expect.stringContaining(">= 16.0.0 <= 16.4.0 for npm/next")]);
+  });
+
+  it("ignores another package's ranges and a record osvRecordDrift already refuses", () => {
+    const other = { affected: [{ package: { name: "left-pad", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "9.9.9" }] }] }] };
+    expect(unmirroredOsvRanges(claimsFor("GHSA-673q-mjm6-r5xr"), other)).toEqual([]);
+    expect(unmirroredOsvRanges(claimsFor("GHSA-673q-mjm6-r5xr"), recordWith("GHSA-673q-mjm6-r5xr", (ranges) => { ranges[0]!.type = "ECOSYSTEM"; }))).toEqual([]);
+  });
+});
+
+// #1527: a GHSA-keyed curated entry must follow the "CVE when assigned" convention.
+describe("idConventionDrift (#1527)", () => {
+  it("flags a GHSA-keyed claim once OSV aliases a CVE, and not a CVE-keyed or alias-less one", () => {
+    const record = osvRecord("GHSA-p3m5-59mp-jv5r");
+    expect(idConventionDrift({ id: "GHSA-p3m5-59mp-jv5r" }, record)).toContain("the curated finding id GHSA-p3m5-59mp-jv5r is a GHSA, but OSV now aliases CVE-2026-94482: key the entry by its CVE (id CVE-2026-94482)");
+    expect(idConventionDrift({ id: "CVE-2026-94482" }, record)).toBeUndefined();
+    expect(idConventionDrift({ id: "GHSA-p3m5-59mp-jv5r" }, { ...(record as object), aliases: ["GHSA-other"] })).toBeUndefined();
+    expect(idConventionDrift({}, record)).toBeUndefined();
+  });
+
+  it("reads the production claims' id, which is CVE-keyed today", () => {
+    expect(CURATED_CLAIMS.every((c) => c.id !== undefined && !c.id.startsWith("GHSA-"))).toBe(true);
   });
 });
 
@@ -131,8 +185,21 @@ describe("discovery over the captured 2026-10-14 Next.js advisories", () => {
     const verdict = judgeDiscovered(reExpressed, withoutOctober, OCTOBER.map(freeTier));
     expect(verdict.waived).toBe(0);
     expect(verdict.invalidWaivers.map((w) => w.reason)).toEqual(OCTOBER.map(() => "waived as reaching the free report at high tier, but OSV's record for npm/next is not plain SEMVER (it includes an unsupported ECOSYSTEM range), so a lockfile-resolved or pinned match is tiered review"));
-    // An ordinary osv-delivered waiver promises delivery, not the free tier, so the shape does not void it.
-    expect(judgeDiscovered(reExpressed, withoutOctober, OCTOBER.map((advisory) => ({ ...freeTier(advisory), kind: "osv-delivered" as const }))).waived).toBe(3);
+  });
+
+  // #1520: every waiver's stated reason says OSV carries the advisory "with SEMVER ranges", and the
+  // declared-range query evaluates only SEMVER intervals, so an ordinary osv-delivered waiver is voided
+  // by the same re-expression and the failure names the waiver, without the free-tier promise.
+  it("refuses an osv-delivered waiver once OSV's range is not SEMVER, naming the waiver", () => {
+    const delivered = (advisory: string): AdvisoryWaiver => ({ advisory, pkg: "next", kind: "osv-delivered", summary: "", reason: "delivered by the live OSV pass", recorded: "2026-10-22" });
+    expect(judgeDiscovered(discovered, withoutOctober, OCTOBER.map(delivered))).toMatchObject({ waived: 3, invalidWaivers: [] });
+    const ecosystem = structuredClone(captured.osvQuery) as unknown as { vulns: { affected: { ranges: { type: string }[] }[] }[] };
+    for (const vuln of ecosystem.vulns) for (const affected of vuln.affected) for (const range of affected.ranges) range.type = "ECOSYSTEM";
+    const reExpressed = discoverHighAdvisories([...sightingsFromOsv("next", ecosystem), ...sightingsFromVendor("next", captured.vendorList)]);
+    const verdict = judgeDiscovered(reExpressed, withoutOctober, OCTOBER.map(delivered));
+    expect(verdict.waived).toBe(0);
+    expect(verdict.invalidWaivers.map((w) => w.waiver.advisory)).toEqual(OCTOBER);
+    expect(verdict.invalidWaivers[0]?.reason).toContain("waived as delivered by the live OSV pass with SEMVER ranges, but OSV's record for npm/next is not plain SEMVER (it includes an unsupported ECOSYSTEM range)");
   });
 
   it("is green once they are waived with a written reason, and a reasonless waiver is refused", () => {

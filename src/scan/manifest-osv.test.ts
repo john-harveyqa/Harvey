@@ -180,6 +180,18 @@ describe("checkManifestOsvAdvisories — fails closed and loud", () => {
     expect(row.evidence).toContain("package.json#axios: OSV query failed: getaddrinfo ENOTFOUND api.osv.dev");
   });
 
+  // #1526: with the live source configured but every spec unassessable, no query is made at all.
+  it("says no OSV query was made, and why, when every declared spec is unassessable", async () => {
+    let requests = 0;
+    const live = liveManifestAdvisorySource(async () => { requests++; throw new Error("must not be called"); });
+    const row = coverage(await run({ foo: "workspace:*" }, live));
+    expect(requests).toBe(0);
+    expect(row.evidence).toContain("0 of 1 declared dependencies");
+    expect(row.evidence).toContain("Advisory data: none obtained — no OSV query was made, because every declared dependency spec was unassessable");
+    expect(row.evidence).not.toContain("queried live");
+    expect(row.evidence).not.toContain("queries failed");
+  });
+
   it("keeps the queried-live claim when some OSV queries answered", async () => {
     const live = liveManifestAdvisorySource(async (_url, init) => {
       if (String(init?.body).includes('"axios"')) return new Response(JSON.stringify({ vulns: [] }), { status: 200 });
@@ -220,6 +232,14 @@ describe("checkManifestOsvAdvisories — no duplicate of a curated row", () => {
     const findings = await run({ jsonwebtoken: "^8.5.0", other: "latest" }, source({ jsonwebtoken: [JWT] }), curated);
     expect(rows(findings)).toEqual([]);
     expect(coverage(findings).evidence).toContain("GHSA-qwph-4952-7xr6 on package.json (jsonwebtoken) is delivered as DEP-CVE-2022-23540");
+    // #1520: a fully assessed run emits no DEP-OSVQ-00, so the curated row itself records the corroboration, once.
+    const fully = checkKnownDependencyCVEs({ jsonwebtoken: "^8.5.0" });
+    const corroborated = await run({ jsonwebtoken: "^8.5.0" }, source({ jsonwebtoken: [JWT] }), fully);
+    expect(corroborated).toEqual([]);
+    expect(fully[0]!.evidence).toContain("OSV also matched GHSA-qwph-4952-7xr6 (aliases: CVE-2022-23540) against the declared jsonwebtoken@^8.5.0 from package.json (OSV data was controlled test source).");
+    expect(fully[0]!.evidence).toContain("is represented by this DEP-CVE-2022-23540 finding, so the duplicate OSV row is not delivered separately.");
+    await run({ jsonwebtoken: "^8.5.0" }, source({ jsonwebtoken: [JWT] }), fully);
+    expect(fully[0]!.evidence.match(/OSV also matched/g)).toHaveLength(1);
     // The same advisory on a manifest the curated row does not cover is still delivered.
     expect(rows(await run({ jsonwebtoken: "^8.5.0" }, source({ jsonwebtoken: [JWT] }), curated, "apps/web/package.json"))).toHaveLength(1);
   });
@@ -315,6 +335,10 @@ describe("manifest-osv-advisories through the production registry and renderer",
         expect(renderFidelityBreaches(doc, html)).toEqual([]);
         const disclosure = doc.findings.find((f: Finding) => f.id === "DEP-OSVQ-00");
         expect(disclosure?.evidence).toContain("is delivered as DEP-CVE-2022-23540");
+        // #1520: the curated row that reached the deliverable says OSV corroborates it.
+        const curatedRow = doc.findings.find((f: Finding) => f.id === "DEP-CVE-2022-23540");
+        expect(curatedRow?.evidence).toContain("OSV also matched GHSA-qwph-4952-7xr6 (aliases: CVE-2022-23540) against the declared jsonwebtoken@^8.5.0 from package.json");
+        expect(html).toContain(esc(curatedRow!.evidence));
         expect(disclosure?.evidence).toContain("package.json#tagged: \"latest\" is not a semver range");
         expect(html).toContain(esc(disclosure!.evidence));
       } finally { context.dispose(); }
