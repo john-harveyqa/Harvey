@@ -62,6 +62,10 @@ interface MechanicalFindingInput {
   references?: Finding["references"];
   // #874 — the npm package a Dependency CVE finding is about, so the reachability pass can rank it.
   dependency?: Finding["dependency"];
+  // GitLab #1504 — the advisory's fixed releases, structured, so no consumer parses them from prose.
+  fixedBoundaries?: Finding["fixedBoundaries"];
+  // GitLab #1449 — the vulnerable functions the advisory record names, for the review queue.
+  vulnerableFunctions?: Finding["vulnerableFunctions"];
 }
 
 // "high" precision-tier findings are ground-truth (verified secret, decoded service-role
@@ -87,5 +91,7 @@ export function mechanicalFinding(input: MechanicalFindingInput): Finding {
     ...(input.owasp ? { owasp: input.owasp } : {}),
     ...(input.references ? { references: input.references } : {}),
     ...(input.dependency ? { dependency: input.dependency } : {}),
+    ...(input.fixedBoundaries?.length ? { fixedBoundaries: input.fixedBoundaries } : {}),
+    ...(input.vulnerableFunctions?.length ? { vulnerableFunctions: input.vulnerableFunctions } : {}),
   };
 }

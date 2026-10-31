@@ -179,6 +179,7 @@ describe("ADVISORY_WAIVERS", () => {
 
   // GitLab #1509: the ten high/critical advisories retired from the curated table, and the three
   // Critical RCEs the scope note named, are each held to the free-tier promise osv-staleness re-checks.
+  // GitLab #1553 adds the five High undici advisories retired once OSV ingested them.
   it("waives every retired high/critical curated advisory and every named scope-note RCE as free-tier", () => {
     const freeTier = ADVISORY_WAIVERS.filter((w) => w.kind === "osv-delivered-free-tier").map((w) => `${w.pkg} ${w.advisory}`).sort();
     expect(freeTier).toEqual([
@@ -186,6 +187,7 @@ describe("ADVISORY_WAIVERS", () => {
       "next GHSA-2464-fhr4-w9xw", "next GHSA-2xp9-vwfh-vxw4", "next GHSA-673q-mjm6-r5xr", "next GHSA-9qr9-h5gf-34mp", "next GHSA-c4j6-fc7j-m34r",
       "next GHSA-f82v-jwr5-mffw", "next GHSA-p293-qw3h-jr36", "next GHSA-p3m5-59mp-jv5r", "next GHSA-vcvr-r3jv-pc5j",
       "next-auth GHSA-7r7x-4c4q-c4qf", "sharp GHSA-54xq-cgqr-rpm3",
+      "undici GHSA-2m5v-pch6-74hx", "undici GHSA-4w7w-5xrc-9h26", "undici GHSA-qq8j-7v2v-3rwp", "undici GHSA-qrxm-fqhp-jwvm", "undici GHSA-xjj6-f33q-929c",
     ]);
     for (const waiver of ADVISORY_WAIVERS.filter((w) => w.kind === "osv-delivered-free-tier")) expect(waiver.reason, waiver.advisory).toContain("plain SEMVER");
   });

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -58,6 +58,8 @@ describe("checkManifestOsvAdvisories — what a declared range allows (#1503 par
     expect(row?.evidence).not.toContain("Installed");
     expect(row?.title).toContain("(declared range, no lockfile) allows GHSA-jr5f-v2jv-69x6");
     expect(row?.title).toContain("advisory fix boundaries: 1.8.2");
+    // GitLab #1504: the boundary is a structured field too, not only title prose.
+    expect(row?.fixedBoundaries).toEqual([{ package: "axios", version: "1.8.2" }]);
     expect(row?.evidence).toContain("Review tier: package.json declares axios@^1.7.2, a range rather than a version");
   });
 
@@ -240,11 +242,31 @@ describe("checkManifestOsvAdvisories — a fixed framework's own transitive spec
     expect(sharp?.precisionTier).toBe("review");
     expect(sharp?.location).toBe("package.json (next > sharp)");
     expect(sharp?.dependency).toBe("sharp");
+    // GitLab #1504: the structured boundaries name the transitive package the row is about.
+    expect(sharp?.fixedBoundaries?.every((boundary) => boundary.package === "sharp")).toBe(true);
+    expect(sharp?.fixedBoundaries?.length).toBeGreaterThan(0);
     expect(sharp?.title).toBe("next@15.5.28 declares sharp@^0.34.3 || ^0.35.5, which allows GHSA-wq5f-xc86-pv6w: " + sharp?.title.split(": ").slice(1).join(": "));
     expect(sharp?.evidence).toContain("its floor next@15.5.28 itself declares sharp@^0.34.3 || ^0.35.5 (https://registry.npmjs.org/next/15.5.28), which allows sharp@0.34.3");
     expect(sharp?.evidence).toContain("The framework version can be outside every next advisory and still admit a vulnerable sharp.");
     // GitLab #1509: a transitive spec is neither resolved nor pinned by this manifest, so it stays review and says why.
     expect(sharp?.evidence).toContain("Review tier: the version is one the framework's own declared range allows");
+  });
+
+  // GitLab #1522: the calibration legacy-app fixture pins flatmap-stream@0.1.1. OSV's MAL-2025-20690
+  // carries no severity and fell to the Medium default beside GitHub's two Critical records for the
+  // same version; none of the three records names another.
+  it("rates the unrated MAL- record for flatmap-stream Critical, saying why, and relates it to the GHSA rows", async () => {
+    const manifests: DeclaredManifest[] = [{ path: "fixtures/legacy-app/package.json", dependencies: { "flatmap-stream": "0.1.1" } }];
+    const findings = rows(await checkManifestOsvAdvisories({ manifests, source: snapshot, curatedFindings: [] }));
+    expect(findings.map((f) => [f.id, f.severity]).sort()).toEqual([
+      ["DEP-OSVQ-GHSA-9x64-5r7x-2q53-flatmap-stream#fixtures/legacy-app/package.json", "Critical"],
+      ["DEP-OSVQ-GHSA-mh6f-8j2x-4483-flatmap-stream#fixtures/legacy-app/package.json", "Critical"],
+      ["DEP-OSVQ-MAL-2025-20690-flatmap-stream#fixtures/legacy-app/package.json", "Critical"],
+    ]);
+    const mal = findings.find((f) => f.id.startsWith("DEP-OSVQ-MAL-2025-20690"))!;
+    expect(mal.evidence).toContain("Rated Critical from Harvey's rating for an OSV malicious-package (MAL-) record, which carries no severity of its own: the record states this published package version is malware");
+    expect(mal.evidence).not.toContain("Harvey's default");
+    expect(mal.impact).toContain("The same flatmap-stream version is also matched by GHSA-9x64-5r7x-2q53 (Critical), GHSA-mh6f-8j2x-4483 (Critical): every one of these rows concerns this one malicious package");
   });
 
   it("draws no sharp row for next@16.4.1, whose own spec is ^0.35.5", async () => {
@@ -311,6 +333,34 @@ describe("manifest-osv-advisories through the production registry and renderer",
         expect(row).toBeDefined();
         expect(buildHtml(doc)).toContain(esc(row!.evidence));
       } finally { second.dispose(); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // GitLab #1542: a NESTED lockfile-less manifest is a dependency root too. The curated producers ran
+  // on the scanned root only, so a nested manifest declaring jsonwebtoken@^8.5.0 drew OSV's Medium
+  // declared-range row and never Harvey's High severity-divergence row (nor a next EOL row).
+  it("runs the curated producers on a nested lockfile-less manifest, and the OSV row folds into that root's curated row", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-manifest-osv-nested-"));
+    try {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "root", private: true }));
+      mkdirSync(join(dir, "apps/legacy"), { recursive: true });
+      writeFileSync(join(dir, "apps/legacy/package.json"), JSON.stringify({ name: "legacy", dependencies: { jsonwebtoken: "^8.5.0", next: "12.3.5" } }));
+      const context = new MechanicalScanContext(dir);
+      try {
+        const input = { scanDir: dir, context, pkg: { name: "root" } as never, osv: runOsvScanner(dir), skipNetworkChecks: true, manifestAdvisories: source({ jsonwebtoken: [JWT], next: [] }) };
+        const early = await runRegisteredDependencyDetectors(input, "early");
+        const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
+        const produced = [...early.findings, ...supply.findings];
+        const curated = produced.find((f) => f.id === "DEP-CVE-2022-23540#apps/legacy/package.json");
+        expect([curated?.location, curated?.severity, curated?.precisionTier]).toEqual(["apps/legacy/package.json (jsonwebtoken)", "High", "review"]);
+        expect(produced.find((f) => f.id === "DEP-NEXT-EOL#apps/legacy/package.json")?.location).toBe("apps/legacy/package.json (next)");
+        expect(produced.map((f) => f.id)).not.toContain("DEP-OSVQ-GHSA-qwph-4952-7xr6-jsonwebtoken#apps/legacy/package.json");
+        expect(produced.find((f) => f.id === "DEP-OSVQ-00")?.evidence).toContain("GHSA-qwph-4952-7xr6 on apps/legacy/package.json (jsonwebtoken) is delivered as DEP-CVE-2022-23540#apps/legacy/package.json");
+        expect(early.records.find((r) => r.detector === "curated-dependency-cves")?.examinedUnitIdentities).toEqual([
+          { producer: "curated-dependency-cves", kind: "declared-dependency", identity: "apps/legacy/package.json#jsonwebtoken" },
+          { producer: "curated-dependency-cves", kind: "declared-dependency", identity: "apps/legacy/package.json#next" },
+        ]);
+      } finally { context.dispose(); }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

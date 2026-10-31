@@ -21,8 +21,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
-import type { DependencyReviewQueueEvidence, Finding } from "../findings.js";
+import { FUNCTION_DATA_SOURCES, type DependencyReviewQueueEvidence, type Finding, type FunctionDataSource } from "../findings.js";
 import { loadScannableSources, type SourceFile } from "./dep-reachability.js";
+import { curatedAdvisoryIds } from "./dependencies.js";
 
 export type Scope = "production" | "build" | "test";
 type ScopeState = "proven-reachable" | "proven-out-of-scope" | "unresolved";
@@ -58,6 +59,19 @@ export interface AdvisoryGroup {
   scopes: Record<Scope, ScopeVerdict>;
   /** The recorded vulnerable-function data the verdicts could use; undefined = none recorded. */
   trigger?: TriggerSpec;
+  /** GitLab #1449: named vulnerable functions with no modelled trigger argument (never proves reachable). */
+  functions?: AdvisoryFunctions;
+}
+
+// GitLab #1449: vulnerable functions named by an advisory, with no trigger-argument model. Enough to
+// tell "imports the package" from "calls the function the advisory names", never enough to prove
+// request input reaches it, so a group with only this data stays unresolved.
+interface AdvisoryFunctions {
+  source: Exclude<FunctionDataSource, "harvey-curated-trigger-specs">;
+  package: string;
+  symbols: string[];
+  /** The advisory URL (curated) or OSV record id (OSV) the symbols were read from. */
+  citation: string;
 }
 
 const SCOPES: Scope[] = ["production", "build", "test"];
@@ -99,6 +113,32 @@ const TRIGGER_SPECS: TriggerSpec[] = [
   { ids: ["CVE-2022-35949", "GHSA-8qr4-xgw6-wmr3"], package: "undici", symbols: ["request"], trigger: "an absolute URL supplied as the pathname", argument: 0, properties: ["pathname", "path"], objectOnly: true, leading: true },
 ];
 
+// GitLab #1449: the vulnerable functions each advisory's OWN text names, transcribed from the OSV record
+// (summary/details, read 2026-10-30) and cited by its URL. Chosen from the production-imported groups the
+// calibration queue contains. Advisories whose text names no app-callable function (lodash
+// GHSA-x5rq-j2xg-h7qm "Date handler", zod GHSA-mrhx-c7xc-m3w5's internal $ZodArray logic) are not listed.
+const ADVISORY_FUNCTIONS: readonly (Omit<AdvisoryFunctions, "source"> & { ids: string[] })[] = [
+  // "vulnerable to ReDoS via the `toNumber`, `trim` and `trimEnd` functions"
+  { ids: ["GHSA-29mw-wpgm-hmr9", "CVE-2020-28500"], package: "lodash", symbols: ["toNumber", "trim", "trimEnd"], citation: "https://osv.dev/vulnerability/GHSA-29mw-wpgm-hmr9" },
+  // "vulnerable to Command Injection via the template function"
+  { ids: ["GHSA-35jh-r3h4-6jhm", "CVE-2021-23337"], package: "lodash", symbols: ["template"], citation: "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm" },
+  // "The vulnerable functions are 'defaultsDeep', 'merge', and 'mergeWith'"
+  { ids: ["GHSA-4xc9-xhrj-v574", "CVE-2018-16487"], package: "lodash", symbols: ["defaultsDeep", "merge", "mergeWith"], citation: "https://osv.dev/vulnerability/GHSA-4xc9-xhrj-v574" },
+  // "vulnerable to prototype pollution in the `_.unset` and `_.omit` functions"
+  { ids: ["GHSA-f23m-r3pf-42rh", "CVE-2026-2950"], package: "lodash", symbols: ["unset", "omit"], citation: "https://osv.dev/vulnerability/GHSA-f23m-r3pf-42rh" },
+  // "The function `defaultsDeep` allows a malicious user to modify the prototype of `Object`"
+  { ids: ["GHSA-jf85-cpcp-j695", "CVE-2019-10744"], package: "lodash", symbols: ["defaultsDeep"], citation: "https://osv.dev/vulnerability/GHSA-jf85-cpcp-j695" },
+  // "The functions `pick`, `set`, `setWith`, `update`, `updateWith`, and `zipObjectDeep`"
+  { ids: ["GHSA-p6mc-m468-83gw", "CVE-2020-8203"], package: "lodash", symbols: ["pick", "set", "setWith", "update", "updateWith", "zipObjectDeep"], citation: "https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw" },
+  // "Code Injection via `_.template` imports key names"
+  { ids: ["GHSA-r5fr-rjxr-66jc", "CVE-2026-4800"], package: "lodash", symbols: ["template"], citation: "https://osv.dev/vulnerability/GHSA-r5fr-rjxr-66jc" },
+  // "Prototype Pollution Vulnerability in `_.unset` and `_.omit` functions"
+  { ids: ["GHSA-xxjr-mmjv-4gpg", "CVE-2025-13465"], package: "lodash", symbols: ["unset", "omit"], citation: "https://osv.dev/vulnerability/GHSA-xxjr-mmjv-4gpg" },
+  // "passing a poorly implemented key retrieval function (referring to the `secretOrPublicKey` argument
+  // ... jwt.verify(token, secretOrPublicKey, ...))"
+  { ids: ["GHSA-hjrf-2m68-5959", "CVE-2022-23541"], package: "jsonwebtoken", symbols: ["verify"], citation: "https://osv.dev/vulnerability/GHSA-hjrf-2m68-5959" },
+];
+
 const REQUEST_OBJECT = new Set(["req", "request"]);
 const REQUEST_FIELDS = new Set(["query", "body", "params", "headers", "cookies", "url", "nextUrl", "json", "formData", "text"]);
 const FORM_READERS = new Set(["searchParams", "formData"]);
@@ -109,7 +149,10 @@ function advisoryIds(f: Finding): string[] {
   // "OSV query matched" is the declared-range row for a lockfile-less manifest (GitLab #1503).
   const osv = /OSV(?:-Scanner| query) matched (\S+?)(?: \(aliases: ([^)]+)\))? against /.exec(f.evidence);
   if (osv) return [osv[1]!, ...(osv[2]?.split(/,\s*/) ?? [])];
-  return [f.id.replace(/^DEP-/, "")];
+  // A curated row is known by every id curatedAdvisoryIds records (its CVE and the GHSA OSV keys it
+  // under), so it shares a group with the OSV rows of the same advisory; a nested root's row carries
+  // `#<manifest>` after its advisory, which curatedAdvisoryIds strips (GitLab #1542).
+  return [...curatedAdvisoryIds(f.id)];
 }
 
 export function instanceVersion(f: Finding): string {
@@ -138,10 +181,12 @@ function advisoryDatabase(f: Finding): string {
   return `Harvey curated advisory table (src/scan/dependencies.ts)${per ? `, source ${per}` : ""}`;
 }
 
+// GitLab #1504: read from the finding's structured field, never from its prose. Parsing every
+// `>= x.y.z` out of the free-text fix put another package's version into this package's boundaries
+// whenever a workaround named one (CVE-2026-96889's naming `sharp`); only the advisory's own package
+// is kept, because the queue line is about the dependency the row is for.
 function fixedBoundaries(f: Finding): string[] {
-  const osv = /fix boundaries: ([^)]+)\)/.exec(f.title)?.[1] ?? /fixed-event boundaries at (.+?)\. /.exec(f.evidence)?.[1];
-  if (osv) return osv.split(" / ").map((v) => v.trim());
-  return [...f.fix.matchAll(/>=\s*v?(\d+\.\d+\.\d+)/g)].map((m) => m[1]!);
+  return (f.fixedBoundaries ?? []).filter((boundary) => boundary.package === f.dependency).map((boundary) => boundary.version);
 }
 
 function fixCompatibility(version: string, boundaries: string[]): string {
@@ -230,10 +275,15 @@ function packageBindings(sf: ts.SourceFile, pkg: string): { namespaces: Set<stri
   const namespaces = new Set<string>();
   const named = new Map<string, string>();
   const isPkg = (spec: string) => spec === pkg || spec.startsWith(`${pkg}/`);
+  // GitLab #1449: a per-method entry point (`lodash/merge`) default-exports that one function, so its
+  // binding IS the named symbol, not a namespace.
+  const subpathSymbol = (spec: string): string | undefined => spec.startsWith(`${pkg}/`) && !spec.slice(pkg.length + 1).includes("/") ? spec.slice(pkg.length + 1) : undefined;
   const visit = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && isPkg(node.moduleSpecifier.text) && node.importClause) {
       const clause = node.importClause;
-      if (clause.name) namespaces.add(clause.name.text);
+      const own = subpathSymbol(node.moduleSpecifier.text);
+      if (clause.name && own) named.set(clause.name.text, own);
+      else if (clause.name) namespaces.add(clause.name.text);
       if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) namespaces.add(clause.namedBindings.name.text);
       if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
         for (const el of clause.namedBindings.elements) named.set(el.name.text, (el.propertyName ?? el.name).text);
@@ -242,7 +292,9 @@ function packageBindings(sf: ts.SourceFile, pkg: string): { namespaces: Set<stri
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
       && ts.isIdentifier(node.initializer.expression) && node.initializer.expression.text === "require"
       && node.initializer.arguments[0] && ts.isStringLiteral(node.initializer.arguments[0]) && isPkg(node.initializer.arguments[0].text)) {
-      if (ts.isIdentifier(node.name)) namespaces.add(node.name.text);
+      const own = subpathSymbol(node.initializer.arguments[0].text);
+      if (ts.isIdentifier(node.name) && own) named.set(node.name.text, own);
+      else if (ts.isIdentifier(node.name)) namespaces.add(node.name.text);
       else if (ts.isObjectBindingPattern(node.name)) {
         for (const el of node.name.elements) if (ts.isIdentifier(el.name)) named.set(el.name.text, el.propertyName?.getText(sf) ?? el.name.text);
       }
@@ -382,12 +434,31 @@ function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
   return sites;
 }
 
+// GitLab #1449: every first-party call of a named vulnerable function, whatever its arguments.
+function namedCalls(file: SourceFile, functions: AdvisoryFunctions): { file: string; line: number; call: string }[] {
+  const sf = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, true);
+  const { namespaces, named } = packageBindings(sf, functions.package);
+  const sites: { file: string; line: number; call: string }[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if ((ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && namespaces.has(callee.expression.text) && functions.symbols.includes(callee.name.text))
+        || (ts.isIdentifier(callee) && functions.symbols.includes(named.get(callee.text) ?? ""))) {
+        sites.push({ file: file.path, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120) });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return sites;
+}
+
 function importsPackage(text: string, pkg: string): boolean {
   const spec = `${pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:/[^"'\`]*)?`;
   return new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)["'\`]${spec}["'\`]`).test(text);
 }
 
-function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: SourceFile[], advisory: string): ScopeVerdict {
+function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: SourceFile[], advisory: string, functions?: AdvisoryFunctions): ScopeVerdict {
   const importing = sources.filter((f) => sourceScope(f.path) === scope && packages.some((p) => importsPackage(f.text, p)));
   const importers = importing.map((f) => f.path);
   const named = packages.join(", ");
@@ -401,6 +472,23 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
       reason: `No first-party ${scope} file imports ${named}; it is present transitively.${devNote} Transitive presence is not exploitation.`,
       missingEvidence: `which installed package depends on ${named} in the ${scope} path, and whether that dependent invokes the code ${advisory} affects`,
       test: `Run \`pnpm why ${packages[0]}\` (or \`npm ls ${packages[0]}\`) to name the dependent, then add a ${scope === "production" ? "request-level test that drives the dependent's entry point your code calls" : `${scope} run that exercises the dependent`} with the advisory's trigger input, and re-run it after upgrading to the fixed boundary.`,
+    };
+  }
+  if (!symbolsFor && functions) {
+    const named = `${functions.package}.${functions.symbols.join("/")}`;
+    const cited = functions.source === "osv-ecosystem-specific" ? `OSV record ${functions.citation}` : functions.citation;
+    const calls = importing.flatMap((f) => namedCalls(f, functions));
+    return {
+      state: "unresolved", importers,
+      reason: calls.length > 0
+        ? `${calls.length} call(s) to ${named}, the function(s) ${advisory} names (${cited}): ${calls.slice(0, 3).map((c) => `${c.file}:${c.line} \`${c.call}\``).join(", ")}. Harvey records no trigger-argument model for this advisory, so whether request-derived input reaches the vulnerable argument is not traced.`
+        : `${importers.length} ${scope} file(s) import ${functions.package} but none calls ${named}, the function(s) ${advisory} names (${cited}); re-exports or dynamic use are not excluded.`,
+      missingEvidence: calls.length > 0
+        ? `whether untrusted input reaches the argument of ${named} that ${advisory} exploits, at ${calls.slice(0, 3).map((c) => `${c.file}:${c.line}`).join(", ")}`
+        : `whether ${importers.slice(0, 3).join(", ")} reach ${named} through a re-export, a wrapper or dynamic property access`,
+      test: calls.length > 0
+        ? `Add a test that drives ${calls[0]!.file} with the advisory's trigger input for ${named} and asserts the safe behaviour; re-run it on the fixed boundary.`
+        : `Search the bundle for ${named} (or add a test that stubs ${functions.package} and asserts it is never called from ${importers[0]}); re-run on the fixed boundary.`,
     };
   }
   if (!symbolsFor) {
@@ -452,6 +540,20 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
 
 // --- assembly ------------------------------------------------------------------------------------
 
+// GitLab #1449: a group's named-function data, curated advisory text first, then whatever the OSV
+// record itself carried on the group's rows (Finding.vulnerableFunctions) for one of its packages.
+function advisoryFunctions(advisories: string[], packages: string[], members: readonly Finding[]): AdvisoryFunctions | undefined {
+  const curated = ADVISORY_FUNCTIONS.find((entry) => entry.ids.some((id) => advisories.includes(id)) && packages.includes(entry.package));
+  if (curated) return { source: "harvey-curated-advisory-functions", package: curated.package, symbols: curated.symbols, citation: curated.citation };
+  for (const member of members) {
+    const recorded = (member.vulnerableFunctions ?? []).filter((entry) => advisories.includes(entry.advisory));
+    if (member.dependency && recorded.length) {
+      return { source: "osv-ecosystem-specific", package: member.dependency, symbols: [...new Set(recorded.flatMap((entry) => entry.module === member.dependency ? entry.symbols : entry.symbols.map((symbol) => `${entry.module}.${symbol}`)))], citation: recorded[0]!.advisory };
+    }
+  }
+  return undefined;
+}
+
 export function buildDependencyReviewQueue(findings: readonly Finding[], sources: SourceFile[], readLockfile: (path: string) => string | undefined): AdvisoryGroup[] {
   const rows = findings.filter((f) => f.category === "Dependency CVE" && f.taxonomy === "Known-vulnerable dependency" && f.dependency);
   const devCache = new Map<string, Set<string> | undefined>();
@@ -498,24 +600,30 @@ export function buildDependencyReviewQueue(findings: readonly Finding[], sources
     const key = advisories.find((id) => id.startsWith("GHSA-")) ?? advisories[0]!;
     const packages = [...new Set(instances.map((i) => i.package))];
     const symbolsFor = TRIGGER_SPECS.find((s) => s.ids.some((id) => advisories.includes(id)) && packages.includes(s.package));
-    const scopes = Object.fromEntries(SCOPES.map((scope) => [scope, traceScope(scope, packages, instances, symbolsFor, sources, key)])) as Record<Scope, ScopeVerdict>;
-    return { key, advisories, instances, scopes, ...(symbolsFor ? { trigger: symbolsFor } : {}) };
+    const functions = symbolsFor ? undefined : advisoryFunctions(advisories, packages, members);
+    const scopes = Object.fromEntries(SCOPES.map((scope) => [scope, traceScope(scope, packages, instances, symbolsFor, sources, key, functions)])) as Record<Scope, ScopeVerdict>;
+    return { key, advisories, instances, scopes, ...(symbolsFor ? { trigger: symbolsFor } : {}), ...(functions ? { functions } : {}) };
   }).sort((a, b) => a.key.localeCompare(b.key));
 }
 
 const STATE_ORDER: Record<ScopeState, number> = { "proven-reachable": 0, unresolved: 1, "proven-out-of-scope": 2 };
 
 /** refs #1412: the queue as structured data, carried on DEP-REVIEW-00 into findings JSON and SARIF. */
+const functionSource = (g: AdvisoryGroup): FunctionDataSource | undefined => g.trigger ? "harvey-curated-trigger-specs" : g.functions?.source;
+
 function reviewQueueExport(groups: readonly AdvisoryGroup[]): DependencyReviewQueueEvidence {
+  const bySource = Object.fromEntries(FUNCTION_DATA_SOURCES.map((source) => [source, groups.filter((g) => functionSource(g) === source).length])) as Record<FunctionDataSource, number>;
   return {
     schemaVersion: 1,
-    functionDataCoverage: { advisoryGroupsWithFunctionData: groups.filter((g) => g.trigger).length, advisoryGroups: groups.length, source: "harvey-curated-trigger-specs" },
+    functionDataCoverage: { advisoryGroupsWithFunctionData: groups.filter((g) => functionSource(g)).length, advisoryGroups: groups.length, bySource },
     groups: groups.map((g) => ({
       id: g.key,
       aliases: g.advisories,
       packages: [...new Set(g.instances.map((i) => i.package))],
       instances: g.instances.map((i) => ({ findingId: i.findingId, package: i.package, version: i.version, source: i.source, devOnly: i.devOnly })),
-      functionData: g.trigger ? { source: "harvey-curated-trigger-specs" as const, symbols: g.trigger.symbols.map((symbol) => `${g.trigger!.package}.${symbol}`), trigger: g.trigger.trigger } : { source: "none" as const },
+      functionData: g.trigger ? { source: "harvey-curated-trigger-specs" as const, symbols: g.trigger.symbols.map((symbol) => `${g.trigger!.package}.${symbol}`), trigger: g.trigger.trigger }
+        : g.functions ? { source: g.functions.source, symbols: g.functions.symbols.map((symbol) => `${g.functions!.package}.${symbol}`), citation: g.functions.citation }
+        : { source: "none" as const },
       scopes: Object.fromEntries(SCOPES.map((scope) => {
         const v = g.scopes[scope];
         return [scope, { state: v.state, reason: v.reason, importers: v.importers, ...(v.missingEvidence ? { missingEvidence: v.missingEvidence } : {}), ...(v.test ? { test: v.test } : {}) }];
@@ -559,7 +667,7 @@ export function dependencyReviewQueueFinding(findings: readonly Finding[], scanD
     taxonomy: "Known-vulnerable dependency — reachability review coverage",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${instances} advisory/package instance(s) in ${groups.length} advisory group(s), every instance kept. ${tally}. Vulnerable-function data recorded for ${coverage.advisoryGroupsWithFunctionData} of ${coverage.advisoryGroups} advisory group(s) (Harvey's curated trigger specs); only those groups can be proven reachable, every other group stays unresolved or out of scope by construction. ${queued.map(line).join(" | ")}${outText}`,
+    evidence: `${instances} advisory/package instance(s) in ${groups.length} advisory group(s), every instance kept. ${tally}. Vulnerable-function data recorded for ${coverage.advisoryGroupsWithFunctionData} of ${coverage.advisoryGroups} advisory group(s) (Harvey's curated trigger specs: ${coverage.bySource["harvey-curated-trigger-specs"]}; functions named by the advisory's own text: ${coverage.bySource["harvey-curated-advisory-functions"]}; OSV record function data: ${coverage.bySource["osv-ecosystem-specific"]}); only the trigger-spec groups can be proven reachable, a named function narrows an import to its call sites, and every other group stays unresolved or out of scope by construction. ${queued.map(line).join(" | ")}${outText}`,
     dependencyReviewQueue: queue,
     impact: "Unresolved rows are not cleared and not confirmed: a version match plus transitive presence is not exploitation, and an import is not a call. Proven-reachable requires a recorded vulnerable entry point called with request-derived input in the advisory's trigger argument and without its mitigating option; proven-out-of-scope (production only) requires the lockfile to record every instance as dev-only.",
     fix: "Work the queue in order: for each unresolved group, gather the named missing evidence and add the named test, then upgrade to the fixed boundary and re-run it.",

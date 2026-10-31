@@ -19,6 +19,7 @@ import {
   type ResolvedTree,
 } from "./dependencies.js";
 import type { Finding } from "../findings.js";
+import { ADVISORY_WAIVERS } from "./advisory-waivers.js";
 import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource, RegistryIntegrityAbort, type RegistryIntegrityInput, type RegistryIntegritySource } from "./registry-integrity.js";
 import { notApplicableSection } from "../../report-template/sections.mjs";
 
@@ -46,6 +47,10 @@ const RETIRED_FREE_TIER = [
   "GHSA-6fc8-4gx4-v693", "GHSA-54xq-cgqr-rpm3",
 ];
 
+// GitLab #1553: the five undici advisories GitLab #1503 curated as osv-missing, retired once OSV
+// ingested them (2026-10-23/27).
+const OSV_INGESTED = ["GHSA-2m5v-pch6-74hx", "GHSA-4w7w-5xrc-9h26", "GHSA-qq8j-7v2v-3rwp", "GHSA-qrxm-fqhp-jwvm", "GHSA-xjj6-f33q-929c"];
+
 // The staleness check (src/cli/osv-staleness.ts, #247) verifies CURATED_CLAIMS against OSV over the
 // network, so it can't run in verify. These offline tests guard the list it reads: an advisory
 // whose claim silently vanishes would never be re-verified again.
@@ -58,30 +63,25 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
     }
   });
 
-  // GitLab #1509 acceptance 2: the free-tier entries are gone, and the two kept for other recorded
-  // reasons — jsonwebtoken's #255 severity divergence and the osv-missing undici advisories — stay.
-  it("keeps only the entries with a live reason, and none of the 17 retired free-tier advisories", async () => {
-    expect(CURATED_CLAIMS.filter((claim) => RETIRED_FREE_TIER.includes(claim.advisory))).toEqual([]);
-    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing"]));
+  // GitLab #1509 acceptance 2: the free-tier entries are gone. GitLab #1553 then retired the five
+  // osv-missing undici advisories once OSV carried them, so the one entry left is jsonwebtoken's #255
+  // severity divergence.
+  it("keeps only the entries with a live reason: none of the retired free-tier or OSV-ingested advisories", async () => {
+    expect(CURATED_CLAIMS.filter((claim) => RETIRED_FREE_TIER.includes(claim.advisory) || OSV_INGESTED.includes(claim.advisory))).toEqual([]);
+    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence"]));
     expect(CURATED_CLAIMS.some((claim) => claim.advisory === "GHSA-qwph-4952-7xr6")).toBe(true);
-    expect(new Set(CURATED_CLAIMS.filter((claim) => claim.kept === "osv-missing").map((claim) => claim.advisory)).size).toBe(5);
   });
 
-  // #271: a multi-range entry asserts a fix per line. Restating only one would leave the other
-  // boundary hardcoded but never re-verified against OSV — the gap that let #212 ship.
-  it("restates every range of a multi-range advisory, so no boundary goes unverified", async () => {
-    const fixesFor = (advisory: string, pkg: string) => CURATED_CLAIMS.filter((c) => c.advisory === advisory && c.pkg === pkg).map((c) => c.fixed);
-    expect(fixesFor("GHSA-2m5v-pch6-74hx", "undici")).toEqual(expect.arrayContaining(["6.29.1", "7.30.1", "8.12.2"]));
-    expect(fixesFor("GHSA-xjj6-f33q-929c", "undici")).toEqual(expect.arrayContaining(["6.29.1", "7.30.1", "8.12.2"]));
+  // GitLab #1553: each retired advisory keeps the free-report promise it had while curated.
+  it("moves every OSV-ingested advisory's free-report promise to a free-tier waiver", async () => {
+    expect(ADVISORY_WAIVERS.filter((waiver) => OSV_INGESTED.includes(waiver.advisory)).map((waiver) => `${waiver.pkg} ${waiver.advisory} ${waiver.kind}`).sort())
+      .toEqual(OSV_INGESTED.map((advisory) => `undici ${advisory} osv-delivered-free-tier`).sort());
   });
 
   // GitLab #1506: a claim restates EVERY bound the scanner branches on, so osv-staleness can compare
   // each one. Each expectation is the primary record's own bound.
   it.each([
     ["GHSA-qwph-4952-7xr6", "jsonwebtoken", "9.0.0", { introduced: "0" }],
-    ["GHSA-2m5v-pch6-74hx", "undici", "6.29.1", { introduced: "4.0.0" }],
-    ["GHSA-qrxm-fqhp-jwvm", "undici", "6.29.1", { introduced: "4.2.1" }],
-    ["GHSA-xjj6-f33q-929c", "undici", "7.30.1", { introduced: "7.18.0" }],
   ])("restates %s (%s, fixed %s) with its full range", async (advisory, pkg, fixed, bounds) => {
     const claim = CURATED_CLAIMS.find((c) => c.advisory === advisory && c.pkg === pkg && c.fixed === fixed);
     expect(claim, `${advisory}@${fixed}`).toBeDefined();
@@ -105,8 +105,6 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
 describe("curatedAdvisoryIds", () => {
   it("maps a curated finding to its CVE and the GHSA record OSV keys it under", async () => {
     expect([...curatedAdvisoryIds("DEP-CVE-2022-23540")].sort()).toEqual(["CVE-2022-23540", "GHSA-qwph-4952-7xr6"]);
-    // A repository-advisory source resolves to its GHSA too (the 2026-10-15 undici entries).
-    expect([...curatedAdvisoryIds("DEP-CVE-2026-109383")].sort()).toEqual(["CVE-2026-109383", "GHSA-2m5v-pch6-74hx"]);
   });
 
   it("folds a GHSA-only OSV occurrence into the curated row it duplicates", async () => {
@@ -170,13 +168,14 @@ describe("resolvedTree (#1471)", () => {
 // The prerelease comparator (#271) is only reachable through the curated ranges. Since GitLab #1509
 // retired next-auth's 5.0.0-beta range, no curated bound is a prerelease, but an INSTALLED version
 // can be one, and semver §11 still decides whether it sits below its release's range boundary.
+// GitLab #1553 retired the undici range this used; jsonwebtoken's (< 9.0.0) is the one left.
 describe("prerelease version ordering", () => {
-  const vulnerable = (v: string) => checkKnownDependencyCVEs({ undici: v }).some((f) => f.id === "DEP-CVE-2026-109855");
+  const vulnerable = (v: string) => checkKnownDependencyCVEs({ jsonwebtoken: v }).some((f) => f.id === "DEP-CVE-2022-23540");
 
-  it("ranks a prerelease below its own release, keeping 8.11.2-rc.1 inside a range that ends before 8.11.2", async () => {
-    expect(vulnerable("8.11.2-rc.1"), "8.11.2-rc.1 < 8.11.2").toBe(true);
-    expect(vulnerable("8.11.2")).toBe(false);
-    expect(vulnerable("8.11.0-rc.1"), "8.11.0-rc.1 < 8.11.0, below the range").toBe(false);
+  it("ranks a prerelease below its own release, keeping 9.0.0-rc.1 inside a range that ends before 9.0.0", async () => {
+    expect(vulnerable("9.0.0-rc.1"), "9.0.0-rc.1 < 9.0.0").toBe(true);
+    expect(vulnerable("9.0.0")).toBe(false);
+    expect(vulnerable("9.0.1-rc.1"), "9.0.1-rc.1 > 9.0.0, above the range").toBe(false);
   });
 });
 
@@ -190,7 +189,8 @@ describe("checkKnownDependencyCVEs", () => {
   });
 
   // GitLab #1509: each of these vulnerable pins drew a curated free-tier row before the ruling; OSV
-  // is now their record, so the curated table is silent on them (undici keeps its osv-missing rows).
+  // is now their record, so the curated table is silent on them. GitLab #1553 retired undici's
+  // osv-missing rows the same way once OSV ingested them.
   it.each([
     ["minimist", "1.2.5", []],
     ["next-auth", "4.19.0", []],
@@ -199,7 +199,7 @@ describe("checkKnownDependencyCVEs", () => {
     ["cookie", "0.5.0", []],
     ["ws", "7.4.5", []],
     ["sharp", "0.31.3", []],
-    ["undici", "5.7.0", ["DEP-CVE-2026-109383", "DEP-CVE-2026-87018"]],
+    ["undici", "5.7.0", []],
   ])("no longer curates the retired %s@%s advisory", async (name, version, expected) => {
     expect(checkKnownDependencyCVEs({ [name]: version }).map((f) => f.id).sort()).toEqual(expected);
   });
@@ -216,26 +216,29 @@ describe("checkKnownDependencyCVEs", () => {
   it("flags the vulnerable jsonwebtoken at high and clears the patched 9.0.2", async () => {
     expect(checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" }).map((f) => [f.id, f.precisionTier])).toEqual([["DEP-CVE-2022-23540", "high"]]);
     expect(checkKnownDependencyCVEs({ jsonwebtoken: "9.0.2" })).toEqual([]);
+    // GitLab #1504: the curated range's fix travels as a structured boundary for the review queue.
+    expect(checkKnownDependencyCVEs({ jsonwebtoken: "8.5.1" })[0]?.fixedBoundaries).toEqual([{ package: "jsonwebtoken", version: "9.0.0" }]);
   });
 
-  // GitLab #1503: the five High undici advisories osv-staleness discovered on the vendor repository
-  // while OSV had no record of them. Each boundary is the advisory's own range; removing an entry or
-  // shifting a bound by one release fails its row.
-  it.each([
-    ["DEP-CVE-2026-109383", ["4.0.0", "6.29.0", "7.0.0", "7.30.0", "8.0.0", "8.12.1"], ["3.3.6", "6.29.1", "7.30.1", "8.12.2"]],
-    ["DEP-CVE-2026-109829", ["7.0.0", "7.30.0", "8.12.1"], ["6.29.0", "7.30.1", "8.12.2"]],
-    ["DEP-CVE-2026-109855", ["8.11.0", "8.11.1"], ["8.10.9", "8.11.2", "8.12.0"]],
-    ["DEP-CVE-2026-87018", ["4.2.1", "6.29.0", "7.30.0", "8.12.1"], ["4.2.0", "6.29.1", "7.30.1", "8.12.2"]],
-    ["DEP-CVE-2026-109869", ["6.23.0", "6.29.0", "7.18.0", "7.30.0", "8.0.0", "8.12.1"], ["6.22.0", "6.29.1", "7.17.9", "7.30.1", "8.12.2"]],
-  ])("%s fires inside every vendor range and clears at each fix", async (id, inRange, outOfRange) => {
-    for (const version of inRange) {
-      const finding = checkKnownDependencyCVEs({ undici: version }).find((f) => f.id === id);
-      expect(finding, `undici@${version}`).toBeDefined();
-      expect(finding?.severity).toBe("High");
-      expect(finding?.precisionTier).toBe("high");
-      expect(finding?.evidence).toMatch(/per https:\/\/github\.com\/nodejs\/undici\/security\/advisories\/GHSA-/);
+  // GitLab #1553: the five undici advisories GitLab #1503 curated as osv-missing are OSV's now. The
+  // curated check draws none of them, and the OSV row for GHSA-xjj6-f33q-929c, built from the record
+  // api.osv.dev returned on 2026-10-30 (MEASURED: three SEMVER ranges, database_specific HIGH), reaches
+  // the tier, severity and fix boundaries the curated entry asserted (High, high, 6.29.1/7.30.1/8.12.2).
+  it("delivers the retired undici advisories from OSV, not the curated table", async () => {
+    for (const version of ["5.7.0", "6.25.0", "7.20.0", "8.11.1"]) expect(checkKnownDependencyCVEs({ undici: version }), `undici@${version}`).toEqual([]);
+    const xjj6: OsvVulnerability = {
+      id: "GHSA-xjj6-f33q-929c", aliases: ["CVE-2026-109869"], summary: "undici vulnerable to Denial of Service via unhandled error on excessive content-encodings",
+      database_specific: { severity: "HIGH" },
+      affected: [["6.23.0", "6.29.1"], ["7.18.0", "7.30.1"], ["8.0.0", "8.12.2"]].map(([introduced, fixed]) => ({ package: { name: "undici", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced }, { fixed }] }] })),
+    };
+    for (const [version, fixed] of [["6.25.0", "6.29.1"], ["7.20.0", "7.30.1"], ["8.5.0", "8.12.2"]] as const) {
+      const report: OsvScanResult = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "undici", version, ecosystem: "npm" }, vulnerabilities: [xjj6] }] }] };
+      const [row, ...rest] = await parseOsvFindings(report, registryLockfile(report), FIXTURE_REGISTRY);
+      expect(rest).toEqual([]);
+      expect([row?.id, row?.severity, row?.precisionTier]).toEqual([`DEP-OSV-GHSA-xjj6-f33q-929c-undici@${version}`, "High", "high"]);
+      expect(row?.title).toContain("(advisory fix boundaries: 6.29.1 / 7.30.1 / 8.12.2)");
+      expect(row?.fix).toContain(`Upgrade undici from ${version} to ${fixed}`);
     }
-    for (const version of outOfRange) expect(checkKnownDependencyCVEs({ undici: version }).map((f) => f.id), `undici@${version}`).not.toContain(id);
   });
 
   // #212: an unverifiable CVE id in a client report is credibility-fatal, so every curated entry
@@ -245,12 +248,6 @@ describe("checkKnownDependencyCVEs", () => {
     expect(finding?.evidence).toContain("https://osv.dev/vulnerability/GHSA-qwph-4952-7xr6");
   });
 
-  // The evidence must cite the range that actually matched, not the entry's first one — a 7.x
-  // finding citing ">= 4.0.0 < 6.29.1" would be self-contradicting to the client reading the report.
-  it("cites the specific matched range in the evidence for a multi-range entry", async () => {
-    const finding = checkKnownDependencyCVEs({ undici: "7.20.0" }).find((f) => f.id === "DEP-CVE-2026-109383");
-    expect(finding?.evidence).toContain("(>= 7.0.0 < 7.30.1)");
-  });
 });
 
 // #1471 — the number a curated row asserts, and where it came from. Until this landed the caller
@@ -343,11 +340,6 @@ describe("jsonwebtoken CVE-2022-23540 severity disclosure (#255)", () => {
     expect(finding?.severity).toBe("High");
     expect(finding?.evidence).toContain("Harvey rates this High; OSV rates Medium because");
   });
-
-  it("does not append a divergence disclosure to a non-diverging entry (undici, osv-missing)", async () => {
-    const finding = checkKnownDependencyCVEs({ undici: "5.7.0" }).find((f) => f.id === "DEP-CVE-2026-109383");
-    expect(finding?.evidence).not.toContain("Harvey rates this");
-  });
 });
 
 // GitLab #1509 (operator ruling 2026-10-22, option 2): an OSV row is high only when the version is
@@ -400,6 +392,24 @@ describe("OSV tier rule: lockfile-resolved or exact pin, and a plain SEMVER rang
     const vuln = semver("acme", "GHSA-limt-0000-0000", [["0", "2.0.0"]]);
     vuln.affected![0]!.ranges![0]!.events!.push({ limit: "3.0.0" });
     expect((await one(record("acme", "1.0.0", vuln))).precisionTier).toBe("review");
+  });
+
+  // GitLab #1522: the osv-scanner path, with the three flatmap-stream@0.1.1 records as api.osv.dev
+  // returned them on 2026-10-30 (MEASURED: MAL-2025-20690 has no severity, no aliases, no related).
+  it("rates an unrated MAL- record Critical with its stated basis, and relates it to the same version's GHSA rows", async () => {
+    const malicious: OsvVulnerability[] = [
+      { id: "MAL-2025-20690", summary: "Malicious code in flatmap-stream (npm)", affected: [{ package: { name: "flatmap-stream", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }] }] }] },
+      { id: "GHSA-mh6f-8j2x-4483", summary: "Critical severity vulnerability that affects event-stream and flatmap-stream", database_specific: { severity: "CRITICAL" }, affected: [{ package: { name: "flatmap-stream", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }] }] }] },
+    ];
+    const report: OsvScanResult = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "flatmap-stream", version: "0.1.1", ecosystem: "npm" }, vulnerabilities: malicious }] }] };
+    const findings = await parseOsvFindings(report, registryLockfile(report), FIXTURE_REGISTRY);
+    expect(findings.map((f) => [f.id, f.severity])).toEqual([["DEP-OSV-MAL-2025-20690-flatmap-stream@0.1.1", "Critical"], ["DEP-OSV-GHSA-mh6f-8j2x-4483-flatmap-stream@0.1.1", "Critical"]]);
+    expect(findings[0]!.evidence).toContain("Rated Critical from Harvey's rating for an OSV malicious-package (MAL-) record, which carries no severity of its own: the record states this published package version is malware");
+    expect(findings[0]!.impact).toContain("The same flatmap-stream version is also matched by GHSA-mh6f-8j2x-4483 (Critical)");
+    // An unrated record that is not a malicious-package record keeps the disclosed default.
+    const unrated: OsvScanResult = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "acme", version: "1.0.0", ecosystem: "npm" }, vulnerabilities: [{ id: "GHSA-none-0000-0000", summary: "unrated", affected: [{ package: { name: "acme", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "2.0.0" }] }] }] }] }] }] };
+    const [plain] = await parseOsvFindings(unrated, registryLockfile(unrated), FIXTURE_REGISTRY);
+    expect([plain?.severity, plain?.evidence.includes("Harvey's default")]).toEqual(["Medium", true]);
   });
 
   it("keeps a match made only by an explicit version list at review", async () => {

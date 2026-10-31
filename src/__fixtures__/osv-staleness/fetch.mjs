@@ -9,6 +9,11 @@
 // as a MODERATE one, and an empty vendor list.
 import { CURATED_CLAIMS } from "../../scan/dependencies.ts";
 import { ADVISORY_WAIVERS, FREE_TIER_PROMISES } from "../../scan/advisory-waivers.ts";
+import { syntheticPendingClaims } from "./claims.ts";
+
+// GitLab #1553: the CLI reads this same array, so a synthetic osv-missing claim appended here is one
+// the CLI verifies (see claims.ts).
+CURATED_CLAIMS.push(...syntheticPendingClaims(CURATED_CLAIMS));
 
 const scenario = process.env.HARVEY_OSV_STALENESS_SCENARIO ?? "valid";
 const focus = CURATED_CLAIMS.find((claim) => claim.kept !== "osv-missing");

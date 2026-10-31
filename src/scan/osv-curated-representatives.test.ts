@@ -122,12 +122,19 @@ describe("OSV occurrences require emitted exact curated representatives (#2033)"
     expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
   });
 
-  it("retains both nested advisory occurrences when there is no root manifest", async () => {
+  // GitLab #1542: a nested root is a dependency root of its own. Before, the curated producer was
+  // disabled without a root manifest and read only the root's tree otherwise, so a nested jsonwebtoken
+  // drew OSV's Medium row instead of Harvey's disclosed High re-rating.
+  it("runs the curated check on a nested root with no root manifest, at that root, representing its OSV occurrence", async () => {
     write(dir, "service/package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
     pnpm("service/pnpm-lock.yaml", "8.5.1", [pkg("jsonwebtoken", "8.5.1", [qwph, other])]);
     const result = await scan();
-    expect(result.early.findingsByDetector["curated-dependency-cves"]).toEqual([]);
-    expectDelivered(result, osvId("8.5.1", "service/pnpm-lock.yaml"));
+    const curated = result.early.findingsByDetector["curated-dependency-cves"] ?? [];
+    expect(curated.map((finding) => [finding.id, finding.location, finding.severity])).toEqual([["DEP-CVE-2022-23540#service/package.json", "service/package.json (jsonwebtoken)", "High"]]);
+    expect(curated[0]!.evidence).toContain("resolved from service/pnpm-lock.yaml");
+    expect(curated[0]!.evidence).toContain("duplicate OSV row is not delivered separately");
+    expectDelivered(result, "DEP-CVE-2022-23540#service/package.json");
+    expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1", "service/pnpm-lock.yaml"))).toBe(false);
     expectDelivered(result, osvId("8.5.1", "service/pnpm-lock.yaml", other.id));
   });
 
@@ -148,13 +155,32 @@ describe("OSV occurrences require emitted exact curated representatives (#2033)"
     expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
   });
 
-  it("preserves the same version and advisory in another selected dependency root", async () => {
+  // GitLab #1542: each root gets its own curated row, and each row represents only its own root's OSV
+  // occurrence (dedup holds per root, never across roots).
+  it("gives the same version and advisory in another selected dependency root its own curated row", async () => {
     write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
     write(dir, "nested/package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
     for (const input of ["package-lock.json", "nested/package-lock.json"]) npm(input, { "node_modules/jsonwebtoken": { version: "8.5.1" } }, [pkg("jsonwebtoken", "8.5.1")]);
     const result = await scan();
-    expectDelivered(result, osvId("8.5.1", "nested/package-lock.json"));
+    expect(result.early.findingsByDetector["curated-dependency-cves"]?.map((finding) => finding.id)).toEqual(["DEP-CVE-2022-23540", "DEP-CVE-2022-23540#nested/package.json"]);
+    expectDelivered(result, "DEP-CVE-2022-23540");
+    expectDelivered(result, "DEP-CVE-2022-23540#nested/package.json");
+    expect(result.doc.findings.find((finding: Finding) => finding.id === "DEP-CVE-2022-23540")!.evidence).toContain("from package-lock.json (input SHA-256");
+    expect(result.doc.findings.find((finding: Finding) => finding.id === "DEP-CVE-2022-23540#nested/package.json")!.evidence).toContain("from nested/package-lock.json (input SHA-256");
     expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1"))).toBe(false);
+    expect(result.early.findings.some((finding) => finding.id === osvId("8.5.1", "nested/package-lock.json"))).toBe(false);
+  });
+
+  // GitLab #1542: a nested root on a patched version draws no curated row, and the root's row does not
+  // reach into it: the nested root's OSV occurrence of another version stays delivered.
+  it("does not let the root's curated row represent a nested root's occurrence", async () => {
+    write(dir, "package.json", { dependencies: { jsonwebtoken: "8.5.1" } });
+    write(dir, "nested/package.json", { dependencies: { jsonwebtoken: "9.0.2" } });
+    npm("package-lock.json", { "node_modules/jsonwebtoken": { version: "8.5.1" } }, [pkg("jsonwebtoken", "8.5.1")]);
+    npm("nested/package-lock.json", { "node_modules/jsonwebtoken": { version: "9.0.2" } }, [pkg("jsonwebtoken", "9.0.2", [other])]);
+    const result = await scan();
+    expect(result.early.findingsByDetector["curated-dependency-cves"]?.map((finding) => finding.id)).toEqual(["DEP-CVE-2022-23540"]);
+    expectDelivered(result, osvId("9.0.2", "nested/package-lock.json", other.id));
   });
 
   it("keeps another package's occurrence distinct from a curated finding sharing its CVE alias", async () => {

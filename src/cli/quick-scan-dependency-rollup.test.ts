@@ -4,7 +4,7 @@ import type { Finding } from "../findings.js";
 import { buildQuickScanReport, computeGrade, selectFreeFindings, selectGradedFindings } from "../quick-scan.js";
 import { isDependencyAdvisoryRow } from "../quick-scan-dependency-rollup.js";
 import { BERRY_DISCLOSURE } from "../scan/lockfile-artifact-source.js";
-import { instanceVersion } from "../scan/dep-review-queue.js";
+import { instanceSource, instanceVersion } from "../scan/dep-review-queue.js";
 import { EXACT_PIN_UNCHECKED, osvRemediation, type OsvAffectedPackage } from "../scan/osv-remediation.js";
 import { render, renderDependencyRollups } from "./quick-scan.js";
 
@@ -83,7 +83,9 @@ describe("dependency advisories in the free report (#1543)", () => {
     });
 
     it("keeps the same package version in two lockfiles as two rollups, each with only its own lockfile's rows", () => {
-      const sourceOf = (id: string): string => freeAdvisories.find((f) => f.id === id)!.location.replace(/ \([^)]*\)$/, "");
+      // GitLab #1542: a nested root's curated row is located at its manifest but states the lockfile it
+      // was resolved from; that lockfile is its source, the same rule the rollup and review queue apply.
+      const sourceOf = (id: string): string => instanceSource(freeAdvisories.find((f) => f.id === id)!);
       for (const rollup of report.dependencyRollups) {
         expect(new Set(rollup.advisories.map((a) => sourceOf(a.id)))).toEqual(new Set([rollup.source]));
       }

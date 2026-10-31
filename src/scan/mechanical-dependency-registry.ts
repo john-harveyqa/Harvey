@@ -1,9 +1,9 @@
 import type { Finding } from "../findings.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope } from "../sbom.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, inventoryOsvInputs, validateOsvAssessment } from "./dependencies.js";
+import { checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, validateOsvAssessment } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -59,8 +59,54 @@ export function observeOsvInputs(scanDir: string, context: MechanicalScanContext
   return snapshot ?? runOsvScanner(scanDir, inventory);
 }
 
+// GitLab #1542: a dependency root other than the scanned root, which the curated producers check the
+// same way they check the root. Two kinds, the same two the OSV passes examine: a nested lockfile
+// osv-scanner assessed (its resolved population is the invocation's examined packages), and a nested
+// lockfile-less manifest the declared-range OSV query reads. `manifest` is where its rows are located.
+interface CuratedRoot {
+  manifest: string;
+  /** Declared specifiers (lockfile-less roots); empty for a lockfile root, whose tree is the population. */
+  dependencies: Readonly<Record<string, string>>;
+  tree?: ResolvedTree;
+  units: readonly MechanicalExaminedUnitIdentity[];
+}
+
+const OSV_PACKAGE = /^npm:((?:@[^/@]+\/)?[^@]+)@(.+)$/;
+
+function nestedCuratedRoots(input: DependencyInput, lockfileLess: DeclaredManifest[], workspaceLabels: ReadonlySet<string>): CuratedRoot[] {
+  const inventory = input.osv.assessment?.inventory;
+  const manifestAt = (dir: string): string | undefined => {
+    const path = dir === "." ? "package.json" : `${dir}/package.json`;
+    return inventory?.inputs.some((entry) => entry.path === path && entry.kind === "manifest") ? path : undefined;
+  };
+  // A lockfile in the scanned root's own directory is the root's (an alternate or the selected one);
+  // the root call below covers it, as it did before #1542.
+  const lockRoots = (input.osv.assessment?.invocations ?? []).filter((invocation) => invocation.status !== "not-assessed" && dirname(invocation.path) !== ".").map((invocation): CuratedRoot => {
+    const versions = new Map<string, string>();
+    for (const identity of invocation.examinedPackages) {
+      const match = OSV_PACKAGE.exec(identity);
+      if (match && !versions.has(match[1]!)) versions.set(match[1]!, match[2]!);
+    }
+    return {
+      manifest: manifestAt(dirname(invocation.path)) ?? invocation.path,
+      dependencies: {},
+      tree: { versions, source: invocation.path },
+      units: invocation.examinedPackages.map((identity) => ({ producer: "curated-dependency-cves", kind: "resolved-dependency", identity: `${invocation.path}#${identity}` })),
+    };
+  });
+  const manifestRoots = lockfileLess.filter((manifest) => manifest.path !== "package.json" && !workspaceLabels.has(manifest.path) && !manifest.unreadable).map((manifest): CuratedRoot => ({
+    manifest: manifest.path,
+    dependencies: manifest.dependencies,
+    units: Object.keys(manifest.dependencies).map((name) => ({ producer: "curated-dependency-cves", kind: "declared-dependency", identity: `${manifest.path}#${name}` })),
+  }));
+  return [...lockRoots, ...manifestRoots];
+}
+
 interface DependencyState extends DependencyInput {
   emittedFindings: Record<string, Finding[]>;
+  curatedRoots: CuratedRoot[];
+  /** The resolved tree each curated row was matched against, for the OSV representative match. */
+  curatedTrees: Map<Finding, ResolvedTree | undefined>;
   declared: DeclaredDependency[];
   rangeDeclarations: DeclaredDependency[];
   declaredNames: string[];
@@ -169,33 +215,70 @@ function dependencyState(input: DependencyInput): DependencyState {
     .filter((edge) => !edge.direct || !manifestKeys.has(`${edge.ownerPath}\0${edge.section}\0${edge.name}`))
     .map((edge) => ({ manifest: edge.source, name: edge.name, range: edge.range, edge })))];
   const allNames = [...new Set([...declaredNames, ...license.candidates.map((candidate) => candidate.name)])];
-  return { ...input, emittedFindings: {}, declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess: lockfileLessManifests(input.scanDir, input.osv.assessment?.inventory ?? inventoryOsvInputs(input.scanDir, input.context.paths)) };
+  const lockfileLess = lockfileLessManifests(input.scanDir, input.osv.assessment?.inventory ?? inventoryOsvInputs(input.scanDir, input.context.paths));
+  const curatedRoots = nestedCuratedRoots(input, lockfileLess.manifests, new Set(workspace.manifests.map((manifest) => manifest.label)));
+  return { ...input, emittedFindings: {}, curatedRoots, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess };
 }
 
 // The producers whose rows stand in for an OSV occurrence of the same advisory (curatedAdvisoryIds).
 const CURATED_PRODUCERS = ["next-curated-cves", "curated-dependency-cves"] as const;
 
+// A nested root's Next.js: its declared specifier, else the version its lockfile resolves (which
+// checkNextVersionCVEs prefers over any specifier anyway).
+const nextOf = (root: CuratedRoot): string | undefined => root.dependencies.next ?? root.tree?.versions.get("next");
+
 export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Object.freeze([
-  definition({ id: "next-curated-cves", order: 5, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkNextVersionCVEs" }, taxonomies: ["Known-vulnerable dependency", "EOL framework version"], applicableFiles: population("the declared Next.js dependency and resolved version", ({ pkg }) => pkg?.dependencies?.next ?? pkg?.devDependencies?.next ? ["next"] : []), enabled: ({ pkg }) => Boolean(pkg?.dependencies?.next ?? pkg?.devDependencies?.next), invoke: ({ pkg, context }) => checkNextVersionCVEs((pkg?.dependencies?.next ?? pkg?.devDependencies?.next)!, "package.json", context.dependencyTree) }),
-  definition({ id: "curated-dependency-cves", order: 7, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkKnownDependencyCVEs" }, taxonomies: ["Known-vulnerable dependency"], applicableFiles: population("declared dependencies plus resolved candidates used when OSV is unavailable", ({ declared, license, osv }) => osv.assessment?.invocations.some((input) => input.status !== "not-assessed") ? declared : [...declared, ...license.candidates]), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ osv, license, declared, context }) => {
-    const dependencies: DependencyMap = {};
-    if (!osv.assessment?.invocations.some((input) => input.status !== "not-assessed")) for (const candidate of license.candidates) if (candidate.version) dependencies[candidate.name] ??= candidate.version;
-    for (const dependency of declared) dependencies[dependency.name] = dependency.range;
-    return checkKnownDependencyCVEs(dependencies, "package.json", context.dependencyTree);
+  // GitLab #1542: both curated producers run on the scanned root AND on every nested dependency root
+  // (nestedCuratedRoots), each row located at its own root. Before, a nested root got the OSV pass only,
+  // so a nested jsonwebtoken drew OSV's Medium instead of Harvey's disclosed High re-rating.
+  definition({ id: "next-curated-cves", order: 5, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkNextVersionCVEs" }, taxonomies: ["Known-vulnerable dependency", "EOL framework version"], applicableFiles: population("the declared Next.js dependency and resolved version, per dependency root", ({ pkg, curatedRoots }) => [
+    ...(pkg?.dependencies?.next ?? pkg?.devDependencies?.next ? ["next"] : []),
+    ...curatedRoots.filter((root) => nextOf(root) !== undefined).map((root) => `${root.manifest}#next`),
+  ]), enabled: ({ pkg, curatedRoots }) => Boolean(pkg?.dependencies?.next ?? pkg?.devDependencies?.next) || curatedRoots.some((root) => nextOf(root) !== undefined), invoke: ({ pkg, context, curatedRoots }) => {
+    const root = pkg?.dependencies?.next ?? pkg?.devDependencies?.next;
+    return [
+      ...(root ? checkNextVersionCVEs(root, "package.json", context.dependencyTree) : []),
+      ...curatedRoots.flatMap((nested) => { const declared = nextOf(nested); return declared === undefined ? [] : checkNextVersionCVEs(declared, nested.manifest, nested.tree); }),
+    ];
+  } }),
+  definition({ id: "curated-dependency-cves", order: 7, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkKnownDependencyCVEs" }, taxonomies: ["Known-vulnerable dependency"], applicableFiles: population("declared dependencies plus resolved candidates used when OSV is unavailable, and every nested dependency root's population", ({ declared, license, osv, pkg, curatedRoots }) => [
+    ...(pkg ? osv.assessment?.invocations.some((input) => input.status !== "not-assessed") ? declared : [...declared, ...license.candidates] : []),
+    ...curatedRoots.flatMap((root) => root.units),
+  ]), examinedUnitIdentities: (_state, selected) => selected.flatMap((value) => value && typeof value === "object" && "producer" in value ? [value as MechanicalExaminedUnitIdentity] : dependencyExaminedUnits("curated-dependency-cves", [value])),
+  enabled: ({ pkg, curatedRoots }) => Boolean(pkg) || curatedRoots.length > 0, invoke: ({ osv, license, declared, context, pkg, curatedRoots, curatedTrees }) => {
+    const findings: Finding[] = [];
+    if (pkg) {
+      const dependencies: DependencyMap = {};
+      if (!osv.assessment?.invocations.some((input) => input.status !== "not-assessed")) for (const candidate of license.candidates) if (candidate.version) dependencies[candidate.name] ??= candidate.version;
+      for (const dependency of declared) dependencies[dependency.name] = dependency.range;
+      for (const finding of checkKnownDependencyCVEs(dependencies, "package.json", context.dependencyTree)) {
+        curatedTrees.set(finding, context.dependencyTree);
+        findings.push(finding);
+      }
+    }
+    for (const root of curatedRoots) {
+      for (const finding of checkKnownDependencyCVEs(root.dependencies, root.manifest, root.tree)) {
+        curatedTrees.set(finding, root.tree);
+        findings.push(finding);
+      }
+    }
+    return findings;
   } }),
   definition({ id: "osv-advisories", order: 10, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "parseOsvFindings" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "osvUnavailableFinding" }, { file: "src/scan/dependencies.ts", exportName: "inventoryOsvInputs" }, { file: "src/scan/dependencies.ts", exportName: "validateOsvAssessment" }, { file: "src/scan/dependencies.ts", exportName: "runOsvScanner" }, { file: "src/scan/dependencies.ts", exportName: "osvLockfileReader" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"],
     applicableFiles: population("OSV-selected source/package identities from validated --all-packages output", ({ osv }) => (osv.assessment?.invocations ?? []).flatMap((input) => input.examinedPackages.map((identity) => `${input.path}#${identity}`))),
     examinedUnitIdentities: (_state, selected) => semanticExaminedUnits("osv-advisories", "resolved-dependency", selected as string[]),
-    invoke: async ({ osv, context, emittedFindings, scanDir, registryIntegrity, skipNetworkChecks }) => {
+    invoke: async ({ osv, context, emittedFindings, curatedTrees, scanDir, registryIntegrity, skipNetworkChecks }) => {
       const examined = new Map(osv.assessment?.invocations.map((input) => [input.path, new Set(input.examinedPackages)]));
       const assessed = { results: osv.result?.results?.map((source) => ({ ...source, packages: source.packages?.filter((pkg) => examined.get(source.source?.path ?? "")?.has(`npm:${pkg.package?.name}@${pkg.package?.version}`)) })) };
       // GitLab #1509 criterion 5: a curated row for the same lockfile source, package, version and
       // advisory represents the OSV occurrence, so one advisory is never delivered twice. Both
       // curated producers run before this one (stage "early", lower order), and each of their rows
-      // names the dependency it matched, resolved from the same root lockfile osv-scanner examined.
-      const tree = context.dependencyTree;
+      // names the dependency it matched, resolved from the same lockfile osv-scanner examined. GitLab
+      // #1542: that lockfile is the row's own root's, so a nested root's curated row represents the
+      // OSV occurrence in that root and no other.
       const curated = CURATED_PRODUCERS.flatMap((producer) => emittedFindings[producer] ?? []);
       const representatives = curated.flatMap((finding) => {
+        const tree = curatedTrees.has(finding) ? curatedTrees.get(finding) : context.dependencyTree;
         const name = finding.dependency;
         const version = name ? tree?.versions.get(name) : undefined;
         const source = version ? osv.assessment?.invocations.find((input) => input.path === tree?.source && input.examinedPackages.includes(`npm:${name}@${version}`)) : undefined;

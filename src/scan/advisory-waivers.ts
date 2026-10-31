@@ -68,6 +68,15 @@ const freeTier = (pkg: string, advisory: string, summary: string, retired?: stri
   reason: `${retired ? `Retired curated entry ${retired} (kept "free-tier" until GitLab #1509). ` : "Named by the GitLab #1509 scope note as a Critical RCE that must reach the free report. "}OSV carries this advisory for this package with plain SEMVER ranges, so a lockfile-resolved or exactly pinned version inside one is delivered at high (free-report) tier by the live OSV pass, and a declared range at review tier. osv-staleness fails this waiver if OSV stops stating it as plain SEMVER.`,
 });
 
+// GitLab #1553: the five undici advisories GitLab #1503 curated as `osv-missing` from the vendor's
+// repository advisories. OSV ingested each on 2026-10-23/27 with the curated ranges verbatim and a
+// HIGH rating (MEASURED 2026-10-30), so the entries were retired; while curated each reached the free
+// report at high tier, so each keeps that promise here.
+const ingested = (advisory: string, summary: string, retired: string): AdvisoryWaiver => ({
+  advisory, pkg: "undici", kind: "osv-delivered-free-tier", summary, recorded: "2026-10-30",
+  reason: `Retired curated entry ${retired} (kept "osv-missing" until OSV ingested the advisory; GitLab #1553). OSV carries this advisory for this package with plain SEMVER ranges, so a lockfile-resolved or exactly pinned version inside one is delivered at high (free-report) tier by the live OSV pass, and a declared range at review tier. osv-staleness fails this waiver if OSV stops stating it as plain SEMVER.`,
+});
+
 export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
   waive("axios", "GHSA-35jp-ww65-95wh", "axios Vulnerable to Full Man-in-the-Middle via Prototype Pollution Gadget in `config.proxy`"),
   waive("axios", "GHSA-3g43-6gmg-66jw", "axios Vulnerable to Credential Theft and Response Hijacking via Prototype Pollution Gadget in Config Merge"),
@@ -149,6 +158,11 @@ export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
   waive("sharp", "GHSA-f88m-g3jw-g9cj", "sharp inherited vulnerabilities in libvips: CVE-2026-33327, CVE-2026-33328, CVE-2026-35590, CVE-2026-35591"),
   waive("sharp", "GHSA-rgj7-g3m4-5g8c", "sharp: Vulnerabilities in libheif: GHSA-g89c-p67h-r497 and GHSA-2jg2-4ch7-h545"),
   waive("sharp", "GHSA-wq5f-xc86-pv6w", "sharp : Vulnerability in librsvg dependency CVE-2026-96889"),
+  ingested("GHSA-2m5v-pch6-74hx", "undici vulnerable to TLS certificate validation bypass via dropped tls options in Agent", "CVE-2026-109383"),
+  ingested("GHSA-4w7w-5xrc-9h26", "undici vulnerable to cache poisoning and cross-user disclosure via cross-origin redirects", "CVE-2026-109829"),
+  ingested("GHSA-qq8j-7v2v-3rwp", "undici WebSocket client vulnerable to Denial of Service via failed HTTP/2 handshake", "CVE-2026-109855"),
+  ingested("GHSA-qrxm-fqhp-jwvm", "undici vulnerable to Denial of Service via TLS 1.2 certificate-changing renegotiation", "CVE-2026-87018"),
+  ingested("GHSA-xjj6-f33q-929c", "undici vulnerable to Denial of Service via unhandled error on excessive content-encodings", "CVE-2026-109869"),
   waive("undici", "GHSA-38rv-x7px-6hhq", "undici WebSocket client vulnerable to denial of service via cumulative fragment bypass"),
   waive("undici", "GHSA-4cwx-7wf7-3272", "undici vulnerable to cross-user information disclosure and parse-time crash via degenerate private cache directives"),
   waive("undici", "GHSA-f269-vfmq-vjvj", "Undici: Malicious WebSocket 64-bit length overflows parser and crashes the client"),
