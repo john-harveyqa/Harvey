@@ -371,8 +371,11 @@ describe.skipIf(!committedManifestIsCurrent())("the committed manifest (GitLab #
       const inProcess = new Set([...r.imports, ...r.reads]);
       for (const path of r.children) if (!inProcess.has(path)) candidates.push([test, path]);
     }
-    expect(candidates.length).toBeGreaterThan(0);
-    const [test, path] = candidates[0]!;
+    // A path the policy always answers with the full suite (package.json, once a pnpm child reads it)
+    // yields kind "full", which shows nothing about edge selection: pick one that is selectable (#1616).
+    const pickable = candidates.find(([, p]) => selectTests(committed, changed([p, "M"]), suiteOf(committed)).kind === "selected");
+    expect(pickable).toBeDefined();
+    const [test, path] = pickable!;
     const sel = selectTests(committed, changed([path, "M"]), suiteOf(committed));
     expect(sel.kind, `${test} <- ${path}`).toBe("selected");
     expect(sel.kind === "selected" && sel.files.get(test)).toContainEqual({ path, why: "read by a child process" });
@@ -390,8 +393,11 @@ describe.skipIf(!committedManifestIsCurrent())("the committed manifest (GitLab #
       const imported = new Set(r.imports);
       for (const path of r.reads) if (path.startsWith("src/") && !imported.has(path) && !path.endsWith(".test.ts")) candidates.push([test, path]);
     }
-    expect(candidates.length).toBeGreaterThan(0);
-    const [test, path] = candidates[0]!;
+    // A path the policy always answers with the full suite (package.json, once a pnpm child reads it)
+    // yields kind "full", which shows nothing about edge selection: pick one that is selectable (#1616).
+    const pickable = candidates.find(([, p]) => selectTests(committed, changed([p, "M"]), suiteOf(committed)).kind === "selected");
+    expect(pickable).toBeDefined();
+    const [test, path] = pickable!;
     const sel = selectTests(committed, changed([path, "M"]), suiteOf(committed));
     expect(sel.kind === "selected" && sel.files.get(test), `${test} <- ${path}`).toContainEqual({ path, why: "read at runtime" });
   });
