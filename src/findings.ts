@@ -308,10 +308,38 @@ export function redactDependencyRange(range: string): string {
   return projected;
 }
 
+// GitLab #1551: a producer result a probe folded or withheld INSIDE the probe instead of emitting it,
+// declared on the finding that absorbed it (the finding it was folded into, or the disclosure row
+// that names it) so the conservation ledger (src/conservation-ledger.ts) counts it as produced and
+// deduped or suppressed rather than never seeing it. `reason` is client-legible and names what was
+// dropped and why; the ledger supplies the absorbing finding's id and location.
+export interface AbsorbedResult {
+  ruleId: string;
+  location: string;
+  disposition: "deduped" | "suppressed";
+  reason: string;
+  by: string;
+}
+
+// GitLab #1551: how many results a probe TOOK IN, stamped on every finding that is one of those
+// results (`fromResult`) and on every row that only absorbs them (SEM-SUPPRESS-00). The conservation
+// ledger recounts the carriers of each `batch` plus their `absorbed` declarations and fails when the
+// sum falls short of `received`: a result dropped between intake and emission with no declaration.
+// An accounting annotation, not content: contentIdentity ignores it, so a re-scan's digest never
+// changes a finding's identity.
+export interface ProbeIntake {
+  producer: string;
+  batch: string;
+  received: number;
+  fromResult: boolean;
+}
+
 export interface Finding {
   module?: string;
   assessment?: FindingAssessment;
   origin?: { contentKey: string; occurrenceKey: string; producerId: string };
+  absorbed?: AbsorbedResult[];
+  intake?: ProbeIntake;
   baselineReason?: string;
   id: string;
   title: string;
@@ -972,6 +1000,17 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
       if (v !== undefined && (!Array.isArray(v) || v.some((id) => typeof id !== "string"))) {
         errors.push(`${at}.${k}: expected an array of strings`);
       }
+    }
+    // GitLab #1551: a probe-internal drop is only accounted for if it says what was dropped and why.
+    if (f.absorbed !== undefined && (!Array.isArray(f.absorbed) || f.absorbed.some((a: unknown) => !isRecord(a)
+      || typeof a.ruleId !== "string" || typeof a.location !== "string" || (a.disposition !== "deduped" && a.disposition !== "suppressed")
+      || typeof a.reason !== "string" || !a.reason.trim() || typeof a.by !== "string" || !a.by.trim()))) {
+      errors.push(`${at}.absorbed: expected an array of { ruleId, location, disposition: deduped/suppressed, reason, by } with a non-empty reason and by`);
+    }
+    if (f.intake !== undefined && (!isRecord(f.intake) || typeof f.intake.producer !== "string" || !f.intake.producer.trim()
+      || typeof f.intake.batch !== "string" || !f.intake.batch.trim() || !Number.isSafeInteger(f.intake.received) || (f.intake.received as number) < 1
+      || typeof f.intake.fromResult !== "boolean")) {
+      errors.push(`${at}.intake: expected { producer, batch, received: a positive integer, fromResult: boolean }`);
     }
     if (f.onHotspot !== undefined && typeof f.onHotspot !== "boolean") {
       errors.push(`${at}.onHotspot: expected boolean`);

@@ -63,6 +63,8 @@ function maximalFinding(): Finding {
     exploitabilityVerified: false, hotspotRank: 1, onHotspot: true, lowConfidenceMatch: "m", mechanical: true, okWhen: "o", notOkWhen: "n", note: "n",
     precisionTier: "review", reachability: { status: "imported", rank: 1, files: ["src/a.ts"], justification: "imported by src/a.ts" },
     reviewFlagOnly: true, reviewFlagColumns: ["users.email"], suggestedFix: { diff: "--- a\n+++ b\n@@\n-x\n+y\n", verified: false },
+    absorbed: [{ ruleId: "harvey-x", location: "src/a.ts:1", disposition: "deduped", reason: "folded into this finding", by: "boundary-fixture" }],
+    intake: { producer: "boundary-fixture", batch: "b1", received: 2, fromResult: true },
   } as unknown as Finding;
   const key = contentIdentity(finding);
   return { ...finding, origin: { contentKey: key, occurrenceKey: `${key}:1`, producerId: "boundary-fixture" } };

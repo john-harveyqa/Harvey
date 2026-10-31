@@ -114,6 +114,16 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     expect(hit.get("prop-spread-allowlist-input-type-guard-not-exiting.tsx")).toBe(19);
     // ` type =` / ` type:` text where no override is, and a trailing untyped constant spread.
     expect(hit.get("prop-spread-allowlist-input-type-text-decoys.tsx")).toBe(4);
+    // GitLab #1547: an object-rest copy that keeps `type`, alone and after another key.
+    expect(hit.get("prop-spread-allowlist-input-type-rest.tsx")).toBe(2);
+  }, 120000);
+
+  // GitLab #1547: object-rest destructuring carries the source's taint, except where the
+  // destructure takes `type` out of the rest object or the rest's type is constrained first.
+  it("follows an object-rest copy, and stays silent where the destructure takes type out", async () => {
+    expect((await byFile("prop-spread-injection")).get("prop-spread-rest-unfiltered.tsx")).toBe(2);
+    expect((await byFile("allowlist-admits-type")).get("prop-spread-allowlist-input-type-rest-bound.tsx")).toBeUndefined();
+    expect((await byFile("prop-spread-injection")).get("prop-spread-allowlist-input-type-rest-bound.tsx")).toBeUndefined();
   }, 120000);
 
   it("stays silent where the type is fixed, where the list omits type, and on a custom component", async () => {
@@ -154,6 +164,8 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     expect((await byFile("allowlist-admits-type")).get("prop-spread-input-merged.tsx")).toBeUndefined();
     const merged = findings.filter((f) => f.taxonomy.includes("prop-spread-injection") && f.location.includes("prop-spread-input-merged.tsx"));
     expect(merged.filter((f) => !f.evidence.includes("harvey-jsx-prop-allowlist-admits-type also matched"))).toEqual([]);
+    // GitLab #1551: and declares the folded result on itself, for the conservation ledger.
+    expect(merged.filter((f) => !(f as Row & { absorbed?: { disposition: string }[] }).absorbed?.every((a) => a.disposition === "deduped"))).toEqual([]);
     // The trailing-spread literal the first rule missed until its spread propagator.
     expect((await byFile("prop-spread-injection")).get("prop-spread-literal-trailing-spread.tsx")).toBe(1);
   }, 120000);

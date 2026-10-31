@@ -40,6 +40,12 @@
 //                 NEW finding. The baseline ledger across applyBaseline must fail naming it.
 // --seed-misdeclared  SEED THE #1146 DISPOSITION VIOLATION: declare a finding `suppressed` that is
 //                 in fact still delivered. A disposition column credited against a fiction must fail.
+// --seed-probe-drop  SEED THE GitLab #1551 VIOLATION: one result a probe took in disappears before it
+//                 is emitted, with no `absorbed` declaration — what a new filter inside a probe does.
+//                 The finding carrying that result is removed from the captured probe output (both
+//                 views) while its batch's intake receipt still says it was received, so nothing
+//                 downstream ever sees it; only the ledger's intake recount can. It must fail naming
+//                 the batch. Exits 2 (not 1) when no captured finding carries a receipt to drop.
 
 import "./sync-stdio.js";
 import { probeExec } from "../probe-exec.js";
@@ -117,6 +123,19 @@ for (const module of seedLoss) {
   findingsByModule[module] = [];
   findings = findings.filter((f) => !dropped.includes(f));
   console.log(`⚠ SEEDED LOSS: discarded ${dropped.length} finding(s) produced by ${module} — the gate must fail naming it.`);
+}
+
+if (args.includes("--seed-probe-drop")) {
+  const victim = findings.find((f) => f.intake?.fromResult);
+  if (!victim) {
+    // Exit 2, not 1: the CI negative control expects exactly 1 (`expect-failure.sh --exit 1`), so a
+    // seed that never ran is not mistaken for a ledger that caught it.
+    console.error("--seed-probe-drop: no captured finding carries a probe intake receipt, so there is no in-probe result to drop — the seed did not run.");
+    process.exit(2);
+  }
+  findings = findings.filter((f) => f !== victim);
+  for (const module of Object.keys(findingsByModule) as AuditModule[]) findingsByModule[module] = findingsByModule[module]!.filter((f) => f !== victim);
+  console.log(`⚠ SEEDED IN-PROBE DROP: removed ${victim.id} (${victim.location}) from ${victim.intake!.producer}'s output with no declaration — the ledger's intake recount must fail naming batch ${victim.intake!.batch}.`);
 }
 
 const doc = assembleEngagementDocument(run.recorded, ctx.env, findings, meta, run.hotspots, run.dataMap, run.testQuality);

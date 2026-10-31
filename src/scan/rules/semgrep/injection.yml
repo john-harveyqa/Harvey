@@ -2318,6 +2318,30 @@ rules:
       # neutralizes the XSS — a value run through it is no longer a finding (the (a1) subset).
       - pattern: DOMPurify.sanitize(...)
       - pattern: sanitizeHtml(...)
+      # GitLab #1518: a DOMPurify INSTANCE. The server-side recipe the merged OWASP React sheet
+      # recommends builds one, `const purify = createDOMPurify(new JSDOM("").window)`, and the literal
+      # `DOMPurify.sanitize` above matches it only when the instance happens to be named DOMPurify.
+      # The name carries no meaning (the #1066 lesson), so the instance is cleared only when it is
+      # BOUND: a const initialised by calling the default export of "dompurify" (imported or
+      # required), and never re-pointed by assigning its `.sanitize`. A local object with a
+      # `sanitize` method (`const fakePurify = { sanitize: (x) => x }`) is not cleared.
+      # MEASURED 2026-10-30 (semgrep 1.173.0): `purify.sanitize(x)` drew this rule before the arm.
+      - patterns:
+          - pattern: $PURIFY.sanitize(...)
+          - pattern-either:
+              - pattern-inside: |
+                  import $CREATE from "dompurify";
+                  ...
+                  const $PURIFY = $CREATE(...);
+                  ...
+              - pattern-inside: |
+                  const $CREATE = require("dompurify");
+                  ...
+                  const $PURIFY = $CREATE(...);
+                  ...
+          - pattern-not-inside: |
+              $PURIFY.sanitize = $F;
+              ...
       - pattern: sanitize(...)
       - pattern: escapeHtml(...)
       - pattern: escape(...)

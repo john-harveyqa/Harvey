@@ -423,6 +423,31 @@ rules:
     pattern-sanitizers:
       - pattern: DOMPurify.sanitize(...)
       - pattern: sanitizeHtml(...)
+      # GitLab #1518: a DOMPurify INSTANCE. The server-side recipe the merged OWASP React sheet
+      # recommends builds one, `const purify = createDOMPurify(new JSDOM("").window)`, and the literal
+      # `DOMPurify.sanitize` above matches it only when the instance happens to be named DOMPurify.
+      # The name carries no meaning (the #1066 lesson), so the instance is cleared only when it is
+      # BOUND: a const initialised by calling the default export of "dompurify" (imported or
+      # required), and never re-pointed by assigning its `.sanitize`. A local object with a
+      # `sanitize` method (`const fakePurify = { sanitize: (x) => x }`) is not cleared.
+      # MEASURED 2026-10-30 (semgrep 1.173.0): `purify.sanitize(x)` drew this rule before the arm.
+      - &dompurify_instance
+        patterns:
+          - pattern: $PURIFY.sanitize(...)
+          - pattern-either:
+              - pattern-inside: |
+                  import $CREATE from "dompurify";
+                  ...
+                  const $PURIFY = $CREATE(...);
+                  ...
+              - pattern-inside: |
+                  const $CREATE = require("dompurify");
+                  ...
+                  const $PURIFY = $CREATE(...);
+                  ...
+          - pattern-not-inside: |
+              $PURIFY.sanitize = $F;
+              ...
       # #1066: a BARE `sanitize(...)` cleared the sink even when `sanitize` was a pass-through
       # no-op defined three lines below it — the audited party could silence a real XSS by naming
       # a function. The name carries meaning only if it resolves to a library, so require an
@@ -617,6 +642,8 @@ rules:
     pattern-sanitizers:
       - pattern: DOMPurify.sanitize(...)
       - pattern: sanitizeHtml(...)
+      # GitLab #1518: a bound DOMPurify instance, the arm harvey-dom-innerhtml defines above.
+      - *dompurify_instance
       # #1066: a BARE `sanitize(...)` cleared the sink even when `sanitize` was a pass-through
       # no-op defined three lines below it — the audited party could silence a real XSS by naming
       # a function. The name carries meaning only if it resolves to a library, so require an
@@ -808,6 +835,65 @@ rules:
             - pattern-inside: |
                 import { sanitize } from "$MOD";
                 ...
+      # GitLab #1518: a bound DOMPurify instance (the taint rules' *dompurify_instance arm, restated
+      # because this rule is structural), cleared inline or through a const that holds its result.
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: "<$EL dangerouslySetInnerHTML={{ __html: $PURIFY.sanitize(...) }} />"
+                - pattern: "<$EL dangerouslySetInnerHTML={{ __html: $PURIFY.sanitize(...) }}>...</$EL>"
+            - pattern-either: &dompurify_instance_binding
+                - pattern-inside: |
+                    import $CREATE from "dompurify";
+                    ...
+                    const $PURIFY = $CREATE(...);
+                    ...
+                - pattern-inside: |
+                    const $CREATE = require("dompurify");
+                    ...
+                    const $PURIFY = $CREATE(...);
+                    ...
+            - pattern-not-inside: |
+                $PURIFY.sanitize = $F;
+                ...
+      # GitLab #1518 (added criterion): the merged sheet's own first example holds the sanitized
+      # value in a local before __html (`const clean = DOMPurify.sanitize(raw, {...}); __html: clean`)
+      # and drew this rule because `clean` is an identifier. A CONST initialised DIRECTLY by a
+      # sanitizer call this rule already accepts inline is cleared: a const binding is never
+      # re-pointed, so its value is the sanitizer's output. Anything else in the local stays
+      # reported: an unsanitized value, a `let` (reassignable), a call on a local object with a
+      # `sanitize` method, and a sanitizer result that is then concatenated or wrapped.
+      # Adversarial positives: P-XSS-DSIH-LOCAL-UNSANITIZED in owasp-react.entries.ts.
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: "<$EL dangerouslySetInnerHTML={{ __html: $V }} />"
+                - pattern: "<$EL dangerouslySetInnerHTML={{ __html: $V }}>...</$EL>"
+            - pattern-either:
+                - pattern-inside: |
+                    const $V = DOMPurify.sanitize(...);
+                    ...
+                - pattern-inside: |
+                    const $V = sanitizeHtml(...);
+                    ...
+                - pattern-inside: |
+                    const $V = escapeHtml(...);
+                    ...
+                - patterns:
+                    - pattern-inside: |
+                        import { sanitize } from "$MOD";
+                        ...
+                    - pattern-inside: |
+                        const $V = sanitize(...);
+                        ...
+                - patterns:
+                    - pattern-either: *dompurify_instance_binding
+                    - pattern-inside: |
+                        const $V = $PURIFY.sanitize(...);
+                        ...
+                    - pattern-not-inside: |
+                        $PURIFY.sanitize = $F;
+                        ...
       - focus-metavariable: $VAL
 
   # GitLab #1513 — OWASP React Security Cheat Sheet (merged), Server-Side Rendering Security, "JSON
@@ -1227,7 +1313,12 @@ rules:
       const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is
       NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread
       rendered anywhere inside a switch statement whose default clause is not its last clause is
-      not reached by this check at all, whichever clause renders it (GitLab #1549).
+      not reached by this check at all, whichever clause renders it (GitLab #1549). An object-rest
+      copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest
+      (GitLab #1547), with two bounds: when rest is the only member (const { ...rest } = obj), obj
+      is followed only if it is a const defined in scope, a rest object destructured again
+      from a rest object is not followed, and a read of the rest name inside a function that has a
+      parameter of the same name is taken to be that parameter and not followed.
     pattern-sources:
       - *dom_source
       - *request_source
@@ -1241,6 +1332,53 @@ rules:
           - pattern: $TO
         from: $FROM
         to: $TO
+      # #1547: object-rest destructuring. Semgrep's IL leaves the rest binding of `const { a,
+      # ...rest } = src` unassigned (a FixmeExp), so `rest` arrived at the sink clean. MEASURED
+      # 2026-10-30 (semgrep 1.173.0 and 1.164.0): `{ ...rest } = raw` and `{ id, ...rest } = raw`
+      # spread onto an element were silent while `const copy = { ...raw }` fired. Removing named
+      # keys is a blocklist, so the rest object carries the source's taint whatever was taken out.
+      # The taint is applied at every later READ of the rest name ($USE), because the binding
+      # itself has no IL node to hold it. When the rest is the ONLY member (`const { ...rest } =
+      # src`) the IL drops the right-hand side as well, so the second arm reads the taint off the
+      # `const` that defined `src` instead; a right-hand side that is not a const-bound local (a
+      # call, a parameter) is not followed in that form.
+      - patterns: &rest_destructure_use
+          - pattern-either:
+              - pattern-inside: |
+                  const {..., ...$TO} = $FROM;
+                  ...
+              - pattern-inside: |
+                  let {..., ...$TO} = $FROM;
+                  ...
+          - pattern: $USE
+          - metavariable-comparison:
+              comparison: str($USE) == str($TO)
+          # The read is matched by NAME, so a callback parameter that shadows the rest binding
+          # (`ITEMS.map((rest) => <Field {...rest} />)` over a static list) inherited its taint. A
+          # read named like a parameter of a function it sits in is that parameter, not the rest
+          # binding. The comparison is by name inside the exclusion because Semgrep resolves the
+          # two `rest`s to different bindings, so `(..., $TO, ...) =>` never unifies with the
+          # parameter, and an outer metavariable is not visible to a nested comparison (both TRIED
+          # 2026-10-30, semgrep 1.173.0). MEASURED the same day on the MR !107 verifier's probe R2
+          # and N-OWASP-REACT-PROP-SPREAD-REST-SHADOWED: fired before, silent after.
+          - pattern-not-inside: &rest_shadowed
+              patterns:
+                - pattern-either:
+                    - pattern-inside: "(..., $SHADOW, ...) => $SHADOWBODY"
+                    - pattern-inside: "function $SHADOWFN(..., $SHADOW, ...) { ... }"
+                    - pattern-inside: "function (..., $SHADOW, ...) { ... }"
+                - pattern: $SHADOWED
+                - metavariable-comparison:
+                    comparison: str($SHADOWED) == str($SHADOW)
+        from: $FROM
+        to: $USE
+      - patterns:
+          - pattern-inside: |
+              const $FROM = $DEF;
+              ...
+          - patterns: *rest_destructure_use
+        from: $DEF
+        to: $USE
     pattern-sanitizers:
       - pattern: Object.fromEntries(Object.entries($O).filter((...) => $ALLOW.has(...)))
       - pattern: Object.fromEntries(Object.entries($O).filter((...) => $ALLOW.includes(...)))
@@ -1368,7 +1506,15 @@ rules:
   #    a sink in a default followed by a case and a sink in a case before such a default, on a
   #    switch over a key that is not `type` (so no guard is involved). A sink in a default that is
   #    the last clause fires, and so does one in a switch with no default, so it is the engine's
-  #    switch dataflow, not a guard (#1549).
+  #    switch dataflow, not a guard (#1549). ROOT CAUSE, MEASURED 2026-10-30: `semgrep-core
+  #    -dump_il` (1.164.0, and again on the pinned 1.173.0) translates a switch whose default is
+  #    not last as a single `FixmeStmt` placeholder (the IL's marker for a statement it did not
+  #    translate), so no clause of it reaches taint analysis at all; the default-last form is
+  #    translated normally. Planted as the two measured-gap rows
+  #    P-OWASP-REACT-PROP-SPREAD-SWITCH-DEFAULT-NOT-LAST and
+  #    P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-SWITCH-DEFAULT-NOT-LAST, whose notes carry the
+  #    falsifier. NOT YET REPORTED UPSTREAM: the semgrep/semgrep tracker is on GitHub, and this
+  #    project's GitHub account is suspended, so filing it is the operator's (GitLab #1549).
   # Semgrep treats JSX attribute lists and object-literal fields as UNORDERED (MEASURED 2026-10-22,
   # semgrep 1.164.0: the pattern-only form of each override silenced the vulnerable ordering too), so
   # the two override exclusions are regexes over the element or literal text — the one place order
@@ -1443,7 +1589,12 @@ rules:
       it is passed to is not seen as mutated. That includes another module: Semgrep reads one file
       at a time, so a guard list that this file exports and a file that imports it mutates
       (LIST.add("image") there) is still read as fixed here. An <input> rendered anywhere inside a switch whose
-      default clause is not its last clause is not reached by this check at all. Only a native
+      default clause is not its last clause is not reached by this check at all. An object-rest
+      copy of the allow-listed object (const { placeholder, ...rest } = safe) is followed onto the
+      input unless the destructure takes type out of rest (const { type: t, ...rest } = safe), with
+      harvey-jsx-prop-spread-injection's two object-rest bounds; and any delete, assignment, if or
+      switch that reads rest.type between the destructure and the input stops it, even one that
+      does not actually constrain the value (GitLab #1547). Only a native
       lowercase <input> is a sink; a custom component that renders an input is not followed.
       Where one <input> spreads both this allow-listed object and the unfiltered one,
       harvey-jsx-prop-spread-injection reports the unfiltered spread as well; the two are merged
@@ -1492,6 +1643,103 @@ rules:
           - pattern: $TO
         from: $FROM
         to: $TO
+      # #1547: the first rule's object-rest propagators (its comment says why they exist), with
+      # two exclusions this rule needs. A destructure that binds `type` takes it OUT of the rest
+      # object, so `const { type: t, ...rest } = safe` (any binding name, shorthand or quoted key)
+      # is the constraint the sheet asks for and propagates nothing. And because the taint lands
+      # on each later read of the rest name rather than on the binding, a sanitizer by side effect
+      # between the destructure and the read (`delete rest.type`, a guard on `rest.type`) would be
+      # re-tainted at the read; any statement that deletes, assigns, tests or switches on
+      # `rest.type` (or, for the const-defined arm, on the source's `.type` before the
+      # destructure) therefore stops the propagation. That fails toward SILENCE for a check that
+      # does not actually constrain the value, and the message says so.
+      - patterns:
+          - pattern-either: &rest_destructure_inside
+              - pattern-inside: |
+                  const {..., ...$TO} = $FROM;
+                  ...
+              - pattern-inside: |
+                  let {..., ...$TO} = $FROM;
+                  ...
+          - pattern-not-inside: &rest_binds_type
+              pattern-either:
+                - pattern: |
+                    const {..., type: $T, ...} = $FROM;
+                    ...
+                - pattern: |
+                    let {..., type: $T, ...} = $FROM;
+                    ...
+          - pattern-not-inside: &rest_type_touched
+              pattern-either:
+                - pattern: |
+                    delete $TO.type;
+                    ...
+                - pattern: |
+                    $TO.type = $V;
+                    ...
+                - pattern: |
+                    if (<... $TO.type ...>) $S;
+                    ...
+                - pattern: |
+                    if (<... $TO.type ...>) $S; else $S2;
+                    ...
+                - pattern: |
+                    switch (<... $TO.type ...>) {
+                      case $L:
+                        ...
+                    }
+                    ...
+                - pattern: |
+                    switch (<... $TO.type ...>) {
+                      default:
+                        ...
+                    }
+                    ...
+          - pattern-not-inside: *rest_shadowed
+          - pattern: $USE
+          - metavariable-comparison:
+              comparison: str($USE) == str($TO)
+        from: $FROM
+        to: $USE
+      - patterns:
+          - pattern-inside: |
+              const $FROM = $DEF;
+              ...
+          - pattern-either: *rest_destructure_inside
+          - pattern-not-inside: *rest_binds_type
+          - pattern-not-inside: *rest_type_touched
+          - pattern-not-inside: *rest_shadowed
+          - pattern-not-inside:
+              pattern-either:
+                - pattern: |
+                    delete $FROM.type;
+                    ...
+                - pattern: |
+                    $FROM.type = $V;
+                    ...
+                - pattern: |
+                    if (<... $FROM.type ...>) $S;
+                    ...
+                - pattern: |
+                    if (<... $FROM.type ...>) $S; else $S2;
+                    ...
+                - pattern: |
+                    switch (<... $FROM.type ...>) {
+                      case $L:
+                        ...
+                    }
+                    ...
+                - pattern: |
+                    switch (<... $FROM.type ...>) {
+                      default:
+                        ...
+                    }
+                    ...
+          - pattern: $USE
+          - metavariable-comparison:
+              comparison: str($USE) == str($TO)
+        from: $DEF
+        to: $USE
     pattern-sanitizers:
       - by-side-effect: true
         patterns:

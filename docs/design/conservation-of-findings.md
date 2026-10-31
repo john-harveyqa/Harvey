@@ -222,6 +222,39 @@ undeclared filter at a consumer boundary does. Measured 2026-07-26 on `targets/c
 The second row is the argument for having both gates. The plant-and-assert saw nothing wrong,
 because the finding that vanished was not one of the ten it watches.
 
+### Drops inside a probe (GitLab #1551)
+
+The ledger starts at what the probes emit, so a result a probe drops before emitting it is invisible
+to it. Two mechanisms close that, both on the Semgrep probe today:
+
+- **Declared drops.** A probe that folds or withholds a result declares it on a finding it does emit
+  (`Finding.absorbed`: rule, location, `deduped`/`suppressed`, a client-legible reason, and the code
+  that dropped it). The ledger counts each one as produced and as deduped or suppressed, and names
+  the finding it was declared on. Semgrep's prop-spread fold (`foldSubsumedResults`) declares on the
+  kept finding; its nosemgrep-marker partition declares on `SEM-SUPPRESS-00`.
+- **Undeclared drops.** The probe stamps an intake receipt (`Finding.intake`: producer, a batch
+  digest of the results, how many it received) on every finding that is one of its results and on
+  every row that only absorbs them. `declareSemgrepIntake` fails the probe when emitted findings plus
+  declarations fall short of what it received, and the ledger recounts every batch, so a loss
+  anywhere after intake is produced **and** unaccounted. `contentIdentity` ignores the receipt, so a
+  re-scan does not rekey a finding.
+
+One probe-internal partition is exempt, with its reason in `src/conservation-ledger.ts`:
+`partitionGuardTokenSuppressed` is the second half of `harvey-route-noauth`'s and
+`harvey-authed-no-role-check`'s own match predicate, evaluated in TypeScript, so a guarded handler is
+the rule not matching rather than a finding dropped.
+
+`--seed-probe-drop` removes one result-carrying finding from the captured probe output with no
+declaration. MEASURED 2026-10-30 on `targets/calibration` (semgrep 1.173.0), run with the 1 MiB
+probe output cap raised for the experiment, because at the shipped cap the M1 probe does not
+complete (GitLab #1593):
+
+| Run | Ledger |
+| --- | --- |
+| clean | `produced 1628 = delivered 1622 + deduped 6 + UNACCOUNTED 0`, exit 0; the 6 are the prop-spread fold's declarations |
+| `--seed-probe-drop` | `UNACCOUNTED 1`, `LOST semgrep probe (…) intake 8356ba24552c092f: 1 of 561 result(s) neither emitted nor declared (produced by M1)`, exit 1 |
+| `--seed-probe-drop`, intake recount reverted | `UNACCOUNTED 0`, `LEDGER PASS`, exit 0: without the receipt the drop is invisible |
+
 ## Invariant 2 — the typed non-empty result (#1096, completed for all ten in #1109)
 
 The state `ProbeOutcome` permitted for its whole life:

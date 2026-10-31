@@ -26,6 +26,26 @@
 // in from a prior engagement, so it sits outside THIS ledger. It is not unmeasured, though: its own
 // arithmetic is `baselineLedger` below, asserted across applyBaseline on the same discipline (#1146).
 // Stated rather than assumed: see docs/design/conservation-of-findings.md.
+//
+// Drops INSIDE a probe, upstream of this seam (GitLab #1551). A probe that folds or withholds a
+// result it never emits declares it on a finding it does emit (`Finding.absorbed`), and the ledger
+// below counts each one as produced and as deduped or suppressed. Today that is Semgrep's
+// prop-spread fold (foldSubsumedResults, declared on the kept finding) and its nosemgrep-marker
+// partition (declared on the SEM-SUPPRESS-00 disclosure row). ONE probe-internal partition is
+// EXEMPT, with this reason: partitionGuardTokenSuppressed is the second half of a rule's own match
+// predicate, not a drop of a finding. harvey-route-noauth and harvey-authed-no-role-check match
+// every handler unconditionally (#1093) and the "has a guard call" clause is evaluated in
+// TypeScript on a comment- and string-stripped copy of the matched span, because Semgrep does not
+// see a block comment that opened on an earlier line. A guarded handler is the rule NOT matching,
+// the same as a handler no pattern matched, and counting it would put every guarded route in the
+// produced column.
+//
+// A drop that is NOT declared is caught by the probe's intake receipt (`Finding.intake`, GitLab
+// #1551): the probe stamps how many results it took in on every finding that is one of them and on
+// every row that absorbs them, and the ledger below recounts each batch. Carriers plus their
+// `absorbed` declarations short of `received` means a result went missing after intake with nobody
+// saying why: it is counted produced AND unaccounted, and the gate fails naming the batch.
+// `validate-conservation --seed-probe-drop` plants exactly that loss.
 
 import { contentIdentity } from "../report-template/dispositions.mjs";
 import type { AuditModule } from "./audit-coverage.js";
@@ -94,6 +114,9 @@ interface ConservationLedger {
   /** Declared drops that did not correspond to a real loss — a finding claimed suppressed/capped/
    * not-applicable that still ships, or that no probe produced. A bookkeeping lie is a failure. */
   misdeclaredDispositions: string[];
+  /** GitLab #1551: intake batches whose carriers disagree on what was received, or that account for
+   * MORE results than were received — a receipt that does not add up is not a receipt. */
+  malformedIntakes: string[];
   /** Every non-delivered produced finding, with its reason. Delivered rows are not listed. */
   rows: LedgerRow[];
   ok: boolean;
@@ -197,13 +220,62 @@ export function conservationLedger(produced: Finding[], delivered: Finding[], by
       rows.push({ id: f.id, contentKey, modules, disposition: "unaccounted", reason: "" });
     }
   }
+  // GitLab #1551: results a probe folded or withheld inside itself, declared on a finding it DID
+  // emit. Each is a produced result the probe never emitted, so it enters `produced` here and lands
+  // in `deduped` or `suppressed` with the absorbing finding named. One whose declaration carries no reason or no
+  // owner is as silent as an undeclared drop, so it is `unaccounted`. Counted once per distinct
+  // finding, like everything above: byte-identical captures of the absorbing finding are one.
+  let absorbedCount = 0;
+  for (const { finding: f } of distinct) {
+    for (const a of f.absorbed ?? []) {
+      absorbedCount++;
+      const id = `${a.ruleId}@${a.location}`;
+      const modules = owners.get(f.id) ?? [];
+      if ((a.disposition === "deduped" || a.disposition === "suppressed") && a.reason.trim() && a.by.trim()) {
+        if (a.disposition === "deduped") deduped++;
+        else suppressed++;
+        rows.push({ id, modules, disposition: a.disposition, reason: `${a.reason} Declared on ${f.id} at ${f.location} — by ${a.by}` });
+      } else {
+        unaccounted++;
+        rows.push({ id, modules, disposition: "unaccounted", reason: "" });
+      }
+    }
+  }
+  // GitLab #1551: each probe intake batch must come out whole — one carrier per received result that
+  // became a finding, plus one `absorbed` declaration per result folded or withheld. A shortfall is
+  // a result produced inside the probe and lost before it reached this ledger with nobody declaring
+  // it: produced AND unaccounted, one LOST row per batch naming how many.
+  const batches = new Map<string, { producer: string; batch: string; received: Set<number>; carried: number; modules: Set<AuditModule> }>();
+  for (const { finding: f } of distinct) {
+    if (!f.intake) continue;
+    const key = `${f.intake.producer}\0${f.intake.batch}`;
+    const b = batches.get(key) ?? { producer: f.intake.producer, batch: f.intake.batch, received: new Set<number>(), carried: 0, modules: new Set<AuditModule>() };
+    b.received.add(f.intake.received);
+    b.carried += (f.intake.fromResult ? 1 : 0) + (f.absorbed?.length ?? 0);
+    for (const m of owners.get(f.id) ?? []) b.modules.add(m);
+    batches.set(key, b);
+  }
+  let lostInProbe = 0;
+  const malformedIntakes: string[] = [];
+  for (const b of batches.values()) {
+    const label = `${b.producer} intake ${b.batch}`;
+    const [received] = [...b.received];
+    if (b.received.size !== 1 || received === undefined || b.carried > received) {
+      malformedIntakes.push(`${label} (received ${[...b.received].join("/")}, accounted ${b.carried})`);
+      continue;
+    }
+    if (b.carried === received) continue;
+    lostInProbe += received - b.carried;
+    unaccounted += received - b.carried;
+    rows.push({ id: `${label}: ${received - b.carried} of ${received} result(s) neither emitted nor declared`, count: received - b.carried, modules: [...b.modules].sort(), disposition: "unaccounted", reason: "" });
+  }
   const misdeclaredDispositions = declared.filter((d) => !credited.has(d)).map((d) => d.id);
   const gains = delivered.filter((_f, i) => !consumed.has(i));
   const synthesizerIds = new Set(SYNTHESIZERS.map((s) => s.id));
   const undeclaredGains = gains.filter((f) => !synthesizerIds.has(f.id) || produced.some((p) => p.id === f.id)).map((f) => f.id);
-  return { produced: produced.length, delivered: delivered.length, deliveredFromProduced, deduped, suppressed, capped, notApplicable, unaccounted,
-    synthesized: gains.length, undeclaredGains, misdeclaredDispositions, rows,
-    ok: unaccounted === 0 && undeclaredGains.length === 0 && misdeclaredDispositions.length === 0 };
+  return { produced: produced.length + absorbedCount + lostInProbe, delivered: delivered.length, deliveredFromProduced, deduped, suppressed, capped, notApplicable, unaccounted,
+    synthesized: gains.length, undeclaredGains, misdeclaredDispositions, malformedIntakes, rows,
+    ok: unaccounted === 0 && undeclaredGains.length === 0 && misdeclaredDispositions.length === 0 && malformedIntakes.length === 0 };
 }
 
 export function formatLedger(ledger: ConservationLedger): string {
@@ -232,6 +304,12 @@ export function formatLedger(ledger: ConservationLedger): string {
     lines.push(
       "",
       `LEDGER FAIL — ${ledger.misdeclaredDispositions.length} finding(s) were declared suppressed/capped/not-applicable but did not actually go missing (they still ship, or no probe produced them): ${ledger.misdeclaredDispositions.join(", ")}. A disposition column may only be credited against a finding that was produced and is absent from the deliverable.`,
+    );
+  }
+  if (ledger.malformedIntakes.length) {
+    lines.push(
+      "",
+      `LEDGER FAIL — ${ledger.malformedIntakes.length} probe intake receipt(s) cannot be checked: their carriers disagree on how many results were received, or account for more than were received (GitLab #1551): ${ledger.malformedIntakes.join(", ")}.`,
     );
   }
   if (ledger.ok) lines.push("", "LEDGER PASS — every produced finding is delivered or accounted for, and every delivered finding was produced or declared.");

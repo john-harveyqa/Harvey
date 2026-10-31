@@ -705,14 +705,50 @@ rules:
       A request-controlled value reaches dangerouslySetInnerHTML unsanitized — reflected/stored
       XSS. Sanitize (e.g. DOMPurify.sanitize) before it reaches __html, or render as text.
     pattern-sources:
-      - pattern: $REQ.query
-      - pattern: $REQ.body
+      # GitLab #1518: $REQ is bound to a request-shaped name, the same constraint the canonical
+      # request-source block above carries. Unbound, `.body` on ANY object was request input:
+      # MEASURED 2026-10-30 (semgrep 1.173.0), `article.body` off a CMS read and `data.body` off a
+      # Supabase select drew this HIGH-tier rule. A database read reaching __html is
+      # harvey-dangerously-set-inner-html-stored's class (review tier), and any value reaching it is
+      # harvey-dangerously-set-inner-html-prop's, so the narrowing moves those rows to the rules
+      # written for them rather than dropping them.
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query
+              - pattern: $REQ.body
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
       - pattern: $RT.query.$K
       - pattern: $SP.get(...)
       - pattern: useSearchParams()
     pattern-sanitizers:
       - pattern: DOMPurify.sanitize(...)
       - pattern: sanitizeHtml(...)
+      # GitLab #1518: a DOMPurify INSTANCE. The server-side recipe the merged OWASP React sheet
+      # recommends builds one, `const purify = createDOMPurify(new JSDOM("").window)`, and the literal
+      # `DOMPurify.sanitize` above matches it only when the instance happens to be named DOMPurify.
+      # The name carries no meaning (the #1066 lesson), so the instance is cleared only when it is
+      # BOUND: a const initialised by calling the default export of "dompurify" (imported or
+      # required), and never re-pointed by assigning its `.sanitize`. A local object with a
+      # `sanitize` method (`const fakePurify = { sanitize: (x) => x }`) is not cleared.
+      # MEASURED 2026-10-30 (semgrep 1.173.0): `purify.sanitize(x)` drew this rule before the arm.
+      - patterns:
+          - pattern: $PURIFY.sanitize(...)
+          - pattern-either:
+              - pattern-inside: |
+                  import $CREATE from "dompurify";
+                  ...
+                  const $PURIFY = $CREATE(...);
+                  ...
+              - pattern-inside: |
+                  const $CREATE = require("dompurify");
+                  ...
+                  const $PURIFY = $CREATE(...);
+                  ...
+          - pattern-not-inside: |
+              $PURIFY.sanitize = $F;
+              ...
       # #1066: a BARE `sanitize(...)` cleared the sink even when `sanitize` was a pass-through
       # no-op defined three lines below it — the audited party could silence a real XSS by naming
       # a function. The name carries meaning only if it resolves to a library, so require an
