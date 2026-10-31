@@ -38,6 +38,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLAIM_BASELINE } from "../unstructured-claims-baseline.js";
 import { parityExemptionReasons } from "../scan/calibration.js";
+import { pathWithPinnedSemgrep } from "../scan/semgrep-pin.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
 import {
   DEFAULT_ROOTS,
@@ -111,7 +112,7 @@ function runFalsifier(program: string, bound: Record<string, string>): Falsifier
   assertNoSecretInArgv("validate-reasons falsifier", shellArgs, [program, ...bindings, ...Object.values(bound)]);
   const r = spawnSync("sh", shellArgs, {
     cwd: REPO_ROOT, encoding: "utf8", timeout: FALSIFIER_TIMEOUT_MS,
-    env: { ...process.env, ...bound, HARVEY_RECORDED_FALSIFIER_PROGRAM: program },
+    env: { ...process.env, ...bound, PATH: pathWithPinnedSemgrep(process.env.PATH), HARVEY_RECORDED_FALSIFIER_PROGRAM: program },
   });
   return { code: r.status, output: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
