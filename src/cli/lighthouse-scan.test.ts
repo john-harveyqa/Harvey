@@ -7,11 +7,13 @@
 // not just a unit test of the wrapper in isolation.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readNamesSafe, readRecursiveSafe, statSafe } from "../fs-walk.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "lighthouse-scan.ts");
@@ -27,16 +29,19 @@ vi.setConfig({ testTimeout: 30_000 });
 // and #1120/#1133 which found run-audit.test.ts's beforeAll actually over that line). Measured calls
 // in this file are ~1s each on this hardware, well under the ceiling either way, but the standing
 // constraint is "no single blocking window may approach 60s" for every heavy CLI test.
-function run(args: string[], env: Record<string, string>): Promise<{ stdout: string }> {
+function run(args: string[], env: Record<string, string>): Promise<{ stdout: string; stderr: string }> {
   return new Promise((res, rej) => {
     const child = spawn("node_modules/.bin/tsx", args, { cwd: REPO_ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
+    let stderr = "";
     // setEncoding, never `stdout += <Buffer>` (#1759): string-concatenating a Buffer decodes THAT
     // CHUNK in isolation, so a multi-byte character straddling a chunk boundary decodes to U+FFFD.
     child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d: string) => (stdout += d));
+    child.stderr.on("data", (d: string) => (stderr += d));
     child.on("error", rej);
-    child.on("close", (code) => (code === 0 ? res({ stdout }) : rej(new Error(`lighthouse-scan ${args.join(" ")} exited ${code}`))));
+    child.on("close", (code) => (code === 0 ? res({ stdout, stderr }) : rej(new Error(`lighthouse-scan ${args.join(" ")} exited ${code}: ${stderr}`))));
   });
 }
 
@@ -91,7 +96,6 @@ describe("lighthouse-scan: --lhr-dir records the run even when it fails (#274)",
     const text = readFileSync(join(lhrDir, "lighthouse-run.json"), "utf8");
     expect(text).not.toContain("SECRET");
     expect(JSON.parse(text).baseUrl).toBe("http://localhost:1/");
-    expect(JSON.parse(text).rawLhrsMayContainCredentials).toBe(true);
   });
 
   // The catch that emits the M7L-00 disclosure also writes the manifest; an I/O error there used to
@@ -105,6 +109,162 @@ describe("lighthouse-scan: --lhr-dir records the run even when it fails (#274)",
 
     const findings = JSON.parse(readFileSync(outPath, "utf8"));
     expect(findings[0].id).toBe("M7L-00");
+  });
+});
+
+// GitLab #1467: the --lhr-dir seam on the path that mattered in the first live run — the first browser
+// candidate returns NO_FCP, the next one measures, and BOTH raw LHRs must survive with a manifest
+// listing them. HARVEY_LIGHTHOUSE_FAKE_LHRS replays real captured LHRs (src/__fixtures__/
+// lighthouse-fake-*.json) in place of Chrome + Lighthouse, so this runs the real CLI end to end
+// without a nested Chrome launch (see the #841 note below on why that is unreliable here).
+const FAKE_NOFCP = join(REPO_ROOT, "src", "__fixtures__", "lighthouse-fake-nofcp.json");
+const FAKE_MEASURED = join(REPO_ROOT, "src", "__fixtures__", "lighthouse-fake-measured.json");
+// Raises the LCP and TTFB findings, and the TTFB evidence quotes the audited URL: the case where a
+// credential reached the client report on main.
+const FAKE_SLOW = join(REPO_ROOT, "src", "__fixtures__", "lighthouse-fake-slow-server.json");
+
+describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", () => {
+  let workDir: string;
+  beforeEach(() => (workDir = mkdtempSync(join(tmpdir(), "harvey-lh-"))));
+  afterEach(() => rmSync(workDir, { recursive: true, force: true }));
+
+  function fakeEnv(lhrs: string[], extra: Record<string, string> = {}): Record<string, string> {
+    const list = join(workDir, "fake-lhrs.json");
+    writeFileSync(list, JSON.stringify(lhrs));
+    return { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", VITEST: "true", HARVEY_LIGHTHOUSE_FAKE_LHRS: list, ...extra };
+  }
+
+  // Every byte the run left behind: stdout, stderr, every file name and file body under workDir
+  // except the fake-* inputs the test itself wrote.
+  function everyOutput(out: { stdout: string; stderr: string }): string {
+    const files = readRecursiveSafe(workDir).filter((rel) => !rel.startsWith("fake-") && statSafe(join(workDir, rel))?.isFile());
+    return [out.stdout, out.stderr, ...files.flatMap((rel) => [rel, readFileSync(join(workDir, rel), "utf8")])].join("\n");
+  }
+
+  function manifestOf(lhrDir: string): { lhrs: { route: string; attempt: number; file: string; sha256: string; runtimeError?: string }[]; failure?: string } {
+    return JSON.parse(readFileSync(join(lhrDir, "lighthouse-run.json"), "utf8"));
+  }
+
+  it("retried route: keeps both LHRs, lists both in lighthouse-run.json with on-disk sha256, and marks the failed attempt", async () => {
+    const lhrDir = join(workDir, "lhr");
+    await run([CLI, "--url", "http://localhost:1", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")], fakeEnv([FAKE_NOFCP, FAKE_MEASURED]));
+
+    const manifest = manifestOf(lhrDir);
+    expect(manifest.failure).toBeUndefined();
+    expect(manifest.lhrs.map((l) => [l.route, l.attempt, l.runtimeError])).toEqual([
+      ["/", 1, "NO_FCP"],
+      ["/", 2, undefined],
+    ]);
+    for (const l of manifest.lhrs) {
+      expect(createHash("sha256").update(readFileSync(join(lhrDir, l.file))).digest("hex")).toBe(l.sha256);
+    }
+    expect(readNamesSafe(lhrDir).sort()).toEqual([...manifest.lhrs.map((l) => l.file), "lighthouse-run.json"].sort());
+    expect(JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8")).at(-1).id).toBe("M7-SCOPE-00");
+  });
+
+  // GitLab #1470/#1571: a credential in --url or a route reaches no output on the success path —
+  // including the raw LHRs, whose bodies repeat the --url's userinfo on every resource URL.
+  const CANARY_URL = "http://canaryuser:TOKSECRETPW@localhost:1";
+  const CANARY_ROUTE = "/?x-vercel-protection-bypass=TOKSECRETQ#access_token=TOKSECRETF";
+
+  it("retried route with a credentialed --url: no credential in stdout, stderr, any LHR, file name, manifest or findings", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", CANARY_URL, "--route", CANARY_ROUTE, "--route", "/slow", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_NOFCP, FAKE_MEASURED, FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+    );
+    expect(everyOutput(out)).not.toContain("TOKSECRET");
+    // The findings file on its own: it is what record-pass carries into the rendered report.
+    const findingsText = readFileSync(join(workDir, "findings.json"), "utf8");
+    expect(findingsText).not.toContain("TOKSECRET");
+    const findings = JSON.parse(findingsText) as { severity: string; title: string; evidence: string }[];
+    expect(findings.find((f) => f.title.startsWith("Server response time"))?.evidence).toContain("http://[REDACTED]@localhost:1/slow");
+    expect(findings.find((f) => f.title.includes("LCP"))?.severity).toBe("Perf");
+    const manifest = manifestOf(lhrDir);
+    expect(manifest.lhrs).toHaveLength(3);
+    for (const l of manifest.lhrs) {
+      expect(createHash("sha256").update(readFileSync(join(lhrDir, l.file))).digest("hex")).toBe(l.sha256);
+    }
+    // The redaction kept the evidence: the host and the resource paths are still there.
+    expect(readFileSync(join(lhrDir, manifest.lhrs[1]!.file), "utf8")).toContain("@localhost:1/a.js");
+    expect(out.stderr).not.toMatch(/warning: --url carries credentials/);
+  });
+
+  // GitLab #1571: main()'s catch prints the failure reason. With the credentialed URL in the reason,
+  // that line must still carry no secret.
+  it("retried route that then fails: the coverage-disclosure line, the manifest and M7L-00 carry no credential", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", CANARY_URL, "--route", CANARY_ROUTE, "--route", "/blank?x-vercel-protection-bypass=TOKSECRETQ", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_NOFCP, FAKE_MEASURED, FAKE_NOFCP]),
+    );
+    const disclosure = out.stderr.split("\n").find((l) => l.startsWith("Lighthouse tier could not run"));
+    expect(disclosure).toMatch(/NO_FCP/);
+    expect(disclosure).not.toContain("TOKSECRET");
+    expect(everyOutput(out)).not.toContain("TOKSECRET");
+    expect(manifestOf(lhrDir).failure).toMatch(/could not measure http:\/\/localhost:1\/blank/);
+    expect(JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8"))[0].id).toBe("M7L-00");
+  });
+
+  // The manifest's own scrub: a failure reason that quotes the URL only percent-encoded holds no
+  // scheme:// for redactUrlsInText to parse, so only the value-based pass over lighthouse-run.json
+  // removes the password from it.
+  it("a failure reason quoting the URL percent-encoded leaves no credential in lighthouse-run.json", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const encoded = join(workDir, "fake-nofcp-encoded-url.json");
+    const nofcp = JSON.parse(readFileSync(FAKE_NOFCP, "utf8")) as { runtimeError: { message: string } };
+    nofcp.runtimeError.message = `Navigation failed, requested url=${encodeURIComponent(`${CANARY_URL}/blank`)} (NO_FCP)`;
+    writeFileSync(encoded, JSON.stringify(nofcp));
+    const out = await run(
+      [CLI, "--url", CANARY_URL, "--route", "/", "--route", "/blank", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_NOFCP, FAKE_MEASURED, encoded]),
+    );
+    const failure = manifestOf(lhrDir).failure;
+    expect(failure).toMatch(/requested url=http%3A%2F%2F\[REDACTED\]%40localhost%3A1%2Fblank/);
+    expect(failure).not.toContain("TOKSECRET");
+    expect(everyOutput(out)).not.toContain("TOKSECRET");
+  });
+
+  // The route names which page failed: a credential-free route with an @ on a ported base reaches
+  // stderr, the manifest and the M7L-00 evidence whole, not as "[REDACTED]".
+  it("a credential-free @ route on a ported base is reported whole on the failure path", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", "http://localhost:3000", "--route", "/", "--route", "/users/@alice", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_NOFCP, FAKE_MEASURED, FAKE_NOFCP]),
+    );
+    expect(out.stderr).toContain("lighthouse: auditing http://localhost:3000/users/@alice");
+    expect(manifestOf(lhrDir).failure).toMatch(/could not measure http:\/\/localhost:3000\/users\/@alice: NO_FCP/);
+    const findings = JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8")) as { id: string; evidence: string }[];
+    expect(findings[0]!.id).toBe("M7L-00");
+    expect(findings[0]!.evidence).toContain("could not measure http://localhost:3000/users/@alice: NO_FCP");
+    expect(everyOutput(out)).not.toContain("[REDACTED]");
+  });
+
+  // GitLab #1642's value half: WHATWG reads this password as path (port 12), so it is no userinfo
+  // to credentialSecretsFromUrl; the base-only spill reading removes it from every output.
+  it("a --url password WHATWG reads as path reaches no output", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", "http://u:12/TOKSPILLEDPW@localhost:1", "--route", "/slow", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+    );
+    expect(out.stderr).toContain("fake lighthouse: navigating to http://u:12/[REDACTED]@localhost:1/slow");
+    expect(everyOutput(out)).not.toContain("TOKSPILLEDPW");
+  });
+
+  it("findings printed to stdout (no --out) carry no credential", async () => {
+    const out = await run([CLI, "--url", CANARY_URL, "--route", "/slow"], fakeEnv([FAKE_SLOW]));
+    expect(JSON.stringify(JSON.parse(out.stdout))).toContain("[REDACTED]@localhost:1/slow");
+    expect(out.stdout + out.stderr).not.toContain("TOKSECRET");
+  });
+
+  it("refuses to fabricate results outside vitest", async () => {
+    const env = fakeEnv([FAKE_MEASURED]);
+    delete env.VITEST;
+    await expect(run([CLI, "--url", "http://localhost:1"], env)).rejects.toThrow(/exited 2: .*test seam/s);
+    // Refused before the list is read: a missing file outside vitest is the same refusal, not a crash.
+    await expect(run([CLI, "--url", "http://localhost:1"], { ...env, HARVEY_LIGHTHOUSE_FAKE_LHRS: join(workDir, "absent.json") })).rejects.toThrow(/exited 2: .*test seam/s);
   });
 });
 

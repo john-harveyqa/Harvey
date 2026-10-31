@@ -175,6 +175,51 @@ describe("parseLighthouseFindings — runWarnings surfaced in evidence (#1074)",
   });
 });
 
+// GitLab #1466: simulated throttling does not model the server's own response time, so a page whose
+// server takes 4.5 s was graded on a simulated LCP of 0.9 s and raised no LCP finding. Both fixtures
+// are REAL captures from one run (see their _note); the fast page is the no-false-positive control.
+describe("parseLighthouseFindings — LCP graded on the worse of simulated and observed (#1466)", () => {
+  const load = (name: string): LighthouseResult => JSON.parse(readFileSync(new URL(`./__fixtures__/${name}`, import.meta.url), "utf8")) as LighthouseResult;
+  const slow = load("lighthouse-report-slow-server.json");
+  const fast = load("lighthouse-report-fast-page.json");
+  const lcpOf = (pages: Parameters<typeof parseLighthouseFindings>[0]) => parseLighthouseFindings(pages).find((f) => f.taxonomy.startsWith("M7 — LCP over"));
+
+  it("a server-bound page (simulated 0.9 s, observed 4.5 s) yields a Perf LCP finding that names the observed measure", () => {
+    const lcp = lcpOf([{ route: "/slow", result: slow }]);
+    expect(lcp?.severity).toBe("Perf");
+    expect(lcp?.id).toMatch(/^M7L-/);
+    expect(lcp?.title).toBe(`1 page with LCP above Google's "Good" 2.5s (worst: 4.5s observed; simulated 0.9s)`);
+    expect(lcp?.evidence).toContain("/slow (4.5s observed; simulated 0.9s)");
+    expect(lcp?.evidence).toMatch(/does not model server response time/);
+  });
+
+  it("a page whose simulated and observed LCP are both under Good raises nothing new", () => {
+    const withObserved = parseLighthouseFindings([{ route: "/fast", result: fast }]);
+    const auditsWithoutObserved = Object.fromEntries(Object.entries(fast.audits!).filter(([id]) => id !== "metrics"));
+    expect(withObserved).toEqual(parseLighthouseFindings([{ route: "/fast", result: { ...fast, audits: auditsWithoutObserved } }]));
+    expect(withObserved.find((f) => f.taxonomy.includes("LCP"))).toBeUndefined();
+  });
+
+  it("an observed LCP SMALLER than the simulated one never lowers the grade, and the row says simulated", () => {
+    const page: LighthouseResult = { audits: { "largest-contentful-paint": { numericValue: 4200 }, metrics: { details: { items: [{ observedLargestContentfulPaint: 300 }] } } } };
+    const lcp = lcpOf([{ route: "/", result: page }]);
+    expect(lcp?.severity).toBe("Perf");
+    expect(lcp?.title).toContain("worst: 4.2s simulated");
+    expect(lcp?.evidence).not.toMatch(/marked observed/);
+  });
+
+  // Only a metric with both values gets a measure label: CLS is not throttle-simulated, and an LCP
+  // with no observation says nothing about which measure it is.
+  it("labels no metric that lacks an observed value, CLS included", () => {
+    const findings = parseLighthouseFindings([{ route: "/dashboard", result: poor }]);
+    const cls = findings.find((f) => f.taxonomy.startsWith("M7 — CLS over"));
+    const lcp = findings.find((f) => f.taxonomy.startsWith("M7 — LCP over"));
+    expect(cls?.title).toMatch(/\(worst: 0\.595\)$/);
+    expect(lcp?.title).toMatch(/\(worst: 4\.7s\)$/);
+    for (const f of findings) expect(`${f.title} ${f.evidence}`).not.toMatch(/simulated\)|\bsimulated;|s simulated|\d simulated/);
+  });
+});
+
 // #1074 point 3: the opportunity/remediation layer (audits[].details.items, .overallSavings*) named
 // the specific offending resources; Harvey read none of it, so `fix` was always the same constant
 // prose regardless of what Lighthouse actually found.

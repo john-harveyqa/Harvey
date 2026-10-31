@@ -24,6 +24,9 @@ interface LighthouseAuditItem {
   url?: string;
   wastedBytes?: number;
   wastedMs?: number;
+  // The `metrics` audit's single item carries the unthrottled trace's own timings beside the
+  // simulated ones (GitLab #1466; real Lighthouse 13.4.0, src/__fixtures__/lighthouse-report-slow-server.json).
+  observedLargestContentfulPaint?: number;
 }
 
 interface LighthouseAuditDetails {
@@ -83,6 +86,8 @@ interface MetricProfile {
   goodMax: number;
   poorMin: number;
   format: (n: number) => string;
+  // The same metric as the unthrottled trace observed it, when Lighthouse reports one.
+  observed?: (result: LighthouseResult) => number | undefined;
   impact: string;
   fix: string;
   value: number;
@@ -100,6 +105,7 @@ const METRICS: MetricProfile[] = [
     goodMax: 2500,
     poorMin: 4000,
     format: ms,
+    observed: (r) => r.audits?.metrics?.details?.items?.[0]?.observedLargestContentfulPaint,
     impact:
       "LCP is when the largest content element renders — the user's sense of 'it has loaded'. Above 2.5s reads as slow; above 4s is Poor.",
     fix: "Optimize the LCP element: preload the hero image/font, cut render-blocking JS/CSS, keep the LCP resource out of lazy-loading, and reduce server response time (TTFB).",
@@ -160,10 +166,41 @@ function runWarningsNote(pages: LighthousePageResult[], labels: string[]): strin
   return ` Lighthouse's own run warnings for this page — ${notes}.`;
 }
 
+// GitLab #1466: Lighthouse's default simulated throttling (Lantern) models the network and CPU but
+// not the server's own think time, so a page whose server takes 4.5 s to answer was graded on a
+// simulated LCP of 0.9-1.8 s while the trace observed 4.5 s (MEASURED: two real captures, see
+// src/__fixtures__/lighthouse-report-slow-server.json). A metric with an observed value is graded on
+// the WORSE of the two, and says which one drove the grade. On a page with no server delay the
+// unthrottled observation is the smaller one (25 ms observed vs 901 ms simulated in the same run,
+// src/__fixtures__/lighthouse-report-fast-page.json), so the simulated value still decides there.
+// `measure` is set only where the page carries BOTH a simulated and an observed value, so a metric
+// Lighthouse does not simulate (CLS) or a run without an observation is never labelled "simulated".
+interface MetricMeasure {
+  label: string;
+  value: number;
+  measure?: "simulated" | "observed";
+  simulated: number;
+}
+
+function measureMetric(profile: MetricProfile, page: LighthousePageResult): MetricMeasure | undefined {
+  const simulated = page.result.audits?.[profile.auditId]?.numericValue;
+  if (typeof simulated !== "number") return undefined;
+  const observed = profile.observed?.(page.result);
+  if (typeof observed !== "number") return { label: pageLabel(page), value: simulated, simulated };
+  return observed > simulated
+    ? { label: pageLabel(page), value: observed, measure: "observed", simulated }
+    : { label: pageLabel(page), value: simulated, measure: "simulated", simulated };
+}
+
+function measureText(profile: MetricProfile, m: MetricMeasure): string {
+  if (m.measure === "observed") return `${profile.format(m.value)} observed; simulated ${profile.format(m.simulated)}`;
+  return m.measure === "simulated" ? `${profile.format(m.value)} simulated` : profile.format(m.value);
+}
+
 function metricFinding(profile: MetricProfile, pages: LighthousePageResult[]): Finding | undefined {
   const failing = pages
-    .map((p) => ({ label: pageLabel(p), value: p.result.audits?.[profile.auditId]?.numericValue }))
-    .filter((p): p is { label: string; value: number } => typeof p.value === "number" && p.value > profile.goodMax)
+    .map((p) => measureMetric(profile, p))
+    .filter((p): p is MetricMeasure => p !== undefined && p.value > profile.goodMax)
     .sort((a, b) => b.value - a.value);
   if (failing.length === 0) return undefined;
 
@@ -171,20 +208,24 @@ function metricFinding(profile: MetricProfile, pages: LighthousePageResult[]): F
   const anyPoor = failing.some((p) => p.value >= profile.poorMin);
   const severity: Severity = anyPoor ? "Perf" : "Low";
   const n = failing.length;
+  const anyObserved = failing.some((p) => p.measure === "observed");
 
   return {
     id: "M7L-00", // renumbered by parseLighthouseFindings
     status: "Open",
     category: "Performance",
-    title: `${n} page${n === 1 ? "" : "s"} with ${profile.label} above Google's "Good" ${profile.format(profile.goodMax)} (worst: ${profile.format(worst.value)})`,
+    title: `${n} page${n === 1 ? "" : "s"} with ${profile.label} above Google's "Good" ${profile.format(profile.goodMax)} (worst: ${measureText(profile, worst)})`,
     severity,
     confidence: "Confirmed", // measured from the run — see evidence for the lab-vs-field caveat
     taxonomy: `M7 — ${profile.label} over Core Web Vitals "Good" threshold`,
     location: worst.label,
     evidence:
       `Lighthouse lab ${profile.label}, worst-first: ` +
-      pageList(failing.map((p) => ({ label: p.label, text: profile.format(p.value) }))) +
+      pageList(failing.map((p) => ({ label: p.label, text: measureText(profile, p) }))) +
       `. Measured this run under simulated throttling — corroborate with field RUM or repeat runs before acting.` +
+      (anyObserved
+        ? ` Where marked observed, the grade used the unthrottled trace's own ${profile.label} because it was worse than the simulation, which does not model server response time; the observed value is this audit host's timing, so heavy host load inflates it.`
+        : "") +
       runWarningsNote(pages, failing.map((p) => p.label)),
     impact: profile.impact,
     fix: profile.fix,
