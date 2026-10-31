@@ -599,11 +599,17 @@ function provenance(out: string): Record<string, unknown>[] {
   return out.split("\n").filter((line) => line.startsWith("ACCEPTANCE_INPUT ")).map((line) => JSON.parse(line.slice("ACCEPTANCE_INPUT ".length)) as Record<string, unknown>);
 }
 
-async function scoringBarrier(w: ReturnType<typeof world>, runId: string): Promise<void> {
+// The barrier waits for the run to reach its scoring lookup OR to exit. It has no wall clock of its
+// own: a fixed budget from spawn counts a tsx cold start, which host load stretches without bound
+// (#1507, same class as #1474). A run that exits before its marker can never reach it, so that is
+// the loud failure; a run that is merely slow is waited for, and vitest's test timeout is the backstop.
+async function scoringBarrier(w: ReturnType<typeof world>, runId: string, started: Promise<unknown>): Promise<void> {
   const marker = join(w.fixtureDir, `${runId}.ready`);
-  const deadline = Date.now() + 10000;
-  while (!existsSync(marker) && Date.now() < deadline) await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-  expect(existsSync(marker), `run ${runId} must reach the real issue-scoring lookup`).toBe(true);
+  let exited = false;
+  const markExited = (): void => { exited = true; };
+  started.then(markExited, markExited);
+  while (!existsSync(marker) && !exited) await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+  expect(existsSync(marker), `run ${runId} must reach the real issue-scoring lookup before exiting`).toBe(true);
 }
 
 function releaseScoring(w: ReturnType<typeof world>, runId: string): void {
@@ -632,10 +638,10 @@ describe("acceptance PR mode — concurrent events score current PR inputs (#220
     let newRun: ReturnType<typeof run> | undefined;
     let barrierError: unknown;
     try {
-      await scoringBarrier(w, "22042");
+      await scoringBarrier(w, "22042", oldRun);
       writeFileSync(join(w.fixtureDir, "pr-950.json"), JSON.stringify(snapshot(INVALID_BODY)));
       newRun = run(workflowArgs(), eventEnv(w, "edited", HEAD, "22043"));
-      await scoringBarrier(w, "22043");
+      await scoringBarrier(w, "22043", newRun);
     } catch (error) {
       barrierError = error;
     } finally {
@@ -670,7 +676,7 @@ describe("acceptance PR mode — concurrent events score current PR inputs (#220
         writeFileSync(join(w.fixtureDir, "pr-950.json"), JSON.stringify(snapshot(`${VALID_BODY}\nrevision ${index}\n`)));
         const id = String(22050 + index);
         runs.push(run(workflowArgs(), eventEnv(w, index === 0 ? "synchronize" : "edited", HEAD, id)));
-        await scoringBarrier(w, id);
+        await scoringBarrier(w, id, runs[index]!);
       }
     } catch (error) {
       barrierError = error;
