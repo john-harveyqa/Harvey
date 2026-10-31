@@ -326,7 +326,8 @@
   "src/cli/dry-run-scorecard.ts": "0e8e4f510428187a72a95bceea6ed500fbeca8c67133fb5f21d77dc4a3e52a0d",
   "src/cli/dry-run.test.ts": "833f03abe4f3615f40a0f0ba8d3258c60b8daaeb6ff9c3e3bd410b5b39dfdc27",
   "src/cli/dry-run.ts": "7ecbc0c7df9035f77205495a5fab9025460ef0e56f083ab01e5c6d8e2fae5c40",
-  "src/cli/dynamic-validate.ts": "86330754a3866e4035fd77589b1fb070724978aa5d55573fac5da9d4ee772910",
+  "src/cli/dynamic-validate.test.ts": "0661dca3dc765586ba1f45d1d02f1c0d4e739999b93accf6744de4120a6cada0",
+  "src/cli/dynamic-validate.ts": "29fbd194909f9283ff362f933a19841ebe8820399e6ef4703c1476ee0183a395",
   "src/cli/effectiveness-result.ts": "a0c7c7b97883966c6e79f8f074dde4b92a20bb43c2e12329b2c02ae25cc0ef30",
   "src/cli/environment-dependency-census.test.ts": "f9bfbb984499a70c0d407dac9596f37c5a5393c0629b0e6ab533a0c9907a5514",
   "src/cli/environment-dependency-census.ts": "65cd711fcdda354f408ea8e58d31adc19643ff100cc5c88eb788fd5969aaaea0",
@@ -1756,7 +1757,7 @@
   "src/secret-redact.test.ts": "ccd4cf65369a562842e9dea13c53535e47c10bdb69be0578021312bf98c4b9d1",
   "src/secret-redact.ts": "3a40086faed03fca8a9ab3543de39c34fd78901f8d389147472bfdf0b0a3df67",
   "src/secret-spawn-guard.test.ts": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1",
-  "src/secret-spawn-policy.json": "3f4aa3825b8705e5ba6cdcdceff2f81e8db279ff24218c448752843103a680c0",
+  "src/secret-spawn-policy.json": "6d83a9e4863e3703426a5958312a5b3f7d58cb40902bd2703e8ea56ae548b6a0",
   "src/semantic-freshness.test.ts": "963a623c9dd74a191428623c4500c1236f1bd09475dddf6dbf743465ddc1e75b",
   "src/semantic-freshness.ts": "db7d1cd7a229139f5b135409154d8e556d6d965ce1023b971cfd4079f0d27e41",
   "src/semantic-triage.test.ts": "d86ebd183b4717004d98559a9ffb1191c8c2eb2003ad16d14461adb73457eadd",
@@ -2233,7 +2234,7 @@
   "vitest.test-boundary-yield.ts": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
  },
  "listings": {
-  "": "8201310ed2fa30e0b632e212a5bddb0b822aeb32872aa2f4bc82db182be8d5e2",
+  "": "8bf3da4151e576a0f9687cb289805c130f3d794253f9a8dec1b0aa7dae03e34b",
   "breadth-sweep/ungraded": "fc154d7c2d963811aecad2d3fac90847008b68a5916ad7ee6c280d675cd0ab79",
   "briefs": "a9eb02df074cced16ff58ee884900d80b674a78f9cb9d7cb1dc77f9ef9c53224",
   "ci/gitlab": "a820271a2de4a2c6021d2fb798f19594962e9ea0a43858af440b2d36cddd624d",
@@ -2241,8 +2242,8 @@
   "report-template": "312782d98d48c2fa7ab9b762ee6eceac1b42fb74ba73b1c1257a1f9f26f327fd",
   "site": "bed6331113317675d72a9a527a29ca6d6c72fe422a1400ab841418d022ddee81",
   "site/app": "68d3d6398a06cca370e5b8af05d8d65e53ef3ca0ee1c2a33a5350f6a88de35e2",
-  "src": "28bc62c6100bbbe04f0e54e523ada2bbaf2673d8ed43f9f0064c5a517a94d896",
-  "src/cli": "fa451b9a55ebd9e4b5b1edb5e44d115480871153f935ae0cbab46b4faec76367",
+  "src": "eac162c774e81023c0067d584fe494217ca1ce7d6df4b346cb1b1118ba3b1685",
+  "src/cli": "903652b82e87096c279c7cc6b82e1342081b7e636e2b079e9463ec6dafe8a05a",
   "src/detectors": "6ffed675e4de4281e1501422eb11f181e5f11c23e4357844910fc0771ba4b6cd",
   "src/detectors/__fixtures__/action-gate-strength-discarded/negative": "381a0c0bf4894338747bc2a9dda983d268c628c905760d2098de0ea959e43fb7",
   "src/detectors/__fixtures__/action-gate-strength-discarded/positive": "5d0214e687fcb6960ab796c4dc8c09176c97a1829cadfe21227680aed3346255",
@@ -2567,11 +2568,11 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "0ed9d1ab9a061670dd7e8897c76c67c7cd01342eb93476ac890fc1c519422a4d",
+  "": "9fdaadc834cf7e903a7986c2a2115b7a05e22a9b0eb5bfcaacfebfdfba0c63b1",
   "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "b3be04771faf584eae1f3515d27437ebc0ecbbf53ec0084952e4881c59f07f6a",
-  "src/cli": "d93376fde90770d46685e7a1503b0476b82d1397d32ecd848ad55fbaf4d806bd",
+  "src": "ec00d40a5eacac535a133e3d5289fc8a988980eb94d3e3281ce4351fa69e5f42",
+  "src/cli": "8ab1dee00b602e6e069eee8100638ba2346b82f5d462c45be749e322e9e1c046",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
   "src/pentest": "2157cd99025f7004054edc031d18258b28adfd0cde6f7237f28dc6c7cfea4418",
@@ -8956,6 +8957,81 @@
    "opaque": [],
    "digest": "6f9599e7d90aee1802a13ea23dd2ac8ec92a4c96e6a06ed86f02a37ecd32b57a"
   },
+  "src/cli/dynamic-validate.test.ts": {
+   "imports": [
+    "src/cli/dynamic-validate.test.ts",
+    "src/pentest/active-exploit-input.ts",
+    "src/vitest-event-loop-probe.ts",
+    "tools/test-deps-trace-setup.ts",
+    "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
+    "vitest.test-boundary-yield.ts"
+   ],
+   "reads": [
+    "src/cli/dynamic-validate.test.ts",
+    "src/cli/dynamic-validate.ts",
+    "src/pentest/active-exploit-input.ts"
+   ],
+   "children": [
+    "package.json",
+    "src/audit-pass-artifact.ts",
+    "src/cli/dynamic-validate.ts",
+    "src/cli/sync-stdio.ts",
+    "src/corpus-cache-preflight.ts",
+    "src/detectors/load-sources.ts",
+    "src/dynamic-validate.ts",
+    "src/fs-walk.ts",
+    "src/launch-diagnostics.ts",
+    "src/migration-sql-parse.ts",
+    "src/pentest/active-exploit-input.ts",
+    "src/pentest/analysis.ts",
+    "src/pentest/app-behavior-seeds.ts",
+    "src/pentest/bizlogic-gen.ts",
+    "src/pentest/custom-auth.ts",
+    "src/pentest/data-residue.ts",
+    "src/pentest/discovery.ts",
+    "src/pentest/effect-oracle.ts",
+    "src/pentest/guest-probe.ts",
+    "src/pentest/identity-classes.ts",
+    "src/pentest/invitation-probe.ts",
+    "src/pentest/live-standup.ts",
+    "src/pentest/matrix.ts",
+    "src/pentest/next-auth-session.ts",
+    "src/pentest/object-ids.ts",
+    "src/pentest/object-leak.ts",
+    "src/pentest/personas.ts",
+    "src/pentest/prisma-standup.ts",
+    "src/pentest/prisma-xtenant.ts",
+    "src/pentest/probe-manifest.ts",
+    "src/pentest/report.ts",
+    "src/pentest/safe-scope.ts",
+    "src/pentest/schema-introspect.ts",
+    "src/pentest/scope-ledger.ts",
+    "src/pentest/share-probe.ts",
+    "src/pentest/targets.ts",
+    "src/pentest/token-identity-probe.ts",
+    "src/pentest/two-tenant-seed.ts",
+    "src/pentest/verify.ts",
+    "src/pentest/webhook-replay.ts",
+    "src/prisma-dynamic.ts",
+    "src/producer-execution-receipt.ts",
+    "src/scan/common.ts",
+    "src/scan/corpus-clone.ts",
+    "src/scan/framework-detect.ts",
+    "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-time.ts",
+    "src/scan/supabase-drift.ts",
+    "src/secret-argv.ts",
+    "src/source-inventory.ts",
+    "src/workspaces.ts",
+    "tsconfig.json"
+   ],
+   "lists": [],
+   "content": [],
+   "repo": [],
+   "opaque": [],
+   "digest": "b2db38abc53d188fbb40d103bb820c1642f19bd2cabd4c383b85cab6dd81f870"
+  },
   "src/cli/environment-dependency-census.test.ts": {
    "imports": [
     "src/cli/environment-dependency-census.test.ts",
@@ -13883,6 +13959,7 @@
     "src/cli/dry-run-registry-input-cli.test.ts",
     "src/cli/dry-run-scorecard.test.ts",
     "src/cli/dry-run.test.ts",
+    "src/cli/dynamic-validate.test.ts",
     "src/cli/environment-dependency-census.test.ts",
     "src/cli/epic-publish.test.ts",
     "src/cli/epic.test.ts",
@@ -14340,7 +14417,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "82dc42dfda5f7add9c965c939ab581f6a986270a37b81b630c84ef32912c1711"
+   "digest": "f42dcae36a4f80046e86155266003d7df4f3b35dc47be3777181483b92a69282"
   },
   "src/cli/validate-conservation.test.ts": {
    "imports": [
@@ -28522,6 +28599,7 @@
     "src/cli/dry-run-registry-input-cli.test.ts",
     "src/cli/dry-run-scorecard.test.ts",
     "src/cli/dry-run.test.ts",
+    "src/cli/dynamic-validate.test.ts",
     "src/cli/environment-dependency-census.test.ts",
     "src/cli/epic-publish.test.ts",
     "src/cli/epic.test.ts",
@@ -29051,7 +29129,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "103e277203ed4de6d31dc6a2eb4f55bae01319567f887199b498218cb7006827"
+   "digest": "b580b9c56b2d58c042e3ad492fdc6b303d630f194fa2fde98d791db28423578f"
   },
   "src/health-scorecard.test.ts": {
    "imports": [
@@ -40741,6 +40819,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -40808,7 +40887,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "b464ad3928dc54497f44a0c3ed2866b891ff302438a5668491284493a4701e85"
+   "digest": "d0e6d8f637fc790d786444bb427fe3128adef8d7f6a2c8caebf672359bf400fb"
   },
   "src/scan/corpus-shards.test.ts": {
    "imports": [
@@ -54414,6 +54493,7 @@
     "src/cli/dry-run-registry-input-cli.test.ts",
     "src/cli/dry-run-scorecard.test.ts",
     "src/cli/dry-run.test.ts",
+    "src/cli/dynamic-validate.test.ts",
     "src/cli/environment-dependency-census.test.ts",
     "src/cli/epic-publish.test.ts",
     "src/cli/epic.test.ts",
@@ -54865,7 +54945,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "5bf03f5c0ebedde69e79522d2f670d6ebc8c08c76c1ca995b966740c469eab45"
+   "digest": "53dfd38922980638e4ceab0fe19aec29c88fe0f9fb2608e8e9a60524fa53fad2"
   },
   "src/workflow-alert.test.ts": {
    "imports": [
