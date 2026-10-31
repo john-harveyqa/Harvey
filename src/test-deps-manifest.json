@@ -58,7 +58,7 @@
   "ci/gitlab/run-unprivileged.sh": "a5a758f670be052266baec43dba94f65f9db8ccd44764e28c461108676c01e6d",
   "ci/gitlab/semantic-freshness-negative-control.sh": "f903f2070a65a02602698e60eb27298261b14d6b07c5d6dd74b5fc557723c80d",
   "ci/gitlab/validate-migration.mjs": "aa3046036adabcd26dc770e43555ca3fd559cc9756289fc718f5e1653e31c3bc",
-  "ci/gitlab/validate-migration.test.mjs": "01893fff0e1a9abd73f663d3fd744342e7d40ae077fc099d43bb7f29635b6062",
+  "ci/gitlab/validate-migration.test.mjs": "ecc30f36178422024e764baba0b373a2bf8aa1f307172af268c039390f2504ab",
   "docs/design/semantic-corpus-passes/cipherx.2026-09-03.triage.json": "032bc8927bc61d57ef556a448c1346881a758795cbbe101998ee610d35ade7cd",
   "docs/design/semantic-corpus-passes/cipherx.triage.json": "b0528bd53f7b6b23e23e97dabab3716a13273b94725cbe62a49fee857220d551",
   "docs/design/semantic-corpus-passes/nocode-rescue.2026-09-03.triage.json": "a64bab2608ec08e6da069c35294c53901c10fdcd550afd2e5370ab38d9d7eca8",
@@ -2565,7 +2565,7 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "22dbbccadb484a144456c09b6e75175b8f55b8e522d33de145acadee92294980",
+  "": "dc1e7f6e372dec89c50dcf0bd8c3e3c0229ed9e374f9f98d17b21e93fc2482eb",
   "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
   "src": "47a1187d375fdcb3ef1231859d04bbb929d05fce6079a7b19a7dbc7f59054a59",
