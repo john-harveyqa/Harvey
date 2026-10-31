@@ -146,6 +146,17 @@ describe.skipIf(!CONSERVATION_E2E_REQUESTED || !MECHANICAL_BINARIES_PRESENT || !
     expect(output).toContain("BASELINE LEDGER PASS");
   }, 240000);
 
+  // GitLab #1551: a result dropped INSIDE a probe, after its intake and before emission, with no
+  // declaration. Nothing downstream ever sees the finding, so only the intake recount can fail.
+  it("FAILS when a probe drops a result it took in without declaring it (--seed-probe-drop)", async () => {
+    const { code, output } = await runGate(["--seed-probe-drop"]);
+    expect(code).toBe(1);
+    expect(output).toContain("SEEDED IN-PROBE DROP");
+    expect(output).toMatch(/LOST {2}semgrep probe \(src\/scan\/mechanical-semgrep-registry\.ts\) intake [0-9a-f]{16}: 1 of [1-9]\d* result\(s\) neither emitted nor declared \(produced by M1\)/);
+    expect(output).not.toMatch(/(?:^|\n)LEDGER PASS/);
+    expect(output).toContain("BASELINE LEDGER PASS");
+  }, 240000);
+
   // 240s: a full ten-module run of the real orchestrator as a child process.
   it("FAILS on a seeded loss and only on it — every unseeded module still delivers its plant", async () => {
     const { code, output } = await runGate(["--seed-loss", "M7"]);

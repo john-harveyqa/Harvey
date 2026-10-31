@@ -188,6 +188,103 @@ describe("conservation ledger — declared dispositions (#1146)", () => {
   });
 });
 
+// GitLab #1551: a result a probe folded or withheld INSIDE itself, declared on a finding it emitted.
+describe("conservation ledger — probe-internal drops declared on an emitted finding (#1551)", () => {
+  const absorbing = (over: Partial<NonNullable<Finding["absorbed"]>[number]> = {}): Finding =>
+    finding("SEM-4", {
+      location: "src/form.tsx:9",
+      absorbed: [{ ruleId: "harvey-jsx-prop-allowlist-admits-type", location: "src/form.tsx:9", disposition: "deduped", reason: "Folded: the unfiltered spread already sets type.", by: "foldSubsumedResults", ...over }],
+    });
+
+  it("counts a declared fold as produced AND deduped, naming the finding that absorbed it", () => {
+    const kept = absorbing();
+    const ledger = conservationLedger([kept], [kept], { M1: [kept] });
+    expect(ledger.ok).toBe(true);
+    expect(ledger.produced).toBe(2);
+    expect(ledger.deduped).toBe(1);
+    expect(ledger.produced).toBe(ledger.deliveredFromProduced + ledger.deduped);
+    const row = ledger.rows.find((r) => r.id === "harvey-jsx-prop-allowlist-admits-type@src/form.tsx:9");
+    expect(row).toMatchObject({ disposition: "deduped", modules: ["M1"] });
+    expect(row?.reason).toMatch(/already sets type\. Declared on SEM-4 at src\/form\.tsx:9 — by foldSubsumedResults/);
+  });
+
+  it("routes a declared withheld match to the suppressed column", () => {
+    const kept = absorbing({ disposition: "suppressed" });
+    const ledger = conservationLedger([kept], [kept]);
+    expect([ledger.ok, ledger.suppressed, ledger.deduped]).toEqual([true, 1, 0]);
+  });
+
+  // SEED: a declaration with no reason (or no owner) is as silent as no declaration at all.
+  it.each([["reason", { reason: " " }], ["owner", { by: "" }]] as const)("FAILS on a probe-internal drop declared with no %s", (_what, over) => {
+    const kept = absorbing(over);
+    const ledger = conservationLedger([kept], [kept]);
+    expect(ledger.unaccounted).toBe(1);
+    expectExclusiveFailure(ledger, /LOST {2}harvey-jsx-prop-allowlist-admits-type@src\/form\.tsx:9/);
+  });
+
+  it("counts a declaration once when the absorbing finding was captured twice", () => {
+    const kept = absorbing();
+    const ledger = conservationLedger([kept, { ...kept }], [kept]);
+    expect(ledger.ok).toBe(true);
+    expect([ledger.produced, ledger.deduped]).toEqual([3, 2]);
+  });
+});
+
+// GitLab #1551 criterion 2: a result dropped inside a probe with NO declaration. The probe's intake
+// receipt says how many it took in; the ledger recounts carriers plus their `absorbed` declarations.
+describe("conservation ledger — probe intake receipts (#1551)", () => {
+  const intake = (received: number, fromResult = true, batch = "b1") => ({ producer: "semgrep probe", batch, received, fromResult });
+  // Three results in: two emitted, one folded into the first. Balanced.
+  const batch = (): Finding[] => [
+    finding("SEM-1", { location: "src/a.tsx:1", intake: intake(3), absorbed: [{ ruleId: "r2", location: "src/a.tsx:1", disposition: "deduped", reason: "Folded.", by: "fold" }] }),
+    finding("SEM-2", { location: "src/b.tsx:2", intake: intake(3) }),
+  ];
+
+  it("passes a batch whose carriers and declarations add up to what the probe received", () => {
+    const produced = batch();
+    const ledger = conservationLedger(produced, produced, { M1: produced });
+    expect([ledger.ok, ledger.produced, ledger.unaccounted]).toEqual([true, 3, 0]);
+  });
+
+  // SEED: the planted silent drop. SEM-2 never reaches the ledger, and nothing declared it.
+  it("FAILS on a result the probe received and neither emitted nor declared", () => {
+    const [kept] = batch();
+    const ledger = conservationLedger([kept!], [kept!], { M1: [kept!] });
+    expect([ledger.produced, ledger.deliveredFromProduced, ledger.deduped, ledger.unaccounted]).toEqual([3, 1, 1, 1]);
+    expect(ledger.produced).toBe(ledger.deliveredFromProduced + ledger.deduped + ledger.unaccounted);
+    expectExclusiveFailure(ledger, /LOST {2}semgrep probe intake b1: 1 of 3 result\(s\) neither emitted nor declared \(produced by M1\)/);
+  });
+
+  // SEED: the drop hidden inside a fold, i.e. a result folded with its declaration removed.
+  it("FAILS when a fold's declaration is missing even though every emitted finding survives", () => {
+    const produced = batch().map((f) => ({ ...f, absorbed: undefined }));
+    expectExclusiveFailure(conservationLedger(produced, produced), /1 of 3 result\(s\) neither emitted nor declared/);
+  });
+
+  it("FAILS on a receipt that cannot be checked: carriers disagreeing on received, or accounting for more than received", () => {
+    const [a, b] = batch();
+    expectExclusiveFailure(conservationLedger([a!, { ...b!, intake: intake(4) }], [a!, { ...b!, intake: intake(4) }]), /receipt\(s\) cannot be checked.*: semgrep probe intake b1 \(received 3\/4, accounted 3\)/);
+    const over = [a!, b!, finding("SEM-3", { location: "src/c.tsx:3", intake: intake(3) })];
+    expectExclusiveFailure(conservationLedger(over, over), /received 3, accounted 4/);
+  });
+
+  it("recounts each batch on its own, and counts a twice-captured carrier once", () => {
+    const produced = [...batch(), finding("SEM-9", { location: "src/z.tsx:9", intake: intake(1, true, "b2") })];
+    const ledger = conservationLedger([...produced, { ...produced[1]! }], produced);
+    expect([ledger.ok, ledger.unaccounted]).toEqual([true, 0]);
+  });
+
+  it("counts an absorber row that is not itself a result only for what it declares", () => {
+    const produced = [
+      finding("SEM-1", { intake: intake(2) }),
+      finding("SEM-SUPPRESS-00", { intake: intake(2, false), absorbed: [{ ruleId: "r", location: "src/x.ts:4", disposition: "suppressed", reason: "Withheld by a nosemgrep marker.", by: "partitionMarkerSuppressed" }] }),
+    ];
+    expect(conservationLedger(produced, produced).ok).toBe(true);
+    const fromResultByMistake = [produced[0]!, { ...produced[1]!, intake: intake(2, true) }];
+    expect(conservationLedger(fromResultByMistake, fromResultByMistake).malformedIntakes).toHaveLength(1);
+  });
+});
+
 // #1146: the baseline seam. applyBaseline TAGS the current set and drops/adds nothing to it, so the
 // invariant is entered == retained == exited. A dropped NEW finding or an invented row must fail.
 describe("baseline ledger — across applyBaseline (#1146)", () => {

@@ -53,7 +53,8 @@ function canonical(value) {
 /** Content survives producer rekeys; only documented assembly annotations are excluded. */
 export function contentIdentity(f) {
   const body = { ...f, severity: f.dataClass?.escalatedFrom ?? f.severity };
-  for (const key of ["id", "origin", "assessment", "baselineStatus", "baselineReason", "lowConfidenceMatch", "onHotspot", "hotspotRank", "dataClass", "_bftb", "_linked"]) delete body[key];
+  // `intake` (GitLab #1551) is a per-scan accounting digest, so it would rekey every finding on a re-scan.
+  for (const key of ["id", "origin", "assessment", "baselineStatus", "baselineReason", "lowConfidenceMatch", "onHotspot", "hotspotRank", "dataClass", "_bftb", "_linked", "intake"]) delete body[key];
   return createHash("sha256").update(JSON.stringify(canonical(body))).digest("hex");
 }
 

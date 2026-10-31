@@ -25,9 +25,10 @@ import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe } from "../fs-walk.js";
-import type { Finding, Severity } from "../findings.js";
+import type { AbsorbedResult, Finding, ProbeIntake, Severity } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
+import { relativizeScanScope } from "./scan-scope.js";
 import {
   assertSemgrepFamilyPlan,
   assertSemgrepFamilyVerification,
@@ -640,7 +641,10 @@ const SUBSUMED_BY: readonly { ruleId: string; by: string; note: (line: string) =
 
 const BACK_TO_BACK_SPREADS = /^\}\s*\{\.\.\.$/;
 
-function foldSubsumedResults(results: SemgrepResult[]): { kept: SemgrepResult[]; notes: Map<SemgrepResult, string[]> } {
+// GitLab #1551: each folded result is also DECLARED on the finding that absorbed it (`absorbed`), so
+// the conservation ledger counts it as produced and deduped. Before, the fold ran upstream of the
+// ledger's produce→assemble seam and the folded result was never counted at all.
+function foldSubsumedResults(results: SemgrepResult[]): { kept: SemgrepResult[]; notes: Map<SemgrepResult, string[]>; absorbed: Map<SemgrepResult, AbsorbedResult[]> } {
   const sources = new Map<string, Buffer | undefined>();
   const source = (path: string): Buffer | undefined => {
     if (!sources.has(path)) {
@@ -667,6 +671,7 @@ function foldSubsumedResults(results: SemgrepResult[]): { kept: SemgrepResult[];
     return BACK_TO_BACK_SPREADS.test(bytes.subarray(from, to).toString("utf8"));
   };
   const notes = new Map<SemgrepResult, string[]>();
+  const absorbed = new Map<SemgrepResult, AbsorbedResult[]>();
   const folded = new Set<SemgrepResult>();
   for (const { ruleId, by, note } of SUBSUMED_BY) {
     const keepers = results.filter((r) => ruleIdMatches(r.check_id, by));
@@ -679,13 +684,25 @@ function foldSubsumedResults(results: SemgrepResult[]): { kept: SemgrepResult[];
         const kept = notes.get(owner) ?? [];
         if (!kept.includes(text)) notes.set(owner, [...kept, text]);
       }
+      // Declared on ONE owner, so a result is counted once however many keepers share its element.
+      const owner = owners[0]!;
+      absorbed.set(owner, [...(absorbed.get(owner) ?? []), {
+        ruleId: r.check_id,
+        // Target-relative, the form every consumer gives the finding's own `location`: Semgrep reports
+        // the per-run mkdtemp scan-scope path, which would rekey the absorbing finding on every scan
+        // and ship a host temp path to the client.
+        location: relativizeScanScope(`${r.path}${r.start?.line ? `:${r.start.line}` : ""}`),
+        disposition: "deduped",
+        reason: text,
+        by: "foldSubsumedResults (src/scan/semgrep.ts)",
+      }]);
     }
   }
-  return { kept: results.filter((r) => !folded.has(r)), notes };
+  return { kept: results.filter((r) => !folded.has(r)), notes, absorbed };
 }
 
 export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
-  const { kept: results, notes } = foldSubsumedResults(output.results ?? []);
+  const { kept: results, notes, absorbed } = foldSubsumedResults(output.results ?? []);
   // #1295: #984's unbuilt half — a free-count tier that rests entirely on trusting a platform-set
   // header lands at review tier instead, with the routing reason stated on the finding.
   const headerRouted = platformHeaderTrusted(results);
@@ -703,7 +720,8 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
     const impact = trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base;
     const references = strList(meta?.references);
     const folded = notes.get(r);
-    return mechanicalFinding({
+    const absorbedHere = absorbed.get(r);
+    const finding = mechanicalFinding({
       id: `SEM-${i + 1}`,
       title: `${r.check_id}: ${message}`,
       severity,
@@ -719,6 +737,7 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
       owasp: strList(meta?.owasp),
       references,
     });
+    return absorbedHere ? { ...finding, absorbed: absorbedHere } : finding;
   });
 }
 
@@ -2114,9 +2133,21 @@ export function partitionGuardTokenSuppressed(
 // mechanical-toolchain.md §2, which #1066 rewrote — it used to RECOMMEND nosemgrep as an FP
 // control). An in-repo marker the report never mentions is a suppression the client is paying not
 // to hear about.
+//
+// GitLab #1551: every withheld match is also DECLARED on this row (`absorbed`, disposition
+// `suppressed`), so the conservation ledger counts it as produced and suppressed rather than never
+// seeing it; the row's own evidence is the client-legible half.
 export function semgrepSuppressionFinding(suppressed: SemgrepResult[], dir: string): Finding[] {
   if (suppressed.length === 0) return [];
-  const at = suppressed.map((r) => `${relative(dir, r.path)}${r.start?.line ? `:${r.start.line}` : ""} (${r.check_id})`);
+  const where = (r: SemgrepResult): string => `${relative(dir, r.path)}${r.start?.line ? `:${r.start.line}` : ""}`;
+  const at = suppressed.map((r) => `${where(r)} (${r.check_id})`);
+  const absorbed: AbsorbedResult[] = suppressed.map((r) => ({
+    ruleId: r.check_id,
+    location: where(r),
+    disposition: "suppressed",
+    reason: `Semgrep rule ${r.check_id} matched at ${where(r)} and an in-repo nosemgrep marker withheld it from the finding list.`,
+    by: "partitionMarkerSuppressed (src/scan/semgrep.ts)",
+  }));
   return [
     {
       id: "SEM-SUPPRESS-00",
@@ -2135,6 +2166,7 @@ export function semgrepSuppressionFinding(suppressed: SemgrepResult[], dir: stri
       ease: 4,
       safety: 5,
       mechanical: true,
+      absorbed,
     },
   ];
 }
@@ -2155,6 +2187,31 @@ function analysableFiles(dir: string): string[] {
     }
   }
   return out;
+}
+
+// GitLab #1551: the probe's own conservation check, and the receipt the ledger re-checks. `received`
+// is every result the probe took in after its EXEMPT guard partition (src/conservation-ledger.ts says
+// why that one is exempt); `fromResults` are the findings emitted one-per-result and `absorbers` the
+// rows that only declare what they withheld. Every received result must come out as one finding or
+// one `absorbed` declaration, so a filter added between intake and emission that drops a result
+// without declaring it fails HERE, loud, instead of thinning the report. The receipt stamped on each
+// carrier lets the ledger catch the same loss anywhere after this point, up to the deliverable.
+const SEMGREP_INTAKE_PRODUCER = "semgrep probe (src/scan/mechanical-semgrep-registry.ts)";
+
+export function declareSemgrepIntake(received: SemgrepResult[], dir: string, fromResults: Finding[], absorbers: Finding[]): Finding[] {
+  const absorbed = [...fromResults, ...absorbers].reduce((n, f) => n + (f.absorbed?.length ?? 0), 0);
+  if (fromResults.length + absorbed !== received.length) {
+    throw new Error(`Semgrep probe conservation (GitLab #1551): took in ${received.length} result(s) but emitted ${fromResults.length} finding(s) and declared ${absorbed} absorbed, so ${received.length - fromResults.length - absorbed} result(s) were dropped or invented inside the probe with no declaration`);
+  }
+  if (received.length === 0) return [...fromResults, ...absorbers];
+  const batch = createHash("sha256")
+    .update(JSON.stringify(received.map((r) => [r.check_id, relativizeScanScope(relative(dir, resolve(dir, r.path))), r.start?.line ?? 0, r.start?.col ?? 0]).sort()))
+    .digest("hex").slice(0, 16);
+  const stamp = (fromResult: boolean) => (f: Finding): Finding => {
+    const intake: ProbeIntake = { producer: SEMGREP_INTAKE_PRODUCER, batch, received: received.length, fromResult };
+    return { ...f, intake };
+  };
+  return [...fromResults.map(stamp(true)), ...absorbers.map(stamp(false))];
 }
 
 export function semgrepScopeFinding(dir: string, output: SemgrepOutput): Finding[] {

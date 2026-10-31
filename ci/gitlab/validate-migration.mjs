@@ -43,7 +43,8 @@ const exactScripts = new Map([
     "gate conservation-e2e env HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts",
     'gate conservation-seeded-m7-loss ci/gitlab/expect-failure.sh "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7',
     'gate conservation-seeded-unaccounted ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted',
-    "gates_verdict conservation conservation-e2e conservation-seeded-m7-loss conservation-seeded-unaccounted",
+    'gate conservation-seeded-probe-drop ci/gitlab/expect-failure.sh --exit 1 "seeded in-probe result drop (GitLab #1551)" tools/harvey-tsx src/cli/validate-conservation.ts --seed-probe-drop',
+    "gates_verdict conservation conservation-e2e conservation-seeded-m7-loss conservation-seeded-unaccounted conservation-seeded-probe-drop",
   ]],
   // GitLab #1041: the real deliverable is assembled first (setup, bare), then scored and seeded as two independent gates.
   ["heavy:render-fidelity", [

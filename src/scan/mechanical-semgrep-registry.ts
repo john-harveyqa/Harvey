@@ -15,6 +15,7 @@ import {
 import {
   checkMissingCsp,
   checkPublicDirSensitive,
+  declareSemgrepIntake,
   parseSemgrepFindings,
   partitionGuardTokenSuppressed,
   partitionMarkerSuppressed,
@@ -80,6 +81,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "partitionGuardTokenSuppressed" },
     { file: "src/scan/semgrep.ts", exportName: "partitionMarkerSuppressed" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepSuppressionFinding" },
+    { file: "src/scan/semgrep.ts", exportName: "declareSemgrepIntake" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepScopeFinding" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepErrorFinding" },
     { file: "src/scan/semgrep.ts", exportName: "semgrepApplicabilityFindings" },
@@ -162,11 +164,14 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         // intentionally removed raw timeout telemetry. Treat their returned value as canonical;
         // parsing it as raw again rejects the deliberately absent fixpoint_timeouts field.
         const output = canonicalizeSemgrepOutput(raw, "canonical");
+        // GitLab #1551: the guard partition is EXEMPT from the conservation ledger (it is the rule's
+        // own predicate; src/conservation-ledger.ts says why). The marker partition and the fold
+        // inside parseSemgrepFindings declare what they drop on a finding they emit, and
+        // declareSemgrepIntake fails the probe if any other result goes missing between here and there.
         const { reported: guardCleared } = partitionGuardTokenSuppressed(output, projectGuards);
         const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
         return [
-          ...parseSemgrepFindings({ results: reported }),
-          ...semgrepSuppressionFinding(suppressed, scanDir),
+          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: reported }), semgrepSuppressionFinding(suppressed, scanDir)),
           ...semgrepScopeFinding(scanDir, output),
           ...semgrepErrorFinding(scanDir, output),
         ];

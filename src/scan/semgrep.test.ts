@@ -7,10 +7,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readNamesSafe } from "../fs-walk.js";
+import { conservationLedger } from "../conservation-ledger.js";
 import {
   checkMissingCsp,
   checkPublicDirSensitive,
   CI_PIPELINE_CATEGORY,
+  declareSemgrepIntake,
   CORS_BARE_WILDCARD_TAXONOMY,
   materializeRegistryPacks,
   measurePinnedRuleAdmission,
@@ -755,7 +757,8 @@ describe("parseSemgrepFindings folds a subsumed prop-spread finding per element 
 
   type Span = Pick<SemgrepResult, "start" | "end">;
   function withSource(run: (file: string, at: (needle: string, line: number, nth?: number) => Span) => void): void {
-    const dir = mkdtempSync(join(tmpdir(), "harvey-fold-"));
+    // The scan-scope prefix production paths carry: Semgrep reports runMechanicalScan's mkdtemp copy.
+    const dir = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
     const file = join(dir, "fields.tsx");
     writeFileSync(file, SOURCE);
     const lines = SOURCE.split("\n");
@@ -810,6 +813,38 @@ describe("parseSemgrepFindings folds a subsumed prop-spread finding per element 
       expect(findings).toHaveLength(1);
       expect(findings[0]?.location).toBe(`${file}:47`);
       expect(findings[0]?.evidence).toContain("On this same <input> element (its spread at line 46)");
+    });
+  });
+
+  // GitLab #1551: the folded result is DECLARED on the kept finding, so the conservation ledger
+  // counts it (as deduped) instead of never seeing it. Exactly one declaration per folded result,
+  // naming the folded rule and location, with the same client-legible sentence as the evidence.
+  it("declares each folded result on the kept finding for the conservation ledger", () => {
+    withSource((file, at) => {
+      const [kept] = parseSemgrepFindings({ results: [
+        result(ADMITS_TYPE, file, at("safe", 46)),
+        result(INJECTION, file, at("raw", 47)),
+      ] });
+      expect(kept?.absorbed).toEqual([{
+        ruleId: ADMITS_TYPE,
+        // Target-relative, never the per-run temp path (it rekeyed the finding and leaked to the client).
+        location: "fields.tsx:46",
+        disposition: "deduped",
+        reason: expect.stringContaining("On this same <input> element (its spread at line 46)"),
+        by: "foldSubsumedResults (src/scan/semgrep.ts)",
+      }]);
+      const ledger = conservationLedger([kept!], [kept!]);
+      expect(ledger).toMatchObject({ ok: true, produced: 2, deliveredFromProduced: 1, deduped: 1, unaccounted: 0 });
+    });
+  });
+
+  it("declares nothing on a finding that absorbed nothing", () => {
+    withSource((file, at) => {
+      const findings = parseSemgrepFindings({ results: [
+        result(INJECTION, file, at("raw", 2)),
+        result(ADMITS_TYPE, file, at("safe", 2)),
+      ] });
+      expect(findings.map((f) => f.absorbed)).toEqual([undefined, undefined]);
     });
   });
 
@@ -2082,6 +2117,8 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       expect(xml).toMatchObject({ status: "not-assessed", applicability: { status: "not-assessed", evidence: "selection-semantics-unresolved" } });
       expect(run.records).toMatchObject([{ status: "not-assessed", unitsExamined: 0, notAssessed: { inventory: { broadUnits: 1, selectedUnits: 0 } } }]);
       expect(run.findings.some((finding) => finding.id.startsWith("SEM-APPLICABILITY-UNRESOLVED-"))).toBe(true);
+      // GitLab #1551: the shipping engine stamps its intake receipt on the result it emitted.
+      expect(run.findings.filter((finding) => finding.intake).map((finding) => [finding.title.split(":")[0], finding.intake!.received, finding.intake!.fromResult])).toEqual([["acceptance-xml-1", 1, true]]);
       const phase = await executeMechanicalPhase("semgrep", phaseCache, () => ({
         findings: run.findings,
         scope: { unitsExamined: context.paths.length, description: "complete tracked target population" },
@@ -2287,6 +2324,58 @@ describe("partitionMarkerSuppressed (#1066)", () => {
     expect(finding?.confidence).toBe("N/A");
     expect(finding?.title).toContain("1 semgrep finding suppressed");
     expect(finding?.evidence).toContain("app/Bio.tsx:12 (harvey-dangerously-set-inner-html)");
+  });
+
+  // GitLab #1551: every withheld match is declared on SEM-SUPPRESS-00, so the conservation ledger
+  // counts it as produced and suppressed.
+  it("declares every withheld match on SEM-SUPPRESS-00 for the conservation ledger", () => {
+    const [finding] = semgrepSuppressionFinding(
+      [
+        { check_id: "harvey-dangerously-set-inner-html", path: "/target/app/Bio.tsx", start: { line: 12 } },
+        { check_id: "harvey-open-redirect", path: "/target/app/go.ts", start: { line: 4 } },
+      ],
+      "/target",
+    );
+    expect(finding?.absorbed?.map((a) => [a.ruleId, a.location, a.disposition])).toEqual([
+      ["harvey-dangerously-set-inner-html", "app/Bio.tsx:12", "suppressed"],
+      ["harvey-open-redirect", "app/go.ts:4", "suppressed"],
+    ]);
+    expect(finding?.absorbed?.[0]?.reason).toMatch(/nosemgrep marker withheld it/);
+    const ledger = conservationLedger([finding!], [finding!]);
+    expect(ledger).toMatchObject({ ok: true, produced: 3, deliveredFromProduced: 1, suppressed: 2, unaccounted: 0 });
+  });
+
+  // GitLab #1551 criterion 2: every result the probe took in comes out as a finding or a declaration.
+  describe("declareSemgrepIntake (#1551)", () => {
+    const at = (check_id: string, path: string, line: number): SemgrepResult => ({ check_id, path, start: { line, col: 1 }, extra: { message: "m", severity: "WARNING" } });
+    const received = [at("harvey-a", "/target/app/a.tsx", 1), at("harvey-b", "/target/app/b.tsx", 2), at("harvey-c", "/target/app/c.tsx", 3)];
+
+    it("stamps one receipt on every carrier, and the ledger balances it", () => {
+      const out = declareSemgrepIntake(received, "/target", parseSemgrepFindings({ results: received.slice(0, 2) }), semgrepSuppressionFinding(received.slice(2), "/target"));
+      expect(out.map((f) => [f.id, f.intake?.received, f.intake?.fromResult])).toEqual([["SEM-1", 3, true], ["SEM-2", 3, true], ["SEM-SUPPRESS-00", 3, false]]);
+      expect(new Set(out.map((f) => f.intake?.batch)).size).toBe(1);
+      expect(conservationLedger(out, out)).toMatchObject({ ok: true, produced: 4, suppressed: 1, unaccounted: 0 });
+    });
+
+    // SEED: the planted silent drop, a result filtered out between intake and emission.
+    it("FAILS the probe on a result taken in and neither emitted nor declared", () => {
+      expect(() => declareSemgrepIntake(received, "/target", parseSemgrepFindings({ results: received.slice(0, 1) }), semgrepSuppressionFinding(received.slice(2), "/target")))
+        .toThrow(/took in 3 result\(s\) but emitted 1 finding\(s\) and declared 1 absorbed, so 1 result\(s\) were dropped/);
+    });
+
+    it("keys the batch on the results, not on how the scan root was spelled", () => {
+      const relativeSpelling = received.map((r) => ({ ...r, path: r.path.replace("/target/", "") }));
+      const batch = (rs: SemgrepResult[]) => declareSemgrepIntake(rs, "/target", parseSemgrepFindings({ results: rs }), [])[0]!.intake!.batch;
+      expect(batch(relativeSpelling)).toBe(batch(received));
+      // Two runs' mkdtemp scan-scope copies of the same target hash to one batch (a committed artifact).
+      const scoped = (run: string) => received.map((r) => ({ ...r, path: r.path.replace("/target/", `/tmp/harvey-scan-scope-${run}/`) }));
+      expect(batch(scoped("AAAAAA"))).toBe(batch(scoped("BBBBBB")));
+      expect(batch(received.slice(0, 2))).not.toBe(batch(received));
+    });
+
+    it("stamps nothing when the probe took nothing in", () => {
+      expect(declareSemgrepIntake([], "/target", [], [])).toEqual([]);
+    });
   });
 
   // #1093 (part 2): semgrep's own `// nosemgrep: rule-id` form scopes a marker to ONLY the named
