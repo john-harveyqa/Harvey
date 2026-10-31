@@ -374,8 +374,9 @@ describe("Known-public/test-credential recognizer corpus (#225, recorded gitleak
 });
 
 describe("Batch B2 deferred corpus (secondary manifest fixtures → real check output)", () => {
-  // Reconstructs what validate-calibration.ts's scanManifestFixtures produces for the two fixture
-  // app-roots by running the SAME detection functions offline (no binaries), then scores the seven
+  // Reconstructs what the scan produces for the two fixture app-roots (the curated checks run per
+  // dependency root in the main scan since GitLab #1542; validate-calibration.ts's scanManifestFixtures
+  // adds the IOC check) by running the SAME detection functions offline (no binaries), then scores the seven
   // #71-deferred entries. Faithful to the live run: legacy-app (vulnerable, no lockfile) and
   // supported-app (clean, has a lockfile).
   const emptyDir = mkdtempSync(join(tmpdir(), "harvey-fixture-legacy-"));
@@ -496,8 +497,8 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
   // 2026-10-23 (MEASURED), fed through the real parseOsvFindings tier rule. The patched lockfile
   // records one LATER advisory per package that has one, as the live run returns, so a negative keyed
   // on the package name instead of its own advisory would fail here. The manifest half (jsonwebtoken's
-  // severity divergence, the osv-missing undici entries) is the real curated check, as
-  // validate-calibration.ts's scanManifestFixtures runs it. validate-calibration scores the live rows.
+  // severity divergence; GitLab #1553 retired the osv-missing undici entries) is the real curated check, as
+  // the main scan runs it on each nested root (GitLab #1542). validate-calibration scores the live rows.
   const vulnLabel = "fixtures/b10-vuln-deps/package.json";
   const vulnDeps = { next: "16.0.5", "next-auth": "4.24.5", jsonwebtoken: "8.5.1", "follow-redirects": "1.15.4", axios: "1.7.2", undici: "5.7.0", cookie: "0.5.0", ws: "7.4.5", sharp: "0.31.3" };
   const patchedLabel = "fixtures/b10-patched-deps/package.json";

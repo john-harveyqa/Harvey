@@ -126,13 +126,37 @@ describe("#1301: dependency review queue", () => {
   // GitLab #1503: a declared-range OSV row joins its advisory's group under its own ids and names
   // the query, not osv-scanner or the curated table, as its advisory source.
   it("groups a declared-range OSV row by its advisory ids and names the declared-range query as its source", () => {
-    const declared = mechanicalFinding({ id: "DEP-OSVQ-GHSA-jr5f-v2jv-69x6-axios#apps/web/package.json", title: "axios@^1.7.2 (declared range, no lockfile) allows GHSA-jr5f-v2jv-69x6: SSRF (advisory fix boundaries: 0.30.0 / 1.8.2)", severity: "High", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "apps/web/package.json (axios)", dependency: "axios", evidence: "OSV query matched GHSA-jr5f-v2jv-69x6 (aliases: CVE-2025-27152) against the declared axios@^1.7.2. Advisory: https://github.com/advisories/GHSA-jr5f-v2jv-69x6.", impact: "SSRF", fix: "Declare axios at a version outside every affected range.", precisionTier: "review" });
+    const declared = mechanicalFinding({ id: "DEP-OSVQ-GHSA-jr5f-v2jv-69x6-axios#apps/web/package.json", title: "axios@^1.7.2 (declared range, no lockfile) allows GHSA-jr5f-v2jv-69x6: SSRF (advisory fix boundaries: 0.30.0 / 1.8.2)", severity: "High", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "apps/web/package.json (axios)", dependency: "axios", fixedBoundaries: [{ package: "axios", version: "0.30.0" }, { package: "axios", version: "1.8.2" }], evidence: "OSV query matched GHSA-jr5f-v2jv-69x6 (aliases: CVE-2025-27152) against the declared axios@^1.7.2. Advisory: https://github.com/advisories/GHSA-jr5f-v2jv-69x6.", impact: "SSRF", fix: "Declare axios at a version outside every affected range.", precisionTier: "review" });
     const axios = group(queue(target(), [...rows(), declared]), "GHSA-jr5f-v2jv-69x6");
     const instance = axios.instances.find((i) => i.findingId === declared.id)!;
     expect(axios.advisories).toEqual(["CVE-2025-27152", "GHSA-jr5f-v2jv-69x6"]);
     expect(instance.advisoryDatabase).toBe("OSV via a query of the declared range (api.osv.dev) (https://github.com/advisories/GHSA-jr5f-v2jv-69x6)");
     expect(instance.source).toBe("apps/web/package.json");
     expect(instance.fixedBoundaries).toEqual(["0.30.0", "1.8.2"]);
+  });
+
+  // GitLab #1504: the queue used to take every `>= x.y.z` in the free-text fix as this finding's own
+  // boundary, so a workaround naming another package's version (CVE-2026-96889's naming `sharp`)
+  // corrupted the "Every fixed boundary (...)" line. It reads the structured field, own package only.
+  it("reads fixed boundaries from the structured field, never from fix prose naming another package", () => {
+    const next = mechanicalFinding({ id: "DEP-OSV-GHSA-2464-fhr4-w9xw-next@15.2.2", title: "next@15.2.2: RCE in Image Optimization", severity: "Critical", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "package-lock.json (next@15.2.2)", dependency: "next",
+      fixedBoundaries: [{ package: "next", version: "15.5.28" }, { package: "next", version: "16.4.1" }, { package: "sharp", version: "0.34.5" }],
+      evidence: "OSV-Scanner matched GHSA-2464-fhr4-w9xw against next@15.2.2.", impact: "RCE", precisionTier: "high",
+      fix: "Upgrade next to >= 15.5.28. Until then, upgrade sharp to >= 0.34.5 and disable SVG in images.dangerouslyAllowSVG." });
+    const instance = group(queue(target(), [...rows(), next]), "GHSA-2464-fhr4-w9xw").instances.find((i) => i.findingId === next.id)!;
+    expect(instance.fixedBoundaries).toEqual(["15.5.28", "16.4.1"]);
+    expect(instance.fixCompatibility).toBe("Fixed boundary 15.5.28 stays on the installed 15.x line; semver-compatible by the package's own versioning, not tested here.");
+  });
+
+  // GitLab #1542: a nested root's curated row (id suffixed with its manifest) and another root's OSV
+  // row for the same advisory are one group, keyed by the GHSA, each instance kept.
+  it("groups a curated row with the OSV rows of its advisory, whatever root it came from", async () => {
+    const nested = checkKnownDependencyCVEs({}, "services/api/package.json", { versions: new Map([["jsonwebtoken", "8.5.1"]]), source: "services/api/package-lock.json" });
+    const report = { results: [{ source: { path: "package-lock.json" }, packages: [{ package: { name: "jsonwebtoken", version: "8.5.1", ecosystem: "npm" }, vulnerabilities: [osv("jsonwebtoken", "GHSA-qwph-4952-7xr6", "9.0.0", ["CVE-2022-23540"])] }] }] };
+    const osvRow = await parseOsvFindings(report, () => JSON.stringify(LOCK), { unavailable: "this test supplies no npm registry" });
+    const jwt = group(queue(target(), [...nested, ...osvRow]), "GHSA-qwph-4952-7xr6");
+    expect(jwt.key).toBe("GHSA-qwph-4952-7xr6");
+    expect(jwt.instances.map((i) => i.findingId).sort()).toEqual(["DEP-CVE-2022-23540#services/api/package.json", "DEP-OSV-GHSA-qwph-4952-7xr6-jsonwebtoken@8.5.1"]);
   });
 
   it("production import/sink with request input is proven reachable; build and test are traced separately", () => {
@@ -278,12 +302,13 @@ snapshots:
   });
 });
 
+const meta: ReportMeta = {
+  client: "Owned dependency fixture", subtitle: "Review queue", date: "2026-10-16", commit: "fixture",
+  auditor: "Harvey", confidential: false, overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture",
+  headline: "Dependency review", scope: "Owned fixture", methodology: "Offline", outOfScope: "Live",
+};
+
 describe("#1301: the queue reaches every export", () => {
-  const meta: ReportMeta = {
-    client: "Owned dependency fixture", subtitle: "Review queue", date: "2026-10-16", commit: "fixture",
-    auditor: "Harvey", confidential: false, overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture",
-    headline: "Dependency review", scope: "Owned fixture", methodology: "Offline", outOfScope: "Live",
-  };
 
   it("DEP-REVIEW-00 carries the unresolved count into findings, SARIF and the rendered report", () => {
     const root = target();
@@ -313,7 +338,7 @@ describe("#1301: the queue reaches every export", () => {
     const { row } = exported();
     const queueData = row.dependencyReviewQueue!;
     expect(queueData.schemaVersion).toBe(1);
-    expect(queueData.groups.map((g) => g.id).sort()).toEqual(["CVE-2022-23540", "GHSA-5jgf-p345-68v8", "GHSA-jr5f-v2jv-69x6", "GHSA-vfj7-8cjw-p6xm"]);
+    expect(queueData.groups.map((g) => g.id).sort()).toEqual(["GHSA-5jgf-p345-68v8", "GHSA-jr5f-v2jv-69x6", "GHSA-qwph-4952-7xr6", "GHSA-vfj7-8cjw-p6xm"]);
     const axios = queueData.groups.find((g) => g.aliases.includes("CVE-2025-27152"))!;
     expect(axios).toMatchObject({ id: "GHSA-jr5f-v2jv-69x6", aliases: ["CVE-2025-27152", "GHSA-jr5f-v2jv-69x6"], packages: ["axios"], functionData: { source: "harvey-curated-trigger-specs" } });
     expect(axios.scopes.production).toMatchObject({ state: "proven-reachable", importers: ["app/api/proxy/route.ts"] });
@@ -324,7 +349,7 @@ describe("#1301: the queue reaches every export", () => {
     // Every unresolved verdict names what is missing and the test that would decide it.
     for (const g of queueData.groups) for (const v of Object.values(g.scopes)) if (v.state === "unresolved") expect(v.missingEvidence && v.test).toBeTruthy();
     // The reachability limit is measured and disclosed in the row's own words.
-    expect(queueData.functionDataCoverage).toEqual({ advisoryGroupsWithFunctionData: queueData.groups.filter((g) => g.functionData.source !== "none").length, advisoryGroups: 4, source: "harvey-curated-trigger-specs" });
+    expect(queueData.functionDataCoverage).toEqual({ advisoryGroupsWithFunctionData: queueData.groups.filter((g) => g.functionData.source !== "none").length, advisoryGroups: 4, bySource: { "harvey-curated-trigger-specs": 2, "harvey-curated-advisory-functions": 0, "osv-ecosystem-specific": 0 } });
     expect(row.evidence).toContain(`Vulnerable-function data recorded for ${queueData.functionDataCoverage.advisoryGroupsWithFunctionData} of 4 advisory group(s)`);
   });
 
@@ -352,5 +377,79 @@ describe("#1301: the queue reaches every export", () => {
     expect(broken((q) => { q.functionDataCoverage.advisoryGroupsWithFunctionData += 1; })).toEqual([expect.stringMatching(/functionDataCoverage: must count/)]);
     expect(broken((q) => { const g = q.groups.find((x) => x.functionData.source === "none")!; g.scopes.production = { state: "proven-reachable", reason: "an import", importers: ["a.ts"] }; })).toEqual([expect.stringMatching(/proven-reachable requires recorded vulnerable-function data/)]);
     expect(broken((q) => { q.groups[0]!.scopes.test = { state: "proven-out-of-scope", reason: "dev", importers: [] }; })).toEqual([expect.stringMatching(/production-only verdict/)]);
+    // GitLab #1449: per-source counts must match the groups, and the old single-source shape is refused.
+    expect(broken((q) => { q.functionDataCoverage.bySource["harvey-curated-advisory-functions"] += 1; })).toEqual([expect.stringMatching(/functionDataCoverage: must count .* per source/)]);
+    expect(broken((q) => { (q.functionDataCoverage as unknown as Record<string, unknown>).source = "harvey-curated-trigger-specs"; })).toEqual([expect.stringMatching(/functionDataCoverage: must count/)]);
+    // A named function without a modelled trigger argument can never prove reachability.
+    expect(broken((q) => {
+      const g = q.groups.find((x) => x.functionData.source === "none")!;
+      g.functionData = { source: "harvey-curated-advisory-functions", symbols: ["braces.braces"], citation: "https://osv.dev/vulnerability/GHSA-vfj7-8cjw-p6xm" };
+      q.functionDataCoverage.bySource["harvey-curated-advisory-functions"] = 1;
+      q.functionDataCoverage.advisoryGroupsWithFunctionData += 1;
+      g.scopes.production = { state: "proven-reachable", reason: "a call", importers: ["a.ts"] };
+    })).toEqual([expect.stringMatching(/proven-reachable requires a modelled trigger argument \(harvey-curated-trigger-specs\), not harvey-curated-advisory-functions/)]);
+  });
+});
+
+// GitLab #1449: function data beyond the three curated trigger specs. Two new sources, each tagged on
+// the group: the functions an advisory's own text names (curated, cited), and the functions an OSV
+// record carries. Neither models the trigger argument, so neither can prove a group reachable; both
+// turn "imports the package" into "calls the function the advisory names", with the call site.
+describe("vulnerable-function data sources (#1449)", () => {
+  const LODASH_LOCK = { ...LOCK, packages: { ...LOCK.packages, "": { name: "fixture", dependencies: { lodash: "4.17.20", "go-shim": "1.0.0" } }, "node_modules/lodash": { version: "4.17.20" }, "node_modules/go-shim": { version: "1.0.0" } } };
+  const lodashRows = async (): Promise<Finding[]> => parseOsvFindings({
+    results: [{ source: { path: "package-lock.json" }, packages: [
+      // CVE-2020-8203: the advisory text names pick/set/setWith/update/updateWith/zipObjectDeep.
+      { package: { name: "lodash", version: "4.17.20", ecosystem: "npm" }, vulnerabilities: [osv("lodash", "GHSA-p6mc-m468-83gw", "4.17.19", ["CVE-2020-8203"]), osv("lodash", "GHSA-x5rq-j2xg-h7qm", "4.17.21", ["CVE-2019-1010266"])] },
+      // An OSV record that carries function data itself (the Go vulndb shape).
+      { package: { name: "go-shim", version: "1.0.0", ecosystem: "npm" }, vulnerabilities: [{ ...osv("go-shim", "GHSA-gosh-0000-0000", "1.0.1"), affected: [{ package: { name: "go-shim", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "1.0.1" }] }], ecosystem_specific: { imports: [{ path: "go-shim", symbols: ["parseUnsafe"] }] } }] as OsvVulnerability["affected"] }] },
+    ] }],
+  }, () => JSON.stringify(LODASH_LOCK), { unavailable: "this test supplies no npm registry" });
+  const FILES_1449 = {
+    "app/api/settings/route.ts": `import _ from "lodash";
+export async function POST(request: Request) {
+  const body = await request.json();
+  return Response.json(_.set({}, body.path, body.value));
+}
+`,
+    "lib/defaults.ts": `import pick from "lodash/pick";
+export const only = (o: object) => pick(o, ["a"]);
+`,
+    "lib/go.ts": `import { parseUnsafe } from "go-shim";
+export const p = (s: string) => parseUnsafe(s);
+`,
+    "lib/dates.ts": `import _ from "lodash";
+export const d = (s: string) => _.toNumber(s);
+`,
+  };
+
+  it("names the call sites of an advisory's own functions, cites the advisory, and stays unresolved", async () => {
+    const groups = queue(target(LODASH_LOCK, FILES_1449), await lodashRows());
+    const pollution = group(groups, "GHSA-p6mc-m468-83gw");
+    expect(pollution.functions).toEqual({ source: "harvey-curated-advisory-functions", package: "lodash", symbols: ["pick", "set", "setWith", "update", "updateWith", "zipObjectDeep"], citation: "https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw" });
+    expect(pollution.scopes.production.state).toBe("unresolved");
+    expect(pollution.scopes.production.reason).toContain("2 call(s) to lodash.pick/set/setWith/update/updateWith/zipObjectDeep");
+    expect(pollution.scopes.production.reason).toContain("app/api/settings/route.ts:4 `_.set({}, body.path, body.value)`");
+    // A per-method entry point binds the function itself (lodash/pick).
+    expect(pollution.scopes.production.reason).toContain("lib/defaults.ts:2 `pick(o, [\"a\"])`");
+    expect(pollution.scopes.production.missingEvidence).toContain("whether untrusted input reaches the argument");
+    // The advisory whose text names no callable function ("Date handler") gets none.
+    expect(group(groups, "GHSA-x5rq-j2xg-h7qm").functions).toBeUndefined();
+  });
+
+  it("uses the function data an OSV record carries, tagged as the OSV source", async () => {
+    const shim = group(queue(target(LODASH_LOCK, FILES_1449), await lodashRows()), "GHSA-gosh-0000-0000");
+    expect(shim.functions).toEqual({ source: "osv-ecosystem-specific", package: "go-shim", symbols: ["parseUnsafe"], citation: "GHSA-gosh-0000-0000" });
+    expect(shim.scopes.production.reason).toContain("1 call(s) to go-shim.parseUnsafe");
+    expect(shim.scopes.production.state).toBe("unresolved");
+  });
+
+  it("counts each source on DEP-REVIEW-00 and its structured queue", async () => {
+    const { findings } = runRegisteredNormalizationEngines({ findings: [...rows(), ...await lodashRows()], scanDir: target(LODASH_LOCK, { ...FILES, ...FILES_1449 }), directDeps: new Set(["axios", "jsonwebtoken", "lodash", "go-shim"]) });
+    const row = findings.find((f) => f.id === "DEP-REVIEW-00")!;
+    expect(row.dependencyReviewQueue!.functionDataCoverage).toEqual({ advisoryGroupsWithFunctionData: 4, advisoryGroups: 7, bySource: { "harvey-curated-trigger-specs": 2, "harvey-curated-advisory-functions": 1, "osv-ecosystem-specific": 1 } });
+    expect(row.evidence).toContain("Vulnerable-function data recorded for 4 of 7 advisory group(s) (Harvey's curated trigger specs: 2; functions named by the advisory's own text: 1; OSV record function data: 1)");
+    expect(validateFindings({ meta, findings: [row] }).errors ?? []).toEqual([]);
+    expect(row.dependencyReviewQueue!.groups.find((g) => g.id === "GHSA-p6mc-m468-83gw")!.functionData).toEqual({ source: "harvey-curated-advisory-functions", symbols: ["lodash.pick", "lodash.set", "lodash.setWith", "lodash.update", "lodash.updateWith", "lodash.zipObjectDeep"], citation: "https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw" });
   });
 });

@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
-import { curatedAdvisoryIds, osvImpact, resolveOsvSeverity, upstreamRefs, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
+import { curatedAdvisoryIds, osvImpact, osvVulnerableFunctions, relateMaliciousRecords, resolveOsvSeverity, upstreamRefs, type OsvInputInventory, type OsvVulnerability } from "./dependencies.js";
 import { DEV_ONLY_DECLARED, osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 
 // ---- version algebra (npm semver, the subset a manifest specifier and an OSV event can carry) ----
@@ -312,7 +312,18 @@ function pruneOsvVulnerability(raw: unknown, name: string): OsvVulnerability {
   const cwe = Array.isArray(v.database_specific?.cwe_ids) ? v.database_specific.cwe_ids.filter((c): c is string => typeof c === "string") : [];
   const references = (Array.isArray(v.references) ? v.references : []).filter((r) => record(r) && r.type === "ADVISORY" && typeof r.url === "string").slice(0, 3).map((r) => ({ type: "ADVISORY", url: r.url! }));
   const affected = (Array.isArray(v.affected) ? v.affected : []).filter((a) => record(a) && record(a.package) && a.package.name === name && a.package.ecosystem === "npm")
-    .map((a) => ({ package: { name, ecosystem: "npm" }, ...(a.ranges ? { ranges: a.ranges } : {}), ...(a.versions ? { versions: a.versions } : {}) }));
+    .map((a) => {
+      // GitLab #1449: function-level data survives pruning when the record carries it (none of the
+      // committed snapshot's records do, so the snapshot stays in pruned form).
+      const functions = (a as { ecosystem_specific?: unknown; database_specific?: unknown });
+      const es = record(functions.ecosystem_specific) ? functions.ecosystem_specific : undefined;
+      const ds = record(functions.database_specific) ? functions.database_specific : undefined;
+      const kept = {
+        ...(es && (Array.isArray(es.imports) || Array.isArray(es.affected_functions)) ? { ecosystem_specific: { ...(Array.isArray(es.imports) ? { imports: es.imports } : {}), ...(Array.isArray(es.affected_functions) ? { affected_functions: es.affected_functions } : {}) } } : {}),
+        ...(ds && Array.isArray(ds.affected_functions) ? { database_specific: { affected_functions: ds.affected_functions } } : {}),
+      };
+      return { package: { name, ecosystem: "npm" }, ...(a.ranges ? { ranges: a.ranges } : {}), ...(a.versions ? { versions: a.versions } : {}), ...kept };
+    });
   return {
     id: v.id!,
     ...(Array.isArray(v.aliases) && v.aliases.length ? { aliases: v.aliases.filter((a): a is string => typeof a === "string") } : {}),
@@ -502,7 +513,7 @@ async function settle<T>(names: readonly string[], query: (name: string) => Prom
 }
 
 function rating(vuln: OsvVulnerability): { severity: Finding["severity"]; sentence: string } {
-  const { severity, basis } = resolveOsvSeverity(vuln.database_specific?.severity, undefined);
+  const { severity, basis } = resolveOsvSeverity(vuln.database_specific?.severity, undefined, vuln.id);
   return {
     severity,
     sentence: basis
@@ -551,6 +562,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
     const advisories = await settle([...new Set(assessable.map((dep) => dep.name))].sort(), (name) => source.advisories(name));
     queries += advisories.size;
     failedQueries += [...advisories.values()].filter((result) => result instanceof Error).length;
+    const advisoryOf = new Map<Finding, string>();
     const emit = (dep: { manifest: string; name: string }, vuln: OsvVulnerability, build: (affected: { intervals: Interval[]; versions: Version[] }) => Finding | undefined, subject: string): void => {
       if (vuln.withdrawn) return;
       const affected = affectedIntervals(vuln.affected, dep.name);
@@ -559,7 +571,9 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
         return;
       }
       const finding = build(affected);
-      if (finding) findings.push(finding);
+      if (!finding) return;
+      findings.push(finding);
+      advisoryOf.set(finding, vuln.id!);
     };
     for (const dep of assessable) {
       const result = advisories.get(dep.name)!;
@@ -569,6 +583,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
       }
       assessedDeps++;
       const location = `${dep.manifest} (${dep.declaredAs})`;
+      const directRows = findings.length;
       for (const vuln of result) {
         emit(dep, vuln, (affected) => {
           const match = matchDeclared(dep.range, affected);
@@ -582,6 +597,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
           return declaredRow(dep, vuln, match, source.provenance);
         }, `${dep.manifest}#${dep.declaredAs}`);
       }
+      relateMaliciousRecords(findings.slice(directRows).map((finding) => ({ finding, advisory: advisoryOf.get(finding)! })));
       if (!TRANSITIVE_FRAMEWORKS.has(dep.name)) continue;
       const floor = declaredFloor(dep.range);
       if (!floor) continue;
@@ -656,6 +672,8 @@ function declaredRow(dep: { manifest: string; declaredAs: string; name: string; 
     taxonomy: "Known-vulnerable dependency",
     location: `${dep.manifest} (${dep.declaredAs})`,
     dependency: dep.name,
+    fixedBoundaries: fixed.map((version) => ({ package: dep.name, version })),
+    vulnerableFunctions: osvVulnerableFunctions(vuln, dep.name),
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
     evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? PINNED_CAVEAT : DECLARED_CAVEAT}${dep.devOnly ? ` ${DEV_ONLY_DECLARED}` : ""}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,
     impact: osvImpact(vuln),
@@ -681,6 +699,8 @@ function transitiveRow(dep: { manifest: string; declaredAs: string; name: string
     taxonomy: "Known-vulnerable dependency",
     location: `${dep.manifest} (${dep.declaredAs} > ${child})`,
     dependency: child,
+    fixedBoundaries: fixed.map((version) => ({ package: child, version })),
+    vulnerableFunctions: osvVulnerableFunctions(vuln, child),
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
     evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against a transitive dependency spec. ${dep.manifest} declares ${dep.name}@${dep.spec}; its floor ${dep.name}@${floor} itself declares ${child}@${childSpec} (${NPM_REGISTRY}/${dep.name}/${floor}), which allows ${child}@${show(match.allowed)}, a version ${vuln.id} lists as affected (affected range ${match.affected}). The framework version can be outside every ${dep.name} advisory and still admit a vulnerable ${child}.${direct ? ` ${dep.manifest} also declares ${child}@${direct} directly, which a package manager may dedupe to; only a lockfile records which ${child} resolves.` : ""} ${DECLARED_CAVEAT}${sentence} OSV data was ${provenance}.${TRANSITIVE_TIER}${links(vuln)}`,
     impact: osvImpact(vuln),

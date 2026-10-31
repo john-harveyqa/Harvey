@@ -63,6 +63,7 @@ export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
   row("evidence", "open", "string"),
   row("exploitabilityVerified", "open", "boolean"),
   row("fix", "open", "string"),
+  row("fixedBoundaries", "structured", "{ package, version }[]"),
   row("hotspotRank", "open", "positive integer"),
   row("id", "open", "string, unique in the document"),
   row("impact", "open", "string"),
@@ -88,6 +89,7 @@ export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
   row("taxonomy", "open", "string"),
   row("title", "open", "string"),
   row("value", "closed", "integer 1-5"),
+  row("vulnerableFunctions", "structured", "{ advisory, module, symbols[] }[]"),
 ];
 
 export const DOCUMENT_BOUNDARY: readonly BoundaryRow[] = [

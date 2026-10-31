@@ -35,7 +35,6 @@ import { formatMetrics } from "../scan/detection-metrics.js";
 import { measureHeuristicPrecision } from "../scan/heuristic-precision.js";
 import { scoreM6IndicatorCorpus } from "../scan/m6-indicator-corpus.js";
 import { SEVERITIES, type Finding, type Severity } from "../findings.js";
-import { checkKnownDependencyCVEs, checkNextVersionCVEs, resolvedTree } from "../scan/dependencies.js";
 import { runGitHistorySecretGate } from "../scan/git-history-secret-gate.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, committedManifestAdvisorySource } from "../scan/manifest-osv.js";
@@ -68,6 +67,11 @@ const dir = arg("--dir") ?? arg("--target") ?? join(repoRoot, "targets", "calibr
 // label so the corpus can attribute them. The network/binary passes (slopsquat, OSV, semgrep,
 // gitleaks) are deliberately NOT re-run here — those are already gated on the main target, and the
 // deferred #71 classes this scan exercises are all offline manifest facts.
+//
+// GitLab #1542: neither are the curated advisory checks (checkNextVersionCVEs,
+// checkKnownDependencyCVEs). The main scan now runs them on every nested dependency root, so running
+// them here too scored a union no delivered artifact contains: b10-vuln-deps showed jsonwebtoken twice,
+// curated here and OSV's row from the main scan.
 function scanManifestFixtures(targetDir: string): Finding[] {
   const fixturesDir = join(targetDir, "fixtures");
   if (!existsSync(fixturesDir)) return [];
@@ -83,12 +87,6 @@ function scanManifestFixtures(targetDir: string): Finding[] {
         devDependencies?: Record<string, string>;
       };
       const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
-      // #1471 — same provenance the real scan uses: a fixture root that resolves its own lockfile
-      // gets the resolved version, one that only declares a range gets a review-tier conditional.
-      const resolved = resolvedTree(appDir);
-      const nextVersion = allDeps.next;
-      if (nextVersion) findings.push(...checkNextVersionCVEs(nextVersion, label, resolved));
-      findings.push(...checkKnownDependencyCVEs(allDeps, label, resolved));
       findings.push(...checkKnownIoc(Object.keys(allDeps), label));
     }
     findings.push(...checkLockfilePresence(appDir, `fixtures/${entry.name}`));

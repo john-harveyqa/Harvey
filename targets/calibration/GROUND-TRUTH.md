@@ -904,10 +904,13 @@ anything into the free report that OSV did not. The vulnerable and patched roots
 lockfiles resolving each pin (real registry tarball, integrity and license data for the top-level
 packages only — no transitive tree), osv-scanner reads them in the main mechanical scan, and the rows
 are scored at the lockfile location, keyed on each advisory's GHSA id because OSV reports every advisory
-against a version (axios@1.7.2 draws dozens, all high). Two rows stay on the manifest, scored by
-`validate-calibration.ts`'s `scanManifestFixtures`: jsonwebtoken (curated for its #255 severity
-divergence) and `N-UNDICI-PATCHED` (the five osv-missing undici entries). All versions are DATA ONLY
-and never installed.
+against a version (axios@1.7.2 draws dozens, all high). One row stays on the manifest: jsonwebtoken
+(curated for its #255 severity divergence). Since GitLab #1542 the main mechanical scan runs the
+curated producers on every nested dependency root, so that row is in the dry-run artifact and scored
+there, no longer by `validate-calibration.ts`'s `scanManifestFixtures`; it resolves jsonwebtoken@8.5.1
+from the root's lockfile and represents OSV's lockfile row for the same advisory, which is not
+delivered separately. `N-UNDICI-PATCHED` moved to the lockfile when GitLab #1553 retired the five
+osv-missing undici entries. All versions are DATA ONLY and never installed.
 
 - `b10-vuln-deps/` — vulnerable pins, with a lockfile resolving each.
 - `b10-nextauth-csrf/` — the OAuth-CSRF `next-auth@4.19.0`, isolated in its own root because it
@@ -926,7 +929,7 @@ and never installed.
 | P-NEXTAUTH-EMAIL-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`next-auth@4.24.5`) | OSV-Scanner — GHSA-5jpx-9hw9-2fx4 (<4.24.12, email-signin misdelivery). 4.24.5 is above the CSRF fix, so it fires ONLY this class | high |
 | P-FOLLOW-REDIRECTS-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`follow-redirects@1.15.4`) | OSV-Scanner — GHSA-cxjh-pqwp-8mfp / CVE-2024-28849 (<1.15.6, Proxy-Authorization not cleared on cross-origin redirect) | high |
 | P-AXIOS-SSRF-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`axios@1.7.2`) | OSV-Scanner — GHSA-jr5f-v2jv-69x6 / CVE-2025-27152 (1.x line <1.8.2, absolute-URL baseURL SSRF) | high |
-| P-UNDICI-CVE-CLUSTER | `fixtures/b10-vuln-deps/package-lock.json` (`undici@5.7.0`) | OSV-Scanner — TWO advisories from one pin: GHSA-8qr4-xgw6-wmr3 / CVE-2022-35949 (pathname SSRF, <5.8.2) + GHSA-3787-6prv-h9w3 / CVE-2024-24758 (Proxy-Auth cross-origin leak, <5.28.3). Keyed on the two GHSA ids since #1509, because the curated osv-missing undici rows on the manifest would satisfy a bare `undici` key | high |
+| P-UNDICI-CVE-CLUSTER | `fixtures/b10-vuln-deps/package-lock.json` (`undici@5.7.0`) | OSV-Scanner — TWO advisories from one pin: GHSA-8qr4-xgw6-wmr3 / CVE-2022-35949 (pathname SSRF, <5.8.2) + GHSA-3787-6prv-h9w3 / CVE-2024-24758 (Proxy-Auth cross-origin leak, <5.28.3). Keyed on the two GHSA ids since #1509, because other undici advisories on the same pin (the curated osv-missing rows until GitLab #1553, OSV's rows since) would satisfy a bare `undici` key | high |
 | P-COOKIE-PKG-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`cookie@0.5.0`) | OSV-Scanner — GHSA-pxg6-pf52-xh8x / CVE-2024-47764 (<0.7.0, out-of-bounds chars → field injection) | high |
 | P-WS-REDOS-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`ws@7.4.5`) | OSV-Scanner — GHSA-6fc8-4gx4-v693 / CVE-2021-32640 (7.x line <7.4.6, `Sec-WebSocket-Protocol` ReDoS) | high |
 | P-SHARP-LIBWEBP-CVE | `fixtures/b10-vuln-deps/package-lock.json` (`sharp@0.31.3`) | OSV-Scanner — GHSA-54xq-cgqr-rpm3 / CVE-2023-4863 (<0.32.6, bundled libwebp <1.3.2 heap overflow) | high |
@@ -946,7 +949,7 @@ and never installed.
 | N-NEXTAUTH-PATCHED | `…/package-lock.json` (`next-auth@4.24.12`) | At/above both fixes (4.20.1 OAuth-CSRF, 4.24.12 email) — neither GHSA-7r7x-4c4q-c4qf nor GHSA-5jpx-9hw9-2fx4. |
 | N-FOLLOW-REDIRECTS-PATCHED | `…/package-lock.json` (`follow-redirects@1.15.6`) | At the fix — no GHSA-cxjh-pqwp-8mfp row. |
 | N-AXIOS-PATCHED | `…/package-lock.json` (`axios@1.8.2`) | At the fix — no GHSA-jr5f-v2jv-69x6 row (OSV's later axios advisories against 1.8.2 are legitimate and not keyed here). |
-| N-UNDICI-PATCHED | `fixtures/b10-patched-deps/package.json` (`undici@6.29.1`) | The 6.x fix for the five 2026-10-15 undici advisories Harvey still curates as osv-missing — the curated check draws nothing on the manifest. GitLab #1503 moved it up from 5.28.3, which two of those advisories cover. |
+| N-UNDICI-PATCHED | `…/package-lock.json` (`undici@6.29.1`) | The 6.x fix for the five 2026-10-15 undici advisories — no GHSA-2m5v-pch6-74hx, GHSA-4w7w-5xrc-9h26, GHSA-qq8j-7v2v-3rwp, GHSA-qrxm-fqhp-jwvm or GHSA-xjj6-f33q-929c row. GitLab #1503 moved it up from 5.28.3, which two of those advisories cover. Harvey curated all five as osv-missing until OSV ingested them; GitLab #1553 retired the entries and moved this row from the manifest to the lockfile. |
 | N-UNDICI-LOCK-PATCHED | `…/package-lock.json` (`undici@6.29.1`) | GitLab #1509: above both cluster fixes (5.8.2 SSRF; 6.6.1 on the 6.x header-leak line) — no GHSA-8qr4-xgw6-wmr3 or GHSA-3787-6prv-h9w3 row. |
 | N-COOKIE-PATCHED | `…/package-lock.json` (`cookie@0.7.0`) | At the fix — no GHSA-pxg6-pf52-xh8x row. |
 | N-WS-PATCHED | `…/package-lock.json` (`ws@7.4.6`) | At the fix — no GHSA-6fc8-4gx4-v693 row. |

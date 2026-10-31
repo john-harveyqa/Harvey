@@ -240,6 +240,11 @@ export function resolvedTree(dir: string): ResolvedTree | undefined {
 // CVE-2025-55182, CVE-2026-44578, CVE-2026-27978, CVE-2026-96889, GHSA-673q-mjm6-r5xr,
 // GHSA-p3m5-59mp-jv5r). OSV carries every one with plain SEMVER ranges, so the OSV pass now delivers
 // them at the same tier; only the end-of-life row, which OSV has no record kind for, remains here.
+// GitLab #1542: a curated row from a dependency root other than the scanned root's carries that root's
+// manifest in its id, the way an OSV row carries its lockfile, so two roots matching the same advisory
+// stay two findings instead of colliding on one id.
+const rootIdSuffix = (manifestPath: string): string => manifestPath === "package.json" ? "" : `#${manifestPath}`;
+
 export function checkNextVersionCVEs(declared: string, manifestPath = "package.json", resolved?: ResolvedTree): Finding[] {
   const claim = versionClaim(declared, resolved, "next");
   if (!claim) return [];
@@ -251,7 +256,7 @@ export function checkNextVersionCVEs(declared: string, manifestPath = "package.j
   if (major > 0 && major < EOL_BELOW_MAJOR) {
     findings.push(
       mechanicalFinding({
-        id: "DEP-NEXT-EOL",
+        id: `DEP-NEXT-EOL${rootIdSuffix(manifestPath)}`,
         title: `next@${unresolved(claim) ? (claim.provenance as { declared: string }).declared : installedVersion} is on an end-of-life major version line`,
         severity: "Medium",
         category: "Dependency CVE",
@@ -348,72 +353,12 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     osvSeverity: "Medium",
     divergenceReason: "a signature-verification bypass on the auth token is full account takeover in a multi-tenant-auth context, higher-impact than the advisory's general-purpose rating assumes",
   },
-  // --- GitLab #1503: five High undici advisories the nodejs/undici repository published on
-  // 2026-10-14/15 (fixed in 6.29.1, 7.30.1 and 8.12.2). osv-staleness's new discovery pass found
-  // them: MEASURED 2026-10-22, every one 404s at api.osv.dev/v1/vulns/<id> and at the reviewed
-  // GitHub Advisory Database, so no target's OSV pass reports them yet. Ranges are each repository
-  // advisory's own `vulnerable_version_range`, verbatim; the fixed releases were confirmed on
-  // registry.npmjs.org the same day. Kept `osv-missing`: the entries retire when OSV ingests them. ---
-  {
-    name: "undici",
-    ranges: [{ introduced: "4.0.0", fixed: "6.29.1" }, { introduced: "7.0.0", fixed: "7.30.1" }, { introduced: "8.0.0", fixed: "8.12.2" }],
-    id: "CVE-2026-109383",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "TLS certificate validation bypass (GHSA-2m5v-pch6-74hx, CVSS 7.4): `Agent` deep-clones its options through JSON, silently dropping a caller's `tls.checkServerIdentity` callback, so a certificate that callback was written to reject is accepted on every request through `Agent` — the default dispatcher behind `request`, `fetch` and `setGlobalDispatcher`.",
-    fix: "Upgrade undici to >= 6.29.1 (or >= 7.30.1 / >= 8.12.2 on the 7.x / 8.x lines).",
-    source: "https://github.com/nodejs/undici/security/advisories/GHSA-2m5v-pch6-74hx",
-    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-2m5v-pch6-74hx",
-  },
-  {
-    name: "undici",
-    ranges: [{ introduced: "7.0.0", fixed: "7.30.1" }, { introduced: "8.0.0", fixed: "8.12.2" }],
-    id: "CVE-2026-109829",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Cache poisoning and cross-user disclosure (GHSA-4w7w-5xrc-9h26, CVSS 7.4): with `compose(redirect(), cache())` and a shared cache, a response fetched after a cross-origin redirect is stored under the ORIGINAL URL's key, so an attacker who controls a redirect target poisons the cached entry for the trusted URL.",
-    fix: "Upgrade undici to >= 7.30.1 (or >= 8.12.2 on the 8.x line).",
-    source: "https://github.com/nodejs/undici/security/advisories/GHSA-4w7w-5xrc-9h26",
-    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-4w7w-5xrc-9h26",
-  },
-  {
-    name: "undici",
-    ranges: [{ introduced: "8.11.0", fixed: "8.11.2" }],
-    id: "CVE-2026-109855",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Denial of service (GHSA-qq8j-7v2v-3rwp, CVSS 7.5): the WebSocket client over HTTP/2 (`allowH2: true`, the default) leaves an orphaned stream with no error listener after a failed upgrade handshake, and a malicious server's connection reset then crashes the Node.js process. Affects 8.11.0 and 8.11.1.",
-    fix: "Upgrade undici to >= 8.11.2.",
-    source: "https://github.com/nodejs/undici/security/advisories/GHSA-qq8j-7v2v-3rwp",
-    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-qq8j-7v2v-3rwp",
-  },
-  {
-    name: "undici",
-    ranges: [{ introduced: "4.2.1", fixed: "6.29.1" }, { introduced: "7.0.0", fixed: "7.30.1" }, { introduced: "8.0.0", fixed: "8.12.2" }],
-    id: "CVE-2026-87018",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Denial of service (GHSA-qrxm-fqhp-jwvm, CVSS 7.5): a TLS 1.2 server that renegotiates with a different CA-trusted certificate whose hostname does not match makes Node.js destroy the socket with ERR_TLS_CERT_ALTNAME_INVALID, which undici asserted could never happen — the uncaught AssertionError terminates the client process, over HTTP/1.1 and HTTP/2 alike.",
-    fix: "Upgrade undici to >= 6.29.1 (or >= 7.30.1 / >= 8.12.2 on the 7.x / 8.x lines).",
-    source: "https://github.com/nodejs/undici/security/advisories/GHSA-qrxm-fqhp-jwvm",
-    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-qrxm-fqhp-jwvm",
-  },
-  {
-    name: "undici",
-    ranges: [{ introduced: "6.23.0", fixed: "6.29.1" }, { introduced: "7.18.0", fixed: "7.30.1" }, { introduced: "8.0.0", fixed: "8.12.2" }],
-    id: "CVE-2026-109869",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Denial of service (GHSA-xjj6-f33q-929c, CVSS 7.5): `fetch()` crashes the Node.js process when a server returns more than five content codings and closes the connection early — the internal response stream is created before the limit check and left without an error listener, even when the application catches the `fetch()` rejection.",
-    fix: "Upgrade undici to >= 6.29.1 (or >= 7.30.1 / >= 8.12.2 on the 7.x / 8.x lines).",
-    source: "https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c",
-    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-xjj6-f33q-929c",
-  },
+  // GitLab #1553 retired the five High undici advisories GitLab #1503 added here as `osv-missing`
+  // (CVE-2026-109383, -109829, -109855, -87018, -109869; fixed in 6.29.1, 7.30.1 and 8.12.2). OSV
+  // ingested every one on 2026-10-23/27 with the same SEMVER ranges and a HIGH rating (MEASURED
+  // 2026-10-30 at api.osv.dev/v1/vulns/<GHSA>), so the recorded reason was false and the live OSV pass
+  // now delivers them, at high tier on a lockfile-resolved or exactly pinned version. Their free-report
+  // promise moved to `osv-delivered-free-tier` waivers in src/scan/advisory-waivers.ts.
 ];
 
 for (const cve of CURATED_DEP_CVES) assertDisclosedDivergence(cve);
@@ -461,7 +406,8 @@ const CURATED_FINDING_ADVISORIES: ReadonlyMap<string, ReadonlySet<string>> = new
 );
 
 export function curatedAdvisoryIds(findingId: string): ReadonlySet<string> {
-  return CURATED_FINDING_ADVISORIES.get(findingId) ?? new Set([findingId.replace(/^DEP-/, "")]);
+  const base = findingId.replace(/#.*$/, "");
+  return CURATED_FINDING_ADVISORIES.get(base) ?? new Set([base.replace(/^DEP-/, "")]);
 }
 
 // #1471 — same provenance discipline as checkNextVersionCVEs: a lockfile-resolved version wins
@@ -483,13 +429,14 @@ export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestP
     const disclosure = cve.osvSeverity !== undefined ? ` Harvey rates this ${cve.severity}; OSV rates ${cve.osvSeverity} because ${cve.divergenceReason}.` : "";
     findings.push(
       mechanicalFinding({
-        id: `DEP-${cve.id}`,
+        id: `DEP-${cve.id}${rootIdSuffix(manifestPath)}`,
         title: titleFor(claim, cve.name, cve.id),
         severity: cve.severity,
         category: "Dependency CVE",
         taxonomy: "Known-vulnerable dependency",
         location: `${manifestPath} (${cve.name})`,
         dependency: cve.name,
+        fixedBoundaries: cve.ranges.map((range) => ({ package: cve.name, version: range.fixed })),
         evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedRange(hit)}), per ${cve.source}.${disclosure}`),
         impact: cve.summary,
         fix: `${cve.fix}${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
@@ -929,7 +876,31 @@ export interface OsvVulnerability {
   withdrawn?: string;
 }
 
-type OsvAffected = OsvAffectedPackage;
+// GitLab #1449: the function-level fields an OSV record may carry for an affected package. Go's vulndb
+// records `ecosystem_specific.imports[].symbols`; some databases record `affected_functions` under
+// `ecosystem_specific` or `database_specific`. MEASURED 2026-10-20: no npm advisory in the calibration
+// or AoP lockfiles carries any of them, so for npm this is a path, not yet a population.
+type OsvAffected = OsvAffectedPackage & {
+  ecosystem_specific?: { imports?: { path?: string; symbols?: string[] }[]; affected_functions?: string[] };
+  database_specific?: { affected_functions?: string[] };
+};
+
+const symbolList = (value: unknown): string[] => Array.isArray(value) ? [...new Set(value.filter((s): s is string => typeof s === "string" && s.trim() !== ""))] : [];
+
+/** The vulnerable functions an OSV record names for `name`, per module, cited by the record's id. */
+export function osvVulnerableFunctions(vuln: OsvVulnerability, name: string): NonNullable<Finding["vulnerableFunctions"]> {
+  const out: NonNullable<Finding["vulnerableFunctions"]> = [];
+  for (const affected of vuln.affected ?? []) {
+    if (affected.package?.name !== name) continue;
+    for (const entry of Array.isArray(affected.ecosystem_specific?.imports) ? affected.ecosystem_specific.imports : []) {
+      const symbols = symbolList(entry?.symbols);
+      if (symbols.length) out.push({ advisory: vuln.id ?? "unknown-id", module: typeof entry.path === "string" && entry.path ? entry.path : name, symbols });
+    }
+    const listed = symbolList([...symbolList(affected.ecosystem_specific?.affected_functions), ...symbolList(affected.database_specific?.affected_functions)]);
+    if (listed.length) out.push({ advisory: vuln.id ?? "unknown-id", module: name, symbols: listed });
+  }
+  return out;
+}
 
 const OSV_SEVERITY_LABELS: Record<string, Severity> = {
   CRITICAL: "Critical",
@@ -955,9 +926,17 @@ function severityFromScore(n: number): Severity {
 // group's `max_severity` is the maximum over every aliased id in that group.
 // `basis` is undefined when the advisory carried neither — the caller must say so rather than
 // let an unrated advisory look like a rated Medium, which is the defect this fixed.
+//
+// GitLab #1522: an OSV malicious-package record (`MAL-` id, from the OpenSSF malicious-packages
+// feed) carries no severity at all, so it fell to the Medium default while GitHub's records for the
+// same flatmap-stream@0.1.1 read Critical. A MAL record is not a flaw in a package but the finding that
+// the published package IS malware, so an unrated one is Critical, and the basis says why.
+const MALICIOUS_PACKAGE_BASIS = "Harvey's rating for an OSV malicious-package (MAL-) record, which carries no severity of its own: the record states this published package version is malware, so installing it runs attacker-controlled code";
+
 export function resolveOsvSeverity(
   label: string | undefined,
   groupMaxSeverity: string | undefined,
+  advisory?: string,
 ): { severity: Severity; basis?: string } {
   const upper = label?.toUpperCase();
   const mapped = upper ? OSV_SEVERITY_LABELS[upper] : undefined;
@@ -966,7 +945,22 @@ export function resolveOsvSeverity(
   if (groupMaxSeverity && !Number.isNaN(n)) {
     return { severity: severityFromScore(n), basis: `osv-scanner's CVSS base score ${groupMaxSeverity} for this advisory group` };
   }
+  if (advisory?.startsWith("MAL-")) return { severity: "Critical", basis: MALICIOUS_PACKAGE_BASIS };
   return { severity: "Medium" };
+}
+
+// GitLab #1522: OSV publishes a malicious package under its own MAL- id AND, often, GitHub's GHSA ids,
+// with no alias or `related` link between them (MEASURED 2026-10-30: MAL-2025-20690, GHSA-mh6f-8j2x-4483
+// and GHSA-9x64-5r7x-2q53 all describe flatmap-stream@0.1.1 and none names another). Each stays a row,
+// since each is a distinct record a client can look up, but a MAL row names the other advisories
+// matched against the same package version, so the rows read as one malicious package.
+export function relateMaliciousRecords(rows: readonly { finding: Finding; advisory: string }[]): void {
+  for (const row of rows) {
+    if (!row.advisory.startsWith("MAL-")) continue;
+    const others = rows.filter((other) => other !== row);
+    if (others.length === 0) continue;
+    row.finding.impact += ` The same ${row.finding.dependency ?? "package"} version is also matched by ${others.map((other) => `${other.advisory} (${other.finding.severity})`).join(", ")}: every one of these rows concerns this one malicious package, so removing it resolves them together.`;
+  }
 }
 
 // #512: when osv-scanner cannot run at all (binary missing, crash with no report), the CVE pass
@@ -1089,6 +1083,7 @@ export async function parseOsvFindings(result: OsvScanResult, lockfiles: OsvLock
       const name = pkg.package?.name ?? "unknown package";
       const version = pkg.package?.version ?? "unknown version";
       if (version === "") continue; // Unversioned provider rows are disclosed by the input assessment.
+      const packageRows: { finding: Finding; advisory: string }[] = [];
       for (const vuln of pkg.vulnerabilities ?? []) {
         // As in manifest-osv.ts: a withdrawn advisory is OSV retracting it, so it never becomes a row.
         if (vuln.withdrawn) continue;
@@ -1103,7 +1098,7 @@ export async function parseOsvFindings(result: OsvScanResult, lockfiles: OsvLock
           continue;
         }
         const group = pkg.groups?.find((g) => g.ids?.includes(id));
-        const { severity, basis } = resolveOsvSeverity(vuln.database_specific?.severity, group?.max_severity);
+        const { severity, basis } = resolveOsvSeverity(vuln.database_specific?.severity, group?.max_severity, id);
         const rating = basis
           ? ` Rated ${severity} from ${basis}.`
           : ` This advisory carried NO machine-readable severity (no database_specific.severity, no group max_severity), so ${severity} is Harvey's default, not the advisory's rating — treat the rating as unknown and check ${id} by hand.`;
@@ -1138,6 +1133,8 @@ export async function parseOsvFindings(result: OsvScanResult, lockfiles: OsvLock
             taxonomy: "Known-vulnerable dependency",
             location: `${src.source?.path ?? "lockfile"} (${name}@${version})`,
             dependency: name,
+            fixedBoundaries: fixedVersions.map((fixed) => ({ package: name, version: fixed })),
+            vulnerableFunctions: osvVulnerableFunctions(vuln, name),
             ...(cwe?.length ? { cwe } : {}),
             evidence:
               `OSV-Scanner matched ${id}${vuln.aliases?.length ? ` (aliases: ${vuln.aliases.join(", ")})` : ""} against ${name}@${version}.${rating}` +
@@ -1153,7 +1150,9 @@ export async function parseOsvFindings(result: OsvScanResult, lockfiles: OsvLock
             precisionTier: tier.tier,
           }),
         );
+        packageRows.push({ finding: findings.at(-1)!, advisory: id });
       }
+      relateMaliciousRecords(packageRows);
     }
   }
   return findings;

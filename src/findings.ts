@@ -229,17 +229,31 @@ export interface DependencyMetadataEvidence {
  * evidence is a ~36 KB prose projection of this; tooling and re-audit diffs read this instead.
  * `functionDataCoverage` measures the reachability limit: only a group with recorded
  * vulnerable-function data can ever reach "proven-reachable".
+ *
+ * GitLab #1449: function data has three sources, each tagged on the group, and the coverage counts
+ * each. Only `harvey-curated-trigger-specs` models the trigger ARGUMENT, so only it can prove a group
+ * reachable; the other two name the vulnerable functions, which narrows an import to its call sites
+ * but leaves the group unresolved.
+ *   harvey-curated-trigger-specs        symbols, trigger argument and mitigation, curated by Harvey
+ *   harvey-curated-advisory-functions   symbols the advisory's own text names, cited by its URL
+ *   osv-ecosystem-specific              symbols from the OSV record (`ecosystem_specific.imports[].symbols`,
+ *                                       `affected_functions`), cited by the OSV id
  */
 export type DependencyReviewScopeState = "proven-reachable" | "proven-out-of-scope" | "unresolved";
+export const FUNCTION_DATA_SOURCES = ["harvey-curated-trigger-specs", "harvey-curated-advisory-functions", "osv-ecosystem-specific"] as const;
+export type FunctionDataSource = typeof FUNCTION_DATA_SOURCES[number];
 export interface DependencyReviewQueueEvidence {
   schemaVersion: 1;
-  functionDataCoverage: { advisoryGroupsWithFunctionData: number; advisoryGroups: number; source: "harvey-curated-trigger-specs" };
+  functionDataCoverage: { advisoryGroupsWithFunctionData: number; advisoryGroups: number; bySource: Record<FunctionDataSource, number> };
   groups: {
     id: string;
     aliases: string[];
     packages: string[];
     instances: { findingId: string; package: string; version: string; source: string; devOnly: boolean | "unknown" }[];
-    functionData: { source: "harvey-curated-trigger-specs"; symbols: string[]; trigger: string } | { source: "none" };
+    functionData:
+      | { source: "harvey-curated-trigger-specs"; symbols: string[]; trigger: string }
+      | { source: "harvey-curated-advisory-functions" | "osv-ecosystem-specific"; symbols: string[]; citation: string }
+      | { source: "none" };
     scopes: Record<"production" | "build" | "test", { state: DependencyReviewScopeState; reason: string; importers: string[]; missingEvidence?: string; test?: string }>;
   }[];
 }
@@ -334,6 +348,19 @@ export interface ProbeIntake {
   fromResult: boolean;
 }
 
+/** GitLab #1449: the vulnerable functions one OSV record names, in one module of the package. */
+interface VulnerableFunctions {
+  advisory: string;
+  module: string;
+  symbols: string[];
+}
+
+/** GitLab #1504: one fixed release an advisory names, for the package it names it for. */
+interface FixedBoundary {
+  package: string;
+  version: string;
+}
+
 export interface Finding {
   module?: string;
   assessment?: FindingAssessment;
@@ -387,6 +414,15 @@ export interface Finding {
   // reachability pass can rank the row without re-parsing the location string. Reachability is an
   // ORDERING signal — it never sets exploitabilityVerified and never moves the grade.
   dependency?: string;
+  // GitLab #1504: the advisory's fixed releases for `dependency`, as the emitter read them from the
+  // advisory record (OSV `fixed` events, or a curated range's `fixed`). The dependency review queue
+  // reads this field, never the free-text `fix`: a `>= x.y.z` in prose that names ANOTHER package's
+  // version (the CVE-2026-96889 workaround naming `sharp`) used to land in this package's boundaries.
+  fixedBoundaries?: FixedBoundary[];
+  // GitLab #1449: vulnerable functions the advisory RECORD names for this dependency (OSV
+  // `affected[].ecosystem_specific.imports[].symbols` / `affected_functions`), carried so the review
+  // queue can use them; the raw OSV record is otherwise dropped once the row is built.
+  vulnerableFunctions?: VulnerableFunctions[];
   reachability?: DependencyReachability;
   // Engagement baseline diff (#457), set by src/audit-diff.ts when a --baseline is supplied.
   // baselineStatus classifies this finding against the prior audit; lowConfidenceMatch names the
@@ -605,7 +641,7 @@ function validateDependencyReviewQueue(value: unknown, at: string, errors: strin
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === "string" && item.length > 0);
   const states = new Set<DependencyReviewScopeState>(["proven-reachable", "proven-out-of-scope", "unresolved"]);
   const ids = new Set<string>();
-  let withFunctionData = 0;
+  const bySource = new Map<FunctionDataSource, number>();
   value.groups.forEach((group: unknown, index: number) => {
     const where = `${at}.groups[${index}]`;
     if (!isRecord(group)) { errors.push(`${where}: expected object`); return; }
@@ -620,8 +656,12 @@ function validateDependencyReviewQueue(value: unknown, at: string, errors: strin
         || !(instance.devOnly === true || instance.devOnly === false || instance.devOnly === "unknown")) errors.push(`${where}.instances[${n}]: expected findingId/package/version/source strings and a devOnly verdict`);
     });
     const fn = group.functionData;
-    if (!isRecord(fn) || (fn.source !== "none" && !(fn.source === "harvey-curated-trigger-specs" && strings(fn.symbols) && fn.symbols.length > 0 && typeof fn.trigger === "string" && fn.trigger.length > 0))) errors.push(`${where}.functionData: expected {source:"none"} or curated symbols with a trigger`);
-    else if (fn.source !== "none") withFunctionData++;
+    const symbolsOk = isRecord(fn) && strings(fn.symbols) && fn.symbols.length > 0;
+    const valid = isRecord(fn) && (fn.source === "none"
+      || (fn.source === "harvey-curated-trigger-specs" && symbolsOk && typeof fn.trigger === "string" && fn.trigger.length > 0)
+      || ((fn.source === "harvey-curated-advisory-functions" || fn.source === "osv-ecosystem-specific") && symbolsOk && typeof fn.citation === "string" && fn.citation.length > 0));
+    if (!valid) errors.push(`${where}.functionData: expected {source:"none"}, curated symbols with a trigger, or cited advisory/OSV symbols`);
+    else if (fn.source !== "none") bySource.set(fn.source as FunctionDataSource, (bySource.get(fn.source as FunctionDataSource) ?? 0) + 1);
     if (!isRecord(group.scopes)) { errors.push(`${where}.scopes: expected object`); return; }
     for (const scope of ["production", "build", "test"] as const) {
       const verdict = group.scopes[scope];
@@ -632,15 +672,21 @@ function validateDependencyReviewQueue(value: unknown, at: string, errors: strin
       if (!Array.isArray(verdict.importers) || !verdict.importers.every((path) => typeof path === "string")) errors.push(`${w}.importers: expected string array`);
       // An unresolved verdict is only actionable with its missing evidence and its deciding test.
       if (verdict.state === "unresolved" && (typeof verdict.missingEvidence !== "string" || !verdict.missingEvidence || typeof verdict.test !== "string" || !verdict.test)) errors.push(`${w}: unresolved verdict requires missingEvidence and test`);
-      // Proven-reachable is strict: it needs recorded vulnerable-function data, never an import alone.
+      // Proven-reachable is strict: it needs recorded vulnerable-function data, never an import alone,
+      // and (GitLab #1449) data that models the trigger argument: a named function without its
+      // trigger argument narrows an import to a call site, it does not prove request input reaches it.
       if (verdict.state === "proven-reachable" && (!isRecord(fn) || fn.source === "none")) errors.push(`${w}.state: proven-reachable requires recorded vulnerable-function data`);
+      else if (verdict.state === "proven-reachable" && isRecord(fn) && fn.source !== "harvey-curated-trigger-specs") errors.push(`${w}.state: proven-reachable requires a modelled trigger argument (harvey-curated-trigger-specs), not ${String(fn.source)}`);
       if (verdict.state === "proven-out-of-scope" && scope !== "production") errors.push(`${w}.state: proven-out-of-scope is a production-only verdict`);
     }
   });
   const coverage = value.functionDataCoverage;
-  if (!isRecord(coverage) || coverage.source !== "harvey-curated-trigger-specs"
+  const withFunctionData = [...bySource.values()].reduce((sum, n) => sum + n, 0);
+  const counted = isRecord(coverage) && isRecord(coverage.bySource) && Object.keys(coverage.bySource).length === FUNCTION_DATA_SOURCES.length
+    && FUNCTION_DATA_SOURCES.every((source) => (coverage.bySource as Record<string, unknown>)[source] === (bySource.get(source) ?? 0));
+  if (!isRecord(coverage) || !counted || "source" in coverage
     || coverage.advisoryGroups !== value.groups.length || coverage.advisoryGroupsWithFunctionData !== withFunctionData) {
-    errors.push(`${at}.functionDataCoverage: must count ${withFunctionData} of ${value.groups.length} group(s) with function data`);
+    errors.push(`${at}.functionDataCoverage: must count ${withFunctionData} of ${value.groups.length} group(s) with function data, per source`);
   }
 }
 
@@ -949,6 +995,12 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     if (f.dependencyRangeEvidence !== undefined) validateDependencyRangeEvidence(f.dependencyRangeEvidence, `${at}.dependencyRangeEvidence`, errors);
     if (f.dependencyMetadataEvidence !== undefined) validateDependencyMetadataEvidence(f.dependencyMetadataEvidence, `${at}.dependencyMetadataEvidence`, errors);
     if (f.dependencyReviewQueue !== undefined) validateDependencyReviewQueue(f.dependencyReviewQueue, `${at}.dependencyReviewQueue`, errors);
+    if (f.vulnerableFunctions !== undefined && (!Array.isArray(f.vulnerableFunctions) || f.vulnerableFunctions.some((v) => !isRecord(v) || typeof v.advisory !== "string" || !v.advisory || typeof v.module !== "string" || !v.module || !Array.isArray(v.symbols) || v.symbols.length === 0 || v.symbols.some((s) => typeof s !== "string" || !s) || Object.keys(v).length !== 3))) {
+      errors.push(`${at}.vulnerableFunctions: expected an array of { advisory, module, symbols[] } with non-empty strings`);
+    }
+    if (f.fixedBoundaries !== undefined && (!Array.isArray(f.fixedBoundaries) || f.fixedBoundaries.some((b) => !isRecord(b) || typeof b.package !== "string" || !b.package || typeof b.version !== "string" || !b.version || Object.keys(b).length !== 2))) {
+      errors.push(`${at}.fixedBoundaries: expected an array of { package, version } with non-empty strings`);
+    }
     if (f.exploitabilityVerified !== undefined && typeof f.exploitabilityVerified !== "boolean") {
       errors.push(`${at}.exploitabilityVerified: expected boolean`);
     }

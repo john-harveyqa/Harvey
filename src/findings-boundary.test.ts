@@ -60,7 +60,7 @@ function maximalFinding(): Finding {
     module: "M1", assessment: carrying("assessment"), baselineReason: "r", baselineStatus: "new", cwe: ["CWE-79"], owasp: ["A01:2021"], references: ["https://example.test/ref"],
     dataClass: { table: "users", categories: ["PII"], infotypes: ["EMAIL"], reason: "users.email is classified PII" },
     dependency: "lodash", dependencyMetadataEvidence: carrying("dependencyMetadataEvidence"), dependencyRangeEvidence: carrying("dependencyRangeEvidence"), dependencyReviewQueue: carrying("dependencyReviewQueue"),
-    exploitabilityVerified: false, hotspotRank: 1, onHotspot: true, lowConfidenceMatch: "m", mechanical: true, okWhen: "o", notOkWhen: "n", note: "n",
+    exploitabilityVerified: false, fixedBoundaries: [{ package: "lodash", version: "4.17.21" }], vulnerableFunctions: [{ advisory: "GO-2024-0001", module: "golang.org/x/net/html", symbols: ["Parse"] }], hotspotRank: 1, onHotspot: true, lowConfidenceMatch: "m", mechanical: true, okWhen: "o", notOkWhen: "n", note: "n",
     precisionTier: "review", reachability: { status: "imported", rank: 1, files: ["src/a.ts"], justification: "imported by src/a.ts" },
     reviewFlagOnly: true, reviewFlagColumns: ["users.email"], suggestedFix: { diff: "--- a\n+++ b\n@@\n-x\n+y\n", verified: false },
     absorbed: [{ ruleId: "harvey-x", location: "src/a.ts:1", disposition: "deduped", reason: "folded into this finding", by: "boundary-fixture" }],

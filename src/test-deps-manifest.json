@@ -73,12 +73,12 @@
   "docs/templates/epic.md": "1aa6670d5ff2688c47ccff6eeec66107dec660ac751f61c994dffaf88c040951",
   "docs/templates/implementation-brief.md": "ef4b47be3c7a165eda1df035c2c491ffa722d7614ed8eb8fef61f9a9f25c40a6",
   "docs/templates/user-story.md": "1390aaa1e059e7e548184553e4474dac0223418df6d172020cf40c12df02905c",
-  "dry-run/artifact-family.json": "042d960c10537680eee0cc9c708df8f7cfd32bbd9ae893a5fc10ea0e6e099d8a",
+  "dry-run/artifact-family.json": "b89447e03e2ff7700591d30d18cfcb7b4f0dc0b75c4695b01792fc7b9f60073a",
   "dry-run/build-report-doc.mjs": "180b208ce68e1b9ff7d37c81be43a97e40d132550e06239ba7f27cf608630907",
-  "dry-run/findings-report.json": "348d70c638726db031f891f26389e0b59b7b6edb2d100488738198b7684c0368",
-  "dry-run/findings.json": "1d8911081912f5fe7242b11600d6554635509bcef2442128ebe06cba7c345a1e",
+  "dry-run/findings-report.json": "6ffe7433b78330d5354c539cfeab9ce085d24d9d1a4442253d991419a7669408",
+  "dry-run/findings.json": "3d548b8071a4a73bc30c71d8608028c860fc672ba3043be2c7808ee75e2fb098",
   "dry-run/pii-data-map.json": "8df068ce85ed7bf261ab33eee15ff762f1b0f04f15173efde0da35ff48b2918e",
-  "dry-run/scorecard.json": "d85e273f13fd09f63419a1382285a2a469bdaf31252780202e46b08d81e0aac4",
+  "dry-run/scorecard.json": "afce389069782a04631d0d86f4db092f35da37e8b588fc570904895533d6b6ba",
   "epic-builder-web/app/api/clarify/route.ts": "6393212c102bf4b06c39e53869a85e4b2c6b34fdacda54c1dfa5785dfcb8cf69",
   "epic-builder-web/app/api/fanout/route.ts": "cf8e178502f05238eb022cb60e0603b1464098877b5cee218e322e3945e7e2e0",
   "epic-builder-web/app/api/login/route.ts": "8127378fe09de699ad26090abbb3f09c8c6ad893021a01d536fb591638c69332",
@@ -182,7 +182,8 @@
   "src/__fixtures__/lighthouse-report-errored.json": "936b63b73021aade0df998de312a303d4262c26bdddfdfba0c6745c0d0df675b",
   "src/__fixtures__/lighthouse-report.json": "83c82782787ecd00a31b55cc275f40ffb48429f5d0cb211186708ee9d5adf804",
   "src/__fixtures__/metamorphic/order-path-ledger/ledger-fallback-claims-exact-capture.json": "52209483e40621ca366be56c54953da97bfc2b80e7795d8677f1ac8961769354",
-  "src/__fixtures__/osv-staleness/fetch.mjs": "3b4ddd4110012acb6c24210eda0f2b8059f45b07f2c24fab59f23190c651911c",
+  "src/__fixtures__/osv-staleness/claims.ts": "ee40cba334fd80bfcfe48c4442bafb07648718e616b7caa794144299bf4f8242",
+  "src/__fixtures__/osv-staleness/fetch.mjs": "78a96ae6d763d817fe7f646089a04e410763843d963b71d5f445be7c8169b3ae",
   "src/__fixtures__/paired-audit-1413/after.json": "c3278fb080775e1e34a551b8da1c566269a758b2b24a48986c34b6a2f5cc620c",
   "src/__fixtures__/paired-audit-1413/afterRerun.json": "3e840e27097716434d6d6d8d9a61b7bb8b87a9dde4b7dd02cf1631a67c7f53a4",
   "src/__fixtures__/paired-audit-1413/before.json": "0fc7b779fa37842417ef7ff2ce17068dae06bbe25461afc4c2b38d3d5092bba9",
@@ -368,7 +369,7 @@
   "src/cli/mutation-scan.test.ts": "8d892842f2d16b72cf1f1954786c6614cd37967421b1502dd3bc1761b5dcf7d9",
   "src/cli/mutation-scan.ts": "60f2a9648b8ae25261d663699fd336fa4dfa8bbc4ddd1c7cd7eafcb9a93a7269",
   "src/cli/osv-fixture-drift.ts": "d8620f58d6291c53aa131ab6da2c64aedc750b9c716765f8fbab3c73084b922a",
-  "src/cli/osv-staleness.test.ts": "5065df014929194c0ca69086af99b26635b50c260a1917f69b5258791ee26b3e",
+  "src/cli/osv-staleness.test.ts": "dab3707cc7f24c94ed98672b6157d4a5dd3a6294fda8dbd463880631ace47f09",
   "src/cli/osv-staleness.ts": "ed7b9502118e74d8e9d72d35d4e1dd8ccf0dc66906407bf4f334821082ab4461",
   "src/cli/paired-audit-compare.ts": "bb23796ab38e94d22de4144a8026966eea2f47c305a30e2574845a025f59ba00",
   "src/cli/pass-artifact-bundle.ts": "53fbf20fdc3160ffc75916159ad3813c59f4458bd356985c2220119990d6c05f",
@@ -384,7 +385,7 @@
   "src/cli/quality-scan.test.ts": "09cbdd8fa1e960bd789ec4f765f2675af58ac3b0c8469c7c577f0d248cb76cf6",
   "src/cli/quality-scan.ts": "ab22cf3177a2ca8d791700fa59dfa4c00e31cf37592053d58ec235c171a798d3",
   "src/cli/quick-scan-data-evidence.test.ts": "88819fba2e77b786ce0663a94d09f3063ffe0d3256bb1d565be7cafe67154590",
-  "src/cli/quick-scan-dependency-rollup.test.ts": "40191c698b1fee8c10dc2bbb20130fee2a2ae16753e678ad3ac05111a3e3034c",
+  "src/cli/quick-scan-dependency-rollup.test.ts": "745c09d4f3af794adb43e7e5633cbc0d71f3203cabfdac31358460c12872e0da",
   "src/cli/quick-scan-inventory.test.ts": "2f7b3b7401be54b67629983d3dab790ec79e13be076973e319349d645b6a8d5a",
   "src/cli/quick-scan-manifest-pin-rollup.test.ts": "33780c433d809dd7aea8cb5747cabbc5de634722f16f316e65c04a4ca07111a7",
   "src/cli/quick-scan-python.test.ts": "6586f84ace2ca78362d6fa07d656be0b41989864035d7f98834ff182a640b5a9",
@@ -431,7 +432,7 @@
   "src/cli/validate-acceptance.ts": "65f8189158b98c8ca1dbebcb34f4a1812e2fef068e394298b4506af7779254d5",
   "src/cli/validate-alert-paths.ts": "1807f1624f039b2a5b3708ed67d03cecc62363bcf3943465a46fac71171380e7",
   "src/cli/validate-calibration.test.ts": "9e5652bf05025c68d1015389c64b187af25dce9c90946389b5461479885295e6",
-  "src/cli/validate-calibration.ts": "8ee67e8798b99d102cf1bd79e498d3eaf93cafe2a81a7021bcaf1f1dc6006dfd",
+  "src/cli/validate-calibration.ts": "c718d9a5131e5d0cca49b68396cd727f1059a2aae133f0cf0c29a16abe9bdfe6",
   "src/cli/validate-conditional-scan.ts": "2c2e7ff92bff67a3a5ec7135e97f1ae3c0e6818fafeee560f42ba78a31779eb8",
   "src/cli/validate-connected.ts": "ae56d7f5fb33b5ddb0736488c8508ce522611da3f89659f4df5cd28bcf50338b",
   "src/cli/validate-conservation.test.ts": "2a749b932c5657cce71ff59ee3997856a699607945b35b8e93cbef5329ac88cf",
@@ -1029,7 +1030,7 @@
   "src/effectiveness-registry.test.ts": "9ba3809ec0936333de21a94ae99c289451900df7151919aa25aa053b02efc67c",
   "src/effectiveness-registry.ts": "0a4c9410b362d50fe7509535c02967ba576ef11a1a7e2c58ebe9cf9d583a1304",
   "src/effectiveness-result.test.ts": "dfbe6aa8f2408a7daa94d35736fcff4f5ccfa85cf900f81e6e6343047a5c1094",
-  "src/effectiveness-result.ts": "f2db9ea51516f60e7d41478df15bba0b856fb2cd3c983a7cef72690279fc002a",
+  "src/effectiveness-result.ts": "f90035d1a8d5da1996c383dfead783069ad2e947d7b3218158e9a6f49a952e30",
   "src/effectiveness-route-graph.test.ts": "5e1388610f355344855cc11be277efaca23a7f50044015af3c4d18cb3f358f7d",
   "src/effectiveness-route-graph.ts": "5debeef6d2c0f91bb58795a39b1b8b9cc3bb58096fdae7f436ed0e93084a2d36",
   "src/effectiveness-schema.ts": "4a274ed03fd8f68381781adb8698c6a83148f553377324c9dd41fcdbf4bfbd26",
@@ -1061,10 +1062,10 @@
   "src/epic-builder/types.ts": "930a57926c91ab0da4ca5da0a6ebfd01b1b062d747db79c5c2b360ac6bccee37",
   "src/epic-builder/workspace.ts": "38fb096d108ec9451ea31c5a3bc2504658d4bf35d15a5a7a022933e77cfb8286",
   "src/falsifier-exit-codes.test.ts": "984e0fe92a4a1d23d61a9cc2bfbe4479f8883c891abc2fb777c5405d075bc3eb",
-  "src/findings-boundary.test.ts": "d0933447a7e5447b2491e34b68431c6f1aac492ae88cdcaa2bb1d64c54f16ded",
-  "src/findings-boundary.ts": "6cdeb0af01a148beddf30984e61af7f79dea58743203e4856fbf742073b990c7",
+  "src/findings-boundary.test.ts": "b4b89393f406ac8d3d62aba89e27f7cc7fca3ce494cf86f9f8ce81b521e07035",
+  "src/findings-boundary.ts": "d379cf49cdbfeeae02c5f988cc705d7271b20ee24da8e27dd29d74f7098420eb",
   "src/findings.test.ts": "16f55e3bf1ab9855c693e8fd3934fc782dc0f43df2650ff2a8b674075379a9d1",
-  "src/findings.ts": "c9d3fce57b20757accb4e11963f268f21ebe9df84f19b9274c611501a22dcabb",
+  "src/findings.ts": "3f05fb4407ae7baae6f2ade3a06154e346278c3947043c7d1ad5eb0796ccaab4",
   "src/fix/acceptance.ts": "b08ff1bb57f9731b636283c260d96916d44f86e3b97cfc811a49a86034e3222d",
   "src/fix/attach.test.ts": "1a5731d8a5c609c773063debdfd082913c693473a3266b13a7fa75481ce9a669",
   "src/fix/attach.ts": "d262ff0acdc27faf17d8954b9595473ea62eca589c500fc5b25ede5c10402ebc",
@@ -1427,9 +1428,9 @@
   "src/scan/__fixtures__/supabase/effective-authorization.sql": "1a00d04ca12408e69f4b203344ea029d9ca7641a17b0aa00e8b9132f8e20f520",
   "src/scan/__fixtures__/trufflehog-git-history/trufflehog-3.97.0-git-history.json": "66ea196590daf5bb770acb8b512767c282ec0f0c6582581a4bf2746b3497b64f",
   "src/scan/__fixtures__/trufflehog/trufflehog-3.97.0-git-unverified.json": "7eac75af315159c8c6aa7bc31a09ec8e879c96759dcbd9416f8e44880278fc7a",
-  "src/scan/advisory-freshness.test.ts": "e8cbb16c5d7e4f143bb4188cef1dc178825b7565ca11a4b48e9013c3a6f1e794",
+  "src/scan/advisory-freshness.test.ts": "ddce3fd9de3c8b8da590295228ac2b580a92f77da50adb0282cad3a1425e7866",
   "src/scan/advisory-freshness.ts": "bfebb6fac9e39efc887ae4cd4b4d707d274a3517f5d564cdc582045e387766fc",
-  "src/scan/advisory-waivers.ts": "62271ce7c0317448cd03bee2320271e91843b7c098a371c0332999545e7b7e37",
+  "src/scan/advisory-waivers.ts": "04bd8da35ce68ade8f4c78897b47b491fad4a23e0dafec491f615f33afa1c827",
   "src/scan/audit-log-tenant.test.ts": "7ec1c44fb30ae90da938d6bf4db69e75c09c69ed018fd6908bfbd28eb4d15208",
   "src/scan/audit-log-tenant.ts": "19d6eaa405a14f083571b5b8e389e5c2fc4814e25ba8c31229495a82a00aa73d",
   "src/scan/auth-guard-discovery.test.ts": "f754a91068d2ca487aab00504da96b3ad16c857688744bf910770a43bca5a0b5",
@@ -1445,9 +1446,9 @@
   "src/scan/cache-tenant-scope.test.ts": "ced111bbe8c5b2aff0e4c6ba726794b4ef4f65b089d6cd00fe1805e859551049",
   "src/scan/cache-tenant-scope.ts": "d1a631c6e6452403b65c668029f87df2dc0e56d461500e46344476b019115d6b",
   "src/scan/calibration-survivors.test.ts": "cb2f5cf9dcdbcce92ed5a344acf67f6c98e848250fb41981a7b969407446527e",
-  "src/scan/calibration.test.ts": "6fb6f62834753a47eb394cf7d72e13b448bf83ab7b2d33b01973382146a49fc9",
+  "src/scan/calibration.test.ts": "f1863b6eca3422eed314100b2db994ff6d7c481fd26b369bbe7e932c86b84c01",
   "src/scan/calibration.ts": "b2eb504538a478d208378741f72180c62dd171aed6e33480e44678dd5141d4af",
-  "src/scan/calibration/b10-deps.entries.ts": "f20170ab82e418348f271abaaea0213e299497f24ce66a3194e1571436eabe1a",
+  "src/scan/calibration/b10-deps.entries.ts": "5921f7b99b1859ae1a37fe06d86a9e8f1382a235ce64ed150a00871c54d625b9",
   "src/scan/calibration/b11-crypto.entries.ts": "c2c69922d33f7fd89fa1098dae0b83d7375ef04d73663490d8e3f2c6274af820",
   "src/scan/calibration/b12-nextconfig.entries.ts": "7b45b4ae2657951e6df2c70b268ee7a69384150167dd2ced6d85989711decb12",
   "src/scan/calibration/b13-supa.entries.ts": "0eb1eeb3bb31f2c073c6e88ea9085cf4ee4d1fa5b4b6be4e1a88244d4a6b3a0d",
@@ -1457,7 +1458,7 @@
   "src/scan/calibration/b17-race-unscoped.entries.ts": "421382a417593bb85dcfc8f76a2b7e4b3c05a4499963a2506d779ed8fa7a067e",
   "src/scan/calibration/b18-job-tenant-scope.entries.ts": "6c72f83fb77e41c43e1692a5e85fd09e92c1d477ed79c1ff61114cc268cbc39e",
   "src/scan/calibration/b19-prisma-tenant-scope.entries.ts": "0ae6bf3844c35d4ed8918151fa31a3a4c8baf9859cee6cc952e10d56b04ce204",
-  "src/scan/calibration/b2-deps.entries.ts": "b4dc405410466fdaa776d335798c97617eed12924bddb18c8583fbf3e465521e",
+  "src/scan/calibration/b2-deps.entries.ts": "bc0e3c385ecd9287acdcdcae556374e6452e793ac593f3807f5cad8abd7f93c6",
   "src/scan/calibration/b20-drizzle-tenant-scope.entries.ts": "1258d103d2ab7de539f827d4e8843e88968d53681d2676bbf49e7224c3a9cacb",
   "src/scan/calibration/b21-silent-failure.entries.ts": "9a4ef0950993a35b5a45c86dc76b64d7a8f74aa330f601e0d89cc2cf20178b7c",
   "src/scan/calibration/b22-gha-permissions.entries.ts": "98a75ef06323529d9377f937cded48b94491a461fc7975633d3be29f843b072a",
@@ -1511,7 +1512,7 @@
   "src/scan/client-supplied-tenant.ts": "f4a43243c266ca757cba81cb4906415c4a79a43fc5822a56080605d9e2bc2751",
   "src/scan/codebase-size.test.ts": "b9dcc3e47b5948f0f75f9a1f34638803ef68d42eb1c2f52819c9070396e886fc",
   "src/scan/codebase-size.ts": "6f57031116cabd00cf9e30614312d0c0b56b241f29e7c12b0bd28fbf16c285da",
-  "src/scan/common.ts": "077f5c515eefe3333ef2836f0668264ae5f17e1a03b88d5e1336321bb3b285ec",
+  "src/scan/common.ts": "a7b01f314e0b0c2cfe6b9b38356c2d9b36fb1a83b86303b70a66984bbf33a334",
   "src/scan/corpus-clone.test.ts": "141a951a7ec63b96c54908d8cd334e2ca66c4498a21775de1f8962e0e0f407f8",
   "src/scan/corpus-clone.ts": "a37eccad3d5750e96bb17876fb760a5618d1f079625abb767bde7c18932c468a",
   "src/scan/corpus-shards.test.ts": "9f6ce74b67ef60840acb55901238dcdc70ffdd59097702033d2c25b68e5ae62f",
@@ -1522,10 +1523,10 @@
   "src/scan/dedup-unique.ts": "64f36bcd8912db111590d1be9b1b1cf89edbc021055405fa75963745eed7d8f1",
   "src/scan/dep-reachability.test.ts": "d8c0898548b3cb0ea7a861d5082aae45a0fedd6c51365bb37fccd0329c41d6d8",
   "src/scan/dep-reachability.ts": "3998fac53c3fc18d1eba5ffdc0cc0b47b9ce2b3f312484458395a0f60b838691",
-  "src/scan/dep-review-queue.test.ts": "7c95d43207fb4a5ea4a5804a58b3fa62b509ff14e6b7da7f2325aeaf610dfce9",
-  "src/scan/dep-review-queue.ts": "685147f589a9adfa142d67f845e6eb2fde4c29e34357f54fa0ad3144c6099730",
-  "src/scan/dependencies.test.ts": "ec15cf16ff3775e7c9debc6322d9047ee027a4c748c9e8c07aeae2afc7bf8718",
-  "src/scan/dependencies.ts": "c7fa9cbc50a808935f9749e52efbbf91b59cd490e57219d8ef8835f3997fee54",
+  "src/scan/dep-review-queue.test.ts": "478624177fa712c986ac87844a4aa556a8b5e554c5d726875a8c4a6f53c4562f",
+  "src/scan/dep-review-queue.ts": "6357772bb70f0e70aae0a11d24c71c5a49dc89c4c9a2512f7233ebd8ef7d6ac4",
+  "src/scan/dependencies.test.ts": "643af270e404d8af5c410145bbaa636e0d6d6cac6a3838f0aa15d72f7c66b3ce",
+  "src/scan/dependencies.ts": "791c181f0bbae31768bcbeea03f9c6568bdfb92f15c53430abe1ab2fc1302e6e",
   "src/scan/detection-metrics.test.ts": "8a0f5ffededdfcdfef78182212e26078a0da648ee46323131ef82f5717ba26f8",
   "src/scan/detection-metrics.ts": "22683b7fb579e2b1c87e1a5bb87c1f050e382af46c3d4939f853c6729e71e874",
   "src/scan/drizzle-tenant-scope.test.ts": "0519d803397619183b3c5b71e9db7d434f0ee5698e231721e71dcd5397058053",
@@ -1590,8 +1591,8 @@
   "src/scan/m8-corpus.test.ts": "4284c9e9ea92a807949e2562c911247fb1f47eb9e872bec1ffd027d30b7e0d8b",
   "src/scan/m8-corpus.ts": "178634a6758df2852f1dba5ceaba343894bd12ee71afbfcb12d68e6bde413343",
   "src/scan/m9-corpus.ts": "eb21ca4c5f0f5e2d73882c4a691e2f81864b6f3f2332d2396aa482ead1f0f073",
-  "src/scan/manifest-osv.test.ts": "a95739875db9e925f41ab1f6fa73c783074236ecec53c8afcaf479b722c4833b",
-  "src/scan/manifest-osv.ts": "b4d7b43e5640b616f97ba8981ca169c4ae1bc907d9641236d639d074f86d6040",
+  "src/scan/manifest-osv.test.ts": "7badab1a6b1d981e5501fc79f58446e405a440196c7cc6176f34c06912b0c07d",
+  "src/scan/manifest-osv.ts": "63d121e792d3edfb8b32c0bd09fe3bfdc4804633f6f47ddf60f2bd47feb71daa",
   "src/scan/match-keyed-corpora.test.ts": "c0b1950f1ed552dfd8aa39e495533accca1a6ad7ce036a2fbbdfdfe90eef448a",
   "src/scan/match-keyed-corpora.ts": "2bcf03a125eb0d21feb0d58370c8116ac538eac5d95ba91950954f35c5ca0db4",
   "src/scan/mechanical-advisory-parity.test.ts": "4d66b885155ff291e48e628f2d851bb337718b014e8aa8e381580697b6b2ff4c",
@@ -1600,7 +1601,7 @@
   "src/scan/mechanical-configuration-registry.ts": "0c241ae4e8272dbdd81ff308d875c2a6b49945059eec93f287cfc6aeb78b2aed",
   "src/scan/mechanical-context.test.ts": "0304017bc69839834ea53bc5525dbc5d5794b042768e0f5691f8e6e4b25aa212",
   "src/scan/mechanical-context.ts": "2f895cfa1602784895d8a9dae73c263ce1440b8c07d3f0fb4b3950198ed53c6d",
-  "src/scan/mechanical-dependency-registry.ts": "a1f82820e156a66f20687b1276038f0089982340a50646449c0b4e63da9de2ce",
+  "src/scan/mechanical-dependency-registry.ts": "643312d3bab87670bd50ae7114054c5d5fe869ac46715dde974e8a395edaf251",
   "src/scan/mechanical-detector-registry.ts": "062af0a794848055f9eb8f594fb4550edf75bfac4c2c376f05814e82418075e1",
   "src/scan/mechanical-engine-registry.ts": "1c28552d65b8bfd124d59d4ed206e3e29cf248d9c04ffab867490d0f3ac80a85",
   "src/scan/mechanical-normalization-registry.ts": "12d81f45bb59dc2b4a4dabad1c011cf7b76e9ed4f276f45637d30bda31073c67",
@@ -1624,7 +1625,7 @@
   "src/scan/migration-column-drift.ts": "80e3d625c92de4e09f996dd8bd870dc429e4fcabbc92e7fba9c5629d1b683fc5",
   "src/scan/module-corpora.ts": "25d4e5493e5e3b13b86d91d670f611c6db43f663900b83f8cd79dadfed2aeee4",
   "src/scan/osv-crash.test.ts": "2105387b354bd51c3be53b571d4b65b35b6073f8597f872287ba7d9629241d6f",
-  "src/scan/osv-curated-representatives.test.ts": "4ea757ae919995e6f99405069ff963c0256d55cea2314c86e1365ddf39cec4d0",
+  "src/scan/osv-curated-representatives.test.ts": "c1ec1f91ef04263eac3b5a07c5f0bb22ce196a3aebc11bf89a47bfab51523bfc",
   "src/scan/osv-fixture-contract.test.ts": "c29eaefc70e2ae32f35dd1e76ccc1ec523c26219915fb89025d9a5dbc92357e7",
   "src/scan/osv-fixture-contract.ts": "0039d1164529e25048e452ae0a306da77e7e7b4c58efc0aeda9dafb86ac7e05f",
   "src/scan/osv-remediation.test.ts": "82bdeeacf8b3ebd9ff5730fbd1c36b360236221219337f772d28d7155da44dc2",
@@ -1747,7 +1748,7 @@
   "src/secret-argv.ts": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
   "src/secret-redact.ts": "c9db5b9d85ba614c6c5cde57e33972c6002871dfb1ddb9bc029e3ebbd2fcf359",
   "src/secret-spawn-guard.test.ts": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1",
-  "src/secret-spawn-policy.json": "37b6e5eb65440a1ed3e56138c3b1377a759289df57512a805e71472807a69c37",
+  "src/secret-spawn-policy.json": "d0ec22b81d9e39c8ce5a032a7e65bd19acf3ea995bbf1807e1018c5e67075dba",
   "src/semantic-freshness.test.ts": "963a623c9dd74a191428623c4500c1236f1bd09475dddf6dbf743465ddc1e75b",
   "src/semantic-freshness.ts": "db7d1cd7a229139f5b135409154d8e556d6d965ce1023b971cfd4079f0d27e41",
   "src/semantic-triage.test.ts": "d86ebd183b4717004d98559a9ffb1191c8c2eb2003ad16d14461adb73457eadd",
@@ -1830,7 +1831,7 @@
   "targets/calibration/.claude/hooks/claude-http-file-server.mjs": "71b167ddefa014e86e4b05546e8364f1eac864eacf037454374411f790c34f15",
   "targets/calibration/.codex/hooks/codex-http-file-server.mjs": "71b167ddefa014e86e4b05546e8364f1eac864eacf037454374411f790c34f15",
   "targets/calibration/.codex/hooks/fixed-workspace-read.mjs": "fad2051bc28c2a66d0209320cdea314ff02b5946736b8bf5a50e764189e9834e",
-  "targets/calibration/GROUND-TRUTH.md": "e133f382d1cfcc9d474cf72ad002b4c0178af223c0e145800f8bddea8575c67b",
+  "targets/calibration/GROUND-TRUTH.md": "cc8d0f37af43a46c9580a23887934e5639d576e9c60f9f74ba8a43297f0e8176",
   "targets/calibration/app/actions-delete.ts": "dbf96853e0801c5033536a92fd3d7523c8a580d42448422a8504a4cb3c6090d6",
   "targets/calibration/app/actions-owner-compared.ts": "f916c1b1d405f0677a16d5b3ac40c1e79fc2dba1a560708d77cc9397384e1a09",
   "targets/calibration/app/actions-owner-session.ts": "dbd427ea4d91cdad8802aec38f5f30680e3c82d64255eda9c2b71fb67df4325e",
@@ -2221,7 +2222,7 @@
   "vitest.test-boundary-yield.ts": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
  },
  "listings": {
-  "": "1d007c7ee35356180607f07758f4a99c26df738303809ae20883171b16b63b27",
+  "": "d5ef0f563e4b159219ad5e0061f39f742cd09b74aba2d161de33eace05a2e3f0",
   "breadth-sweep/ungraded": "fc154d7c2d963811aecad2d3fac90847008b68a5916ad7ee6c280d675cd0ab79",
   "briefs": "a9eb02df074cced16ff58ee884900d80b674a78f9cb9d7cb1dc77f9ef9c53224",
   "ci/gitlab": "a820271a2de4a2c6021d2fb798f19594962e9ea0a43858af440b2d36cddd624d",
@@ -2229,7 +2230,7 @@
   "report-template": "312782d98d48c2fa7ab9b762ee6eceac1b42fb74ba73b1c1257a1f9f26f327fd",
   "site": "bed6331113317675d72a9a527a29ca6d6c72fe422a1400ab841418d022ddee81",
   "site/app": "68d3d6398a06cca370e5b8af05d8d65e53ef3ca0ee1c2a33a5350f6a88de35e2",
-  "src": "5291c1ff3f115dae36d2843c4a883360d363316ded13959c656a954059ee3ca3",
+  "src": "6d553857ca0d1536805e434fbbe90e0525b759aa1999e86dad0ec2d22df023d2",
   "src/cli": "fa451b9a55ebd9e4b5b1edb5e44d115480871153f935ae0cbab46b4faec76367",
   "src/detectors": "6ffed675e4de4281e1501422eb11f181e5f11c23e4357844910fc0771ba4b6cd",
   "src/detectors/__fixtures__/action-gate-strength-discarded/negative": "381a0c0bf4894338747bc2a9dda983d268c628c905760d2098de0ea959e43fb7",
@@ -2554,17 +2555,17 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "e8fc6530521bc859e5e66c04bf3c238ad96b53fb559649f4fd2aa222b80cd32d",
+  "": "a8d01614d83c9ad4d9e57e365771c01754b9c55ca489fa3f5e200607d89e063c",
   "docs": "6d0a6aa2d69a8c3a17b1d5b69acfc35021ca5968dd6b9be79eb53302b73c88e1",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "eb6bbea1f19cb8bf9c7fa1d0c11891a921f671a8ad3131bf487e1d2fd27e7ae3",
-  "src/cli": "9fb2f2c1230fe1926933dd4af5776dfd13cb6d222221a18a3d2a950fad9de400",
+  "src": "09d9eb673e4b843f4e87e3a881bd10e11c683a4e322c6a985546e4bc1680b065",
+  "src/cli": "82437766876c9a28adc97ce7b3730b0c467d0a15dde53921c2cd66aad7555d5e",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
   "src/pentest": "346e85b3fc3578e6c0fdbefaec53cf8ee253a845da285cee03be49598ce51a68",
-  "src/scan/calibration": "c0fe0ee9c5707203d885108e0d0a7d513a74bdb9e3754d8b9eb69f07dae48cb3",
+  "src/scan/calibration": "eb6ad7d1eb3e45d92d28a84a6960be994789f52a29d1e40a0a73e9735416849f",
   "src/scan/rules/semgrep": "7d857146678b72ea081767214190082cc3287d99792d955f91c51e4066b97bcd",
-  "targets": "d4d3f40898129833324d0ed60880c0519395271e08131f75d13af140063fac27",
+  "targets": "4c1b8007baf6d491c19fb5b7422f8d77c484c589e6869edaad2ad60d207b6849",
   "targets/calibration/app": "24d60b6de997049c0f86acb77fe6355b8a670c2595427bf7d5f8b80bc0bf1993",
   "targets/calibration/app/api": "fa1bea7e387cb246e995d30e375e5e1cdbf3b4c47331320de2d4573f9ccdbb8e",
   "targets/calibration/dup": "330f863880106d41c7e01e755da5e89bb609d36111ef921808d5093951138557",
@@ -11183,6 +11184,7 @@
   },
   "src/cli/osv-staleness.test.ts": {
    "imports": [
+    "src/__fixtures__/osv-staleness/claims.ts",
     "src/cli/osv-staleness.test.ts",
     "src/fs-walk.ts",
     "src/sbom.ts",
@@ -11199,6 +11201,7 @@
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
+    "src/__fixtures__/osv-staleness/claims.ts",
     "src/__fixtures__/osv-staleness/fetch.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/cli/osv-staleness.test.ts",
@@ -11214,6 +11217,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "src/__fixtures__/osv-staleness/claims.ts",
     "src/__fixtures__/osv-staleness/fetch.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/cli/osv-staleness.ts",
@@ -11235,7 +11239,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "dd3742ca7cfa01519df38f1ef5b99150e094e9f82987ba58794a564ca1f659ca"
+   "digest": "5ff69d254ebce48ee26291f30e90924e3c8a4119b36fdc981dea661782758418"
   },
   "src/cli/pass-artifact-cli.test.ts": {
    "imports": [
@@ -16914,6 +16918,7 @@
     "src/__fixtures__/corpus-cache-preflight/targets.mjs",
     "src/__fixtures__/effectiveness-delivery/validation-worker.mjs",
     "src/__fixtures__/effectiveness-delivery/worker.mjs",
+    "src/__fixtures__/osv-staleness/claims.ts",
     "src/__fixtures__/osv-staleness/fetch.mjs",
     "src/__fixtures__/runtime-feed-staleness/fetch.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
@@ -17971,7 +17976,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "7789b8925abdd47294e9ef28b2bb661eafe922f242ff16bb28d3b846920aa64d"
+   "digest": "711ad287e61d25d10703b4a920a9afe6d7885a3b12e0bc79f6ebcfca03d96be8"
   },
   "src/data-class-escalation.test.ts": {
    "imports": [
@@ -19249,6 +19254,7 @@
    "reads": [
     "docs/m9-app-router.md",
     "src/__fixtures__/effectiveness-delivery/validation-worker.d.mts",
+    "src/__fixtures__/osv-staleness/claims.ts",
     "src/__tests__/mutation-runner-validity.ts",
     "src/acceptance-conservation.ts",
     "src/alert-paths.ts",
@@ -19794,7 +19800,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "bb74df313781d3572ff7ba3062cda79165fbaf459973dc854e02f389768d69a9"
+   "digest": "aba88d03379fe739b9f95f833c5b275e5db2d0574224dadbdf9204e001ce496a"
   },
   "src/detectors/perf-code.test.ts": {
    "imports": [
@@ -27108,6 +27114,7 @@
     "site/app/sitemap.ts",
     "site/ci-build-inputs.test.ts",
     "site/next-config.test.ts",
+    "src/__fixtures__/osv-staleness/claims.ts",
     "src/__tests__/mutation-runner-validity.ts",
     "src/__tests__/pentest-boundary-postgres.test.ts",
     "src/__tests__/pentest-effect-loopback.test.ts",
@@ -27861,7 +27868,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "fd7d2ae8b51d98d9d1ac3b7d598319127ffa3460c73c34241c22bd675a65852d"
+   "digest": "2cc92a40d97db5a93d72bfece39d01049c80246e13189453f0cb6b17c6ba4b96"
   },
   "src/guard-mutation-baseline.test.ts": {
    "imports": [
@@ -37610,6 +37617,7 @@
    "reads": [
     "dry-run/findings.json",
     "report-template/dispositions.mjs",
+    "src/__fixtures__/osv-staleness/claims.ts",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/__tests__/mutation-runner-validity.ts",
     "src/__tests__/pentest-boundary-postgres.test.ts",
@@ -38786,7 +38794,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "6b53e5d1b1f2302751353b34db016fd1ba2ea60e25ef9244712be3391900674e"
+   "digest": "b321651ff51008e837e9b03d01ab57150468dd796a972aca0de6fd8e95981a68"
   },
   "src/scan/calibration/graduation.test.ts": {
    "imports": [
@@ -39467,6 +39475,7 @@
     "src/process-group-signal.ts",
     "src/readiness-conservation.ts",
     "src/sbom.ts",
+    "src/scan/advisory-waivers.ts",
     "src/scan/built-bundle-secrets.ts",
     "src/scan/common.ts",
     "src/scan/dependencies.test.ts",
@@ -39524,6 +39533,7 @@
     "src/scan/__fixtures__/advisory-freshness/next-2026-10-14.json",
     "src/scan/__fixtures__/osv/osv-scanner-2.3.8-report.json",
     "src/scan/__fixtures__/registry-integrity/calibration-snapshot.json",
+    "src/scan/advisory-waivers.ts",
     "src/scan/built-bundle-secrets.ts",
     "src/scan/common.ts",
     "src/scan/dependencies.test.ts",
@@ -39552,7 +39562,7 @@
    "opaque": [
     "osv-scanner"
    ],
-   "digest": "f0c3918cd4113dd88b9290218aa46443ea20b5cf485e6ca4671457ad1a9f1dad"
+   "digest": "938f80fa40eb660c280bb445ed4526934b25fafa6ef91fc26ff5d1d45c1bfe92"
   },
   "src/scan/detection-metrics.test.ts": {
    "imports": [
@@ -41768,6 +41778,7 @@
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
+    "src/__fixtures__/osv-staleness/claims.ts",
     "src/__tests__/mutation-runner-validity.ts",
     "src/acceptance-conservation.ts",
     "src/alert-paths.ts",
@@ -42303,7 +42314,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "72351ec8cee052cf780a7fafc8ce7e61d118d1960785c0a56d3fbfb08c23d7f0"
+   "digest": "0effe4b2baf685be888132b03faec82d53522ea753dde889a964b8e476c9c42c"
   },
   "src/scan/mechanical-advisory-parity.test.ts": {
    "imports": [

@@ -2,12 +2,16 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { CURATED_CLAIMS } from "../scan/dependencies.js";
+import { CURATED_CLAIMS as CURATED } from "../scan/dependencies.js";
 import { ADVISORY_WAIVERS, FREE_TIER_PROMISES, watchedPackages } from "../scan/advisory-waivers.js";
+import { syntheticPendingClaims } from "../__fixtures__/osv-staleness/claims.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const CLI = join(ROOT, "src/cli/osv-staleness.ts");
 const FETCH = join(ROOT, "src/__fixtures__/osv-staleness/fetch.mjs");
+// GitLab #1553: the population fetch.mjs hands the CLI, including the synthetic osv-missing claim
+// that stands in while the curated table has none.
+const CURATED_CLAIMS = [...CURATED, ...syntheticPendingClaims(CURATED)];
 
 async function runCli(scenario: string): Promise<{ code: number | null; output: string }> {
   const child = spawn(process.execPath, ["--import", "tsx", "--import", FETCH, CLI], {
