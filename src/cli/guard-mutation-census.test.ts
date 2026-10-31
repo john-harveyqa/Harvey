@@ -331,7 +331,8 @@ describe("guard mutation fresh-run production orchestration (#1890)", () => {
     expect(manifest.shards.filter((shard) => shard.kind === "exclusion").map((shard) => shard.guard)).toEqual(["src/recorded-reasons.ts"]);
     // #1403: the shard manifest, the capture receipt and the printed census all carry the exclusion.
     expect(manifest.excludedTests).toEqual(GUARD_SHARD_EXCLUDED_TESTS);
-    expect(result.output).toContain("MEASURED WITHOUT 1 TEST FILE(S) — their kills are not in these scores (#1403):\n  src/environment-dependency-census.test.ts: ");
+    // #1534: the list is empty, and the census says so rather than printing nothing.
+    expect(result.output).toContain("MEASURED WITH THE WHOLE LIGHT SUITE — this capture excluded no test file.");
     const capture = JSON.parse(readFileSync(join(p.dir, "reports/guard-mutation/mutation.receipt.json"), "utf8")) as GuardMutationReceipt;
     expect(capture.excludedTests).toEqual(GUARD_SHARD_EXCLUDED_TESTS);
     expect(capture.reportSha256).toBe(guardMutationDigest(readFileSync(p.reportPath)));
@@ -358,7 +359,7 @@ describe("guard mutation fresh-run production orchestration (#1890)", () => {
     const p = freshProject();
     const result = await run(["--shard-timeout-ms", "600000"], process.env, p.cli, p.dir);
     expect(result.status, result.output).toBe(1);
-    expect(result.output).toContain("Stryker dry-run timeout (minutes) 20 (1200000ms) outlasts this run's shard timeout 600000ms");
+    expect(result.output).toContain("Stryker dry-run timeout (minutes) 20 (1200000ms) plus the 10000ms shard setup allowance outlasts this run's shard timeout 600000ms");
     expect(existsSync(join(p.dir, "reports/guard-mutation/calls.jsonl"))).toBe(false);
   });
 

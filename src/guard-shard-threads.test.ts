@@ -33,8 +33,8 @@ function importClosure(entry: string, read: Reader): Set<string> {
 }
 
 /** Test files that change directory, can reach a guard, and are not excluded from the guard shards. */
-function chdirTestsUnderShards(tests: readonly string[], read: Reader): string[] {
-  const excluded = new Set(GUARD_SHARD_EXCLUDED_TESTS.map(({ path }) => path));
+function chdirTestsUnderShards(tests: readonly string[], read: Reader, exclusions: readonly { path: string }[] = GUARD_SHARD_EXCLUDED_TESTS): string[] {
+  const excluded = new Set(exclusions.map(({ path }) => path));
   const guards = new Set<string>(GUARD_SET);
   return tests.filter((test) => {
     if (excluded.has(test) || !CHDIR.test(read(test) ?? "")) return false;
@@ -62,7 +62,11 @@ describe("guard shards run tests under a threads pool (#1578)", () => {
       "src/environment-dependency-census.test.ts": `import "./mid.js"; ${CALL}("/");`,
     };
     const read: Reader = (path) => files[path];
-    expect(chdirTestsUnderShards(Object.keys(files).filter((file) => file.endsWith(".test.ts")), read)).toEqual(["src/a.test.ts"]);
+    // #1534: the live exclusion list is empty, so the excluded case names its own entry.
+    const exclusions = [{ path: "src/environment-dependency-census.test.ts" }];
+    const everyTest = Object.keys(files).filter((file) => file.endsWith(".test.ts"));
+    expect(chdirTestsUnderShards(everyTest, read, exclusions)).toEqual(["src/a.test.ts"]);
+    expect(chdirTestsUnderShards(everyTest, read, [])).toEqual(["src/a.test.ts", "src/environment-dependency-census.test.ts"]);
     expect(chdirTestsUnderShards(["src/b.test.ts", "src/c.test.ts"], read)).toEqual([]);
   });
 });

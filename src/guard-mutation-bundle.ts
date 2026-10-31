@@ -19,6 +19,12 @@ export const DEFAULT_GUARD_SHARD_BOUNDS: GuardShardBounds = {
   concurrency: 2, shardTimeoutMs: 30 * 60_000, aggregateTimeoutMs: 60 * 60_000,
   killGraceMs: 3_000, maxParentBlockMs: 15_000,
 };
+/** #1528: time a shard spends before and after Stryker's initial run, which the shard deadline also bounds.
+ * MEASURED from the recorded 2026-10-21 capture (~/.cache/claude-raw-logs/Harvey/2026-10-21-1403-guard-capture-bundle,
+ * shards/*\/terminal.json, load 12-30): clone 103-154 ms, checkout 905-1909 ms, restore-status 143-724 ms, and the
+ * rest of a shard's own work (dependency links, digests) 47-72 ms, so at most ~2.1 s before Stryker and ~0.7 s after.
+ * Dependencies are linked, not installed. The allowance is ~3.5x that worst sum. */
+export const GUARD_SHARD_SETUP_ALLOWANCE_MS = 10_000;
 export interface GuardShard {
   id: string;
   guard: string;
@@ -123,8 +129,9 @@ export function buildGuardShardManifest(configValue: unknown, identity: Omit<Gua
   // --shard-timeout-ms below the default would otherwise kill the shard mid-dry-run as a bare timeout).
   if (config.dryRunTimeoutMinutes !== undefined) {
     finite(config.dryRunTimeoutMinutes, "Stryker dry-run timeout (minutes)", 1);
-    assert(config.dryRunTimeoutMinutes * 60_000 <= bounds.shardTimeoutMs,
-      `Stryker dry-run timeout (minutes) ${config.dryRunTimeoutMinutes} (${config.dryRunTimeoutMinutes * 60_000}ms) outlasts this run's shard timeout ${bounds.shardTimeoutMs}ms; raise --shard-timeout-ms or lower dryRunTimeoutMinutes`);
+    const dryRunMs = config.dryRunTimeoutMinutes * 60_000;
+    assert(dryRunMs + GUARD_SHARD_SETUP_ALLOWANCE_MS <= bounds.shardTimeoutMs,
+      `Stryker dry-run timeout (minutes) ${config.dryRunTimeoutMinutes} (${dryRunMs}ms) plus the ${GUARD_SHARD_SETUP_ALLOWANCE_MS}ms shard setup allowance outlasts this run's shard timeout ${bounds.shardTimeoutMs}ms; raise --shard-timeout-ms or lower dryRunTimeoutMinutes`);
   }
   assert(Object.keys(config).every((key) => supported.includes(key)), "guard config contains an unaudited execution/output option");
   assert(Array.isArray(config.reporters) && config.reporters.includes("json") && config.reporters.every((reporter) => ["json", "clear-text", "progress"].includes(String(reporter))), "guard shards require only local JSON/text reporters");

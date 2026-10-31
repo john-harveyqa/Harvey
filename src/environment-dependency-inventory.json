@@ -108568,7 +108568,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 51,
+        "line": 59,
         "path": "src/cli/run-audit-replay.test.ts"
       },
       "freshness": {
@@ -108605,7 +108605,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 21,
+        "line": 28,
         "path": "src/cli/run-audit-replay.test.ts"
       },
       "freshness": {
@@ -158719,7 +158719,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 767,
+        "line": 768,
         "path": "src/effectiveness-route-graph.ts"
       },
       "freshness": {
@@ -158756,7 +158756,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 64,
+        "line": 65,
         "path": "src/effectiveness-route-graph.ts"
       },
       "freshness": {
@@ -168828,7 +168828,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 120,
+        "line": 126,
         "path": "src/guard-mutation-bundle.ts"
       },
       "freshness": {
@@ -168902,7 +168902,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 33,
+        "line": 39,
         "path": "src/guard-mutation-bundle.ts"
       },
       "freshness": {
@@ -168939,7 +168939,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 117,
+        "line": 22,
         "path": "src/guard-mutation-bundle.ts"
       },
       "freshness": {
@@ -170104,7 +170104,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 3,
+        "line": 4,
         "path": "src/guard-shard-vitest.ts"
       },
       "freshness": {
@@ -352707,7 +352707,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 1834,
+        "line": 1835,
         "path": "src/test-deps-manifest.json"
       },
       "freshness": {
@@ -356392,6 +356392,80 @@
       "schemaOwner": null,
       "state": "wholly-unbound",
       "venue": "src/vitest-infrastructure-errors.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 6,
+        "path": "src/vitest-sync-child-bound.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/vitest-sync-child-bound.test.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/vitest-sync-child-bound.test.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "src/vitest-sync-child-bound.test.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "src/vitest-sync-child-bound.test.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "src/vitest-sync-child-bound.test.ts"
     },
     {
       "assertionVenue": null,
@@ -410326,6 +410400,117 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
+        "line": 5,
+        "path": "vitest.sync-child-bound.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "vitest.sync-child-bound.ts#content-hint:package-manager:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.sync-child-bound.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "runtime",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
+        "line": 6,
+        "path": "vitest.sync-child-bound.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "vitest.sync-child-bound.ts#content-hint:runtime:unresolved-reference",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.sync-child-bound.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "residual-unresolved",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unclassified-content",
+      "dependencyClass": "unresolved",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "whole-content",
+        "line": 1,
+        "path": "vitest.sync-child-bound.ts"
+      },
+      "freshness": {
+        "enforcedBy": null,
+        "expiresAt": null,
+        "observedAt": null,
+        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
+      },
+      "id": "vitest.sync-child-bound.ts#whole-content:unresolved:unclassified-content",
+      "identitySource": null,
+      "links": [],
+      "observedIdentity": null,
+      "owner": "#1906 discovery",
+      "pinSource": null,
+      "reason": "A byte-complete candidate, not a claim that this file is measured evidence. Unlabelled numeric/string measurements and environment dependencies cannot be exhaustively classified statically. Regeneration does not accept or bind them.",
+      "resolution": "unresolved",
+      "schemaOwner": null,
+      "state": "wholly-unbound",
+      "venue": "vitest.sync-child-bound.ts"
+    },
+    {
+      "assertionVenue": null,
+      "classification": "vocabulary-candidate",
+      "consumer": {
+        "location": null,
+        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
+        "resolution": "unresolved"
+      },
+      "decision": null,
+      "declarationSource": null,
+      "declaredIdentity": null,
+      "dependency": "unresolved-reference",
+      "dependencyClass": "package-manager",
+      "environmentOwner": "#1909 stability evidence",
+      "evidence": {
+        "anchor": "content-hint",
         "line": 7,
         "path": "vitest.test-boundary-yield.ts"
       },
@@ -419875,19 +420060,19 @@
       "sha256": "b392f6a25bbab9becdf1f1ccff749aeadef139616385891741ee2491a83edf96"
     },
     {
-      "bytes": 44193,
+      "bytes": 44266,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "f0e85341526964e84ea8adc3079adbd2024ba809",
+      "gitOid": "265643339bc45fa0bd08cd763ebe1a57e71154f8",
       "id": "src/cli/guard-mutation-census.test.ts",
       "kind": "source",
       "literalCount": 682,
-      "literalSha256": "23d17abe65de46a75176fadea6cb660e1bfc77239eb9d9514fe85319a2b8a29e",
+      "literalSha256": "eafbeffece95ae7f112190b98ca52a72a8a1786b7f4bfcc8eba825f51cf882bd",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/guard-mutation-census.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9f2addc92a6d3d3f7d8b9b76feeeebeae72ea6dfe7820b8826e337d6f35d8b91"
+      "sha256": "597e2b673d8748fa9f182a1bcdde438cf58fc910596a7820d3ca4e144a3b3cc8"
     },
     {
       "bytes": 14998,
@@ -420700,19 +420885,19 @@
       "sha256": "344e70e69dd334614c23a925c9c530335260256049805f5c43cd6f7b10d33d66"
     },
     {
-      "bytes": 27193,
+      "bytes": 29112,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "47981a7f882318b8ce188b28aa67b68f3b84417c",
+      "gitOid": "c16f300265867377a00565a4b3f78e68f39ef965",
       "id": "src/cli/run-audit-replay.test.ts",
       "kind": "source",
-      "literalCount": 462,
-      "literalSha256": "935a3910a170d263b0885cb07dc4183401b4f7b4aa525965106d9143ccb7a7c0",
+      "literalCount": 465,
+      "literalSha256": "c74e57a405db9cae8627a8eb6e91e3ba881271f9fb75d0beedb0d8bc7cac2bf9",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/cli/run-audit-replay.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "947332555d9ef394af5ab10b3a7f9bd86fb0e7735a61316d46d863e1b12e6cd3"
+      "sha256": "f077327274855f8b0b2ded7219331da1954f4169962fb647b139c181f1348c06"
     },
     {
       "bytes": 58408,
@@ -431635,34 +431820,34 @@
       "sha256": "f90035d1a8d5da1996c383dfead783069ad2e947d7b3218158e9a6f49a952e30"
     },
     {
-      "bytes": 59711,
+      "bytes": 61359,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "da4edc96e895d75ebe1a7b8ea585cdc6111b1e97",
+      "gitOid": "a1589236032f5af7e1739c2520ef2a1f4b3d423c",
       "id": "src/effectiveness-route-graph.test.ts",
       "kind": "source",
-      "literalCount": 1007,
-      "literalSha256": "60eb32cb1fe9637d8394cb7842b926eeea20d995ed87649bd01b397e0d8b1909",
+      "literalCount": 1030,
+      "literalSha256": "8a35e586d2a8e08b75bed63713359d112b267a7635d9beb8316bd6583a621aec",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/effectiveness-route-graph.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "5e1388610f355344855cc11be277efaca23a7f50044015af3c4d18cb3f358f7d"
+      "sha256": "e36cc17760b81db4371328336fe7f2e14946142c7d6e90ac30b975298aa4f360"
     },
     {
-      "bytes": 59319,
+      "bytes": 61465,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "d3b80dc30cbe2d53f9b9e3cac8518a3af82c325c",
+      "gitOid": "793c21226ae5eb63f2890013a417f2d3da15904e",
       "id": "src/effectiveness-route-graph.ts",
       "kind": "source",
-      "literalCount": 238,
-      "literalSha256": "457302ddfeb5be35766e089928099807b45c46f1b11ef7ae583656c404a99ce9",
+      "literalCount": 242,
+      "literalSha256": "66791838ebca05d32696bc1701896a7bbbffc5b93c9df0c7f1e83d659fc5531e",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/effectiveness-route-graph.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "5debeef6d2c0f91bb58795a39b1b8b9cc3bb58096fdae7f436ed0e93084a2d36"
+      "sha256": "aa367e7eb0a6b28aa58645a7a1b805d58dad11971076bde88c4fe6226015684a"
     },
     {
       "bytes": 7556,
@@ -433015,34 +433200,34 @@
       "sha256": "0218d608c49ee6f6dca854218291dab189c7402382c77e1893b778480f89634c"
     },
     {
-      "bytes": 25125,
+      "bytes": 25831,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "0cdd849c002d84aed47df00982b84508603e0af1",
+      "gitOid": "652a1bf08140b5121f2519ffd86247b4a4736dad",
       "id": "src/guard-mutation-bundle.ts",
       "kind": "source",
       "literalCount": 264,
-      "literalSha256": "a2126d914bc893332ea350bf12b344a30c8d5a2e0f28b0151d1c7a121b360aa5",
+      "literalSha256": "7ce5465ce35f0be1ab553f56a0356893b7e4d906ff9a5ffc9bc5334f701b6636",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-mutation-bundle.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e5633b6a360d18f2f608d038285fb9e509f79fd90ef5b70b982611cbebdc394b"
+      "sha256": "f3076aad0e5ca08a8ead6886c90708892ea9ebd62a5e9871c487494057ffc2d9"
     },
     {
-      "bytes": 14067,
+      "bytes": 15078,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "f39cd1bc5e138a9cb255400118b2a161c64779a9",
+      "gitOid": "2161fbd6e2a9c4a0f91d93c8b3bb00db7b486bd1",
       "id": "src/guard-mutation-census.test.ts",
       "kind": "source",
-      "literalCount": 140,
-      "literalSha256": "622a40c4a50f3ed8b2022107d5a09661f5ec494b769422876b31b2dfff3f2772",
+      "literalCount": 149,
+      "literalSha256": "0212375dac84fa170b20160a88299be59f0e0ca28779367407f25d8358c1e6fb",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-mutation-census.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "ed2b670ef9793ce32ab706de6a88ce1737619bb1a9a8344a458e5dcaca253628"
+      "sha256": "6a44ab789ccbc877063e01f149dc49423ad2a2c377015a223993eca25763e043"
     },
     {
       "bytes": 8256,
@@ -433105,34 +433290,34 @@
       "sha256": "c92d2dbe35b5cf7fb6a7372e38907af86c171aee03d13321d6fa45c9dee8473b"
     },
     {
-      "bytes": 3720,
+      "bytes": 4117,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "73a7184d477e265a7d1071592c3dcda4b5db5220",
+      "gitOid": "7bab909edac2058d881673c4f36dc7e7ba79c0ed",
       "id": "src/guard-shard-threads.test.ts",
       "kind": "source",
-      "literalCount": 45,
-      "literalSha256": "b09abd4005a4577397c3c561a8893064cbc0a11331aa902bed6c787e7213635f",
+      "literalCount": 48,
+      "literalSha256": "56296d25c2c553badce47f4e176660781b9e695c4587f88d4aae0b92c86987c6",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-shard-threads.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "34b896b25e857f7d796d47f904e637906056745b7a3f18673165af5008668955"
+      "sha256": "288eb509f4c7d828fe726b7f1a48b53dbfbd49043b8e0c421c442af980e21929"
     },
     {
-      "bytes": 1437,
+      "bytes": 967,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "ae9a824ffe16d6578e3230b28af299c504903c88",
+      "gitOid": "8541495cd19adc276d55b98c9d1ae686e8ebeac9",
       "id": "src/guard-shard-vitest.ts",
       "kind": "source",
-      "literalCount": 3,
-      "literalSha256": "6f0f032f2393f95465659edb196a3d8d42589558841b4f57b182679bf085fb44",
+      "literalCount": 1,
+      "literalSha256": "5646616af1d8baa76a9e290fe6c43be26f5bb54794f9c0074fcc281d2de5a660",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/guard-shard-vitest.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "40e3b4ed1e705db3fdee4d025ccbd77bc6cf52ab1228be1d46154ed90486a1ef"
+      "sha256": "fcf55b08b1a69e6bc11062260159ab6202426f7337bf33a2a0d64be339e05de4"
     },
     {
       "bytes": 41434,
@@ -442945,11 +443130,11 @@
       "sha256": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1"
     },
     {
-      "bytes": 641847,
+      "bytes": 642071,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "439f11ad8acac9a9c701f4eb0ce2ba27892e4f04",
+      "gitOid": "e1648cddccf2e5ca4c98c9036c3c49134e20139a",
       "id": "src/secret-spawn-policy.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -442957,7 +443142,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/secret-spawn-policy.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "cdf0b2454c88b15ffae2b53e5882de00cc0b1d4d13b164f2bdaa8791db07e5ce"
+      "sha256": "3f4aa3825b8705e5ba6cdcdceff2f81e8db279ff24218c448752843103a680c0"
     },
     {
       "bytes": 10289,
@@ -443365,11 +443550,11 @@
       "sha256": "b2aed6be812cd72f3428301cc0502af6ace9580c19d80895ae89f697931e81a5"
     },
     {
-      "bytes": 2219756,
+      "bytes": 2222844,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "d05dd69db4226d51d985d769446c01ed70c6dd23",
+      "gitOid": "f109a2ce1ad52e0054e772fdad40e7e800073069",
       "id": "src/test-deps-manifest.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -443377,7 +443562,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/test-deps-manifest.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "721d1157d1a8dca3c00e40903832b9a7df54d1c4d56fcbd90b1aa90fe53a9a83"
+      "sha256": "9a83a66b4b8e5b781f8ea06efb08535401e8c147d79799e1a406f96997ff5f2e"
     },
     {
       "bytes": 3559,
@@ -444008,6 +444193,21 @@
       "path": "src/vitest-infrastructure-errors.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "16ac0411177237d4df9dbf49c1587911781401adab55d91f666b9648f67db18a"
+    },
+    {
+      "bytes": 2324,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "665da9596149c96f6d5686fa62ce496be8204dbc",
+      "id": "src/vitest-sync-child-bound.test.ts",
+      "kind": "source",
+      "literalCount": 24,
+      "literalSha256": "c50cbd7b4a219b18465f4ef2386184f7c4b0481d576035842f07731915170ebe",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "src/vitest-sync-child-bound.test.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "faa5701235d2828445014352ce5958fd8d90d02f57b0bb696aa6763fa0944c3c"
     },
     {
       "bytes": 1484,
@@ -458260,19 +458460,19 @@
       "sha256": "c5260b2b1487631561903a84c20dced0f381646755f0cd13af4e32e5fa3b65aa"
     },
     {
-      "bytes": 16231,
+      "bytes": 16286,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "c9f8d256d8a9db70732970bf5d4b110dd27a0f1c",
+      "gitOid": "1a5ada3ba0bcc0ad489d8d91bd010e8e2f7b66ab",
       "id": "vitest.config.ts",
       "kind": "source",
-      "literalCount": 25,
-      "literalSha256": "203bd55fa1c922867688537207f0abd2a36c09b2affa6990bd3bae1650569f5e",
+      "literalCount": 26,
+      "literalSha256": "7bdcc17c72fc9d972581d313ee1929179197103baea421b0b69164828890c319",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "vitest.config.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "21c6936800da8c385e5ee22ba38035cb3293605b74d18b41c6dde02beecea4af"
+      "sha256": "7b2849173560157d2e26cad813ca0a5e763345fa47c091f47609500f299ef885"
     },
     {
       "bytes": 576,
@@ -458303,6 +458503,21 @@
       "path": "vitest.infrastructure-errors.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
       "sha256": "67439f147e22de13a51495d0209c469615864025dacda79565e1effca12155e4"
+    },
+    {
+      "bytes": 3935,
+      "disposition": "conservative-candidate",
+      "format": "source",
+      "gitMode": "100644",
+      "gitOid": "1f7a3e3915441879c0c743e5251a244db1cabdff",
+      "id": "vitest.sync-child-bound.ts",
+      "kind": "source",
+      "literalCount": 23,
+      "literalSha256": "6d1be59d6a40e31600659211c193f415f3983179bd7e8b50a438d72b3fa5e1ef",
+      "owner": "#1906 discovery; #1909 environment classification",
+      "path": "vitest.sync-child-bound.ts",
+      "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
+      "sha256": "95f4d3d845b71c7cc0fe6b444d6f0e953aebffe84fdd12c31768483a89aced39"
     },
     {
       "bytes": 1981,
