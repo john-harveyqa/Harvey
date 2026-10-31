@@ -12,13 +12,16 @@ import { parse, stringify } from "yaml";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const original = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8"));
 const validator = join(root, "ci/gitlab/validate-migration.mjs");
-// GitLab #1635: the validator is a CPU-bound child (about 10 s of CPU for an accepted candidate,
-// MEASURED 2026-10-30), so a wall-clock timeout measures host load, not the validator. It is bounded
-// by the CPU its process group has actually been given instead: a child that stops making CPU
-// progress for STALL_MS is hung, and one that burns more than CPU_BUDGET_MS is spinning. A starved
-// but healthy run keeps advancing, only more slowly, and is never cut off.
+// GitLab #1635 and #1669: the validator is a CPU-bound child, so a wall-clock timeout measures host
+// load, not the validator. It is bounded by CPU progress instead: a child whose process group makes no
+// CPU progress for STALL_MS is hung. Total CPU is NOT a bound: inside the gitlab-light VM, host
+// contention is charged to the guest as CPU (steal reads 0), so the validator's ~13 s of CPU read as
+// ~123 s under host load (MEASURED 2026-10-31, 2026-10-31-sweep-1669-vm-measure.log), and a 120 s
+// CPU budget fired on healthy runs. A child that spins forever still makes CPU progress, so it is
+// caught by WALL_CEILING_MS instead: a backstop far above any healthy run (the slowest healthy run
+// observed took 241 s of wall time, in the VM under 80 host spinners), not a measure of speed.
 const STALL_MS = 30_000;
-const CPU_BUDGET_MS = 120_000;
+const WALL_CEILING_MS = 1_200_000;
 const CPU_SAMPLE_MS = 250;
 /** Cumulative user+system CPU in ms of each live member of process group `pgid`. */
 async function groupCpuMs(pgid) {
@@ -44,10 +47,10 @@ async function groupCpuMs(pgid) {
   return members;
 }
 /** Runs a command in its own process group, bounded by CPU progress. `killed` names why it was stopped, else null. */
-function runCpuBounded(command, args, { cwd, stallMs = STALL_MS, cpuBudgetMs = CPU_BUDGET_MS, sampleMs = CPU_SAMPLE_MS }) {
+function runCpuBounded(command, args, { cwd, stallMs = STALL_MS, wallCeilingMs = WALL_CEILING_MS, sampleMs = CPU_SAMPLE_MS }) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = ""; let stderr = ""; let killed = null; let totalCpuMs = 0; let lastProgress = performance.now(); let sampling = false;
+    let stdout = ""; let stderr = ""; let killed = null; let totalCpuMs = 0; const started = performance.now(); let lastProgress = started; let sampling = false;
     const last = new Map();
     child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
     child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
@@ -60,7 +63,7 @@ function runCpuBounded(command, args, { cwd, stallMs = STALL_MS, cpuBudgetMs = C
         for (const [pid, cpuMs] of members) { gained += Math.max(0, cpuMs - (last.get(pid) ?? 0)); last.set(pid, cpuMs); }
         totalCpuMs += gained;
         if (gained > 0) lastProgress = performance.now();
-        if (totalCpuMs > cpuBudgetMs) stop("cpu-budget");
+        if (performance.now() - started > wallCeilingMs) stop("wall-ceiling");
         else if (performance.now() - lastProgress > stallMs) stop("stall");
       }).catch(reject).finally(() => { sampling = false; });
     }, sampleMs);
@@ -323,9 +326,9 @@ test("CPU-bounded runner kills a child that hung in a grandchild", async () => {
   const result = await runCpuBounded("bash", ["-c", "sleep 600 & wait"], { cwd: root, stallMs: 1500 });
   assert.equal(result.killed, "stall");
 });
-test("CPU-bounded runner kills a spinning child at its CPU budget", async () => {
-  const result = await runCpuBounded(process.execPath, ["-e", "for (;;);"], { cwd: root, cpuBudgetMs: 1000 });
-  assert.equal(result.killed, "cpu-budget");
+test("CPU-bounded runner kills a spinning child at its wall ceiling", async () => {
+  const result = await runCpuBounded(process.execPath, ["-e", "for (;;);"], { cwd: root, wallCeilingMs: 1000 });
+  assert.equal(result.killed, "wall-ceiling");
   assert.equal(result.signal, "SIGKILL");
 });
 test("CPU-bounded runner lets a child that is slow but still computing finish", async () => {
@@ -334,4 +337,25 @@ test("CPU-bounded runner lets a child that is slow but still computing finish", 
   assert.equal(result.killed, null);
   assert.equal(result.status, 0);
   assert.match(result.stdout, /done/);
+});
+// The two tests below pass `cpuBudgetMs`, the option the pre-#1669 runner honoured as a total-CPU kill.
+// The current runner ignores it on purpose: that is what makes each test go red when the old design is
+// restored, instead of passing because its child burns less than the old default of 120 s.
+test("CPU-bounded runner does not treat total CPU as a bound (#1669)", async () => {
+  // About 3 s of CPU against a 1 s budget: total CPU alone must never stop a child that keeps making
+  // progress, since a VM guest over-reports CPU.
+  const result = await runCpuBounded(process.execPath, ["-e", "const end = process.cpuUsage().user + 3_000_000; while (process.cpuUsage().user < end); console.log('done')"], { cwd: root, stallMs: 400, cpuBudgetMs: 1000 });
+  assert.equal(result.killed, null);
+  assert.equal(result.status, 0);
+  assert.ok(result.cpuMs >= 2000, `expected the child's CPU to be counted, got ${result.cpuMs} ms`);
+});
+test("CPU-bounded runner lets work finish at 4x the validator's measured quiet-host CPU (#1669)", async () => {
+  // MEASURED 2026-10-31 in the gitlab-light VM with the host as it was: 12 to 15 s of validator CPU.
+  // 4x the 13 s midpoint is 52 s of CPU against a budget of 13 s, the figure the old runner would have
+  // enforced at the measured CPU. Slow-but-progressing work must pass, since the gitlab-light VM
+  // reports host contention as guest CPU (about 10x under host load).
+  const result = await runCpuBounded(process.execPath, ["-e", "const end = process.cpuUsage().user + 52_000_000; while (process.cpuUsage().user < end); console.log('done')"], { cwd: root, stallMs: 5_000, cpuBudgetMs: 13_000 });
+  assert.equal(result.killed, null);
+  assert.equal(result.status, 0);
+  assert.ok(result.cpuMs >= 50_000, `expected about 52 s of CPU, got ${result.cpuMs} ms`);
 });
