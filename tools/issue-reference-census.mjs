@@ -139,11 +139,17 @@ function ruleMessages() {
 
 function writeIndex(target) {
   const iids = [];
+  const open = [];
   for (let page = 1; ; page++) {
     const issues = JSON.parse(execFileSync("glab", ["api", `projects/:id/issues?state=all&per_page=100&order_by=created_at&sort=asc&page=${page}`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }));
     if (!Array.isArray(issues) || issues.length === 0) break;
-    for (const issue of issues) iids.push(issue.iid);
+    for (const issue of issues) {
+      iids.push(issue.iid);
+      if (issue.state === "opened") open.push(issue.iid);
+    }
   }
+  // GitLab #1312: a client-facing owner must name an issue someone still holds; the guard reads this set.
+  const openGitlabIssueIids = [...new Set(open)].sort((a, b) => a - b);
   const sorted = [...new Set(iids)].sort((a, b) => a - b);
   // Stored as inclusive ranges: the project's iids are contiguous today, and a gap stays visible.
   const ranges = [];
@@ -161,6 +167,7 @@ function writeIndex(target) {
     generatedAt: new Date().toISOString(),
     source: { gitlab: "glab api projects/:id/issues?state=all (paginated)", github: "github-issue-map.csv in the local issue archive" },
     gitlabIssueIidRanges: ranges,
+    openGitlabIssueIids,
     githubToGitlab,
   };
   // One row per line keeps a refresh reviewable as a diff without a 3,000-line file.
@@ -170,6 +177,7 @@ function writeIndex(target) {
     `  "generatedAt": ${JSON.stringify(index.generatedAt)},`,
     `  "source": ${JSON.stringify(index.source)},`,
     `  "gitlabIssueIidRanges": ${JSON.stringify(ranges)},`,
+    `  "openGitlabIssueIids": ${JSON.stringify(openGitlabIssueIids)},`,
     `  "githubToGitlab": {`,
     Object.entries(githubToGitlab).map(([github, iid]) => `    ${JSON.stringify(github)}: ${iid}`).join(",\n"),
     "  }",
@@ -177,7 +185,7 @@ function writeIndex(target) {
   ].join("\n");
   JSON.parse(body);
   writeFileSync(target, `${body}\n`);
-  console.log(`wrote ${target}: ${sorted.length} GitLab iids in ${ranges.length} range(s), ${Object.keys(githubToGitlab).length} mapped GitHub numbers`);
+  console.log(`wrote ${target}: ${sorted.length} GitLab iids in ${ranges.length} range(s) (${openGitlabIssueIids.length} open), ${Object.keys(githubToGitlab).length} mapped GitHub numbers`);
 }
 
 function main() {

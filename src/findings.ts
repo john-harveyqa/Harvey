@@ -835,6 +835,74 @@ function validateAuditContext(value: unknown, at: string, errors: string[]): voi
   }
 }
 
+// The delivery/decision state of one approved fix. The first three become PRs (they carry a merge
+// rank); the rest are the "why not automated" half of the deliverable (§3.2).
+// A runtime list (src/fix/handoff.ts derives HandoffStatus from it) so findings admission (GitLab #1469)
+// refuses a status the renderer would misreport.
+export const HANDOFF_STATUSES = [
+  "pr-opened", // draft PR is open, awaiting the operator gate → client merge
+  "verified-inert", // diff verified against a disposable worktree; no PR yet (transport is a later gate)
+  "awaiting-implementer", // screened auto, but no implementer diff was produced
+  "manual", // ease/safety below the automated threshold — an operator drafts it
+  "recommend-only", // downgraded: needs DB/secret/contract/product judgment (§3.2)
+  "rails-blocked", // a diff that would touch a denylisted/out-of-allowlist/over-cap path
+  "verify-failed", // a diff that did not apply clean / did not verify
+  "aborted", // rail-violation or stale-location abort
+  "not-approved", // present in the findings doc but not client-approved for this engagement
+] as const;
+
+// GitLab #1469: the two extensions the renderer reads were admitted by name only, so `auditEvidence: {}`
+// passed admission and then threw inside buildHtml, and a fixHandoff row with no status rendered under a
+// default badge. Each now checks the fields its renderer section reads.
+const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.trim().length > 0;
+
+function validateAuditEvidence(evidence: unknown, errors: string[]): void {
+  if (!isRecord(evidence)) { errors.push("auditEvidence: expected an object"); return; }
+  const scopeErrors = (scope: unknown, at: string, fields: readonly string[]): void => {
+    if (!isRecord(scope)) errors.push(`${at}.scope: expected an object`);
+    else for (const field of fields) if (!nonEmpty(scope[field])) errors.push(`${at}.scope.${field}: expected non-empty string`);
+  };
+  const receiptErrors = (receipt: unknown, at: string): void => {
+    if (!isRecord(receipt)) { errors.push(`${at}: expected an object`); return; }
+    for (const field of ["id", "generatedAt"] as const) if (!nonEmpty(receipt[field])) errors.push(`${at}.${field}: expected non-empty string`);
+    if (!isRecord(receipt.producer) || !nonEmpty(receipt.producer.name) || !nonEmpty(receipt.producer.version)) errors.push(`${at}.producer: expected { name, version }`);
+    scopeErrors(receipt.scope, at, ["module", "workspace", "tier", "surface"]);
+  };
+  if (!Array.isArray(evidence.current)) errors.push("auditEvidence.current: expected an array");
+  else evidence.current.forEach((receipt, i) => receiptErrors(receipt, `auditEvidence.current[${i}]`));
+  if (!Array.isArray(evidence.history)) errors.push("auditEvidence.history: expected an array");
+  else evidence.history.forEach((entry, i) => {
+    const at = `auditEvidence.history[${i}]`;
+    if (!isRecord(entry) || !nonEmpty(entry.supersededBy) || !nonEmpty(entry.reason)) errors.push(`${at}: expected { receipt, supersededBy, reason }`);
+    else receiptErrors(entry.receipt, `${at}.receipt`);
+  });
+  if (evidence.testQualityByScope === undefined) return;
+  if (!Array.isArray(evidence.testQualityByScope)) { errors.push("auditEvidence.testQualityByScope: expected an array"); return; }
+  evidence.testQualityByScope.forEach((row, i) => {
+    const at = `auditEvidence.testQualityByScope[${i}]`;
+    if (!isRecord(row)) { errors.push(`${at}: expected an object`); return; }
+    scopeErrors(row.scope, at, ["workspace", "tier", "surface"]);
+    const nested: string[] = [];
+    validateTestQuality(row.testQuality, nested);
+    errors.push(...nested.map((error) => `${at}.${error}`));
+  });
+}
+
+function validateFixHandoff(handoff: unknown, errors: string[]): void {
+  if (!isRecord(handoff)) { errors.push("fixHandoff: expected an object"); return; }
+  for (const field of ["client", "baselineCommit"] as const) if (typeof handoff[field] !== "string") errors.push(`fixHandoff.${field}: expected string`);
+  if (!Array.isArray(handoff.rows)) errors.push("fixHandoff.rows: expected an array");
+  else handoff.rows.forEach((row, i) => {
+    const at = `fixHandoff.rows[${i}]`;
+    if (!isRecord(row)) { errors.push(`${at}: expected an object`); return; }
+    if (!nonEmpty(row.findingId)) errors.push(`${at}.findingId: expected non-empty string`);
+    if (!(HANDOFF_STATUSES as readonly unknown[]).includes(row.status)) errors.push(`${at}.status: expected one of ${HANDOFF_STATUSES.join(", ")}`);
+    for (const field of ["prUrl", "verification", "reason"] as const) if (row[field] !== undefined && typeof row[field] !== "string") errors.push(`${at}.${field}: expected string`);
+    if (row.mergeRank !== undefined && (!Number.isInteger(row.mergeRank) || (row.mergeRank as number) < 1)) errors.push(`${at}.mergeRank: expected a positive integer`);
+  });
+  if (handoff.mergeOrder !== undefined && (!isRecord(handoff.mergeOrder) || !Array.isArray(handoff.mergeOrder.notes) || handoff.mergeOrder.notes.some((note) => typeof note !== "string"))) errors.push("fixHandoff.mergeOrder.notes: expected an array of strings");
+}
+
 // #1045: a malformed testQuality would render a table of "undefined%" — a mutation score is a
 // client-facing claim, so a broken one must fail validation rather than reach the page.
 function validateTestQuality(tq: unknown, errors: string[]): void {
@@ -903,6 +971,8 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
   if (isRecord(data.meta) && data.meta.auditContext !== undefined) validateAuditContext(data.meta.auditContext, "meta.auditContext", errors);
   if (data.baseline !== undefined) validateBaseline(data.baseline, errors, data.findings);
   if (data.testQuality !== undefined) validateTestQuality(data.testQuality, errors);
+  if (data.auditEvidence !== undefined) validateAuditEvidence(data.auditEvidence, errors);
+  if (data.fixHandoff !== undefined) validateFixHandoff(data.fixHandoff, errors);
   if (data.readiness !== undefined) {
     try { validateReadinessDeliveryV1(data.readiness); }
     catch (error) { errors.push(`readiness: ${error instanceof Error ? error.message : "invalid delivery"}`); }

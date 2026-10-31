@@ -23,7 +23,7 @@ import { referenceForm } from "../tools/issue-reference-census.mjs";
 // issue filed after the snapshot fails here: refresh the index with
 // `node tools/issue-reference-census.mjs --write-index src/issue-reference-index.json`.
 
-interface IssueIndex { gitlabIssueIidRanges: [number, number][]; githubToGitlab: Record<string, number> }
+interface IssueIndex { gitlabIssueIidRanges: [number, number][]; openGitlabIssueIids?: number[]; githubToGitlab: Record<string, number> }
 const ROOT = new URL("..", import.meta.url);
 const INDEX = JSON.parse(readFileSync(new URL("src/issue-reference-index.json", ROOT), "utf8")) as IssueIndex;
 const REF = /#(\d{2,5})\b/g;
@@ -42,6 +42,24 @@ function unresolvable(text: string, index: IssueIndex = INDEX): string[] {
     else if (form === "github" && !(String(number) in index.githubToGitlab)) out.push(`GitHub #${number} is not an archived issue: …${context}`);
   }
   return out;
+}
+
+/**
+ * Every issue reference inside a residual owner that does not name an issue someone still holds. An owner
+ * is ownership, not provenance: each reference in it must resolve (GitHub numbers through the archived map)
+ * to an OPEN GitLab issue. Bare, unmapped-GitHub and other-repository references are refused because their
+ * state is not checkable here; a closed or archived issue belongs in the row's provenance instead.
+ */
+function closedIssueOwners(rows: readonly { id: string; owner?: string }[], index: IssueIndex = INDEX): string[] {
+  if (!index.openGitlabIssueIids) return ["index has no openGitlabIssueIids: refresh it with --write-index"];
+  const open = new Set(index.openGitlabIssueIids);
+  return rows.flatMap((row) => [...(row.owner ?? "").matchAll(REF)].flatMap((match) => {
+    const number = Number(match[1]);
+    const form = referenceForm(row.owner, match.index) as "gitlab" | "github" | "other" | "bare";
+    const iid = form === "gitlab" ? number : form === "github" ? index.githubToGitlab[String(number)] : undefined;
+    if (iid === undefined) return [`${row.id}: ${form} reference #${number} in owner "${row.owner}" has no checkable GitLab state`];
+    return open.has(iid) ? [] : [`${row.id}: owner "${row.owner}" names GitLab #${iid}, which is not open`];
+  }));
 }
 
 function strings(value: unknown, at: string, out: { at: string; text: string }[] = []): { at: string; text: string }[] {
@@ -81,9 +99,37 @@ describe("client-facing issue references resolve (GitLab #1407)", () => {
     const inventory = buildResidualScopeInventory(root, { revision: "fixture", generatedAt: "2026-10-21T00:00:00.000Z", priorFindings: [
       { id: "CACHE-SCOPE-00", evidence: "2 read-through cache get/set pairs sit here. 1 cache write has no paired read." },
     ] });
-    const owners = inventory.rows.flatMap((row) => row.owner ? [row.owner] : []);
-    expect(owners.filter((owner) => /#\d/.test(owner)).length, "rows that name an owning issue exist in this fixture").toBeGreaterThan(1);
+    expect(strings(inventory, "residualScope").filter(({ text }) => HAS_REF.test(text)).length, "owners, provenance and next steps naming issues exist in this fixture").toBeGreaterThan(2);
     expect(strings(inventory, "residualScope").flatMap(({ at, text }) => unresolvable(text).map((problem) => `${at}: ${problem}`))).toEqual([]);
+  });
+
+  // GitLab #1312: an owner tells the client someone holds the work, so every issue it names must be open in
+  // the index snapshot. A closed owner turns this red at the next index refresh; re-disposition the row
+  // (new owner, or an engagement step) rather than pointing it at finished work.
+  it("names only OPEN issues in every residual-scope owner", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-issue-owners-")); roots.push(root);
+    mkdirSync(join(root, "supabase/migrations"), { recursive: true }); mkdirSync(join(root, "service"));
+    writeFileSync(join(root, "supabase/migrations/001.sql"), "create table public.t(id uuid);\n");
+    writeFileSync(join(root, "service/app.py"), "import flask\napp = flask.Flask(__name__)\n");
+    const inventory = buildResidualScopeInventory(root, { revision: "fixture", generatedAt: "2026-10-30T00:00:00.000Z", priorFindings: [
+      { id: "CACHE-SCOPE-00", evidence: "2 read-through cache get/set pairs sit here. 1 cache write has no paired read." },
+    ] });
+    const owners = inventory.rows.flatMap((row) => row.owner ? [row.owner] : []);
+    expect(owners.filter((owner) => /#\d/.test(owner)).length, "an owner naming an issue exists in this fixture").toBeGreaterThan(0);
+    expect(owners.length, "python, cache, Vitals, drift and exclusion owners are all present").toBeGreaterThanOrEqual(5);
+    expect(closedIssueOwners(inventory.rows)).toEqual([]);
+    const index: IssueIndex = { gitlabIssueIidRanges: [[1, 1500]], openGitlabIssueIids: [1346], githubToGitlab: { "2205": 1346, "2206": 1347 } };
+    expect(closedIssueOwners([
+      { id: "open", owner: "GitLab #1346" },
+      { id: "open-via-github", owner: "GitHub #2205" },
+      { id: "plain", owner: "Engagement reviewer — SQL scope review" },
+      { id: "closed", owner: "GitLab #1347" },
+      { id: "closed-suffixed", owner: "GitLab #1347 (Vitals export)" },
+      { id: "closed-in-text", owner: "Engagement reviewer (historical reference GitLab #1347)" },
+      { id: "closed-via-github", owner: "GitHub #2206" },
+      { id: "unmapped-github", owner: "GitHub #903 (archived)" },
+      { id: "bare", owner: "#1346" },
+    ], index).map((problem) => problem.split(":")[0])).toEqual(["closed", "closed-suffixed", "closed-in-text", "closed-via-github", "unmapped-github", "bare"]);
   });
 
   it("flags each shape a client must not read, and accepts each it may", () => {

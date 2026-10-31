@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
 import { parseLivePolicies, parseLiveTableNames, schemaSqlParseFailures } from "./migration-sql-parse.js";
+import { driftScopeCompared } from "./scan/supabase-drift.js";
 
 const RESIDUAL_SCOPE_STATUSES = ["implemented", "manual-review", "owned-follow-up", "intentional-exclusion"] as const;
 type ResidualScopeStatus = (typeof RESIDUAL_SCOPE_STATUSES)[number];
@@ -180,7 +181,9 @@ export function buildResidualScopeInventory(root: string, options: BuildOptions)
   const vitals = vitalsPopulation(options.vitalsArtifact, files, options.revision, vitalsArtifactSha256);
   const sqlDisclosures = disclosures(findings, "M1-SQL-SCOPE-00");
   const pythonDisclosures = pythonFiles.length ? disclosures(findings, "M1-LANG-00").filter(row => /python/i.test(`${row.title} ${row.evidence}`)) : [];
-  const mapped = new Set([...cache, ...m9Rows, ...sqlDisclosures, ...pythonDisclosures].flatMap(row => row.id ? [row.id] : []));
+  const drift = disclosures(findings, "SB-DRIFT-00");
+  const driftCompared = drift.filter(driftScopeCompared);
+  const mapped = new Set([...cache, ...m9Rows, ...sqlDisclosures, ...pythonDisclosures, ...drift].flatMap(row => row.id ? [row.id] : []));
   const sourceDisclosures = residualScopeDisclosures(findings).filter(row => !mapped.has(row.id!));
 
   const rows: ResidualScopeRow[] = [
@@ -201,28 +204,39 @@ export function buildResidualScopeInventory(root: string, options: BuildOptions)
     ...([...pythonByRole.entries()].map(([role, roleFiles]): ResidualScopeRow => ({
       id: `python-${role}`, domain: "source", status: role === "maintenance-tool" ? "intentional-exclusion" : "manual-review", title: `Python source classified as ${role}`,
       population: { examined: roleFiles.length, unresolved: role === "maintenance-tool" ? 0 : roleFiles.length, files: roleFiles }, sourceFindingIds: pythonDisclosures.flatMap(row => row.id ? [row.id] : []), coverage: role === "maintenance-tool" ? "Path evidence identifies bounded tooling/codemod source; it is not represented as a tenant-serving application." : "No JS/TS tenant-isolation adapter claims coverage over this source.",
-      ...(role === "maintenance-tool" ? {} : { owner: "Engagement reviewer — Python source review (historical reference GitLab #494)" }), reason: role === "maintenance-tool" ? "Maintenance tools are outside request-serving tenant boundary analysis unless runtime evidence says otherwise." : "Framework evidence is insufficient for an automatic tenant-boundary judgment.",
-      provenance: "Complete .py path census plus framework import classification.", falsifier: "Move the file into an application surface or add a supported server-framework import; regeneration must reclassify it.", nextStep: role === "maintenance-tool" ? "Confirm tooling-only use during review." : "Review database and privileged-client access manually or add a framework adapter.",
+      ...(role === "maintenance-tool" ? {} : { owner: "Engagement reviewer — Python source review" }), reason: role === "maintenance-tool" ? "Maintenance tools are outside request-serving tenant boundary analysis unless runtime evidence says otherwise." : "Framework evidence is insufficient for an automatic tenant-boundary judgment.",
+      provenance: "Complete .py path census plus framework import classification. Historical reference: GitLab #494 (closed), the language-coverage gap this row discloses.", falsifier: "Move the file into an application surface or add a supported server-framework import; regeneration must reclassify it.", nextStep: role === "maintenance-tool" ? "Confirm tooling-only use during review." : "Review database and privileged-client access manually or add a framework adapter.",
     }))),
     {
       id: "cache-alias-and-unpaired", domain: "cache", status: cacheUnscoped + cacheWrites + cacheUnknown ? "manual-review" : "implemented", title: "Cache aliases and unpaired writes",
-      population: { examined: cacheUnscoped + cacheWrites, unresolved: cacheUnscoped + cacheWrites + cacheUnknown, files: [] }, sourceFindingIds: cache.flatMap(row => row.id ? [row.id] : []), coverage: `Shipping CACHE-SCOPE-00 measured ${cacheUnscoped} unscoped read-through pairs and ${cacheWrites} unpaired writes across ${cache.length} supplied finding row(s). ${cacheUnknown} row(s) have an unrecognized count and remain unresolved in addition to the measured sites.`, owner: "Engagement reviewer — cache key/alias review (historical reference GitLab #680)",
-      reason: "Receiver aliases and write-only sites do not prove shared reads or tenant exposure.", provenance: cache.length ? `Findings ${cache.map(row => row.id).join(", ")} from the supplied engagement artifact.` : "No CACHE-SCOPE-00 finding was supplied; no target-wide cache coverage is inferred.", falsifier: "Run the shipping cache detector after adding a recognized tenant discriminator or matching read; the measured unresolved count must fall.", nextStep: "Review the measured sites for tenant keying and declare project-specific cache aliases where needed.",
+      population: { examined: cacheUnscoped + cacheWrites, unresolved: cacheUnscoped + cacheWrites + cacheUnknown, files: [] }, sourceFindingIds: cache.flatMap(row => row.id ? [row.id] : []), coverage: `Shipping CACHE-SCOPE-00 measured ${cacheUnscoped} unscoped read-through pairs and ${cacheWrites} unpaired writes across ${cache.length} supplied finding row(s). ${cacheUnknown} row(s) have an unrecognized count and remain unresolved in addition to the measured sites.`, owner: "Engagement reviewer — cache key/alias review",
+      reason: "Receiver aliases and write-only sites do not prove shared reads or tenant exposure.", provenance: `${cache.length ? `Findings ${cache.map(row => row.id).join(", ")} from the supplied engagement artifact.` : "No CACHE-SCOPE-00 finding was supplied; no target-wide cache coverage is inferred."} Historical reference: GitLab #680 (closed), the detector that measures these sites.`, falsifier: "Run the shipping cache detector after adding a recognized tenant discriminator or matching read; the measured unresolved count must fall.", nextStep: "Review the measured sites for tenant keying and declare project-specific cache aliases where needed.",
     },
     {
       id: "m9-guarded-query-pairs", domain: "m9", status: m9Pairs || m9Unknown ? "intentional-exclusion" : "implemented", title: "Guarded query pairs excluded from parallelization",
       population: { examined: m9Pairs, unresolved: m9Pairs + m9Unknown, files: [] }, sourceFindingIds: m9Rows.flatMap(row => row.id ? [row.id] : []), coverage: `${m9Rows.length} shipping M9 disclosure row(s) account for ${m9Pairs} guarded pairs; ${m9Unknown} additional row(s) have unrecognized counts and remain unresolved.`,
       reason: m9Pairs || m9Unknown ? "Hoisting a query across a return/break/continue guard, or a write across an error guard, changes which requests execute side effects. No optimization is recommended without pair-specific equivalence and side-effect proof." : "The supplied shipping artifact contains no policy-excluded guarded-pair population; no exclusion limit is claimed.", provenance: "Supplied shipping M9 disclosure findings.", falsifier: "Add a shipping policy-exclusion disclosure; regeneration must record its measured pair count.", nextStep: m9Pairs || m9Unknown ? "Keep guarded writes sequential; manually assess read-only pairs when latency justifies it." : "Regenerate when the M9 population changes.",
     },
+    // The bound export shipped with GitLab #1347 (closed), so an incomplete row is now an engagement step,
+    // not an open product issue: an owner naming a closed issue tells the client nobody holds the work.
     {
       id: "vitals-complete-population", domain: "vitals", status: vitals.complete ? "implemented" : "owned-follow-up", title: "Traceable Vitals full population export",
-      population: { examined: vitals.files.length, unresolved: vitals.complete ? 0 : 1, files: vitals.files, ...(vitals.binding ? { binding: vitals.binding } : {}) }, coverage: `${vitals.detail} The inventory retains the complete supplied path list rather than a display cap.`, owner: vitals.complete ? undefined : "GitLab #1347",
-      reason: vitals.complete ? "The producer explicitly bound completeness to the machine export." : "A top-K list or an unmarked file list cannot prove the full population.", provenance: options.vitalsArtifact === undefined ? "No Vitals machine artifact supplied." : `Supplied Vitals ${options.vitalsArtifactSha256 ? "raw bytes" : "parsed JSON serialization"}; SHA-256 ${vitalsArtifactSha256}.`, falsifier: "Remove the completeness marker or one source path; validation must reject or report the export as incomplete.", nextStep: vitals.complete ? "Use concise report rollups while retaining this full machine list." : "Use the isolated GitLab #1305 producer to resolve GitLab #1347 with a complete revision-bound population, then regenerate.",
+      population: { examined: vitals.files.length, unresolved: vitals.complete ? 0 : 1, files: vitals.files, ...(vitals.binding ? { binding: vitals.binding } : {}) }, coverage: `${vitals.detail} The inventory retains the complete supplied path list rather than a display cap.`, owner: vitals.complete ? undefined : "Engagement reviewer — fresh revision-bound Vitals export",
+      reason: vitals.complete ? "The producer explicitly bound completeness to the machine export." : "A top-K list or an unmarked file list cannot prove the full population.", provenance: options.vitalsArtifact === undefined ? "No Vitals machine artifact supplied." : `Supplied Vitals ${options.vitalsArtifactSha256 ? "raw bytes" : "parsed JSON serialization"}; SHA-256 ${vitalsArtifactSha256}.`, falsifier: "Remove the completeness marker or one source path; validation must reject or report the export as incomplete.", nextStep: vitals.complete ? "Use concise report rollups while retaining this full machine list." : "Run `hotspot-scan <target> --raw-out <vitals-population.json>` on the audited revision, pass that file to `residual-scope --vitals`, then regenerate.",
     },
+    // GitLab #1312: implemented only when a supplied SB-DRIFT-00 records that the comparison ran on this
+    // target. The producer's capability alone is not coverage of a target whose connected tier never ran.
     {
-      id: "database-drift-table-policy-rls", domain: "database-drift", status: "implemented", title: "Deployed table, policy and RLS-state identity drift",
-      population: { examined: 3, unresolved: 0, files: migrationFiles }, coverage: "The connected supabase-drift producer compares table identities, policy identities and final RLS enabled state for explicitly queried schemas.",
-      reason: "These are identity and boolean-state contracts; agreement does not imply column or behavioral equivalence.", provenance: "src/scan/supabase-drift.ts shipping producer.", falsifier: "Remove an authorized live catalog response or migration expectation; SB-DRIFT-00 must disclose the unassessed schema instead of claiming agreement.", nextStep: "Keep the three populations and authorized schema counts in the connected receipt.",
+      id: "database-drift-table-policy-rls", domain: "database-drift", status: driftCompared.length ? "implemented" : "manual-review", title: "Deployed table, policy and RLS-state identity drift",
+      population: { examined: driftCompared.length ? 3 : 0, unresolved: driftCompared.length ? 0 : 1, files: migrationFiles }, sourceFindingIds: drift.flatMap(row => row.id ? [row.id] : []),
+      coverage: driftCompared.length
+        ? "The connected supabase-drift producer compared table identities, policy identities and final RLS enabled state for explicitly queried schemas."
+        : `No supplied SB-DRIFT-00 row records a comparison (${drift.length} SB-DRIFT-00 row(s) supplied), so no deployed table, policy or RLS-state agreement is inferred for this target.`,
+      ...(driftCompared.length ? {} : { owner: "Engagement reviewer — connected drift tier" }),
+      reason: driftCompared.length ? "These are identity and boolean-state contracts; agreement does not imply column or behavioral equivalence." : "The connected comparison did not run, or its result was not supplied to this inventory.",
+      provenance: drift.length ? `Findings ${drift.map(row => row.id).join(", ")} from the supplied engagement artifact; src/scan/supabase-drift.ts shipping producer.` : "No SB-DRIFT-00 finding was supplied; src/scan/supabase-drift.ts emits one on every connected run.",
+      falsifier: "Supply the findings of a connected run whose SB-DRIFT-00 records a comparison; this row must become implemented. Remove it and the row must return to unresolved.",
+      nextStep: driftCompared.length ? "Keep the three populations and authorized schema counts in the connected receipt." : "Run the connected Supabase pass with `--migrations <client repo>`, supply its findings to `residual-scope --findings`, then regenerate.",
     },
     {
       id: "database-drift-app-column-usage", domain: "database-drift", status: "implemented", title: "Migration-to-application dropped or renamed column usage",

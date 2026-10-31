@@ -14,6 +14,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readNamesSafe } from "./fs-walk.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -710,6 +711,25 @@ describe("#1435 a finding's own words survive the render seam", () => {
     // spawnSync timeout above is still shorter, so a genuinely hung renderer surfaces as itself.
   });
 
+  // GitLab #1469 (GitLab #1156 criterion 5): the CLI rendered without admission, so `auditEvidence: {}` died in a stack
+  // trace from buildHtml. A refused document leaves no output (a stale one from an earlier run included)
+  // and the final stderr line names the document and the refusal.
+  it("the real CLI refuses an inadmissible document: exit 1, no output files, refusal on the last line", () => {
+    const out = mkdtempSync(join(tmpdir(), "harvey-render-refusal-"));
+    const findingsPath = join(out, "findings.json");
+    writeFileSync(findingsPath, JSON.stringify({ ...doc, auditEvidence: {} }));
+    writeFileSync(join(out, "report.html"), "stale report from an earlier run");
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL("../report-template/render.mjs", import.meta.url)), findingsPath, out], { encoding: "utf8", timeout: 60_000 });
+    const left = readNamesSafe(out).sort();
+    rmSync(out, { recursive: true, force: true });
+    expect(run.status, run.stderr).toBe(1);
+    expect(left).toEqual(["findings.json"]);
+    expect(run.stdout).toBe("");
+    const lines = run.stderr.trim().split("\n");
+    expect(lines).toContain("✗ auditEvidence.current: expected an array");
+    expect(lines.at(-1)).toBe(`REFUSED: ${findingsPath} is not an admissible findings document; nothing was rendered to ${out}.`);
+  });
+
   // #825 — the seam one step past the ticket body. `attachSuggestedFix` decides paid + green + above
   // the filing floor; by the time a diff is on a Finding, the report's only job is not to lose it.
   it("a VERIFIED suggested fix reaches the rendered report, diff and verification sentence both", () => {
@@ -1169,6 +1189,20 @@ describe("#1417 a not-assessed row's CWE is kept but cannot read as an assessmen
     expect(rule("SB-AUTH-OTP-EXPIRY-EMAIL").properties.tags.filter((tag) => tag.startsWith("external/cwe/") || tag.startsWith("CWE-"))).toEqual([]);
     expect(rule("SB-AUTH-OTP-EXPIRY-SMS").properties.tags).toContain("external/cwe/cwe-613");
     expect(result("SB-AUTH-OTP-EXPIRY-SMS").properties.harveyCweStatus).toBeUndefined();
+  });
+
+  it("SARIF: a shared not-assessed rule carries the union of its members' identifiers (GitLab #1453)", () => {
+    const base = doc.findings.find((f) => f.id === "SB-AUTH-HIBP")!;
+    const other = { ...base, id: "SB-AUTH-HIBP-2", location: "auth config (second project)", cwe: ["CWE-307: Improper Restriction of Excessive Authentication Attempts"], owasp: ["A04:2021 - Insecure Design"] };
+    const out = toSarif([base, other], { coverage: doc.coverage! }) as SarifShape;
+    const rules = out.runs[0]!.tool.driver.rules.filter((r) => r.id.endsWith(" [not assessed]"));
+    expect(rules).toHaveLength(1);
+    expect(rules[0]!.properties).toMatchObject({
+      harveyNotAssessedCwe: ["CWE-521: Weak Password Requirements", "CWE-307: Improper Restriction of Excessive Authentication Attempts"],
+      harveyNotAssessedOwasp: ["A07:2021 - Identification and Authentication Failures", "A04:2021 - Insecure Design"],
+    });
+    expect(rules[0]!.properties.tags).toEqual(expect.arrayContaining(["harvey/not-assessed-cwe/cwe-521", "harvey/not-assessed-cwe/cwe-307", "Not assessed — A04:2021 - Insecure Design"]));
+    expect(rules[0]!.properties.tags.filter((tag) => tag.startsWith("external/cwe/") || tag.startsWith("CWE-"))).toEqual([]);
   });
 
   it("CONTROL report: the assessed CWE/OWASP form on a not-assessed row goes red", () => {

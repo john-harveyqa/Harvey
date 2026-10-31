@@ -4,21 +4,12 @@
 // silent omission is worse than a wrong status). It carries the merge-order advisory (§4) alongside, so
 // the client gets finding id → status → PR link → verification → recommended merge order in one place.
 
-import type { Severity } from "../findings.js";
+import type { HANDOFF_STATUSES, Severity } from "../findings.js";
 import { emitMergeOrder, scheduleFixes, type MergeOrder, type ScheduleNode } from "./schedule.js";
 
-// The delivery/decision state of one approved fix. The first three become PRs (they carry a merge
-// rank); the rest are the "why not automated" half of the deliverable (§3.2).
-export type HandoffStatus =
-  | "pr-opened" // draft PR is open, awaiting the operator gate → client merge
-  | "verified-inert" // diff verified against a disposable worktree; no PR yet (transport is a later gate)
-  | "awaiting-implementer" // screened auto, but no implementer diff was produced
-  | "manual" // ease/safety below the automated threshold — an operator drafts it
-  | "recommend-only" // downgraded: needs DB/secret/contract/product judgment (§3.2)
-  | "rails-blocked" // a diff that would touch a denylisted/out-of-allowlist/over-cap path
-  | "verify-failed" // a diff that did not apply clean / did not verify
-  | "aborted" // rail-violation or stale-location abort
-  | "not-approved"; // present in the findings doc but not client-approved for this engagement
+// The delivery/decision state of one approved fix: HANDOFF_STATUSES in ../findings.ts, where findings
+// admission reads it without pulling this module into the scanner's import closure.
+export type HandoffStatus = (typeof HANDOFF_STATUSES)[number];
 
 // Statuses that will become a PR — the ones the merge order sequences.
 const DELIVERABLE: ReadonlySet<HandoffStatus> = new Set(["pr-opened", "verified-inert", "awaiting-implementer"]);
