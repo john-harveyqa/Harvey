@@ -105,6 +105,7 @@ export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
   waive("axios", "GHSA-x97p-jq2g-jp4f", "Axios: Prototype Pollution Gadget in axios toFormData Options"),
   waive("follow-redirects", "GHSA-74fj-2j2h-c42q", "Exposure of sensitive information in follow-redirects"),
   waive("follow-redirects", "GHSA-8r9p-f939-6h3c", "follow-redirects sensitiveHeaders regex escaping can expose credential headers"),
+  waive("follow-redirects", "GHSA-mrwp-f3q8-3g9p", "follow-redirects: Cross-realm sensitiveHeaders arrays are discarded and custom credentials can follow redirects"),
   waive("follow-redirects", "GHSA-q3jh-wrc6-jgq8", "follow-redirects array-form headers bypass cross-origin credential stripping"),
   waive("jsonwebtoken", "GHSA-8cf7-32gw-wr33", "jsonwebtoken unrestricted key type could lead to legacy keys usage "),
   waive("jsonwebtoken", "GHSA-c7hr-j4mj-j2w6", "Verification Bypass in jsonwebtoken"),

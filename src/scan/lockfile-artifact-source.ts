@@ -129,7 +129,10 @@ function pnpmSources(text: string): Map<string, ArtifactEvidence[]> {
     if (!record(meta)) continue;
     // The same key shapes src/sbom.ts parsePnpmLock reads: v5 /name/1.0.0, v6 /name@1.0.0(peer), v9 name@1.0.0.
     const keyed = /^\/?(@?[^@\s/]+(?:\/[^@\s/]+)?)[@/]([0-9][^(:\s]*)/.exec(key);
-    const name = typeof meta.name === "string" ? meta.name : keyed?.[1];
+    // v9 keys a source entry by its source (`name@git+https://…`, `name@https://…`): no numeric version in
+    // the key, so the name is the scope-aware prefix and the version comes from `version:`.
+    const sourceKeyed = /^\/?(@?[^@\s/]+(?:\/[^@\s/]+)?)@/.exec(key);
+    const name = typeof meta.name === "string" ? meta.name : keyed?.[1] ?? (typeof meta.version === "string" ? sourceKeyed?.[1] : undefined);
     const version = typeof meta.version === "string" ? meta.version : keyed?.[2];
     if (!name || !version) continue;
     const resolution = record(meta.resolution) ? meta.resolution : undefined;

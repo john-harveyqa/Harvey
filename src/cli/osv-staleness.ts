@@ -6,7 +6,7 @@
 import "./sync-stdio.js";
 import { CURATED_CLAIMS, type CuratedClaim } from "../scan/dependencies.js";
 import { ADVISORY_WAIVERS, FREE_TIER_PROMISES, VENDOR_ADVISORY_REPOS, watchedPackages } from "../scan/advisory-waivers.js";
-import { brokenFreeTierPromises, discoverHighAdvisories, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, type AdvisorySighting } from "../scan/advisory-freshness.js";
+import { brokenFreeTierPromises, discoverHighAdvisories, idConventionDrift, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, unmirroredOsvRanges, type AdvisorySighting } from "../scan/advisory-freshness.js";
 
 const OSV = "https://api.osv.dev/v1";
 const GITHUB_API = "https://api.github.com";
@@ -17,6 +17,8 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 const viaRepoAdvisory = new Set<CuratedClaim>();
+// Each live, unwithdrawn OSV record a claim was checked against, keyed advisory + package, for the OSV -> claim check.
+const osvRecords = new Map<string, unknown>();
 
 async function checkClaim(claim: CuratedClaim): Promise<string | undefined> {
   const res = await fetch(`${OSV}/vulns/${claim.advisory}`);
@@ -39,7 +41,8 @@ async function checkClaim(claim: CuratedClaim): Promise<string | undefined> {
     if (typeof vuln.withdrawn !== "string" || !vuln.withdrawn) return `${claim.advisory}: malformed withdrawn timestamp`;
     return `${claim.advisory} was WITHDRAWN at OSV on ${vuln.withdrawn}`;
   }
-  const drift = [osvRecordDrift(claim, vuln), keptReasonDrift(claim, { found: true, record: vuln })].filter(Boolean).join("; ");
+  osvRecords.set(`${claim.advisory}\0${claim.pkg}`, vuln);
+  const drift = [osvRecordDrift(claim, vuln), keptReasonDrift(claim, { found: true, record: vuln }), idConventionDrift(claim, vuln)].filter(Boolean).join("; ");
   return drift ? `${claim.advisory} (${claim.pkg}): ${drift}` : undefined;
 }
 
@@ -89,6 +92,13 @@ async function main(): Promise<void> {
       }
     }),
   );
+  // OSV -> claim (#1520): a range OSV states that no claim of the advisory mirrors is drift on the advisory's first claim.
+  for (const [key, vuln] of osvRecords) {
+    const [advisory, pkg] = key.split("\0");
+    const unmirrored = unmirroredOsvRanges(CURATED_CLAIMS.filter((claim) => claim.advisory === advisory && claim.pkg === pkg), vuln);
+    const first = results.find((result) => result.claim.advisory === advisory && result.claim.pkg === pkg)!;
+    if (unmirrored.length > 0) first.drift = [first.drift, `${advisory} (${pkg}): ${unmirrored.join("; ")}`].filter(Boolean).join("; ");
+  }
   const drifted = results.filter((result) => result.drift !== undefined);
   for (const { claim, drift } of results) {
     console.log(`  ${drift ? "DRIFT" : "ok   "}  ${claim.note}${viaRepoAdvisory.has(claim) ? " (repository advisory; OSV does not carry it yet)" : ""}`);

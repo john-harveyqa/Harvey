@@ -190,6 +190,53 @@ export function osvRecordDrift(claim: CuratedClaim, vuln: unknown): string | und
   return boundDrift(claim, claimRange.events, claimRange.lastKnown);
 }
 
+const compareRaw = (left: string, right: string): number => compare(parseSemver(left)!, parseSemver(right)!);
+
+// #1520: the OSV -> claim direction. osvRecordDrift starts from a claim and checks its own range, so
+// an affected interval OSV adds later, in a new range or a second interval of the claim's range, is
+// never looked at and the curated row under-states the affected versions. Every SEMVER interval OSV
+// states for npm/`pkg` must be mirrored by a claim of the same advisory with the same opening bound
+// and the same fixed version; a range OSV closes with last_affected or leaves open has no `fixed` for
+// a claim to carry. `claims` are every claim of one advisory and package. Records osvRecordDrift
+// already refuses (non-SEMVER ranges, malformed events) are left to it.
+export function unmirroredOsvRanges(claims: readonly CuratedClaim[], vuln: unknown): string[] {
+  if (!record(vuln) || !Array.isArray(vuln.affected)) return [];
+  const pkg = claims[0]?.pkg;
+  const missing: string[] = [];
+  for (const affected of vuln.affected) {
+    if (!record(affected) || !record(affected.package) || affected.package.ecosystem !== "npm" || affected.package.name !== pkg || !Array.isArray(affected.ranges)) continue;
+    for (const range of affected.ranges) {
+      if (!record(range) || range.type !== "SEMVER" || !Array.isArray(range.events)) continue;
+      const events = range.events.map(parseEvent);
+      if (events.some((event) => typeof event === "string")) continue;
+      const status = (events as Event[]).filter((event) => event.kind !== "limit").sort(eventOrder);
+      const limit = (events as Event[]).find((event) => event.kind === "limit" && event.version);
+      let opened: string | undefined;
+      const unmirrored = (introduced: string, closed: Event | undefined): void => {
+        if (closed?.kind === "fixed" && claims.some((claim) => claim.introduced === introduced && !claim.introducedExclusive && claim.fixed === closed.raw)) return;
+        // A range OSV leaves open but caps with a limit states affectedness only below the limit, so a
+        // claim that opens no later and fixes no earlier covers it.
+        if (!closed && limit?.version && claims.some((claim) => (introduced === "0" ? claim.introduced === "0" : claim.introduced === "0" || compareRaw(claim.introduced, introduced) <= 0) && compareRaw(claim.fixed, limit.raw) >= 0)) return;
+        missing.push(`${describeOpen(introduced, false)} ${closed ? `${closed.kind === "fixed" ? "<" : "<="} ${closed.raw}` : limit ? `< ${limit.raw} (a limit)` : "with no end"}`);
+      };
+      for (const event of status) {
+        if (event.kind === "introduced") opened = event.raw;
+        else if (opened !== undefined) { unmirrored(opened, event); opened = undefined; }
+      }
+      if (opened !== undefined) unmirrored(opened, undefined);
+    }
+  }
+  return [...new Set(missing)].map((range) => `OSV states the affected range ${range} for npm/${pkg} that no curated claim of this advisory mirrors, so the curated row under-states the affected versions`);
+}
+
+// #1527: the curated table keys an entry by its CVE once one is assigned. A claim whose finding id is
+// still a GHSA drifts the day OSV aliases a CVE onto the record.
+export function idConventionDrift(claim: Pick<CuratedClaim, "id">, vuln: unknown): string | undefined {
+  if (!claim.id?.startsWith("GHSA-") || !record(vuln) || !Array.isArray(vuln.aliases)) return undefined;
+  const cves = vuln.aliases.filter((alias): alias is string => typeof alias === "string" && /^CVE-\d{4}-\d+$/.test(alias));
+  return cves.length ? `the curated finding id ${claim.id} is a GHSA, but OSV now aliases ${cves.join(", ")}: key the entry by its CVE (id ${cves[0]}) and keep the GHSA as its OSV record, renaming the finding id for any consumer that keys on it` : undefined;
+}
+
 // A GitHub repository advisory's `vulnerable_version_range` (">= 10.0.0  <= 15.5.27", "> 16.0.0
 // <= 16.4.0", "< 0.35.5") as bounds, or undefined when it holds a shape this does not parse.
 function repoRangeBounds(range: string): { introduced: string; exclusive: boolean; lastAffected?: string; below?: string } | undefined {
@@ -374,8 +421,12 @@ export function judgeDiscovered(discovered: readonly DiscoveredAdvisory[], claim
     if (!waiver.reason.trim()) verdict.invalidWaivers.push({ waiver, reason: "the waiver carries no written reason" });
     else if (!advisory.carriedBy.includes("osv")) {
       verdict.invalidWaivers.push({ waiver, reason: "waived as delivered by the live OSV pass, but OSV has no record of it (only the vendor repository does), so no target would get it" });
-    } else if (waiver.kind === "osv-delivered-free-tier" && advisory.notPlainSemver !== undefined) {
-      verdict.invalidWaivers.push({ waiver, reason: `waived as reaching the free report at high tier, but OSV's record for npm/${advisory.pkg} is not plain SEMVER (${advisory.notPlainSemver}), so a lockfile-resolved or pinned match is tiered review` });
+    } else if (advisory.notPlainSemver !== undefined) {
+      // Every waiver's stated reason says OSV carries the advisory "with SEMVER ranges" (#1520), so the
+      // range type is re-checked for both kinds; only the free-tier kind also promises the high tier.
+      verdict.invalidWaivers.push({ waiver, reason: waiver.kind === "osv-delivered-free-tier"
+        ? `waived as reaching the free report at high tier, but OSV's record for npm/${advisory.pkg} is not plain SEMVER (${advisory.notPlainSemver}), so a lockfile-resolved or pinned match is tiered review`
+        : `waived as delivered by the live OSV pass with SEMVER ranges, but OSV's record for npm/${advisory.pkg} is not plain SEMVER (${advisory.notPlainSemver}), so the delivery the waiver states is no longer established` });
     } else verdict.waived++;
   }
   for (const waiver of waivers) {

@@ -592,6 +592,10 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
           const curated = input.curatedFindings.find((f) => f.location === location && f.dependency === dep.name && [...curatedAdvisoryIds(f.id)].some((id) => ids.has(id)));
           if (curated) {
             represented.push(`${vuln.id} on ${location} is delivered as ${curated.id}`);
+            // #1520: a fully assessed run emits no DEP-OSVQ-00, so the curated row itself says OSV corroborates
+            // it, as the osv-scanner fold does (dependencies.ts parseOsvFindings).
+            const note = `OSV also matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec} from ${dep.manifest} (OSV data was ${source.provenance}). This advisory on this manifest dependency is represented by this ${curated.id} finding, so the duplicate OSV row is not delivered separately.`;
+            if (!curated.evidence.includes(note)) curated.evidence += ` ${note}`;
             return undefined;
           }
           return declaredRow(dep, vuln, match, source.provenance);
@@ -639,7 +643,7 @@ export async function checkManifestOsvAdvisories(input: ManifestOsvInput): Promi
   // Like DEP-OSV-00, the coverage row exists to say what was NOT examined; a fully assessed run is
   // recorded by the producer receipt and by each row naming its advisory source.
   if (unassessed.length === 0) return findings;
-  findings.push(coverageRow({ manifests: input.manifests.length, declared: declared.length, assessedDeps, transitiveChecks, unassessed, represented, provenance: source?.provenance, ...(source && queries > 0 && failedQueries === queries ? { allFailed: { queries, attempted: source.attempted ?? source.provenance } } : {}) }));
+  findings.push(coverageRow({ manifests: input.manifests.length, declared: declared.length, assessedDeps, transitiveChecks, unassessed, represented, provenance: source?.provenance, ...(source && queries > 0 && failedQueries === queries ? { allFailed: { queries, attempted: source.attempted ?? source.provenance } } : {}), ...(source && queries === 0 ? { noQuery: true } : {}) }));
   return findings;
 }
 
@@ -711,7 +715,7 @@ function transitiveRow(dep: { manifest: string; declaredAs: string; name: string
   });
 }
 
-function coverageRow(input: { manifests: number; declared: number; assessedDeps: number; transitiveChecks: number; unassessed: readonly Unassessed[]; represented: readonly string[]; provenance?: string; allFailed?: { queries: number; attempted: string } }): Finding {
+function coverageRow(input: { manifests: number; declared: number; assessedDeps: number; transitiveChecks: number; unassessed: readonly Unassessed[]; represented: readonly string[]; provenance?: string; allFailed?: { queries: number; attempted: string }; noQuery?: true }): Finding {
   const status = input.assessedDeps === 0 ? "not assessed" : "partial";
   const listed = input.unassessed.slice(0, MAX_LISTED).map((u) => `${u.subject}: ${u.reason}`);
   // Past the listed items, every remaining one is still counted, grouped by its reason.
@@ -729,7 +733,7 @@ function coverageRow(input: { manifests: number; declared: number; assessedDeps:
     taxonomy: "Known-vulnerable dependency — declared range not assessed",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${reason} Advisory data: ${input.allFailed ? `none obtained — ${input.allFailed.attempted}, and every one of the ${input.allFailed.queries} OSV queries failed` : input.provenance ?? "none — no advisory source was available on this run"}.` +
+    evidence: `${reason} Advisory data: ${input.noQuery ? "none obtained — no OSV query was made, because every declared dependency spec was unassessable (listed below)" : input.allFailed ? `none obtained — ${input.allFailed.attempted}, and every one of the ${input.allFailed.queries} OSV queries failed` : input.provenance ?? "none — no advisory source was available on this run"}.` +
       (listed.length ? ` Not assessed: ${listed.join("; ")}.${more}` : "") +
       (input.represented.length ? ` Already delivered by Harvey's curated rows, so not repeated: ${input.represented.join("; ")}.` : "") +
       " Falsifier: re-run with network access to api.osv.dev (or a snapshot holding every queried package) and a registry-range specifier for each named dependency; the not-assessed list must be empty.",

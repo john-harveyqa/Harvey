@@ -19,7 +19,10 @@ const scenario = process.env.HARVEY_OSV_STALENESS_SCENARIO ?? "valid";
 const focus = CURATED_CLAIMS.find((claim) => claim.kept !== "osv-missing");
 const pending = CURATED_CLAIMS.find((claim) => claim.kept === "osv-missing");
 const freeTierWaiver = ADVISORY_WAIVERS.find((waiver) => waiver.kind === "osv-delivered-free-tier");
+const deliveredWaiver = ADVISORY_WAIVERS.find((waiver) => waiver.kind === "osv-delivered");
 const retiredBelowHigh = FREE_TIER_PROMISES.find((promise) => promise.madeBy.startsWith("retired curated entry"));
+// #1527: stands in for a curated entry still keyed by its GHSA, of which the real table holds none.
+if (scenario === "ghsa_keyed_claim") focus.id = focus.advisory;
 const claimsByAdvisory = new Map();
 for (const claim of CURATED_CLAIMS) {
   const group = claimsByAdvisory.get(claim.advisory) ?? [];
@@ -71,6 +74,7 @@ globalThis.fetch = async (url, init) => {
     // The retired below-high promises, as OSV rates them: MODERATE, so discovery does not see them.
     const moderate = FREE_TIER_PROMISES.filter((promise) => promise.pkg === pkg && !high.includes(promise.advisory)).map((promise) => promise.advisory);
     const ecosystem = (id) => (scenario === "free_tier_ecosystem" && id === freeTierWaiver.advisory && pkg === freeTierWaiver.pkg)
+      || (scenario === "delivered_ecosystem" && id === deliveredWaiver.advisory && pkg === deliveredWaiver.pkg)
       || (scenario === "retired_below_high_ecosystem" && id === retiredBelowHigh.advisory && pkg === retiredBelowHigh.pkg);
     const vulns = [...high.map((id) => [id, "HIGH"]), ...moderate.map((id) => [id, "MODERATE"])]
       .map(([id, severity]) => ({ id, summary: `controlled ${id}`, database_specific: { severity }, affected: [{ package: { name: pkg, ecosystem: "npm" }, ranges: [{ type: ecosystem(id) ? "ECOSYSTEM" : "SEMVER", events: [{ introduced: "0" }] }] }] }));
@@ -86,10 +90,12 @@ globalThis.fetch = async (url, init) => {
   if (id === focus.advisory && scenario === "malformed_json") return new globalThis.Response("{", { status: 200 });
   const affected = claims.map(rangeFor);
   const severity = claims.find((claim) => claim.osvSeverity)?.osvSeverity;
-  const record = { id, affected, ...(severity ? { database_specific: { severity: scenario === "severity_moved" ? "CRITICAL" : OSV_LABEL[severity] } } : {}) };
+  const record = { id, affected, ...(scenario === "ghsa_keyed_claim" && id === focus.advisory ? { aliases: ["CVE-2022-23540"] } : {}), ...(severity ? { database_specific: { severity: scenario === "severity_moved" ? "CRITICAL" : OSV_LABEL[severity] } } : {}) };
   if (id === focus.advisory) {
     const target = affected[claims.indexOf(focus)];
     const events = target.ranges[0].events;
+    // #1520: OSV adds an affected range the claim does not mirror.
+    if (scenario === "new_range") target.ranges.push({ type: "SEMVER", events: [{ introduced: "50.0.0" }, { fixed: "51.0.0" }] });
     if (scenario === "mutated_introduced") events[0] = { introduced: "0.0.1" };
     if (scenario === "mutated_last_affected") target.database_specific = { last_known_affected_version_range: "<= 0.0.1" };
     if (scenario === "overlap_open") target.ranges.push({ type: "SEMVER", events: [{ introduced: "0" }] });

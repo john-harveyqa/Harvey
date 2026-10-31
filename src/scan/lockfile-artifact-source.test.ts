@@ -198,6 +198,36 @@ describe("lockfileArtifactSources: pnpm-lock.yaml", () => {
     const v6 = lockfileArtifactSources("pnpm-lock.yaml", lock("  /react-dom@18.2.0(react@18.2.0):\n    resolution: {integrity: sha512-a}", "lockfileVersion: '6.0'\n"))!;
     expect(v6.get("react-dom@18.2.0")).toEqual([{ kind: "integrity", integrity: "sha512-a" }]);
   });
+
+  // #1545: v9 keys a source entry by its source, with `version:` beside it.
+  it("reads v9 git and tarball keys by their scope-aware prefix and version:, and keeps a registry + git pair of one identity at review", async () => {
+    const sources = lockfileArtifactSources("pnpm-lock.yaml", lock([
+      "  lodash@4.17.11:",
+      "    resolution: {integrity: sha512-registry}",
+      "",
+      "  lodash@git+https://github.com/o/lodash.git#0843bd4:",
+      "    resolution: {commit: 0843bd4, repo: https://github.com/o/lodash.git, type: git}",
+      "    version: 4.17.11",
+      "",
+      "  '@scope/pkg@https://codeload.github.com/o/pkg/tar.gz/abc':",
+      "    resolution: {tarball: https://codeload.github.com/o/pkg/tar.gz/abc}",
+      "    version: 2.0.0",
+    ].join("\n")))!;
+    expect(sources.get("lodash@4.17.11")).toEqual([
+      { kind: "integrity", integrity: "sha512-registry" },
+      { kind: "gap", reason: "recorded with no integrity hash (fetched from a git repository (github.com)), so its bytes are not established as the npm registry's" },
+    ]);
+    expect(sources.get("@scope/pkg@2.0.0")).toEqual([{ kind: "gap", reason: "recorded with no integrity hash (fetched from https://codeload.github.com), so its bytes are not established as the npm registry's" }]);
+    const verdict = await registryArtifactProvenance(sources.get("lodash@4.17.11")!, "lodash", "4.17.11", registry({ "lodash@4.17.11": "sha512-registry" }));
+    expect(verdict).toEqual({ gap: expect.stringContaining("fetched from a git repository (github.com)") });
+  });
+
+  // #1545 gap 2 was closed by #1544: the declared `registry:` host no longer classifies anything, content does.
+  it("ignores a declared registry: host, so an http:// one cannot make its tarball the registry artifact", async () => {
+    const sources = lockfileArtifactSources("pnpm-lock.yaml", lock("  lodash@4.17.11:\n    resolution: {tarball: http://evil.example/lodash/-/lodash-4.17.11.tgz}", "lockfileVersion: '9.0'\nregistry: http://evil.example\n"))!;
+    const verdict = await registryArtifactProvenance(sources.get("lodash@4.17.11")!, "lodash", "4.17.11", registry({ "lodash@4.17.11": "sha512-registry" }));
+    expect(verdict).toEqual({ gap: expect.stringContaining("recorded with no integrity hash (fetched from http://evil.example)") });
+  });
 });
 
 describe("lockfileArtifactSources: what establishes no source", () => {
