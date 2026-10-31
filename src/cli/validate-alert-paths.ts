@@ -1,4 +1,4 @@
-// pnpm exec tsx src/cli/validate-alert-paths.ts [--labels]
+// tools/harvey-tsx src/cli/validate-alert-paths.ts [--labels]
 //     [--seed-unprovable | --seed-missing-label | --seed-closed-tracking]
 //
 // Gate 5 of epic #1320 (#1287). Two passes:

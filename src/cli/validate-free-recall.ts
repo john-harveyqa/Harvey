@@ -1,9 +1,9 @@
 // FREE (mechanical, source-only) recall against the five independent answer keys (#1185).
 // The sibling of validate-semantic.ts: same targets, same keys, the OTHER tier.
 //
-//   pnpm exec tsx src/cli/validate-free-recall.ts --clones-dir <dir> [--json] [--only <slug>]
-//   pnpm exec tsx src/cli/validate-free-recall.ts --corpus     # print the answer keys only
-//   pnpm exec tsx src/cli/validate-free-recall.ts --clone-into <dir>   # fetch the five targets
+//   tools/harvey-tsx src/cli/validate-free-recall.ts --clones-dir <dir> [--json] [--only <slug>]
+//   tools/harvey-tsx src/cli/validate-free-recall.ts --corpus     # print the answer keys only
+//   tools/harvey-tsx src/cli/validate-free-recall.ts --clone-into <dir>   # fetch the five targets
 //
 // <dir> holds ONE clone per target, named by slug. `--clone-into` produces exactly that layout;
 // it is a separate flag because cloning five external repos is a network operation and this tool

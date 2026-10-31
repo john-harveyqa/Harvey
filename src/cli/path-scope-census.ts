@@ -2,7 +2,7 @@ import "./sync-stdio.js";
 
 // #1689 / #1800 — provenance-bound target×class path-scope census over the pinned corpus.
 //
-//   pnpm exec tsx src/cli/path-scope-census.ts [--cache <dir>] [--json]
+//   tools/harvey-tsx src/cli/path-scope-census.ts [--cache <dir>] [--json]
 //
 // Network + minutes per run, like corpus-drift: not part of `pnpm verify`. A zero is a measured
 // fact, not a failing exit; the delivered NotAssessed row is owned by pathScopeNotAssessedRows.

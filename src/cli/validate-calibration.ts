@@ -336,7 +336,7 @@ if (matrix.noRuleTotal) {
 // #823: the M7 code-tier / M8 test-intent heuristics are gated by their own labeled fixture
 // corpus (src/scan/heuristic-precision.ts — pure detectors, no binaries), so the calibration
 // report carries a measured precision number for the two noisiest heuristic modules, not just
-// M1. Per-row detail: `pnpm exec tsx src/cli/validate-precision.ts`.
+// M1. Per-row detail: `tools/harvey-tsx src/cli/validate-precision.ts`.
 console.log("\nHeuristic precision (M1 tenant-scope / M7 code tier / M8 test intent — labeled fixture corpus, #823/#896):");
 const heuristic = measureHeuristicPrecision();
 for (const m of heuristic.modules) {
@@ -631,7 +631,7 @@ if (!gatePass) {
   if (knipFailures.length) console.log(`\nGATE FAIL — M5 knip rows (#1448): ${knipFailures.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (negFps.length) console.log(`\nGATE FAIL — free-count false positives: ${negFps.map((r) => r.id).join(", ")}`);
   if (negReviewDrift.length) console.log(`GATE FAIL — review-tier regression on planted negatives (#1344): ${negReviewDrift.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
-  if (!heuristic.ok) console.log(`GATE FAIL — M7/M8 heuristic precision corpus (#823): ${heuristic.rows.filter((r) => !r.pass).map((r) => r.id).join(", ")} — run pnpm exec tsx src/cli/validate-precision.ts`);
+  if (!heuristic.ok) console.log(`GATE FAIL — M7/M8 heuristic precision corpus (#823): ${heuristic.rows.filter((r) => !r.pass).map((r) => r.id).join(", ")} — run tools/harvey-tsx src/cli/validate-precision.ts`);
   if (highMisses.length) console.log(`GATE FAIL — high-tier positives not caught: ${highMisses.map((r) => r.id).join(", ")}`);
   if (noRuleBroken.length) console.log(`GATE FAIL — a mechanical rule now fires on a by-design no-rule gap (re-tier it): ${noRuleBroken.map((r) => r.id).join(", ")}`);
   if (graduationBroken.length) console.log(`GATE FAIL — graduation guard (#1677): ${graduationBroken.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);

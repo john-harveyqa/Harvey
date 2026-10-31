@@ -1,9 +1,9 @@
 // M1 semantic-tier recall gate CLI (#870) — the sibling of validate-calibration.ts (mechanical)
 // and validate-precision.ts (M7/M8 heuristics) for the paid LLM pass.
 //
-//   pnpm exec tsx src/cli/validate-semantic.ts --artifacts-dir <dir>   # score the recorded passes
-//   pnpm exec tsx src/cli/validate-semantic.ts --artifacts-dir <dir> --json
-//   pnpm exec tsx src/cli/validate-semantic.ts --corpus                # print the answer key only
+//   tools/harvey-tsx src/cli/validate-semantic.ts --artifacts-dir <dir>   # score the recorded passes
+//   tools/harvey-tsx src/cli/validate-semantic.ts --artifacts-dir <dir> --json
+//   tools/harvey-tsx src/cli/validate-semantic.ts --corpus                # print the answer key only
 //
 // <dir> holds ONE subdirectory per corpus target, each containing the `M1.pass.json` that target's
 // semantic pass left (`pnpm record-pass --module M1 --pass semantic --target <clone> --findings
@@ -43,8 +43,8 @@ if (args.includes("--corpus")) {
 
 const artifactsDir = flag("--artifacts-dir");
 if (!artifactsDir) {
-  console.error("usage: pnpm exec tsx src/cli/validate-semantic.ts --artifacts-dir <dir> [--json]");
-  console.error("       pnpm exec tsx src/cli/validate-semantic.ts --corpus");
+  console.error("usage: tools/harvey-tsx src/cli/validate-semantic.ts --artifacts-dir <dir> [--json]");
+  console.error("       tools/harvey-tsx src/cli/validate-semantic.ts --corpus");
   process.exit(2);
 }
 

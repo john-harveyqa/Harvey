@@ -175,7 +175,7 @@ describe("complete deterministic dry-run family comparison", () => {
       .then(() => null, (error: { code?: number; stderr?: string }) => error);
     expect(failure?.code).toBe(1);
     expect(failure?.stderr).toContain("Dry-run family drift:");
-    expect(failure?.stderr).toContain("`pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run`");
+    expect(failure?.stderr).toContain("`tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out dry-run`");
     for (const member of DETERMINISTIC_DRY_RUN_FILES) expect(failure?.stderr).toContain(`dry-run/${member}`);
     expect(failure?.stderr).toContain("timing.json remains untracked");
   });

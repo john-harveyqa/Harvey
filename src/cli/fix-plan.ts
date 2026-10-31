@@ -1,6 +1,6 @@
 // The FixPlan producer stage (design §1.2), as an operator CLI:
 //
-//   pnpm exec tsx src/cli/fix-plan.ts <findings.json> <manifest.json> --target <client-checkout> [--out <dir>]
+//   tools/harvey-tsx src/cli/fix-plan.ts <findings.json> <manifest.json> --target <client-checkout> [--out <dir>]
 //
 // Screens the client-approved findings via intake(), drafts a FixPlan per auto/manual finding with a
 // grep-derived blast radius over the real checkout, runs each plan through the SAME rails that gate
@@ -34,7 +34,7 @@ const targetArg = flag("--target");
 const outDir = resolve(flag("--out") ?? "fix-out");
 
 if (!findingsPath || !manifestPath || !targetArg) {
-  console.error("usage: pnpm exec tsx src/cli/fix-plan.ts <findings.json> <manifest.json> --target <client-checkout> [--out <dir>]");
+  console.error("usage: tools/harvey-tsx src/cli/fix-plan.ts <findings.json> <manifest.json> --target <client-checkout> [--out <dir>]");
   process.exit(2);
 }
 

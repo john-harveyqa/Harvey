@@ -1,7 +1,7 @@
 // Ungraded breadth-sweep runner (#899, mechanical half) — clones each BREADTH_SWEEP pin, runs the
 // SOURCE-tier mechanical scanners over it, times each, and writes RAW UNGRADED artifacts.
 //
-//   pnpm exec tsx src/cli/breadth-sweep.ts [--target <slug>] [--out-dir <dir>]
+//   tools/harvey-tsx src/cli/breadth-sweep.ts [--target <slug>] [--out-dir <dir>]
 //       [--clones-dir <dir>] [--timeout <seconds>] [--keep]
 //
 // This is NOT corpus-drift. corpus-drift scores six pinned repos against MEASURED baselines and

@@ -922,7 +922,7 @@ function asyncCallerDoesNoAsyncWork(caller: ts.Node, path: string, sf: ts.Source
 // and effective on 2026-07-30), so "ten" describes neither. The 653 / 592 / 380 are therefore kept
 // as HISTORY, not as current figures: each was drawn before the measuring step was a committed
 // mechanism, so the repo does not record which subset each covers. #1660 CLOSED that (PR #1796):
-// `pnpm exec tsx src/cli/measure-m5-caller-await.ts <target-dir> ...` is committed, and it prints
+// `tools/harvey-tsx src/cli/measure-m5-caller-await.ts <target-dir> ...` is committed, and it prints
 // the target COUNT alongside every total — so the population travels with the figure instead of
 // being reconstructed later. The clones to pass it are `src/scan/external-corpus.ts`'s M5-slop
 // pins; the script does not read that file, the caller supplies the dirs. Its settled reading over
@@ -949,7 +949,7 @@ function asyncCallerDoesNoAsyncWork(caller: ts.Node, path: string, sf: ts.Source
 //     non-touch even though the awaited call's argument IS the helper's result, which is exactly
 //     the shape the three prior figures disagreed on. RE-MEASURED over ALL SEVENTEEN pinned
 //     M5-slop targets with THIS predicate, reproducible via
-//     `pnpm exec tsx src/cli/measure-m5-caller-await.ts` against `src/scan/external-corpus.ts`'s
+//     `tools/harvey-tsx src/cli/measure-m5-caller-await.ts` against `src/scan/external-corpus.ts`'s
 //     pins (a mechanism, not a one-off script — re-run it if this number is suspected stale): 624
 //     spared corpus-wide (not 592/653, both of which were measured over a ten/fourteen-target
 //     subset before cravab/flori-web/effective were pinned — see the SCOPE note below). Of those

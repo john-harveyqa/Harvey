@@ -190,7 +190,7 @@ try {
     process.exit(report.ok ? 0 : 1);
   }
 
-  console.error("usage: pnpm exec tsx src/cli/corpus-m8.ts <plan|target|aggregate> [options]");
+  console.error("usage: tools/harvey-tsx src/cli/corpus-m8.ts <plan|target|aggregate> [options]");
   process.exit(2);
 } catch (error) {
   const detail = redactSecrets(error instanceof Error ? error.message : String(error));

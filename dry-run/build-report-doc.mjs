@@ -8,7 +8,7 @@ const validator = fileURLToPath(new URL("../src/cli/validate-findings.ts", impor
 const result = spawnSync(process.execPath, ["--import", "tsx", validator, report], { stdio: "inherit", cwd: fileURLToPath(new URL("../", import.meta.url)) });
 if (result.error) throw result.error;
 if (result.status !== 0) {
-  console.error("Regenerate the complete family with pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run.");
+  console.error("Regenerate the complete family with tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out dry-run.");
   process.exit(result.status ?? 1);
 }
 console.log(`Report already belongs to the validated dry-run family: ${report}`);

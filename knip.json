@@ -12,6 +12,7 @@
         "src/cli/*.ts",
         "src/**/*.test.ts",
         "report-template/render.mjs",
+        ".pnpmfile.mjs",
         "tools/*.mjs"
       ],
       "project": [

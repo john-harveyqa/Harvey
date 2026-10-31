@@ -23,7 +23,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const baseRulesPath = join(repoRoot, "briefs", "fp-rules.txt");
 
 if (!measurement || !slug || !repoDir || !out) {
-  console.error("usage: pnpm exec tsx src/cli/semantic-corpus-triage-policy.ts --measurement semantic-recall --slug <corpus-slug> --repo <clone-root> [--scope <subdir>] --out <rules.txt>");
+  console.error("usage: tools/harvey-tsx src/cli/semantic-corpus-triage-policy.ts --measurement semantic-recall --slug <corpus-slug> --repo <clone-root> [--scope <subdir>] --out <rules.txt>");
   process.exit(2);
 }
 

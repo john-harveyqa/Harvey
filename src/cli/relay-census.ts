@@ -1,6 +1,6 @@
 // #1769 — a `relayed` disposition census that reads the GATE'S OWN venue set, not a superset of it.
 //
-//   pnpm exec tsx src/cli/relay-census.ts [--state open|closed|all] [--json]
+//   tools/harvey-tsx src/cli/relay-census.ts [--state open|closed|all] [--json]
 //
 // The census that sized #1753 (12 relayed dispositions, 3 completed-but-unsuperseded) was measured
 // by grepping 48 PR bodies + 61 issue comments for the word "relayed" — a POPULATION of every venue

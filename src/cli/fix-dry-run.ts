@@ -2,7 +2,7 @@
 // findings doc against an engagement manifest and print what *would* happen.
 // Zero worktrees, zero pushes — the mandatory first run of every engagement (§3.1 rule 5).
 //
-//   pnpm exec tsx src/cli/fix-dry-run.ts <findings.json> <manifest.json>
+//   tools/harvey-tsx src/cli/fix-dry-run.ts <findings.json> <manifest.json>
 
 import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { intake, type EngagementManifest, type ScreenedFinding } from "../fix/pi
 
 const [findingsPath, manifestPath] = process.argv.slice(2);
 if (!findingsPath || !manifestPath) {
-  console.error("usage: pnpm exec tsx src/cli/fix-dry-run.ts <findings.json> <manifest.json>");
+  console.error("usage: tools/harvey-tsx src/cli/fix-dry-run.ts <findings.json> <manifest.json>");
   process.exit(2);
 }
 

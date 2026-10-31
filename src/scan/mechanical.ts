@@ -3,7 +3,7 @@
 // tool (see that module's header comment for install instructions) or walks the filesystem
 // directly; this module runs them all and merges the resulting Finding[].
 //
-// CLI: `pnpm exec tsx src/cli/scan.ts --mechanical --dir <path> [--bundle <path>]`
+// CLI: `tools/harvey-tsx src/cli/scan.ts --mechanical --dir <path> [--bundle <path>]`
 
 import { createHash } from "node:crypto";
 import { basename, join, sep } from "node:path";

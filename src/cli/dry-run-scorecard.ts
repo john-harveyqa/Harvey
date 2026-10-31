@@ -16,8 +16,8 @@
 // its accepted no-mechanical-rule gap first-class: it scores "missed" while the gap holds, and if a
 // rule ever fires on the class the corpus gate fails loud (src/scan/calibration.ts).
 //
-//   pnpm exec tsx src/cli/dry-run.ts --out dry-run   # publishes the complete family
-//   pnpm exec tsx src/cli/dry-run-scorecard.ts --findings dry-run/findings.json --out <separate-existing-directory>
+//   tools/harvey-tsx src/cli/dry-run.ts --out dry-run   # publishes the complete family
+//   tools/harvey-tsx src/cli/dry-run-scorecard.ts --findings dry-run/findings.json --out <separate-existing-directory>
 
 import "./sync-stdio.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -52,7 +52,7 @@ const m2 = (replayId: string, proves: string): Pick<PlantedBug, "expectedModule"
   replayId,
   expectedModule:
     `${replayId} (src/pentest/verify.ts) — M2 dynamic pen-test replay: ${proves}. Requires a running app plus a local ` +
-    "`supabase start` stack seeded with two tenants (`pnpm exec tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
+    "`supabase start` stack seeded with two tenants (`tools/harvey-tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
 });
 
 export const GROUND_TRUTH_BUGS: PlantedBug[] = [
@@ -180,7 +180,7 @@ function main(): void {
   const findingsPath = arg("--findings", "dry-run/findings.json");
   const outDir = arg("--out", "dry-run");
   if (existsSync(join(outDir, "artifact-family.json")) || existsSync(join(outDir, "findings-report.json"))) {
-    throw new Error("The dry-run scorecard belongs to an atomic artifact family. Regenerate it with pnpm exec tsx src/cli/dry-run.ts; use a separate --out directory for a standalone scorecard.");
+    throw new Error("The dry-run scorecard belongs to an atomic artifact family. Regenerate it with tools/harvey-tsx src/cli/dry-run.ts; use a separate --out directory for a standalone scorecard.");
   }
   const findings = JSON.parse(readFileSync(findingsPath, "utf8")) as Finding[];
   const dynamic = loadDynamicScorecard();

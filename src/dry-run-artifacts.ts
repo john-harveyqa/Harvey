@@ -217,7 +217,7 @@ export function validateDryRunFamily(outDir: string): ValidationResult {
       }
     }
   }
-  if (errors.length > 0) errors.push(`Artifact comparison: ${counts}. Regenerate the entire family with pnpm exec tsx src/cli/dry-run.ts --out ${outDir}. If publication was interrupted, inspect ${join(dirname(resolve(outDir)), `.${basename(outDir)}.generation-lock`)} for the retained previous directory; never repair by copying a single artifact.`);
+  if (errors.length > 0) errors.push(`Artifact comparison: ${counts}. Regenerate the entire family with tools/harvey-tsx src/cli/dry-run.ts --out ${outDir}. If publication was interrupted, inspect ${join(dirname(resolve(outDir)), `.${basename(outDir)}.generation-lock`)} for the retained previous directory; never repair by copying a single artifact.`);
   return { ok: errors.length === 0, errors };
 }
 

@@ -1,4 +1,4 @@
-import { unsafeNodeDiagnostic } from "../launch-diagnostics.js";
+import { unsafeNodeArgument, unsafeNodeDiagnostic } from "../launch-diagnostics.js";
 
 // #1758 — a CLI's LAST line before `process.exit()` is the one most likely to be thrown away.
 //
@@ -33,5 +33,13 @@ for (const stream of [process.stdout, process.stderr]) {
 const unsafe = unsafeNodeDiagnostic(process.env);
 if (unsafe !== null) {
   process.stderr.write(`harvey: refusing to run: ${unsafe} can disclose environment values or child I/O (GitLab #1359). Output above this line, if any, came from the launcher before Harvey ran. Unset ${unsafe} and launch through tools/harvey-tsx.\n`);
+  process.exit(78);
+}
+// GitLab #1460: the same Node options passed on the command line (`node --tls-keylog=f --import tsx
+// …`) never reach NODE_OPTIONS, so read them from process.execArgv too. tsx's own --require and
+// --import preloads are allowed options, so every supported launch passes.
+const unsafeArgument = unsafeNodeArgument(process.execArgv);
+if (unsafeArgument !== null) {
+  process.stderr.write(`harvey: refusing to run: Node command-line option ${unsafeArgument} can disclose environment values, keys or memory (GitLab #1460). Remove it and launch through tools/harvey-tsx.\n`);
   process.exit(78);
 }

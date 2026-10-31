@@ -19,7 +19,7 @@
 // `partial` (ranked table only; no coupling / knowledge-risk / AI-provenance). It still fails loud
 // if neither vitals nor git history is available.
 //
-//   pnpm exec tsx src/cli/hotspot-scan.ts <target-dir> [--report <vitals.json>]
+//   tools/harvey-tsx src/cli/hotspot-scan.ts <target-dir> [--report <vitals.json>]
 //     [--out <m3.json>] [--hotspots-out <file>] [--findings <file>]... [--top <k>]
 //
 // (No `pnpm hotspot-scan` alias yet — adding one edits package.json, which is operator-owned.)
@@ -100,7 +100,7 @@ function discoverVitalsCli(): string | undefined {
 const targetArg = args.find((a) => !a.startsWith("--"));
 
 if (!targetArg) {
-  console.error("usage: pnpm exec tsx src/cli/hotspot-scan.ts <target-dir> [--report <vitals.json>] [--out <m3.json>] [--raw-out <vitals-population.json>] [--hotspots-out <file>] [--findings <file>]... [--top <k>] [--artifacts-dir <dir>] [--history-cache <dir>]");
+  console.error("usage: tools/harvey-tsx src/cli/hotspot-scan.ts <target-dir> [--report <vitals.json>] [--out <m3.json>] [--raw-out <vitals-population.json>] [--hotspots-out <file>] [--findings <file>]... [--top <k>] [--artifacts-dir <dir>] [--history-cache <dir>]");
   process.exit(2);
 }
 

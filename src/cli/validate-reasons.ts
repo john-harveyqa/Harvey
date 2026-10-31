@@ -1,4 +1,4 @@
-// pnpm exec tsx src/cli/validate-reasons.ts [--root <path>]... [--revalidate] [--list] [--census]
+// tools/harvey-tsx src/cli/validate-reasons.ts [--root <path>]... [--revalidate] [--list] [--census]
 //                                           [--live | --tier <name>]... [--issues]
 //
 // The #1033 gate over recorded reasons. Two passes:

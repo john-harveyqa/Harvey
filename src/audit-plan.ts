@@ -30,7 +30,7 @@ export function buildExecutionPlan(env: EngagementEnv): PlanStep[] {
   // external plugin (run, don't build) — capture the report where vitals is installed.
   steps.push({
     label: "M3 vitals (hotspot ranking)",
-    command: "pnpm exec tsx src/cli/hotspot-scan.ts <target> --hotspots-out hotspots.txt --out M3.json",
+    command: "tools/harvey-tsx src/cli/hotspot-scan.ts <target> --hotspots-out hotspots.txt --out M3.json",
   });
 
   if (env.llm) {
@@ -54,7 +54,7 @@ export function buildExecutionPlan(env: EngagementEnv): PlanStep[] {
   }
 
   if (env.dynamic) {
-    steps.push({ label: "M2 dynamic pen-test", command: "pnpm exec tsx src/cli/pentest.ts (against a stood-up two-tenant stack)" });
+    steps.push({ label: "M2 dynamic pen-test", command: "tools/harvey-tsx src/cli/pentest.ts (against a stood-up two-tenant stack)" });
   }
 
   if (env.connected) {

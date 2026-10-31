@@ -18,7 +18,7 @@
 // `pnpm verify`; the contract logic and its negative controls are. Wired into the conservation.yml
 // cadence, which already installs the toolchain.
 //
-//   pnpm exec tsx src/cli/fixture-drift.ts --tool <jscpd|knip|trufflehog|vitals|stryker|lighthouse>
+//   tools/harvey-tsx src/cli/fixture-drift.ts --tool <jscpd|knip|trufflehog|vitals|stryker|lighthouse>
 //   pnpm <tool>-fixture-drift
 //
 // --fixture <path> overrides the committed fixture path (the negative control points it at a
@@ -455,7 +455,7 @@ const RUNNERS: Record<string, () => Promise<never>> = {
 
 const tool = arg("--tool");
 if (!tool || !(tool in RUNNERS)) {
-  console.error(`usage: pnpm exec tsx src/cli/fixture-drift.ts --tool <${Object.keys(RUNNERS).join("|")}> [--fixture <path>]`);
+  console.error(`usage: tools/harvey-tsx src/cli/fixture-drift.ts --tool <${Object.keys(RUNNERS).join("|")}> [--fixture <path>]`);
   process.exit(2);
 }
 

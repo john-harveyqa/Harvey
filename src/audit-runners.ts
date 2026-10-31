@@ -696,7 +696,7 @@ const gitHistoryGapNote = (ctx: RunContext): string => {
 // secrets, dependency CVEs — RAN and were then thrown away: quick-scan was the one emitter probe
 // invoked without --findings-out (MEASURED 2026-07-25 on targets/calibration: quick-scan produced
 // 386 findings, 47 of them Critical; the assembled deliverable carried 0 of them — after the fix it
-// carries 449). Falsifier: `pnpm exec tsx src/cli/run-audit.ts targets/calibration --findings-out
+// carries 449). Falsifier: `tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out
 // ra.json` and look for SEC-GL-source-2 / DEP-CVE-2025-29927 in ra.json.
 //
 // Two classes are deliberately NOT taken from this capture: they run inside BOTH runMechanicalScan
@@ -849,7 +849,7 @@ const m2: ModuleRunner = {
       return { kind: "examined", detail: ran.detail, findings: ran.findings ?? [], unitsExamined: 1, scope: "recorded M2 dynamic pass artifact", reason: "This legacy pass does not enumerate assessed workspaces and surfaces. PostgREST or database results do not establish application-route isolation or complete tenant-boundary coverage [MEASURED from the pass schema; falsifier: retain separately bound PostgREST, application-route and tenant-isolation scope receipts]." };
     }
     const base = ctx.env.dynamic
-      ? "no local supabase stack confirmed — --dynamic asserts a stack exists but the orchestrator cannot reach or verify one; run `pnpm exec tsx src/cli/pentest.ts` directly against a stood-up two-tenant stack (docs/runbooks/m2-pentest-ops.md). A flag is not a reachable stack (#356; artifact path #416). No M2 findings are collected into this deliverable — they come from that live pen-test run, so absence here is not-collected, not clean (#420)"
+      ? "no local supabase stack confirmed — --dynamic asserts a stack exists but the orchestrator cannot reach or verify one; run `tools/harvey-tsx src/cli/pentest.ts` directly against a stood-up two-tenant stack (docs/runbooks/m2-pentest-ops.md). A flag is not a reachable stack (#356; artifact path #416). No M2 findings are collected into this deliverable — they come from that live pen-test run, so absence here is not-collected, not clean (#420)"
       : "no local supabase stack in scope — M2 probes a running two-tenant stack (see CLAUDE.md's module table). No M2 findings are collected into this deliverable — they come from a live pen-test run (#420)";
     return {
       kind: "not-assessed",

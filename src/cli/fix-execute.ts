@@ -3,7 +3,7 @@
 // docs/design/fix-implementation.md §1.4 — MINUS the transport: it never writes to the client's
 // working tree, never creates a branch, never pushes, never opens a PR.
 //
-//   pnpm exec tsx src/cli/fix-execute.ts <findings.json> <manifest.json> --target <client-checkout> [--out <dir>]
+//   tools/harvey-tsx src/cli/fix-execute.ts <findings.json> <manifest.json> --target <client-checkout> [--out <dir>]
 //
 // A finding enters here only if intake() screened it `auto` (client-approved, Confirmed/Likely,
 // ease+safety ≥ 4, enabled category) AND it carries a `suggestedFix.diff` from an implementer pass.
@@ -48,7 +48,7 @@ const targetArg = flag("--target");
 const outDir = resolve(flag("--out") ?? "fix-out");
 
 if (!findingsPath || !manifestPath || !targetArg) {
-  console.error("usage: pnpm exec tsx src/cli/fix-execute.ts <findings.json> <manifest.json> --target <client-checkout> [--out <dir>]");
+  console.error("usage: tools/harvey-tsx src/cli/fix-execute.ts <findings.json> <manifest.json> --target <client-checkout> [--out <dir>]");
   process.exit(2);
 }
 

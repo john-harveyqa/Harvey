@@ -1,9 +1,9 @@
 // The acceptance-criteria conservation gate (#1315) and its remainder-liveness half (#1316).
 //
-//   pnpm exec tsx src/cli/validate-acceptance.ts --pr <number> [--repo <owner/repo>] [--json]
-//   pnpm exec tsx src/cli/validate-acceptance.ts --body-file <path> [--json]
-//   pnpm exec tsx src/cli/validate-acceptance.ts --closed-issue <number> [--act]
-//   pnpm exec tsx src/cli/validate-acceptance.ts --selftest | --selftest-close
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --pr <number> [--repo <owner/repo>] [--json]
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --body-file <path> [--json]
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --closed-issue <number> [--act]
+//   tools/harvey-tsx src/cli/validate-acceptance.ts --selftest | --selftest-close
 //
 // Reads the PR body, finds every closing keyword, and asserts that each acceptance bullet of each
 // issue it would close is mapped to `met` (with evidence), `split` (to a live remainder),

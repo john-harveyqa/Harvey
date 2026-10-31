@@ -1,4 +1,4 @@
-// pnpm exec tsx src/cli/validate-conditional-scan.ts [--list] [--seed-omission]
+// tools/harvey-tsx src/cli/validate-conditional-scan.ts [--list] [--seed-omission]
 //
 // Gate 4b of the #1320 prevention program (#1330). A scan path that omits a check its sibling path
 // runs must emit a counted not-assessed row naming the class it skipped. Silence there is

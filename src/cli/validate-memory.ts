@@ -19,7 +19,7 @@ interface Options {
 
 function usage(): string {
   return [
-    "Usage: pnpm exec tsx src/cli/validate-memory.ts [--repo <path>] [--base <ref>]",
+    "Usage: tools/harvey-tsx src/cli/validate-memory.ts [--repo <path>] [--base <ref>]",
     "",
     "Validates MEMORY.md, both indexes, append-only history, and target-base D-number collisions.",
     "The default base is HARVEY_MEMORY_BASE_REF or origin/main.",

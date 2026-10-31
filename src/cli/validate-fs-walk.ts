@@ -1,4 +1,4 @@
-// pnpm exec tsx src/cli/validate-fs-walk.ts [--list] [--seed-unguarded]
+// tools/harvey-tsx src/cli/validate-fs-walk.ts [--list] [--seed-unguarded]
 //
 // The #1451 gate: no directory walk may call a link-following stat or a raw directory enumerator
 // directly. `statSync` follows symlinks and throws on a committed link that does not resolve, and

@@ -310,7 +310,7 @@ export interface ExternalTarget {
 // corpus scorer below can fail if the old 23/36 split returns without moving either count.
 //
 // Raw material is reproducible from the two Harvey heads and the content-addressed target pin/tree:
-// `pnpm exec tsx src/cli/static-detect.ts <ghostfolio-clone> --out findings.json`. The only
+// `tools/harvey-tsx src/cli/static-detect.ts <ghostfolio-clone> --out findings.json`. The only
 // location+taxonomy key whose impact/evidence changed was `recoveredLocation`.
 export const GHOSTFOLIO_M7_NEST_IMPORT_CHAIN_BASELINE = {
   targetCommit: "7bd6ca6d48a2b88d454218dc1497536708e38c57",

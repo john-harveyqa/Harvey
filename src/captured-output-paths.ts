@@ -17,7 +17,7 @@ interface CapturedOutputRewrite {
  * graph relies on that through the tag below to attribute `ctx.exec` command routes (GitLab #1367);
  * `captured-output-paths.test.ts` is the falsifier that fails if any other operand moves.
  *
- * @preservesCommandEntrypoint
+ * @preservesCommandEntrypoint tested-by src/captured-output-paths.test.ts#changes only output-flag value operands for every seeded argv
  */
 export function rewriteCapturedOutputPaths(argv: readonly string[], cwd: string, options: CapturedOutputRewrite): string[] {
   const actual = [...argv];

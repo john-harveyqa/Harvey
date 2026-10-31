@@ -573,7 +573,7 @@ export const MIN_NEGATIVES_PER_MODULE = 1;
 /**
  * #1483 — one gate standing in for a module's missing fixtures. Naming it is not enough: a path that
  * EXISTS and a gate that RUNS are different claims, and re-validating M2 for #1454 found the two
- * apart. `pnpm exec tsx src/cli/pentest.ts --mode=coverage` works — it exits 1 naming a real
+ * apart. `tools/harvey-tsx src/cli/pentest.ts --mode=coverage` works — it exits 1 naming a real
  * untested target and 0 when that target is listed — and appears in no workflow and no
  * package.json script, so nothing runs it unless a human remembers. That is the exact state #1288
  * found for the scored gates, one level over, and an exemption was free to cite it.

@@ -996,7 +996,7 @@ const DIRECT_RESPONSE_WRITE_FAMILY = "registry-singleton-direct-response-write";
 //     to the old object's strict output on Carbon@92e19c04, AoP@956f1990 and targets/calibration.
 // Re-pin procedure (refs #1398 — the 2026-10-15 harness lived only in a scratchpad): materialize the
 // current registry, then measure the observed object against the committed one on each target —
-//   pnpm exec tsx src/cli/materialize-current-semgrep.ts --dir .harvey-current-semgrep
+//   tools/harvey-tsx src/cli/materialize-current-semgrep.ts --dir .harvey-current-semgrep
 //   tools/harvey-tsx src/cli/semgrep-pin-admission.ts --candidate .harvey-current-semgrep/receipt.json \
 //     --target <dir> [--target <dir> ...] --out pin-admission.json
 // It runs `measurePinnedRuleAdmission` below: the production singleton family, paired cold `-j 1`,

@@ -13,6 +13,11 @@
 #   node --import tsx                esbuild service spawn discloses env           UNGUARDED
 #   pnpm exec / pnpm <script>,       refused by the root .pnpmfile.mjs before      GUARDED (#1459)
 #     root workspace only            pnpm's first spawn, with the same rules
+#   pnpm nodeOptions setting         pnpm_config_node_options, pnpm-workspace.yaml GUARDED (#1572)
+#     (pnpm's children get it as     or global config.yaml nodeOptions,
+#     their whole NODE_OPTIONS)      --config.node-options: refused by the root
+#                                    .pnpmfile.mjs updateConfig hook. An .npmrc
+#                                    `node-options` line is not read by pnpm 11.
 #   pnpm in epic-builder-web/        its own workspace root: pnpm never loads the  UNGUARDED
 #     (cwd there, or -C to it)       root .pnpmfile.mjs and discloses env
 #   pnpm with its pnpmfile skipped   --ignore-pnpmfile, ignore-pnpmfile config,    UNGUARDED
@@ -26,18 +31,64 @@
 #   NODE_DEBUG       any channel outside SAFE_NODE_DEBUG. child_process prints spawn env;
 #                    net/stream print raw child-pipe bytes; `*` enables all of them.
 #   NODE_DEBUG_NATIVE  any non-empty value.
-#   NODE_OPTIONS     inspector, trace, report, heap-snapshot and profiler flags, in any spelling
-#                    Node accepts (quoted, backslash-escaped, `_` for `-`).
+#   NODE_OPTIONS     DENY BY DEFAULT (GitLab #1460): any option outside SAFE_NODE_OPTIONS, in any
+#                    spelling Node accepts (quoted, backslash-escaped, `_` for `-`). That refuses
+#                    inspector, trace, report, profiler and heap-snapshot flags, --tls-keylog (TLS
+#                    session secrets to a file), --abort-on-uncaught-exception (a core dump holds
+#                    the environment) and every flag a later Node adds. `--no-X` passes only when
+#                    `--X` does. Preloads (--require, --import, loaders) are allowed on purpose: a
+#                    preload is arbitrary code with the environment already in hand, which no flag
+#                    rule contains; see src/launch-diagnostics.ts.
+#   anything but a script first  `tools/harvey-tsx --report-on-signal x.ts` and
+#                    `tools/harvey-tsx watch --report-uncaught-exception … x.ts` both hand the flag to
+#                    Node through tsx (MEASURED: each wrote the environment to stderr). This launcher
+#                    takes a script path first (.ts .tsx .mts .cts .js .mjs .cjs); an option, the
+#                    `watch` subcommand, a missing script or any other first argument is refused.
+# Core dumps are switched off (`ulimit -c 0`) before tsx starts: an allowed flag such as
+# --max-old-space-size, or any natural out-of-memory crash, aborts Node, and a core holds the
+# environment (GitLab #1460). Only this layer can do that; Node has no setrlimit.
 # SAFE_NODE_DEBUG lists only channels measured to emit no canary through this launch path.
 # src/launch-diagnostics.ts applies the same rules again inside every CLI that imports
-# src/cli/sync-stdio.ts, so an unguarded launch still stops before Harvey's own first spawn; it
-# cannot retract what the launcher already printed. The test file holds both to one verdict.
+# src/cli/sync-stdio.ts, and also reads process.execArgv, so an unguarded launch still stops
+# before Harvey's own first spawn; it cannot retract what the launcher already printed. The test
+# file holds both to one verdict over every flag Node accepts in NODE_OPTIONS.
 
 SAFE_NODE_DEBUG="module timer"
+SAFE_NODE_OPTIONS="--max-old-space-size --max-old-space-size-percentage --max-semi-space-size
+--max-heap-size --stack-trace-limit --v8-pool-size --max-http-header-size --jitless
+--zero-fill-buffers --secure-heap --secure-heap-min --require -r --import --loader
+--experimental-loader --conditions -C --input-type --preserve-symlinks --preserve-symlinks-main
+--enable-source-maps --entry-url --experimental-strip-types --strip-types
+--experimental-transform-types --experimental-require-module --require-module
+--experimental-detect-module --experimental-vm-modules --experimental-import-meta-resolve
+--experimental-json-modules --experimental-wasm-modules --experimental-specifier-resolution
+--es-module-specifier-resolution --experimental-modules --experimental-top-level-await --warnings
+--deprecation --disable-warning --pending-deprecation --throw-deprecation --unhandled-rejections
+--dns-result-order --use-openssl-ca --use-system-ca --use-bundled-ca
+--network-family-autoselection --enable-network-family-autoselection
+--network-family-autoselection-attempt-timeout --title --expose-gc --frozen-intrinsics
+--disable-proto --disallow-code-generation-from-strings --disable-sigusr1 --force-context-aware
+--permission --allow-fs-read --allow-fs-write --allow-child-process --allow-worker --allow-wasi
+--allow-addons --addons --icu-data-dir --napi-modules --async-context-frame --experimental-fetch
+--experimental-global-webcrypto --experimental-global-customevent --experimental-global-navigator
+--experimental-websocket --experimental-eventsource --experimental-abortcontroller
+--experimental-worker --experimental-sqlite --experimental-shadow-realm --experimental-repl-await
+--experimental-import-text"
 
 refuse() {
   printf 'harvey-tsx: refusing to start: %s can disclose inherited environment or child I/O before Harvey runs (GitLab #1359). Unset it and retry.\n' "$1" >&2
   exit 78
+}
+
+# Exit 0 when the normalized token $1 is a value or an allowed option, 1 when it must be refused.
+safe_node_option() {
+  case "$1" in -*) ;; *) return 0 ;; esac
+  name=${1%%=*}
+  case "$name" in --no-*) name="--${name#--no-}" ;; esac
+  for safe in $SAFE_NODE_OPTIONS; do
+    if [ "$name" = "$safe" ]; then return 0; fi
+  done
+  return 1
 }
 
 harvey_launch_guard() {
@@ -58,14 +109,18 @@ harvey_launch_guard() {
   # unnormalized, `"--report-uncaught-exception" "--report-filename=stderr"` passed this guard and
   # wrote the whole environment to stderr. Normalize the same way before matching.
   for option in $(printf '%s' "${NODE_OPTIONS:-}" | tr -d '"\\' | tr '_' '-'); do
-    case "$option" in
-      --inspect*|--debug*|--trace*|--report*|--diagnostic-dir*|--cpu-prof*|--heap-prof*|--heapsnapshot*|--prof*) refuse NODE_OPTIONS ;;
-    esac
+    if ! safe_node_option "$option"; then refuse NODE_OPTIONS; fi
   done
   set +f
 }
 
 harvey_launch_guard
+case "${1:-}" in
+  -*) refuse "option ${1%%=*} before the script" ;;
+  *.ts|*.tsx|*.mts|*.cts|*.js|*.mjs|*.cjs) ;;
+  *) refuse "first argument '${1:-}' (not a script path)" ;;
+esac
+ulimit -c 0
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
 exec "$root/node_modules/.bin/tsx" "$@"
