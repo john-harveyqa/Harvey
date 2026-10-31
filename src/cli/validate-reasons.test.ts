@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pinnedSemgrepVersion } from "../scan/semgrep-pin.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = "src/cli/validate-reasons.ts";
@@ -242,6 +243,83 @@ cp.spawnSync=function(bin,args,options){
 });
 
 describe("validate-reasons CLI", () => {
+  // #1525: a falsifier that shells out to `semgrep` ran the host's engine, so a host carrying another
+  // version made the builder's version guard throw and the row read UNVERIFIABLE forever. The
+  // revalidator now puts a shim for the installed pin first on PATH, for every such falsifier, without
+  // shadowing the host's python/pip.
+  describe("runs a semgrep falsifier against the pinned engine (#1525)", () => {
+    const pin = pinnedSemgrepVersion();
+    const script = (body: string): string => `#!/bin/sh\n${body}\n`;
+    const FALSIFIER = `test "$(semgrep --version --disable-version-check)" = ${pin} || exit 127; test "$(python3)" = host-python || exit 127; exit 1`;
+    const reason = ["REASON: semgrep emits no such shape", "KIND: empirical", "PROVENANCE: MEASURED 2026-10-31", `FALSIFIER: ${FALSIFIER}`].join("\n");
+    function exe(dir: string, name: string, body: string): void {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, name), script(body));
+      chmodSync(join(dir, name), 0o755);
+    }
+    /** A host with a decoy semgrep and the host's python first on PATH, and optionally a venv holding `venvVersion`. */
+    function fakeHome(venvVersion?: string): string {
+      const home = mkdtempSync(join(tmpdir(), "harvey-pinhome-"));
+      if (venvVersion) {
+        const bin = join(home, ".cache", "harvey-tools", `semgrep-${pin}`, "bin");
+        exe(bin, "semgrep", `echo ${venvVersion}`);
+        exe(bin, "pysemgrep", `echo ${venvVersion}`);
+        exe(bin, "python3", "echo venv-python");
+      }
+      exe(join(home, "decoy"), "semgrep", "echo 0.0.0-host-decoy");
+      exe(join(home, "decoy"), "python3", "echo host-python");
+      return home;
+    }
+    async function revalidate(venvVersion?: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<ChildResult> {
+      const home = fakeHome(venvVersion);
+      const dir = plant({ "semgrep-reason.md": reason });
+      try {
+        return await gate(dir, ["--revalidate"], { HOME: home, HARVEY_SEMGREP_BIN_DIR: "", HARVEY_TOOL_BIN: "", PATH: `${join(home, "decoy")}:${process.env.PATH ?? ""}`, ...extraEnv });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+
+    it("holds when the pin is installed, even with another semgrep first on PATH, and leaves the host's python alone", async () => {
+      const result = await revalidate(pin);
+      expect(result.out).toContain("reason still holds");
+      expect(result.code).toBe(0);
+    });
+
+    it("reports UNVERIFIABLE, not a pass, when the pin is absent and the host's engine answers", async () => {
+      const result = await revalidate();
+      expect(result.out).toContain("UNVERIFIABLE");
+      expect(result.code).toBe(1);
+    });
+
+    it("does not accept an installed engine whose version is not the pin", async () => {
+      const result = await revalidate("0.0.1");
+      expect(result.out).toContain("UNVERIFIABLE");
+      expect(result.code).toBe(1);
+    });
+
+    it("surfaces the builder's version complaint in the PROVENANCE.md falsifier's UNVERIFIABLE detail", async () => {
+      // The real falsifier text, run through the CLI against a stand-in engine that reports another version.
+      const provenance = readFileSync(join(REPO_ROOT, "src/scan/__fixtures__/semgrep/PROVENANCE.md"), "utf8").split("\n");
+      const start = provenance.findIndex((line) => line.startsWith("REASON: No semgrep rule across the six registry packs"));
+      const end = provenance.findIndex((line, i) => i > start && line.startsWith("FALSIFIER:"));
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const home = mkdtempSync(join(tmpdir(), "harvey-pinhome-"));
+      exe(join(home, "decoy"), "semgrep", `echo '{"version":"0.0.0-host-decoy","results":[]}'`);
+      const dir = plant({ "provenance.md": provenance.slice(start, end + 1).join("\n") });
+      try {
+        const result = await gate(dir, ["--revalidate"], { HOME: home, HARVEY_SEMGREP_BIN_DIR: "", HARVEY_TOOL_BIN: "", PATH: `${join(home, "decoy")}:${process.env.PATH ?? ""}` });
+        expect(result.out).toContain("UNVERIFIABLE");
+        expect(result.out).toContain(`expected ${pin}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  });
+
   it("skips a live-only falsifier offline — disclosed, not run, not a failure — and runs it under --live (#1072)", async () => {
     const dir = plant({ "live-tier.ts": LIVE_TIER_REASON });
     const offline = await gate(dir, ["--revalidate"]);
