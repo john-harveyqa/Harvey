@@ -40,6 +40,7 @@ import { runMechanicalScan } from "../scan/mechanical.js";
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, committedManifestAdvisorySource } from "../scan/manifest-osv.js";
 import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource } from "../scan/registry-integrity.js";
 import { scanDidNotRun } from "../scan/semgrep.js";
+import { requirePinnedSemgrep } from "../scan/semgrep-pin.js";
 import { committedScanFindings, freeCountCoverage, freeCountOutsideUnits, harveySemgrepRules, pairUnits, ruleCorpusPairings, TWIN_BACKLOG, UNSCORED_OUTSIDE_UNITS } from "../scan/rule-corpus-pairing.js";
 import { observeDependencyCorpusPairs } from "../scan/calibration/dependency-pairings.js";
 import { observeRuntimeCorpusPairs } from "../scan/calibration/runtime-pairings.js";
@@ -57,6 +58,7 @@ const FLAGS = [
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 assertKnownFlags(FLAGS);
+requirePinnedSemgrep("validate:calibration");
 const dir = arg("--dir") ?? arg("--target") ?? join(repoRoot, "targets", "calibration");
 
 // Secondary manifest fixtures: each targets/calibration/fixtures/<app>/ is a STANDALONE project

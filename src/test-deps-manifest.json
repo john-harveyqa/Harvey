@@ -434,8 +434,8 @@
   "src/cli/validate-acceptance.test.ts": "1248ccf13541c97f33e0ab83aab7f525dfe6df42bb8dfa8338d27b774800e4f5",
   "src/cli/validate-acceptance.ts": "62b8bf0ddb8416b4a65e266cb30a6b6a85c738aa29e01d6dbff840bcd4e98535",
   "src/cli/validate-alert-paths.ts": "5b112e421cce48bdc2a8cff8e1cb6149be4fa6d7ca833413f373b22380387cff",
-  "src/cli/validate-calibration.test.ts": "9e5652bf05025c68d1015389c64b187af25dce9c90946389b5461479885295e6",
-  "src/cli/validate-calibration.ts": "97e3b3f4c63d98575c91c50d1a3c425a7de3e98611b9cceee66ce8e9dd01a8b3",
+  "src/cli/validate-calibration.test.ts": "523bf54ea44f5396d95b5b20b2b8c3cd06f5162da1b49154fdd08a756621cc23",
+  "src/cli/validate-calibration.ts": "b09e6ec5e386f9c4389b2fdc8850e439e0a2269d1409a7c6d9dd251a21fe875b",
   "src/cli/validate-conditional-scan.ts": "916a382a16c14f2070efef9c0def1411575579a4902580a6379b3a506a110507",
   "src/cli/validate-connected.ts": "ae56d7f5fb33b5ddb0736488c8508ce522611da3f89659f4df5cd28bcf50338b",
   "src/cli/validate-conservation.test.ts": "2a749b932c5657cce71ff59ee3997856a699607945b35b8e93cbef5329ac88cf",
@@ -457,8 +457,8 @@
   "src/cli/validate-secbench.ts": "31dfff51edf427d53202ea3b8104855f158e39a0651249dd5bb08428e19ff28f",
   "src/cli/validate-semantic-freshness.ts": "46f1c68cf170d2f4b0dce5282bebeddd0101a17dd5b059ca03cd4f41d6c1a4a3",
   "src/cli/validate-semantic.ts": "6a5ff04accb89a6520e7323d8d6621e5e1822a57bbe9bf839fa15caee982fae8",
-  "src/cli/validate-source-recall.test.ts": "fae0beb8f9d93fa1fd4895735d2f6bce61f68d9058b3aed9d68770ac3366867d",
-  "src/cli/validate-source-recall.ts": "75d1f9e6398bfbb0908c93c70d7564367270078ec7afa7358795ae92b9edb98d",
+  "src/cli/validate-source-recall.test.ts": "4613fb78e012b10690e4e8abeb3741a279f0b6f62cbd036c6eaf876df784daf5",
+  "src/cli/validate-source-recall.ts": "781577a5011df9ae9b88ffbda7a33654603ef6412711496ebcbd913d8c44521e",
   "src/cli/validate-supervised-declines.ts": "5ec1ab5d30d938251cc71be43b37ccf0ea4bfc275eb78413dd1811cde1466d6b",
   "src/cli/validate-test-only-exports.test.ts": "359c58605832c94a1b81ae3f4605a4b1a5d4311aa61b23100668a4de04eab08d",
   "src/cli/validate-test-only-exports.ts": "897dd24c5a0955355fa4cef1d7176c829b707947c2d7a9f4d3d2fd07ed797d95",
@@ -1695,6 +1695,8 @@
   "src/scan/semgrep-crash.test.ts": "380b15c82972b2bf89b052910f03d44e2e63a3b998de126a83545834130d95e5",
   "src/scan/semgrep-family-cache.test.ts": "d03ce06d0f006de62f3c4e66667a59853028ff2c2ead3c289f3fc541d1c5fd4b",
   "src/scan/semgrep-family-cache.ts": "343e53c303cd720a4c402b526a6985cf4ae813d40e7732f780e742a7b5f18c17",
+  "src/scan/semgrep-pin.test.ts": "36b04b16f0cc4aba777d8618a002dd06ee344b882145faadda85dfa4a42202bd",
+  "src/scan/semgrep-pin.ts": "29b08e29c53b5041675f23b87ef42cb604d15a1f07dea1aa18039b6f04ab57b1",
   "src/scan/semgrep-time.ts": "5e64740341e28d0aa42c9504ac4fa830025825af44358fb8a4af4714ee3d3f62",
   "src/scan/semgrep.test.ts": "dd29f0502b5e5d23c078878e8e40720531ef7a762e9ed3c8fa8076938e30f863",
   "src/scan/semgrep.ts": "44183883958742de09966bb0b6aae61fceb4511bf5c31439efc848a832ae3ebf",
@@ -1753,7 +1755,7 @@
   "src/secret-redact.test.ts": "ccd4cf65369a562842e9dea13c53535e47c10bdb69be0578021312bf98c4b9d1",
   "src/secret-redact.ts": "3a40086faed03fca8a9ab3543de39c34fd78901f8d389147472bfdf0b0a3df67",
   "src/secret-spawn-guard.test.ts": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1",
-  "src/secret-spawn-policy.json": "9d06c9deebc2b6a181e7391485e490f4191ff00d01f371a9722ccf2c6ba7ceea",
+  "src/secret-spawn-policy.json": "6d714f21bfa49eb7011a0b8771a2d624ab6738a8e3b418f042cda2294499fac7",
   "src/semantic-freshness.test.ts": "963a623c9dd74a191428623c4500c1236f1bd09475dddf6dbf743465ddc1e75b",
   "src/semantic-freshness.ts": "db7d1cd7a229139f5b135409154d8e556d6d965ce1023b971cfd4079f0d27e41",
   "src/semantic-triage.test.ts": "d86ebd183b4717004d98559a9ffb1191c8c2eb2003ad16d14461adb73457eadd",
@@ -2227,7 +2229,7 @@
   "vitest.test-boundary-yield.ts": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
  },
  "listings": {
-  "": "a5f335341e58b0dbcc83bf7d84a4996fbcc34121cfb745d7eb60139160a36eff",
+  "": "2b6a1d57b699a0910af32a96805195703439c1b6ecc991720765e804f389bba9",
   "breadth-sweep/ungraded": "fc154d7c2d963811aecad2d3fac90847008b68a5916ad7ee6c280d675cd0ab79",
   "briefs": "a9eb02df074cced16ff58ee884900d80b674a78f9cb9d7cb1dc77f9ef9c53224",
   "ci/gitlab": "a820271a2de4a2c6021d2fb798f19594962e9ea0a43858af440b2d36cddd624d",
@@ -2235,7 +2237,7 @@
   "report-template": "312782d98d48c2fa7ab9b762ee6eceac1b42fb74ba73b1c1257a1f9f26f327fd",
   "site": "bed6331113317675d72a9a527a29ca6d6c72fe422a1400ab841418d022ddee81",
   "site/app": "68d3d6398a06cca370e5b8af05d8d65e53ef3ca0ee1c2a33a5350f6a88de35e2",
-  "src": "3fe42ecfb78d2ec5cb5891e74abf2cebf3f0f630ba0ac9f32edcfe1eeeb9541a",
+  "src": "615a5ea46c28d7954a44df6f341aae790d439850d71ff98336ba342f0f911a3c",
   "src/cli": "fa451b9a55ebd9e4b5b1edb5e44d115480871153f935ae0cbab46b4faec76367",
   "src/detectors": "6ffed675e4de4281e1501422eb11f181e5f11c23e4357844910fc0771ba4b6cd",
   "src/detectors/__fixtures__/action-gate-strength-discarded/negative": "381a0c0bf4894338747bc2a9dda983d268c628c905760d2098de0ea959e43fb7",
@@ -2540,7 +2542,7 @@
   "src/detectors/__fixtures__/waterfall/positive": "3aaea5b57c7c0ae5be26b877a9024293d13bc5f7962b3902419336641ff6e6dc",
   "src/fix": "6d0ef9f65b9720eaffba0264bd5a8d5172b924223b4bcc78b7b984a02ca8a742",
   "src/journey-adapters": "bb2037fd91f7cd434418ba4d1408283a34f1990de0ab5336f2e017c0f86007b3",
-  "src/scan": "b6151b0a79c6daced3c955f58e77aae6a7328bc8af271299bde16c307bdfe626",
+  "src/scan": "de52ea879424e48475e2e4103296768d7a804fd61058810e1087cfeafc2be2f0",
   "src/scan/calibration": "875da1deae1bb4a079ae6251ec391998f3688304b4a1fa06fd970bf0968b326d",
   "src/scan/rules/semgrep": "0a1b1cac9004f7f4a4545e7f5301d3d922418ae970d6904970f773dd3a769969",
   "sweeps": "14f8368a25158df350ec23285a06b851e75fc58280f104e0d1fac2c19e4a267e",
@@ -2560,11 +2562,11 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "bdf44deae547e9da2098148330cea805ff69df3a1e8a8eb9a77c8c77e6aefa73",
-  "docs": "6d0a6aa2d69a8c3a17b1d5b69acfc35021ca5968dd6b9be79eb53302b73c88e1",
+  "": "5d28f5b00cae3b13bcfee1a3def59cdabd7abc7be32a17e7d27367242f876ce3",
+  "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "bec71d72df98ba0fa7d82b3e2e1c3d3254ebeced8d221636387bdc2eed33fa86",
-  "src/cli": "d69dcc7db34ee8f9f55f62f924a774dbb320c37620ea0a7661750658182c9810",
+  "src": "a9fc53ed580a5e8472ab69d9490e99ce8795ec1a3a81323230d32fbfd5947b3e",
+  "src/cli": "c5bae0fd26fa1f22173ec92225d4b9714328f2cbe655d9d17f1afac20f82ac87",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
   "src/pentest": "346e85b3fc3578e6c0fdbefaec53cf8ee253a845da285cee03be49598ce51a68",
@@ -14050,6 +14052,7 @@
     "src/scan/semantic-corpus.test.ts",
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
+    "src/scan/semgrep-pin.test.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/service-role-literal.test.ts",
     "src/scan/sfc-coverage.test.ts",
@@ -14129,7 +14132,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "75eafa2b0ae4e4e932549fb4202f1042e1f1a48daf197b9db7f2830975e95ad2"
+   "digest": "3582a2af7505e76811a9173a412e754e4ba1307fb20405f89e65704a09696f7d"
   },
   "src/cli/validate-conservation.test.ts": {
    "imports": [
@@ -14254,7 +14257,9 @@
    "children": [
     ".pnpmfile.mjs",
     "package.json",
+    "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
+    "site/package.json",
     "src/ci-liveness.ts",
     "src/cli/args.ts",
     "src/cli/sync-stdio.ts",
@@ -14288,7 +14293,7 @@
    "opaque": [
     "semgrep"
    ],
-   "digest": "b7b116e72a1dbbc936bfbc0c226214eee1a4e4af523186ed6089a0458621ce20"
+   "digest": "11a14e4fbb3c640b37ee621295c334dd1761befbced052e2abdf25b8cbaf9e15"
   },
   "src/cli/validate-source-recall.test.ts": {
    "imports": [
@@ -14350,6 +14355,7 @@
     "src/scan/calibration/rls-static-semantics.entries.ts",
     "src/scan/calibration/secrets.entries.ts",
     "src/scan/detection-metrics.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/source-recall.ts",
     "src/scored-gates.ts",
     "src/vitest-event-loop-probe.ts",
@@ -14358,6 +14364,7 @@
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
+    "ci/gitlab/install-mechanical-binaries.sh",
     "package.json",
     "src/cli/validate-source-recall.test.ts",
     "src/fs-walk.ts",
@@ -14418,6 +14425,7 @@
     "src/scan/calibration/rls-static-semantics.entries.ts",
     "src/scan/calibration/secrets.entries.ts",
     "src/scan/detection-metrics.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/source-recall.ts",
     "src/scored-gates.ts"
    ],
@@ -14426,7 +14434,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "c8e6114d17a82d48e0cb54a8faac4b35ba01f68e3c4c67ab6a52b39ff5ef176e"
+   "digest": "6f70ad33626b4aaabb6753129283012d801bdaaf5e42228c10dc1e7d1ed08229"
   },
   "src/cli/validate-test-only-exports.test.ts": {
    "imports": [
@@ -14605,6 +14613,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.ts",
@@ -14640,7 +14649,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "96a6ee8c5b8795e506ebe240750998cfa700c4d3f54554097ad742f79c596aed"
+   "digest": "1f0ed383e09bdc5fe95d65fc3d9104d2b6a6b872190a0ec6b38edd0469e4a3fb"
   },
   "src/conservation-change-filter.test.ts": {
    "imports": [
@@ -17543,6 +17552,8 @@
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.test.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/semgrep.ts",
@@ -17985,7 +17996,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "61842e565c5c330413dc246d758b653d8589c8111dcbbcf648d98a2c76f9e8e3"
+   "digest": "3a22873a5ebc48d516e1a670a78d056a9e414d90106ff612975ae556b591d145"
   },
   "src/data-class-escalation.test.ts": {
    "imports": [
@@ -19726,6 +19737,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.ts",
@@ -19809,7 +19821,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "aba88d03379fe739b9f95f833c5b275e5db2d0574224dadbdf9204e001ce496a"
+   "digest": "395a34c100a1dbab72b4f48a74b722de80b6c78b0b705de91a1d23e03d9f32f8"
   },
   "src/detectors/perf-code.test.ts": {
    "imports": [
@@ -23808,6 +23820,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.ts",
@@ -23882,7 +23895,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "8bdcbd5c2a7c6c35fae132f18e40196ee12b68bf0f29065da870cb7935f61da9"
+   "digest": "20da3e7dae1dcfa80f0ce5027d5e3ff80571c7ba228c5d2b8c0aa3e87c8ce06b"
   },
   "src/findings.test.ts": {
    "imports": [
@@ -26281,6 +26294,8 @@
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.test.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/semgrep.ts",
@@ -26454,7 +26469,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "19110476723acf68db37d0f8dc14924bad56263416bc2713cf92a79c05c77540"
+   "digest": "6cf9c41ac6bc9b2c41da9aa25c35528031b007ed39c0d0735ebdf3f0bae3bdd7"
   },
   "src/functional-proof/journey-schema.test.ts": {
    "imports": [
@@ -26958,6 +26973,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.ts",
@@ -27032,7 +27048,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "4f006a8d43c6f975bf72714643c92572f3170fd39ba3804509e5408f33b9d8d1"
+   "digest": "2f3cc5a72286caadb5f8f622f4c5bf8f0f92a01a4f2b6794415429e08e1e3435"
   },
   "src/grant-classifier.postgres.test.ts": {
    "imports": [
@@ -27725,6 +27741,8 @@
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.test.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/semgrep.ts",
@@ -27881,7 +27899,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "b1e5a3e86651749927620f1c5b95986acb7cdb3e3a93de200b60f95aa809ef23"
+   "digest": "e05be209fb112c64f75139a3e94928a7c9dd79c806cfbe08d66fe5254c70eb91"
   },
   "src/guard-mutation-baseline.test.ts": {
    "imports": [
@@ -28534,6 +28552,7 @@
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.test.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/semgrep.ts",
@@ -28622,7 +28641,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "9b4f7b5e6a085af17ddc16485e6ae0cf7af8d75fdfc6e5200af300a76e096a04"
+   "digest": "da25f4a06feeccd41c5f3268e3af2d5c62674c4fff432edbc85dd3f5083b6f7e"
   },
   "src/health-scorecard.test.ts": {
    "imports": [
@@ -29115,6 +29134,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.ts",
@@ -29181,7 +29201,7 @@
     "git status"
    ],
    "opaque": [],
-   "digest": "b3d0a56a28b060a9648312476fca2eaa05177c31a7cc60b455f208d2cdd16c1e"
+   "digest": "e13ec1419d7a9d6101081230139c9dab0ed1eb69d166f338442bddc7464bb33b"
   },
   "src/history-publication-inspection.test.ts": {
    "imports": [
@@ -30381,6 +30401,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.ts",
@@ -30571,7 +30592,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "3f3436042d67c69fe1a7e9d8b346ea48f1844a2db603f4471731b88d7aef067c"
+   "digest": "48b9417ab031b7389c037d578a5a98dc9c16215330f25225ae3b5d2f7bb8ec9d"
   },
   "src/lighthouse-chrome-candidates.test.ts": {
    "imports": [
@@ -35244,6 +35265,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.ts",
@@ -35318,7 +35340,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "9c8c6696f00f20dadaedbde22f8cba21a747ffe01f232de7cb55e0fd2bf0afd9"
+   "digest": "716859e5248a65a019d6da12e7af12e220dd334630af0384bdadfc38917f26fc"
   },
   "src/prisma-dynamic.test.ts": {
    "imports": [
@@ -36524,6 +36546,8 @@
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.test.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/semgrep.ts",
@@ -36644,7 +36668,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "50521ccbcce7e015085145177607296ccc833b17d09e648bc320257142f37c9a"
+   "digest": "70f698ac0474fde96b988335d5cb51ae6509be4973b61fda4b723e88b9e15c55"
   },
   "src/report-dispositions.test.ts": {
    "imports": [
@@ -39483,6 +39507,8 @@
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.test.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/semgrep.ts",
@@ -39904,7 +39930,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "6929e66de20811cc9e6d6b36695319e8c7a8ff20d264e111afec04d429bb2008"
+   "digest": "68380da9f8daa0d09fa02ac659ccee2020b38993aee66717232facfbc103d999"
   },
   "src/scan/calibration/graduation.test.ts": {
    "imports": [
@@ -43350,6 +43376,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.ts",
@@ -43424,7 +43451,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "0effe4b2baf685be888132b03faec82d53522ea753dde889a964b8e476c9c42c"
+   "digest": "f95d8bb98c3e9516429a67bbf4ba6b417703598a864d35dc33e0122693d624f7"
   },
   "src/scan/mechanical-advisory-parity.test.ts": {
    "imports": [
@@ -44229,8 +44256,10 @@
    "children": [
     ".pnpmfile.mjs",
     "package.json",
+    "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "report-template/dispositions.mjs",
+    "site/package.json",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
     "src/audit-built-bundle-evidence.ts",
@@ -44447,7 +44476,7 @@
     "semgrep",
     "trufflehog"
    ],
-   "digest": "1e1ff72fec5ebb336fe675a3741bcf4ea0bc38063f47a550e79d60c7b4072a80"
+   "digest": "553e69947e6c0c7e4bf620a31c54d78686a8635e2eac392542f63ea9030a7616"
   },
   "src/scan/mechanical-phase-identity.test.ts": {
    "imports": [
@@ -45864,6 +45893,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/semgrep.ts",
@@ -45918,7 +45948,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "c0fde134f919167878ee6966f2569e8714f49cb1ccacf00e7ccb406175f7c610"
+   "digest": "62f0ee87d6a1a7fce80a9f672bc42fbd6f1e6d241056d12d132ce713d5ec8e1f"
   },
   "src/scan/mechanical.test.ts": {
    "imports": [
@@ -47302,6 +47332,7 @@
     "src/scan/secrets.ts",
     "src/scan/semantic-corpus.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.ts",
     "src/scan/service-role-literal.test.ts",
@@ -47427,7 +47458,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "8090d25f1c2c77db674a0e6dce00509745d1bbcb1d41847705789317194421ee"
+   "digest": "eb20d67e03a6fbb4383aff0faa68910569a5fb45b2cf06bdef8ef99f430a4b0c"
   },
   "src/scan/pg-idor.test.ts": {
    "imports": [
@@ -48813,6 +48844,29 @@
    "repo": [],
    "opaque": [],
    "digest": "6e7bb13f793398344c86450048ad2d92b64e6f8330b0bb8ec08c15c47dc74af8"
+  },
+  "src/scan/semgrep-pin.test.ts": {
+   "imports": [
+    "src/scan/semgrep-pin.test.ts",
+    "src/scan/semgrep-pin.ts",
+    "src/vitest-event-loop-probe.ts",
+    "tools/test-deps-trace-setup.ts",
+    "tools/test-deps-trace.mjs",
+    "vitest.test-boundary-yield.ts"
+   ],
+   "reads": [
+    "ci/gitlab/install-mechanical-binaries.sh",
+    "src/scan/semgrep-pin.test.ts",
+    "src/scan/semgrep-pin.ts"
+   ],
+   "children": [],
+   "lists": [],
+   "content": [],
+   "repo": [],
+   "opaque": [
+    "semgrep"
+   ],
+   "digest": "bfebf57097c076fd92785d913ce1b65c221157751183d389cf28c11c11d1f975"
   },
   "src/scan/semgrep.test.ts": {
    "imports": [
@@ -51779,6 +51833,8 @@
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
     "src/scan/semgrep-family-cache.ts",
+    "src/scan/semgrep-pin.test.ts",
+    "src/scan/semgrep-pin.ts",
     "src/scan/semgrep-time.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/semgrep.ts",
@@ -51927,7 +51983,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "35c12f37092f742a48acc9db6ed6eada781aae2fd62396d80c2b8cad2ec08b40"
+   "digest": "374264796c89ba27d3bce457f42453e97618a868b75a6a6a824f1406f2d22beb"
   },
   "src/semantic-freshness.test.ts": {
    "imports": [
@@ -53847,6 +53903,7 @@
     "src/scan/semantic-corpus.test.ts",
     "src/scan/semgrep-crash.test.ts",
     "src/scan/semgrep-family-cache.test.ts",
+    "src/scan/semgrep-pin.test.ts",
     "src/scan/semgrep.test.ts",
     "src/scan/service-role-literal.test.ts",
     "src/scan/sfc-coverage.test.ts",
@@ -53937,7 +53994,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "1e5f0ea5de0a0a34740054faf1c275f52eb8eb0be87bf54cf337e120e4f196c0"
+   "digest": "c0354e470d96d5b1e5f2c8f8d0eea2e598105d35eb9d1729abadd4e4c1f6f1a4"
   },
   "src/workflow-alert.test.ts": {
    "imports": [

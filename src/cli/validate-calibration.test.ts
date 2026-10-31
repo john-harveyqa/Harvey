@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { pinnedSemgrepVersion } from "../scan/semgrep-pin.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "validate-calibration.ts");
@@ -139,7 +140,9 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
         join(shimDir, "semgrep"),
         [
           "#!/bin/bash",
-          'if [[ "$1" == "--version" ]]; then echo "1.164.0"; exit 0; fi',
+          // GitLab #1475: the gate refuses any engine but the CI pin before it scans, so the shim
+          // must claim the pin to reach the crash it replays.
+          `if [[ "$1" == "--version" ]]; then echo "${pinnedSemgrepVersion()}"; exit 0; fi`,
           'expected=("0-p-typescript.yml" "1-p-react.yml" "2-p-nextjs.yml" "3-p-owasp-top-ten.yml" "4-p-secrets.yml" "5-p-security-audit.yml")',
           'validation=1; [[ "$#" -eq 19 && "$1" == "scan" ]] || validation=0',
           'for ordinal in "${!expected[@]}"; do flag=$((2 + ordinal * 2)); config=$((3 + ordinal * 2)); [[ "${!flag}" == "--config" && "$(basename "${!config}")" == "${expected[$ordinal]}" ]] || validation=0; done',
