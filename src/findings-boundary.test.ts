@@ -73,7 +73,7 @@ function maximalFinding(): Finding {
 function fixtureDocument(): Record<string, unknown> {
   return {
     meta: report.meta, findings: [report.findings[0]!, maximalFinding()], artifactLinkage: report.artifactLinkage,
-    auditEvidence: { current: [], history: [] }, fixHandoff: { rows: [] },
+    auditEvidence: { current: [], history: [] }, fixHandoff: { client: "boundary-fixture", baselineCommit: "boundary-fixture", rows: [] },
   };
 }
 

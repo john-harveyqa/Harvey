@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
-import { builtBundleSection, draftTermsBadge, esc, legalTermsSection, notApplicableSection, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
+import { builtBundleSection, draftTermsBadge, esc, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
 
@@ -96,7 +96,10 @@ function bftbBars(items) {
 
 // CWE/OWASP identifiers (#455) — absent unless the scanner populated them, so a finding with no
 // defensible mapping renders exactly as before (no empty "CWE: —" line).
+// GitLab #1453: a not-applicable row reaches findingCard too (the built-bundle candidate tail), so it
+// takes the same not-assessed form as notApplicableSection; "CWE/OWASP" is the assessed label (GitLab #1417).
 function cweOwaspLine(f) {
+  if (f.assessment?.disposition === "not-applicable") return notAssessedCweLine(f);
   const parts = [
     ...(f.cwe ?? []).map((id) => esc(id)),
     ...(f.owasp ?? []).map((id) => esc(id)),
@@ -900,11 +903,20 @@ export function residualScopeSection(inventory) {
 if (isMain) {
   const [, , findingsPath, outDirArg] = process.argv;
   const raw = JSON.parse(fs.readFileSync(findingsPath, "utf8"));
+  const outDir = outDirArg ?? path.join(path.dirname(findingsPath), "out");
+  for (const name of ["report.pdf", "report.html", "page1.png", "findings.report.json"]) fs.rmSync(path.join(outDir, name), { force: true });
+  // GitLab #1469: this entry point rendered without admission, so a malformed extension surfaced as a
+  // stack trace from inside buildHtml. Refuse first; the last line names the document and the refusal.
+  const { validateFindings } = await loadTs("../src/findings.ts", import.meta.url);
+  const admission = validateFindings(raw);
+  if (!admission.ok) {
+    for (const error of admission.errors) console.error(`✗ ${error}`);
+    console.error(`REFUSED: ${findingsPath} is not an admissible findings document; nothing was rendered to ${outDir}.`);
+    process.exit(1);
+  }
   const findings = prepareFindings(raw.findings);
   const data = { ...raw, findings, populations: populationSummary(findings) };
-  const outDir = outDirArg ?? path.join(path.dirname(findingsPath), "out");
   fs.mkdirSync(outDir, { recursive: true });
-  fs.rmSync(path.join(outDir, "report.pdf"), { force: true });
   await renderReport(data, { htmlPath: path.join(outDir, "report.html"), pdfPath: path.join(outDir, "report.pdf"), screenshotPath: path.join(outDir, "page1.png") });
   fs.writeFileSync(path.join(outDir, "findings.report.json"), JSON.stringify(data, null, 2) + "\n");
   console.log("wrote", path.join(outDir, "report.pdf"));

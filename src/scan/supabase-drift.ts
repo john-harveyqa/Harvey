@@ -117,6 +117,10 @@ export function loadMigrations(dir: string): MigrationFile[] {
 // The opening words of the not-assessed variant's evidence, in one place so the reader below tells a
 // run that COMPARED from one that only reported the topic without re-deriving the wording (#1280).
 const DRIFT_NOT_ASSESSED_PREFIX = "No comparison was made.";
+/** Whether an SB-DRIFT-00 scope row records a comparison that ran, rather than only the topic. */
+export function driftScopeCompared(scope: { evidence?: string }): boolean {
+  return typeof scope.evidence === "string" && !scope.evidence.startsWith(DRIFT_NOT_ASSESSED_PREFIX);
+}
 
 function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail = ""): Finding {
   const ran = migrationCount > 0 && !reason;
@@ -350,7 +354,7 @@ export function readDriftPassEvidence(artifactsDir: string, targetDir: string, n
   if (!connected) return undefined;
   const findings = connected.findings ?? [];
   const scope = findings.find((f) => f.id === "SB-DRIFT-00")!;
-  if (scope.evidence.startsWith(DRIFT_NOT_ASSESSED_PREFIX)) {
+  if (!driftScopeCompared(scope)) {
     return {
       observed: false,
       reason: `a connected pass was recorded for this engagement (${connected.generatedAt}) but its drift comparison did not run — see SB-DRIFT-00 for the reason`,

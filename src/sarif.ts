@@ -337,6 +337,14 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
       });
     }
     const rule = rules.get(ruleId)!;
+    // GitLab #1453: same-taxonomy not-assessed rows share this rule, so its identifiers are the union over
+    // every member, not whichever row came first.
+    if (notAssessed) {
+      const union = (a: string[] | undefined, b: string[]): string[] => [...new Set([...(a ?? []), ...b])];
+      rule.properties.harveyNotAssessedCwe = union(rule.properties.harveyNotAssessedCwe, notAssessed.harveyNotAssessedCwe);
+      rule.properties.harveyNotAssessedOwasp = union(rule.properties.harveyNotAssessedOwasp, notAssessed.harveyNotAssessedOwasp);
+      rule.properties.tags = union(rule.properties.tags, ruleTags(f, notAssessed));
+    }
     if (asserted && Number(SECURITY_SEVERITY[f.severity]) > Number(rule.properties["security-severity"])) {
       rule.properties["security-severity"] = SECURITY_SEVERITY[f.severity];
       rule.defaultConfiguration.level = level;

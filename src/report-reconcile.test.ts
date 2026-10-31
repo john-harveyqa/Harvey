@@ -20,14 +20,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { dedupeFindings } from "./audit-report.js";
 import { validateFindings } from "./findings.js";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { buildHtml, reconcileBuiltBundleFindingsHtml } from "../report-template/render.mjs";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
-import { builtBundleSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, esc } from "../report-template/sections.mjs";
+import { builtBundleSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, esc, NOT_ASSESSED_CWE_LABEL } from "../report-template/sections.mjs";
 import { discoverReadinessPlan } from "./audit-readiness.js";
 import { admitReadinessStage, bindReadinessPlanV1, createReadinessAdmission } from "./audit-readiness-authority.js";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, type DisposableTarget } from "./disposable-target.js";
@@ -43,6 +43,20 @@ import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { BUILT_BUNDLE_SCAN_LIMITS, type BuiltBundleScanInput, type BuiltBundleScanResult } from "./scan/built-bundle-secrets.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { prepareFindings } from "../report-template/dispositions.mjs";
+
+// GitLab #1453: the shipping CWE map records the built-bundle candidate taxonomy as no-CWE, so a candidate
+// carries no CWE today. This switch maps it (off by default, so every other test sees the real map) to
+// render the state a future CWE decision for that taxonomy would produce.
+const cweMap = vi.hoisted(() => ({ mapCandidateTaxonomy: false }));
+vi.mock("./cwe-map.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./cwe-map.js")>();
+  return {
+    ...actual,
+    classifyFindingCwe: (finding: Parameters<typeof actual.classifyFindingCwe>[0]) => cweMap.mapCandidateTaxonomy && finding.taxonomy === "Client-inlined secret — pattern candidate"
+      ? { kind: "cwe" as const, cwe: ["CWE-798: Use of Hard-coded Credentials"], owasp: ["A07:2021 - Identification and Authentication Failures"] }
+      : actual.classifyFindingCwe(finding),
+  };
+});
 
 // Schema-only companion fixture: no target command, scanner binary or container runs.
 const hash = (value: string | Uint8Array): string => createHash("sha256").update(value).digest("hex");
@@ -696,6 +710,31 @@ describe("built-bundle JSON to actual client outputs (#2140)", () => {
       expect(() => buildHtml({ ...document, findings })).toThrow();
       expect(() => toSarif(findings, { coverageAbsent: "fixture" }, { readiness: document.readiness, builtBundle: document.builtBundle })).toThrow();
     }
+  });
+
+  // GitLab #1453 criterion 1 (MEASURED here): the real producer's candidate can be annotated not-applicable
+  // and then renders through findingCard in the built-bundle tail, but a CWE on it is refused, because
+  // its taxonomy maps to no CWE.
+  const notApplicable = { disposition: "not-applicable" as const, evidenceKind: "scope" as const, reviewStatus: "unreviewed" as const, sourceScope: "unknown" as const, reason: "Candidate asset is not shipped to browsers on this target." };
+  const withCandidate = (over: Partial<Finding>): FindingsDocument => ({ ...document, findings: document.findings.map((finding) => finding.id === state.findings[0]!.id ? { ...finding, ...over } : finding) });
+  const candidateCard = (rendered: string): string => [...rendered.matchAll(/<article class="finding"[^>]*>[\s\S]*?<\/article>/g)].find((entry) => entry[0].includes(`>${esc(state.findings[0]!.id)}</span>`))![0];
+
+  it("a built-bundle candidate can be not-applicable, but the shipping CWE map refuses it a CWE (GitLab #1453)", () => {
+    const rendered = buildHtml(withCandidate({ assessment: notApplicable }), { expectedBuiltBundle: state.member });
+    expect(candidateCard(rendered)).toContain("Not applicable / not assessed");
+    expect(() => buildHtml(withCandidate({ assessment: notApplicable, cwe: ["CWE-798: Use of Hard-coded Credentials"] }), { expectedBuiltBundle: state.member })).toThrow(/candidate cwe enrichment/);
+  });
+
+  it("a not-applicable built-bundle candidate carrying a CWE renders it as NOT assessed, never as CWE/OWASP (GitLab #1453)", () => {
+    cweMap.mapCandidateTaxonomy = true;
+    try {
+      const data = withCandidate({ assessment: notApplicable, cwe: ["CWE-798: Use of Hard-coded Credentials"], owasp: ["A07:2021 - Identification and Authentication Failures"] });
+      const rendered = buildHtml(data, { expectedBuiltBundle: state.member });
+      const card = candidateCard(rendered);
+      expect(card).toContain(`${esc(NOT_ASSESSED_CWE_LABEL)}: CWE-798: Use of Hard-coded Credentials · ${esc("A07:2021 - Identification and Authentication Failures")}`);
+      expect(card).not.toContain("<b>CWE/OWASP</b>");
+      expect(reconcileBuiltBundleFindingsHtml(state.member, state.readiness, data.findings, rendered)).toEqual({ ok: true, errors: [] });
+    } finally { cweMap.mapCandidateTaxonomy = false; }
   });
 
   it("retains candidate details through normal large-group rollups", () => {

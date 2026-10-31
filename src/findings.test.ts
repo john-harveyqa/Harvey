@@ -7,6 +7,33 @@ import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evi
 const example = JSON.parse(readFileSync(new URL("../report-template/findings.atc.json", import.meta.url), "utf8"));
 
 describe("validateFindings", () => {
+  // GitLab #1468: the public marketing sample (site/public/harvey-sample-report.pdf) is rendered from this
+  // file, and the renderer validates before it renders — schema drift here must fail verify, not the next
+  // marketing regeneration.
+  // GitLab #1469 (GitLab #1156 criterion 6): both extensions were admitted by name only; `auditEvidence: {}` then threw
+  // inside buildHtml and a status-less handoff row rendered under a default badge.
+  it("refuses an auditEvidence or fixHandoff extension whose rendered fields are malformed", () => {
+    const receipt = { id: "r1", generatedAt: "2026-10-30T00:00:00Z", producer: { name: "p", version: "1" }, scope: { module: "M1", workspace: ".", tier: "static", surface: "source" } };
+    const handoff = { client: "c", baselineCommit: "abc", rows: [{ findingId: "F-1", status: "manual", reason: "operator drafts it" }], mergeOrder: { order: [], notes: [] } };
+    expect(validateFindings({ ...example, auditEvidence: { current: [receipt], history: [{ receipt, supersededBy: "r2", reason: "newer" }] }, fixHandoff: handoff }).errors).toEqual([]);
+    const refused: [Record<string, unknown>, string][] = [
+      [{ auditEvidence: {} }, "auditEvidence.current: expected an array"],
+      [{ auditEvidence: { current: [{ ...receipt, scope: {} }], history: [] } }, "auditEvidence.current[0].scope.module"],
+      [{ auditEvidence: { current: [], history: [{ receipt }] } }, "auditEvidence.history[0]"],
+      [{ auditEvidence: { current: [], history: [], testQualityByScope: [{ scope: receipt.scope, testQuality: {} }] } }, "auditEvidence.testQualityByScope[0].testQuality"],
+      [{ fixHandoff: { ...handoff, rows: "x" } }, "fixHandoff.rows: expected an array"],
+      [{ fixHandoff: { ...handoff, rows: [{ findingId: "F-1" }] } }, "fixHandoff.rows[0].status"],
+      [{ fixHandoff: { ...handoff, rows: [{ status: "manual" }] } }, "fixHandoff.rows[0].findingId"],
+      [{ fixHandoff: { ...handoff, mergeOrder: { notes: [1] } } }, "fixHandoff.mergeOrder.notes"],
+    ];
+    for (const [extra, error] of refused) expect(validateFindings({ ...example, ...extra }).errors.join("\n"), error).toContain(error);
+  });
+
+  it("admits the marketing sample-report source", () => {
+    const sample = JSON.parse(readFileSync(new URL("../report-template/sample-findings.json", import.meta.url), "utf8"));
+    expect(validateFindings(sample)).toEqual({ ok: true, errors: [] });
+  });
+
   it("validates an atomic bundle member and detects complete removal against an independent original", () => {
     const builtBundle = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "source-only" });
     const document = { ...example, builtBundle };

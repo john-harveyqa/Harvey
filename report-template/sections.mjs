@@ -612,7 +612,7 @@ export function draftTermsBadge(data) {
 // guarantee structurally (src/sarif.ts, `harveyCweStatus`).
 export const NOT_ASSESSED_CWE_LABEL = "Weakness class, named for reference only — NOT assessed on this target";
 const listOf = (value) => (Array.isArray(value) ? value : value ? [value] : []);
-function notAssessedCweLine(x) {
+export function notAssessedCweLine(x) {
   const ids = [...listOf(x.cwe), ...listOf(x.owasp)];
   if (!ids.length) return "";
   return `<div class="na-cwe" data-not-assessed-cwe="true">${NOT_ASSESSED_CWE_LABEL}: ${ids.map(esc).join(" · ")}</div>`;

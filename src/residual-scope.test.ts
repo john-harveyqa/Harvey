@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { validateFindings, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { validateFindings, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { checkMigrationDrift } from "./scan/supabase-drift.js";
 import { buildResidualScopeInventory, classifyPythonRole, classifySqlPlacement, residualScopeErrors } from "./residual-scope.js";
 import { buildHtml } from "../report-template/render.mjs";
 
@@ -65,7 +66,7 @@ describe("residual scope inventory (#2142)", () => {
       expect(() => buildResidualScopeInventory(fixture(), { revision: meta.commit, vitalsArtifact })).toThrow("population: invalid");
     } else {
       const inventory = buildResidualScopeInventory(fixture(), { revision: meta.commit, vitalsArtifact });
-      expect(inventory.rows.find((row) => row.domain === "vitals")).toMatchObject({ status: "owned-follow-up", owner: "GitLab #1347", population: { examined: 0, unresolved: 1 } });
+      expect(inventory.rows.find((row) => row.domain === "vitals")).toMatchObject({ status: "owned-follow-up", owner: "Engagement reviewer — fresh revision-bound Vitals export", population: { examined: 0, unresolved: 1 } });
     }
   });
   it("ships the CLI inventory into the same document the report renderer consumes", () => {
@@ -128,6 +129,18 @@ describe("residual scope evidence boundaries", () => {
     const doc: FindingsDocument = { meta, findings: prior, residualScope: inventory }; expect(validateFindings(doc).ok).toBe(true); expect(JSON.stringify(prior)).toBe(before);
     expect(buildHtml(doc)).toContain("23");
   });
+  // GitLab #1312: the drift identity row was "implemented" on every target, including the ATC and AoP
+  // fixtures whose engagements carry no SB-DRIFT-00 at all. It is implemented only on a supplied comparison.
+  it("claims deployed drift identity coverage only when the real producer's SB-DRIFT-00 records a comparison", () => {
+    const migrations = [{ file: "001.sql", sql: "create table public.t(id uuid); alter table public.t enable row level security;" }];
+    const compared = checkMigrationDrift([{ schema: "public", name: "t", rlsEnabled: true, extensionOwned: false }], [], migrations);
+    const notCompared = checkMigrationDrift([], [], []);
+    const row = (priorFindings: Finding[]) => buildResidualScopeInventory(fixture(), { revision: meta.commit, priorFindings }).rows.find(r => r.id === "database-drift-table-policy-rls")!;
+    expect(row(compared)).toMatchObject({ status: "implemented", population: { examined: 3, unresolved: 0 }, sourceFindingIds: ["SB-DRIFT-00"] });
+    for (const prior of [[], notCompared]) expect(row(prior)).toMatchObject({ status: "manual-review", owner: "Engagement reviewer — connected drift tier", population: { examined: 0, unresolved: 1 } });
+    const inventory = buildResidualScopeInventory(fixture(), { revision: meta.commit, priorFindings: compared });
+    expect(inventory.rows.filter(r => r.sourceFindingIds?.includes("SB-DRIFT-00")).map(r => r.id)).toEqual(["database-drift-table-policy-rls"]);
+  });
   it("keeps unrecognized cache and guarded-pair counts unresolved", () => {
     const inventory = buildResidualScopeInventory(fixture(), { revision: meta.commit, priorFindings: [{ id: "CACHE-SCOPE-00", evidence: "New unknown population encoding" }, { id: "M9-SCOPE", title: "Query pairs excluded by policy", evidence: "Unknown total" }] });
     for (const domain of ["cache", "m9"]) expect(inventory.rows.find(row => row.domain === domain)?.population.unresolved).toBe(1);
@@ -187,7 +200,7 @@ describe("residual scope evidence boundaries", () => {
   ])("does not certify an unbound or incomplete Vitals export %j", vitalsArtifact => {
     const root = fixture(); add(root, "src/a.ts", "export {}"); add(root, "src/b.ts", "export {}");
     const inventory = buildResidualScopeInventory(root, { revision: meta.commit, vitalsArtifact });
-    const row = inventory.rows.find(row => row.domain === "vitals")!; expect(row).toMatchObject({ status: "owned-follow-up", owner: "GitLab #1347", population: { unresolved: 1 } });
+    const row = inventory.rows.find(row => row.domain === "vitals")!; expect(row).toMatchObject({ status: "owned-follow-up", owner: "Engagement reviewer — fresh revision-bound Vitals export", population: { unresolved: 1 } });
     const html = buildHtml({ meta, findings: [], residualScope: inventory }); expect(html).toContain(row.coverage);
   });
   it("certifies a revision/count/path-bound Vitals population and rejects later truncation", () => {

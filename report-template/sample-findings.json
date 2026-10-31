@@ -8,6 +8,7 @@
     "confidential": false,
     "overallHealth": 5.4,
     "tenantIsolation": "GAP FOUND",
+    "authModel": "Supabase Auth (email magic link and Google OAuth); tenant membership resolved through RLS on auth.uid().",
     "headline": "One cross-tenant read was proven live and one N+1 will not survive traffic. The rest are hardening, test-quality, and maintainability wins — all with named fixes.",
     "scope": "RLS policies, service-role code paths, API routes, auth/permission layer, the booking and billing modules, and the test suite.",
     "methodology": "A live two-tenant stand-up (M2), Supabase RLS/advisor review (M1), vitals (hotspots), knip (dead code), jscpd (duplication), Stryker (mutation testing on money-critical code), and the M9 static Server Action/boundary detectors. Every finding passes a correctness check (repro/evidence) and an applicability check.",
@@ -16,6 +17,8 @@
   "findings": [
     {
       "id": "F-01",
+      "module": "M1",
+      "assessment": {"disposition": "confirmed", "evidenceKind": "runtime", "reviewStatus": "reviewed", "sourceScope": "current", "reason": "Reproduced on the live two-tenant stand-up: a tenant A session read tenant B's bookings.", "review": {"reviewer": "Harvey reviewer (sample data)", "evidence": ["M2 two-tenant matrix: GET /rest/v1/bookings as tenant A returned tenant B rows"]}},
       "title": "Cross-tenant read proven: user A can read user B's bookings",
       "category": "Security",
       "severity": "Critical",
@@ -32,6 +35,7 @@
     },
     {
       "id": "F-02",
+      "module": "M7",
       "title": "N+1 query on the dashboard loads one query per booking",
       "category": "Performance",
       "severity": "High",
@@ -48,6 +52,7 @@
     },
     {
       "id": "F-03",
+      "module": "M1",
       "title": "service_role key reachable from a client-imported module",
       "category": "Security",
       "severity": "Medium",
@@ -64,6 +69,7 @@
     },
     {
       "id": "F-04",
+      "module": "M8",
       "title": "The refund guard has a test that can't fail",
       "category": "Test quality",
       "severity": "Medium",
@@ -80,6 +86,7 @@
     },
     {
       "id": "F-05",
+      "module": "M10",
       "title": "PII sitting in three columns with no access policy",
       "category": "Data classification",
       "severity": "Medium",
@@ -96,6 +103,8 @@
     },
     {
       "id": "F-06",
+      "module": "M1",
+      "assessment": {"disposition": "confirmed", "evidenceKind": "source-review", "reviewStatus": "reviewed", "sourceScope": "current", "reason": "Source review confirmed the action mutates a booking without checking that it belongs to the caller.", "review": {"reviewer": "Harvey reviewer (sample data)", "evidence": ["Server Action source: no ownership check before the booking update"]}},
       "title": "A Server Action mutates without checking the caller",
       "category": "Security",
       "severity": "Low",
@@ -112,6 +121,7 @@
     },
     {
       "id": "F-07",
+      "module": "M4",
       "title": "Date-formatting logic copy-pasted across six components",
       "category": "Duplication",
       "severity": "Low",
@@ -128,6 +138,7 @@
     },
     {
       "id": "F-08",
+      "module": "M6",
       "title": "Hand-rolled session parsing where a library exists",
       "category": "Maintainability",
       "severity": "Low",
@@ -144,6 +155,7 @@
     },
     {
       "id": "F-09",
+      "module": "M3",
       "title": "app/api/webhook/route.ts is the #1 hotspot",
       "category": "Hotspots",
       "severity": "Info",
@@ -161,6 +173,7 @@
     },
     {
       "id": "F-10",
+      "module": "M5",
       "title": "No dead code worth pruning",
       "category": "Dead code",
       "severity": "Info",
@@ -204,6 +217,7 @@
         "action": "Add a test asserting a refund greater than the original charge is rejected."
       }
     ],
+    "lineCoverage": { "status": "ran" },
     "survivorTotal": 1,
     "survivors": [
       { "file": "lib/billing/refund.ts", "line": 42, "mutator": "ConditionalExpression", "hotspot": false }
