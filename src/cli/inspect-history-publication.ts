@@ -2,7 +2,7 @@ import "./sync-stdio.js";
 // GitLab #1378: refuse a history publication unless every reachable object, including decoded
 // gzip/ZIP payloads, was inspected and every scanner candidate is narrowly adjudicated.
 //
-//   pnpm exec tsx src/cli/inspect-history-publication.ts --repo <git dir> \
+//   tools/harvey-tsx src/cli/inspect-history-publication.ts --repo <git dir> \
 //     --ref refs/heads/main=<oid> [--ref ...] --gitleaks <path> --gitleaks-version <version> \
 //     [--adjudications <json>] [--out <report.json>]
 //

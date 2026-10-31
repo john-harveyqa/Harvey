@@ -2,7 +2,7 @@ import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
 import { executeCapacityScan } from "../capacity-runner.js";
 
-const USAGE = "usage: pnpm exec tsx src/cli/capacity-scan.ts --contract <capacity-contract.json>";
+const USAGE = "usage: tools/harvey-tsx src/cli/capacity-scan.ts --contract <capacity-contract.json>";
 const args = process.argv.slice(2);
 
 if (args.includes("--help")) {

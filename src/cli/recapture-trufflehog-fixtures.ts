@@ -9,7 +9,7 @@ import { checkTruffleHogContract } from "../scan/fixture-drift-contracts.js";
 const outAt = process.argv.indexOf("--out");
 const outDir = outAt >= 0 ? process.argv[outAt + 1] : undefined;
 if (!outDir) {
-  console.error("usage: pnpm exec tsx src/cli/recapture-trufflehog-fixtures.ts --out src/scan/__fixtures__");
+  console.error("usage: tools/harvey-tsx src/cli/recapture-trufflehog-fixtures.ts --out src/scan/__fixtures__");
   process.exit(2);
 }
 

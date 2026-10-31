@@ -66,8 +66,8 @@ const paid = has("--paid");
 
 const USAGE =
   "usage:\n" +
-  "  emit:   pnpm exec tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <checkout> --finding <id> --interactive [--out <dir>]\n" +
-  "  ingest: pnpm exec tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <checkout> --finding <id> --apply-diff <diff> [--apply-diff <next-attempt>]… [--base <branch>] [--live] [--out <dir>] [--findings-out <file> --paid] [--semgrep-registry-dir <snapshot> --semgrep-registry-identity <sha256>]";
+  "  emit:   tools/harvey-tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <checkout> --finding <id> --interactive [--out <dir>]\n" +
+  "  ingest: tools/harvey-tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <checkout> --finding <id> --apply-diff <diff> [--apply-diff <next-attempt>]… [--base <branch>] [--live] [--out <dir>] [--findings-out <file> --paid] [--semgrep-registry-dir <snapshot> --semgrep-registry-identity <sha256>]";
 
 if (!findingsPath || !manifestPath || !targetArg || !findingId || (!interactive && applyDiffPaths.length === 0)) {
   console.error(USAGE);

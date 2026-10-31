@@ -1,7 +1,7 @@
 // Scan CLI entry point.
-//   pnpm exec tsx src/cli/scan.ts --mechanical --dir <path> [--bundle <path>]
+//   tools/harvey-tsx src/cli/scan.ts --mechanical --dir <path> [--bundle <path>]
 //     [--tenant-key <column>] [--tenant-mode per-tenant|per-user] [--auth-guards a,b] [--out <file>]
-//   pnpm exec tsx src/cli/scan.ts --supabase <project-ref|local> [--functions <dir>] [--migrations <dir>] [--drift-schemas public,extensions]
+//   tools/harvey-tsx src/cli/scan.ts --supabase <project-ref|local> [--functions <dir>] [--migrations <dir>] [--drift-schemas public,extensions]
 //     [--gotrue-url <url> --gotrue-anon-key <key>] [--out <file>]
 //
 // --supabase against a hosted project needs SUPABASE_ACCESS_TOKEN (a Management API personal

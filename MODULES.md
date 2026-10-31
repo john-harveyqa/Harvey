@@ -56,7 +56,7 @@ SSRF-via-URL, state-machine boundary violations, error disclosure.
 | Tier | Command | What it proves |
 |---|---|---|
 | Mechanical (free) | `pnpm quick-scan --dir <t>` | pattern-level defects, scored against a calibration corpus |
-| Config (connected) | `pnpm exec tsx src/cli/scan.ts --supabase <ref\|local>` | live RLS/policy state |
+| Config (connected) | `tools/harvey-tsx src/cli/scan.ts --supabase <ref\|local>` | live RLS/policy state |
 | Semantic (paid-LLM) | invoke the `vuln-scan` skill with `briefs/scan-extras.txt`, then the `triage` skill with `briefs/fp-rules.txt` | reasoning a pattern match cannot reach |
 | Live policy review | `pnpm detect-deeper` | policy *quality*, not just presence |
 
@@ -82,7 +82,7 @@ that lands. **A proven finding is worth 10× a theoretical one.**
 **Method:** stand up the target locally with a **seeded two-tenant dataset**, then run probes as
 (a) anon key, (b) tenant-A user, (c) tenant-B user — and assert nobody crosses tenants.
 
-**Run:** `pnpm exec tsx src/cli/pentest.ts` against a local `supabase start` stack.
+**Run:** `tools/harvey-tsx src/cli/pentest.ts` against a local `supabase start` stack.
 
 **Probe families:**
 
@@ -113,7 +113,7 @@ authenticated cross-tenant BOLA probe using a two-tenant Team/membership seed wi
 **Finds:** the files that are **both** frequently changed **and** complex — where bugs and
 maintenance cost concentrate.
 
-**Run:** `pnpm exec tsx src/cli/hotspot-scan.ts <t>` (wraps the `vitals` plugin).
+**Run:** `tools/harvey-tsx src/cli/hotspot-scan.ts <t>` (wraps the `vitals` plugin).
 
 Delivers churn × complexity ranked by **ROI** (core > test, central > leaf), **co-change coupling**,
 **knowledge risk** (truck-factor-1 / sole-author files), **AI-provenance** tracking, and health
@@ -187,7 +187,7 @@ well-known library already does; over-abstraction; inconsistent patterns that ra
 
 **Two independent reviewers, mechanically compared.** Measured reviewer variance made single passes
 *datapoints, not verdicts*. Two reviewers read the identical packet in fresh independent contexts;
-`pnpm exec tsx src/cli/m6-agreement.ts <a.json> <b.json>` computes agreement — never eyeballed.
+`tools/harvey-tsx src/cli/m6-agreement.ts <a.json> <b.json>` computes agreement — never eyeballed.
 Unanimous flags go to human triage, unanimous spares are spared, **a split goes to a human
 adjudicator with both arguments and never straight into a report**, and a file reviewed by only one
 pass is surfaced loudly as uncompared rather than defaulted to spare.

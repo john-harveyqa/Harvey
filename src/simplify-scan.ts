@@ -118,7 +118,7 @@ ${scopeNote}
 You are ONE OF TWO independent reviewers (docs/design/m6-simplification-eval.md §3.5, #813) —
 M6's paid verdict is never asserted from a single pass. Do not consult, or attempt to infer,
 the other reviewer's output; your two writeups are compared mechanically afterwards
-(\`pnpm exec tsx src/cli/m6-agreement.ts <a.json> <b.json>\`), unanimous flags go to human
+(\`tools/harvey-tsx src/cli/m6-agreement.ts <a.json> <b.json>\`), unanimous flags go to human
 triage, and any split goes to a human adjudicator with both arguments — a split never goes
 straight into a report. Apply the rubric below to the source that follows.
 

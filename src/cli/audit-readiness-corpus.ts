@@ -6,7 +6,7 @@ import {
   parseAuditReadinessCorpusResultV1, retainCorpusBytesV1, validateAuditReadinessCorpusAttemptV1,
 } from "../audit-readiness-corpus.js";
 
-const USAGE = `usage: pnpm exec tsx src/cli/audit-readiness-corpus.ts <mode> [flags] --out NEW_FILE
+const USAGE = `usage: tools/harvey-tsx src/cli/audit-readiness-corpus.ts <mode> [flags] --out NEW_FILE
   prepare
   freeze --input FILE --input-sha256 SHA256
   collect --manifest FILE --manifest-sha256 SHA256 --capture FILE --capture-sha256 SHA256

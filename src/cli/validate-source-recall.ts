@@ -3,10 +3,10 @@
 // scores it against the REQUEST→SINK source-detector answer key (src/scan/source-recall.ts), producing
 // the free-tier source-detection recall number #868 needs.
 //
-//   pnpm exec tsx src/cli/validate-source-recall.ts            # scan targets/calibration, score source tier
-//   pnpm exec tsx src/cli/validate-source-recall.ts --dir <p>  # score another labeled corpus
-//   pnpm exec tsx src/cli/validate-source-recall.ts --json     # emit the JSON matrix and the same gate verdict
-//   pnpm exec tsx src/cli/validate-source-recall.ts --real     # #960: real-code tier (below)
+//   tools/harvey-tsx src/cli/validate-source-recall.ts            # scan targets/calibration, score source tier
+//   tools/harvey-tsx src/cli/validate-source-recall.ts --dir <p>  # score another labeled corpus
+//   tools/harvey-tsx src/cli/validate-source-recall.ts --json     # emit the JSON matrix and the same gate verdict
+//   tools/harvey-tsx src/cli/validate-source-recall.ts --real     # #960: real-code tier (below)
 //
 // This number is REPORTED DISTINCTLY (never blended) from the SecBench/SCA number (0 there by
 // construction) and the M1 MIXED-corpus number (validate-calibration, ~198/201). Exit 1 (gate FAIL)

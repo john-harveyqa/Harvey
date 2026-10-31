@@ -1,6 +1,6 @@
 // M6 two-reviewer agreement CLI (#813).
 //
-//   pnpm exec tsx src/cli/m6-agreement.ts <passA.verdict.json> <passB.verdict.json>
+//   tools/harvey-tsx src/cli/m6-agreement.ts <passA.verdict.json> <passB.verdict.json>
 //       [--target <audited-dir> --artifacts-dir <dir>]
 //
 // Each input is the machine-readable verdict block a reviewer emits at the end of a
@@ -28,7 +28,7 @@ const flag = (name: string): string | undefined => {
 };
 const [pathA, pathB] = args.filter((a) => !a.startsWith("--"));
 if (!pathA || !pathB) {
-  console.error("usage: pnpm exec tsx src/cli/m6-agreement.ts <passA.verdict.json> <passB.verdict.json> [--target <audited-dir> --artifacts-dir <dir>]");
+  console.error("usage: tools/harvey-tsx src/cli/m6-agreement.ts <passA.verdict.json> <passB.verdict.json> [--target <audited-dir> --artifacts-dir <dir>]");
   process.exit(2);
 }
 

@@ -9,7 +9,7 @@
 // "needs 'should this field be re-read server-side?' business context no AST pass has". RE-MEASURED
 // rather than reasoned about, and it is false:
 //   - trusting client-supplied security-relevant values → MECHANICAL, at review tier, on all three
-//     members. `pnpm exec tsx src/cli/validate-calibration.ts` (2026-08-01) prints PASS for
+//     members. `tools/harvey-tsx src/cli/validate-calibration.ts` (2026-08-01) prints PASS for
 //     P-CLIENT-TRUSTED-ROLE, P-CLIENT-TRUSTED-PRICE (the price/trial member, harvey-client-trusted-
 //     price, #1373), P-CLIENT-PAYMENT-AMOUNT and P-CLIENT-PRIV-HEADER, with N-SERVER-DERIVED-PRICE
 //     — the same fields re-read server-side — cleared. It is not corpus-only either: semgrep

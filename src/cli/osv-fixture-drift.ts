@@ -13,7 +13,7 @@
 // src/scan/osv-fixture-contract.test.ts. Intended to run on the dry-run-drift / conservation
 // cadence (CI wiring is issue-tracked separately — .github/workflows is operator-owned).
 //
-//   pnpm exec tsx src/cli/osv-fixture-drift.ts
+//   tools/harvey-tsx src/cli/osv-fixture-drift.ts
 
 import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";

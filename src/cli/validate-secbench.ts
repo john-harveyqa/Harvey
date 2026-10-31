@@ -1,7 +1,7 @@
 // SecBench.js external recall gate (#879). Scores Harvey's MECHANICAL tier against the SecBench.js
 // benchmark (~600 real npm CVEs, five server-side-JS classes) and reports a per-tier recall number.
 //
-//   pnpm exec tsx src/cli/validate-secbench.ts --dir <secbench-checkout> \
+//   tools/harvey-tsx src/cli/validate-secbench.ts --dir <secbench-checkout> \
 //       --osv-report <osv-scanner recursive JSON over the lockfile tree> [--semgrep-json <precomputed>]
 //
 // Why two inputs, not one live run (the honest harness shape): SecBench ships no lockfiles, so the

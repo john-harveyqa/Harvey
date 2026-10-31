@@ -1,7 +1,7 @@
 // Fix-verification gate CLI (#883) — the findings → tickets → re-audit loop, runnable per change
 // (locally or in the client's CI on a PR checkout) with zero operator time.
 //
-//   pnpm exec tsx src/cli/fix-verify.ts <findings.json> --target <client-checkout> \
+//   tools/harvey-tsx src/cli/fix-verify.ts <findings.json> --target <client-checkout> \
 //     [--prior <prior fix-verify.json>] [--out <file>] [--engagement <label>] \
 //     [--tracker github|gitlab|jira|linear|azure] [--paid] [--confirm] \
 //     [--semgrep-registry-dir <snapshot> --semgrep-registry-identity <sha256> --baseline <pre-fix-checkout>]

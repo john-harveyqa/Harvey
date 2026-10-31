@@ -42,7 +42,7 @@ export const b26ClientTrustedValueEntries: CorpusEntry[] = [
   // on main as 6788487 after this branch's base) removed the non-fatal review-tier carve-out —
   // `fatalRecallMisses` (src/scan/calibration.ts) no longer has a `mustCatch` condition, so any
   // review-tier positive miss is fatal on its own. RE-MEASURED 2026-07-31 against that state, both
-  // directions: arm reverted -> `pnpm exec tsx src/cli/validate-calibration.ts` exits 1, printing
+  // directions: arm reverted -> `tools/harvey-tsx src/cli/validate-calibration.ts` exits 1, printing
   // `GATE FAIL — review-tier positives not caught by any rule (#1628): P-CLIENT-TRUSTED-ROLE-AR,
   // P-CLIENT-TRUSTED-ROLE-AR-LET`; arm restored -> exit 0, `GATE PASS`. The `dry-run-drift` diff
   // still fires too (these two rows drop out of `dry-run/findings.json`), but `validate-calibration`

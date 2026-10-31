@@ -1,6 +1,6 @@
 // The conservation gate (#1064, invariants 4 and 5).
 //
-//   pnpm exec tsx src/cli/validate-conservation.ts [--target <dir>] [--json]
+//   tools/harvey-tsx src/cli/validate-conservation.ts [--target <dir>] [--json]
 //                                                  [--require <Mn>]... [--seed-loss <Mn>]...
 //
 // Runs the REAL ten-module orchestrator against a fixture with planted defects, assembles the REAL

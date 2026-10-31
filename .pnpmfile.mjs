@@ -29,12 +29,30 @@
 //   - Corepack starting a native pnpm (pnpm 12+, e.g. where no packageManager pins 11.x): Corepack's
 //     own spawn of the binary prints the environment before any pnpm code runs. This repo pins
 //     pnpm@11.1.3, which Corepack loads in-process.
-import { unsafeNodeDiagnostic } from "./src/launch-diagnostics.ts";
+//
+// pnpm's own nodeOptions setting (GitLab #1572). pnpm hands it to every child as that child's whole
+// NODE_OPTIONS (replacing any inherited one), so `pnpm_config_node_options='--report-uncaught-exception
+// --report-filename=stderr' pnpm exec node …` wrote the environment to stderr past the NODE_OPTIONS
+// check below. MEASURED with pnpm 11.1.3: pnpm reads it from pnpm_config_node_options (either case),
+// pnpm-workspace.yaml `nodeOptions`, the global config.yaml `nodeOptions` and
+// `--config.node-options=`; it does NOT read `node-options` from a project or user .npmrc, and reads
+// no global .npmrc at all (neither `$XDG_CONFIG_HOME/pnpm/rc` nor npm's).
+// updateConfig receives the merged setting from whichever source, right after this file loads and
+// before any spawn, and refuses with the same rules as NODE_OPTIONS (measured for exec and run).
+// Unlike NODE_OPTIONS, pnpm's own process never runs under this setting, so nothing acts first.
+import { unsafeNodeDiagnostic, unsafeNodeOption } from "./src/launch-diagnostics.ts";
 
-const unsafe = unsafeNodeDiagnostic(process.env);
-if (unsafe !== null) {
-  process.stderr.write(`pnpm (.pnpmfile.mjs): refusing to start: ${unsafe} can disclose inherited environment or child I/O before Harvey runs (GitLab #1359). Unset it and retry.\n`);
+function refuse(name) {
+  process.stderr.write(`pnpm (.pnpmfile.mjs): refusing to start: ${name} can disclose inherited environment or child I/O before Harvey runs (GitLab #1359). Unset it and retry.\n`);
   process.exit(78);
 }
 
-export const hooks = {};
+const unsafe = unsafeNodeDiagnostic(process.env);
+if (unsafe !== null) refuse(unsafe);
+
+export const hooks = {
+  updateConfig(config) {
+    if (unsafeNodeOption(config.nodeOptions) !== null) refuse("pnpm nodeOptions");
+    return config;
+  },
+};

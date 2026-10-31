@@ -1,6 +1,6 @@
 // Prints the heavy CLI test files assigned to one CI shard, one per line.
 //
-//   pnpm exec tsx src/cli/heavy-shard.ts --shard 2 --of 3
+//   tools/harvey-tsx src/cli/heavy-shard.ts --shard 2 --of 3
 //
 // This is the local/full-run sharder. Hosted PR selection uses src/heavy-test-plan.mjs. Locally,
 // the shard membership is derived from src/heavy-cli-tests.ts and an eighth heavy file cannot be
@@ -20,7 +20,7 @@ const num = (flag: string): number => {
   const i = argv.indexOf(flag);
   const raw = i === -1 ? undefined : argv[i + 1];
   if (raw === undefined) {
-    console.error("usage: pnpm exec tsx src/cli/heavy-shard.ts --shard <1-based> --of <count>");
+    console.error("usage: tools/harvey-tsx src/cli/heavy-shard.ts --shard <1-based> --of <count>");
     process.exit(2);
   }
   const v = Number(raw);

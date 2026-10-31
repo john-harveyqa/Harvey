@@ -81,7 +81,7 @@
       "id": "SHADOW-API-VERSION",
       "severity": "High",
       "location": "pages/api/v1/export.js",
-      "expectedModule": "SHADOW-API-VERSION (src/pentest/verify.ts) — M2 dynamic pen-test replay: GETs each discovered versioned route as anon and proves the bug only when the deprecated route answers 200 with rows the current route gates. Requires a running app plus a local `supabase start` stack seeded with two tenants (`pnpm exec tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
+      "expectedModule": "SHADOW-API-VERSION (src/pentest/verify.ts) — M2 dynamic pen-test replay: GETs each discovered versioned route as anon and proves the bug only when the deprecated route answers 200 with rows the current route gates. Requires a running app plus a local `supabase start` stack seeded with two tenants (`tools/harvey-tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
       "status": "caught",
       "tier": "high",
       "note": "M2 replay SHADOW-API-VERSION scored \"caught\" against http://127.0.0.1:3000 in the pen-test scorecard generated 2026-07-31T17:45:10.781Z: Deprecated route /api/v1/export answered anon with 2 row(s); an old API version is left live with weaker auth than the current route."
@@ -90,7 +90,7 @@
       "id": "NO-RATE-LIMIT",
       "severity": "High",
       "location": "pages/api/coupon/redeem.js",
-      "expectedModule": "NO-RATE-LIMIT (src/pentest/verify.ts) — M2 dynamic pen-test replay: POSTs the same coupon 5× and proves the bug only when all 5 are accepted (side-effecting, so it additionally needs allowDestructive). Requires a running app plus a local `supabase start` stack seeded with two tenants (`pnpm exec tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
+      "expectedModule": "NO-RATE-LIMIT (src/pentest/verify.ts) — M2 dynamic pen-test replay: POSTs the same coupon 5× and proves the bug only when all 5 are accepted (side-effecting, so it additionally needs allowDestructive). Requires a running app plus a local `supabase start` stack seeded with two tenants (`tools/harvey-tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
       "status": "caught",
       "tier": "high",
       "note": "M2 replay NO-RATE-LIMIT scored \"caught\" against http://127.0.0.1:3000 in the pen-test scorecard generated 2026-07-31T17:45:10.781Z: /api/coupon/redeem accepted 5/5 repeated calls with no anti-automation/rate limit."
@@ -99,7 +99,7 @@
       "id": "CACHE-CROSS-USER",
       "severity": "High",
       "location": "pages/api/me/summary.js",
-      "expectedModule": "CACHE-CROSS-USER (src/pentest/verify.ts) — M2 dynamic pen-test replay: reads the route as Tenant A and again as anon, proving the bug only when the two bodies differ (the response is per-identity) AND it carries a shared-cache directive with no Vary on the credential — or, where a cache really is in front, when anon is served A's tenant_id outright (GitLab #992). Requires a running app plus a local `supabase start` stack seeded with two tenants (`pnpm exec tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
+      "expectedModule": "CACHE-CROSS-USER (src/pentest/verify.ts) — M2 dynamic pen-test replay: reads the route as Tenant A and again as anon, proving the bug only when the two bodies differ (the response is per-identity) AND it carries a shared-cache directive with no Vary on the credential — or, where a cache really is in front, when anon is served A's tenant_id outright (GitLab #992). Requires a running app plus a local `supabase start` stack seeded with two tenants (`tools/harvey-tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
       "status": "caught",
       "tier": "high",
       "note": "M2 replay CACHE-CROSS-USER scored \"caught\" against http://127.0.0.1:3000 in the pen-test scorecard generated 2026-07-31T17:45:10.781Z: /api/me/summary returns a per-identity body under a shared-cache directive (Cache-Control: public, s-maxage=60) with no Vary on the credential (Vary: Accept-Encoding): the authenticated and anon bodies differ, so the response is per-identity; no shared cache sits in front of this origin in the harness, so the leak is proven from the origin's own directives rather than from a captured hit. Any CDN/proxy in front of this origin will store Tenant A's personalized response under the path and replay it to every later visitor."
@@ -108,7 +108,7 @@
       "id": "ANON-PRIVILEGED-RPC",
       "severity": "Critical",
       "location": "supabase/migrations/20260710000002_dynamic_probes.sql",
-      "expectedModule": "ANON-PRIVILEGED-RPC (src/pentest/verify.ts) — M2 dynamic pen-test replay: POSTs each DB-derived privileged RPC with only the anon key and proves the bug only when the body EXECUTED — a 2xx, or an engine-raised SQLSTATE (class 22/23) from a statement the body issued. A plpgsql P0001 the function RAISED itself is a self-guarding function refusing the caller, so it is reported and never asserted (side-effecting, so it additionally needs allowDestructive). Requires a running app plus a local `supabase start` stack seeded with two tenants (`pnpm exec tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
+      "expectedModule": "ANON-PRIVILEGED-RPC (src/pentest/verify.ts) — M2 dynamic pen-test replay: POSTs each DB-derived privileged RPC with only the anon key and proves the bug only when the body EXECUTED — a 2xx, or an engine-raised SQLSTATE (class 22/23) from a statement the body issued. A plpgsql P0001 the function RAISED itself is a self-guarding function refusing the caller, so it is reported and never asserted (side-effecting, so it additionally needs allowDestructive). Requires a running app plus a local `supabase start` stack seeded with two tenants (`tools/harvey-tsx src/cli/pentest.ts`); this dry run is static and executed no M2 phase.",
       "status": "caught",
       "tier": "high",
       "note": "M2 replay ANON-PRIVILEGED-RPC scored \"caught\" against http://127.0.0.1:3000 in the pen-test scorecard generated 2026-07-31T17:45:10.781Z: Privileged RPC issue_refund executed with only the anon key (status 400, and the error it returned is the Postgres SQLSTATE 23502 raised by the DATABASE ENGINE from inside the function (\"null value in column \"tenant_id\" of relation \"audit_logs\" violates not-null constraint\") — the body executed as anon and a data constraint, not the function, stopped it); EXECUTE is granted to anon with no auth.uid() check."

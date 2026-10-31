@@ -5,7 +5,7 @@
 // were used only as a reference for real advisor/extension response shapes while building
 // src/scan/supabase-advisors.ts and src/scan/supabase-config.ts).
 //
-// CLI: `pnpm exec tsx src/cli/scan.ts --supabase <project-ref|local> [--migrations <dir>]`
+// CLI: `tools/harvey-tsx src/cli/scan.ts --supabase <project-ref|local> [--migrations <dir>]`
 //
 // #1280 — with --migrations, the pass also diffs the deployed public schema against the end state of
 // the committed migration history (src/scan/supabase-drift.ts): tables on each side, RLS enablement,
@@ -423,12 +423,12 @@ function localScopeFinding(restProbe?: { schemas: string[] } | { unavailable: st
           "means those questions were never asked — not that the answers are safe. Counted and named here so the " +
           "gap cannot be read as a clean result.",
       fix: probed
-        ? "Re-run the Supabase pass in hosted mode against the deployed project (`pnpm exec tsx src/cli/scan.ts " +
+        ? "Re-run the Supabase pass in hosted mode against the deployed project (`tools/harvey-tsx src/cli/scan.ts " +
           "--supabase <project-ref>`, with a read-only Management API token), or read the auth config directly " +
           "(`GET /v1/projects/<ref>/config/auth`), to cover GoTrue auth config."
         : "Supply a reachable REST URL to the local scan (`--rest-url`, defaulting to the local stack's) to cover " +
           "PostgREST-exposed schemas and GraphQL introspection with no credential, or re-run in hosted mode to " +
-          "cover all three (`pnpm exec tsx src/cli/scan.ts --supabase <project-ref>`).",
+          "cover all three (`tools/harvey-tsx src/cli/scan.ts --supabase <project-ref>`).",
       value: 1,
       ease: 4,
       safety: 5,

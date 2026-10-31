@@ -15,7 +15,7 @@ type Mode = "ownership" | "classify";
 const rawArgs = process.argv.slice(2);
 const requestedMode = rawArgs[0];
 if (requestedMode !== "ownership" && requestedMode !== "classify") {
-  console.error("usage: pnpm exec tsx src/cli/corpus-drift-relevance.ts <ownership|classify> ...");
+  console.error("usage: tools/harvey-tsx src/cli/corpus-drift-relevance.ts <ownership|classify> ...");
   process.exit(2);
 }
 const mode: Mode = requestedMode;

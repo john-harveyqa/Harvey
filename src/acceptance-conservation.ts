@@ -369,7 +369,7 @@ const BULLET_VERDICT = /\[[xX]\]|✅|❌|\*\*\s*(?:done|met|not met|shipped|held
 const SUPERSEDING_CONVENTION =
   "The convention (#1603): a revision belongs in the issue BODY, which is the graded surface — edit it there. "
   + "If you cannot, disposition against the revised list and say in the PR body which list you graded. "
-  + "Falsifier for the convention: `pnpm exec tsx src/cli/superseded-acceptance-census.ts` — any NEW flagged comment on an issue closed after 2026-07-31 is the convention not being followed.";
+  + "Falsifier for the convention: `tools/harvey-tsx src/cli/superseded-acceptance-census.ts` — any NEW flagged comment on an issue closed after 2026-07-31 is the convention not being followed.";
 
 interface SupersedingComment {
   url: string;

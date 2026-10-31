@@ -100,7 +100,7 @@ rejected. Aim the change at the evidence above.
 ## When done
 Save the diff to a file and hand it back to the pipeline:
 
-    pnpm exec tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <client-checkout> --finding ${finding.id} --apply-diff <your-diff-file>
+    tools/harvey-tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <client-checkout> --finding ${finding.id} --apply-diff <your-diff-file>
 `;
 }
 

@@ -1,4 +1,4 @@
-// pnpm exec tsx src/cli/validate-render-fidelity.ts <findings.json> [--seed-loss]
+// tools/harvey-tsx src/cli/validate-render-fidelity.ts <findings.json> [--seed-loss]
 //
 // #1435 — run the render-seam check against a REAL engagement deliverable, not only the fixture the
 // test suite carries. `src/render-fidelity.test.ts` is the standing gate (it rides inside
@@ -38,7 +38,7 @@ assertKnownFlags(FLAGS);
 
 const path = process.argv.slice(2).find((a) => !a.startsWith("--"));
 if (!path) {
-  console.error("usage: pnpm exec tsx src/cli/validate-render-fidelity.ts <findings.json> [--seed-loss]");
+  console.error("usage: tools/harvey-tsx src/cli/validate-render-fidelity.ts <findings.json> [--seed-loss]");
   process.exit(1);
 }
 

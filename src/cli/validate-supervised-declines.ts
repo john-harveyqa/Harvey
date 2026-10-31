@@ -1,4 +1,4 @@
-// pnpm exec tsx src/cli/validate-supervised-declines.ts [--since-days N] [--pr N ...] [--all-history] [--selftest]
+// tools/harvey-tsx src/cli/validate-supervised-declines.ts [--since-days N] [--pr N ...] [--all-history] [--selftest]
 //
 // #1545. Reads MERGED PR BODIES for the repo's densest false-decline family — "X is a supervised
 // path", written in the same grammar as "X is impossible" — and reports every instance carrying no

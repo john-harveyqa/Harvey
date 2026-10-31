@@ -3,7 +3,7 @@
 // a mechanism over a comment: re-run this against the current pins any time the number is
 // suspected to have drifted, rather than trusting the last hand-typed figure.
 //
-//   pnpm exec tsx src/cli/measure-m5-caller-await.ts <target-dir> [<target-dir> ...]
+//   tools/harvey-tsx src/cli/measure-m5-caller-await.ts <target-dir> [<target-dir> ...]
 //
 // Prints, per target and summed, how many single-use-helper candidates fire vs. are spared by
 // each seam-outcome class, and — of the "spared-caller-awaits" class — how many have a caller
@@ -19,7 +19,7 @@ import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 
 const targets = process.argv.slice(2);
 if (targets.length === 0) {
-  console.error("usage: pnpm exec tsx src/cli/measure-m5-caller-await.ts <target-dir> [<target-dir> ...]");
+  console.error("usage: tools/harvey-tsx src/cli/measure-m5-caller-await.ts <target-dir> [<target-dir> ...]");
   process.exit(2);
 }
 

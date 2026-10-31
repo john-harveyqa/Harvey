@@ -7,7 +7,7 @@
 // skip, and exits 0 the moment one exists. Exit 1 means the remaining narrowing costs nothing on
 // this population.
 //
-//   gh pr list --repo jharvieux/Harvey --state merged --limit 200 --json number,body > /tmp/harvey-pnpm-evidence.json 2>/dev/null || exit 127; pnpm exec tsx src/cli/measure-pnpm-evidence.ts < /tmp/harvey-pnpm-evidence.json
+//   gh pr list --repo jharvieux/Harvey --state merged --limit 200 --json number,body > /tmp/harvey-pnpm-evidence.json 2>/dev/null || exit 127; tools/harvey-tsx src/cli/measure-pnpm-evidence.ts < /tmp/harvey-pnpm-evidence.json
 //
 // Reads PR data from stdin so this tool stays pure/offline-testable; the falsifier in the registry
 // block supplies the live `gh pr list` population.

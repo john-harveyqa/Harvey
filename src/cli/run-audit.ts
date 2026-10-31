@@ -354,7 +354,10 @@ let retainedInvocation = 0;
 const capturedPath = (path: string): string => capturedPaths.get(resolve(path)) ?? path;
 const outputFlags = ["--out", "--findings-out", "--sarif-out", "--sbom-out", "--data-map-out"];
 
-/** @preservesCommandEntrypoint a verbatim copy, or rewriteCapturedOutputPaths (tested there). */
+/**
+ * A verbatim copy, or rewriteCapturedOutputPaths.
+ * @preservesCommandEntrypoint tested-by src/cli/run-audit-provenance.test.ts#changes only output-flag value operands for every seeded argv, with and without a retain directory
+ */
 function invocationOutputPaths(argv: readonly string[], cwd = process.cwd()): string[] {
   if (!retainDir) return [...argv];
   return rewriteCapturedOutputPaths(argv, cwd, {

@@ -1,4 +1,4 @@
-// pnpm exec tsx src/cli/validate-disclosure-venue.ts [--list] [--seed-violation]
+// tools/harvey-tsx src/cli/validate-disclosure-venue.ts [--list] [--seed-violation]
 //
 // Gate 4 of the #1320 prevention program (#1317). A semgrep rule whose comments declare a bound
 // must state that bound in its own `message` — the only text in a rule that reaches the client's

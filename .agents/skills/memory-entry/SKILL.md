@@ -59,7 +59,7 @@ reformat, reorder, or delete any prior `MEMORY.md` bytes, and do not update
 Then run:
 
 ```bash
-pnpm exec tsx src/cli/validate-memory.ts
+tools/harvey-tsx src/cli/validate-memory.ts
 ```
 
 If the validator reports a target-base collision, rebase first and consistently

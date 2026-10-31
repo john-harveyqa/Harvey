@@ -1,7 +1,7 @@
 // Marketing-site smoke check (#1308/#721).
 //
-//   pnpm exec tsx src/cli/site-smoke.ts                      # https://harvey-qa.com
-//   pnpm exec tsx src/cli/site-smoke.ts --base http://localhost:3000
+//   tools/harvey-tsx src/cli/site-smoke.ts                      # https://harvey-qa.com
+//   tools/harvey-tsx src/cli/site-smoke.ts --base http://localhost:3000
 //
 // Answers one question about a DEPLOYMENT, not about the repo: can a prospect reach the site and
 // hand us a lead right now? On 2026-07-28 the answer had been "no" for six days and nothing said

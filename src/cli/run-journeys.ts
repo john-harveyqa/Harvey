@@ -1,7 +1,7 @@
 import "./sync-stdio.js";
 // M8 Journey Coverage — run discovered E2E suites under explicit authorization (GitLab #1159).
 //
-//   pnpm exec tsx src/cli/run-journeys.ts --target <dir> --out <dir> [--authorization <file>]
+//   tools/harvey-tsx src/cli/run-journeys.ts --target <dir> --out <dir> [--authorization <file>]
 //       [--inventory <journeys.json>] [--repeat-each <N>] [--shuffle-seed <N>] [--timeout-ms <N>]
 //
 // Without --authorization the run is plan-only: the artifact closes over every suite/project/test

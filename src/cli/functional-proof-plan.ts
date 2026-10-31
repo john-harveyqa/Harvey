@@ -1,6 +1,6 @@
 // Functional Proof plan gate (#1169, child of #1110/#1844).
 //
-//   pnpm exec tsx src/cli/functional-proof-plan.ts --plan <journey.json> [--env <name>] [--mutate]
+//   tools/harvey-tsx src/cli/functional-proof-plan.ts --plan <journey.json> [--env <name>] [--mutate]
 //                                                   [--json]
 //
 // The production seam for the FunctionalJourneyV1 contract. It validates a client-approved journey

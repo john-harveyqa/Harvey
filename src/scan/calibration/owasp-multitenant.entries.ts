@@ -38,7 +38,7 @@
 // census at the bottom of this header, NOT silently dropped.
 //
 // HOW THE BUCKETS WERE ASSIGNED — MEASURED, NOT INSPECTED (2026-07-26,
-// `pnpm exec tsx src/cli/quick-scan.ts --dir targets/calibration --findings-out …`, 467 findings):
+// `tools/harvey-tsx src/cli/quick-scan.ts --dir targets/calibration --findings-out …`, 467 findings):
 // every fixture below was planted first and the scanner run second, so the tiers here record what
 // Harvey actually did, not what it ought to do.
 //

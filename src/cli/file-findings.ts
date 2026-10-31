@@ -1,7 +1,7 @@
 // Findings -> tickets CLI (#736). Reads an engagement's findings.json, maps each finding to a
 // tracker item, and either previews the plan (default) or files it to the chosen tracker.
 //
-//   pnpm exec tsx src/cli/file-findings.ts <findings.json> --tracker github|gitlab|jira|azure \
+//   tools/harvey-tsx src/cli/file-findings.ts <findings.json> --tracker github|gitlab|jira|azure \
 //     [--grouping flat|grouped] [--engagement <label>] [--connected] [--confirm]
 //
 // GUARDRAIL: dry-run is the default. Nothing is written without --confirm AND the tracker's token

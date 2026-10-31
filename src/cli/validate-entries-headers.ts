@@ -1,4 +1,4 @@
-// pnpm exec tsx src/cli/validate-entries-headers.ts [--list] [--residual-count] [--seed-drift]
+// tools/harvey-tsx src/cli/validate-entries-headers.ts [--list] [--residual-count] [--seed-drift]
 //
 // #1827. A `*.entries.ts` header that states a tier or a count must be derivable from the rows in
 // its own file. Three headers outlived their rows in two days and every one was found by a human

@@ -2,7 +2,7 @@
 // genuinely executable in a sandbox with no Docker/live DB against a target directory, timing
 // each phase and publishing raw findings, PII data, scorecard, report, and linkage receipt together.
 //
-//   pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run
+//   tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out dry-run
 //
 // Wires: the mechanical scan (M1 secrets/deps/semgrep/supply-chain/leftover-auth,
 // src/scan/mechanical.ts), the M1 detect-deeper grant/definer classifiers fed from parsed

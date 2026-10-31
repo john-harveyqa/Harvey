@@ -98,3 +98,52 @@ describe("run-audit command launch provenance", () => {
     }
   });
 });
+
+// GitLab #1472: invocationOutputPaths carries @preservesCommandEntrypoint, so the effectiveness route
+// graph credits every ctx.exec route through it. This evaluates the shipping declaration unchanged,
+// with and without a retain directory, and fails if any operand other than an output-flag value moves.
+function shippingInvocationOutputPaths(retainDir: string | undefined, captureDir: string): (argv: readonly string[], cwd?: string) => string[] {
+  const source = readFileSync(new URL("./run-audit.ts", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("run-audit.ts", source, ts.ScriptTarget.Latest, true);
+  const helpers = ["capturedPaths", "retainedInvocation", "outputFlags"].map((name) => ast.statements.find((node) => ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) => declaration.name.getText(ast) === name))?.getText(ast));
+  helpers.push(ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "invocationOutputPaths")?.getText(ast));
+  expect(helpers).not.toContain(undefined);
+  const code = ts.transpileModule(`${helpers.join("\n")}\nreturn invocationOutputPaths;`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  return new Function("rewriteCapturedOutputPaths", "resolve", "retainDir", "captureDir", code)(rewriteCapturedOutputPaths, resolve, retainDir, captureDir) as (argv: readonly string[], cwd?: string) => string[];
+}
+
+describe("invocationOutputPaths (GitLab #1472 entrypoint contract)", () => {
+  it("changes only output-flag value operands for every seeded argv, with and without a retain directory", () => {
+    const captureDir = "/capture";
+    const outputFlags = ["--out", "--findings-out", "--sarif-out", "--sbom-out", "--data-map-out"];
+    const pool = ["src/cli/quick-scan.ts", "--out", "--out=/capture/a.json", "--sarif-out", "--data-map-out=/capture/d.json", "/capture/f.json", "/elsewhere/x.json", "--json", "relative.json", "--", "-e", ""];
+    for (const retainDir of [undefined, "/retained"]) {
+      const invocationOutputPaths = shippingInvocationOutputPaths(retainDir, captureDir);
+      let state = 7;
+      let moved = 0;
+      const drawn = new Set<string>();
+      for (let seed = 1; seed <= 400; seed += 1) {
+        const argv = Array.from({ length: 1 + (seed % 7) }, () => {
+          state = (state * 1103515245 + 12345) % 2 ** 31;
+          // The high bits: an LCG's low bits cycle with a short period and would skip pool entries.
+          return pool[Math.floor(state / 2 ** 16) % pool.length]!;
+        });
+        argv.forEach((token) => drawn.add(token));
+        const actual = invocationOutputPaths(Object.freeze([...argv]), "/work");
+        expect(actual, `seed ${seed}`).toHaveLength(argv.length);
+        for (let index = 0; index < argv.length; index += 1) {
+          if (actual[index] === argv[index]) continue;
+          moved += 1;
+          const inlineFlag = outputFlags.some((flag) => argv[index]!.startsWith(`${flag}=`));
+          const followsExactFlag = index > 0 && outputFlags.includes(argv[index - 1]!);
+          expect(retainDir, `seed ${seed}: operand ${index} moved without a retain directory`).toBeDefined();
+          expect(inlineFlag || followsExactFlag, `seed ${seed}: operand ${index} ${JSON.stringify(argv[index])} moved`).toBe(true);
+        }
+      }
+      // Every operand shape was drawn, and the retained branch actually rewrote something, or the
+      // property above proves nothing.
+      expect([...drawn].sort()).toEqual([...pool].sort());
+      if (retainDir) expect(moved).toBeGreaterThan(0);
+    }
+  });
+});

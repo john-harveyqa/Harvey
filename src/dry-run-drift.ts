@@ -248,7 +248,7 @@ interface FamilyComparison {
  */
 export function dryRunDriftRemediation(): string {
   const members = DETERMINISTIC_DRY_RUN_FILES.map((member) => `dry-run/${member}`).join(", ");
-  return `Regenerate with \`pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run\` and commit the complete current artifact family (${members}); timing.json remains untracked.`;
+  return `Regenerate with \`tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out dry-run\` and commit the complete current artifact family (${members}); timing.json remains untracked.`;
 }
 
 /** Validate both families through the owning contract, then compare every owned deterministic member. */

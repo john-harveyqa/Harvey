@@ -4,8 +4,8 @@
 // against the LIVE detectors and reports per-module corpus precision/recall. Pure TS — needs none
 // of the mechanical binaries, so it runs anywhere:
 //
-//   pnpm exec tsx src/cli/validate-precision.ts          # human-readable matrix
-//   pnpm exec tsx src/cli/validate-precision.ts --json   # raw matrix as JSON
+//   tools/harvey-tsx src/cli/validate-precision.ts          # human-readable matrix
+//   tools/harvey-tsx src/cli/validate-precision.ts --json   # raw matrix as JSON
 //
 // Exit code: 1 if any planted positive is missed or any benign negative fires.
 

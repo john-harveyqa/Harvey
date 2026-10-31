@@ -2,7 +2,7 @@
 // written? `validate-acceptance` grades the body and nothing else, so every one of these is an issue
 // the gate can grade 3/3 against a bar that no longer applies (#1595, gate run 30598147578).
 //
-//   pnpm exec tsx src/cli/superseded-acceptance-census.ts [--state closed|open|all] [--json]
+//   tools/harvey-tsx src/cli/superseded-acceptance-census.ts [--state closed|open|all] [--json]
 //
 // This is the FALSIFIER for the convention the gate now prints (SUPERSEDING_CONVENTION): a new
 // flagged comment on an issue closed after 2026-07-31 means the revision was not written back into
