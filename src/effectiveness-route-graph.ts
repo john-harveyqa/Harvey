@@ -7,6 +7,7 @@ import type {
   EffectivenessRouteReceipt,
   ProducerImplementation,
 } from "./effectiveness-schema.js";
+import { statSafe } from "./fs-walk.js";
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"] as const;
 const byText = (a: string, b: string): number => a.localeCompare(b);
@@ -834,12 +835,41 @@ function callableReturnsFinding(checker: ts.TypeChecker, node: ts.Expression): b
     .some((signature) => typeContainsFinding(checker, checker.getReturnTypeOfSignature(signature)));
 }
 
+// #1564: every program re-read and re-parsed the TypeScript lib files and every @types/node declaration,
+// which is most of what a small program costs (MEASURED 2026-10-31: ~330 ms per program over a two-file
+// fixture, against ~50 ms to run the fixture). Declaration files under `node_modules` and the compiler's
+// own lib directory are parsed once per process and reused while their size and mtime hold. A target's
+// own sources are never cached, so the graph still reflects the tree as it is on every call.
+// Known limits: the size+mtime stamp serves a stale parse when a file is rewritten with the same size and an
+// mtime that was preserved (`cp -p`, `tar`, `rsync -t`), and the cache has no eviction, so it grows with every
+// distinct declaration file a long-lived process reads.
+const declarationCache = new Map<string, { stamp: string; file: ts.SourceFile }>();
+const libDirectory = dirname(ts.getDefaultLibFilePath({}));
+
+function isSharedDeclaration(fileName: string): boolean {
+  return fileName.endsWith(".d.ts") && (fileName.includes(`${sep}node_modules${sep}`) || fileName.includes("/node_modules/") || fileName.startsWith(libDirectory));
+}
+
+function compilerHost(options: ts.CompilerOptions): ts.CompilerHost {
+  const host = ts.createCompilerHost(options, true);
+  const read = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
+    if (!isSharedDeclaration(fileName)) return read(fileName, languageVersionOrOptions, onError, shouldCreate);
+    const stat = statSafe(fileName);
+    if (stat === undefined) return read(fileName, languageVersionOrOptions, onError, shouldCreate);
+    const stamp = `${stat.size}:${stat.mtimeMs}:${JSON.stringify(languageVersionOrOptions)}`;
+    const cached = declarationCache.get(fileName);
+    if (cached?.stamp === stamp) return cached.file;
+    const file = read(fileName, languageVersionOrOptions, onError, shouldCreate);
+    if (file) declarationCache.set(fileName, { stamp, file });
+    return file;
+  };
+  return host;
+}
+
 function programForSources(sources: readonly string[], oldProgram?: ts.Program): ts.Program {
-  return ts.createProgram({
-    rootNames: [...sources],
-    options: { allowJs: true, checkJs: false, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, target: ts.ScriptTarget.ES2023, skipLibCheck: true },
-    oldProgram,
-  });
+  const options: ts.CompilerOptions = { allowJs: true, checkJs: false, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, target: ts.ScriptTarget.ES2023, skipLibCheck: true };
+  return ts.createProgram({ rootNames: [...sources], options, host: compilerHost(options), oldProgram });
 }
 
 function isDeclarationReference(node: ts.Identifier): boolean {

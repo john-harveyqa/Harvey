@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -231,6 +231,22 @@ describe("schema-v3 route graph", () => {
     expect(graph.unresolvedFindingDispatches).toContain(
       "src/root.ts#produce: finding-bearing call target src/producer.ts#produce is unregistered",
     );
+  });
+
+  // #1564: declaration files under node_modules are parsed once per process. The graph must still follow
+  // a declaration that changes between calls, or a cached parse would answer for a tree that is gone.
+  it("follows a node_modules declaration that changes between calls despite the shared declaration parse", () => {
+    // The declaration re-exports the repo's producer, so the call target maps back into the source set
+    // whatever the platform; a root behind a symlinked tmpdir (macOS /var) would not map, hence realpath.
+    const root = realpathSync(fixture('import { make } from "dep"; export const x = make();\n'));
+    writeFileSync(join(root, "src", "producer.ts"), "export interface Finding { id: string; taxonomy: string; severity: string; location: string }\nexport function produce(): Finding[] { return []; }\n");
+    mkdirSync(join(root, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(root, "node_modules", "dep", "package.json"), JSON.stringify({ name: "dep", version: "1.0.0", types: "index.d.ts", main: "index.js" }));
+    const declaration = join(root, "node_modules", "dep", "index.d.ts");
+    writeFileSync(declaration, 'export { produce as make } from "../../src/producer.js";\n');
+    expect(discoverEffectivenessRouteGraph(root, [], ["src/root.ts"]).unresolvedFindingDispatches).toEqual(["src/root.ts#produce: finding-bearing call target src/producer.ts#produce is unregistered"]);
+    writeFileSync(declaration, "export declare function make(): number;\n");
+    expect(discoverEffectivenessRouteGraph(root, [], ["src/root.ts"]).unresolvedFindingDispatches).toEqual([]);
   });
 
   it("batches separate root and venue reachability without retaining stale source", () => {

@@ -14,6 +14,13 @@ let delivery: { code: number | null; stdout: string; stderr: string };
 const children: Promise<GuardCommandResult>[] = [];
 const teardown = new AbortController();
 const meta: ReportMeta = { client: "CLI replay", subtitle: "evidence", date: "2026-09-24", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 5, tenantIsolation: "Unverified", authModel: "fixture", headline: "Scoped receipts", scope: "ten modules", methodology: "replay", outOfScope: "missing surfaces" };
+// #1408: a fixed 20 s wall deadline on each run-audit child measured the host, not the CLI. MEASURED
+// 2026-10-31 (load ~3): one child is ~4 s of mostly module-loading CPU, and on the CI VM at 2.4x cores
+// the same child reached the deadline with `firstByteAt: null` (~/.cache/claude-raw-logs/Harvey/
+// 2026-10-21-main-light-verify-17336618977.log). The bound is the child group's own CPU: 60 s of CPU is
+// ~15x one run's use, and 15 s without a CPU tick is a child blocked on something that never answers.
+// A starved child keeps ticking, so it is not cut off for the host's load.
+const CHILD_CPU_BOUND = { budgetMs: 60_000, stallMs: 15_000 };
 const tripwirePreload = `
 const cp = require('node:child_process');
 const trip = (kind) => () => { throw new Error('REPLAY TRIPWIRE: ' + kind); };
@@ -25,12 +32,13 @@ globalThis.fetch = trip('model/network fetch');
 require('node:module').syncBuiltinESMExports();
 if (process.env.REPLAY_TRIP_CHILD) cp.spawnSync('mutation-scan', []);
 if (process.env.REPLAY_TRIP_NETWORK) globalThis.fetch('https://example.invalid/model');
+if (process.env.REPLAY_HANG) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 `;
 
-async function run(extra: string[], env: Record<string, string> = {}, assemble = true, assemblyBundle = bundle): Promise<{ code: number | null; stdout: string; stderr: string }> {
+async function run(extra: string[], env: Record<string, string> = {}, assemble = true, assemblyBundle = bundle, bound = CHILD_CPU_BOUND): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const child = runGuardCommand({
     command: ["/usr/bin/env", ...Object.entries(env).map(([key, value]) => `${key}=${value}`), process.execPath, "--require", preload, "--import", "tsx", "src/cli/run-audit.ts", target, ...(assemble ? ["--assemble", assemblyBundle] : []), ...extra],
-    cwd: repo, bundleDir: root, outputPrefix: `child-${children.length}`, timeoutMs: 20_000,
+    cwd: repo, bundleDir: root, outputPrefix: `child-${children.length}`, cpuBound: bound,
     killGraceMs: 1_000, signal: teardown.signal,
   });
   children.push(child);
@@ -140,7 +148,7 @@ function createScopeMatrixFixture() {
     const child = runGuardCommand({
       command: ["/usr/bin/env", process.execPath, "--require", casePreload, "--import", "tsx", "src/cli/run-audit.ts", caseTarget, "--assemble", retained,
         "--findings-out", path, "--html-out", html, "--sarif-out", sarif, ...(prior ? ["--baseline", prior] : [])],
-      cwd: repo, bundleDir: caseRoot, outputPrefix: `child-${caseChildren.length}`, timeoutMs: 20_000,
+      cwd: repo, bundleDir: caseRoot, outputPrefix: `child-${caseChildren.length}`, cpuBound: CHILD_CPU_BOUND,
       killGraceMs: 1_000, signal: caseTeardown.signal,
     });
     caseChildren.push(child);
@@ -173,82 +181,81 @@ function createScopeMatrixFixture() {
 }
 
 describe("run-audit assembly capability boundary", () => {
+  // #1408: each capture is a ~4 s run-audit child, and vitest's per-test budget is wall time, so a test
+  // that chained three of them sat at 14 s idle and past 30 s at 2.4x load. The tests that each
+  // re-captured the same "same" prior now share one (and the two that build the same two-version prior
+  // share that), and the captures a test makes independently of each other run side by side. The
+  // longest test is now two sequential children. The source-change test keeps a fixture of its own
+  // because it edits the target the shared fixture's captures are bound to.
+  let shared: ReturnType<typeof createScopeMatrixFixture>;
+  const memo = <T,>(make: () => Promise<T>): (() => Promise<T>) => { let once: Promise<T> | undefined; return () => (once ??= make()); };
+  let samePrior: () => ReturnType<typeof shared.capture>;
+  let twoVersionPrior: () => ReturnType<typeof shared.capture>;
+  beforeAll(() => {
+    shared = createScopeMatrixFixture();
+    samePrior = memo(() => shared.capture("scope-prior", "same"));
+    twoVersionPrior = memo(() => shared.capture("assignment-prior", "two-versions"));
+  });
+  afterAll(() => shared.close());
+
   it("keeps identical source and producer receipts comparable in every export", async () => {
-    const fixture = createScopeMatrixFixture();
-    try {
-      const prior = await fixture.capture("scope-prior", "same");
-      const same = await fixture.capture("scope-same", "same", prior.path);
-      expect(same.document.baseline?.comparison?.kind).toBe("same-source");
-    } finally { await fixture.close(); }
+    const prior = await samePrior();
+    const same = await shared.capture("scope-same", "same", prior.path);
+    expect(same.document.baseline?.comparison?.kind).toBe("same-source");
   });
 
   it("classifies scope expansion independently of receipt order in every export", async () => {
-    const fixture = createScopeMatrixFixture();
-    try {
-      const prior = await fixture.capture("scope-prior", "same");
-      const expanded = await fixture.capture("scope-expanded", "expanded", prior.path);
-      expect(expanded.document.baseline?.comparison?.kind).toBe("scope-change");
-      expect(expanded.document.auditContext?.producerVersions).toEqual(prior.document.auditContext?.producerVersions);
-      expect(expanded.document.auditContext!.assessedScope).toHaveLength(prior.document.auditContext!.assessedScope.length + 1);
-      expect(expanded.document.baseline?.counts).toMatchObject({ new: 0, resolved: 0 });
-      const reversed = await fixture.capture("scope-reversed", "reversed", prior.path);
-      expect(JSON.stringify(reversed.document.auditContext?.producerVersions)).toBe(JSON.stringify(expanded.document.auditContext?.producerVersions));
-      expect(reversed.document.baseline?.comparison?.kind).toBe("scope-change");
-    } finally { await fixture.close(); }
+    const prior = await samePrior();
+    const [expanded, reversed] = await Promise.all([shared.capture("scope-expanded", "expanded", prior.path), shared.capture("scope-reversed", "reversed", prior.path)]);
+    expect(expanded.document.baseline?.comparison?.kind).toBe("scope-change");
+    expect(expanded.document.auditContext?.producerVersions).toEqual(prior.document.auditContext?.producerVersions);
+    expect(expanded.document.auditContext!.assessedScope).toHaveLength(prior.document.auditContext!.assessedScope.length + 1);
+    expect(expanded.document.baseline?.counts).toMatchObject({ new: 0, resolved: 0 });
+    expect(JSON.stringify(reversed.document.auditContext?.producerVersions)).toBe(JSON.stringify(expanded.document.auditContext?.producerVersions));
+    expect(reversed.document.baseline?.comparison?.kind).toBe("scope-change");
   });
 
   it("classifies one or two changed producer versions in every export", async () => {
-    const fixture = createScopeMatrixFixture();
-    try {
-      const prior = await fixture.capture("scope-prior", "same");
-      for (const mode of ["new-version", "two-versions"] as const) {
-        const changed = await fixture.capture(`scope-${mode}`, mode, prior.path);
-        expect(changed.document.baseline?.comparison?.kind).toBe("tool-change");
-        expect(changed.document.auditContext?.producerVersions[JSON.stringify(["M7", "2"])]).toBe("2");
-        if (mode === "two-versions") expect(changed.document.auditContext?.producerVersions[JSON.stringify(["M7", "1"])]).toBe("1");
-      }
-    } finally { await fixture.close(); }
+    const prior = await samePrior();
+    const modes = ["new-version", "two-versions"] as const;
+    const captured = await Promise.all(modes.map((mode) => shared.capture(`scope-${mode}`, mode, prior.path)));
+    modes.forEach((mode, index) => {
+      const changed = captured[index]!;
+      expect(changed.document.baseline?.comparison?.kind).toBe("tool-change");
+      expect(changed.document.auditContext?.producerVersions[JSON.stringify(["M7", "2"])]).toBe("2");
+      if (mode === "two-versions") expect(changed.document.auditContext?.producerVersions[JSON.stringify(["M7", "1"])]).toBe("1");
+    });
   });
 
   it("binds producer assignments independently of assignment and receipt order", async () => {
-    const fixture = createScopeMatrixFixture();
-    try {
-      const two = await fixture.capture("assignment-prior", "two-versions");
-      const swapped = await fixture.capture("assignment-swapped", "swapped", two.path);
-      expect(swapped.document.auditContext?.producerVersions).toEqual(two.document.auditContext?.producerVersions);
-      expect(swapped.document.auditContext?.assessedScope).toEqual(two.document.auditContext?.assessedScope);
-      expect(swapped.document.baseline?.comparison?.kind).toBe("tool-change");
-      const reversed = await fixture.capture("assignment-reversed", "two-reversed", two.path);
-      expect(reversed.document.baseline?.comparison?.kind).toBe("same-source");
-      expect(reversed.document.auditContext?.producerAssignments).toEqual(two.document.auditContext?.producerAssignments);
-    } finally { await fixture.close(); }
+    const two = await twoVersionPrior();
+    const [swapped, reversed] = await Promise.all([shared.capture("assignment-swapped", "swapped", two.path), shared.capture("assignment-reversed", "two-reversed", two.path)]);
+    expect(swapped.document.auditContext?.producerVersions).toEqual(two.document.auditContext?.producerVersions);
+    expect(swapped.document.auditContext?.assessedScope).toEqual(two.document.auditContext?.assessedScope);
+    expect(swapped.document.baseline?.comparison?.kind).toBe("tool-change");
+    expect(reversed.document.baseline?.comparison?.kind).toBe("same-source");
+    expect(reversed.document.auditContext?.producerAssignments).toEqual(two.document.auditContext?.producerAssignments);
   });
 
   it("rejects a baseline without producer assignments in every export", async () => {
-    const fixture = createScopeMatrixFixture();
-    try {
-      const two = await fixture.capture("assignment-prior", "two-versions");
-      const legacy = structuredClone(two.document);
-      delete legacy.auditContext!.producerAssignments;
-      const legacyPath = join(two.path, "..", "assignment-unknown.json");
-      writeFileSync(legacyPath, JSON.stringify(legacy));
-      expect((await fixture.capture("assignment-unknown-current", "two-versions", legacyPath)).document.baseline?.comparison?.kind).toBe("incompatible");
-    } finally { await fixture.close(); }
+    const two = await twoVersionPrior();
+    const legacy = structuredClone(two.document);
+    delete legacy.auditContext!.producerAssignments;
+    const legacyPath = join(two.path, "..", "assignment-unknown.json");
+    writeFileSync(legacyPath, JSON.stringify(legacy));
+    expect((await shared.capture("assignment-unknown-current", "two-versions", legacyPath)).document.baseline?.comparison?.kind).toBe("incompatible");
   });
 
   it("distinguishes partial current scope and unbound prior scope in every export", async () => {
-    const fixture = createScopeMatrixFixture();
-    try {
-      const prior = await fixture.capture("scope-prior", "same");
-      const partial = await fixture.capture("scope-partial", "partial", prior.path);
-      expect(partial.document.baseline?.comparison?.kind).toBe("scope-change");
-      expect(partial.document.auditContext?.scopeComplete).toBe(false);
-      const unknown = structuredClone(prior.document);
-      delete unknown.auditContext;
-      const unknownPath = join(prior.path, "..", "scope-unknown.json");
-      writeFileSync(unknownPath, JSON.stringify(unknown));
-      expect((await fixture.capture("scope-unknown-current", "same", unknownPath)).document.baseline?.comparison?.kind).toBe("incompatible");
-    } finally { await fixture.close(); }
+    const prior = await samePrior();
+    const unknown = structuredClone(prior.document);
+    delete unknown.auditContext;
+    const unknownPath = join(prior.path, "..", "scope-unknown.json");
+    writeFileSync(unknownPath, JSON.stringify(unknown));
+    const [partial, unbound] = await Promise.all([shared.capture("scope-partial", "partial", prior.path), shared.capture("scope-unknown-current", "same", unknownPath)]);
+    expect(partial.document.baseline?.comparison?.kind).toBe("scope-change");
+    expect(partial.document.auditContext?.scopeComplete).toBe(false);
+    expect(unbound.document.baseline?.comparison?.kind).toBe("incompatible");
   });
 
   it("binds source changes to an isolated target in every export", async () => {
@@ -378,6 +385,15 @@ describe("run-audit assembly capability boundary", () => {
   it.each(["--llm", "--dynamic", "--connected", "--allow-target-install"])("rejects fresh execution intent %s", async (flag) => {
     const result = await run([flag, "--findings-out", join(root, "refused.json")]);
     expect(result.code).toBe(2); expect(result.stderr).toContain("execution/discovery flags");
+  });
+  // #1408: dropping the wall deadline must not leave a child that is genuinely stuck unbounded. This one
+  // blocks in its preload without using CPU, which is what a child waiting on a FIFO or a socket does.
+  it("still stops a run-audit child that makes no CPU progress, and says why", async () => {
+    const before = children.length;
+    await expect(run(["--findings-out", join(root, "hung.json")], { REPLAY_HANG: "1" }, true, bundle, { budgetMs: 60_000, stallMs: 1_500 })).rejects.toThrow('"state":"timed-out"');
+    const receipt = await children[before]!;
+    expect(receipt).toMatchObject({ state: "timed-out", terminationAcknowledged: true });
+    expect(receipt.error).toContain("made no CPU progress");
   });
   it.each(["REPLAY_TRIP_CHILD", "REPLAY_TRIP_NETWORK"])("negative control proves %s fails before execution", async (variable) => {
     const result = await run(["--findings-out", join(root, "refused.json")], { [variable]: "1" });

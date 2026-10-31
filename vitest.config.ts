@@ -190,7 +190,7 @@ export default defineConfig({
     //
     // #1361 — then yield one event-loop turn after every test, so a file of synchronous tests is no
     // longer one uninterrupted block of its worker. Listed after the probe on purpose; see the file.
-    setupFiles: ["./src/vitest-event-loop-probe.ts", "./vitest.test-boundary-yield.ts"],
+    setupFiles: ["./src/vitest-event-loop-probe.ts", "./vitest.test-boundary-yield.ts", ...(heavyRun ? [] : ["./vitest.sync-child-bound.ts"])],
     // GitLab #1431 — after the summary, a run whose only failure is vitest's own reporter-channel
     // timeout says so (no test failed, nothing to bisect). The exit code is unchanged.
     // Absolute path (not "./…"): a config that merges this base from another directory

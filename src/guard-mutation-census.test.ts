@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { formatGuardCensus, GUARD_SET, guardMutationCensus, guardSetIsFullyAccounted } from "./guard-mutation-census.js";
-import { buildGuardShardManifest, DEFAULT_GUARD_SHARD_BOUNDS } from "./guard-mutation-bundle.js";
+import { buildGuardShardManifest, DEFAULT_GUARD_SHARD_BOUNDS, GUARD_SHARD_SETUP_ALLOWANCE_MS } from "./guard-mutation-bundle.js";
 import { GUARD_SHARD_EXCLUDED_TESTS, GUARD_SHARD_VITEST_CONFIG } from "./guard-shard-vitest.js";
 import { parseRecordedReasons, validateRecordedReason } from "./recorded-reasons.js";
 import type { StrykerMutant, StrykerReport } from "./mutation-scan.js";
@@ -164,7 +164,8 @@ describe("guard shards run without the tests an instrumented tree breaks, and sa
   const load = async (file: string) => ((await import(new URL(`../${file}`, import.meta.url).href)) as LoadedConfig).default.test;
 
   it("excludes exactly the listed tests from the committed light suite, and nothing else", async () => {
-    expect(GUARD_SHARD_EXCLUDED_TESTS.map((test) => test.path)).toEqual(["src/environment-dependency-census.test.ts"]);
+    // #1534: the census test was re-admitted once it stopped spawning `--check` over the instrumented tree.
+    expect(GUARD_SHARD_EXCLUDED_TESTS.map((test) => test.path)).not.toContain("src/environment-dependency-census.test.ts");
     const committed = await load("vitest.config.ts");
     const guards = await load(GUARD_SHARD_VITEST_CONFIG);
     expect(guards.include).toEqual(committed.include);
@@ -189,15 +190,25 @@ describe("guard shards run without the tests an instrumented tree breaks, and sa
   // #1487: the bound is the run's own --shard-timeout-ms, not the default.
   it("refuses a dry-run budget longer than the run's actual shard timeout, naming both values (#1487)", () => {
     const shortRun = { ...identity, bounds: { ...DEFAULT_GUARD_SHARD_BOUNDS, shardTimeoutMs: 10 * 60_000 } };
-    expect(() => buildGuardShardManifest(strykerConfig, shortRun)).toThrow("Stryker dry-run timeout (minutes) 20 (1200000ms) outlasts this run's shard timeout 600000ms");
-    expect(buildGuardShardManifest(strykerConfig, { ...identity, bounds: { ...DEFAULT_GUARD_SHARD_BOUNDS, shardTimeoutMs: 20 * 60_000 } }).bounds.shardTimeoutMs).toBe(20 * 60_000);
+    expect(() => buildGuardShardManifest(strykerConfig, shortRun)).toThrow("Stryker dry-run timeout (minutes) 20 (1200000ms) plus the 10000ms shard setup allowance outlasts this run's shard timeout 600000ms");
+  });
+
+  // #1528: setup (clone, checkout, links, digests) and the restore check run inside the same shard deadline.
+  it("refuses a dry-run budget equal to the shard timeout and names budget, allowance and timeout (#1528)", () => {
+    const equal = { ...identity, bounds: { ...DEFAULT_GUARD_SHARD_BOUNDS, shardTimeoutMs: 20 * 60_000 } };
+    expect(() => buildGuardShardManifest(strykerConfig, equal)).toThrow(
+      `Stryker dry-run timeout (minutes) 20 (1200000ms) plus the ${GUARD_SHARD_SETUP_ALLOWANCE_MS}ms shard setup allowance outlasts this run's shard timeout 1200000ms`);
+    const fits = (shardTimeoutMs: number) => buildGuardShardManifest(strykerConfig, { ...identity, bounds: { ...DEFAULT_GUARD_SHARD_BOUNDS, shardTimeoutMs } });
+    expect(() => fits(20 * 60_000 + GUARD_SHARD_SETUP_ALLOWANCE_MS - 1)).toThrow("outlasts this run's shard timeout");
+    expect(fits(20 * 60_000 + GUARD_SHARD_SETUP_ALLOWANCE_MS).bounds.shardTimeoutMs).toBe(20 * 60_000 + GUARD_SHARD_SETUP_ALLOWANCE_MS);
   });
 
   it("prints the excluded tests and their reason beside the scores, and never reads a missing record as none", () => {
     const census = guardMutationCensus(capture("stryker-9.6.1-m8-calibration.json"));
-    const disclosed = formatGuardCensus(census, GUARD_SHARD_EXCLUDED_TESTS);
+    const sample = [{ path: "src/sample.test.ts", reason: "sample reason" }];
+    const disclosed = formatGuardCensus(census, sample);
     expect(disclosed).toContain("MEASURED WITHOUT 1 TEST FILE(S) — their kills are not in these scores (#1403):");
-    expect(disclosed).toContain(`  src/environment-dependency-census.test.ts: ${GUARD_SHARD_EXCLUDED_TESTS[0]!.reason}`);
+    expect(disclosed).toContain("  src/sample.test.ts: sample reason");
     expect(formatGuardCensus(census)).toContain("MEASURED WITH AN UNRECORDED TEST POPULATION");
     expect(formatGuardCensus(census, [])).toContain("MEASURED WITH THE WHOLE LIGHT SUITE");
   });
