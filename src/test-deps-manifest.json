@@ -1217,13 +1217,14 @@
   "src/pentest/app-profile.test.ts": "61d599e322c04cf4368f3017d171224c4e6bf5f0996d6a7327664426ab6894ed",
   "src/pentest/app-profile.ts": "7dca5cb187cfc3b0802c59663d96d0ccf561aec5ca212fcf64b2aa8afbf6e731",
   "src/pentest/auth-attack.test.ts": "aedf84e92631f5a5cd4f34c6ad356e25540fb5f9b3d48c0a25e8f53acd63e986",
-  "src/pentest/auth-attack.ts": "4db80e2ee1c1d27c3af12fd7737fb237704d804a8d8a3874f1afad2709f3d66f",
+  "src/pentest/auth-attack.ts": "ba8cfbde68d8fe78b31d5b9eb6719055b39c72419aec0a9ad5b863c3892490f9",
   "src/pentest/bizlogic-gen.test.ts": "affeee2a383525ee54791b8d438a8928b2c50caedc3f513aaefdc2992e59d61c",
   "src/pentest/bizlogic-gen.ts": "8bbfdbd92ab110cc4953b0869b27edaed15f88568922d61966e410b8078b530c",
   "src/pentest/business-logic.test.ts": "52a3cd29c7b2d028217780d72f4b92cd468b8e62c885ef1665ee9551933f76bd",
   "src/pentest/business-logic.ts": "ba5e89be31d7819de79a2c3b62b1e1b95e4291320f489e6e8f475568ad025681",
   "src/pentest/calibration-fixture-integrity.test.ts": "7aa2c429b657bf2df4eb9d4da3136b84f3f0dea99a9a715325ccad2f2230fea5",
   "src/pentest/calibration-fixture.ts": "bb3b65e87c54c5a886ad66f3cc7589a061ea00f9bff3c5d616bd59d4026b212a",
+  "src/pentest/client-issue-references.test.ts": "3fd986655ff4288ca068e58a86e3fcecf7b3ca32e745a11638df82fb266819f6",
   "src/pentest/client-surface.test.ts": "2cbd70bd20389a1612f0adb8ec06f51eb524dd7e12efe135f7222fba9513fef0",
   "src/pentest/client-surface.ts": "dc8ae31a08407544a35acbc8e428bcdb17a8c410b8ed28182c0135a4b3a3152d",
   "src/pentest/client.test.ts": "5f37a3e68a84b7977bcbfe11a8a9c03f46ef79be0b9879fe193d1ba58de42d92",
@@ -1247,11 +1248,11 @@
   "src/pentest/guest-probe.test.ts": "930d7a24f63443a3db3b86f66776fb7cfc6f5a0908ee3bab55e6ee1e550fc971",
   "src/pentest/guest-probe.ts": "a4f26a9610f1ae674aebc9eea15919767f8fc483ac1dc7ca2946af6a056dd0e5",
   "src/pentest/identity-classes.test.ts": "323bc55835ef2fbbc869f6c1398cdb2a11753690e5eec36e1e4c002660ef6ce4",
-  "src/pentest/identity-classes.ts": "d95bf6b69c548314763f3c1e0cdadf67b5f0d7c002ed13370615dfc08335116c",
+  "src/pentest/identity-classes.ts": "181cbbf46173163a8ba1a3128ce6751de70a0c04f6677127968b01173453b7a4",
   "src/pentest/invitation-probe.test.ts": "8543c1b248207423de71d97819ed97b3aa7b6bdae13a8c4654c31f4c739895ca",
   "src/pentest/invitation-probe.ts": "2cbba2e804ba7857347f77a32561659be29a9f38cda58583a7158a518a0aff97",
   "src/pentest/live-standup.test.ts": "03483b9d796019bc79b9394ae1f4b4cf9707c29c3d591a73058fea1999035fc7",
-  "src/pentest/live-standup.ts": "892d0e6b156733784371865d1e2f81d4f58685fc6fad773ad3dbb48fcbdd2204",
+  "src/pentest/live-standup.ts": "e884b4692e4f8cc15d206e43ec18be977a5dcf2e0ad631ccd0cfeaadf9bf98d1",
   "src/pentest/matrix.test.ts": "dec2b4dbc6bb205fad5b99d81d196bc7d7ae2ce4eb92e5e7b979928c12875cf2",
   "src/pentest/matrix.ts": "9d64572a49f6d85e6d5f33460515d68c0671cfb86df97b4e7a6092b7cf6c2d2a",
   "src/pentest/next-auth-session.integration.test.ts": "15fcb9aff4b3de8256650b1fa0dd373185b0677da5f84cdbad56792a59ede3d4",
@@ -1271,7 +1272,7 @@
   "src/pentest/prisma-v7-cli.test.ts": "2e682474c4d189967b0a1950e664fc6334d38f46a1578f3f11c8bb7c9cfaf634",
   "src/pentest/prisma-xtenant-fixture.test.ts": "78ff6f27100e8d8ff5c65b9b793776dfc6bc77e68ebf56036c5dac53569e3e38",
   "src/pentest/prisma-xtenant.test.ts": "29d20ddf3534279293c85eed22262a29d33d9273caa0b0b53987965980be7482",
-  "src/pentest/prisma-xtenant.ts": "998a1179649a515ae830c0bf3ca6e2e0df22a81468e8d8570203aa0b670430ce",
+  "src/pentest/prisma-xtenant.ts": "ddccf4b226ff8aae67dad0df7815dc3eaeb8937c605fef42799b77b0880ca418",
   "src/pentest/probe-manifest.test.ts": "1e60c5d308bfcd528c29b99bb70e3df12508a7d6fc3d5fdb82a4d606ed2034bf",
   "src/pentest/probe-manifest.ts": "3bac65a59e8e1b4cabef99c235251473ebb98c090c3fb3c34ce2784141c9ed8e",
   "src/pentest/producer-registry.test.ts": "a8e3be58e5c43d45e31c4b55a492433a41e8b7005190b84e78506e8bdb0f0984",
@@ -1284,7 +1285,7 @@
   "src/pentest/realtime-channel-probe.test.ts": "9bb27c6f200dbc323d4cf8d25566958bd54825d52c95d94bee1a2edc7559bb06",
   "src/pentest/realtime-channel-probe.ts": "e03716b45f27b818690a9bff297c41d528fc2b7881d992bbe70511b453f2e73e",
   "src/pentest/realtime-probe.test.ts": "e61caefa12023cb3e4a5529fae001530307e16b09be9634f1b30a99a3570c0d7",
-  "src/pentest/realtime-probe.ts": "5599443d5b75f80064b0d8e4ea7854b93f842481a8f8ec60a35faeb2d5438c73",
+  "src/pentest/realtime-probe.ts": "ac31dad85b1d422af9969ab9a091867fc8c1a01e373d96f4edc3a6cd635567bb",
   "src/pentest/realtime-transport.test.ts": "a10704b16bc9397c862dc453424210a896258cc9b2e9a627a8f32502a29370d5",
   "src/pentest/realtime-transport.ts": "409d9eb55b568f2b794c4bcf2df35180944d2f0e45013723a5f72059ea16f179",
   "src/pentest/report.test.ts": "7cec178009ec88d5a89909003a41360bdba5a459d953065e70b0aaae28feec11",
@@ -1295,7 +1296,7 @@
   "src/pentest/schema-introspect.test.ts": "496c86375dbdf8b592e2e398560acd11734859672613c504fdcb6f657cadb56a",
   "src/pentest/schema-introspect.ts": "26470f869d9596d8becdd5d86133c1bdd6d63f763a1fde03b5667d71df0fb802",
   "src/pentest/scope-ledger.test.ts": "89a26dc7afb6cab6447bc4f1166708728863c5430ccb4c426329f8db62b9dc9f",
-  "src/pentest/scope-ledger.ts": "9a2be62c43bf0e9e914b3241d1276c31889460cd066975e4c917ff13c2bd8c8f",
+  "src/pentest/scope-ledger.ts": "c0c52118858e3ac843b20003e75da5aca311894083918240227ef4bbb4f35310",
   "src/pentest/scorecard.test.ts": "83c54854672e210c1a36439dfa620acbdec9f247945361dacbf3eea3cd083e6d",
   "src/pentest/scorecard.ts": "67b879d5290ac3101ddd0567a59af5b939e46c11cec3e05a4905f2d0202f4753",
   "src/pentest/session-lifecycle.test.ts": "4cf158c6a7b95c8a326c4aee0d284575bb104bcccdad31068cecb5d8c3ee1601",
@@ -1309,12 +1310,12 @@
   "src/pentest/token-identity-probe.test.ts": "39b226897ad7bbfaa3533294cbfca9205c9bfc7064e5da15942015942a8f77a9",
   "src/pentest/token-identity-probe.ts": "fa850c9cb05e8ef35bb1a09521ee400b7cac280f41ce61cb33a3f19f310cfcb8",
   "src/pentest/two-tenant-seed.test.ts": "edd1bd52567d3c4d1621d2076bdd77c0deb85ef22f40fd63ef34e9e3e1ae766a",
-  "src/pentest/two-tenant-seed.ts": "7c64ffb85efdbc8b37d5fd62bd34c481dfcbb74bf4aa20e465224ca19882cf36",
+  "src/pentest/two-tenant-seed.ts": "c1f16fd2251342df753951ecffc9ec07be79a56d074c127f84c0c2c8541d728d",
   "src/pentest/types.ts": "30b04f0549de069ec72a65659ecd36f27c6f559a283a234be2f608d08b0bddda",
   "src/pentest/upload-attack.test.ts": "980d909f352c349a26c685f8d452c5f78709be7a232af41edde5910b87bc376d",
   "src/pentest/upload-attack.ts": "49e787c426eab689d5025707fc407c300468552d8c9df5fd5e3cada31825a564",
   "src/pentest/verify.test.ts": "c1d1b57519f6e6d2fbe3783e0e7902c876ac7db93aad0418c51e30ca163fce14",
-  "src/pentest/verify.ts": "81c906d8d785b4a4364dc1bc138d57e1ce007f922527e6c56b17f515334f2cca",
+  "src/pentest/verify.ts": "afe41cb6d365e2b4786cea6631a9ec6731cd87335b54ca3fc9776275d3277d7f",
   "src/pentest/vuln-seam-app.test.ts": "50310461dfb0b15c602bf40d3816f427af6ca993fbcad3d3d5d5780f4ab4c945",
   "src/pentest/webhook-replay.test.ts": "56e68009e319166d75b79d83abcb6514607a8688c4fbdb2822da701a367a9560",
   "src/pentest/webhook-replay.ts": "5c20bbebcd52af411508fffc54307885f0a4306e92f80522be9f6386165c152f",
@@ -1755,7 +1756,7 @@
   "src/secret-redact.test.ts": "ccd4cf65369a562842e9dea13c53535e47c10bdb69be0578021312bf98c4b9d1",
   "src/secret-redact.ts": "3a40086faed03fca8a9ab3543de39c34fd78901f8d389147472bfdf0b0a3df67",
   "src/secret-spawn-guard.test.ts": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1",
-  "src/secret-spawn-policy.json": "782bb791cb4e5d9bf654d9f2179f64b9fb9bc4e056a666dfea0018593368dbf8",
+  "src/secret-spawn-policy.json": "cdf0b2454c88b15ffae2b53e5882de00cc0b1d4d13b164f2bdaa8791db07e5ce",
   "src/semantic-freshness.test.ts": "963a623c9dd74a191428623c4500c1236f1bd09475dddf6dbf743465ddc1e75b",
   "src/semantic-freshness.ts": "db7d1cd7a229139f5b135409154d8e556d6d965ce1023b971cfd4079f0d27e41",
   "src/semantic-triage.test.ts": "d86ebd183b4717004d98559a9ffb1191c8c2eb2003ad16d14461adb73457eadd",
@@ -2206,7 +2207,7 @@
   "tools/funes-memory.test.ts": "bfa38f920e06fb9b5d6a15c9c043d5b83fd4109672e79084b6803169dbb3e353",
   "tools/funes-memory.ts": "adb5ebf18293db942717a0c2637a0c10f912dc2b4e53af6fba43213dc0668aac",
   "tools/harvey-tsx": "62b2198263d48e6bb57628bf98de13c076bed88d70a33461da00195a31a6442f",
-  "tools/issue-reference-census.mjs": "2251ee229d2318f9b33747dc37ad36734046bcf95655d02f17582bd0e1bd7180",
+  "tools/issue-reference-census.mjs": "f6adce94b63e39e6fbd81bdbc6ca570189ffba45b1138964a5d5c2330ac997b8",
   "tools/memory-apply-patch-guard.mjs": "63f1c0f7f73362bc68622b0c38de7b203b2d717d6400ffbf5411f86cd5a4f314",
   "tools/memory-apply-patch-guard.test.ts": "da3d6d5e6f279b7ca68a186359f19b32661c3ee06c21104740d94acf99301a63",
   "tools/mutation-workspace-acceptance.mjs": "6c1eb022fd165f8f0a0306affb33f6ce9d9141aac7ddea27357adf01a6d7fb35",
@@ -2229,7 +2230,7 @@
   "vitest.test-boundary-yield.ts": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
  },
  "listings": {
-  "": "2b6a1d57b699a0910af32a96805195703439c1b6ecc991720765e804f389bba9",
+  "": "7e43d95fe8070b4e1b8b47545a1b12ac3dcf5b7ed019323110b2df14964e3d68",
   "breadth-sweep/ungraded": "fc154d7c2d963811aecad2d3fac90847008b68a5916ad7ee6c280d675cd0ab79",
   "briefs": "a9eb02df074cced16ff58ee884900d80b674a78f9cb9d7cb1dc77f9ef9c53224",
   "ci/gitlab": "a820271a2de4a2c6021d2fb798f19594962e9ea0a43858af440b2d36cddd624d",
@@ -2237,7 +2238,7 @@
   "report-template": "312782d98d48c2fa7ab9b762ee6eceac1b42fb74ba73b1c1257a1f9f26f327fd",
   "site": "bed6331113317675d72a9a527a29ca6d6c72fe422a1400ab841418d022ddee81",
   "site/app": "68d3d6398a06cca370e5b8af05d8d65e53ef3ca0ee1c2a33a5350f6a88de35e2",
-  "src": "615a5ea46c28d7954a44df6f341aae790d439850d71ff98336ba342f0f911a3c",
+  "src": "e418498026d5cc58aa5c0cb57d79579505b23e1ce70cbfd493429411fe042d92",
   "src/cli": "fa451b9a55ebd9e4b5b1edb5e44d115480871153f935ae0cbab46b4faec76367",
   "src/detectors": "6ffed675e4de4281e1501422eb11f181e5f11c23e4357844910fc0771ba4b6cd",
   "src/detectors/__fixtures__/action-gate-strength-discarded/negative": "381a0c0bf4894338747bc2a9dda983d268c628c905760d2098de0ea959e43fb7",
@@ -2542,6 +2543,7 @@
   "src/detectors/__fixtures__/waterfall/positive": "3aaea5b57c7c0ae5be26b877a9024293d13bc5f7962b3902419336641ff6e6dc",
   "src/fix": "6d0ef9f65b9720eaffba0264bd5a8d5172b924223b4bcc78b7b984a02ca8a742",
   "src/journey-adapters": "bb2037fd91f7cd434418ba4d1408283a34f1990de0ab5336f2e017c0f86007b3",
+  "src/pentest": "446a7cad5d1a079f80447906fdb6502c68899f4125225cef3d72ca9e5dc06e99",
   "src/scan": "de52ea879424e48475e2e4103296768d7a804fd61058810e1087cfeafc2be2f0",
   "src/scan/calibration": "875da1deae1bb4a079ae6251ec391998f3688304b4a1fa06fd970bf0968b326d",
   "src/scan/rules/semgrep": "0a1b1cac9004f7f4a4545e7f5301d3d922418ae970d6904970f773dd3a769969",
@@ -2562,14 +2564,14 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "b2d3bcf84ee3a0309209ad3609a9dae090a8332ebdc39f0ed4a0fd1996b4605a",
+  "": "50ed4c40d2a735bdba28883839180c04da29e813f18a254842a0a3c1ec85f438",
   "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "850e2f58b6b81eab1f47afc46db094ba90fa4b7f0b2d589b48896a67b2ede018",
+  "src": "3dc60a60ed74ae11e243a6ca8b2a5a14682bc8c18f6f94d5e601bacca6aec3f9",
   "src/cli": "22e07a13c4dd89dc6f0f00de61e0aafce33ea577f8e619f5bb4518a07ef6d215",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
-  "src/pentest": "b46e8232c902b673f43c8b5f42a045b17450b812f6d7364ff75a035e21f7ec7b",
+  "src/pentest": "2157cd99025f7004054edc031d18258b28adfd0cde6f7237f28dc6c7cfea4418",
   "src/scan/calibration": "da2c03574c7bb68d959f01e87dd1753ebe375cbfb0547ed13fb3e869f905e032",
   "src/scan/rules/semgrep": "7d857146678b72ea081767214190082cc3287d99792d955f91c51e4066b97bcd",
   "targets": "4c1b8007baf6d491c19fb5b7422f8d77c484c589e6869edaad2ad60d207b6849",
@@ -6119,8 +6121,11 @@
     "src/workspaces.ts"
    ],
    "children": [
+    ".pnpmfile.mjs",
     "audit-execution-log.json",
     "briefs/anti-patterns.md",
+    "package.json",
+    "pnpm-workspace.yaml",
     "report-template/dispositions.mjs",
     "report-template/load-ts.mjs",
     "report-template/navigation.mjs",
@@ -6230,11 +6235,13 @@
     "tools/test-deps-trace.mjs",
     "tsconfig.json"
    ],
-   "lists": [],
+   "lists": [
+    ""
+   ],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "ce45150e3206ee15fa6a172ee655050398d4a5d247f33a6119778f6cc57418f1"
+   "digest": "4daac3fec0192b49f5c02ea46170aa2e10346db46e548daf053f78f833d55095"
   },
   "src/cli/corpus-advisory-observation.test.ts": {
    "imports": [
@@ -14023,6 +14030,7 @@
     "src/pentest/bizlogic-gen.test.ts",
     "src/pentest/business-logic.test.ts",
     "src/pentest/calibration-fixture-integrity.test.ts",
+    "src/pentest/client-issue-references.test.ts",
     "src/pentest/client-surface.test.ts",
     "src/pentest/client.test.ts",
     "src/pentest/custom-auth.test.ts",
@@ -14280,7 +14288,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "3582a2af7505e76811a9173a412e754e4ba1307fb20405f89e65704a09696f7d"
+   "digest": "451c559eb2024d4198dd044030a17273de72b3fdebcf7f7c091f29dd281275e8"
   },
   "src/cli/validate-conservation.test.ts": {
    "imports": [
@@ -14405,9 +14413,7 @@
    "children": [
     ".pnpmfile.mjs",
     "package.json",
-    "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
-    "site/package.json",
     "src/ci-liveness.ts",
     "src/cli/args.ts",
     "src/cli/sync-stdio.ts",
@@ -14441,7 +14447,7 @@
    "opaque": [
     "semgrep"
    ],
-   "digest": "11a14e4fbb3c640b37ee621295c334dd1761befbced052e2abdf25b8cbaf9e15"
+   "digest": "b7b116e72a1dbbc936bfbc0c226214eee1a4e4af523186ed6089a0458621ce20"
   },
   "src/cli/validate-source-recall.test.ts": {
    "imports": [
@@ -28641,6 +28647,7 @@
     "src/pentest/bizlogic-gen.test.ts",
     "src/pentest/business-logic.test.ts",
     "src/pentest/calibration-fixture-integrity.test.ts",
+    "src/pentest/client-issue-references.test.ts",
     "src/pentest/client-surface.test.ts",
     "src/pentest/client.test.ts",
     "src/pentest/custom-auth.test.ts",
@@ -28942,7 +28949,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "6e647994af5b9c495c3aca89814eb85b6c54a616f4eeadfec3097b620b41df33"
+   "digest": "20e8673331e009706329fe21e60dce6b7567a50c7935f06d8f1729e98f2213e6"
   },
   "src/health-scorecard.test.ts": {
    "imports": [
@@ -32489,6 +32496,89 @@
    "repo": [],
    "opaque": [],
    "digest": "fb80f34b36229f206594869d6bdda1409e1aaf0109d286c855613ce18c09318b"
+  },
+  "src/pentest/client-issue-references.test.ts": {
+   "imports": [
+    "src/fs-walk.ts",
+    "src/pentest/client-issue-references.test.ts",
+    "src/pentest/identity-classes.ts",
+    "src/pentest/scope-ledger.ts",
+    "src/scan/common.ts",
+    "src/vitest-event-loop-probe.ts",
+    "tools/issue-reference-census.mjs",
+    "tools/test-deps-trace-setup.ts",
+    "tools/test-deps-trace.mjs",
+    "vitest.test-boundary-yield.ts"
+   ],
+   "reads": [
+    "src/fs-walk.ts",
+    "src/issue-reference-index.json",
+    "src/pentest/active-exploit-input.ts",
+    "src/pentest/active-exploit.ts",
+    "src/pentest/analysis.ts",
+    "src/pentest/app-behavior-seeds.ts",
+    "src/pentest/app-profile.ts",
+    "src/pentest/auth-attack.ts",
+    "src/pentest/bizlogic-gen.ts",
+    "src/pentest/business-logic.ts",
+    "src/pentest/calibration-fixture.ts",
+    "src/pentest/client-issue-references.test.ts",
+    "src/pentest/client-surface.ts",
+    "src/pentest/client.ts",
+    "src/pentest/custom-auth.ts",
+    "src/pentest/data-residue.ts",
+    "src/pentest/discovery.ts",
+    "src/pentest/effect-oracle.ts",
+    "src/pentest/engine.ts",
+    "src/pentest/exploit-seed-derivation.ts",
+    "src/pentest/external-target.ts",
+    "src/pentest/graphql-probe.ts",
+    "src/pentest/guest-probe.ts",
+    "src/pentest/identity-classes.ts",
+    "src/pentest/invitation-probe.ts",
+    "src/pentest/live-standup.ts",
+    "src/pentest/matrix.ts",
+    "src/pentest/next-auth-session.ts",
+    "src/pentest/object-ids.ts",
+    "src/pentest/object-leak.ts",
+    "src/pentest/openapi-routes.ts",
+    "src/pentest/personas.ts",
+    "src/pentest/powered-by-probe.ts",
+    "src/pentest/prisma-standup.ts",
+    "src/pentest/prisma-xtenant.ts",
+    "src/pentest/probe-manifest.ts",
+    "src/pentest/producer-registry.ts",
+    "src/pentest/race-toctou.ts",
+    "src/pentest/reach-comparison.ts",
+    "src/pentest/realtime-channel-probe.ts",
+    "src/pentest/realtime-probe.ts",
+    "src/pentest/realtime-transport.ts",
+    "src/pentest/report.ts",
+    "src/pentest/safe-scope.ts",
+    "src/pentest/schema-introspect.ts",
+    "src/pentest/scope-ledger.ts",
+    "src/pentest/scorecard.ts",
+    "src/pentest/session-lifecycle.ts",
+    "src/pentest/share-probe.ts",
+    "src/pentest/storage-probe.ts",
+    "src/pentest/targets.ts",
+    "src/pentest/token-identity-probe.ts",
+    "src/pentest/two-tenant-seed.ts",
+    "src/pentest/types.ts",
+    "src/pentest/upload-attack.ts",
+    "src/pentest/verify.ts",
+    "src/pentest/webhook-replay.ts",
+    "src/scan/common.ts",
+    "tools/issue-reference-census.mjs"
+   ],
+   "children": [],
+   "lists": [
+    "src/pentest"
+   ],
+   "content": [],
+   "repo": [],
+   "opaque": [],
+   "digest": "fa9311b5edbbb87c3f8a0962f5ac0f94f14ea81be83caa6e3877a42b907b43ba"
   },
   "src/pentest/client-surface.test.ts": {
    "imports": [
@@ -54320,6 +54410,7 @@
     "src/pentest/bizlogic-gen.test.ts",
     "src/pentest/business-logic.test.ts",
     "src/pentest/calibration-fixture-integrity.test.ts",
+    "src/pentest/client-issue-references.test.ts",
     "src/pentest/client-surface.test.ts",
     "src/pentest/client.test.ts",
     "src/pentest/custom-auth.test.ts",
@@ -54588,7 +54679,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "c0354e470d96d5b1e5f2c8f8d0eea2e598105d35eb9d1729abadd4e4c1f6f1a4"
+   "digest": "d9b066ad5961bdff4d6e994477d8d238829c617b38f5dd033d064944dce5eab5"
   },
   "src/workflow-alert.test.ts": {
    "imports": [
