@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { performance } from "node:perf_hooks";
+import { clearInterval, setInterval } from "node:timers";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -10,28 +12,88 @@ import { parse, stringify } from "yaml";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const original = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8"));
 const validator = join(root, "ci/gitlab/validate-migration.mjs");
-function check(config) {
+// GitLab #1635: the validator is a CPU-bound child (about 10 s of CPU for an accepted candidate,
+// MEASURED 2026-10-30), so a wall-clock timeout measures host load, not the validator. It is bounded
+// by the CPU its process group has actually been given instead: a child that stops making CPU
+// progress for STALL_MS is hung, and one that burns more than CPU_BUDGET_MS is spinning. A starved
+// but healthy run keeps advancing, only more slowly, and is never cut off.
+const STALL_MS = 30_000;
+const CPU_BUDGET_MS = 120_000;
+const CPU_SAMPLE_MS = 250;
+/** Cumulative user+system CPU in ms of each live member of process group `pgid`. */
+async function groupCpuMs(pgid) {
+  const members = new Map();
+  if (process.platform === "linux") {
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      let stat;
+      try { stat = readFileSync(`/proc/${entry}/stat`, "utf8"); } catch (error) { if (error.code === "ENOENT" || error.code === "ESRCH") continue; throw error; }
+      // After the parenthesised name: state, ppid, pgrp, ..., then utime, stime, cutime, cstime (fields 11-14) in 100 Hz ticks.
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (Number(fields[2]) !== pgid) continue;
+      members.set(Number(entry), fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) * 10);
+    }
+    return members;
+  }
+  const stdout = await new Promise((done, fail) => execFile("ps", ["-Ao", "pid=,pgid=,time="], { encoding: "utf8", timeout: 5_000 }, (error, out) => (error ? fail(error) : done(out))));
+  for (const line of stdout.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+([\d:.]+)\s*$/.exec(line);
+    if (match === null || Number(match[2]) !== pgid) continue;
+    members.set(Number(match[1]), Math.round(match[3].split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000));
+  }
+  return members;
+}
+/** Runs a command in its own process group, bounded by CPU progress. `killed` names why it was stopped, else null. */
+function runCpuBounded(command, args, { cwd, stallMs = STALL_MS, cpuBudgetMs = CPU_BUDGET_MS, sampleMs = CPU_SAMPLE_MS }) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = ""; let stderr = ""; let killed = null; let totalCpuMs = 0; let lastProgress = performance.now(); let sampling = false;
+    const last = new Map();
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const stop = (reason) => { killed = reason; try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); } };
+    const sampler = setInterval(() => {
+      if (sampling || killed) return;
+      sampling = true;
+      groupCpuMs(child.pid).then((members) => {
+        let gained = 0;
+        for (const [pid, cpuMs] of members) { gained += Math.max(0, cpuMs - (last.get(pid) ?? 0)); last.set(pid, cpuMs); }
+        totalCpuMs += gained;
+        if (gained > 0) lastProgress = performance.now();
+        if (totalCpuMs > cpuBudgetMs) stop("cpu-budget");
+        else if (performance.now() - lastProgress > stallMs) stop("stall");
+      }).catch(reject).finally(() => { sampling = false; });
+    }, sampleMs);
+    child.once("error", (error) => { clearInterval(sampler); reject(error); });
+    child.once("close", (status, signal) => {
+      clearInterval(sampler);
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ }
+      resolvePromise({ status, signal, stdout, stderr, killed, cpuMs: totalCpuMs });
+    });
+  });
+}
+async function check(config) {
   const temporary = mkdtempSync(join(tmpdir(), "harvey-gitlab-cli-test-"));
   try {
     const path = join(temporary, "candidate.yml");
     writeFileSync(path, stringify(config));
-    const result = spawnSync(process.execPath, [validator, "--config", path], { cwd: root, encoding: "utf8", timeout: 60_000 });
-    assert.ifError(result.error);
+    const result = await runCpuBounded(process.execPath, [validator, "--config", path], { cwd: root });
+    assert.equal(result.killed, null, `validator stopped for ${result.killed} after ${result.cpuMs} ms of CPU: ${result.stderr}`);
     assert.equal(result.signal, null);
     return result;
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
 function mutation(label, mutate, diagnostic) {
-  test(`real validator CLI rejects ${label}`, () => {
+  test(`real validator CLI rejects ${label}`, async () => {
     const candidate = globalThis.structuredClone(original); mutate(candidate);
-    const result = check(candidate);
+    const result = await check(candidate);
     assert.equal(result.status, 1, `candidate was not rejected: ${result.stdout}\n${result.stderr}`);
     assert.match(result.stderr, diagnostic);
   });
 }
 
-test("real validator CLI accepts the reviewed pipeline and runs its existing controls", () => {
-  const result = check(original);
+test("real validator CLI accepts the reviewed pipeline and runs its existing controls", async () => {
+  const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
   assert.match(result.stdout, /52 configuration and 22 functional negative\/positive controls passed/);
@@ -40,7 +102,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
 });
 
-test("real validator CLI resolves multilevel and ordered multiple inheritance", () => {
+test("real validator CLI resolves multilevel and ordered multiple inheritance", async () => {
   const candidate = globalThis.structuredClone(original);
   // A later parent replaces the earlier parent's array, while maps deep-merge.
   candidate[".earlier"] = { script: ["exit 0"], variables: { PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" } };
@@ -49,17 +111,17 @@ test("real validator CLI resolves multilevel and ordered multiple inheritance", 
   delete candidate["light:verify"].script;
   candidate["light:verify"].extends = ".middle";
   candidate["light:verify"].inherit = { default: ["image", "tags", "interruptible", "before_script", "cache"], variables: ["GIT_DEPTH", "PNPM_STORE_DIR"] };
-  const result = check(candidate);
+  const result = await check(candidate);
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("real validator CLI accepts equivalent first-match expressions and irrelevant absent site jobs", () => {
+test("real validator CLI accepts equivalent first-match expressions and irrelevant absent site jobs", async () => {
   const candidate = globalThis.structuredClone(original);
   candidate["light:site-build"].rules[2].changes.reverse();
   const first = candidate[".automatic"].rules[1].if;
   const second = candidate[".automatic"].rules[2].if;
   candidate[".automatic"].rules = [candidate[".automatic"].rules[0], { if: `(${first}) || (${second})`, when: "on_success", allow_failure: false }];
-  const result = check(candidate);
+  const result = await check(candidate);
   assert.equal(result.status, 0, result.stderr);
 });
 
@@ -220,7 +282,7 @@ test("actual shell proves a failing gate no longer skips its siblings (#1042)", 
 });
 mutation("Renovate becomes a deployment action", (c) => { c["dependency:renovate"].environment.action = "start"; }, /dependency:renovate.environment/);
 
-test("actual shell proves early success suppresses a failing production command", () => {
+test("actual shell proves early success suppresses a failing production command", async () => {
   const temporary = mkdtempSync(join(tmpdir(), "harvey-gitlab-shell-test-"));
   try {
     const bin = join(temporary, "bin"); mkdirSync(bin);
@@ -247,6 +309,29 @@ test("actual shell proves early success suppresses a failing production command"
     const bad = spawnSync("bash", ["-e", "-c", bypass], { cwd: temporary, env, encoding: "utf8" });
     assert.equal(bad.status, 0, bad.stderr); assert.equal(existsSync(marker), false);
     const candidate = globalThis.structuredClone(original); candidate["light:verify"].before_script = ["exit 0"];
-    assert.equal(check(candidate).status, 1);
+    assert.equal((await check(candidate)).status, 1);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
+});
+
+// GitLab #1635: the CPU bound must still fail a genuinely hung or spinning child, and must not fail a slow one.
+test("CPU-bounded runner kills a hung child that makes no CPU progress", async () => {
+  const result = await runCpuBounded(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: root, stallMs: 1500 });
+  assert.equal(result.killed, "stall");
+  assert.equal(result.signal, "SIGKILL");
+});
+test("CPU-bounded runner kills a child that hung in a grandchild", async () => {
+  const result = await runCpuBounded("bash", ["-c", "sleep 600 & wait"], { cwd: root, stallMs: 1500 });
+  assert.equal(result.killed, "stall");
+});
+test("CPU-bounded runner kills a spinning child at its CPU budget", async () => {
+  const result = await runCpuBounded(process.execPath, ["-e", "for (;;);"], { cwd: root, cpuBudgetMs: 1000 });
+  assert.equal(result.killed, "cpu-budget");
+  assert.equal(result.signal, "SIGKILL");
+});
+test("CPU-bounded runner lets a child that is slow but still computing finish", async () => {
+  // About 1.5 s of CPU against a 400 ms stall window: finishing proves the bound reads CPU progress, not wall time.
+  const result = await runCpuBounded(process.execPath, ["-e", "const end = process.cpuUsage().user + 1_500_000; while (process.cpuUsage().user < end); console.log('done')"], { cwd: root, stallMs: 400 });
+  assert.equal(result.killed, null);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /done/);
 });
