@@ -1768,7 +1768,7 @@
   "src/source-copy.test.ts": "7a929999bb8f3fa4638861fbdb34cf5c55293d9c4bb36e7af6c4672f75a17d63",
   "src/source-copy.ts": "42ca93e34a79ae26c437e1a2177a51e68b2324916af303aa49a24873732a661c",
   "src/source-inventory-lazy-compiler.test.ts": "4d5215852265f844e2622ab50d17853e4cec526e20c379b9d467157b5438a1a5",
-  "src/source-inventory.test.ts": "ef785d76a91fcadb498f09caa1a6c357f71be400ceb7ca2b9ee496e60a904655",
+  "src/source-inventory.test.ts": "3c10b9adb0e43ffce28f7cb6174835cb158b0a3d0ae43325a5d23d272cace09c",
   "src/source-inventory.ts": "981c28c2d773f44c284489a964a3f99286657efcc1118ea6897ffe99aac9d66d",
   "src/spdx-expression-parse.d.ts": "0a65f616780a9db3d8fed338415b6e50fab3a1b134dd0ed14feb8ad76db3bead",
   "src/stub-check.test.ts": "f5b500d92747547de177cec6c56aa5ca8b608b593841e8276e92d8578919b031",
@@ -1823,7 +1823,7 @@
   "src/vitals-history.ts": "4b24ae2d901c9628d413666d572e58761157856cf62284fe535d4268883335a9",
   "src/vitest-event-loop-probe.test.ts": "3e3916a6e1c4e25df3faa891b0ab7abbe4c6c2631220915dd8cad7b6c3037922",
   "src/vitest-event-loop-probe.ts": "e4423136dc2185c1fe1cc50fe2f59c5037a3264513819a7129c06ad06bbb1657",
-  "src/vitest-infrastructure-errors.test.ts": "3ced3d11e300f364952600578354490ab4b909db3f77eb102385baa8ca11e844",
+  "src/vitest-infrastructure-errors.test.ts": "16ac0411177237d4df9dbf49c1587911781401adab55d91f666b9648f67db18a",
   "src/vitest-test-boundary-yield.test.ts": "fcc70d7b245f5afb6ade975a70a68bf0cda772fd7887d96517ce34117a0a1727",
   "src/vitest-timeout-budget.test.ts": "e3cc322ae4b6c4813f85e1f81b2c317e101368a51de3d50da32948522ad7c53a",
   "src/workflow-alert.test.ts": "22a2d8c05a733dc7e51649b0a96db64eac5d5a41b5e4ccfcf080b88f17e17c63",
@@ -2223,9 +2223,9 @@
   "tools/test-deps.vitest.config.ts": "6c014404f36d01115ba244cda444a770cffb124dcfbc49a56699f323b550bebd",
   "tools/xxe-domparser-probe.mjs": "162f232f4daa60546630a0394a4cb4765bce179a0d7c5a32d5bf3d5907ed19ec",
   "tsconfig.json": "c5260b2b1487631561903a84c20dced0f381646755f0cd13af4e32e5fa3b65aa",
-  "vitest.config.ts": "cc6b108b9617d02c46f4cb8f9bab97987ff55b7fae95481c3f54f2197b7c6633",
+  "vitest.config.ts": "21c6936800da8c385e5ee22ba38035cb3293605b74d18b41c6dde02beecea4af",
   "vitest.guards.config.ts": "a9e83f4d77cbb1352bce878111330f0b1ebef8785683bcd9efb212d86af4ca04",
-  "vitest.infrastructure-errors.ts": "eb00b88aacc0edd912c7952e1e516031d864c398f8b512dd5c49db7581117907",
+  "vitest.infrastructure-errors.ts": "67439f147e22de13a51495d0209c469615864025dacda79565e1effca12155e4",
   "vitest.test-boundary-yield.ts": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
  },
  "listings": {
@@ -2562,10 +2562,10 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "0fbccfab633347f81e8e32fe0e8d07ad23ba61662d87447476d299bee74dba25",
+  "": "32bd84dded3fa71d576bc1bce304b298c14be94d7a9eafcdfd50491e5d4814b5",
   "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "e13b724ee23b73d9355d9d86cbe72a5ba11591d273d108beb9d618ab5ea70e78",
+  "src": "a070b98ee9930087e4f554077b9fe3a807163c19795a85ef4fbc2e1b666da1ab",
   "src/cli": "22e07a13c4dd89dc6f0f00de61e0aafce33ea577f8e619f5bb4518a07ef6d215",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
@@ -53443,12 +53443,29 @@
     "vitest.config.ts",
     "vitest.infrastructure-errors.ts"
    ],
-   "children": [],
-   "lists": [],
+   "children": [
+    "package.json",
+    "pnpm-workspace.yaml",
+    "src/heavy-cli-tests.ts",
+    "src/heavy-test-workloads.json",
+    "src/suite-scope.ts",
+    "src/vitest-event-loop-probe.ts",
+    "src/vitest-infrastructure-errors.test.ts",
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json",
+    "vitest.config.ts",
+    "vitest.infrastructure-errors.ts",
+    "vitest.test-boundary-yield.ts"
+   ],
+   "lists": [
+    ""
+   ],
    "content": [],
    "repo": [],
-   "opaque": [],
-   "digest": "9384bb061809c9a76ba56b63eea62f2b8910799235120c16e9a6947b327eed0c"
+   "opaque": [
+    "vitest"
+   ],
+   "digest": "bc95469f2010ac53bd5c356719c3166f798dce8501365d7486b626edde3a5ed4"
   },
   "src/vitest-test-boundary-yield.test.ts": {
    "imports": [
