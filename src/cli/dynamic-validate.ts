@@ -47,6 +47,45 @@ if (!targetArg) {
   process.exit(2);
 }
 
+// #1446 — operator-supplied seed files are admitted HERE, before any clone or stand-up work, and a bad
+// one is refused the same way (message naming the flag + file, exit 2, no stack): a URL target would
+// otherwise cost a clone first, and a malformed contracts file used to surface as an uncaught throw.
+// A flag given without a value is refused too — `flag()` would otherwise read it as absent.
+const refuseFlag = (name: string, detail: string): never => {
+  console.error(`refusing ${name}: ${detail}`);
+  process.exit(2);
+};
+const fileFlag = (name: string): string | undefined => {
+  if (!args.includes(name)) return undefined;
+  const value = flag(name);
+  if (!value || value.startsWith("--")) return refuseFlag(name, "expects a file path but none was given");
+  return value;
+};
+
+// #1158 — the reviewed, digest-pinned upstream static/semantic findings artifact that seeds active
+// exploitation: version/provenance/digest admitted before the first exploit request, so a swapped or
+// incomplete artifact is refused. Absent => active-exploit runs with no seeds and records
+// requires-live-run. Seeds never come from the dynamic explore pass.
+const upstreamFindingsPath = fileFlag("--upstream-findings");
+let upstreamFindings: { path: string; receipt: string } | undefined;
+if (upstreamFindingsPath) {
+  const admission = loadUpstreamFindings(upstreamFindingsPath);
+  if (!admission.admitted) refuseFlag(`--upstream-findings ${upstreamFindingsPath}`, admission.reasons.join("; "));
+  else upstreamFindings = { path: resolve(upstreamFindingsPath), receipt: upstreamProvenanceReceipt(admission.input) };
+}
+
+// #1177 — reviewed webhook contracts the engagement supplies for this target (the production path for
+// a live-audit webhook replay). Absent => only discovered route-only receivers run, staying NotAssessed.
+const webhookContractsPath = fileFlag("--webhook-contracts");
+let webhookContracts: WebhookContract[] | undefined;
+if (webhookContractsPath) {
+  try {
+    webhookContracts = readWebhookContracts(webhookContractsPath);
+  } catch (error) {
+    refuseFlag(`--webhook-contracts ${webhookContractsPath}`, error instanceof Error ? error.message : String(error));
+  }
+}
+
 const isUrl = /^(https?:\/\/|git@)/.test(targetArg);
 const targetDir = isUrl ? mkdtempSync(join(tmpdir(), "harvey-dynval-clone-")) : resolve(targetArg);
 if (isUrl) {
@@ -67,6 +106,13 @@ if (isUrl) {
 // migrations/PostgREST path does not apply: stand up plain Postgres + `prisma migrate` + drive the
 // app's HTTP routes (the only tenancy gate). Supabase (and `unknown`) take the unchanged path below.
 if (detectOrm(targetDir) === "prisma") {
+  // #1446 — the Prisma stand-up has no active-exploit seeding and no webhook-contract replay wired in
+  // (the scope ledger's webhook-replay row is a client-legible "[not probed]" on this path; there is
+  // no equivalent row for active exploitation, tracked as GitLab #1675). A supplied file is therefore not
+  // consumed there: refuse it by name rather than accept it and drop it on the floor.
+  for (const [name, path] of [["--upstream-findings", upstreamFindingsPath], ["--webhook-contracts", webhookContractsPath]] as const) {
+    if (path) refuseFlag(`${name} ${path}`, "not supported on the Prisma path (the Prisma stand-up does not consume it, so it would be silently ignored); remove the flag or audit a Supabase target");
+  }
   const prismaLayout = readPrismaLayout(targetDir);
   const prismaVerdict = assessPrismaStandUp(prismaLayout);
   console.log(`Dynamic-validation assessment (Prisma path) — ${targetDir}`);
@@ -132,30 +178,8 @@ if (!out) {
   process.exit(2);
 }
 
-// #1158 — the reviewed, digest-pinned upstream static/semantic findings artifact that seeds active
-// exploitation. Admitted (version/provenance/digest) HERE, before any stand-up, so a swapped or
-// incomplete artifact is refused before the first exploit request. Absent ⇒ active-exploit runs with
-// no seeds and records requires-live-run. Seeds never come from the dynamic explore pass.
-const upstreamFindingsPath = flag("--upstream-findings");
-let upstreamFindings: { path: string; receipt: string } | undefined;
-if (upstreamFindingsPath) {
-  const admission = loadUpstreamFindings(upstreamFindingsPath);
-  if (!admission.admitted) {
-    console.error(`refusing --upstream-findings ${upstreamFindingsPath}: ${admission.reasons.join("; ")}`);
-    process.exit(2);
-  }
-  upstreamFindings = { path: resolve(upstreamFindingsPath), receipt: upstreamProvenanceReceipt(admission.input) };
-  console.log(`  ${upstreamFindings.receipt}`);
-}
-
-// #1177 — reviewed webhook contracts the engagement supplies for this target (the production path for
-// a live-audit webhook replay). Absent ⇒ only discovered route-only receivers run, staying NotAssessed.
-const webhookContractsPath = flag("--webhook-contracts");
-let webhookContracts: WebhookContract[] | undefined;
-if (webhookContractsPath) {
-  webhookContracts = readWebhookContracts(webhookContractsPath);
-  console.log(`  webhook contracts supplied: ${webhookContracts.length}`);
-}
+if (upstreamFindings) console.log(`  ${upstreamFindings.receipt}`);
+if (webhookContracts) console.log(`  webhook contracts supplied: ${webhookContracts.length}`);
 
 // #610 — a monorepo ships >1 Supabase project (apps/*/supabase/migrations). Stand up + probe EACH in
 // turn, each on its own isolated stack (project-id/ports), and roll the per-DB outcomes into one M2

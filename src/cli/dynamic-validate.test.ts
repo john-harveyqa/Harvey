@@ -1,0 +1,104 @@
+// #1446 — real-CLI guards for dynamic-validate's operator seed flags. The CLI is spawned (not
+// imported) because the defect lived in its top-level control flow: the Prisma branch exited before
+// the flags were read, and a malformed contracts file escaped as an uncaught throw.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildActiveExploitInput } from "../pentest/active-exploit-input.js";
+
+const REPO_ROOT = join(import.meta.dirname, "..", "..");
+const CLI = join(REPO_ROOT, "src", "cli", "dynamic-validate.ts");
+
+let root: string;
+let prismaTarget: string;
+let supabaseTarget: string;
+let validContracts: string;
+let badContracts: string;
+let notJson: string;
+let upstream: string;
+let badUpstream: string;
+
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), "harvey-dynval-flags-"));
+  prismaTarget = join(root, "prisma-app");
+  mkdirSync(join(prismaTarget, "prisma"), { recursive: true });
+  writeFileSync(join(prismaTarget, "prisma", "schema.prisma"), "datasource db { provider = \"postgresql\" url = env(\"DATABASE_URL\") }\n");
+  supabaseTarget = join(root, "supabase-app");
+  mkdirSync(join(supabaseTarget, "supabase", "migrations"), { recursive: true });
+  validContracts = join(root, "valid.json");
+  writeFileSync(validContracts, JSON.stringify({ webhookContracts: [] }));
+  badContracts = join(root, "bad.json");
+  writeFileSync(badContracts, JSON.stringify({ webhookContracts: [{ version: 1, id: "stripe-invoice" }] }));
+  notJson = join(root, "notjson.json");
+  writeFileSync(notJson, "{ not json");
+  upstream = join(root, "upstream.json");
+  writeFileSync(upstream, JSON.stringify(buildActiveExploitInput([], { producer: "test", tool: "test", sourceRevision: "abc123" })));
+  badUpstream = join(root, "bad-upstream.json");
+  writeFileSync(badUpstream, JSON.stringify({ version: 0 }));
+});
+
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+function run(args: string[]): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], { cwd: REPO_ROOT, encoding: "utf8", timeout: 45_000 });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+describe("dynamic-validate Prisma path refuses flags it cannot honour", () => {
+  it("refuses --webhook-contracts naming the flag, exit 2", () => {
+    const r = run([prismaTarget, "--webhook-contracts", validContracts]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/refusing --webhook-contracts .*not supported on the Prisma path/);
+    expect(r.stdout).not.toMatch(/verdict/);
+  });
+
+  it("refuses --upstream-findings naming the flag, exit 2", () => {
+    const r = run([prismaTarget, "--upstream-findings", upstream]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/refusing --upstream-findings .*not supported on the Prisma path/);
+  });
+
+  it("still assesses a Prisma target when neither flag is given", () => {
+    const r = run([prismaTarget]);
+    expect(r.stdout).toMatch(/Prisma path/);
+    expect(r.stderr).not.toMatch(/refusing/);
+  });
+});
+
+describe("dynamic-validate admits seed files before any clone or stand-up", () => {
+  it("refuses a malformed contracts file naming file and index/field, exit 2, no stack", () => {
+    const r = run([supabaseTarget, "--webhook-contracts", badContracts]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing --webhook-contracts ${badContracts}`);
+    expect(r.stderr).toMatch(/webhookContracts\[0\] \(stripe-invoice\) is missing/);
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+  });
+
+  it("keeps the upstream-findings admission refusal on the same exit-2 shape", () => {
+    const r = run([supabaseTarget, "--upstream-findings", badUpstream]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing --upstream-findings ${badUpstream}`);
+  });
+
+  it("refuses unparseable JSON the same way", () => {
+    const r = run([supabaseTarget, "--webhook-contracts", notJson]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing --webhook-contracts ${notJson}`);
+    expect(r.stderr).not.toMatch(/\n\s+at /);
+  });
+
+  it("refuses before cloning a URL target (the missing --pin check comes later)", () => {
+    const r = run(["https://github.com/example/example", "--webhook-contracts", badContracts]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("refusing --webhook-contracts");
+    expect(r.stderr).not.toMatch(/--pin/);
+  });
+
+  it("refuses a seed flag given without a value instead of reading it as absent", () => {
+    const r = run([supabaseTarget, "--webhook-contracts"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/refusing --webhook-contracts: expects a file path/);
+  });
+});
