@@ -180,6 +180,8 @@
   "src/__fixtures__/guard-mutation/survivor-killed.json": "76e476ba091e2a47055a9ee9e435a7fe70513044073094e10d34df7fbebc0a2d",
   "src/__fixtures__/lighthouse-opportunity-audit.json": "149b865d2913bf18762a3287cb8928ef2f2098b48b96f6c6dff5a237abcc4ed4",
   "src/__fixtures__/lighthouse-report-errored.json": "936b63b73021aade0df998de312a303d4262c26bdddfdfba0c6745c0d0df675b",
+  "src/__fixtures__/lighthouse-report-fast-page.json": "32c67555455bd9e9f94843ffaf1221ba28a5d6a34105f65e909e7848c01d6301",
+  "src/__fixtures__/lighthouse-report-slow-server.json": "596283dc81d4212badd2e42484ad135e1d4a04f4904fc47802bef3f11527eb63",
   "src/__fixtures__/lighthouse-report.json": "83c82782787ecd00a31b55cc275f40ffb48429f5d0cb211186708ee9d5adf804",
   "src/__fixtures__/metamorphic/order-path-ledger/ledger-fallback-claims-exact-capture.json": "52209483e40621ca366be56c54953da97bfc2b80e7795d8677f1ac8961769354",
   "src/__fixtures__/osv-staleness/claims.ts": "ee40cba334fd80bfcfe48c4442bafb07648718e616b7caa794144299bf4f8242",
@@ -354,8 +356,8 @@
   "src/cli/hotspot-scan.test.ts": "5ff8d7264ca6e0dea40635d5aa3268143cff89c7d674bff00a0a707d3da61a70",
   "src/cli/hotspot-scan.ts": "235de5b56f4c45b1d5fcfca69635d82336e6a38d4e00139a4f175088f07cf853",
   "src/cli/inspect-history-publication.ts": "6db24139f1c4f2f8bff8dc9f76996c7a87c379887d20f4579777f65a607d1ad5",
-  "src/cli/lighthouse-scan.test.ts": "32fd94e3ac24f688e52c3e1e669e3efd6d3f5d7b20fe34f5765110e7646130f2",
-  "src/cli/lighthouse-scan.ts": "5eb8ecb75dfabfa0b5c28dcaf70544ace4b136f95aecf92bc0c211aca96f82df",
+  "src/cli/lighthouse-scan.test.ts": "7ca2afdad8917350ac3d816267f3af7178e84110d95368b3062ba8e0c864fa26",
+  "src/cli/lighthouse-scan.ts": "39125d15d6bdd263fbca068e5abb493682365bdf8d079ccf4e201cd363f38bd3",
   "src/cli/m6-agreement.ts": "43e7dc7486a54cea35ec3c528cf47d8ee0a896bcc7b50e2fdcf2317c67dcf628",
   "src/cli/m6-local-corpus.test.ts": "077e2ca07f6869a7c373ecfef9d499d72c0a63b232d66e31ac3c620db72fd7e3",
   "src/cli/manifest-osv-snapshot.ts": "bc415f3c3ddfef5316bc7dfab3e35808208b47e77209e16f71e040bed585c016",
@@ -1173,10 +1175,10 @@
   "src/launcher-diagnostics.test.ts": "c9edb4a27ea6a1aa1659cc917b1a8fea1b10a67f8cf0d1741db092c75dc19d36",
   "src/lighthouse-chrome-candidates.test.ts": "82810b8996ea74f519152d940469c97e416fa59c272bd66a76e7edbda8d53fb9",
   "src/lighthouse-chrome-candidates.ts": "879416a13334ba148ae213088497f92b770f5591e02fc7dced5a2df295ffeb6a",
-  "src/lighthouse-provenance.test.ts": "900cf787e6a0c84e287061d66a77c56a4487e3d9e49afb87d986a3eeb6da8da8",
-  "src/lighthouse-provenance.ts": "00c17b800aebca8bc1554b7f8ae675a4f7e1430768b2ca254386f7c056dd6872",
-  "src/lighthouse.test.ts": "44aae8f96c4fcf6492ff35fdc789852a955b2c42559a1286d2e131a000bf4fa8",
-  "src/lighthouse.ts": "f1d5230ec9858a140e729cf212cb1215b6dc956ee6495decdcfb0c9f66928c68",
+  "src/lighthouse-provenance.test.ts": "fab23e65039d62b3572c913a3543805e6645c8568e148d302cf35ccb4c65bb99",
+  "src/lighthouse-provenance.ts": "07672d99aa2eb89e6d9ff4bd21749903a8beb9598bacb77a3b409abaa9ec7ef9",
+  "src/lighthouse.test.ts": "12751783f0ac352b755dcbe6a41280ffa4d52bcfcc68cba26265427a4e2b5b79",
+  "src/lighthouse.ts": "6bd238a6aef24556707e243c59ce9d7d6527c580ecf4095140610c18dd247c84",
   "src/lint-scope.test.ts": "0787a13bd39b51d66bcbc7da4df5fc9df7aa782f3271cf11c018be72c84fa702",
   "src/local-verify.test.ts": "f52bbd75598d8b18337216193cc9a3069edc1aa47d3c4ebfb2357bd13351d066",
   "src/local-verify.ts": "7306b83ac5132daeb41cb80c8ec6cdd11c6db62da5a0cd750ac40ace489e0459",
@@ -1746,9 +1748,10 @@
   "src/scored-gates.ts": "d59bb556fc59fe43670970ebeb3bffbc9aa702f03b63b17fb7e88a99b0a35e90",
   "src/secret-argv.test.ts": "c8f055ef2cbdcf79426e48c7bc59829dba2d2e2a459ab1c96ea3621ca38acd95",
   "src/secret-argv.ts": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
-  "src/secret-redact.ts": "c9db5b9d85ba614c6c5cde57e33972c6002871dfb1ddb9bc029e3ebbd2fcf359",
+  "src/secret-redact.test.ts": "ccd4cf65369a562842e9dea13c53535e47c10bdb69be0578021312bf98c4b9d1",
+  "src/secret-redact.ts": "3a40086faed03fca8a9ab3543de39c34fd78901f8d389147472bfdf0b0a3df67",
   "src/secret-spawn-guard.test.ts": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1",
-  "src/secret-spawn-policy.json": "d0ec22b81d9e39c8ce5a032a7e65bd19acf3ea995bbf1807e1018c5e67075dba",
+  "src/secret-spawn-policy.json": "71aba84e2568084cd44c2c4eb5df00c1a647c876dd85f4185cee57d0ffa0d113",
   "src/semantic-freshness.test.ts": "963a623c9dd74a191428623c4500c1236f1bd09475dddf6dbf743465ddc1e75b",
   "src/semantic-freshness.ts": "db7d1cd7a229139f5b135409154d8e556d6d965ce1023b971cfd4079f0d27e41",
   "src/semantic-triage.test.ts": "d86ebd183b4717004d98559a9ffb1191c8c2eb2003ad16d14461adb73457eadd",
@@ -2222,7 +2225,7 @@
   "vitest.test-boundary-yield.ts": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
  },
  "listings": {
-  "": "d5ef0f563e4b159219ad5e0061f39f742cd09b74aba2d161de33eace05a2e3f0",
+  "": "8c76e74e4a0eddfecddf82a53e6da52e393e2b3b00e09b8feaf32ca11a8eb01b",
   "breadth-sweep/ungraded": "fc154d7c2d963811aecad2d3fac90847008b68a5916ad7ee6c280d675cd0ab79",
   "briefs": "a9eb02df074cced16ff58ee884900d80b674a78f9cb9d7cb1dc77f9ef9c53224",
   "ci/gitlab": "a820271a2de4a2c6021d2fb798f19594962e9ea0a43858af440b2d36cddd624d",
@@ -2230,7 +2233,7 @@
   "report-template": "312782d98d48c2fa7ab9b762ee6eceac1b42fb74ba73b1c1257a1f9f26f327fd",
   "site": "bed6331113317675d72a9a527a29ca6d6c72fe422a1400ab841418d022ddee81",
   "site/app": "68d3d6398a06cca370e5b8af05d8d65e53ef3ca0ee1c2a33a5350f6a88de35e2",
-  "src": "6d553857ca0d1536805e434fbbe90e0525b759aa1999e86dad0ec2d22df023d2",
+  "src": "c4d56b908c8200e7b05b6805e406f66806ef6a37f45c6f1cb5143ca71abf3342",
   "src/cli": "fa451b9a55ebd9e4b5b1edb5e44d115480871153f935ae0cbab46b4faec76367",
   "src/detectors": "6ffed675e4de4281e1501422eb11f181e5f11c23e4357844910fc0771ba4b6cd",
   "src/detectors/__fixtures__/action-gate-strength-discarded/negative": "381a0c0bf4894338747bc2a9dda983d268c628c905760d2098de0ea959e43fb7",
@@ -2555,11 +2558,11 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "a8d01614d83c9ad4d9e57e365771c01754b9c55ca489fa3f5e200607d89e063c",
+  "": "f506136d8a046c8d4f6bcf379253e8b525dff68faa9b6970ab1d833ad35c81fc",
   "docs": "6d0a6aa2d69a8c3a17b1d5b69acfc35021ca5968dd6b9be79eb53302b73c88e1",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "09d9eb673e4b843f4e87e3a881bd10e11c683a4e322c6a985546e4bc1680b065",
-  "src/cli": "82437766876c9a28adc97ce7b3730b0c467d0a15dde53921c2cd66aad7555d5e",
+  "src": "c4ab9770dc3b994387588c4a55fc5c613e056f9c84a62a04e06fc744d649e78d",
+  "src/cli": "9b89c702129bf01d719a29cca736c81d2f5496ca4e33ae80540d6128b52e0877",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
   "src/pentest": "346e85b3fc3578e6c0fdbefaec53cf8ee253a845da285cee03be49598ce51a68",
@@ -6053,8 +6056,11 @@
     "src/workspaces.ts"
    ],
    "children": [
+    ".pnpmfile.mjs",
     "audit-execution-log.json",
     "briefs/anti-patterns.md",
+    "package.json",
+    "pnpm-workspace.yaml",
     "report-template/dispositions.mjs",
     "report-template/load-ts.mjs",
     "report-template/navigation.mjs",
@@ -6164,11 +6170,13 @@
     "tools/test-deps-trace.mjs",
     "tsconfig.json"
    ],
-   "lists": [],
+   "lists": [
+    ""
+   ],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "7d8534cfc2a0a491bc975191cf523a2c15b005dc51f9ad708ee38b1efa768fe6"
+   "digest": "9ca81b1d204037a1e935ba6ad66feb548013ba7f64860d083bedee90d2c10f15"
   },
   "src/cli/corpus-advisory-observation.test.ts": {
    "imports": [
@@ -14074,6 +14082,7 @@
     "src/scored-gates.test.ts",
     "src/secret-argv.test.ts",
     "src/secret-argv.ts",
+    "src/secret-redact.test.ts",
     "src/secret-spawn-guard.test.ts",
     "src/semantic-freshness.test.ts",
     "src/semantic-triage.test.ts",
@@ -14122,7 +14131,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "8ce85bfdbc1ebac84654a812eea02e1df578aa96c094d369920c56740cc1aacc"
+   "digest": "fdd10d5f2c0561242bde2ecff5b51eed3881cdaa179772e8287a3bc4fb5a0d59"
   },
   "src/cli/validate-conservation.test.ts": {
    "imports": [
@@ -17590,6 +17599,7 @@
     "src/scored-gates.ts",
     "src/secret-argv.test.ts",
     "src/secret-argv.ts",
+    "src/secret-redact.test.ts",
     "src/secret-redact.ts",
     "src/secret-spawn-guard.test.ts",
     "src/semantic-freshness.test.ts",
@@ -17976,7 +17986,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "711ad287e61d25d10703b4a920a9afe6d7885a3b12e0bc79f6ebcfca03d96be8"
+   "digest": "c38544bb408524e8550386128d4547ae7038626947bce9bedf45f36f3a2af451"
   },
   "src/data-class-escalation.test.ts": {
    "imports": [
@@ -26326,6 +26336,7 @@
     "src/scored-gates.ts",
     "src/secret-argv.test.ts",
     "src/secret-argv.ts",
+    "src/secret-redact.test.ts",
     "src/secret-redact.ts",
     "src/secret-spawn-guard.test.ts",
     "src/semantic-freshness.test.ts",
@@ -26443,7 +26454,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "dc2a2855ac45d05e3a83532f714c1010228d4afa8d8f2d0320f7c4d9b2c4882e"
+   "digest": "613ba01b3dbe8c33149f227288fd587ced823223f5bd17c3bf39ab08d4af5027"
   },
   "src/functional-proof/journey-schema.test.ts": {
    "imports": [
@@ -27768,6 +27779,7 @@
     "src/scored-gates.ts",
     "src/secret-argv.test.ts",
     "src/secret-argv.ts",
+    "src/secret-redact.test.ts",
     "src/secret-redact.ts",
     "src/secret-spawn-guard.test.ts",
     "src/semantic-freshness.test.ts",
@@ -27868,7 +27880,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "2cc92a40d97db5a93d72bfece39d01049c80246e13189453f0cb6b17c6ba4b96"
+   "digest": "17478e3ffff4d6336095c92dc3ce3167904faecd4c8171aca8e92848d0b8f034"
   },
   "src/guard-mutation-baseline.test.ts": {
    "imports": [
@@ -28554,6 +28566,7 @@
     "src/scored-gates.test.ts",
     "src/secret-argv.test.ts",
     "src/secret-argv.ts",
+    "src/secret-redact.test.ts",
     "src/secret-redact.ts",
     "src/secret-spawn-guard.test.ts",
     "src/semantic-freshness.test.ts",
@@ -28607,7 +28620,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "430c9957305a628bf7fd293b64e2165bc633054912dc9f99ffbdaa5171b7b565"
+   "digest": "cd4b18eb90339be7a24fb9697fcc81cc0611f3f6305e2c75eae28abe12d43bf3"
   },
   "src/health-scorecard.test.ts": {
    "imports": [
@@ -30121,6 +30134,8 @@
     "report-template/dispositions.mjs",
     "src/__fixtures__/lighthouse-opportunity-audit.json",
     "src/__fixtures__/lighthouse-report-errored.json",
+    "src/__fixtures__/lighthouse-report-fast-page.json",
+    "src/__fixtures__/lighthouse-report-slow-server.json",
     "src/__fixtures__/lighthouse-report.json",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -30179,7 +30194,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "17655d3e4e11edbdf21cccab0ed19f986893909a40ed171b2b6ad1e880211112"
+   "digest": "ad4b45a0d14d1c348f058c7c74733f5c195f6f8000804ef563658e94241abb6a"
   },
   "src/lint-scope.test.ts": {
    "imports": [
@@ -38429,6 +38444,7 @@
     "src/scored-gates.ts",
     "src/secret-argv.test.ts",
     "src/secret-argv.ts",
+    "src/secret-redact.test.ts",
     "src/secret-redact.ts",
     "src/secret-spawn-guard.test.ts",
     "src/semantic-freshness.test.ts",
@@ -38794,7 +38810,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "b321651ff51008e837e9b03d01ab57150468dd796a972aca0de6fd8e95981a68"
+   "digest": "46648aa2f64d11638a21b2a36a96b7d3d3ad7310fc85592728ff3ad7932a10ea"
   },
   "src/scan/calibration/graduation.test.ts": {
    "imports": [
@@ -50024,6 +50040,26 @@
    "opaque": [],
    "digest": "2767715e6a0aabd9ea985364a96754ac37f0a8fcffb8212bca9574eb940807fc"
   },
+  "src/secret-redact.test.ts": {
+   "imports": [
+    "src/secret-redact.test.ts",
+    "src/secret-redact.ts",
+    "src/vitest-event-loop-probe.ts",
+    "tools/test-deps-trace-setup.ts",
+    "tools/test-deps-trace.mjs",
+    "vitest.test-boundary-yield.ts"
+   ],
+   "reads": [
+    "src/secret-redact.test.ts",
+    "src/secret-redact.ts"
+   ],
+   "children": [],
+   "lists": [],
+   "content": [],
+   "repo": [],
+   "opaque": [],
+   "digest": "460de5f37473b13be64736b56cf5a0068fa49c4fca84afe59813c818f78e34c3"
+  },
   "src/secret-spawn-guard.test.ts": {
    "imports": [
     "src/fs-walk.ts",
@@ -50703,6 +50739,7 @@
     "src/scored-gates.ts",
     "src/secret-argv.test.ts",
     "src/secret-argv.ts",
+    "src/secret-redact.test.ts",
     "src/secret-redact.ts",
     "src/secret-spawn-guard.test.ts",
     "src/secret-spawn-policy.json",
@@ -50795,7 +50832,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "fa10b82f0cb0bcab0d5d86ebfc3919a00b21f885042839b9d41c572a1ee45c14"
+   "digest": "ab08fe7222b346ea69487d799e734aaaebfd564f464a2aab36e2d5c01cad6dde"
   },
   "src/semantic-freshness.test.ts": {
    "imports": [
@@ -52743,6 +52780,7 @@
     "src/scored-gates-survivors.test.ts",
     "src/scored-gates.test.ts",
     "src/secret-argv.test.ts",
+    "src/secret-redact.test.ts",
     "src/secret-spawn-guard.test.ts",
     "src/semantic-freshness.test.ts",
     "src/semantic-triage.test.ts",
@@ -52803,7 +52841,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "208d2373a3a8655b57632c1cee07cbfd467f4e6c4964d6d6f66dba463eab3ff1"
+   "digest": "2d8ee038a488d86bc61c88843c65d469009bb42989fa6f6eddea4be30992d53a"
   },
   "src/workflow-alert.test.ts": {
    "imports": [

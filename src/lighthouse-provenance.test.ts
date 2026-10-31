@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildLhrProvenance, lhrFileName, readTargetIdentity } from "./lighthouse-provenance.js";
+import { buildLhrProvenance, lhrFileName, readTargetIdentity, redactUrl, redactUrlsInText } from "./lighthouse-provenance.js";
 
 const SHA = "bb2558441a6673ab76c89914c25018bffa27a2ba";
 
@@ -91,13 +91,191 @@ describe("lighthouse provenance (#274)", () => {
     expect(JSON.stringify(p)).not.toContain("SECRET");
     expect(p.baseUrl).toBe(expected);
     expect(p.failure).toMatch(/could not measure/);
-    expect(p.rawLhrsMayContainCredentials).toBe(true);
   });
 
-  it("does not flag a plain localhost base as credentialed", () => {
+  it("keeps a plain localhost base as it is", () => {
     const p = buildLhrProvenance({ baseUrl: "http://localhost:3000", lhrs: [], recordedAt: "2026-10-21T00:00:00.000Z" });
     expect(p.baseUrl).toBe("http://localhost:3000");
-    expect(p.rawLhrsMayContainCredentials).toBeUndefined();
+  });
+
+  // GitLab #1571: every form the !51 re-verifier found leaking, through BOTH text layers. The host
+  // expected is the one the WHATWG URL parser resolves (what Chrome navigates to); a form WHATWG
+  // rejects has no resolved host and is cut conservatively.
+  it.each([
+    ["password with )", "http://u:p)SECRET@h/x", "http://h/x"],
+    ["password with a space", "http://u:pa SECRET@h/x", "http://h/x"],
+    ["password with '", "http://u:pa'SECRET@h/x", "http://h/x"],
+    ['password with "', 'http://u:pa"SECRET@h/x', "http://h/x"],
+    ["password with ; after a space", "http://u:pa ;SECRET@host/x", "http://host/x"],
+    ["password with # (WHATWG rejects it)", "http://u:pa#SECRET@h/x", "http://h/x"],
+    ["password with ; and #", "http://u:p;a#SECRET@host/x", "http://host/x"],
+    ["backslash: WHATWG resolves h, not evil", "http://u:SECRET@h\\@evil/x", "http://h/@evil/x"],
+    // WHATWG reads these as host `u` with an EMPTY port and the would-be password as path: the host
+    // stays `u`, and the path up to its last @ is redacted.
+    ["password starting with /", "http://u:/SECRETPW@host.example/x", "http://u/[REDACTED]@host.example/x"],
+    ["password starting with \\", "http://u:\\SECRETPW@host.example/x", "http://u/[REDACTED]@host.example/x"],
+    ["password starting with / and a port", "http://canaryuser:/SECRETPW@host.example:8080/x?q=1", "http://canaryuser/[REDACTED]@host.example:8080/x"],
+    ["non-special scheme, password starting with /", "foo://u:/SECRETPW@h/x", "foo://u/[REDACTED]@h/x"],
+    ["password with @ then \\: WHATWG resolves *", "http://u:@*\\SECRETPW@host.example/x", "http://*/[REDACTED]@host.example/x"],
+    ["password after an empty port, in the query", "http://u:?@\\]SECRETPW@host.example/x", "http://u/"],
+    ["empty host after the password (WHATWG rejects it)", "http://u:a@/SECRETPW@host.example/x", "http://host.example/x"],
+    // The password holds # or ?: the last @ is found before the query and fragment are dropped.
+    ["empty port, password holding #", "http://u:/SECRET#@h", "http://u/[REDACTED]"],
+    ["empty port, password holding ?", "http://u:/SECRET?@h", "http://u/[REDACTED]"],
+    ["empty port, password holding @ and ?", "http://u:/@SECRET?@h", "http://u/[REDACTED]"],
+    // No password: an empty port before a path that starts with @ keeps the host and the path whole.
+    ["empty port, scoped-package path", "http://localhost:/@scope/pkg", "http://localhost/@scope/pkg"],
+    ["empty port, crafted @ path: WHATWG resolves h, not evil", "http://h:/@evil.example/", "http://h/@evil.example/"],
+  ])("redactUrl and redactUrlsInText remove the password and keep the WHATWG host: %s", (_name, url, expected) => {
+    expect(redactUrl(url)).toBe(expected);
+    // The host kept is the host WHATWG (and Chrome) resolves, wherever WHATWG accepts the URL.
+    if (URL.canParse(url)) expect(new URL(redactUrl(url)).host).toBe(new URL(url).host);
+    const text = `Lighthouse could not measure ${url}: NO_FCP (see ${url})`;
+    const redacted = redactUrlsInText(text);
+    expect(redacted).not.toContain("SECRET");
+    expect(redacted).toBe(`Lighthouse could not measure ${expected}: NO_FCP (see ${expected})`);
+  });
+
+  // WHATWG deletes every tab, LF and CR before parsing, so these are the empty-port shapes: host
+  // `u`, the would-be password redacted. redactUrl only: in free text the tokenizer ends the URL at
+  // the tab, which is GitLab #1630's gap.
+  it.each([
+    ["tab after the colon", "http://u:\t/SECRETPW#@h.example", "http://u/[REDACTED]"],
+    ["CR after the colon, then \\", "http://u:\r\\SECRETPW?@h.example", "http://u/[REDACTED]"],
+    ["LF after the colon, host after the last @", "http://u:\n/SECRETPW@h.example/x", "http://u/[REDACTED]@h.example/x"],
+    ["tab inside the scheme, leading control", "\u0001ht\ttp://u:/SECRETPW@h.example/x", "http://u/[REDACTED]@h.example/x"],
+  ])("redactUrl reads the URL after WHATWG's tab/LF/CR removal: %s", (_name, url, expected) => {
+    expect(redactUrl(url)).toBe(expected);
+    expect(new URL(redactUrl(url)).host).toBe(new URL(url).host);
+  });
+
+  // Credential-free routes on a ported base are the client's evidence of which route failed: kept
+  // whole (only the query and fragment go), both as base + route and quoted in free text.
+  it.each([
+    ["@ in a path segment", "http://localhost:3000", "/users/@alice", "http://localhost:3000/users/@alice"],
+    ["@ in the query", "http://localhost:3000", "/x?mail=a@b.c", "http://localhost:3000/x"],
+    ["scoped-package path", "http://localhost:3000", "/@scope/pkg", "http://localhost:3000/@scope/pkg"],
+  ])("a credential-free route on a ported base is kept: %s", (_name, base, route, expected) => {
+    expect(redactUrl(base, route)).toBe(expected);
+    expect(redactUrl(`${base}${route}`)).toBe(expected);
+    expect(redactUrlsInText(`Lighthouse could not measure ${base}${route}: NO_FCP`)).toBe(`Lighthouse could not measure ${expected}: NO_FCP`);
+  });
+
+  // Only a --url base can carry userinfo, so only there does a port also mark a spilled password.
+  it.each([
+    ["numeric port then the password as path", "http://u:12/SECRET@h.example", "/slow", "http://u:12/[REDACTED]@h.example/slow"],
+    ["empty username (WHATWG rejects it)", "http://:SECRET/@h.example", "/slow", "http://h.example/slow"],
+  ])("a --url base: %s", (_name, base, route, expected) => {
+    expect(redactUrl(base, route)).toBe(expected);
+    expect(redactUrl(base, "")).not.toContain("SECRET");
+  });
+
+  // GitLab #1571: four rounds of hand-added rows each missed a shape, so the properties are checked
+  // over a seeded, generated population. For every credentialed URL:
+  //   (a) the planted token never reaches the output of redactUrl as a --url base (with a route
+  //       appended), of redactUrl on its own (free text and git remotes), nor of redactUrlsInText
+  //       over a sentence quoting the URL;
+  //   (b) wherever WHATWG parses the input, every output's host is WHATWG's host.
+  // And for every credential-free base with a port and an @-bearing route:
+  //   (c) the output is WHATWG's href of base + route, with only the query and fragment dropped:
+  //       nothing credential-free is redacted.
+  // The population covers what WHATWG preprocesses away (leading C0 controls and spaces, a tab, LF
+  // or CR anywhere, including inside the scheme), other C0 controls, %-escapes, non-ASCII,
+  // | ^ ` { } < >, digit ports (`http://u:12/S@h`), an empty username (`http://:S/@h`) and
+  // mixed-case schemes.
+  // Excluded, with reasons:
+  //   - (a) for redactUrl on its own and in free text, a password read as a numeric port plus a path
+  //     (`http://u:12/S@h`): there, without the base, nothing tells it apart from
+  //     `http://localhost:3000/users/@alice`, which (c) keeps whole. As a base it is checked.
+  //   - (a) in free text for a password holding whitespace (tab, LF and CR included), a quote, <, >
+  //     or ): the text tokenizer ends the URL there; that gap is GitLab #1630's.
+  //   - (a) where WHATWG itself resolves text from the typed password as the HOST
+  //     (`http://u:a@TOKEN/=@h` navigates to host `token`): (a) and (b) contradict there, and (b)
+  //     is kept, so the provenance names the host Chrome contacted. Open decision: GitLab #1637.
+  //     (b) is still asserted for these inputs, and their count is pinned below.
+  //   - The slashless special-scheme forms (`http:u:/S#@h`, `http:/u:/S#@h`) are not generated:
+  //     they leak on main as well and are tracked separately. Every generated URL has `://`.
+  // The token is matched case-insensitively: WHATWG lowercases a special scheme's host.
+  it("property: no generated password survives either text layer, and the WHATWG host is kept", () => {
+    let seed = 0x1571;
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!;
+    const TOKEN = "ZQXTOKEN";
+    const alphabet = [
+      "a", "b", "1", "7", "/", "\\", "@", "#", "?", ":", ";", "'", '"', " ", ")", ".", "~", "&", "=", "[", "]",
+      "\t", "\n", "\r", "\u0001", "\u001f", "%", "%2F", "%40", "%23", "%5C", "é", "ü", "|", "^", "`", "{", "}", "<", ">",
+    ];
+    const piece = (): string => Array.from({ length: Math.floor(rand() * 4) }, () => pick(alphabet)).join("");
+    const scheme = (): string => {
+      const s = pick(["http", "HTTP", "Https", "ws", "wSs", "foo", "Foo-Bar", "git+ssh"]);
+      if (rand() >= 0.1) return s;
+      const at = 1 + Math.floor(rand() * (s.length - 1));
+      return `${s.slice(0, at)}${pick(["\t", "\n", "\r"])}${s.slice(at)}`;
+    };
+    const textGap = /[\s'"<>)]/;
+    const routes = ["", "/slow", "/users/@alice", "/@scope/pkg", "/x?mail=a@b.c"];
+    let parsed = 0;
+    let inText = 0;
+    let hostIsToken = 0;
+    const CASES = 4000;
+    for (let i = 0; i < CASES; i++) {
+      const lead = pick(["", "/", "\\", "12/", "\t/", "\r\\", "a@"]);
+      const password = `${lead}${piece()}${TOKEN}${piece()}`;
+      const user = pick(["u", "canaryuser", "a.b", "", "%75ser", "U"]);
+      const host = pick(["host.example", "host.example:8080", "127.0.0.1", "[::1]:3000", "LocalHost", "xn--bcher-kva.example"]);
+      const url = `${pick(["", "", " ", "\u0001", "\t"])}${scheme()}://${user}:${password}@${host}${pick(["", "/x", "/x?q=1", "/a/b#f", "?t", "/@scope/pkg"])}`;
+      const route = pick(routes);
+      const asBase = redactUrl(url, route);
+      const alone = redactUrl(url);
+      const tokenIsHost = URL.canParse(url) && new URL(url).host.toUpperCase().includes(TOKEN);
+      if (tokenIsHost) hostIsToken++;
+      else {
+        expect(asBase.toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
+        if (lead !== "12/") {
+          expect(alone.toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
+          if (!textGap.test(password)) {
+            inText++;
+            expect(redactUrlsInText(`Lighthouse could not measure ${url}: NO_FCP (see ${url})`).toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
+          }
+        }
+      }
+      if (URL.canParse(url)) {
+        parsed++;
+        const whatwg = new URL(url).host;
+        expect(new URL(alone).host, `${JSON.stringify(url)} -> ${JSON.stringify(alone)}`).toBe(whatwg);
+        expect(new URL(asBase).host, `${JSON.stringify(url)} + ${route} -> ${JSON.stringify(asBase)}`).toBe(whatwg);
+      }
+    }
+    // (c): credential-free ported bases with @-bearing routes, through every layer.
+    // No ".": a "/./" segment is path normalization, which the route is appended without.
+    const routeChars = ["a", "b", "7", "/", "@", "-", "_", "~"];
+    let credentialFree = 0;
+    for (let i = 0; i < 1000; i++) {
+      const base = `${pick(["http", "https", "ws", "foo"])}://${pick(["localhost", "LocalHost", "127.0.0.1", "app.example", "[::1]"])}:${pick(["3000", "8443", "80", "443", "1"])}`;
+      const route = `/${Array.from({ length: 1 + Math.floor(rand() * 8) }, () => pick(routeChars)).join("")}${pick(["", "", "?mail=a@b.c", "#x@y", "/@scope/pkg"])}`;
+      const href = new URL(`${base}${route}`);
+      const expected = `${href.protocol}//${href.host}${href.pathname}`;
+      credentialFree++;
+      expect(redactUrl(base, route), `${base} + ${route}`).toBe(expected);
+      expect(redactUrl(`${base}${route}`), `${base}${route}`).toBe(expected);
+      expect(redactUrlsInText(`Lighthouse could not measure ${base}${route}: NO_FCP`)).toBe(`Lighthouse could not measure ${expected}: NO_FCP`);
+    }
+    // The population is not degenerate, and the #1637 exclusion is pinned: a seed, generator or
+    // parser change that moves it shows here (Node is pinned by .nvmrc).
+    expect(parsed).toBeGreaterThan(CASES / 2);
+    expect(inText).toBeGreaterThan(CASES / 10);
+    expect(credentialFree).toBe(1000);
+    expect(hostIsToken).toBe(40);
+  });
+
+  it("redactUrlsInText leaves prose with no URL credential untouched", () => {
+    const text = "Lighthouse could not measure http://localhost:3000/a?b=1: NO_FCP — retry (mail ops)";
+    expect(redactUrlsInText(text)).toBe("Lighthouse could not measure http://localhost:3000/a: NO_FCP — retry (mail ops)");
   });
 
   it("omits target for a --url run and keeps the LHR hashes", () => {
