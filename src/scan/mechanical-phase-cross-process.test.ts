@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { GroupCpuMeter } from "../process-group-cpu.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
 
 interface ProcessResult {
@@ -11,25 +12,50 @@ interface ProcessResult {
   events: string[];
 }
 
-// #1333: the child's own 120s deadline outlives the test's 30s one, so a timed-out test used to
-// delete the fixture under a still-running scan. Every child is owned here: afterEach kills its
-// process group and waits for it to close before any fixture is removed.
+// #1333: the child's own deadline outlives the test's, so a timed-out test used to delete the
+// fixture under a still-running scan. Every child is owned here: afterEach kills its process group
+// and waits for it to close before any fixture is removed.
+//
+// #1463: a wall-clock window on a CPU-bound child measures host load, not the child (the pair of
+// scans took 11.7 s on a quiet host and timed out at 30 s under verify load). A child is bounded by
+// CPU progress instead: a process group that gains no CPU for stallMs is hung. Total CPU is NOT a
+// bound, because a VM guest charges host contention to the guest as CPU (GitLab #1669). A child that
+// spins forever still makes progress, so wallCeilingMs is a backstop far above any healthy run, not a
+// measure of speed.
+const STALL_MS = 30_000;
+const WALL_CEILING_MS = 300_000;
+const CPU_SAMPLE_MS = 250;
 const live = new Set<{ cancel: () => Promise<void>; closed: Promise<unknown> }>();
 
-function runOwned(command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; maxBuffer: number }): Promise<string> {
+interface OwnedOptions { cwd: string; env: NodeJS.ProcessEnv; maxBuffer: number; stallMs?: number; wallCeilingMs?: number; sampleMs?: number }
+
+function runOwned(command: string, args: string[], options: OwnedOptions): Promise<string> {
+  const { stallMs = STALL_MS, wallCeilingMs = WALL_CEILING_MS, sampleMs = CPU_SAMPLE_MS } = options;
   const child = spawn(command, args, { cwd: options.cwd, env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "", stderr = "", failure: Error | undefined;
   const cancel = async (): Promise<void> => {
     if (child.pid) await signalOwnedGroup(child.pid, "SIGKILL");
   };
   const fail = (error: Error): void => { failure ??= error; void cancel(); };
-  const deadline = setTimeout(() => fail(new Error(`${command} exceeded ${options.timeoutMs}ms`)), options.timeoutMs);
+  const meter = new GroupCpuMeter(child.pid ?? 0);
+  const started = performance.now();
+  let lastProgress = started, sampling = false;
+  const sampler = setInterval(() => {
+    if (sampling || child.pid === undefined || failure) return;
+    sampling = true;
+    meter.advance().then((gained) => {
+      const now = performance.now();
+      if (gained > 0) lastProgress = now;
+      if (now - started > wallCeilingMs) fail(new Error(`${command} exceeded its ${wallCeilingMs}ms wall ceiling`));
+      else if (now - lastProgress > stallMs) fail(new Error(`${command} made no CPU progress for ${stallMs}ms`));
+    }, fail).finally(() => { sampling = false; });
+  }, sampleMs);
   child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; if (stdout.length > options.maxBuffer) fail(new Error(`${command} stdout exceeded ${options.maxBuffer} bytes`)); });
   child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
   const closed = new Promise<string>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code, signal) => {
-      clearTimeout(deadline);
+      clearInterval(sampler);
       // A normally exiting leader must not leave descendants behind either.
       cancel().then(() => {
         if (failure) reject(failure);
@@ -60,13 +86,30 @@ describe("mechanical phase cache across real process and checkout boundaries (#1
   it("cancels and drains an owned child before its fixture is removed (#1333)", async () => {
     const fixture = mkdtempSync(join(tmpdir(), "harvey-phase-process-drain-"));
     dirs.push(fixture);
-    const pending = runOwned(process.execPath, ["-e", "process.stdout.write('started'); setInterval(() => {}, 1000);"], { cwd: fixture, env: process.env, timeoutMs: 120_000, maxBuffer: 1024 });
+    const pending = runOwned(process.execPath, ["-e", "process.stdout.write('started'); setInterval(() => {}, 1000);"], { cwd: fixture, env: process.env, maxBuffer: 1024 });
     pending.catch(() => undefined);
     expect(live.size).toBe(1);
     const outcome = await Promise.race([drainOwnedChildren().then(() => "drained"), new Promise((done) => setTimeout(() => done("still running"), 3_000))]);
     expect(outcome).toBe("drained");
     expect(live.size).toBe(0);
     await expect(pending).rejects.toThrow(/exited SIGKILL/);
+  });
+
+  const spin = (ms: number): string[] => ["-e", `const end = process.cpuUsage().user + ${ms * 1000}; while (process.cpuUsage().user < end); console.log("done")`];
+  const bounded = (args: string[], bound: Partial<OwnedOptions>): Promise<string> => runOwned(process.execPath, args, { cwd: process.cwd(), env: process.env, maxBuffer: 1024, ...bound });
+
+  it("stops a child that makes no CPU progress (#1463)", async () => {
+    await expect(bounded(["-e", "setInterval(() => {}, 1000)"], { stallMs: 1_500 })).rejects.toThrow(/no CPU progress/);
+  });
+
+  it("stops a child that spins past the wall ceiling (#1463)", async () => {
+    await expect(bounded(spin(60_000), { stallMs: 5_000, wallCeilingMs: 1_000 })).rejects.toThrow(/wall ceiling/);
+  });
+
+  it("lets a child that is slow but still computing finish (#1463)", async () => {
+    // About 1.5 s of CPU against a 1 s stall window: the child keeps gaining CPU, so it outlives the
+    // window and is never cut off. Wall time is not asserted.
+    await expect(bounded(spin(1_500), { stallMs: 1_000 })).resolves.toMatch(/done/);
   });
 
   it("misses cold, then hits every deterministic phase from a separate process at a different checkout path", async () => {
@@ -142,11 +185,10 @@ void main();
 `);
 
     const run = async (repoRoot: string): Promise<ProcessResult> => {
-      const output = await runOwned("pnpm", ["exec", "tsx", runner, repoRoot, cacheDir, target, ...registries], {
+      const output = await runOwned(process.execPath, ["--import", "tsx", runner, repoRoot, cacheDir, target, ...registries], {
         cwd: process.cwd(),
         env: { ...process.env, NO_COLOR: "1", PATH: `${binDir}:${process.env.PATH ?? ""}` },
         maxBuffer: 1024 * 1024 * 8,
-        timeoutMs: 120_000,
       });
       const marker = output.split("\n").find((line) => line.startsWith("PHASE_PROCESS_RESULT="));
       if (!marker) throw new Error(`child process emitted no phase result: ${output}`);
@@ -158,5 +200,5 @@ void main();
     expect(cold.phases).toMatchObject({ semgrep: "miss", configuration: "miss", "structural-ast": "miss" });
     expect(warm.phases).toMatchObject({ semgrep: "hit", configuration: "hit", "structural-ast": "hit" });
     expect(warm.events.filter((event) => event.startsWith("CACHE HIT"))).toHaveLength(3);
-  });
+  }, 2 * WALL_CEILING_MS + 60_000);
 });

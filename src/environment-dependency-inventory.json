@@ -328523,43 +328523,6 @@
       "declarationSource": null,
       "declaredIdentity": null,
       "dependency": "unresolved-reference",
-      "dependencyClass": "package-manager",
-      "environmentOwner": "#1909 stability evidence",
-      "evidence": {
-        "anchor": "content-hint",
-        "line": 145,
-        "path": "src/scan/mechanical-phase-cross-process.test.ts"
-      },
-      "freshness": {
-        "enforcedBy": null,
-        "expiresAt": null,
-        "observedAt": null,
-        "requirement": "No enforceable freshness requirement resolved from this evidence. Revalidation remains with the named owner."
-      },
-      "id": "src/scan/mechanical-phase-cross-process.test.ts#content-hint:package-manager:unresolved-reference",
-      "identitySource": null,
-      "links": [],
-      "observedIdentity": null,
-      "owner": "#1906 discovery",
-      "pinSource": null,
-      "reason": "Content mentions this dependency class; comments, fixtures and executable operations may all match. No version or authoritative consumer is inferred from vocabulary alone.",
-      "resolution": "unresolved",
-      "schemaOwner": null,
-      "state": "wholly-unbound",
-      "venue": "src/scan/mechanical-phase-cross-process.test.ts"
-    },
-    {
-      "assertionVenue": null,
-      "classification": "vocabulary-candidate",
-      "consumer": {
-        "location": null,
-        "reason": "No authoritative consumer was resolved for this candidate. Presence or a textual reference is not proof of executable consumption.",
-        "resolution": "unresolved"
-      },
-      "decision": null,
-      "declarationSource": null,
-      "declaredIdentity": null,
-      "dependency": "unresolved-reference",
       "dependencyClass": "runtime",
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
@@ -328601,7 +328564,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 84,
+        "line": 127,
         "path": "src/scan/mechanical-phase-cross-process.test.ts"
       },
       "freshness": {
@@ -328638,7 +328601,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 125,
+        "line": 168,
         "path": "src/scan/mechanical-phase-cross-process.test.ts"
       },
       "freshness": {
@@ -328675,7 +328638,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 83,
+        "line": 126,
         "path": "src/scan/mechanical-phase-cross-process.test.ts"
       },
       "freshness": {
@@ -440970,19 +440933,19 @@
       "sha256": "6a3e4d157640f3ae4a504d771f1c4edd4a6ac6ce0a22a578f72fc970a6a5387e"
     },
     {
-      "bytes": 8305,
+      "bytes": 10783,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "ec45acd03719f03661090768645acb10f9699e9d",
+      "gitOid": "3b4b7e3729d0ca9ea7e3af8aca669bc2cc42fadc",
       "id": "src/scan/mechanical-phase-cross-process.test.ts",
       "kind": "source",
-      "literalCount": 119,
-      "literalSha256": "7c922ae14cfbb51fe5e93fdb5761163b6b9620ea06ba60c9e81ff057cc1e3b40",
+      "literalCount": 141,
+      "literalSha256": "30904c22735572e24a5bf1ac7079875193bc70234f4fc9e2faf4e206054428f6",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/mechanical-phase-cross-process.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "be19ccc33a54f6861892ebef87d9e920c0bd49141ece856bfbc44e6e24df3407"
+      "sha256": "c3d2742e1267e470460fc54d38fbba63746eb89b97114f13be98c8894680edb9"
     },
     {
       "bytes": 14817,
@@ -443550,11 +443513,11 @@
       "sha256": "b2aed6be812cd72f3428301cc0502af6ace9580c19d80895ae89f697931e81a5"
     },
     {
-      "bytes": 2222844,
+      "bytes": 2222860,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "f109a2ce1ad52e0054e772fdad40e7e800073069",
+      "gitOid": "4727c49f167530ca8798938c188495e3d855ca25",
       "id": "src/test-deps-manifest.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -443562,7 +443525,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/test-deps-manifest.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "9a83a66b4b8e5b781f8ea06efb08535401e8c147d79799e1a406f96997ff5f2e"
+      "sha256": "cbb49478e00c411d01cf8cabdb0f1a7dbc8ef367bf7d047c26ca31fae61b1d28"
     },
     {
       "bytes": 3559,
