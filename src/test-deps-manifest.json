@@ -1612,7 +1612,7 @@
   "src/scan/mechanical-normalization-registry.ts": "12d81f45bb59dc2b4a4dabad1c011cf7b76e9ed4f276f45637d30bda31073c67",
   "src/scan/mechanical-phase-cache.test.ts": "7b4a4992bd3b7d5541c60b9cee5560c92991497840e6bf18ca51327b64110c42",
   "src/scan/mechanical-phase-cache.ts": "6a3e4d157640f3ae4a504d771f1c4edd4a6ac6ce0a22a578f72fc970a6a5387e",
-  "src/scan/mechanical-phase-cross-process.test.ts": "be19ccc33a54f6861892ebef87d9e920c0bd49141ece856bfbc44e6e24df3407",
+  "src/scan/mechanical-phase-cross-process.test.ts": "c3d2742e1267e470460fc54d38fbba63746eb89b97114f13be98c8894680edb9",
   "src/scan/mechanical-phase-identity.test.ts": "8f7762cb9870ea0fb42febb34c7e4232a142b5a4d83881e1edd2aa6f7817b755",
   "src/scan/mechanical-phase-identity.ts": "a5a43057c440445c975210a426ac536f4ee278d747ef295e18158cd06cdc1c77",
   "src/scan/mechanical-registry-assurance.ts": "689c9bebb5dcf4d942d6aa9483ff7010103ccbdc6874fb6edc4bb4768204c040",
@@ -2567,10 +2567,10 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "b67274010d11da4af34d56ef1a229cc3bce926727b02bd52b1f64c5bca14907f",
+  "": "0ed9d1ab9a061670dd7e8897c76c67c7cd01342eb93476ac890fc1c519422a4d",
   "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "9299bf5ee4d3e9d43d428b5d1be195d466da991d81ffa43c2e1283a977829d11",
+  "src": "b3be04771faf584eae1f3515d27437ebc0ecbbf53ec0084952e4881c59f07f6a",
   "src/cli": "d93376fde90770d46685e7a1503b0476b82d1397d32ecd848ad55fbaf4d806bd",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
@@ -44937,6 +44937,8 @@
   },
   "src/scan/mechanical-phase-cross-process.test.ts": {
    "imports": [
+    "src/fs-walk.ts",
+    "src/process-group-cpu.ts",
     "src/process-group-signal.ts",
     "src/scan/mechanical-phase-cross-process.test.ts",
     "src/vitest-event-loop-probe.ts",
@@ -44946,13 +44948,13 @@
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
+    "src/fs-walk.ts",
+    "src/process-group-cpu.ts",
     "src/process-group-signal.ts",
     "src/scan/mechanical-phase-cross-process.test.ts"
    ],
    "children": [
-    ".pnpmfile.mjs",
     "package.json",
-    "pnpm-workspace.yaml",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -45000,7 +45002,6 @@
     "src/findings.ts",
     "src/fs-walk.ts",
     "src/guard-mutation-process.ts",
-    "src/launch-diagnostics.ts",
     "src/migration-sql-parse.ts",
     "src/package-manager.ts",
     "src/pentest/targets.ts",
@@ -45161,11 +45162,10 @@
     "src/source-inventory.ts",
     "src/workspaces.ts",
     "tools/pii-classify.mjs",
-    "tools/test-deps-trace.mjs",
     "tsconfig.json"
    ],
    "lists": [
-    ""
+    "src/scan/rules/semgrep"
    ],
    "content": [],
    "repo": [],
@@ -45174,7 +45174,7 @@
     "semgrep",
     "trufflehog"
    ],
-   "digest": "2f1fd997684d9729324c6a0abae59918503f0979d2ddbe4b59f9584ee697559b"
+   "digest": "bfca801c0681b0f8746d91d798e4850fd77b45907da18de6749aa5e2b2a972a0"
   },
   "src/scan/mechanical-phase-identity.test.ts": {
    "imports": [
