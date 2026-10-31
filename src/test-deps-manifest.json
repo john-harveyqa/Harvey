@@ -1784,7 +1784,8 @@
   "src/supervised-declines.ts": "a896232a704396174845a57c95b82391bdc748efb25503d568ebc4cc7c75eee4",
   "src/sweep-digest.test.ts": "fd5a5301f24835dcf1e7933ea2cb15a602e48e9282e449041293432c46f77c14",
   "src/sweep-digest.ts": "b2aed6be812cd72f3428301cc0502af6ace9580c19d80895ae89f697931e81a5",
-  "src/test-deps.test.ts": "b0aeab3bed179ccb67e92007bf5e40f7390561c0c3754a1b713bf95eef80bee1",
+  "src/test-deps-trace.test.ts": "62555491e7c96dfe534f1a93abb483655e4b1192a5650a464ecc71baf81f0289",
+  "src/test-deps.test.ts": "748c42c21da9f8a2730a38f469d959c48141bb5a687ffc119ab21afe8ba44427",
   "src/test-deps.ts": "566656f91e0b1412cab74063ac899d35f28c382b00a4a91b1a7b3dc5e271bb4b",
   "src/test-only-exports.test.ts": "697e2fab68bb400db78aac11aa3e244d7eb85d0fa1ad8f396e49d4cb046c9559",
   "src/test-only-exports.ts": "4569ba8be5762875d7dbe7ec50c0a4681fc3e059897d9cdc9af271a7eb4846f8",
@@ -2220,7 +2221,7 @@
   "tools/site-forms.vitest.config.ts": "2fa1656d73084a8745955b5837f879823dbceebda002db59385f8a6fda099570",
   "tools/stryker-ts7-acceptance.mjs": "4fc46c0d17849c6b87062eb1bdda82ab297d89c760de2beb39ba12554c2d0f50",
   "tools/test-deps-trace-setup.ts": "354bf5fb0bc35720ce04bb3622545fd9a0b7d6513765fb6e7699b751f857cdb2",
-  "tools/test-deps-trace.mjs": "b9b4aaf9ea8b2d4e02a2022eea621e939679783b79579bc4e6ef7e6f2c57a76d",
+  "tools/test-deps-trace.mjs": "92a316cc43c7525ba598f40caa7170895a3b4bda8fccec7943d3d69821a5078a",
   "tools/test-deps.vitest.config.ts": "6c014404f36d01115ba244cda444a770cffb124dcfbc49a56699f323b550bebd",
   "tools/xxe-domparser-probe.mjs": "162f232f4daa60546630a0394a4cb4765bce179a0d7c5a32d5bf3d5907ed19ec",
   "tsconfig.json": "c5260b2b1487631561903a84c20dced0f381646755f0cd13af4e32e5fa3b65aa",
@@ -2230,7 +2231,7 @@
   "vitest.test-boundary-yield.ts": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
  },
  "listings": {
-  "": "7e43d95fe8070b4e1b8b47545a1b12ac3dcf5b7ed019323110b2df14964e3d68",
+  "": "d58394fc0f91e4a829a769ad77f0c86a8cc6872833082082bab512238090d0eb",
   "breadth-sweep/ungraded": "fc154d7c2d963811aecad2d3fac90847008b68a5916ad7ee6c280d675cd0ab79",
   "briefs": "a9eb02df074cced16ff58ee884900d80b674a78f9cb9d7cb1dc77f9ef9c53224",
   "ci/gitlab": "a820271a2de4a2c6021d2fb798f19594962e9ea0a43858af440b2d36cddd624d",
@@ -2238,7 +2239,7 @@
   "report-template": "312782d98d48c2fa7ab9b762ee6eceac1b42fb74ba73b1c1257a1f9f26f327fd",
   "site": "bed6331113317675d72a9a527a29ca6d6c72fe422a1400ab841418d022ddee81",
   "site/app": "68d3d6398a06cca370e5b8af05d8d65e53ef3ca0ee1c2a33a5350f6a88de35e2",
-  "src": "e418498026d5cc58aa5c0cb57d79579505b23e1ce70cbfd493429411fe042d92",
+  "src": "8c9f98ea1abb3847dcb330cc6fdad2547aae6429de0f0dc78cef40901b4a0a04",
   "src/cli": "fa451b9a55ebd9e4b5b1edb5e44d115480871153f935ae0cbab46b4faec76367",
   "src/detectors": "6ffed675e4de4281e1501422eb11f181e5f11c23e4357844910fc0771ba4b6cd",
   "src/detectors/__fixtures__/action-gate-strength-discarded/negative": "381a0c0bf4894338747bc2a9dda983d268c628c905760d2098de0ea959e43fb7",
@@ -2564,10 +2565,10 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "50ed4c40d2a735bdba28883839180c04da29e813f18a254842a0a3c1ec85f438",
+  "": "22dbbccadb484a144456c09b6e75175b8f55b8e522d33de145acadee92294980",
   "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "3dc60a60ed74ae11e243a6ca8b2a5a14682bc8c18f6f94d5e601bacca6aec3f9",
+  "src": "47a1187d375fdcb3ef1231859d04bbb929d05fce6079a7b19a7dbc7f59054a59",
   "src/cli": "22e07a13c4dd89dc6f0f00de61e0aafce33ea577f8e619f5bb4518a07ef6d215",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
@@ -4022,6 +4023,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/sync-stdio.ts",
     "src/cli/verified-source-policy.ts",
     "src/fs-walk.ts",
@@ -4035,7 +4037,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "e3a93671ef6fccb908042b46d67cfc83bb6874ce0693d72fc5616e7d4971b602"
+   "digest": "52ec3368ccc818c483c7600874f7dae3d59c56f3cb8c8ad779e3b93c73c13ed1"
   },
   "src/audit-readiness-cli-boundary.test.ts": {
    "imports": [
@@ -5322,6 +5324,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/static-detect.ts",
     "src/cli/sync-stdio.ts",
     "src/corpus-scanner-scope.ts",
@@ -5373,13 +5376,14 @@
     "src/source-copy.ts",
     "src/source-inventory.ts",
     "src/workspaces.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "57ae6140035237c487217889eaf9801d771a5f3b459ed7b62bfa9783518a3a3a"
+   "digest": "aaea6606ab58e75bfc35a531943b6eaf47f273187c1ab8dbd34aa78db63fbf86"
   },
   "src/bounded-process.test.ts": {
    "imports": [
@@ -5411,6 +5415,7 @@
     "test-fixtures/readiness-native-process-group.ts"
    ],
    "children": [
+    "package.json",
     "src/bounded-process.ts",
     "test-fixtures/readiness-native-process-group.ts"
    ],
@@ -5418,7 +5423,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "6d3da3098f62987cac10124cdb7759e1fb58e171d4c2af9f796d7efc76265a2e"
+   "digest": "c2db91176af0733b87fc587804bff8b676394d82a122c93eef388500c30add72"
   },
   "src/brief-freshness.test.ts": {
    "imports": [
@@ -5859,6 +5864,7 @@
     "tools/pii-classify.mjs"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -5936,7 +5942,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "15823f54a085f3680303855d086acbc5d5297a82c1cfa76f7de5bfa9990894c8"
+   "digest": "0fa08880ee541b37715202ee4e935d87d801896f77c897007b3a8480213794fb"
   },
   "src/cli/brief-freshness.test.ts": {
    "imports": [
@@ -6125,6 +6131,7 @@
     "audit-execution-log.json",
     "briefs/anti-patterns.md",
     "package.json",
+    "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "report-template/dispositions.mjs",
     "report-template/load-ts.mjs",
@@ -6132,6 +6139,7 @@
     "report-template/render.mjs",
     "report-template/rollup.mjs",
     "report-template/sections.mjs",
+    "site/package.json",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-catalog.ts",
     "src/audit-built-bundle-delivery.ts",
@@ -6241,7 +6249,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "4daac3fec0192b49f5c02ea46170aa2e10346db46e548daf053f78f833d55095"
+   "digest": "d373782f7cd46e8bfde56347dec1a73a866a064149166fa42b175d0485274654"
   },
   "src/cli/corpus-advisory-observation.test.ts": {
    "imports": [
@@ -6406,6 +6414,7 @@
     "tools/pii-classify.mjs"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -6491,7 +6500,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "9e720d02fa56ebea728a9acf31c3de43765841cde0e355ba25c0e7608cf59e5c"
+   "digest": "ed34998b99af601f1651a98586295454cec4772ffcb6fc7b329d0c248a4f1814"
   },
   "src/cli/corpus-advisory-snapshot.test.ts": {
    "imports": [
@@ -6525,6 +6534,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -6612,7 +6622,7 @@
    "opaque": [
     "osv-scanner"
    ],
-   "digest": "5d73ae13ade6e7578294927934d9bc151d4b274ad488b318a7b4d923ab2943f2"
+   "digest": "8fc367413909b4bb1fc569ba817cecb1e1b3401991094a99b0cafdeb62af5786"
   },
   "src/cli/corpus-drift-relevance.test.ts": {
    "imports": [
@@ -6629,6 +6639,7 @@
     "src/corpus-drift-relevance.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -6838,7 +6849,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "a0757bd0557b95834fa813deed30e3beccb25a5eca3b8f1b7110f17d25539517"
+   "digest": "715d43a909d92947263ad45da5360f2e96aa5ab8edf51fba8b6d8c3eb3294ca2"
   },
   "src/cli/corpus-drift.test.ts": {
    "imports": [
@@ -6854,6 +6865,7 @@
    ],
    "children": [
     "audit-execution-log.json",
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -7077,7 +7089,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "c5615c25592ee06b3532746529941aae79e1b7477647bf7327e49ee05b1c2758"
+   "digest": "cce6a773b11378505e75c829c56ea9c140c121fa3237a8e0768ceaac1bc778ee"
   },
   "src/cli/corpus-m8.test.ts": {
    "imports": [
@@ -7148,6 +7160,7 @@
     "tools/pii-classify.mjs"
    ],
    "children": [
+    "package.json",
     "src/cli/args.ts",
     "src/cli/corpus-m8.ts",
     "src/cli/sync-stdio.ts",
@@ -7184,7 +7197,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "01e9bd518ce3c864179e9353027c503a2bfa0fadc41bd318d3c6a1b6e09cb7d2"
+   "digest": "0ee6bdf7a4dc4a3751c938f5d7cb0321e1c495bcd1714187c6c7d53d4509ee69"
   },
   "src/cli/detect-deeper.test.ts": {
    "imports": [
@@ -7280,6 +7293,7 @@
     "src/cli/dry-run.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -7571,7 +7585,7 @@
     "semgrep",
     "trufflehog"
    ],
-   "digest": "a551020ef8452258fc257838a4c58172c66084d6990939e4753caea2d910c1dd"
+   "digest": "67df8434f40bdfd65832aec1d2f15df972a6d4bb48c39dcd3be5c79d0a7f7981"
   },
   "src/cli/dry-run-osv-completion.test.ts": {
    "imports": [
@@ -8112,6 +8126,7 @@
     "tsconfig.json"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -8401,7 +8416,7 @@
     "semgrep",
     "trufflehog"
    ],
-   "digest": "200c81ed3695bcbc5d949f453b0666061d26f3ca1750e20a5c83df427bdca8b4"
+   "digest": "310321bde1bafd469453e169c267a84dba2ed69d8d2128297def18e62e8d5bf2"
   },
   "src/cli/dry-run-scorecard.test.ts": {
    "imports": [
@@ -8561,6 +8576,7 @@
    ],
    "children": [
     "dry-run/findings.json",
+    "package.json",
     "src/cli/dry-run-scorecard.ts",
     "src/cli/sync-stdio.ts",
     "src/coverage-scorecard.ts",
@@ -8624,13 +8640,14 @@
     "src/scan/calibration/secrets.entries.ts",
     "src/scan/detection-metrics.ts",
     "src/scored-gates.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "1890e8b4e4c01e43602f1108f8217eb281805c387c16d507b3ce612c9027a5f7"
+   "digest": "093bfa5217eb4c32df5cb2d6cdab0965b98e26b1fc93214529fafc769d6feac7"
   },
   "src/cli/dry-run.test.ts": {
    "imports": [
@@ -8945,6 +8962,7 @@
     "src/cli/environment-dependency-census.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/environment-dependency-census.ts",
     "src/cli/sync-stdio.ts",
     "src/environment-dependency-census-adapters.ts",
@@ -9018,7 +9036,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "c2a3f219b480ede41ca941bcac941a783b13309671b5deecb8712d0429eee0c1"
+   "digest": "c138a3440aaab8b48438554cc7b92f6dd9e367a8cd51654a835fb10cf2f8d611"
   },
   "src/cli/epic-publish.test.ts": {
    "imports": [
@@ -9107,6 +9125,7 @@
     "src/fs-walk.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/epic.ts",
     "src/cli/sync-stdio.ts",
     "src/epic-builder/frontmatter.ts",
@@ -9133,7 +9152,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "15783e10de1500990125eea7300493fe750540cd2c90eb72999c4d5ec2efc9fb"
+   "digest": "54d9af88b21fd10005bebe1f4c5b4ebf62e79d6c44fde6134e5517232cf87759"
   },
   "src/cli/file-findings.test.ts": {
    "imports": [
@@ -9148,6 +9167,7 @@
     "src/cli/file-findings.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -9214,7 +9234,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "30b5f64938ddad09d4cb1d97966796da7a961e3c1ea764f183f0e738eea20ce1"
+   "digest": "c85d5d1b92bdda1484b013d09d41b14302453d55cb4d7afe63f04b58c983ed1a"
   },
   "src/cli/fix-interactive.test.ts": {
    "imports": [
@@ -9333,6 +9353,7 @@
     "targets/calibration/app/api/ar-cors-reflected-safe/route.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -9496,13 +9517,14 @@
     "src/source-inventory.ts",
     "src/trackers/fix-diff.ts",
     "src/workspaces.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "b23ae36b3eab3f60ea5c65dd4fd8b03ba68e63d6467ddc9d35c16f0774de94fb"
+   "digest": "e65662d694b253c1fda05ad912b459c5bf44ab27c806aec2a011304e71746ad3"
   },
   "src/cli/fix-verify-cli.test.ts": {
    "imports": [
@@ -9517,6 +9539,7 @@
     "src/cli/fix-verify.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -9689,7 +9712,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "44712ee25eb175efe475e67aa27222a5c3141729f76fa1165699b73718d43fc6"
+   "digest": "c79df6e1f7a6b41ecb44589e27b01ec3ac3e946d07ac073937fdb8ed7a3e8c27"
   },
   "src/cli/fix-verify-producers-cli.test.ts": {
    "imports": [
@@ -10649,6 +10672,7 @@
     "src/cli/hotspot-scan.ts"
    ],
    "children": [
+    "package.json",
     "src/audit-pass-artifact.ts",
     "src/cli/hotspot-scan.ts",
     "src/cli/sync-stdio.ts",
@@ -10660,7 +10684,8 @@
     "src/scan/semgrep-family-cache.ts",
     "src/scan/semgrep-time.ts",
     "src/vitals-history.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
@@ -10668,7 +10693,7 @@
    "opaque": [
     "python3"
    ],
-   "digest": "751bbed4ec33ffc5fafa7f398684bc78e343ac8f214fe385df50b1d63e175dbd"
+   "digest": "ea9e618aa004d1f8cd5d024e6a8b07080e29cd8d2e897c9ad64380bea320b1f9"
   },
   "src/cli/m6-local-corpus.test.ts": {
    "imports": [
@@ -10684,6 +10709,7 @@
     "src/cli/m6-local-corpus.test.ts"
    ],
    "children": [
+    "package.json",
     "src/ci-liveness.ts",
     "src/cli/genai-admission-census.ts",
     "src/cli/handrolled-frequency.ts",
@@ -10725,7 +10751,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "668858b1159abd8c2bc4f2988bd5a349b51c80a164c1ac4c1a80ea3ca87a963a"
+   "digest": "e210ce295a3d07bdb9655eb92a71d33dabe22ff03dba2491cccc2d38d624edd7"
   },
   "src/cli/materialize-current-semgrep.test.ts": {
    "imports": [
@@ -10865,6 +10891,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -10939,7 +10966,7 @@
    "opaque": [
     "semgrep"
    ],
-   "digest": "1fe3a515492995118818de6d2be9505a46040671cfb6807f2c469a84e8d428b4"
+   "digest": "fbb45c2e2bdb54a7b5d95d00c3aa836c328b1eceeff1938c58bbf1f38f68f04d"
   },
   "src/cli/measure-pnpm-evidence.test.ts": {
    "imports": [
@@ -10959,13 +10986,14 @@
     "src/cli/measure-pnpm-evidence.ts",
     "src/cli/sync-stdio.ts",
     "src/launch-diagnostics.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "ff9582fa90455b3833bb9f5ee8ab81a6925828f1b250dac467a3e38329e73c4d"
+   "digest": "90590e082e8921bd309a83bf79f6e0bc98838469abdf7fbad2a67d4180565d82"
   },
   "src/cli/mechanical-scope.test.ts": {
    "imports": [
@@ -11361,6 +11389,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/__fixtures__/osv-staleness/claims.ts",
     "src/__fixtures__/osv-staleness/fetch.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
@@ -11383,7 +11412,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "5ff69d254ebce48ee26291f30e90924e3c8a4119b36fdc981dea661782758418"
+   "digest": "f2c2c5afc928f79ddcf9b4fc6af89d25736ed973549f21cdacc46b097d41d184"
   },
   "src/cli/pass-artifact-cli.test.ts": {
    "imports": [
@@ -11425,6 +11454,7 @@
     "audit-execution-log.json",
     "briefs/fp-rules.txt",
     "docs/design/semantic-corpus-passes/supatest.2026-09-03.triage.json",
+    "package.json",
     "src/__fixtures__/vitals-report.json",
     "src/audit-coverage.ts",
     "src/audit-execution-log.ts",
@@ -11463,7 +11493,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "fd16c0bfad629d10eb2d30db7ba9c79c3f8bbf7033eb660f5c962db7bab695da"
+   "digest": "bf458dfa2eb3f0946b6a84b814fa758bceffd6eed4cdb8416ffeef42878fd990"
   },
   "src/cli/pentest-webhook-replay.test.ts": {
    "imports": [
@@ -11478,6 +11508,7 @@
     "src/cli/pentest.ts"
    ],
    "children": [
+    "package.json",
     "src/ci-liveness.ts",
     "src/cli/pentest.ts",
     "src/cli/sync-stdio.ts",
@@ -11544,7 +11575,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "9a8e65a59338e2a4e22d61f9f2633110144d62d25a223b81d71dbfeefb036a33"
+   "digest": "17f79d26cf9ddb45e207fcb4d32a65be79f931996ef804035e1f77bfb0b19f34"
   },
   "src/cli/pentest.test.ts": {
    "imports": [
@@ -11678,6 +11709,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/ci-liveness.ts",
     "src/cli/pentest.ts",
     "src/cli/sync-stdio.ts",
@@ -11739,7 +11771,8 @@
     "src/source-inventory.ts",
     "src/workspaces.ts",
     "targets/vuln-seam-app/package.json",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [
     "targets/vuln-seam-app"
@@ -11749,7 +11782,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "6cf5c04498d9e66efb0e710657559f5311091622bad3fb4a7e3b3ea9d3daa3d1"
+   "digest": "a917cffd0f374ba47feb1dcd6b41761ff5e03bcb226ce57f307c9279845c70ef"
   },
   "src/cli/quality-scan-test-support.test.ts": {
    "imports": [
@@ -13241,6 +13274,7 @@
     "src/scan/runtime-version.ts"
    ],
    "children": [
+    "package.json",
     "src/__fixtures__/runtime-feed-staleness/fetch.mjs",
     "src/cli/args.ts",
     "src/cli/runtime-feed-staleness.ts",
@@ -13256,7 +13290,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "8ae72eb0375f1ff4e7e92bb5adffa017d3f0b99f852d1d7c070d49d3367dbe84"
+   "digest": "3caf1464df56fae8cf9d57b8ea4695c02ea0845cda573425c6023e6f8619648d"
   },
   "src/cli/scan.test.ts": {
    "imports": [
@@ -13676,8 +13710,10 @@
     "src/cli/site-smoke.ts"
    ],
    "children": [
+    "package.json",
     "site/app/sitemap.ts",
     "site/next.config.mjs",
+    "site/package.json",
     "src/cli/site-smoke.ts",
     "src/cli/sync-stdio.ts",
     "src/launch-diagnostics.ts",
@@ -13688,7 +13724,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "dd25575b459979708a41309b4e5ef8efb5340f299c46f23ea2c636f3488fd6a7"
+   "digest": "9285e1cef89a694a71df06eee5def448a54dd2cf94ee456463c614df5e534dec"
   },
   "src/cli/sync-stdio.test.ts": {
    "imports": [
@@ -13707,6 +13743,7 @@
     "src/launch-diagnostics.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/sync-stdio.ts",
     "src/cli/verify-sync-stdio.ts",
     "src/fs-walk.ts",
@@ -13722,7 +13759,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "671f572992d76c55e9570e4c1a9bea333a98f6d834920be585b5f76e6868921d"
+   "digest": "e1e28569c43f96f6570944230713264f7f672802eafa89177f2699a64bc9bdec"
   },
   "src/cli/test-deps.test.ts": {
    "imports": [
@@ -14254,6 +14291,7 @@
     "src/supabase-write-probe.test.ts",
     "src/supervised-declines.test.ts",
     "src/sweep-digest.test.ts",
+    "src/test-deps-trace.test.ts",
     "src/test-deps.test.ts",
     "src/test-only-exports.test.ts",
     "src/trackers/append-body.test.ts",
@@ -14288,7 +14326,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "451c559eb2024d4198dd044030a17273de72b3fdebcf7f7c091f29dd281275e8"
+   "digest": "5cee8de21d21e388547b8a07561d2f44c9c99d3dcd1002de507ff86868c20797"
   },
   "src/cli/validate-conservation.test.ts": {
    "imports": [
@@ -14413,7 +14451,9 @@
    "children": [
     ".pnpmfile.mjs",
     "package.json",
+    "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
+    "site/package.json",
     "src/ci-liveness.ts",
     "src/cli/args.ts",
     "src/cli/sync-stdio.ts",
@@ -14435,7 +14475,8 @@
     "src/source-copy.ts",
     "src/source-inventory.ts",
     "src/workspaces.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [
     ""
@@ -14447,7 +14488,7 @@
    "opaque": [
     "semgrep"
    ],
-   "digest": "b7b116e72a1dbbc936bfbc0c226214eee1a4e4af523186ed6089a0458621ce20"
+   "digest": "cd069e36be58ebf7a365b982c189e97da42152cd4e1f0a8c23ab1c8dc86ace5b"
   },
   "src/cli/validate-source-recall.test.ts": {
    "imports": [
@@ -14606,6 +14647,7 @@
    "children": [
     ".gitignore",
     "knip.json",
+    "package.json",
     "src/cli/args.ts",
     "src/cli/sync-stdio.ts",
     "src/cli/validate-test-only-exports.ts",
@@ -14623,7 +14665,8 @@
     "targets/test-only-export-control/src/lib.test.ts",
     "targets/test-only-export-control/src/lib.ts",
     "targets/test-only-export-control/src/orphan.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [
     "targets/test-only-export-control"
@@ -14635,7 +14678,7 @@
    "opaque": [
     "knip"
    ],
-   "digest": "41c9bfc56d6199b9c93bd20bab60795a0652939f043a829535008ea692bdb4ec"
+   "digest": "f2d8da086adec4990b5b48bdde29a3d97b2c6b46a827630d81c053b69bc1b334"
   },
   "src/conditional-scan.test.ts": {
    "imports": [
@@ -15457,6 +15500,7 @@
    ],
    "children": [
     "audit-execution-log.json",
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -15544,7 +15588,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "ccc62915965b5b86e5ec0a1f513b570214bada123dc096e53ff1d894ef532f07"
+   "digest": "46b711d4932823c2eb7087fe6976884263a1f3cfe3d019c3e8e67fb3bd15d8a0"
   },
   "src/corpus-dependency-preparation.test.ts": {
    "imports": [
@@ -15755,6 +15799,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/quality-scan.ts",
     "src/cli/sync-stdio.ts",
     "src/corpus-scanner-scope.ts",
@@ -15771,13 +15816,14 @@
     "src/scan/guard-vocabulary.ts",
     "src/source-inventory.ts",
     "src/workspaces.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "7b0784b9e6d4f23b1d961703e5834bb4ef4b46c3eceea8aae087aa21c5cdc78d"
+   "digest": "10c618dc6e31377210e58cdcce1daa69a4051ea453d6b3efc156e0f366e3a5e4"
   },
   "src/corpus-installation-policy.test.ts": {
    "imports": [
@@ -16034,7 +16080,8 @@
     "src/stub-check.ts",
     "src/stub-worktree.ts",
     "src/workspaces.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [
     ""
@@ -16042,7 +16089,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "c8ce7277f2090a5184b1b7c4edec6d6b0623679fae05bd35a3f24f31d3321633"
+   "digest": "80c227db5f6b02c7d0bd56d96dd836216f51cb266d8ad24e3d733d8a03389e1e"
   },
   "src/corpus-mechanical-readiness.test.ts": {
    "imports": [
@@ -16185,6 +16232,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -16259,7 +16307,7 @@
    "opaque": [
     "semgrep"
    ],
-   "digest": "e99d2915d1a93584ee3bfccda2d5c43bfc223d696019024f2e3697e05893fdab"
+   "digest": "c294588bc2434ea180a77dab0c22e16cb7b1cbf7f806a6af08cbc83ed86185d6"
   },
   "src/corpus-package-manager.test.ts": {
    "imports": [
@@ -16436,13 +16484,14 @@
     "src/scan/guard-vocabulary.ts",
     "src/source-inventory.ts",
     "src/workspaces.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "00011b544139b89b3b9716f80fd48b4c91a9bbead68a6b5d7bbd1af662ea2ecd"
+   "digest": "adeafe42c052c581ea6b2f1a0e24b630fcf7e4c47678f5ffcebde75c9eac5ea0"
   },
   "src/corpus-preflight-teardown.test.ts": {
    "imports": [
@@ -17869,6 +17918,7 @@
     "src/supervised-declines.ts",
     "src/sweep-digest.test.ts",
     "src/sweep-digest.ts",
+    "src/test-deps-trace.test.ts",
     "src/test-deps.test.ts",
     "src/test-deps.ts",
     "src/test-only-exports.test.ts",
@@ -18226,7 +18276,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "739189999247cbbdf859be1832efba73cececffffa9d57d148067148ee1a0758"
+   "digest": "747821d2aba664e8f8831d83de435b7d6bdb965e9c9ad9bd3cc278c49a91ae8d"
   },
   "src/data-class-escalation.test.ts": {
    "imports": [
@@ -18828,6 +18878,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/static-detect.ts",
     "src/cli/sync-stdio.ts",
     "src/corpus-scanner-scope.ts",
@@ -18888,7 +18939,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "b1d7c38f861fd821a4818ea9dedfa8582906ca1d524eac1ea3f4b6fa3e8d98de"
+   "digest": "ca9f624a2c0c54efaf6798844964c0dcf213e33781394d40cac42745840657c4"
   },
   "src/detectors/load-sources.test.ts": {
    "imports": [
@@ -19385,6 +19436,7 @@
     "targets/calibration/src/m5-unused-css/widget.tsx"
    ],
    "children": [
+    "package.json",
     "src/cli/static-detect.ts",
     "src/cli/sync-stdio.ts",
     "src/corpus-scanner-scope.ts",
@@ -19444,7 +19496,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "a8d280742e1675aae6a56b5673b59f3d84b7f3035e6de65dae026741912a25f0"
+   "digest": "2fee967f4f17ef4ed7459625e94e74a331b19eca8b611c17c871a9cf5ff4624d"
   },
   "src/detectors/m8-vacuous-assertion.test.ts": {
    "imports": [
@@ -20048,6 +20100,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/args.ts",
     "src/cli/sync-stdio.ts",
     "src/cli/validate-m9-taxonomy-docs.ts",
@@ -20055,7 +20108,8 @@
     "src/detectors/m9-taxonomy-docs.ts",
     "src/fs-walk.ts",
     "src/launch-diagnostics.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [
     "src"
@@ -20065,7 +20119,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "395a34c100a1dbab72b4f48a74b722de80b6c78b0b705de91a1d23e03d9f32f8"
+   "digest": "787fc89e906bb734ed0cd1f75186471979949945b0a9e1ceee60b7c2079b50bf"
   },
   "src/detectors/perf-code.test.ts": {
    "imports": [
@@ -20587,6 +20641,7 @@
     "src/process-group-signal.ts"
    ],
    "children": [
+    "package.json",
     "src/disposable-target.ts",
     "src/fs-walk.ts",
     "tsconfig.json"
@@ -20595,7 +20650,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "730f1610651269b835dbbc921c400e1c64d406d463b5703f66ee5053133570ae"
+   "digest": "dab9ca42a1fb0eac13cc9efe41474c4543d2c22044130bba403fd71eab744c7f"
   },
   "src/diverged-clones.test.ts": {
    "imports": [
@@ -21016,6 +21071,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -21150,7 +21206,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "615a80c77e007144dcf1e2c7cc3756be22fbabf1be8c8b896382acc432bd2221"
+   "digest": "949d5f4aca5388ea623eb9513fe11ce879fd3141a117a6b003ff2dfb9eba45b0"
   },
   "src/dry-run-drift.test.ts": {
    "imports": [
@@ -25885,13 +25941,14 @@
    "children": [
     "src/fix/verify.ts",
     "src/secret-argv.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "728d5f7c2cc34c77992b4ce1a7830a555b5a4195451763f61729dc854248f229"
+   "digest": "72913d87f28d197f29ae101ff6c2f9ab2a4b11e104118cb79eccb085ea6fee39"
   },
   "src/fp-rules.test.ts": {
    "imports": [
@@ -26686,6 +26743,7 @@
     "src/supervised-declines.ts",
     "src/sweep-digest.test.ts",
     "src/sweep-digest.ts",
+    "src/test-deps-trace.test.ts",
     "src/test-deps.test.ts",
     "src/test-deps.ts",
     "src/test-only-exports.test.ts",
@@ -26756,12 +26814,14 @@
    ],
    "children": [
     "briefs/quality-extras.txt",
+    "package.json",
     "src/cli/simplify-scan.ts",
     "src/cli/sync-stdio.ts",
     "src/fs-walk.ts",
     "src/launch-diagnostics.ts",
     "src/simplify-scan.ts",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [
     "src",
@@ -26774,7 +26834,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "8438859199c8f2bf7d0aee34988c2d15bc2dc5a67f6d757d916ae1fccfb2efa1"
+   "digest": "4f1e825390ad8014dd745705cc0a2cc19e83077e485c51896ef9eb9237ae72a3"
   },
   "src/functional-proof/journey-schema.test.ts": {
    "imports": [
@@ -26794,6 +26854,7 @@
     "src/functional-proof/journey-schema.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/functional-proof-plan.ts",
     "src/cli/sync-stdio.ts",
     "src/functional-proof/__fixtures__/accepted-password-session.json",
@@ -26806,7 +26867,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "d9c1bb9a0151102d85c19325d261c378611af873dc530d1b8446299462ac61cf"
+   "digest": "fff587fc9aa5fd0dc4300eb4a645485732cf6ca6c7f2f16b92378b45159b3f1d"
   },
   "src/gh-call-sites.test.ts": {
    "imports": [
@@ -28133,6 +28194,7 @@
     "src/supervised-declines.ts",
     "src/sweep-digest.test.ts",
     "src/sweep-digest.ts",
+    "src/test-deps-trace.test.ts",
     "src/test-deps.test.ts",
     "src/test-deps.ts",
     "src/test-only-exports.test.ts",
@@ -28204,7 +28266,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "e05be209fb112c64f75139a3e94928a7c9dd79c806cfbe08d66fe5254c70eb91"
+   "digest": "839ed96d7a9dfc4e6b0718e0b8e1ad2db6cd679ad26d654be5ee930739e6099b"
   },
   "src/guard-mutation-baseline.test.ts": {
    "imports": [
@@ -28914,6 +28976,7 @@
     "src/supabase-write-probe.test.ts",
     "src/supervised-declines.test.ts",
     "src/sweep-digest.test.ts",
+    "src/test-deps-trace.test.ts",
     "src/test-deps.test.ts",
     "src/test-only-exports.test.ts",
     "src/trackers/append-body.test.ts",
@@ -28949,7 +29012,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "20e8673331e009706329fe21e60dce6b7567a50c7935f06d8f1729e98f2213e6"
+   "digest": "5c596df2a4e4d270999a0ae472f39b38b7da7e86cdfa048a681b68fb7414b3f1"
   },
   "src/health-scorecard.test.ts": {
    "imports": [
@@ -31135,13 +31198,14 @@
     "src/local-verify.ts"
    ],
    "children": [
+    "package.json",
     "src/local-verify.ts"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "3c96785b04cfd2216edb3e53ffc91aca9bdd178a4d9e7d71f8150f151033f3a0"
+   "digest": "b797dc83d0084e07ab60cd2adf25f322ceb5c9a37f3efb0b6b3d4b05603c1ddc"
   },
   "src/m6-agreement.test.ts": {
    "imports": [
@@ -32201,6 +32265,7 @@
     "src/pentest/active-exploit-input.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/active-exploit-input.ts",
     "src/cli/sync-stdio.ts",
     "src/launch-diagnostics.ts",
@@ -32211,7 +32276,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "df1ea2810cc467f8a0d15f9aeecfe66ca453772b5c709b1e5f76eb0a80b49745"
+   "digest": "15578989a42d837f27bb5aeb48afe133ebb31a6853f812e53eb75eaa666efb1b"
   },
   "src/pentest/active-exploit.test.ts": {
    "imports": [
@@ -36563,6 +36628,7 @@
     "src/readiness-process-containment.ts"
    ],
    "children": [
+    "package.json",
     "src/bounded-process.ts",
     "src/disposable-target.ts",
     "src/fs-walk.ts",
@@ -36573,7 +36639,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "7b3a2d7ce32820629a5b9254f1c15ebf597856c0877ddda0269aa2663fdaa550"
+   "digest": "48690524f31015eb66b100eac4a615a24b53dce71322a04f0dde49fde5b8819f"
   },
   "src/recorded-reasons.test.ts": {
    "imports": [
@@ -38226,6 +38292,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -38290,7 +38357,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "d525c7dc5d24dc199104a9367e77aa67f0d9fc6262a19d3ee8462a845d66ce8e"
+   "digest": "bc27e8f2075561f4469f2b285931d0da3df56038522d2fffb1aee160620f14d8"
   },
   "src/rls-policy-review.test.ts": {
    "imports": [
@@ -40131,6 +40198,7 @@
     "src/supervised-declines.ts",
     "src/sweep-digest.test.ts",
     "src/sweep-digest.ts",
+    "src/test-deps-trace.test.ts",
     "src/test-deps.test.ts",
     "src/test-deps.ts",
     "src/test-only-exports.test.ts",
@@ -40468,7 +40536,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "5f9291ba5d46e78c0004f3fa7cc993bc530d3e0be55116ebf43f57fe8381df0d"
+   "digest": "136f1b1fbecc230011a93da99deb609241f90b7dcd2c4fc705fce6b7c0d28c8c"
   },
   "src/scan/calibration/graduation.test.ts": {
    "imports": [
@@ -40632,6 +40700,7 @@
     "src/secret-argv.ts"
    ],
    "children": [
+    "package.json",
     "src/audit-pass-artifact.ts",
     "src/cli/dynamic-validate.ts",
     "src/cli/sync-stdio.ts",
@@ -40688,7 +40757,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "af923d2efee3e55c3c0b2e57ac6a56bd231774dd5dfbba29e92173ab59a787a1"
+   "digest": "b464ad3928dc54497f44a0c3ed2866b891ff302438a5668491284493a4701e85"
   },
   "src/scan/corpus-shards.test.ts": {
    "imports": [
@@ -44830,8 +44899,10 @@
    "children": [
     ".pnpmfile.mjs",
     "package.json",
+    "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "report-template/dispositions.mjs",
+    "site/package.json",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
     "src/audit-built-bundle-evidence.ts",
@@ -45039,7 +45110,8 @@
     "src/source-inventory.ts",
     "src/workspaces.ts",
     "tools/pii-classify.mjs",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [
     ""
@@ -45051,7 +45123,7 @@
     "semgrep",
     "trufflehog"
    ],
-   "digest": "8c8f095fdbf39fde3e5dc69204dcc379d10399987be1c9ebf0483512a7dfe8ec"
+   "digest": "23e33fcd016a749c44dcd5539e6cdee710b18f476ee3df92feb00b271b213fae"
   },
   "src/scan/mechanical-phase-identity.test.ts": {
    "imports": [
@@ -46109,6 +46181,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/sync-stdio.ts",
     "src/cli/verified-source-policy.ts",
     "src/fs-walk.ts",
@@ -46122,7 +46195,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "ca3a4814d691a79cbc37f7542094cbfb54ad24f37c21016d86e1de4845b6e7ca"
+   "digest": "93743e736abbc38c16efbed45ac1a5fb6c563d84798c91a1c759d8d0fbb6dcd5"
   },
   "src/scan/mechanical-wiring.test.ts": {
    "imports": [
@@ -47974,6 +48047,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/cli/args.ts",
     "src/cli/path-scope-census.ts",
@@ -48062,7 +48136,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "0a3b22a16af077053c6be99db6ad519c815f212988485efc5c64ad349c20a687"
+   "digest": "8ecd46b68433dc87594fe72d1d9d7601fdbbbdcafc5c844e06ba0b077dcf3e69"
   },
   "src/scan/pg-idor.test.ts": {
    "imports": [
@@ -49202,6 +49276,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "src/cli/sync-stdio.ts",
     "src/cli/verified-source-policy.ts",
     "src/fs-walk.ts",
@@ -49219,7 +49294,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "5627d628168707c5db4c00ce1b5dd409d7b310252c7efdd33dbf5673c8be6923"
+   "digest": "14d6b2c2e4d82a66a3cbdf1fc51c2509e0229464534dddee58313099747f58f3"
   },
   "src/scan/secbench.test.ts": {
    "imports": [
@@ -50767,6 +50842,7 @@
     "src/workspaces.ts"
    ],
    "children": [
+    "package.json",
     "report-template/dispositions.mjs",
     "src/__fixtures__/schemas/cyclonedx-1.5/spdx.schema.json",
     "src/audit-built-bundle-delivery.ts",
@@ -50977,7 +51053,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "443d8f72687db154482a11d9b449dd7d307e45a7d187752360c16dc9b153d1a1"
+   "digest": "fe123efc8cfe4c778799a9195d537b7889e9f52e15591e6190d5a71d9905d62a"
   },
   "src/scan/supabase-drift.test.ts": {
    "imports": [
@@ -52582,6 +52658,7 @@
     "src/sweep-digest.test.ts",
     "src/sweep-digest.ts",
     "src/test-deps-manifest.json",
+    "src/test-deps-trace.test.ts",
     "src/test-deps.test.ts",
     "src/test-deps.ts",
     "src/test-only-exports.test.ts",
@@ -52643,7 +52720,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "374264796c89ba27d3bce457f42453e97618a868b75a6a6a824f1406f2d22beb"
+   "digest": "f349ca515174bd6a2a93e2e55577da9a54f84cc0ea993afaff5f7c5f0aaaab58"
   },
   "src/semantic-freshness.test.ts": {
    "imports": [
@@ -52674,6 +52751,7 @@
     "src/semantic-freshness.ts"
    ],
    "children": [
+    "package.json",
     "src/audit-pass-artifact.ts",
     "src/cli/sync-stdio.ts",
     "src/cli/validate-semantic-freshness.ts",
@@ -52691,7 +52769,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "2a4227c8fec405c388e276c020dbb7d56f0e3527d202ae64b63131573392a049"
+   "digest": "e446e23672ebb04c33e1475041a952081f87830c87de98cff0aefe1b297a2d82"
   },
   "src/semantic-triage.test.ts": {
    "imports": [
@@ -52809,6 +52887,7 @@
     "src/source-inventory-lazy-compiler.test.ts"
    ],
    "children": [
+    "package.json",
     "src/fs-walk.ts",
     "src/source-inventory.ts",
     "src/workspaces.ts",
@@ -52818,7 +52897,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "af2e688c6e55f98f743ed20a8c9446a5f213f23ea7cc94b7205eb4ee94bfdec8"
+   "digest": "1415d8ee9326a609c6ea749e8b6d7a7009583b48ac4da6224a6c6d279a4a46ed"
   },
   "src/source-inventory.test.ts": {
    "imports": [
@@ -52997,6 +53076,27 @@
    "repo": [],
    "opaque": [],
    "digest": "07b50e9e50bc7ce4bb12b6eea9a9da6f8f252a1c9a492579c9f08526d2999bf3"
+  },
+  "src/test-deps-trace.test.ts": {
+   "imports": [
+    "src/test-deps-trace.test.ts",
+    "src/vitest-event-loop-probe.ts",
+    "tools/test-deps-trace-setup.ts",
+    "tools/test-deps-trace.mjs",
+    "vitest.test-boundary-yield.ts"
+   ],
+   "reads": [
+    "src/test-deps-trace.test.ts"
+   ],
+   "children": [
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
+   ],
+   "lists": [],
+   "content": [],
+   "repo": [],
+   "opaque": [],
+   "digest": "fdb4f69613e1d2614563d6662d5a399bb05f553a0f05b6b2fb3273bbaf7a6d7a"
   },
   "src/test-deps.test.ts": {
    "imports": [
@@ -54633,6 +54733,7 @@
     "src/supabase-write-probe.test.ts",
     "src/supervised-declines.test.ts",
     "src/sweep-digest.test.ts",
+    "src/test-deps-trace.test.ts",
     "src/test-deps.test.ts",
     "src/test-only-exports.test.ts",
     "src/trackers/append-body.test.ts",
@@ -54679,7 +54780,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "d9b066ad5961bdff4d6e994477d8d238829c617b38f5dd033d064944dce5eab5"
+   "digest": "0c85c87d9ffd8b5e7c3334faf6d592f9fd69bd907a66d63fd7897712612f20a0"
   },
   "src/workflow-alert.test.ts": {
    "imports": [
@@ -54820,6 +54921,7 @@
     "tools/funes-memory.ts"
    ],
    "children": [
+    "package.json",
     "src/fs-walk.ts",
     "tools/funes-memory.ts"
    ],
@@ -54827,7 +54929,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "606e7529bd65544226931f4a881c54a608e1a415a0994667c8923695050ad4e4"
+   "digest": "9e6a5ca29657ec2cd77b3392c6ea618e31b332c2a3b79cdbce404d37bbd06e90"
   },
   "tools/memory-apply-patch-guard.test.ts": {
    "imports": [
@@ -54988,6 +55090,7 @@
     "tools/pii-classify.test.ts"
    ],
    "children": [
+    "package.json",
     "src/engagement-requirements.ts",
     "src/fs-walk.ts",
     "src/migration-sql-parse.ts",
@@ -54999,13 +55102,14 @@
     "src/scan/common.ts",
     "src/scan/supabase-authorization.ts",
     "tools/pii-classify.mjs",
-    "tools/test-deps-trace.mjs"
+    "tools/test-deps-trace.mjs",
+    "tsconfig.json"
    ],
    "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "3546776a7834d00621221defe4bc9bd26ed083ff6f973bd3dd2768ee415280f2"
+   "digest": "8cb7a4dea8b60344170ebfd69ef28ec99b2c8b9d5ab5286a1f05a2037dd05d63"
   },
   "tools/site-forms.vitest.config.test.ts": {
    "imports": [

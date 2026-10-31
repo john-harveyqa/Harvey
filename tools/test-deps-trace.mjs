@@ -115,6 +115,11 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
     url.searchParams.set("out", out);
     url.searchParams.set("root", root);
     url.searchParams.set("test", testFile);
+    // Must stay last, and must not end in a TypeScript-looking suffix. tsx scans NODE_OPTIONS
+    // `--import` specifiers with /\.(?:[cm]?ts|tsx)(?:[?#].*)?$/ and, on a match, decides a TypeScript
+    // preload is present and abandons its in-thread registerHooks path for the loader-worker thread,
+    // where esbuild starts a service child process. A `test=...x.test.ts` query tail matched (#1616).
+    url.searchParams.set("end", "1");
     return `--import=${url.href}`;
   }
 
