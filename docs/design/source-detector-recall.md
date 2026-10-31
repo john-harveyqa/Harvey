@@ -30,6 +30,9 @@ SecBench structurally cannot.
 ## The measured number
 
 Run: `pnpm exec tsx src/cli/validate-source-recall.ts` (needs the mechanical binaries: semgrep etc.).
+Since GitLab #1475 the gate refuses (exit 2) any Semgrep but the CI pin read from
+`ci/gitlab/install-mechanical-binaries.sh`, and exits 2 rather than scoring when the scan's Semgrep
+pass did not complete (a `SEM-00` row). The refusal message prints the venv install command.
 Re-measured **2026-07-31** on this machine against `targets/calibration`:
 
 | Metric | Value |
@@ -106,9 +109,10 @@ its id to `SOURCE_TIER_IDS` too.
 
 ## Where it runs in CI
 
-Like the mixed calibration gate, the **live** binary run (`validate-source-recall.ts`) is operator-run
-(it needs semgrep on PATH, exactly as `validate:calibration` does — neither lives in a workflow). The
-answer-key integrity and scoring logic are held in CI by `src/scan/source-recall.test.ts` under
+The **live** binary run (`validate-source-recall.ts`) runs, with `validate:calibration`, in the GitLab
+job `heavy:calibration-and-recall` (`ci/gitlab/run-scored-source-gates.sh`). That job is started on
+demand (a web or API pipeline with `HARVEY_RUN_JOB=calibration-recall`), never by a merge request,
+and installs the pinned mechanical binaries first. The answer-key integrity and scoring logic are held in CI by `src/scan/source-recall.test.ts` under
 `pnpm verify`, the same offline/binary split `calibration.test.ts` uses for the mixed gate.
 
 ## Honest scope (a legitimate partial)

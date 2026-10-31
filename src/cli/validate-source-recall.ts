@@ -21,7 +21,8 @@
 // no LICENSE, the same reason external-corpus.ts never vendors their source), scans each with the
 // SAME runMechanicalScan, and scores it against that repo's own entries. Like the planted gate, a
 // recall gap here is the measurement, never a failure — --real always exits 0; it reports, it does
-// not gate. Needs network (git clone) in addition to the mechanical binaries.
+// not gate. Needs network (git clone) in addition to the mechanical binaries. The exception is a
+// scan that did not run (SEM-00): that exits 2, because a gap there would not be a measurement.
 //
 // #1011: also runs a SEPARATE "M9 source-code (non-taint) tier" — server-client-leak (the M9 AST
 // pass over its own committed __fixtures__) + client-side-authz (a leftover-auth mechanical grep,
@@ -39,11 +40,28 @@ import { recordMeasured } from "../ci-liveness.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
+import { scanDidNotRun } from "../scan/semgrep.js";
+import { requirePinnedSemgrep } from "../scan/semgrep-pin.js";
+import type { Finding } from "../findings.js";
 import { M9_SOURCE_TIER_IDS, scoreM9SourceRecall, scoreSourceRecall, sourceTierCorpus } from "../scan/source-recall.js";
 import { REAL_SOURCE_RECALL_TARGETS, mergeRealSourceRecall, scoreRealSourceRecallTarget } from "../scan/real-source-recall.js";
 import { recallPct } from "../scan/secbench.js";
 import { detectAppRouterFindings, type SourceInput } from "../detectors/app-router.js";
 import type { CoverageMatrix, MatrixRow } from "../scan/calibration.js";
+
+// GitLab #1475: a semgrep pass that did not complete (SEM-00) is a scan that did not run, not one
+// that found nothing. Without this halt the gate scores every semgrep-sourced fixture as a miss: the
+// first GitLab run (job 17350632422) printed "0/39 at HIGH" with no Semgrep output in its log, and it
+// read as a detector regression on the pinned toolchain. Same contract as validate-calibration's
+// #1664 halt: exit 2 (could not measure), before the liveness receipt, with no recall table.
+function haltIfScanDidNotRun(findings: Finding[], scope: string): void {
+  const notRun = scanDidNotRun(findings);
+  if (!notRun.length) return;
+  console.error(`\n✗ THE SCAN DID NOT RUN (${scope}) — nothing was measured, so no recall table follows (GitLab #1475).`);
+  for (const f of notRun) console.error(`  ${f.id}: ${f.evidence}`);
+  console.error("  Fix the named failure (exit code / signal / missing binary / registry fetch) and re-run this gate.");
+  process.exit(2);
+}
 
 const FLAGS = [
   "--dir",
@@ -52,25 +70,30 @@ const FLAGS = [
   "--real",
 ] as const;
 
+requirePinnedSemgrep("validate:source-recall");
+
 if (process.argv.includes("--real")) {
   const git = (cloneDir: string, ...a: string[]): void => void execFileSync("git", ["-C", cloneDir, ...a], { stdio: ["ignore", "ignore", "pipe"] });
   const matrices: CoverageMatrix[] = [];
   console.log(`\nREAL-CODE source-detector recall (#960) — ${REAL_SOURCE_RECALL_TARGETS.length} pinned target(s), cloned on demand\n`);
   for (const target of REAL_SOURCE_RECALL_TARGETS) {
     const cloneDir = mkdtempSync(join(tmpdir(), `harvey-real-source-recall-${target.slug}-`));
+    let findings: Finding[];
     try {
       execFileSync("git", ["init", "-q", cloneDir], { stdio: "inherit" });
       git(cloneDir, "remote", "add", "origin", `https://github.com/${target.repo}`);
       git(cloneDir, "fetch", "-q", "--depth", "1", "origin", target.commit);
       git(cloneDir, "checkout", "-q", "FETCH_HEAD");
-      const findings = await runMechanicalScan({ dir: cloneDir });
-      const matrix = scoreRealSourceRecallTarget(findings, target);
-      matrices.push(matrix);
-      console.log(`${target.slug} (${target.repo} @ ${target.commit.slice(0, 12)}, disclosure #${target.disclosureIssue}):`);
-      for (const r of matrix.rows) console.log(`  ${r.pass ? "CAUGHT" : "GAP   "}  ${r.id.padEnd(32)} ${r.detail}`);
+      findings = await runMechanicalScan({ dir: cloneDir });
     } finally {
       if (existsSync(cloneDir)) rmSync(cloneDir, { recursive: true, force: true });
     }
+    // Report-only mode still may not report a number it never measured.
+    haltIfScanDidNotRun(findings, target.slug);
+    const matrix = scoreRealSourceRecallTarget(findings, target);
+    matrices.push(matrix);
+    console.log(`${target.slug} (${target.repo} @ ${target.commit.slice(0, 12)}, disclosure #${target.disclosureIssue}):`);
+    for (const r of matrix.rows) console.log(`  ${r.pass ? "CAUGHT" : "GAP   "}  ${r.id.padEnd(32)} ${r.detail}`);
   }
   const summary = mergeRealSourceRecall(matrices);
   console.log(
@@ -90,6 +113,7 @@ const dir = arg("--dir") ?? arg("--target") ?? join(repoRoot, "targets", "calibr
 
 const corpus = sourceTierCorpus(); // throws loud if the answer key drifted
 const findings = await runMechanicalScan({ dir });
+haltIfScanDidNotRun(findings, dir);
 const matrix = scoreSourceRecall(findings);
 
 // #1011 — M9 SOURCE-CODE (non-taint) tier: server-client-leak (M9 AST pass, scored against its own

@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { pinnedSemgrepVersion } from "../scan/semgrep-pin.js";
 import { m9SourceTierCorpus, sourceTierCorpus } from "../scan/source-recall.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const INSTALLER = join(REPO_ROOT, "ci", "gitlab", "install-mechanical-binaries.sh");
 const TSX_LOADER = join(REPO_ROOT, "node_modules", "tsx", "dist", "loader.mjs");
 
 // #1369: these fixture children ran through spawnSync, which blocks this Vitest worker's event loop
@@ -81,10 +83,11 @@ function gatePassingFindings() {
     .map(finding);
 }
 
-async function runFixture(findings: unknown[], options: { json?: boolean; real?: boolean; mutate?: (source: string) => string } = {}) {
+async function runFixture(findings: unknown[], options: { json?: boolean; real?: boolean; mutate?: (source: string) => string; env?: NodeJS.ProcessEnv; semgrepVersion?: string } = {}) {
   const root = temporary("harvey-source-recall-cli-");
   cpSync(join(REPO_ROOT, "package.json"), join(root, "package.json"));
   cpSync(join(REPO_ROOT, "src"), join(root, "src"), { recursive: true });
+  cpSync(INSTALLER, join(root, "ci", "gitlab", "install-mechanical-binaries.sh"));
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"), "dir");
   const mechanical = join(root, "src", "scan", "mechanical.ts");
   writeFileSync(mechanical, `export async function runMechanicalScan() { return ${JSON.stringify(findings)}; }\n`);
@@ -92,7 +95,11 @@ async function runFixture(findings: unknown[], options: { json?: boolean; real?:
   if (options.mutate !== undefined) writeFileSync(cli, options.mutate(readFileSync(cli, "utf8")));
   const realSource = join(root, "src", "scan", "real-source-recall.ts");
   const bin = temporary("harvey-source-recall-bin-");
-  let path = process.env.PATH ?? "";
+  // The scan itself is replaced above; only the engine-pin check (GitLab #1475) calls semgrep.
+  const semgrep = join(bin, "semgrep");
+  writeFileSync(semgrep, `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(`${options.semgrepVersion ?? pinnedSemgrepVersion()}\n`)});\n`);
+  chmodSync(semgrep, 0o755);
+  const path = `${bin}:${process.env.PATH ?? ""}`;
   if (options.real) {
     const source = readFileSync(realSource, "utf8");
     const start = source.indexOf("export const REAL_SOURCE_RECALL_TARGETS");
@@ -104,10 +111,9 @@ async function runFixture(findings: unknown[], options: { json?: boolean; real?:
     const git = join(bin, "git");
     writeFileSync(git, `#!${process.execPath}\nprocess.exit(0);\n`);
     chmodSync(git, 0o755);
-    path = `${bin}:${path}`;
   }
   const args = ["--import", TSX_LOADER, cli, ...(options.real ? ["--real"] : options.json ? ["--json"] : [])];
-  const result = await spawnAwaited(process.execPath, args, { cwd: root, env: { ...process.env, PATH: path } });
+  const result = await spawnAwaited(process.execPath, args, { cwd: root, env: { ...process.env, ...options.env, PATH: path } });
   if (options.json) {
     if (!result.stdout) throw new Error(`fixture CLI produced no JSON (status ${result.status}):\n${result.stderr}`);
     return { result, json: JSON.parse(result.stdout) as { ok: boolean; sourceTier: { rows: Array<{ kind: string; expectedTier: string; highFlagged: boolean }> } } };
@@ -148,5 +154,65 @@ describe("validate-source-recall JSON gate contract (#2107)", () => {
     expect(result.stdout).toContain("fixture (fixture/local @ fixture, disclosure #0):");
     expect(result.stdout).toContain("GAP");
     expect(result.stdout).toContain("REAL-CODE RECALL — 0/1");
+  });
+});
+
+// GitLab #1475: the first GitLab run of this gate printed "0/39 at HIGH" over a scan whose semgrep
+// pass never completed, and the verdict read as a detector regression on the pinned toolchain. A
+// SEM-00 row must stop every mode with exit 2, name the failure, and print no recall number. The
+// gate-passing findings ride along so the halt, not a missed positive, is what decides the status.
+describe("validate-source-recall halts when the scan did not run (GitLab #1475)", () => {
+  const semgrepDidNotRun = {
+    ...finding({ id: "SEM-00", location: "(repo-wide)" }),
+    severity: "Info",
+    evidence: "Semgrep failed to run: Semgrep registry packs could not be reproducibly materialized: p/react failed after 3 attempt(s): http-503.",
+  };
+
+  it.each([
+    ["text", {}],
+    ["--real", { real: true }],
+  ] as const)("exits 2 with no recall number in %s mode", async (_mode, options) => {
+    const receipt = join(temporary("harvey-source-recall-receipt-"), "receipt");
+    writeFileSync(receipt, "");
+    const { result } = await runFixture([...gatePassingFindings(), semgrepDidNotRun], { ...options, env: { HARVEY_LIVENESS_RECEIPT: receipt } });
+    expect(result.status, result.stdout + result.stderr).toBe(2);
+    expect(result.stderr).toContain("THE SCAN DID NOT RUN");
+    expect(result.stderr).toContain("http-503");
+    expect(result.stdout).not.toMatch(/positives caught|CAUGHT|REAL-CODE RECALL —|GATE PASS/);
+    expect(readFileSync(receipt, "utf8"), "a scan that did not run must not record a measured liveness receipt").toBe("");
+  });
+
+  it("control: the same receipt path records a measurement when the scan ran", async () => {
+    const receipt = join(temporary("harvey-source-recall-receipt-"), "receipt");
+    writeFileSync(receipt, "");
+    const { result } = await runFixture(gatePassingFindings(), { env: { HARVEY_LIVENESS_RECEIPT: receipt } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(receipt, "utf8")).toContain("harvey-liveness gate=source-recall-gate status=measured");
+  });
+
+  it("exits 2 and prints no JSON verdict in --json mode", async () => {
+    await expect(runFixture([...gatePassingFindings(), semgrepDidNotRun], { json: true }))
+      .rejects.toThrow(/produced no JSON \(status 2\):[\s\S]*THE SCAN DID NOT RUN/);
+  });
+});
+
+// GitLab #1475's third criterion: the authoring host ran 1.164.0 while CI pinned 1.173.0, so the
+// same commit's local and CI numbers came from different engines. The gate now refuses any engine
+// other than the pin before it scans; findings that would pass prove the refusal decides the status.
+describe("validate-source-recall runs only on the pinned Semgrep engine (GitLab #1475)", () => {
+  it.each([
+    ["text", {}],
+    ["--real", { real: true }],
+  ] as const)("refuses a non-pinned engine with exit 2 in %s mode", async (_mode, options) => {
+    const { result } = await runFixture(gatePassingFindings(), { ...options, semgrepVersion: "1.164.0" });
+    expect(result.status, result.stdout + result.stderr).toBe(2);
+    expect(result.stderr).toContain(`validate:source-recall REFUSED: the semgrep on PATH is 1.164.0, not the pinned ${pinnedSemgrepVersion()}`);
+    expect(result.stdout).not.toMatch(/positives caught|REAL-CODE RECALL —|GATE PASS/);
+  });
+
+  it("names the pinned engine on a run it admits", async () => {
+    const { result } = await runFixture(gatePassingFindings());
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(`validate:source-recall: Semgrep engine ${pinnedSemgrepVersion()} (the CI pin`);
   });
 });
