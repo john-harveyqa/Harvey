@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "94ed8e84209fdabe30e5ffd65e7a5d47e5e47ff1c4c0468fabb56385a9129e3e",
-    "entryId": "DD-0069",
-    "at": "2026-10-30"
+    "sha": "b5e79636b72e54251d711f260ef36fe06ffd856502df887377979b4accd5b4df",
+    "entryId": "DD-0075",
+    "at": "2026-10-31"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "d883d65505a75aaaad0efe2c4b731a436b56bede4126e94076ef6dbf56ecf762",
@@ -35,9 +35,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/engagement-access.md": {
-    "sha": "59689ce80f637c9f0145aba37d334a9fba5cdc9c353a6732c655878ff5cf7b1e",
-    "entryId": "DD-0046",
-    "at": "2026-10-27"
+    "sha": "72016c30aa7a5e8aaf23a1e19d8ec7497baa5ed62324abcf811daa17b6466a9f",
+    "entryId": "DD-0076",
+    "at": "2026-10-31"
   },
   "docs/runbooks/engagement-prerequisites.md": {
     "sha": "a181b603715dce16e62cb1f30a70de55cc917a4e6fadc5495aaeeac2d553e09e",
@@ -50,9 +50,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "4c693ec07405cd4f3fae650d2ce8d7960b6e630a65c5859449da467424366167",
-    "entryId": "DD-0062",
-    "at": "2026-10-27"
+    "sha": "7ffc762547f504e61eabb90fac5b8ce2e6940ede9a5fa4925d61282d6daed7a9",
+    "entryId": "DD-0077",
+    "at": "2026-10-31"
   },
   "docs/runbooks/full-engagement-run.md": {
     "sha": "4e212f2b549e5e2908198d4f21cd292d03ecf3439cf8eb60f67c1e06fc304728",
