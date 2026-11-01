@@ -46,9 +46,9 @@ function propertyName(name: ts.PropertyName): string | undefined {
   return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined;
 }
 
-function timeoutLiteralsIn(source: string): string[] {
+function timeoutsIn(source: string): string[] {
   const file = ts.createSourceFile("candidate.test.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const calls = new Set<string>();
+  const calls = new Map<string, string>(); // local name -> imported name; hook-ness follows the import, not the alias
   const configApis = new Set<string>();
   const namespaces = new Set<string>();
   for (const statement of file.statements) {
@@ -61,19 +61,52 @@ function timeoutLiteralsIn(source: string): string[] {
     if (!bindings || !ts.isNamedImports(bindings)) continue;
     for (const element of bindings.elements) {
       const imported = element.propertyName?.text ?? element.name.text;
-      if (VITEST_TIMEOUT_CALLS.has(imported)) calls.add(element.name.text);
+      if (VITEST_TIMEOUT_CALLS.has(imported)) calls.set(element.name.text, imported);
       if (imported === "vi") configApis.add(element.name.text);
     }
   }
 
-  const literals: string[] = [];
-  const addNumeric = (node: ts.Expression): void => {
-    if (ts.isNumericLiteral(node)) literals.push(node.getText(file));
+  // A timeout passed through a name is the same timeout (#1437): resolve an identifier to the one
+  // numeric const declared under that name in this file. Zero or several declarations, an import, or
+  // any non-numeric initializer leaves it unresolved, which is reported rather than skipped.
+  const constants = new Map<string, ts.Expression[]>();
+  const functionNames = new Set<string>();
+  const collect = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name) functionNames.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) functionNames.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isVariableDeclarationList(node.parent) && node.parent.flags & ts.NodeFlags.Const) {
+      constants.set(node.name.text, [...(constants.get(node.name.text) ?? []), node.initializer]);
+    }
+    ts.forEachChild(node, collect);
   };
+  collect(file);
+  const unwrap = (node: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) ? unwrap(node.expression) : node);
+  const resolveNumeric = (node: ts.Expression, seen: ReadonlySet<string> = new Set()): string | undefined => {
+    const target = unwrap(node);
+    if (ts.isNumericLiteral(target)) return target.getText(file);
+    if (!ts.isIdentifier(target) || seen.has(target.text)) return undefined;
+    const declarations = constants.get(target.text);
+    return declarations?.length === 1 && declarations[0] ? resolveNumeric(declarations[0], new Set([...seen, target.text])) : undefined;
+  };
+
+  const findings: string[] = [];
+  const addTimeout = (node: ts.Expression): void => {
+    const resolved = resolveNumeric(node);
+    findings.push(resolved ?? `unresolved(${node.getText(file)})`);
+  };
+  // A name declared as a function in this file is a test body, never an options object or a timeout.
+  const isFunctionLike = (node: ts.Expression): boolean => ts.isArrowFunction(node) || ts.isFunctionExpression(node) || (ts.isIdentifier(node) && functionNames.has(node.text));
   const addObjectProperties = (node: ts.Expression, names: ReadonlySet<string>): void => {
-    if (!ts.isObjectLiteralExpression(node)) return;
-    for (const member of node.properties) {
-      if (ts.isPropertyAssignment(member) && names.has(propertyName(member.name) ?? "")) addNumeric(member.initializer);
+    const target = unwrap(node);
+    // An options argument that is not an object literal (a variable, a call) can hide a timeout.
+    if (!ts.isObjectLiteralExpression(target)) {
+      findings.push(`unresolved(${node.getText(file)})`);
+      return;
+    }
+    for (const member of target.properties) {
+      if (ts.isPropertyAssignment(member) && names.has(propertyName(member.name) ?? "")) addTimeout(member.initializer);
+      else if (ts.isShorthandPropertyAssignment(member) && names.has(member.name.text)) addTimeout(member.name);
+      else if (ts.isSpreadAssignment(member)) findings.push(`unresolved(...${member.expression.getText(file)})`);
     }
   };
   const visit = (node: ts.Node): void => {
@@ -81,10 +114,24 @@ function timeoutLiteralsIn(source: string): string[] {
       const path = expressionPath(node.expression);
       const importedCall = path && (calls.has(path[0] ?? "") || (namespaces.has(path[0] ?? "") && VITEST_TIMEOUT_CALLS.has(path[1] ?? "")));
       if (importedCall) {
-        for (const argument of node.arguments) {
-          addNumeric(argument);
-          addObjectProperties(argument, new Set(["timeout"]));
+        const hook = /^(before|after)/.test(calls.get(path[0] ?? "") ?? path[1] ?? "");
+        const args = node.arguments.map(unwrap);
+        // Slots: hook(fn, TIMEOUT); it/describe(name, fn, TIMEOUT) or (name, OPTIONS, fn). A bare identifier
+        // can be a body or an options variable, so when the shape is ambiguous both are reported.
+        const timeoutAt = hook ? 1 : 2;
+        const optionsAt = hook ? -1 : 1;
+        const second = args[optionsAt];
+        const trailing = args[timeoutAt];
+        const optionsForm = second !== undefined && (ts.isObjectLiteralExpression(second) || (trailing !== undefined && isFunctionLike(trailing)));
+        if (optionsForm && second !== undefined) addObjectProperties(node.arguments[optionsAt] as ts.Expression, new Set(["timeout"]));
+        else if (trailing !== undefined && !isFunctionLike(trailing) && !ts.isObjectLiteralExpression(trailing)) {
+          if (second !== undefined && !isFunctionLike(second) && !ts.isNumericLiteral(trailing) && resolveNumeric(trailing) === undefined) findings.push(`unresolved(${node.arguments[optionsAt]?.getText(file)})`);
+          addTimeout(node.arguments[timeoutAt] as ts.Expression);
         }
+        node.arguments.forEach((argument, index) => {
+          if (ts.isNumericLiteral(unwrap(argument)) && index !== timeoutAt) addTimeout(argument);
+          if (index !== optionsAt && ts.isObjectLiteralExpression(unwrap(argument))) addObjectProperties(argument, new Set(["timeout"]));
+        });
       }
       const setConfig = path && ((configApis.has(path[0] ?? "") && path[1] === "setConfig") || (namespaces.has(path[0] ?? "") && path[1] === "vi" && path[2] === "setConfig"));
       if (setConfig) for (const argument of node.arguments) addObjectProperties(argument, VITEST_CONFIG_TIMEOUTS);
@@ -92,7 +139,7 @@ function timeoutLiteralsIn(source: string): string[] {
     ts.forEachChild(node, visit);
   };
   visit(file);
-  return literals;
+  return findings;
 }
 
 /**
@@ -105,6 +152,14 @@ function timeoutLiteralsIn(source: string): string[] {
  * bearing rather than incidental.
  */
 const AD_HOC_TIMEOUT_BACKLOG: Record<string, string> = {
+  "src/audit-readiness-e2e.test.ts":
+    "#1437: a computed CASE_TIMEOUT_MS (390_000, the vitest timeout; CHILD_TIMEOUT_MS is a child-process setTimeout, not a vitest timeout): each case spawns real audit children. The whole file is describe.skipIf(!ENABLED), so it is skipped in the light suite (12 of 12 tests skipped, measured 2026-10-31).",
+  "src/cli/fix-interactive.test.ts":
+    "#1437: TIMEOUT_MS = 60_000 on every test: each runs the fix-interactive CLI in a child over a corpus and the client's own suite. Measured 9 tests in 134.6s under host load average ~90 (individual tests 10-12s), so the 30s default has little headroom under contention.",
+  "src/report-render-entry.test.ts":
+    "#1437: CHILD_TIMEOUT_MS + 10_000 (130s): spawns the real report-render entry in a child. Measured 41.8s for 2 tests under host load average ~90.",
+  "src/scan/mechanical-phase-cross-process.test.ts":
+    "#1437: 2 * WALL_CEILING_MS + 60_000 (660s) on the cold/warm cross-process test: two real child scans. Measured 104.4s for the file under host load average ~90; one sibling test (#1463) timed out at the 30s default in that run.",
   "src/cli/fix-execute.test.ts":
     "60-120s per test: each one builds a corpus and spawns the CLIENT's own suites concurrently, so its wall time tracks a spawned toolchain, not this repo's. Measured 20.5s for the whole file on an idle machine.",
   "src/cli/sync-stdio.test.ts":
@@ -136,7 +191,7 @@ describe("the light suite has one measured timeout, not a literal per incident (
     // #1388/#1509 exist to prevent. The population is part of the measurement.
     expect(files.length, "git ls-files found no light-suite test files — the discovery is broken, not the tree").toBeGreaterThan(100);
 
-    const unlisted = files.filter((f) => timeoutLiteralsIn(readFileSync(join(REPO_ROOT, f), "utf8")).length > 0 && !(f in AD_HOC_TIMEOUT_BACKLOG));
+    const unlisted = files.filter((f) => timeoutsIn(readFileSync(join(REPO_ROOT, f), "utf8")).length > 0 && !(f in AD_HOC_TIMEOUT_BACKLOG));
     expect(
       unlisted,
       "these light-suite files declare their own test/hook timeout. #1715 settled this once: vitest.config.ts carries one measured 30s budget for the whole light suite. Delete the literal, or add the file to AD_HOC_TIMEOUT_BACKLOG with the reason the uniform budget does not serve it.",
@@ -144,7 +199,7 @@ describe("the light suite has one measured timeout, not a literal per incident (
   });
 
   it("no backlog row has outlived its literal", () => {
-    const stale = Object.keys(AD_HOC_TIMEOUT_BACKLOG).filter((f) => timeoutLiteralsIn(readFileSync(join(REPO_ROOT, f), "utf8")).length === 0);
+    const stale = Object.keys(AD_HOC_TIMEOUT_BACKLOG).filter((f) => timeoutsIn(readFileSync(join(REPO_ROOT, f), "utf8")).length === 0);
     expect(stale, "these files no longer carry a timeout literal, so their backlog rows are claims that are no longer true. Delete the rows — a backlog that never shrinks is a list, not a ratchet.").toEqual([]);
   });
 
@@ -179,14 +234,47 @@ describe("the light suite has one measured timeout, not a literal per incident (
     expect(budget).toBeLessThan(60_000);
   });
 
+  it("NEGATIVE CONTROL: a timeout passed by name is resolved, and one that cannot be resolved is reported (#1437)", () => {
+    const head = "import { it, describe, beforeAll, vi } from 'vitest';\nfunction fn() {}\nfunction body() {}\n";
+    expect(timeoutsIn(`${head}const T = 90_000;\nit('x', fn, T);\n`)).toEqual(["90_000"]);
+    expect(timeoutsIn(`${head}const A = 5_000;\nconst T = A;\nit('x', { timeout: T }, fn);\n`)).toEqual(["5_000"]);
+    expect(timeoutsIn(`${head}const T = 7_000;\nbeforeAll(async () => {}, T);\n`)).toEqual(["7_000"]);
+    expect(timeoutsIn(`${head}const testTimeout = 8_000;\nvi.setConfig({ testTimeout });\n`)).toEqual(["8_000"]);
+    expect(timeoutsIn(`${head}import { T } from './t.js';\nit('x', fn, T);\n`)).toEqual(["unresolved(T)"]);
+    expect(timeoutsIn(`${head}const T = 2 * 90_000;\nit('x', fn, T);\n`)).toEqual(["unresolved(T)"]);
+    expect(timeoutsIn(`${head}it('x', fn, 2 * 90_000);\n`)).toEqual(["unresolved(2 * 90_000)"]);
+    expect(timeoutsIn(`${head}let T = 1_000;\nit('x', fn, T);\n`)).toEqual(["unresolved(T)"]);
+    // shapes a node-kind allowlist silently skipped: every non-function trailing argument and every
+    // non-literal options argument is reported
+    expect(timeoutsIn(`${head}const A = 1; const B = 2;\nit('x', fn, cond ? A : B);\n`)).toEqual(["unresolved(cond ? A : B)"]);
+    expect(timeoutsIn(`${head}const T = 90_000;\nit('x', fn, T!);\n`)).toEqual(["90_000"]);
+    expect(timeoutsIn(`${head}it('x', fn, +T);\n`)).toEqual(["unresolved(+T)"]);
+    expect(timeoutsIn(`${head}it('x', fn, C[0]);\n`)).toEqual(["unresolved(C[0])"]);
+    expect(timeoutsIn(`${head}it('x', { ...opts }, fn);\n`)).toEqual(["unresolved(...opts)"]);
+    expect(timeoutsIn(`${head}vi.setConfig(CONFIG);\n`)).toEqual(["unresolved(CONFIG)"]);
+    expect(timeoutsIn(`${head}vi.setConfig({ ...base });\n`)).toEqual(["unresolved(...base)"]);
+    expect(timeoutsIn(`${head}it('x', OPTS, async () => {});\n`)).toEqual(["unresolved(OPTS)"]);
+    expect(timeoutsIn(`${head}describe('x', OPTS, () => {});\n`)).toEqual(["unresolved(OPTS)"]);
+    expect(timeoutsIn(`${head}it('x', OPTS, body);\n`)).toEqual(["unresolved(OPTS)"]);
+    expect(timeoutsIn(`${head}beforeAll(fn, cond ? 1_000 : 2_000);\n`)).toEqual(["unresolved(cond ? 1_000 : 2_000)"]);
+    // hook-ness follows the IMPORTED name, not the local alias
+    expect(timeoutsIn("import { beforeAll as setup } from 'vitest';\nfunction fn() {}\nconst T = 90_000;\nsetup(fn, T);\n")).toEqual(["90_000"]);
+    expect(timeoutsIn("import { beforeAll as setup } from 'vitest';\nfunction fn() {}\nsetup(fn, X);\n")).toEqual(["unresolved(X)"]);
+    expect(timeoutsIn("import { it as beforeX } from 'vitest';\nfunction fn() {}\nbeforeX('x', fn, 90_000);\n")).toEqual(["90_000"]);
+    expect(timeoutsIn("import { it as beforeX } from 'vitest';\nbeforeX('x', async () => {}, X);\n")).toEqual(["unresolved(X)"]);
+    expect(timeoutsIn("import * as V from 'vitest';\nfunction fn() {}\nV.beforeEach(fn, X);\n")).toEqual(["unresolved(X)"]);
+    // the test name and body are identifiers too, and are not timeouts
+    expect(timeoutsIn(`${head}const name = 'n';\nit(name, body);\ndescribe(name, () => {});\n`)).toEqual([]);
+  });
+
   it("NEGATIVE CONTROL: the AST detector covers positional and object timeout literals without matching unrelated options", () => {
-    expect(timeoutLiteralsIn("import { it } from 'vitest';\nit('x', async () => {\n  await go();\n}, 30_000);\n")).toEqual(["30_000"]);
-    expect(timeoutLiteralsIn("import { test as spec } from 'vitest';\nspec('x', { timeout: 30_000 }, async () => {\n  await go();\n});\n")).toEqual(["30_000"]);
-    expect(timeoutLiteralsIn("import * as Vitest from 'vitest';\nVitest.describe('x', { timeout: 30_000 }, () => {});\n")).toEqual(["30_000"]);
-    expect(timeoutLiteralsIn("import { vi as runtime } from 'vitest';\nruntime.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });\n")).toEqual(["30_000", "60_000"]);
-    expect(timeoutLiteralsIn("import { describe } from 'vitest';\ndescribe('x', { retry: 2, concurrent: true }, () => {});\n")).toEqual([]);
-    expect(timeoutLiteralsIn("import { it } from './fixture.js';\nit('x', () => {}, 30_000);\n")).toEqual([]);
-    expect(timeoutLiteralsIn("execFileSync('sh', ['-c', c], { timeout: 60_000 });\n")).toEqual([]);
-    expect(timeoutLiteralsIn("runInNewContext(source, context, { timeout: 1_000 });\n")).toEqual([]);
+    expect(timeoutsIn("import { it } from 'vitest';\nit('x', async () => {\n  await go();\n}, 30_000);\n")).toEqual(["30_000"]);
+    expect(timeoutsIn("import { test as spec } from 'vitest';\nspec('x', { timeout: 30_000 }, async () => {\n  await go();\n});\n")).toEqual(["30_000"]);
+    expect(timeoutsIn("import * as Vitest from 'vitest';\nVitest.describe('x', { timeout: 30_000 }, () => {});\n")).toEqual(["30_000"]);
+    expect(timeoutsIn("import { vi as runtime } from 'vitest';\nruntime.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });\n")).toEqual(["30_000", "60_000"]);
+    expect(timeoutsIn("import { describe } from 'vitest';\ndescribe('x', { retry: 2, concurrent: true }, () => {});\n")).toEqual([]);
+    expect(timeoutsIn("import { it } from './fixture.js';\nit('x', () => {}, 30_000);\n")).toEqual([]);
+    expect(timeoutsIn("execFileSync('sh', ['-c', c], { timeout: 60_000 });\n")).toEqual([]);
+    expect(timeoutsIn("runInNewContext(source, context, { timeout: 1_000 });\n")).toEqual([]);
   });
 });
