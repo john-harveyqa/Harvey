@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { buildImportGraph, collectPathAliases, detectAppRouterFindings, resolveImport, type SourceInput } from "./app-router.js";
 import { parse } from "./common.js";
+import type { WorkspaceFramework } from "../scan/framework-detect.js";
 
 const FIXTURES_ROOT = fileURLToPath(new URL("./__fixtures__/", import.meta.url));
 
@@ -1657,6 +1658,51 @@ describe("monorepo per-workspace framework gate (#597)", () => {
     const findings = detectAppRouterFindings(apiFiles, "other", [{ rel: "apps/web", framework: "vite" }]);
     expect(taxonomies(findings)).not.toContain(NON_SSR_NOTE);
     expect(taxonomies(findings)).toContain(SSR_API);
+  });
+});
+
+// #1577: a monorepo's non-Next workspace used to go straight to the not-assessed note even when a
+// shipped adapter exists for its framework. One workspace per framework, plus Next and Astro.
+describe("monorepo workspaces reach their shipped boundary adapters (#1577)", () => {
+  const monorepo = () => [
+    ...prefixPaths(loadFixtureDir("remix/leak/positive"), "apps/remix"),
+    ...prefixPaths(loadFixtureDir("remix/leak/positive"), "apps/rr7"),
+    ...prefixPaths(loadFixtureDir("tanstack/leak/positive"), "apps/tanstack"),
+    ...prefixPaths(loadFixtureDir("ssr-browser-api/positive"), "apps/next"),
+    ...prefixPaths(loadFixtureDir("ssr-browser-api/positive"), "apps/astro"),
+  ];
+  const workspaces: WorkspaceFramework[] = [
+    { rel: "apps/remix", framework: "remix" },
+    { rel: "apps/rr7", framework: "react-router" },
+    { rel: "apps/tanstack", framework: "tanstack-start" },
+    { rel: "apps/astro", framework: "astro" },
+  ];
+
+  it("runs the Remix, RR7 and TanStack adapters scoped to each workspace's files", () => {
+    const findings = detectAppRouterFindings(monorepo(), "other", workspaces);
+    const leaks = findings.filter((f) => f.taxonomy === LEAK);
+    for (const ws of ["apps/remix", "apps/rr7", "apps/tanstack"]) {
+      expect(leaks.filter((f) => f.location.startsWith(`${ws}/`))).toHaveLength(1);
+    }
+    expect(leaks.every((f) => /^apps\/(remix|rr7|tanstack)\//.test(f.location))).toBe(true);
+    expect(findings.filter((f) => f.taxonomy === UNSUPPORTED_FW_NOTE).map((f) => f.location)).not.toContain("apps/remix");
+  });
+
+  it("discloses the adapter's unported checks per workspace, located at the workspace", () => {
+    const findings = detectAppRouterFindings(monorepo(), "other", workspaces);
+    const na = findings.filter((f) => f.confidence === "N/A" && f.taxonomy.includes("not assessed") && f.taxonomy !== UNSUPPORTED_FW_NOTE);
+    for (const ws of ["apps/remix", "apps/rr7", "apps/tanstack"]) {
+      expect(na.some((f) => f.location === ws)).toBe(true);
+    }
+  });
+
+  it("still gives an adapter-less workspace (Astro) the not-assessed note, and the Next workspace its full pass", () => {
+    const findings = detectAppRouterFindings(monorepo(), "other", workspaces);
+    const note = findings.filter((f) => f.taxonomy === UNSUPPORTED_FW_NOTE);
+    expect(note.map((f) => f.location)).toEqual(["apps/astro"]);
+    const ssr = findings.filter((f) => f.taxonomy === SSR_API);
+    expect(ssr.length).toBeGreaterThan(0);
+    expect(ssr.every((f) => f.location.startsWith("apps/next/"))).toBe(true);
   });
 });
 

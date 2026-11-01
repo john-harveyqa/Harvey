@@ -974,8 +974,8 @@
   "src/detectors/__fixtures__/waterfall/negative-dependent/app/dashboard/page.tsx.txt": "aa56a41dafe7fe743038bc327249ddd0193d89dd3d3a7198e11f6da62cb8948b",
   "src/detectors/__fixtures__/waterfall/negative/app/dashboard/page.tsx.txt": "66704920bf63c1c129c64993ba80b7158e9033d02e74c27f5c1a426e6fcb6b92",
   "src/detectors/__fixtures__/waterfall/positive/app/dashboard/page.tsx.txt": "ffc03c1149e58584368d7f12604c7cc1489d20b8b00ccc1015ff84a82c8f5359",
-  "src/detectors/app-router.test.ts": "2fa6b7ddfbc4db7e7b53d7ef360f471d76fbe6be3415d26dcc135993aaeaec0a",
-  "src/detectors/app-router.ts": "db38f5f26fc2e7a964f32d1a0e697e287bc5425e588d81e0d8ddc180b16fa58a",
+  "src/detectors/app-router.test.ts": "8655a7e51970ab65374a57352e4d70d8d00ffc2231ded55e691cf6cb6f421f3d",
+  "src/detectors/app-router.ts": "8032d998cd5bcd46c25044b02200dade2e9f4539cbe3b5b6524e198c475038d7",
   "src/detectors/asset-weight.test.ts": "6c5e7783f9a0f0e58d861e6f8123396f6717cab76534499c4bc6f4c31dc00ca4",
   "src/detectors/asset-weight.ts": "9d209ac959c551df168acf6e0e2525820d6a980e09cd3aa8e360f1917f23db7f",
   "src/detectors/boundary-leak.ts": "889655c949ed77bb8801fc67ce116b4ce5a0da58d938b21c35dfb77928b2f858",
@@ -1557,7 +1557,7 @@
   "src/scan/fixtures/env-schema/env.ts.txt": "4812ee12cb8427ec8c21ede621ff1b21a7b4cb37d4a924f5bd679fa19f34f4fb",
   "src/scan/fixtures/env-schema/reads.ts.txt": "69196294f968f542e057cba388aa18400f80264cdbf62e680a0b9c6899c3c22c",
   "src/scan/fixtures/splinter-out.txt": "3d52ebacb46400aae44a402d8a182c7a1a5d61db84f0378b7f8eeac7d240091e",
-  "src/scan/framework-detect.test.ts": "b793a56ebc0b046bf150e8ac6183d7e25f97f0ad99632ee6df0d9b38f4836296",
+  "src/scan/framework-detect.test.ts": "3dc4bc690f7526e8bc4f89feec86f3171da1c243d25a1413766b6548d53bbbb5",
   "src/scan/framework-detect.ts": "79460f87e8c0b63dd9711cd4ff029bf605de55531e7c7bbb889e9431078baa24",
   "src/scan/free-recall-corpus.test.ts": "4c8b0f4a3c9293026fdfd4a78a6c991241693548cf0f066650f35bc70e3b0277",
   "src/scan/free-recall-corpus.ts": "111eaf2f9e1c8b07f99a3c48df1a1a3ba800d1b00e555914a569ef9421c66c29",
@@ -2569,10 +2569,10 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "b5e6fa108a042660a2d628b4859436850e42683edff32b0dea23a683ea1eb0ca",
+  "": "f7190f57aeaa63e516bb182cb7351f99fa538dd7ab6da90caefc1df10b19e175",
   "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "ff139a404c8f91757b3e636649b8c6bf3b00e139795d1405c6e4df7fd774d264",
+  "src": "33396c3aa027f59f15342cc5724180f6b7fad998b3ad9b268be623788f6cddfd",
   "src/cli": "897a8cd6ff7be58aec6ab7d49f4b03be90ead59141931b48c760738a134241cb",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
@@ -6148,11 +6148,9 @@
     "src/workspaces.ts"
    ],
    "children": [
-    ".pnpmfile.mjs",
     "audit-execution-log.json",
     "briefs/anti-patterns.md",
     "package.json",
-    "pnpm-workspace.yaml",
     "report-template/dispositions.mjs",
     "report-template/load-ts.mjs",
     "report-template/navigation.mjs",
@@ -6262,13 +6260,11 @@
     "tools/test-deps-trace.mjs",
     "tsconfig.json"
    ],
-   "lists": [
-    ""
-   ],
+   "lists": [],
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "6dc70a78b099f8342b933c398dc5e0a73739605f1fad1feaf91332cd7ca84312"
+   "digest": "03e7b960c166c9f3c323fbe9d372fc8b6918b79928a372bcb439dd95aac4b104"
   },
   "src/cli/corpus-advisory-observation.test.ts": {
    "imports": [
@@ -18624,6 +18620,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -18850,7 +18847,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "1e886044447212298e1c1641c2f38ada8b9270746c26253d182b21bec9a2da3d"
+   "digest": "59227b867328bdee4c1e8d345920becee02c09ae9a7ecf65a5b2feb8075250ae"
   },
   "src/detectors/asset-weight.test.ts": {
    "imports": [
@@ -19014,6 +19011,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -19089,7 +19087,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "ca9f624a2c0c54efaf6798844964c0dcf213e33781394d40cac42745840657c4"
+   "digest": "34f74a2fa9477fc15f95ce64633e7bfebb85c6b252287f41de9abce0c86e6113"
   },
   "src/detectors/load-sources.test.ts": {
    "imports": [
@@ -20294,6 +20292,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -20498,7 +20497,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "c43fb86860226c097ae8a108e3dbc9aa038cdea5fb9fb0c0b19f1928c2b04ecb"
+   "digest": "f6a0c6e8314bc367c992a89068a278984ddb68ae4fbdc1660e4ae55c8d28b73d"
   },
   "src/detectors/slop.test.ts": {
    "imports": [
@@ -20520,6 +20519,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -20617,7 +20617,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "df14853357450c420d2859078a329579f66538b2a4767254b0ec995b4e6c93dc"
+   "digest": "510d558ac484630d9f3e9f90509be3ac38af331e67b0243b437e43cf7424e0ac"
   },
   "src/detectors/test-intent.test.ts": {
    "imports": [
@@ -25676,6 +25676,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -25703,7 +25704,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "44530211f9ead55a7da7854463ddcb3c92802b691bd3789328b895bfc2f6695a"
+   "digest": "63e9e1d948f262290be69353229613eab89295b820cbfe37b137b1bcc9af96d3"
   },
   "src/fix/rails.test.ts": {
    "imports": [
@@ -39046,6 +39047,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -39071,7 +39073,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "10f7d254bb98af8afe226eb3b2530967a57342d3ac40f59ce507124a4f9f8a38"
+   "digest": "4a2850c9731170fa1eb68018a9f12c45f3e3ff5b79865f5b9c920fd9f688392e"
   },
   "src/scan/bola-owner.test.ts": {
    "imports": [
@@ -42015,12 +42017,15 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
     "src/cli/static-detect.ts",
     "src/cli/sync-stdio.ts",
     "src/corpus-scanner-scope.ts",
+    "src/detectors/__fixtures__/remix/leak/positive/app/routes/dashboard.tsx.txt",
+    "src/detectors/__fixtures__/tanstack/leak/positive/app/user.tsx.txt",
     "src/detectors/app-router.ts",
     "src/detectors/asset-weight.ts",
     "src/detectors/boundary-leak.ts",
@@ -42076,7 +42081,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "f4b3aa17530be8e3cdbedf0eb0eeab4800db5b297b7fb2016c6a796a7d2303d7"
+   "digest": "fc98d792ae0d3d457e2937412c75f240d1137424e08faf62a00f4f2ad8ffde55"
   },
   "src/scan/free-recall-corpus.test.ts": {
    "imports": [
@@ -42364,6 +42369,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -42694,7 +42700,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "842f57ad54bc32b449ca0715d69e7027ef2ba96e3e0a713c457ccb70b2b28f4b"
+   "digest": "0f91239d329d1730cd4f67c282760d7001f24590178b463d1189af857e0f12f2"
   },
   "src/scan/hosting-headers.test.ts": {
    "imports": [
@@ -42994,6 +43000,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -43018,7 +43025,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "d9cfcf213d1ea2e502bf129b0e62b746abe76bf12948252c105fdc08d7e8d51b"
+   "digest": "710cf08e40e45b12087bb98b4001cf4a4cac065e8922753bd6621cc3ba7b279b"
   },
   "src/scan/infra-scope.test.ts": {
    "imports": [
@@ -48479,6 +48486,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -48505,7 +48513,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "26c13b44c0ec081a3055d97d52b50a4b5521884302aa21fe3469cfd66a549767"
+   "digest": "cfbabe7a5ec5d9d00665166adc6eb0fc1387df248b6d91d78c8de17ee647275a"
   },
   "src/scan/prisma-schema-perf.test.ts": {
    "imports": [
@@ -48857,6 +48865,7 @@
     "tools/pii-classify.mjs",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -48902,7 +48911,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "f94808938aaa7badbaa6a0d0ab094fcb441240594c8a2a1f67f028b6e037f862"
+   "digest": "f0f12e9b27f7f1ef7bc58c5fad8d8073c454e0a7bf13d5c60b6b4c3d72fd2de5"
   },
   "src/scan/rule-corpus-pairing.test.ts": {
    "imports": [
@@ -50027,6 +50036,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -50052,7 +50062,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "9d17c8172346c2f847e42374d08eec8facc698af0295f3af884620b5075e1481"
+   "digest": "962eb0c8a33f404c79adcb7ceb7f1a9d548cc26a7b91b2e08ce6ff30d5ef1559"
   },
   "src/scan/sfc-coverage.test.ts": {
    "imports": [
@@ -50111,6 +50121,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -50147,7 +50158,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "8d8786bcbade5d61672858899a2d0fb31d9428844dd5e968a210ae2c4cf82d56"
+   "digest": "ec68a4f0489d50eaec2c4f026e057c533d95ee17e39ae361419e720bc32735e5"
   },
   "src/scan/source-recall.test.ts": {
    "imports": [
@@ -50333,6 +50344,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -50358,7 +50370,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "9aeaa6fed531f92261c15d369002a42901d05cb239954fbf14b72a7baf270281"
+   "digest": "69367bda50cf683d17a68c7cb81a7f4820f4df1e72fc24f2672a7cdb7ad1fbda"
   },
   "src/scan/stale-quota-read.test.ts": {
    "imports": [
@@ -50590,6 +50602,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -50620,7 +50633,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "1921dd83a6b0faf083c2f13ee636f83ae9a979b65282d69c02e8e6f0fa40bc4c"
+   "digest": "b8fe5779c3904214813b740794366ffc0a4148f79822b8ef89042e5f1740b7ef"
   },
   "src/scan/supabase-authorization.test.ts": {
    "imports": [
@@ -51364,6 +51377,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -51397,7 +51411,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "eac1c667a2a0f910f9e906cbf3c05e0624a0fe20c89430231cf8f327db672e2c"
+   "digest": "ae510418213b28ff8d084ae8aaf9bda03e50e43e3236832ac5d9081ad53819fd"
   },
   "src/scan/supabase-static.test.ts": {
    "imports": [
@@ -51440,6 +51454,7 @@
     "tools/pii-classify.mjs",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -51485,7 +51500,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "47f48340cc02f35c1fe882029d2c67ff5bb38666e04a2293135dec020090949a"
+   "digest": "91d2612b8eeca40e818bbb4e37a667d5d2b794e7f744cf51c929347c38233a77"
   },
   "src/scan/supabase.test.ts": {
    "imports": [

@@ -149932,7 +149932,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 2307,
+        "line": 2353,
         "path": "src/detectors/app-router.test.ts"
       },
       "freshness": {
@@ -149969,7 +149969,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 14,
+        "line": 15,
         "path": "src/detectors/app-router.test.ts"
       },
       "freshness": {
@@ -150043,7 +150043,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 12,
+        "line": 13,
         "path": "src/detectors/app-router.test.ts"
       },
       "freshness": {
@@ -320811,7 +320811,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 183,
+        "line": 184,
         "path": "src/scan/framework-detect.test.ts"
       },
       "freshness": {
@@ -320848,7 +320848,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 373,
+        "line": 374,
         "path": "src/scan/framework-detect.test.ts"
       },
       "freshness": {
@@ -320922,7 +320922,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 295,
+        "line": 296,
         "path": "src/scan/framework-detect.test.ts"
       },
       "freshness": {
@@ -431105,26 +431105,26 @@
       "sha256": "ffc03c1149e58584368d7f12604c7cc1489d20b8b00ccc1015ff84a82c8f5359"
     },
     {
-      "bytes": 140576,
+      "bytes": 143202,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "9fc9df1209360146448ca347702c10990beaa7f6",
+      "gitOid": "fffe7ec62d8b76e45cccbc8f0c8ce1059fe0a829",
       "id": "src/detectors/app-router.test.ts",
       "kind": "source",
-      "literalCount": 1290,
-      "literalSha256": "1d5e648922964e7b69de4571257ee3bfb8bc00b5ab9474cafb56caeb13bb48d6",
+      "literalCount": 1332,
+      "literalSha256": "7d15d0d1b917fa34038ffb2ab450eda1327573382c1e88994eb624207ebada65",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/detectors/app-router.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "2fa6b7ddfbc4db7e7b53d7ef360f471d76fbe6be3415d26dcc135993aaeaec0a"
+      "sha256": "8655a7e51970ab65374a57352e4d70d8d00ffc2231ded55e691cf6cb6f421f3d"
     },
     {
-      "bytes": 236319,
+      "bytes": 236763,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "63fbe061e134dfe47a1d146419d6c7106163daa5",
+      "gitOid": "501b7fccc95f9d50496917268b0414a9c010bcc4",
       "id": "src/detectors/app-router.ts",
       "kind": "source",
       "literalCount": 880,
@@ -431132,7 +431132,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/detectors/app-router.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "db38f5f26fc2e7a964f32d1a0e697e287bc5425e588d81e0d8ddc180b16fa58a"
+      "sha256": "8032d998cd5bcd46c25044b02200dade2e9f4539cbe3b5b6524e198c475038d7"
     },
     {
       "bytes": 4196,
@@ -440315,19 +440315,19 @@
       "sha256": "3d52ebacb46400aae44a402d8a182c7a1a5d61db84f0378b7f8eeac7d240091e"
     },
     {
-      "bytes": 25876,
+      "bytes": 28344,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "00271dc0a716f632c81e24fad305e868467b5a04",
+      "gitOid": "a077dd89672ff3af87ffb48b8817a261d38b89a7",
       "id": "src/scan/framework-detect.test.ts",
       "kind": "source",
-      "literalCount": 457,
-      "literalSha256": "3beddc9f09405c866e3729c55698dfd023441b7e471e4bb884aa8f7676037919",
+      "literalCount": 508,
+      "literalSha256": "6c8d896b5bc4421483982d7c5bc70c05ce065b3fd099b4f761fc10792741d71e",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/scan/framework-detect.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "b793a56ebc0b046bf150e8ac6183d7e25f97f0ad99632ee6df0d9b38f4836296"
+      "sha256": "3dc4bc690f7526e8bc4f89feec86f3171da1c243d25a1413766b6548d53bbbb5"
     },
     {
       "bytes": 21029,
@@ -443750,11 +443750,11 @@
       "sha256": "b2aed6be812cd72f3428301cc0502af6ace9580c19d80895ae89f697931e81a5"
     },
     {
-      "bytes": 2229588,
+      "bytes": 2230264,
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "d6b78265d19f8551f9a41c818686fe36ae079d06",
+      "gitOid": "3f6eb9784ed91bdfc95ccb51f619c766bf712a6d",
       "id": "src/test-deps-manifest.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -443762,7 +443762,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/test-deps-manifest.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "8761f4232cfbd6adc098e8f1139d671d3d887a3bfe76d445be8d2d44828871c8"
+      "sha256": "6c201b2d3c797bbd520120dcf05f93ac2b7a88625480e22aff8b02d5069f0f25"
     },
     {
       "bytes": 3559,
