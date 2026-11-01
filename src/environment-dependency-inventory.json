@@ -356705,7 +356705,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 121,
+        "line": 176,
         "path": "src/vitest-timeout-budget.test.ts"
       },
       "freshness": {
@@ -356742,7 +356742,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 121,
+        "line": 176,
         "path": "src/vitest-timeout-budget.test.ts"
       },
       "freshness": {
@@ -356816,7 +356816,7 @@
       "environmentOwner": "#1909 stability evidence",
       "evidence": {
         "anchor": "content-hint",
-        "line": 117,
+        "line": 172,
         "path": "src/vitest-timeout-budget.test.ts"
       },
       "freshness": {
@@ -443754,7 +443754,7 @@
       "disposition": "conservative-candidate",
       "format": "json",
       "gitMode": "100644",
-      "gitOid": "f32509f4024c5a40b845a81190cb2adb0a6d8dd2",
+      "gitOid": "7ba5f6760f331a93801ea386e828616c63f4b34e",
       "id": "src/test-deps-manifest.json",
       "kind": "structured-data",
       "literalCount": 0,
@@ -443762,7 +443762,7 @@
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/test-deps-manifest.json",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "c7a5fbe2675e897278031a83ab3d2a0552628f0925b6e2d16dab966f9f2bf639"
+      "sha256": "f93dd5686cb891bd5cdf4eb3d89cf6d8d6f0d91865978cd1c638e1c89b61c74c"
     },
     {
       "bytes": 3559,
@@ -444425,19 +444425,19 @@
       "sha256": "fcc70d7b245f5afb6ade975a70a68bf0cda772fd7887d96517ce34117a0a1727"
     },
     {
-      "bytes": 12652,
+      "bytes": 20888,
       "disposition": "conservative-candidate",
       "format": "source",
       "gitMode": "100644",
-      "gitOid": "a25e1f8333045f74a8417c1adb82d27da2af45d7",
+      "gitOid": "e8417119ea0bf90846d7f4a8344ce7ef2f0dbad9",
       "id": "src/vitest-timeout-budget.test.ts",
       "kind": "source",
-      "literalCount": 113,
-      "literalSha256": "beda4fc639f9959b91d8f24f287c774bc5c050c15f8fe7a9a1ff2d3040938e39",
+      "literalCount": 164,
+      "literalSha256": "f1c2821e63e4418411bb82f4c29d4541c95f33252c4fc11c55ccbe8ad93f7de3",
       "owner": "#1906 discovery; #1909 environment classification",
       "path": "src/vitest-timeout-budget.test.ts",
       "reason": "Complete committed bytes are retained as a conservative candidate. Static discovery does not prove that every literal is evidence or that an absent identity is safe; authoritative adapters and unresolved rows distinguish those claims.",
-      "sha256": "e3cc322ae4b6c4813f85e1f81b2c317e101368a51de3d50da32948522ad7c53a"
+      "sha256": "1ac2e3b12088cf36402945099894931ac5bf1f62cd39a674045742ac8c9c17de"
     },
     {
       "bytes": 3081,

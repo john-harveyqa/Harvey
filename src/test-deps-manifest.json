@@ -1830,7 +1830,7 @@
   "src/vitest-infrastructure-errors.test.ts": "16ac0411177237d4df9dbf49c1587911781401adab55d91f666b9648f67db18a",
   "src/vitest-sync-child-bound.test.ts": "faa5701235d2828445014352ce5958fd8d90d02f57b0bb696aa6763fa0944c3c",
   "src/vitest-test-boundary-yield.test.ts": "fcc70d7b245f5afb6ade975a70a68bf0cda772fd7887d96517ce34117a0a1727",
-  "src/vitest-timeout-budget.test.ts": "e3cc322ae4b6c4813f85e1f81b2c317e101368a51de3d50da32948522ad7c53a",
+  "src/vitest-timeout-budget.test.ts": "1ac2e3b12088cf36402945099894931ac5bf1f62cd39a674045742ac8c9c17de",
   "src/workflow-alert.test.ts": "22a2d8c05a733dc7e51649b0a96db64eac5d5a41b5e4ccfcf080b88f17e17c63",
   "src/workflow-alert.ts": "c871d12d95548fab1a056c93e7f903bf809b9e191e62b05d47e7432eaf59bd17",
   "src/workflow-command-substitution.test.ts": "dc4cfe68e48511b034ca2c003245d1d2c6bbfd808dc16b96a7b26fc74ea99736",
@@ -2569,10 +2569,10 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "b85d9e9972e565a66695b5fdae1933eb6f35ee163c4802c6a4d45a360237b103",
+  "": "342ffad1e5cf22df24645b4e245fbe43df7c2c621004b935813a1e6d89d7276a",
   "docs": "024637b88b3cf5a4c77b8502caf271c3f4e0e6ec84ca62047457429ccc00bcdd",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "d0bc890cc378ea84087c2fe4658e1aa9175c58aa6a45d0af40f0a3092624517b",
+  "src": "aec9eb2747e0a26944c5a648bce6227c8d09abcb6db6e7ce61bb51df8a130b91",
   "src/cli": "897a8cd6ff7be58aec6ab7d49f4b03be90ead59141931b48c760738a134241cb",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
