@@ -4162,7 +4162,14 @@ export function detectAppRouterFindings(
   }
 
   const active = nonNextWorkspaces.filter((w) => files.some(inScope(w)));
-  const workspaceNotes = active.flatMap((w) => unanalysableFramework(files.filter(inScope(w)), nextId, w.framework, w.rel));
+  // #1577: a workspace whose framework has a shipped adapter (Remix / RR7 / TanStack Start) runs that
+  // adapter over ITS files only, as a standalone app of that framework would; only a framework with
+  // no adapter (Astro, SvelteKit, Nuxt, Vite SPA) gets the not-assessed note.
+  const workspaceNotes = active.flatMap((w) => {
+    const wsFiles = files.filter(inScope(w));
+    const adapter = selectAdapter(w.framework);
+    return adapter ? runBoundaryPass(adapter, wsFiles, nextId, orm, w.rel) : unanalysableFramework(wsFiles, nextId, w.framework, w.rel);
+  });
   const scoped = active.length ? files.filter((f) => !active.some((w) => inScope(w)(f))) : files;
 
   return [...workspaceNotes, ...runBoundaryPass(nextAdapter, scoped, nextId, orm)];

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectOrm, detectTargetFramework, detectWorkspaceFrameworks, nonNextWorkspaces, rawSqlDriver } from "./framework-detect.js";
-import { productSourceInventoryForScope, productSourceInventoryForTarget } from "../source-inventory.js";
+import { detectAppRouterFindings } from "../detectors/app-router.js";
+import { productSourceInventoryForScope,productSourceInventoryForTarget } from "../source-inventory.js";
 
 vi.mock("../source-inventory.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../source-inventory.js")>();
@@ -490,6 +491,37 @@ describe("monorepo-aware framework resolution (#597)", () => {
       "apps/api/package.json": JSON.stringify({ name: "api", dependencies: { next: "14.2.0" } }),
     });
     expect(nonNextWorkspaces(dir)).toEqual([{ rel: "apps/site", framework: "sveltekit" }]);
+  });
+
+  // #1577 production seam: real workspace discovery on disk feeds the M9 workspace dispatch, so a
+  // Remix / RR7 / TanStack Start workspace reaches its adapter and Astro is disclosed, not skipped.
+  it("examines Remix/RR7/TanStack workspaces and discloses the adapter-less one (#1577)", () => {
+    const fixture = (rel: string) => readFileSync(new URL(`../detectors/__fixtures__/${rel}`, import.meta.url), "utf8");
+    const remixLoader = fixture("remix/leak/positive/app/routes/dashboard.tsx.txt");
+    const dir = makeTarget({
+      "package.json": JSON.stringify({ name: "root", private: true }),
+      "pnpm-workspace.yaml": `packages:\n  - "apps/*"\n`,
+      "apps/remix/package.json": JSON.stringify({ name: "remix", dependencies: { "@remix-run/react": "^2.0.0" } }),
+      "apps/remix/app/routes/dashboard.tsx": remixLoader,
+      "apps/rr7/package.json": JSON.stringify({ name: "rr7", devDependencies: { "@react-router/dev": "^7.0.0" } }),
+      "apps/rr7/app/routes/dashboard.tsx": remixLoader,
+      "apps/tan/package.json": JSON.stringify({ name: "tan", dependencies: { "@tanstack/react-start": "^1.0.0" } }),
+      "apps/tan/app/user.tsx": fixture("tanstack/leak/positive/app/user.tsx.txt"),
+      "apps/site/package.json": JSON.stringify({ name: "site", devDependencies: { astro: "^4.0.0" } }),
+      "apps/site/src/page.tsx": remixLoader,
+      "apps/api/package.json": JSON.stringify({ name: "api", dependencies: { next: "14.2.0" } }),
+    });
+    const ws = nonNextWorkspaces(dir);
+    expect(ws.map((w) => `${w.rel}:${w.framework}`).sort()).toEqual(["apps/remix:remix", "apps/rr7:react-router", "apps/site:astro", "apps/tan:tanstack-start"]);
+    const sources = ["apps/remix/app/routes/dashboard.tsx", "apps/rr7/app/routes/dashboard.tsx", "apps/tan/app/user.tsx", "apps/site/src/page.tsx"].map((path) => ({
+      path,
+      text: readFileSync(join(dir, path), "utf8"),
+    }));
+    const findings = detectAppRouterFindings(sources, detectTargetFramework(dir), ws);
+    const leaks = findings.filter((f) => f.taxonomy === "M9 — Server→client data leak").map((f) => f.location.split("/").slice(0, 2).join("/"));
+    expect(leaks.sort()).toEqual(["apps/remix", "apps/rr7", "apps/tan"]);
+    const unsupported = findings.filter((f) => f.taxonomy === "M9 — Not assessed (framework unsupported)");
+    expect(unsupported.map((f) => f.location)).toEqual(["apps/site"]);
   });
 
   it("returns [] for a single-app repo (root verdict handles it, no workspace prefixes)", () => {
