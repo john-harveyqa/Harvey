@@ -159,6 +159,8 @@ On macOS, `kill(-pgid)` answers EPERM (not ESRCH) while a process group's only m
 zombies. Signal groups the test owns through `src/process-group-signal.ts` rather than calling
 `process.kill(-pgid, …)` directly (GitLab #1389).
 
+Light-suite tests that start a synchronous child (`spawnSync`, `execFileSync`, `execSync`) without a `timeout` get a 120 s default from `vitest.sync-child-bound.ts` (GitLab #1564), because vitest's own timeout never fires while the worker is blocked. Give a slower synchronous child its own `timeout`, or make it asynchronous and bound it by CPU progress (`GroupCpuMeter`, `runCpuBounded`). `HARVEY_SYNC_CHILD_DEFAULT_TIMEOUT_MS` overrides the default.
+
 ## What this policy is NOT
 
 - It is NOT permission to ignore real regressions disguised as "flaky."

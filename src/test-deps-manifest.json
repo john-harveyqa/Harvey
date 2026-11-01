@@ -9,8 +9,8 @@
   ".jscpd.json": "206cdf58a3cf047f2a471ffb50f9feac8f79635d5688825e8422d3d68d4632c3",
   ".pnpmfile.mjs": "06093eb8aab2f2269130631e159c310355db8c7e6e926971417060fba283ffcd",
   ".vercelignore": "096695bd6a318c6fb56071806867b361ece1c441d8124b9ed9bf27f14a85abd8",
-  "AGENTS.md": "17f7e5bc145fb69f16efa29571e083c2828dd56bc7b75f73fbed34eb307f1032",
-  "CLAUDE.md": "94ed8e84209fdabe30e5ffd65e7a5d47e5e47ff1c4c0468fabb56385a9129e3e",
+  "AGENTS.md": "755917c303b74478622a5a3050dc8326df574dc63b4e761e6de5320bed7b8322",
+  "CLAUDE.md": "b5e79636b72e54251d711f260ef36fe06ffd856502df887377979b4accd5b4df",
   "MEMORY-INDEX-ARCHIVE.md": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",
   "MEMORY-INDEX.md": "e9c6314cec855c00aba6e2b591491f5b09b86e7ad52b877f9a4ce3af184ebf92",
   "MEMORY.md": "f5ca44b1f7c6d0b796672224b8bb816600f67fd895e7e8cbf501a74746bfb071",
@@ -1822,7 +1822,7 @@
   "src/trackers/verify-writeback.test.ts": "2a6c43d3a4fbb1a2e4a2e279e8c27c992fde8328047d305575a198ad18c9e34a",
   "src/trackers/verify-writeback.ts": "40309b3a7b1705794a76a7d0b61a5965782634179bdd1714cf0a623144f3a4a0",
   "src/triage-findings.ts": "e688069a8555da3189a573018272ecf2edd9f9a49cf1b426fa24fb36550a4778",
-  "src/unstructured-claims-baseline.ts": "faa65317debb93efbc10204a73d17391106794ae461c7439b197adb65496a051",
+  "src/unstructured-claims-baseline.ts": "2312e6d9d0ae4cb38ceab17641b8def3e5518c7e9a0fcaedad84f31b02e6efe4",
   "src/vitals-history.test.ts": "90814d3ee0dc9c16a41c4183093cc5e7405c5b563fc92aeee295757eee3a2059",
   "src/vitals-history.ts": "4b24ae2d901c9628d413666d572e58761157856cf62284fe535d4268883335a9",
   "src/vitest-event-loop-probe.test.ts": "3e3916a6e1c4e25df3faa891b0ab7abbe4c6c2631220915dd8cad7b6c3037922",
@@ -2569,10 +2569,10 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "f7190f57aeaa63e516bb182cb7351f99fa538dd7ab6da90caefc1df10b19e175",
-  "docs": "ebf491f66bd14ea8fa4444ef4a876e9ca72206bd07d2c18ab0daf56e00c1411a",
+  "": "b85d9e9972e565a66695b5fdae1933eb6f35ee163c4802c6a4d45a360237b103",
+  "docs": "024637b88b3cf5a4c77b8502caf271c3f4e0e6ec84ca62047457429ccc00bcdd",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "33396c3aa027f59f15342cc5724180f6b7fad998b3ad9b268be623788f6cddfd",
+  "src": "d0bc890cc378ea84087c2fe4658e1aa9175c58aa6a45d0af40f0a3092624517b",
   "src/cli": "897a8cd6ff7be58aec6ab7d49f4b03be90ead59141931b48c760738a134241cb",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
@@ -29961,6 +29961,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -29975,7 +29976,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "d17cb00974db75952426d4db13d07f8074038b227bea0d2c593f156cc8d92e50"
+   "digest": "7c67687ea7174045d6839b6531551d97aeeec3a005c92db260557fcc77d8a547"
   },
   "src/issue-references.test.ts": {
    "imports": [

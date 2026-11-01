@@ -33,7 +33,7 @@ This is a step with an output, not a posture. Read the current code, reproduce t
 - **Accounted for is not delivered.** Follow any output you change all the way to the assembled document, not to a passing status.
 - **Recorded reasons** carry MEASURED / TRIED / ASSUMED with a falsifier that **exits 0 when the blocker is gone** (127 when it cannot be checked — never non-zero, which reads as "still blocked"). Exercise it both ways and show both exit codes. Impossibility vocabulary in an ASSUMED reason is a structural error the gate rejects: if the constraint is time, say time.
 - **Disclosure is earned by an attempt.** You may not disclose what you have not tried, and a limit with a population of zero is a guess, not a limit.
-- **Regenerate the dry-run artifacts** if you touch a detector, semgrep rule, finding schema or calibration fixture: `pnpm exec tsx src/cli/dry-run.ts --target targets/calibration --out dry-run`, committing BOTH `dry-run/findings.json` and `dry-run/pii-data-map.json`. A required gate diffs them. It needs the mechanical binaries — say so if you lack them rather than committing a degraded artifact.
+- **Regenerate the dry-run artifacts** if you touch a detector, semgrep rule, finding schema or calibration fixture: `tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out dry-run`, committing BOTH `dry-run/findings.json` and `dry-run/pii-data-map.json`. A required gate diffs them. It needs the mechanical binaries — say so if you lack them rather than committing a degraded artifact.
 - **Corpus baselines:** never update one to make a gate pass. Identify the specific rows that moved and read their source first. A silently-updated baseline is how a real regression becomes permanent.
 
 ## Closing rule (operator-amended)
