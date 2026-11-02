@@ -139,7 +139,11 @@ export function writeM2ConservationPlant(artifactsDir: string, target: string, g
   if (both.length) throw new Error(`Conservation gate both plants and excuses ${both.join(", ")} — two answers to "is this module exercised".`);
 }
 
-type ConservationVerdict = "delivered" | "lost-in-assembly" | "not-produced" | "unexercised";
+// `not-run` (GitLab #1634): the module produced nothing for its plant AND its own probe recorded that
+// it did not assess the target (`requires-live-run`): a probe stopped at the output cap, a tool that
+// could not start. Reporting that as GONE ("produced NOTHING here") claims a scan ran and found
+// nothing; it fails the gate all the same, under the probe's own reason.
+type ConservationVerdict = "delivered" | "lost-in-assembly" | "not-produced" | "not-run" | "unexercised";
 
 interface ConservationRow {
   module: AuditModule;
@@ -203,7 +207,9 @@ export function checkConservation(input: ConservationInput): ConservationReport 
     // signature, so the question narrows to "of what this module produced, how much arrived".
     const producedIds = new Set(producedFindings.map((f) => f.id));
     const delivered = plant ? input.delivered.filter(hit).length : input.delivered.filter((f) => producedIds.has(f.id)).length;
-    const verdict: ConservationVerdict = producedFindings.length === 0 ? "not-produced" : delivered === 0 ? "lost-in-assembly" : "delivered";
+    const verdict: ConservationVerdict = producedFindings.length === 0
+      ? probeRow?.status === "requires-live-run" ? "not-run" : "not-produced"
+      : delivered === 0 ? "lost-in-assembly" : "delivered";
     rows.push({ module, verdict, detail, produced: producedFindings.length, delivered, ...probeStatus });
     if (plant && producedFindings.length > 0) {
       producerExecutionReceipts.push(createProducerExecutionReceipt({
@@ -230,6 +236,7 @@ const MARK: Record<ConservationVerdict, string> = {
   delivered: "PASS",
   "lost-in-assembly": "LOST",
   "not-produced": "GONE",
+  "not-run": "NRUN",
   unexercised: "SKIP",
 };
 
@@ -240,6 +247,9 @@ export function formatConservation(report: ConservationReport): string {
   const notes = report.rows.map((r) => {
     if (r.verdict === "not-produced") {
       return `GATE FAIL — ${r.module} produced NOTHING here: ${r.detail}. Zero findings is a legitimate field answer and never a legitimate fixture answer — either the detector regressed or the probe stopped capturing. The probe recorded ${r.probeStatus ?? "no row"}${r.probeReason ? `: ${r.probeReason}` : ""}`;
+    }
+    if (r.verdict === "not-run") {
+      return `GATE FAIL — ${r.module} DID NOT RUN here, so its plant (${r.detail}) could not be produced. This is not a zero-finding result: the probe recorded requires-live-run${r.probeReason ? `: ${r.probeReason}` : ""}`;
     }
     if (r.verdict === "lost-in-assembly") {
       return `GATE FAIL — ${r.module} produced ${r.produced} finding(s) for its planted defect (${r.detail}) and the assembled deliverable carries NONE. This is a producer→consumer break — the #1040/#1061/#1062 class — not a detection gap.`;

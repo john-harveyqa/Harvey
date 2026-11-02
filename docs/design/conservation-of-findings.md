@@ -41,6 +41,13 @@ that carries a planted defect for the module it never is. A module that produces
 fails the gate (`GONE`), with the probe's own ledger reason quoted into the failure so the row says
 *why* and not only *what*.
 
+A module whose own probe recorded that it did not assess the target (`requires-live-run`) and
+produced nothing fails the gate as `NRUN` instead, under that probe's reason (GitLab #1634). The
+two are different claims: `GONE` says a scan ran and found nothing for the plant, `NRUN` says the
+scan did not run, for example a probe child stopped at `probeExec`'s 1 MiB output cap
+(`output-limit-exceeded`). Both exit 1. The dated measurement tables below predate the split and
+quote `GONE` as it was printed then.
+
 No existing gate could carry this. `validate-calibration` scores only the M1 mechanical corpus via
 `runMechanicalScan` and never runs the other nine modules; `dry-run` is the same mechanical scan
 plus M10's classifier; `audit-coverage` reads a ledger and has no findings at all. The

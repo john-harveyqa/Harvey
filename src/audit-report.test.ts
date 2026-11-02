@@ -257,8 +257,8 @@ const toolOutput = (argv: string[]): string => {
   if (cmd.includes("quality-scan")) return "[]";
   if (cmd.includes("detect-static")) return "loaded 42 source files (30 product source, 2 config, 10 test/story) from /target";
   if (cmd.includes("hotspot-scan.ts")) return "M3 hotspot table — /target (5 rows, worst first)";
-  // #1109: the unit counts M1 and M10 now read off a clean run's stdout.
-  if (cmd.includes("quick-scan")) return mechanicalFixtureOutput;
+  // #1109: M10's unit count reads off a clean run's stdout. M1's reads off the report quick-scan
+  // writes to --out (#1593), served by artifactFor below; its stdout is empty, as the real CLI's is.
   if (cmd.includes("pii-classify")) return "Scanned 120 columns. PII-bearing columns: 9 across 4 tables.";
   return "";
 };
@@ -273,6 +273,7 @@ const artifactFor = (p: string): unknown => {
   const m = basename(p, ".json");
   if (m === "M3") return { hotspots: [], findings: [finding("M3")] };
   if (m === "M8") return { finding: finding("M8"), moduleRecord: { status: "partial", note: "No automated test suite found — mutation scan could not run." } };
+  if (m === "M1.quick-scan-report") return JSON.parse(mechanicalFixtureOutput);
   return undefined;
 };
 // #1101: M4 and M5 are two probes over ONE CLI, so both captures hold the SAME array of M4-* and

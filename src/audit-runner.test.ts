@@ -116,7 +116,33 @@ const cleanStderr = (argv: string[]): string => {
 
 const cleanRun = (argv: string[]): { ok: true; output: string; stderr: string } => ({ ok: true, output: cleanOutput(argv), stderr: cleanStderr(argv) });
 
-const ctx = (over: Partial<RunContext> = {}): RunContext => ({
+// #1593: the real quick-scan writes its JSON report to the file named by --out and leaves stdout
+// empty. The doubles here still describe that report as the tool's `output`; this moves it to where
+// the real CLI puts it (held in memory, because the capture dirs here are not real directories), so
+// a probe that reads stdout instead of the report file finds nothing — as it would in production.
+const reportWriters = new WeakSet<RunContext["exec"]>();
+const quickScanWritesReport = (context: RunContext): RunContext => {
+  // `status(…, withPass(…))` hands an already-adapted context back through ctx(); adapt once.
+  if (reportWriters.has(context.exec)) return context;
+  const reports = new Map<string, string>();
+  const exec: RunContext["exec"] = async (command, argv, opts) => {
+    const result = await context.exec(command, argv, opts);
+    const at = argv.indexOf("--out");
+    // An empty stdout is a double that already wrote the file itself.
+    if (!argv.includes("quick-scan") || at < 0 || !result.ok || !result.output) return result;
+    reports.set(argv[at + 1]!, result.output);
+    return { ...result, output: "" };
+  };
+  reportWriters.add(exec);
+  return {
+    ...context,
+    exec,
+    // Parsed on read, like run-audit's reader, so a report that is not JSON throws there.
+    readArtifact: (path) => (reports.has(path) ? JSON.parse(reports.get(path)!) : context.readArtifact?.(path)),
+  };
+};
+
+const ctx = (over: Partial<RunContext> = {}): RunContext => quickScanWritesReport({
   targetDir: "/target",
   env: { connected: false, dynamic: false, llm: false },
   exec: async (_command, argv) => cleanRun(argv),
@@ -361,8 +387,9 @@ describe("awaited audit execution (#2223)", () => {
         const out = argv[argv.indexOf("--out") + 1];
         const findingsOut = argv[argv.indexOf("--findings-out") + 1];
         await new Promise<void>((resolve) => setImmediate(resolve));
-        const path = argv.includes("--out") ? out : argv.includes("--findings-out") ? findingsOut : undefined;
-        if (path) {
+        // quick-scan names both: its report on --out (#1593) and its findings on --findings-out.
+        for (const path of [argv.includes("--out") ? out : undefined, argv.includes("--findings-out") ? findingsOut : undefined]) {
+          if (!path) continue;
           const module = path.endsWith("M4.json") ? "M4" : path.endsWith("M9.json") ? "M9" : undefined;
           ready.set(path, module ? [retainedFinding(module, argv[1]!)] : []);
         }
@@ -2401,5 +2428,89 @@ describe("duplicate finding ids are disambiguated, never dropped and never fatal
     const out = formatIdCollisions([{ id: "M4-97", count: 2, renamedTo: ["M4-97#2"], modules: ["M4"] }]);
     expect(out).toMatch(/M4-97 — 2 distinct findings \(produced by M4\); renamed: M4-97#2/);
     expect(out).toMatch(/fix it at the detector/);
+  });
+});
+
+// GitLab #1593 (operator ruling 2026-10-31, option 2). quick-scan's JSON report on
+// targets/calibration is 1,175,431 bytes (MEASURED 2026-10-31), past probeExec's 1 MiB capture
+// limit; read off stdout, the probe was stopped and every M1 mechanical finding left the
+// deliverable. The report now travels through the file the runner names with --out.
+describe("M1 reads quick-scan's report from the file it names, not from stdout (GitLab #1593)", () => {
+  const readJsonFile = (path: string): unknown => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined);
+  const writesReport = (seen: string[], body = quickScanOutput()): RunContext["exec"] => async (_command, argv) => {
+    if (!argv.includes("quick-scan")) return cleanRun(argv);
+    const out = argv[argv.indexOf("--out") + 1]!;
+    seen.push(out);
+    writeFileSync(out, body);
+    return { ok: true, output: "", stderr: "" };
+  };
+
+  it("reads the report written to --out, and a coverage-only run leaves no report file behind", async () => {
+    const seen: string[] = [];
+    const m1 = await status(AUDIT_RUNNERS, { exec: writesReport(seen), readArtifact: readJsonFile }, "M1");
+    expect(m1?.status).toBe("partial");
+    expect(m1?.detail).toContain("[examined 400 application source files]");
+    expect(seen).toHaveLength(1);
+    expect(existsSync(seen[0]!)).toBe(false);
+  });
+
+  it("a capturing run keeps the report beside its other captures, where retention records it", async () => {
+    const captureDir = mkdtempSync(join(tmpdir(), "harvey-m1-report-capture-"));
+    try {
+      const seen: string[] = [];
+      const m1 = await status(AUDIT_RUNNERS, { captureDir, readFindings: () => [], exec: writesReport(seen), readArtifact: readJsonFile }, "M1");
+      expect(m1?.status).toBe("partial");
+      expect(seen).toEqual([join(captureDir, "M1.quick-scan-report.json")]);
+      expect(JSON.parse(readFileSync(seen[0]!, "utf8"))).toEqual(JSON.parse(quickScanOutput()));
+    } finally {
+      rmSync(captureDir, { recursive: true, force: true });
+    }
+  });
+
+  it("a report printed on stdout and never written to --out is not read as the report", async () => {
+    // Built past ctx()'s report adapter on purpose: this double is the old contract, report on stdout.
+    const context: RunContext = {
+      ...ctx(),
+      exec: async (_command, argv) => (argv.includes("quick-scan") ? { ok: true, output: quickScanOutput(), stderr: "" } : cleanRun(argv)),
+      readArtifact: readJsonFile,
+    };
+    const m1 = (await runAudit(AUDIT_RUNNERS, context)).recorded.find((row) => row.module === "M1");
+    expect(m1?.status).toBe("requires-live-run");
+    expect(m1?.reason).toContain("no valid mechanical source-population receipt");
+  });
+});
+
+// GitLab #1634 and #1593 criteria 1-2, through the REAL probeExec: a child's terminal output is not
+// a client-facing reason, and a child the probe stopped did not "exit non-zero".
+describe("a failed probe child is described by what happened to it, in words fit for the report (GitLab #1593/#1634)", () => {
+  const BANNER = "\\n    ○\\n    │╲\\n    │ ○\\n    ○ ░\\n    ░    gitleaks\\n\\n";
+  const withChild = (script: string): Partial<RunContext> => ({
+    exec: async (command, argv, opts) => (argv.includes("quick-scan") ? probeExec(process.execPath, ["-e", script], opts) : cleanRun(argv)),
+  });
+  // eslint-disable-next-line no-control-regex -- the assertion is that no escape byte survives
+  const terminalResidue = (reason: string | undefined) => [/\x1b/, /\[3\dm/, /[│╲░○]/].filter((pattern) => pattern.test(reason ?? ""));
+
+  it("M1 stopped at the 1 MiB capture limit is not-run with output-limit-exceeded, quoting none of the stopped output", async () => {
+    const m1 = await status(AUDIT_RUNNERS, withChild(`process.stderr.write("${BANNER}\\x1b[32mINF\\x1b[0m scanning\\n"); process.stdout.write("x".repeat(2 * 1024 * 1024));`), "M1");
+    expect(m1?.status).toBe("requires-live-run");
+    expect(m1?.reason).toMatch(/^pnpm quick-scan did not run to completion \(output-limit-exceeded\)/);
+    expect(m1?.reason).toContain("not a result of zero findings");
+    expect(m1?.reason).not.toContain("exited non-zero");
+    expect(m1?.reason).not.toContain("scanning");
+    expect(terminalResidue(m1?.reason)).toEqual([]);
+  });
+
+  it("a non-zero exit names its code and keeps the child's LAST lines, banner and escapes removed, the cut disclosed", async () => {
+    const m1 = await status(AUDIT_RUNNERS, withChild(`
+      process.stderr.write("${BANNER}");
+      for (let i = 0; i < 40; i++) process.stderr.write("\\x1b[90m12:21AM\\x1b[0m \\x1b[32mINF\\x1b[0m \\x1b[1mprogress line " + i + "\\x1b[0m\\n");
+      process.stderr.write("fatal: the osv-scanner stage failed\\n");
+      process.exit(3);
+    `), "M1");
+    expect(m1?.status).toBe("requires-live-run");
+    expect(m1?.reason).toMatch(/^pnpm quick-scan exited non-zero \(exit code 3\): \[\d+ earlier characters elided\] …/);
+    expect(m1?.reason).toContain("fatal: the osv-scanner stage failed");
+    expect(m1?.reason).not.toContain("gitleaks");
+    expect(terminalResidue(m1?.reason)).toEqual([]);
   });
 });

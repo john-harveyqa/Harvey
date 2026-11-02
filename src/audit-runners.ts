@@ -8,7 +8,8 @@
 // and reports what happened.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import { findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
@@ -29,6 +30,9 @@ import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.j
 import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
+import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
+import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { childOutputExcerpt } from "./terminal-text.js";
 
 const impl = (
   file: string,
@@ -341,7 +345,45 @@ const M9_STATIC_PRODUCERS = Object.freeze(STATIC_DETECT_PRODUCERS.filter((produc
 const withRejectedPass = (base: string, reason: string | undefined): string =>
   reason ? `${base} A pass artifact was found but rejected: ${reason}` : base;
 
-const trimOut = (output: string): string => output.trim().slice(0, 200);
+const trimOut = (output: string): string => childOutputExcerpt(output);
+
+// GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
+// "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was
+// reported as the tool's own error, quoting whatever it had printed before being stopped (for
+// quick-scan, the gitleaks banner). A double without a receipt keeps the old wording.
+const failurePhrase = (receipt: CommandExecutionReceipt | undefined): string => {
+  const outcome = receipt?.outcome;
+  switch (outcome?.state) {
+    case undefined:
+      return "exited non-zero";
+    case "exited":
+      return outcome.exitCode === 0 && receipt!.artifactFailures.length
+        ? `exited 0 but its declared ${receipt!.artifactFailures.map((a) => `${a.role} artifact was ${a.reason}`).join("; ")}`
+        : `exited non-zero (exit code ${outcome.exitCode})`;
+    case "output-limit-exceeded":
+      return `did not run to completion (output-limit-exceeded): the probe stopped it when its combined stdout and stderr passed the ${MAX_OUTPUT_BYTES / (1024 * 1024)} MiB capture limit, so its result was never read. This is a run that did not finish, not a result of zero findings`;
+    case "timed-out":
+      return `did not run to completion (timed-out): the probe stopped it after ${receipt!.timeoutPolicy.timeoutMs} ms`;
+    case "signaled":
+      return `was killed by signal ${outcome.signal}`;
+    case "spawn-failed":
+      return `could not be started (${outcome.errorCode ?? "spawn-failed"})`;
+    case "policy-denied":
+      return "was not started: denied by policy";
+    case "cancelled":
+      return "was cancelled before it started";
+    case "unknown-exit":
+      return "ended with no exit status or signal (unknown-exit)";
+  }
+};
+
+/** `<phrase>: <excerpt>`. An output-limited child's output is a prefix of a run that never finished,
+ *  so it is not quoted. */
+const childFailure = (output: string, receipt: CommandExecutionReceipt | undefined): string => {
+  const phrase = failurePhrase(receipt);
+  const excerpt = receipt?.outcome.state === "output-limit-exceeded" ? "" : trimOut(output);
+  return excerpt ? `${phrase}: ${excerpt}` : phrase;
+};
 
 // ---- #1042: the CONSUME side for the six modules record-pass accepts but no probe ever read ----
 //
@@ -476,9 +518,9 @@ const uniqueEvidence = (findings: Finding[]): Finding[] => {
 };
 
 // Runs a module's CLI and returns the raw result plus a printable command for the ledger's detail.
-const runCli = async (ctx: RunContext, script: string, argv: string[]): Promise<{ ok: boolean; output: string; command: string }> => {
-  const { ok, output } = await ctx.exec("pnpm", [script, ...argv]);
-  return { ok, output, command: `pnpm ${script} ${argv.join(" ")}`.trim() };
+const runCli = async (ctx: RunContext, script: string, argv: string[]): Promise<{ ok: boolean; output: string; receipt?: CommandExecutionReceipt; command: string }> => {
+  const { ok, output, receipt } = await ctx.exec("pnpm", [script, ...argv]);
+  return { ok, output, receipt, command: `pnpm ${script} ${argv.join(" ")}`.trim() };
 };
 
 const hasNodeModules = (ctx: RunContext): boolean => ctx.exists(join(ctx.targetDir, "node_modules"));
@@ -599,9 +641,22 @@ const populationGap = (receipt: SourcePopulationReceipt): string | undefined => 
 };
 
 // Pricing discovery precedes Git membership; M1 reads its own mechanical context receipt.
-const m1SourceAssessment = (output: string): { population: MechanicalSourcePopulation; gap?: string } | undefined => {
+// The report quick-scan wrote to --out (#1593). Read through ctx so a retaining run, which relocates
+// output paths into its capture directory, resolves the relocated file. Absent or unparsable ⇒
+// undefined, which m1SourceAssessment reports as "no valid receipt" rather than as a clean scan.
+const readM1Report = (ctx: RunContext, path: string): unknown => {
   try {
-    const report = JSON.parse(output) as { m1SourcePopulation?: MechanicalSourcePopulation; m1AssessmentGap?: unknown };
+    if (ctx.readArtifact) return ctx.readArtifact(path);
+    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const m1SourceAssessment = (raw: unknown): { population: MechanicalSourcePopulation; gap?: string } | undefined => {
+  try {
+    if (!raw || typeof raw !== "object") return undefined;
+    const report = raw as { m1SourcePopulation?: MechanicalSourcePopulation; m1AssessmentGap?: unknown };
     const population = report.m1SourcePopulation;
     const emptyDigest = createHash("sha256").update("[]").digest("hex");
     const keysAre = (value: object, keys: string[]) => Object.keys(value).sort().join("\0") === keys.sort().join("\0");
@@ -717,14 +772,28 @@ const m1: ModuleRunner = {
     const registryArgs = ctx.semgrepRegistry
       ? ["--semgrep-registry-dir", ctx.semgrepRegistry.directory, "--semgrep-registry-identity", ctx.semgrepRegistry.identity]
       : [];
-    const command = `pnpm --silent quick-scan --dir ${ctx.targetDir} --json${registryArgs.length ? " " + registryArgs.map((value) => JSON.stringify(value)).join(" ") : ""}`;
-    const { ok, output } = await ctx.exec("pnpm", ["--silent", "quick-scan", "--dir", ctx.targetDir, "--json", ...registryArgs, ...(outPath ? ["--findings-out", outPath] : [])]);
-    if (!ok) return { kind: "not-assessed", reason: `pnpm quick-scan exited non-zero: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command };
+    const command = `pnpm --silent quick-scan --dir ${ctx.targetDir} --json --out m1-quick-scan-report.json${registryArgs.length ? " " + registryArgs.map((value) => JSON.stringify(value)).join(" ") : ""}`;
+    // GitLab #1593 (operator ruling 2026-10-31, option 2): the JSON report goes to a FILE. On stdout
+    // it passed probeExec's 1 MiB capture limit on targets/calibration (1,170,423 bytes, MEASURED
+    // 2026-10-30), the probe stopped the child, and EVERY M1 mechanical finding left the deliverable.
+    // A capturing run keeps the report beside the other captures, so retention records it as this
+    // invocation's report artifact; a coverage-only run has no capture dir and discards it.
+    const reportDir = ctx.captureDir ?? mkdtempSync(join(tmpdir(), "harvey-m1-report-"));
+    const reportPath = join(reportDir, "M1.quick-scan-report.json");
+    let run: Awaited<ReturnType<RunContext["exec"]>>;
+    let report: unknown;
+    try {
+      run = await ctx.exec("pnpm", ["--silent", "quick-scan", "--dir", ctx.targetDir, "--json", "--out", reportPath, ...registryArgs, ...(outPath ? ["--findings-out", outPath] : [])]);
+      report = run.ok ? readM1Report(ctx, reportPath) : undefined;
+    } finally {
+      if (!ctx.captureDir) rmSync(reportDir, { recursive: true, force: true });
+    }
+    if (!run.ok) return { kind: "not-assessed", reason: `pnpm quick-scan ${childFailure(run.output, run.receipt)}`, provenance: "MEASURED", falsifier: command };
     const mechanical = [
       ...briefProvenanceFinding(ctx.targetDir),
       ...readCaptured(ctx, outPath).filter((f) => !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix)) && f.id !== "M1-SFC-00"),
     ];
-    const assessment = m1SourceAssessment(output);
+    const assessment = m1SourceAssessment(report);
     const filesMeasured = assessment?.population.productJsTs.files;
     if (!filesMeasured || assessment?.gap) {
       return {
@@ -896,7 +965,7 @@ const m3: ModuleRunner = {
   producers: [...M3_PRODUCERS, typedNotAssessed("M3", "m3")],
   run: async (ctx): Promise<ProbeResult> => {
     const outPath = captureOut(ctx, "M3");
-    const { ok, output } = await ctx.exec("pnpm", ["exec", "tsx", "src/cli/hotspot-scan.ts", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
+    const { ok, output, receipt } = await ctx.exec("pnpm", ["exec", "tsx", "src/cli/hotspot-scan.ts", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
     const command = `pnpm exec tsx src/cli/hotspot-scan.ts ${ctx.targetDir}`;
     const ranked = rankedFiles(output);
     // A fresh pass artifact is the one thing these branches demonstrably read; #530's hotspot
@@ -961,7 +1030,7 @@ const m3: ModuleRunner = {
     }
     if (pass.fresh) return fromPass(pass.artifact);
     const base = !ok
-      ? `vitals plugin unavailable or hotspot-scan failed: ${trimOut(output)}`
+      ? `vitals plugin unavailable or hotspot-scan ${childFailure(output, receipt)}`
       : ranked === 0
         ? `hotspot-scan ranked 0 files under ${ctx.targetDir} — a ranking over nothing is not an M3 pass (#1109): ${trimOut(output)}`
         : `hotspot-scan produced no M3 table — vitals report empty or unrecognized: ${trimOut(output)}`;
@@ -1003,8 +1072,8 @@ const scopesAnalysed = (stderr: string | undefined): number | undefined => {
 const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M4");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
-  if (!ok) return { kind: "not-assessed", reason: `${command} exited non-zero: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command };
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
+  if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: command };
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
   if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command };
   const lines = linesCompared(stderr);
@@ -1102,8 +1171,8 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const depsInstalled = hasNodeModules(ctx);
   const outPath = captureOut(ctx, "M5");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
-  if (!ok) return withSourceTier({ kind: "not-assessed", reason: `${command} exited non-zero: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command });
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
+  if (!ok) return withSourceTier({ kind: "not-assessed", reason: `${command} ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: command });
   // The verdict array is read from the captured --out file when capturing (quality-scan writes a
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
@@ -1218,14 +1287,14 @@ const m6: ModuleRunner = {
         falsifier: `${indicatorCommand} — a non-zero product-source count on that line makes the indicator half of this reason false`,
       };
     }
-    const { ok, output, command } = await runCli(ctx, "simplify-scan", [ctx.targetDir]);
+    const { ok, output, receipt, command } = await runCli(ctx, "simplify-scan", [ctx.targetDir]);
     // #683 (sibling of #682): when the paid simplify-scan sub-step is blocked, the free indicator
     // sub-step above may already have scanned and produced findings. Degrading to requires-live-run
     // would DISCARD them — the silent omission the coverage doctrine forbids — so if the indicator
     // tier scanned, record partial WITH its findings and flag the blocked sub-step; only when it too
     // could not scan is this a not-run.
     if (!ok) {
-      const why = `${command} exited non-zero: ${trimOut(output)}`;
+      const why = `${command} ${childFailure(output, receipt)}`;
       return indicatorScanned
         ? {
             kind: "examined",
@@ -1342,8 +1411,8 @@ const m7: ModuleRunner = {
     // (MEASURED 2026-07-25: root-scope detect-static reported 2, the deliverable carried 1).
     const codeOutPath = captureOut(ctx, "M7");
     const codeCommand = `pnpm detect-static ${ctx.targetDir}`;
-    const { ok, output } = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(codeOutPath ? ["--out", codeOutPath] : [])]);
-    if (!ok) return withCwv({ kind: "not-assessed", reason: `pnpm detect-static exited non-zero: ${trimOut(output)}`, provenance: "MEASURED", falsifier: codeCommand });
+    const { ok, output, receipt } = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(codeOutPath ? ["--out", codeOutPath] : [])]);
+    if (!ok) return withCwv({ kind: "not-assessed", reason: `pnpm detect-static ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: codeCommand });
     const scanned = productFilesScanned(output);
     if (!scanned) {
       return withCwv({ kind: "not-assessed", reason: `detect-static scanned 0 product source files under ${ctx.targetDir} — no code tier to run (empty or non-source target) (#350/#1065)`, provenance: "MEASURED", falsifier: codeCommand });
@@ -1467,8 +1536,8 @@ const m8: ModuleRunner = {
             findings: staticFindings,
           }
         : { kind: "not-assessed", reason: `mutation tier blocked and the test-intent tier could not scan either — ${why}`, provenance: "MEASURED", falsifier: `${staticCmd} && ${command}` };
-    const { ok, output } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, ...installArg, ...(outPath ? ["--out", outPath] : [])]);
-    if (!ok) return mutationBlocked(`${command} exited non-zero: ${trimOut(output)}`);
+    const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, ...installArg, ...(outPath ? ["--out", outPath] : [])]);
+    if (!ok) return mutationBlocked(`${command} ${childFailure(output, receipt)}`);
     const artifact = readArtifact(ctx, outPath);
     const verdict = mutationVerdict(artifact ?? output);
     if (verdict.kind === "unknown") return mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(output)}`);
@@ -1536,8 +1605,8 @@ const m9CollectorFindings = (findings: Finding[]): Finding[] =>
 const m9Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M9");
   const command = `pnpm detect-static ${ctx.targetDir}`;
-  const { ok, output } = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
-  if (!ok) return { kind: "not-assessed", reason: `${command} exited non-zero: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command };
+  const { ok, output, receipt } = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
+  if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: command };
   const scanned = productFilesScanned(output);
   if (scanned === undefined) {
     return { kind: "not-assessed", reason: `could not read detect-static output to confirm files were scanned: ${trimOut(output)}`, provenance: "MEASURED", falsifier: `${command} — the reason holds only while stdout carries no "loaded N source files (M product source)" line` };
@@ -1656,9 +1725,9 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const schemaOnly =
     "schema tier only — name/type classification; row values were not sampled and PII protection was not verified. Effective column grants and row policies need connected catalog evidence; source encryption/masking behavior and infrastructure controls need attributable review. See the M10-PROT-00 row";
   const mapPath = dataMapOut(ctx, instanceName);
-  const { ok, output } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
+  const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
   const command = `pnpm pii-classify --schema ${schemas.join(" ")}`;
-  if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema exited non-zero: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command, ...instance };
+  if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: command, ...instance };
   const columns = columnsClassified(output);
   if (!columns) return notClassified(ctx, output, columns, command, instance);
   const dataMap = readDataMap(ctx, mapPath);
@@ -1683,13 +1752,13 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
   const outPath = ctx.captureDir ? join(ctx.captureDir, instanceName ? `M10-${refSlug(instanceName)}.json` : "M10.json") : undefined;
   const execOpts = dbUrl ? { env: { SUPABASE_DB_URL: dbUrl } } : undefined;
   const mapPath = dataMapOut(ctx, instanceName);
-  const { ok, output } = await ctx.exec("pnpm", ["pii-classify", ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])], execOpts);
+  const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])], execOpts);
   const columns = columnsClassified(output);
   const captured = outPath ? readCaptured(ctx, outPath) : [];
   const scopeEvidence = captured.find((f) => f.id === "M10-PROT-00")?.evidence ?? output.split("\n").find((line) => line.startsWith("M10 scope:"));
   if (!columns) return {
     kind: "not-assessed",
-    reason: `M10 classified no confirmed columns${ok ? "" : " and exited non-zero"}; no clean result is inferred. ${scopeEvidence ?? trimOut(output)}`,
+    reason: `M10 classified no confirmed columns${ok ? "" : ` and pii-classify ${failurePhrase(receipt)}`}; no clean result is inferred. ${scopeEvidence ?? trimOut(output)}`,
     provenance: "MEASURED", falsifier: "pnpm pii-classify --schemas <authorized schemas> with readable catalog metadata and a non-zero column census", ...instance,
     findings: captured,
   };
@@ -1700,7 +1769,7 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
     unitsExamined: columns,
     scope: "database columns in configured authorized schemas",
     findings: captured,
-    reason: `${ok ? "" : "Catalog assessment exited non-zero; partial results retained. "}Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.${outPath ? "" : ` ${M10_NOT_COLLECTED}`} ${scopeEvidence ?? "Detailed catalog scope was unavailable."}`,
+    reason: `${ok ? "" : `Catalog assessment ${failurePhrase(receipt)}; partial results retained. `}Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.${outPath ? "" : ` ${M10_NOT_COLLECTED}`} ${scopeEvidence ?? "Detailed catalog scope was unavailable."}`,
     ...dataMap,
     ...instance,
   };

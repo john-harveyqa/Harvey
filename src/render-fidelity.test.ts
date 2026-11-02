@@ -212,11 +212,9 @@ const NOW = Date.parse("2026-07-30T12:00:00Z");
 const LEDGER_CTX: RunContext = {
   targetDir: "/target",
   env: { connected: false, dynamic: false, llm: false },
-  exec: async (_command, argv) => ({
-    ok: true,
-    output: argv.join(" ").includes("quick-scan") ? mechanicalFixtureOutput : "",
-    stderr: "",
-  }),
+  // #1593: quick-scan's report is the file it writes to --out (served by readArtifact below), not
+  // its stdout, which the real CLI leaves empty.
+  exec: async () => ({ ok: true, output: "", stderr: "" }),
   exists: () => true,
   isGitRepoRoot: () => true,
   // #1556: "/target" is not a real directory, so the architecture probe is doubled like `exists` is.
@@ -227,7 +225,7 @@ const LEDGER_CTX: RunContext = {
   readArtifact: (p) =>
     p.endsWith("M1.pass.json")
       ? { module: "M1", target: "/target", pass: "semantic", generatedAt: new Date(NOW - 3_600_000).toISOString() }
-      : undefined,
+      : p.endsWith("M1.quick-scan-report.json") ? JSON.parse(mechanicalFixtureOutput) : undefined,
 };
 const RECORDED: ModuleCoverage[] = (await runAudit(AUDIT_RUNNERS, LEDGER_CTX)).recorded;
 
@@ -603,6 +601,50 @@ describe("dependency metadata delivery (#2141)", () => {
       expect(html).toContain("packages/second/package.json#license/scripts");
       expect(renderFidelityBreaches(doc, html)).toEqual([]);
     } finally { context?.dispose(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+// GitLab #1593 criterion 1 — the coverage reason that shipped on 2026-10-28, rebuilt from the raw
+// log: a failed quick-scan's stderr, beginning with gitleaks's ASCII-art banner, every log line in
+// ANSI colour codes. The real M1 probe → the real assembler → the real renderer.
+describe("a child's terminal output never reaches report.html as a coverage reason (GitLab #1593)", () => {
+  const GITLEAKS_STDERR = [
+    "",
+    "    ○",
+    "    │╲",
+    "    │ ○",
+    "    ○ ░",
+    "    ░    gitleaks",
+    "",
+    "\x1b[90m12:21AM\x1b[0m \x1b[32mINF\x1b[0m \x1b[1mscanned ~922407 bytes (922.41 KB) in 758ms\x1b[0m",
+    "\x1b[90m12:21AM\x1b[0m \x1b[33mWRN\x1b[0m \x1b[1mleaks found: 85\x1b[0m",
+    "Starting filesystem walk",
+  ].join("\n");
+  const residue = (text: string) => ["\x1b", "[32m", "[90m", "│╲", "○ ░", "░    gitleaks"].filter((mark) => text.includes(mark));
+
+  it("strips the banner and escapes from a failed probe's reason, and keeps the words", async () => {
+    const recorded = (await runAudit(AUDIT_RUNNERS, {
+      ...LEDGER_CTX,
+      exec: async (_command, argv) => (argv.includes("quick-scan") ? { ok: false, output: GITLEAKS_STDERR, stderr: GITLEAKS_STDERR } : { ok: true, output: "", stderr: "" }),
+    })).recorded;
+    const doc = assembleEngagementDocument(recorded, ENV, [], META);
+    const m1 = (doc.coverage as CoverageRow[]).find((row) => row.module === "M1")!;
+    expect(m1.reason).toContain("leaks found: 85");
+    expect(m1.reason).toContain("Starting filesystem walk");
+    const html = buildHtml(doc);
+    expect(html).toContain(esc("leaks found: 85"));
+    expect(residue(m1.reason ?? "")).toEqual([]);
+    expect(residue(html)).toEqual([]);
+  });
+
+  it("the assembler strips escapes from ANY coverage reason or detail, not only a probe excerpt", () => {
+    const recorded: ModuleCoverage[] = RECORDED.map((row) => row.module === "M4"
+      ? { module: "M4", status: "partial", detail: "\x1b[1mjscpd\x1b[0m", reason: "\x1b[31mjscpd stopped\x1b[0m\r at 40%" }
+      : row);
+    const doc = assembleEngagementDocument(recorded, ENV, [], META);
+    const m4 = (doc.coverage as CoverageRow[]).find((row) => row.module === "M4")!;
+    expect(m4).toMatchObject({ detail: "jscpd", reason: "jscpd stopped at 40%" });
+    expect(buildHtml(doc)).not.toContain("\x1b");
   });
 });
 

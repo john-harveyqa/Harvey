@@ -71,6 +71,25 @@ describe("conservation gate — seeded violations", () => {
     expect(formatConservation(report)).toContain("no node_modules");
   });
 
+  // GitLab #1634: the M1 probe stopped at the 1 MiB output cap recorded requires-live-run, and the
+  // gate printed "GONE M1 … produced NOTHING here", the claim that a scan ran and found nothing.
+  it("FAILS a module whose probe did not run as NOT RUN, under the probe's own reason, never as GONE (GitLab #1634)", () => {
+    const input = healthy();
+    input.findingsByModule.M1 = [];
+    input.delivered = input.delivered.filter((f) => f.id !== "M1-plant");
+    const stopped = "pnpm quick-scan did not run to completion (output-limit-exceeded): the probe stopped it";
+    input.recorded = input.recorded.map((r) => (r.module === "M1" ? { module: "M1", status: "requires-live-run", reason: stopped } : r));
+    const report = checkConservation(input);
+    expect(report.ok).toBe(false);
+    expect(report.rows.find((r) => r.module === "M1")).toMatchObject({ verdict: "not-run", produced: 0, delivered: 0 });
+    const text = formatConservation(report);
+    expect(text).toMatch(/NRUN {2}M1 {3}produced=0/);
+    expect(text).toContain("GATE FAIL — M1 DID NOT RUN here");
+    expect(text).toContain(stopped);
+    expect(text).not.toMatch(/GONE {2}M1/);
+    expect(text).not.toContain("M1 produced NOTHING");
+  });
+
   it("FAILS a module that produced nothing even when another probe's unfiltered capture delivers the identical row (#1062)", () => {
     // The exact shape that hid #1062: M9 captures detect-static unfiltered, so M7's rows are in the
     // deliverable whether or not M7 itself captured anything. A deliverable-only check passes here.
