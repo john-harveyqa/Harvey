@@ -1306,7 +1306,8 @@ rules:
       health: a spread object is treated as safe only when it passes an explicit allowlist test in
       one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(),
       or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] =
-      raw[k]). Any other sanitizer — a custom filter function, a validation library, a schema parse
+      raw[k]) or from an inline array literal of string literals (GitLab #1546; one member that is
+      not a string literal, such as [raw.a, "x"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse
       — is not recognised, so a correctly filtered spread can still be reported here. The recognised
       test is a structural match on the filtering code, not evidence that the allowlist it uses is
       itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local
@@ -1394,12 +1395,20 @@ rules:
       # against four probes: `for (const k of Object.keys(raw))` FIRES, `for (const k of raw.fields)`
       # FIRES, the named-allowlist loop CLEARS, and a plain `{...raw}` FIRES. Drop the regex and the
       # first two go silent — a widened sanitizer clearing real bugs, the #989/#1066 trade.
+      #
+      # GitLab #1546: an array LITERAL whose members are all string literals (optionally `as const`)
+      # is accepted too. Its members are source text, so it is as sound as the named list, and the
+      # regex's second alternative is the same literal-list shape the type rule's guards use. One
+      # member that is not a string literal (`[raw.a, "x"]`, `[...raw.fields]`, a template literal
+      # with an interpolation, `"a" + raw.b`) fails the alternative and the loop stays reported.
+      # MEASURED 2026-10-31 (semgrep 1.173.0): the all-literal loop fires before and is silent after,
+      # and each of those five unsafe members still fires.
       - patterns:
           - pattern: $RAW[$K]
           - pattern-inside: for (const $K of $ALLOW) ...
           - metavariable-regex:
               metavariable: $ALLOW
-              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+              regex: ^(?:[A-Za-z_$][A-Za-z0-9_$]*|\[\s*(?:(?:"[^"\\\n]*"|'[^'\\\n]*')\s*,?\s*)*\](?:\s+as\s+const)?)$
     pattern-sinks:
       # #1237/#1344: NOT an object literal built in place. The weakness this rule is about is that
       # "the caller chooses which props the component receives" — in `{...{ placeholder: raw.x }}`
@@ -1473,13 +1482,27 @@ rules:
   #    leaves the value live — those are the adversarial positives in
   #    prop-spread-allowlist-input-type-guard-not-exiting.tsx. A guard inside a `try` is not read at
   #    all (the x-throw-guard argument: a catch can swallow the exit), which costs precision only.
+  #    Deliberate, not an accident (GitLab #1548 shape 4): the shape stays reported on purpose.
+  #  - the same guard written as an equality chain, `if (x.type !== "text" && x.type !== "email")
+  #    return null;`: an `&&` chain of one to three `!==` tests of the SAME object against string
+  #    literals, with the same exit rules. An `||`, another condition ANDed in, a non-literal
+  #    operand and `!=` are not read (`!=` costs precision only), and each stays reported.
+  #  - the POSITIVE form, where the sink sits in the branch that runs only when the type is in the
+  #    fixed list: `if (SAFE.has(x.type)) return <input {...x} />;` (braced too), the ternary and the
+  #    `&&`. Not a side-effect sanitizer: it clears only the spread inside that branch, and a guard
+  #    with an else, a ternary with the input in both arms, a negated or ORed test, or a test of a
+  #    different object stays reported. The list conditions are the negative guard's.
+  #  - a constant spread LATER that sets `type` to a string literal (see THE SPREAD PROPAGATOR).
   #  - THE EXIT MUST NOT BE THE SINK. A by-side-effect sanitizer focused on $X clears every $X in
   #    the guard it matched, including one in the guard's own exit, so `if (!SAFE.has(x.type))
   #    return <input {...x} />;` and the polymorphic-field `switch (x.type) { case "checkbox": ...;
   #    default: return <input {...x} />; }` were cleared exactly where `type` is unconstrained.
   #    MEASURED 2026-10-23 (semgrep 1.164.0): both silent with the guard sanitizers as round 2 left
   #    them, both reported once the pattern-nots below exclude an `if` exit or a switch `default`
-  #    that returns `<input {...$X}>` anywhere in its expression. The same holds for the one call an
+  #    that returns `<input {...$X}>` anywhere in its expression. An exit that hands the value to a
+  #    function (`return renderInput(x)`) or spreads it onto another element (`return <Fallback
+  #    {...x} />`) is read as rendering it too (#1550), because the helper may build the <input>.
+  #    The same holds for the one call an
   #    `if` guard may make before it exits: `{ setEl(<input {...x} />); return null; }` renders the
   #    unchecked value, so a call whose arguments hold that input disqualifies the guard (MEASURED
   #    2026-10-23, the round-3 verifier's k01:90 and m02:46 were silent before it). A case-labelled
@@ -1490,8 +1513,11 @@ rules:
   #    another function). Order is not read, so a mutation AFTER the guard also disqualifies it,
   #    which costs precision only. Each mutation is also matched through optional chaining
   #    (`L?.add(v)`): Semgrep does not match `$SET.add(...)` against `L?.add(v)` (MEASURED
-  #    2026-10-23, the round-3 verifier's k04:22 was silent). A list mutated through an alias or by
-  #    code it is passed to is not followed; the message says so. The same holds through a
+  #    2026-10-23, the round-3 verifier's k04:22 was silent). GitLab #1550 added three more: a list
+  #    assigned to another name (`const other = LIST`), a list passed to a function other than a
+  #    read-only one (`registerAll(LIST, extras)`), and a list pushed to by a function declared
+  #    ABOVE it (hoisted, so "after its declaration" never saw it); each disqualifies the list
+  #    whether or not anything is actually added, which costs precision only. The same holds through a
   #    non-null assertion (`L!.add(v)`, `L![i] = v`, `Object.assign(L!, ...)`, `L!?.add(v)`):
   #    Semgrep does not match the bare-name pattern against it (MEASURED 2026-10-23, the round-4
   #    verifier's n01:17,23,29,35 and g02:27 were silent). Semgrep is single-file, so a list this
@@ -1528,8 +1554,10 @@ rules:
   # of an untainted object: `{ ...safe, ...DEFAULTS }` reached the sink clean, MEASURED 2026-10-23,
   # and so did `{ ...raw, ...DEFAULTS }` under the first rule. Both rules carry the propagator so
   # their RAW populations stay the same shape. A later spread of a constant that itself sets `type`
-  # (`{ ...safe, ...FIXED }`, `<input {...safe} {...FIXED} />`) is therefore REPORTED, and the
-  # message says so and names the attribute form that clears it.
+  # (`{ ...safe, ...FIXED }`, `<input {...safe} {...FIXED} />`) was therefore reported; GitLab #1548
+  # clears it where FIXED is a same-file const object literal with a `type` key whose value is a
+  # string literal and its spread is the LAST member (two arms: a sanitizer on the object literal and
+  # an exclusion on the sink, each reading the order off the text because Semgrep does not).
   #
   # CWE-915, not the first rule's CWE-79: nothing here reaches dangerouslySetInnerHTML (the list is
   # sound against that), and the consequence is the caller steering the element's own attributes —
@@ -1561,14 +1589,23 @@ rules:
       this widens what the caller can make the element do even though the allow-list is otherwise
       sound. Drop "type" from the allow-list, or constrain it in a form this check recognises:
       write type="..." as an attribute AFTER the spread, delete or assign x.type, put a type: key
-      after the spread in an object literal, or return or throw early when the value is not in a
-      fixed list (if (!SAFE_TYPES.has(x.type)) return null; where SAFE_TYPES is a Set or array of
-      string literals that nothing adds to, or a switch on x.type whose default returns or throws).
+      after the spread in an object literal, spread a same-file constant object whose type is a
+      string literal after it ({...FIXED}, as an attribute or inside an object literal), return or
+      throw early when the value is not in a fixed list (if (!SAFE_TYPES.has(x.type)) return null;
+      where SAFE_TYPES is a Set or array of string literals that nothing adds to, or a switch on
+      x.type whose default returns or throws), render the input only inside a branch that tests the
+      type against such a list (if (SAFE_TYPES.has(x.type)) return <input {...x} />;, or a ternary
+      or && with the input in the true arm), or return or throw unless x.type equals one of up to
+      three string literals (if (x.type !== "text" && x.type !== "email") return null;).
       A check whose own exit renders the value into an <input> (the switch default of a
       polymorphic field, an if whose failing branch returns the input, or one that passes the input
-      to a call before it exits) is not a constraint, and neither is a list that is pushed to,
-      added to, spliced, filled, index-assigned or Object.assign-ed anywhere after its
-      declaration, directly, through optional chaining or through a non-null assertion (LIST!.add(x)).
+      to a call before it exits) or hands the value to a function or spreads it onto another element
+      (return renderInput(x), return <Fallback {...x} />) is not a constraint, and neither is a list
+      that is pushed to, added to, spliced, filled, index-assigned or Object.assign-ed anywhere after
+      its declaration, directly, through optional chaining or through a non-null assertion
+      (LIST!.add(x)), assigned to another name, passed to a function other than a read-only one
+      (Array.from, Object.freeze, Object.keys, Object.values, Object.entries, JSON.stringify,
+      String, console.*), or pushed to by a function declared above it (GitLab #1550).
       Nor is a switch on x.type whose case label is anything other than a string or number literal
       (case search.get("t"):), since the caller then chooses the value the switch admits.
       SCOPE OF THIS CHECK (GitLab #1517), so its silence elsewhere is not read as a clean bill of
@@ -1580,15 +1617,33 @@ rules:
       a spread it clears can still reach an input unreported. The constraints above are matched by
       their shape and do not check that what they leave is itself safe: an override to "image", or
       a guard list or switch case that admits it, also clears the finding. Constraints in any other
-      shape stay reported: a constant object spread after the caller's (such as {...FIXED} where
-      FIXED sets type), a guard that is combined with another condition, written as an equality
-      chain, or placed inside a try block, and an object literal that also holds a nested object
-      or function body. A guard's exit that renders the value through a helper function or a
-      custom component, rather than a native <input> in the returned expression or in the call
-      before the exit, still counts as an exit, and a list mutated through another name or by code
-      it is passed to is not seen as mutated. That includes another module: Semgrep reads one file
+      shape stay reported: a constant object spread after the caller's whose type is not a string
+      literal, sets no type, is spread before the caller's object, or is a parameter or an import;
+      a guard that is combined with another condition (a positive guard ORed with one, an equality
+      chain joined by || or ANDed with a test that is not a type test, one that compares to
+      something other than a string literal or uses !=), a positive guard with an else branch or
+      the input in both ternary arms, a guard placed inside a try block, and an object literal that
+      also holds a nested object or function body. A list that another module mutates is not seen
+      as mutated: Semgrep reads one file
       at a time, so a guard list that this file exports and a file that imports it mutates
-      (LIST.add("image") there) is still read as fixed here. An <input> rendered anywhere inside a switch whose
+      (LIST.add("image") there) is still read as fixed here. A constant spread after the caller's
+      object is read as fixed unless this file, after its declaration, does one of these to it: assigns
+      or deletes a property or an index (C.p = v, C[k] = v, delete C.p, delete C[k]); copies it into a
+      plain variable (x = C, also through a cast, a non-null !, satisfies, || or ?? with C on either
+      side, && with C on the right, or a comma sequence ending in C); gives it to new, to return, or
+      to any call other than a read-only one (Object.assign(C, v) is such a call); stores it as a
+      value in an object literal or array that is assigned to a name, calls a method on an array literal that holds
+      it ([C].forEach(...)), or picks it in a ternary assigned to a name. It is also not read as fixed
+      when a function declaration, or an arrow function or function expression bound with const,
+      let or var, declared above the input assigns some object's type property or any index (the
+      function need not touch the constant, and need not sit above it). Any other way of changing
+      the constant is NOT read, and the spread it clears stays cleared: another expression that
+      yields the constant, a callback or a loop over it, a tagged template that receives it, a
+      delete in another shape, a function declared above the input that hands it to a mutator or
+      calls Object.assign on it (Semgrep does not match a name used before its declaration), a method
+      or class member, and another module that imports and mutates it. A function declared above the
+      input that writes any index is read as a mutation even when it writes something else, which
+      reports a spread that was safe. An <input> rendered anywhere inside a switch whose
       default clause is not its last clause is not reached by this check at all. An object-rest
       copy of the allow-listed object (const { placeholder, ...rest } = safe) is followed onto the
       input unless the destructure takes type out of rest (const { type: t, ...rest } = safe), with
@@ -1637,6 +1692,14 @@ rules:
                   - pattern-inside: |
                       const $ALLOW = [..., "type", ...];
                       ...
+          # The same loop over an INLINE list literal, which harvey-jsx-prop-spread-injection no
+          # longer reports (GitLab #1546), so a list naming "type" must be carried here or an
+          # <input> spread from it would be reported by neither rule.
+          - patterns:
+              - pattern: $RAW[$K]
+              - pattern-either:
+                  - pattern-inside: for (const $K of [..., "type", ...]) ...
+                  - pattern-inside: for (const $K of [..., "type", ...] as const) ...
     pattern-propagators:
       - patterns:
           - pattern: "{..., ...$FROM, ...}"
@@ -1766,124 +1829,142 @@ rules:
               - pattern: if (!$SET.$IN(<... $X.type ...>)) throw $E;
               - pattern: if (!$SET.$IN(<... $X.type ...>)) { throw $E; }
               - pattern: if (!$SET.$IN(<... $X.type ...>)) { $LOG(...); throw $E; }
-          - pattern-not: if ($C) return <... <input {...$X} /> ...>;
-          - pattern-not: if ($C) return <... <input {...$X}>...</input> ...>;
-          - pattern-not: if ($C) { ... return <... <input {...$X} /> ...>; }
-          - pattern-not: if ($C) { ... return <... <input {...$X}>...</input> ...>; }
-          - pattern-not: if ($C) { $LOG(..., <... <input {...$X} /> ...>, ...); ... }
-          - pattern-not: if ($C) { $LOG(..., <... <input {...$X}>...</input> ...>, ...); ... }
+          # The failing exit must not be the sink. Besides an <input> in the returned expression or in
+          # the one call before the exit, an exit that hands the guarded value to a function
+          # (`return renderInput(x)`) or spreads it onto another element is read as rendering it
+          # (GitLab #1550): the helper may build the <input>, and the rule does not read inside it.
+          - pattern-not: &exit_renders_value
+              pattern-either:
+                - pattern: if ($C) return <... <input {...$X} /> ...>;
+                - pattern: if ($C) return <... <input {...$X}>...</input> ...>;
+                - pattern: if ($C) { ... return <... <input {...$X} /> ...>; }
+                - pattern: if ($C) { ... return <... <input {...$X}>...</input> ...>; }
+                - pattern: if ($C) { $LOG(..., <... <input {...$X} /> ...>, ...); ... }
+                - pattern: if ($C) { $LOG(..., <... <input {...$X}>...</input> ...>, ...); ... }
+                - pattern: if ($C) return $F(..., $X, ...);
+                - pattern: if ($C) { ... return $F(..., $X, ...); }
+                - pattern: if ($C) return <... <$EL {...$X} /> ...>;
+                - pattern: if ($C) return <... <$EL {...$X}>...</$EL> ...>;
+                - pattern: if ($C) { ... return <... <$EL {...$X} /> ...>; }
+                - pattern: if ($C) { ... return <... <$EL {...$X}>...</$EL> ...>; }
+                - pattern: if ($C) throw $F(..., $X, ...);
+                - pattern: if ($C) { ... throw $F(..., $X, ...); }
           - metavariable-regex:
               metavariable: $IN
               regex: ^(?:has|includes)$
-          - pattern-either:
+          - pattern-either: &fixed_list_decl
               - pattern-inside: |
                   const $SET = new Set($LIST);
                   ...
               - pattern-inside: |
                   const $SET = $LIST;
                   ...
-          - metavariable-regex:
+          - metavariable-regex: &fixed_list_literal
               metavariable: $LIST
               regex: ^\[\s*(?:(?:"[^"\\\n]*"|'[^'\\\n]*')\s*,?\s*)*\](?:\s+as\s+const)?$
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET.push(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET.unshift(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET.splice(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET.fill(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET.copyWithin(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET.add(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET[$I] = $V;
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              Object.assign($SET, ...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET?.push(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET?.unshift(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET?.splice(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET?.fill(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET?.copyWithin(...);
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET?.add(...);
-              ...
-          # The same mutations through a TypeScript non-null assertion (`LIST!.push(t)`,
-          # `LIST!?.add(t)`, `LIST![2] = t`, `Object.assign(LIST!, ...)`), which Semgrep does not
-          # read as the bare name. A parenthesised `(LIST!).add(t)` is the same node as `LIST!.add(t)`.
-          - pattern-not-inside:
-              patterns:
-                - pattern-either:
+          # THE LIST MUST STAY FIXED (the header's WHAT COUNTS AS CONSTRAINED lists what counts).
+          # One node so the positive-guard arm below reads the same definition. `$M` is matched by
+          # regex because a metavariable method name costs one pattern where six literal ones did.
+          - pattern-not-inside: &list_mutated
+              pattern-either:
+                - patterns:
+                    - pattern-either:
+                        - pattern: |
+                            const $SET = $D;
+                            ...
+                            $SET.$M(...);
+                            ...
+                        - pattern: |
+                            const $SET = $D;
+                            ...
+                            $SET?.$M(...);
+                            ...
+                        # The same mutations through a TypeScript non-null assertion, which Semgrep
+                        # does not read as the bare name. `(LIST!).add(t)` is the same node.
+                        - pattern: |
+                            const $SET = $D;
+                            ...
+                            $SET!.$M(...);
+                            ...
+                        - pattern: |
+                            const $SET = $D;
+                            ...
+                            $SET!?.$M(...);
+                            ...
+                    - metavariable-regex:
+                        metavariable: $M
+                        regex: ^(?:push|unshift|splice|fill|copyWithin|add)$
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    $SET[$I] = $V;
+                    ...
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    $SET![$I] = $V;
+                    ...
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    Object.assign($SET, ...);
+                    ...
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    Object.assign($SET!, ...);
+                    ...
+                # GitLab #1550: a second name for the list (`const other = LIST; other.push(t)`) is a
+                # mutation the bare-name patterns above do not follow, so the alias itself disqualifies
+                # the list, whether or not anything is pushed through it.
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    const $ALIAS = $SET;
+                    ...
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    let $ALIAS = $SET;
+                    ...
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    var $ALIAS = $SET;
+                    ...
+                # GitLab #1550: so does handing the list to a function (`registerAll(LIST, extras)`),
+                # which may add to it. The callees below only read their argument, so they do not.
+                - patterns:
                     - pattern: |
                         const $SET = $D;
                         ...
-                        $SET!.$M(...);
+                        $F(..., $SET, ...);
                         ...
-                    - pattern: |
-                        const $SET = $D;
-                        ...
-                        $SET!?.$M(...);
-                        ...
-                - metavariable-regex:
-                    metavariable: $M
-                    regex: ^(?:push|unshift|splice|fill|copyWithin|add)$
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              $SET![$I] = $V;
-              ...
-          - pattern-not-inside: |
-              const $SET = $D;
-              ...
-              Object.assign($SET!, ...);
-              ...
+                    - metavariable-regex:
+                        metavariable: $F
+                        regex: ^(?!(?:Array\.from|Object\.(?:freeze|keys|values|entries)|JSON\.stringify|String|console\.\w+)$)
+                # GitLab #1550: a function declared textually ABOVE the list is hoisted, so a push in it
+                # runs against the list too, and "after its declaration" never saw it.
+                - patterns:
+                    - pattern-either:
+                        - pattern: |
+                            function $F(...) { ... $SET.$M(...); ... }
+                            ...
+                            const $SET = $D;
+                            ...
+                        - pattern: |
+                            function $F(...) { ... $SET?.$M(...); ... }
+                            ...
+                            const $SET = $D;
+                            ...
+                        - pattern: |
+                            function $F(...) { ... $SET!.$M(...); ... }
+                            ...
+                            const $SET = $D;
+                            ...
+                    - metavariable-regex:
+                        metavariable: $M
+                        regex: ^(?:push|unshift|splice|fill|copyWithin|add)$
           - focus-metavariable: $X
       # The same guard with the list written inline: `if (!["text", "email"].includes(x.type))`.
       - by-side-effect: true
@@ -1893,12 +1974,7 @@ rules:
           - pattern-not-inside: |
               try { ... } finally { ... }
           - pattern-either: *type_guard_if_forms
-          - pattern-not: if ($C) return <... <input {...$X} /> ...>;
-          - pattern-not: if ($C) return <... <input {...$X}>...</input> ...>;
-          - pattern-not: if ($C) { ... return <... <input {...$X} /> ...>; }
-          - pattern-not: if ($C) { ... return <... <input {...$X}>...</input> ...>; }
-          - pattern-not: if ($C) { $LOG(..., <... <input {...$X} /> ...>, ...); ... }
-          - pattern-not: if ($C) { $LOG(..., <... <input {...$X}>...</input> ...>, ...); ... }
+          - pattern-not: *exit_renders_value
           - metavariable-regex:
               metavariable: $IN
               regex: ^(?:has|includes)$
@@ -1906,6 +1982,90 @@ rules:
               metavariable: $SET
               regex: ^(?:new\s+Set\(\s*)?\[\s*(?:(?:"[^"\\\n]*"|'[^'\\\n]*')\s*,?\s*)*\]\s*\)?$
           - focus-metavariable: $X
+      # GitLab #1548: an equality chain against string literals, `if (x.type !== "text" && x.type !==
+      # "email") return null;`, which is the same constraint as the list guard written out. Only an
+      # `&&` chain of one to three `!==` tests on the SAME object qualifies: an `||` anywhere, another
+      # condition ANDed in, a test against a value that is not a string literal, or `!=` is not read,
+      # and each stays reported. The failing exit follows the list guard's rules, and a guard inside a
+      # `try` is not read.
+      - by-side-effect: true
+        patterns:
+          - pattern-not-inside: |
+              try { ... }
+          - pattern-not-inside: |
+              try { ... } finally { ... }
+          - pattern-either:
+              - pattern: if ($X.type !== "...") return ...;
+              - pattern: if ($X.type !== "...") { return ...; }
+              - pattern: if ($X.type !== "...") { $LOG(...); return ...; }
+              - pattern: if ($X.type !== "...") throw $E;
+              - pattern: if ($X.type !== "...") { throw $E; }
+              - pattern: if ($X.type !== "...") { $LOG(...); throw $E; }
+              - pattern: if ($X.type !== "..." && $X.type !== "...") return ...;
+              - pattern: if ($X.type !== "..." && $X.type !== "...") { return ...; }
+              - pattern: if ($X.type !== "..." && $X.type !== "...") { $LOG(...); return ...; }
+              - pattern: if ($X.type !== "..." && $X.type !== "...") throw $E;
+              - pattern: if ($X.type !== "..." && $X.type !== "...") { throw $E; }
+              - pattern: if ($X.type !== "..." && $X.type !== "...") { $LOG(...); throw $E; }
+              - pattern: if ($X.type !== "..." && $X.type !== "..." && $X.type !== "...") return ...;
+              - pattern: if ($X.type !== "..." && $X.type !== "..." && $X.type !== "...") { return ...; }
+              - pattern: if ($X.type !== "..." && $X.type !== "..." && $X.type !== "...") { $LOG(...); return ...; }
+              - pattern: if ($X.type !== "..." && $X.type !== "..." && $X.type !== "...") throw $E;
+              - pattern: if ($X.type !== "..." && $X.type !== "..." && $X.type !== "...") { throw $E; }
+              - pattern: if ($X.type !== "..." && $X.type !== "..." && $X.type !== "...") { $LOG(...); throw $E; }
+          - pattern-not: *exit_renders_value
+          - focus-metavariable: $X
+      # GitLab #1548: the POSITIVE form of the list guard, where the sink sits inside the branch that
+      # only runs when the type is in the fixed list: `if (SAFE.has(x.type)) return <input {...x} />;`,
+      # `SAFE.has(x.type) ? <input {...x} /> : null`, `SAFE.has(x.type) && <input {...x} />`. Unlike
+      # the guards above this is not a side-effect sanitizer, because nothing after it is constrained:
+      # it clears only the spread that sits in the guarded branch, so the else branch, a negated test,
+      # a condition ORed with another, or a test of a different object stays reported. The list must
+      # satisfy the same fixed-list conditions as the negative guard, named or written inline.
+      - patterns:
+          - pattern: $X
+          - pattern-either: &positive_guard_forms
+              - pattern-inside: |
+                  if ($SET.$IN(<... $X.type ...>)) return <... <input {...$X} /> ...>;
+              - pattern-inside: |
+                  if ($SET.$IN(<... $X.type ...>)) return <... <input {...$X}>...</input> ...>;
+              - pattern-inside: |
+                  if ($SET.$IN(<... $X.type ...>)) { ... return <... <input {...$X} /> ...>; }
+              - pattern-inside: |
+                  if ($SET.$IN(<... $X.type ...>)) { ... return <... <input {...$X}>...</input> ...>; }
+              - pattern-inside: |
+                  $SET.$IN(<... $X.type ...>) ? <... <input {...$X} /> ...> : $E
+              - pattern-inside: |
+                  $SET.$IN(<... $X.type ...>) ? <... <input {...$X}>...</input> ...> : $E
+              - pattern-inside: |
+                  $SET.$IN(<... $X.type ...>) && <... <input {...$X} /> ...>
+              - pattern-inside: |
+                  $SET.$IN(<... $X.type ...>) && <... <input {...$X}>...</input> ...>
+          # Both ternary slots can hold an <input>, and an `if` can have an else; the one in the ELSE
+          # slot or branch is not guarded, so a guard with either is left reported whole.
+          - pattern-not-inside: |
+              $SET.$IN(<... $X.type ...>) ? $T : <... $X ...>
+          - pattern-not-inside: |
+              if ($SET.$IN(<... $X.type ...>)) $A; else $B;
+          - metavariable-regex:
+              metavariable: $IN
+              regex: ^(?:has|includes)$
+          - pattern-either: *fixed_list_decl
+          - metavariable-regex: *fixed_list_literal
+          - pattern-not-inside: *list_mutated
+      - patterns:
+          - pattern: $X
+          - pattern-either: *positive_guard_forms
+          - pattern-not-inside: |
+              $SET.$IN(<... $X.type ...>) ? $T : <... $X ...>
+          - pattern-not-inside: |
+              if ($SET.$IN(<... $X.type ...>)) $A; else $B;
+          - metavariable-regex:
+              metavariable: $IN
+              regex: ^(?:has|includes)$
+          - metavariable-regex:
+              metavariable: $SET
+              regex: ^(?:new\s+Set\(\s*)?\[\s*(?:(?:"[^"\\\n]*"|'[^'\\\n]*')\s*,?\s*)*\]\s*\)?$
       # The switch whose default exits, unless that exit returns the value spread onto an <input>.
       # `default: ... return` reads only a TOP-LEVEL exit in the default clause: MEASURED
       # 2026-10-23, `default: if (c) return null;` does not match it.
@@ -1973,8 +2133,173 @@ rules:
                     metavariable: $L
                     regex: ^(?!(?:"[^"\\\n]*"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)$)
           - focus-metavariable: $X
-      # `{ ...safe, type: v }`: the later key wins. Strings are consumed whole so a ` type:` inside
-      # one is not read as a key, and the key must follow a comma, i.e. come after the spread.
+      # GitLab #1548: `{ ...safe, ...FIXED }` where FIXED is a same-file const object literal with a
+      # `type` key whose value is a string literal. The later spread wins, so the caller's type is
+      # replaced, exactly as `{ ...safe, type: v }` below. Semgrep reads object fields as unordered,
+      # so the order is read off the text: the literal must end in a spread of an identifier, and
+      # that identifier is the constant. A constant whose `type` is not a string literal, one that
+      # sets no `type`, or one spread BEFORE the caller's object does not qualify.
+      - patterns:
+          - pattern-regex: >-
+              \{\s*(?:[^{}]*?,\s*)?\.\.\.[A-Za-z_$][\w$.]*\s*,\s*\.\.\.(?P<LAST>[A-Za-z_$][\w$]*)\s*,?\s*\}
+          - pattern-inside: |
+              const $FIXED = {..., type: "...", ...};
+              ...
+          # A regex capture does not unify with a pattern metavariable, so the two names are compared.
+          - metavariable-comparison:
+              metavariable: $LAST
+              comparison: str($LAST) == str($FIXED)
+          # The constant must STAY fixed, the way a guard list must (&list_mutated): a property
+          # or index assignment, a second name (const, let, var, `a = FIXED`), a holder object or array,
+          # a ternary that picks it, a constructor call or any other call that is handed the constant,
+          # or a function that returns it, after its declaration, lets the caller set `type` through
+          # it, so the constant is not a constraint (GitLab #1548; probes p03 and p19 of the MR !128
+          # verifier were silent without this, and its second round added x07 to x11, x16, x19, x24
+          # and x25). An Object.assign target is a call argument, so the call-argument arm reads it. A
+          # function declared above the constant that assigns to it counts too. Read-only callees are
+          # the same ones the list rule allows. An alias must be a plain name: a destructuring target
+          # (`const { type } = FIXED`) only reads the constant. This list is the boundary, not a
+          # sample: every other way of changing a constant is not read (GitLab #1690), and the rule
+          # message says so. The function arms are not tied to the constant: a function declaration,
+          # or an arrow function or function expression bound with const, let or var (the `var`
+          # pattern reads all three bindings and both function forms, MEASURED: a const or let
+          # pattern adds nothing), that writes ANY index or any `.type` and sits above the input
+          # disqualifies the constant, a measured precision cost (an unrelated `cache[k] = v` helper
+          # is enough, wherever it sits relative to the constant).
+          - pattern-not-inside: &fixed_const_mutated
+              pattern-either:
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $FIXED.$P = $V;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $FIXED[$I] = $V;
+                    ...
+                - patterns:
+                    - pattern: |
+                        const $FIXED = {..., type: "...", ...};
+                        ...
+                        $ALIAS = $FIXED;
+                        ...
+                    - metavariable-regex:
+                        metavariable: $ALIAS
+                        regex: ^[A-Za-z_$][\w$]*$
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $FIXED!;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $FIXED satisfies $T;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $FIXED || $O;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $O || $FIXED;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $FIXED ?? $O;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $O ?? $FIXED;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $O && $FIXED;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = ($O, $FIXED);
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    delete $FIXED.$P;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    delete $FIXED[$I];
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    [..., $FIXED, ...].$M(...);
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $HOLDER = {..., $K: $FIXED, ...};
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $HOLDER = [..., $FIXED, ...];
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $C ? $FIXED : $O;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    $ALIAS = $C ? $O : $FIXED;
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    new $K(..., $FIXED, ...);
+                    ...
+                - pattern: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                    return $FIXED;
+                    ...
+                - patterns:
+                    - pattern: |
+                        const $FIXED = {..., type: "...", ...};
+                        ...
+                        $F(..., $FIXED, ...);
+                        ...
+                    - metavariable-regex:
+                        metavariable: $F
+                        regex: ^(?!(?:Array\.from|Object\.(?:freeze|keys|values|entries)|JSON\.stringify|String|console\.\w+)$)
+                # A function declared ABOVE the constant that assigns some object's `type`. The name is
+                # not tied to the constant because Semgrep does not unify a name bound before its
+                # declaration with the later one (MEASURED 2026-10-31, semgrep 1.173.0: the tied form
+                # never matched), so any such function disqualifies the constant arms for the whole
+                # sequence, which costs precision only. An Object.assign, or a call that hands the
+                # constant to a mutator, inside a hoisted function is not read: either would disqualify on
+                # every merge helper, and the constant name is not available to tie (GitLab #1690).
+                - pattern: |
+                    function $G(...) { ... $A.type = $V; ... }
+                    ...
+                - pattern: |
+                    function $G(...) { ... $A[$I] = $V; ... }
+                    ...
+                - pattern: |
+                    var $G = (...) => { ... $A.type = $V; ... };
+                    ...
+                - pattern: |
+                    var $G = (...) => { ... $A[$I] = $V; ... };
+                    ...
       - pattern-regex: >-
           \{(?:[^{}"'`]|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`)*?\.\.\.(?:[^{}"'`]|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`)*?,\s*(?:type|"type"|'type')\s*:(?:[^{}"'`]|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`)*+\}
     pattern-sinks:
@@ -1988,4 +2313,21 @@ rules:
           # to `type=` steps over whole attributes and never lands inside a string or a handler.
           - pattern-not-regex: >-
               (?(DEFINE)(?<br>\{(?:[^{}"'`]++|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`|(?&br))*+\})(?<attr>[A-Za-z_][\w:.-]*+(?:\s*=\s*(?:"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`|(?&br)))?|(?&br)))<input\b(?:\s*(?&attr))*?\s*\{\s*\.\.\.(?:[^{}"'`]++|"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`|(?&br))*+\}(?:\s*(?&attr))*?\s+type\s*=\s*(?:"(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+'|`[^`]*+`|(?&br))(?:\s*(?&attr))*+\s*/?>
+          # GitLab #1548: a LATER attribute spread of a same-file const object literal whose `type`
+          # is a string literal (`<input {...safe} {...FIXED} />`). The regex reads the order (Semgrep
+          # treats attributes as unordered) and names the constant; the pattern-inside checks that
+          # constant really sets `type`. A constant spread BEFORE the caller's, one that sets no
+          # `type`, one whose `type` is not a literal, and a parameter or import do not qualify.
+          - pattern-not:
+              patterns:
+                - pattern: <input {...$X} {...$FIXED} />
+                - pattern-inside: |
+                    const $FIXED = {..., type: "...", ...};
+                    ...
+                - pattern-regex: >-
+                    <input\b[^<>]*?\{\s*\.\.\.[^{}]+\}[^<>]*?\{\s*\.\.\.(?P<LAST>[A-Za-z_$][\w$]*)\s*\}[^<>]*/?>
+                - metavariable-comparison:
+                    metavariable: $LAST
+                    comparison: str($LAST) == str($FIXED)
+                - pattern-not-inside: *fixed_const_mutated
           - focus-metavariable: $X

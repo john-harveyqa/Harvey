@@ -41,6 +41,7 @@ describe("conservation change selection", () => {
     ["package manager settings", "pnpm-workspace.yaml"],
     ["package manager configuration", ".npmrc"],
     ["package manager hook", ".pnpmfile.cjs"],
+    ["package manager ESM hook", ".pnpmfile.mjs"],
     ["dependency patch", "patches/tool.patch"],
     ["workspace dependency manifest", "site/package.json"],
     ["additional workspace manifest", "packages/new-workspace/package.json"],

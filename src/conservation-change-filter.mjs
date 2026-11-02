@@ -25,6 +25,7 @@ export const CONSERVATION_INPUT_RULES = Object.freeze([
   { kind: "exact", value: "pnpm-workspace.yaml" },
   { kind: "exact", value: ".npmrc" },
   { kind: "exact", value: ".pnpmfile.cjs" },
+  { kind: "exact", value: ".pnpmfile.mjs" },
   { kind: "exact", value: ".jscpd.json" },
   { kind: "exact", value: "knip.json" },
   { kind: "exact", value: "tsconfig.json" },
