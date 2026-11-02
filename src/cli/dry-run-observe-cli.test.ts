@@ -8,7 +8,9 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { GroupCpuMeter } from "../process-group-cpu.js";
+import { signalOwnedGroup } from "../process-group-signal.js";
 
 const REPO = realpathSync(resolve(import.meta.dirname, "../.."));
 const SNAPSHOT_CLI = join(REPO, "src/cli/dry-run-advisory-snapshot.ts");
@@ -53,58 +55,91 @@ function fixtureTarget(dir: string): string {
   return target;
 }
 
-interface ChildResult { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
+interface ChildResult { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; killed: "stall" | "wall-ceiling" | null }
 
-function run(cli: string, args: string[], env: Record<string, string>, timeoutMs: number): Promise<ChildResult> {
-  return new Promise((done) => {
-    const child = spawn(process.execPath, ["--import", "tsx", cli, ...args], { cwd: REPO, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "", stderr = "";
+// GitLab #1668 (#1408 class): a fixed 12 s wall deadline measured the host, not the child. Both CLIs
+// spend their time loading the tsx module graph, so a loaded host stretches them several-fold. A child
+// is hung when its process group gains no CPU for STALL_MS; one that keeps computing, however slowly,
+// is never cut off. Total CPU is NOT a bound (a VM guest charges host contention as CPU, #1669).
+// WALL_CEILING_MS is only a backstop against a child that spins forever.
+const STALL_MS = 30_000;
+const WALL_CEILING_MS = 180_000;
+const CPU_SAMPLE_MS = 250;
+// A case holds at most one spawn; its own timeout must outlast the backstop, or vitest's 30 s default
+// would reintroduce the wall deadline this file just removed.
+const TEST_MS = WALL_CEILING_MS + 60_000;
+
+function runBounded(nodeArgs: string[], env: Record<string, string>, bounds: { stallMs?: number; wallCeilingMs?: number } = {}): Promise<ChildResult> {
+  const { stallMs = STALL_MS, wallCeilingMs = WALL_CEILING_MS } = bounds;
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, nodeArgs, { cwd: REPO, env: { ...process.env, ...env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const meter = new GroupCpuMeter(child.pid ?? 0);
+    const started = performance.now();
+    let stdout = "", stderr = "", killed: ChildResult["killed"] = null, lastProgress = started, sampling = false;
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-    child.on("close", (code, signal) => { clearTimeout(timer); done({ code, signal, stdout, stderr }); });
+    const stop = (reason: NonNullable<ChildResult["killed"]>): void => { killed ??= reason; void signalOwnedGroup(child.pid ?? 0, "SIGKILL").catch(fail); };
+    const sampler = setInterval(() => {
+      if (sampling || killed) return;
+      sampling = true;
+      meter.advance().then((gained) => {
+        const now = performance.now();
+        if (gained > 0) lastProgress = now;
+        if (now - started > wallCeilingMs) stop("wall-ceiling");
+        else if (now - lastProgress > stallMs) stop("stall");
+      }, fail).finally(() => { sampling = false; });
+    }, CPU_SAMPLE_MS);
+    child.once("error", (error) => { clearInterval(sampler); fail(error); });
+    child.once("close", (code, signal) => {
+      clearInterval(sampler);
+      // A leader that exits normally must not leave descendants behind either.
+      signalOwnedGroup(child.pid ?? 0, "SIGKILL").then(() => undefined, () => undefined).then(() => done({ code, signal, stdout, stderr, killed }));
+    });
   });
 }
+
+const run = (cli: string, args: string[], env: Record<string, string>): Promise<ChildResult> => runBounded(["--import", "tsx", cli, ...args], env);
 
 let root: string;
 let target: string;
 let bin: string;
 let manifest: string;
-beforeEach(() => {
+const env = (advisory: string): Record<string, string> => ({ PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_OSV_ADVISORY: advisory });
+
+// One fixture and ONE capture for the file: the capture's answer is identical for every case, and each
+// spawn is a full tsx module-graph load, the dominant cost here (three loads instead of four).
+beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "harvey-dry-run-observe-cli-"));
   target = fixtureTarget(root);
   bin = fakeBinaries(root);
   manifest = join(root, "snapshot", "calibration-snapshot.json");
-});
-afterEach(() => rmSync(root, { recursive: true, force: true }));
-
-const env = (advisory: string): Record<string, string> => ({ PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_OSV_ADVISORY: advisory });
-// Two spawns per test (capture, then observe), each measured at 2-3 s on an idle host; a 12 s kill per
-// child keeps one test inside the light suite's single 30 s budget (#1715) and makes a stall a named
-// SIGKILL receipt rather than a vitest timeout.
-const CHILD_MS = 12_000;
-
-async function capture(advisory: string): Promise<void> {
-  const captured = await run(SNAPSHOT_CLI, ["--target", target, "--out", manifest], env(advisory), CHILD_MS);
+  const captured = await run(SNAPSHOT_CLI, ["--target", target, "--out", manifest], env("GHSA-aaaa-bbbb-cccc"));
+  expect(captured.killed, `capture stopped for ${captured.killed}: ${captured.stderr}`).toBeNull();
   expect(captured.code, captured.stderr).toBe(0);
   expect(existsSync(manifest)).toBe(true);
+}, TEST_MS);
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+function observe(name: string, advisory: string): { receipt: string; family: string; result: Promise<ChildResult> } {
+  const receipt = join(root, name, "observation.json"), family = join(root, name, "live-family");
+  return { receipt, family, result: run(DRY_RUN_CLI, ["--target", target, "--out", family, "--osv-snapshot", manifest, "--observe-live-osv", receipt], env(advisory)) };
 }
 
 describe("dry-run --observe-live-osv exit code (GitLab #1036)", () => {
   it("exits 0 with an `equal` receipt when the live database matches the capture", async () => {
-    await capture("GHSA-aaaa-bbbb-cccc");
-    const receipt = join(root, "observe", "observation.json");
-    const unchanged = await run(DRY_RUN_CLI, ["--target", target, "--out", join(root, "live-family"), "--osv-snapshot", manifest, "--observe-live-osv", receipt], env("GHSA-aaaa-bbbb-cccc"), CHILD_MS);
+    const { receipt, result } = observe("unchanged", "GHSA-aaaa-bbbb-cccc");
+    const unchanged = await result;
+    expect(unchanged.killed, `observe stopped for ${unchanged.killed}: ${unchanged.stderr}`).toBeNull();
     expect(unchanged.signal).toBeNull();
     expect(unchanged.code, unchanged.stderr).toBe(0);
     expect((JSON.parse(readFileSync(receipt, "utf8")) as { comparison: { status: string } }).comparison.status).toBe("equal");
     expect(unchanged.stdout).toMatch(/Live OSV observation \(equal\)/);
-  });
+  }, TEST_MS);
 
   it("exits 1 and names the advisory on stderr when the live database would change a delivered row", async () => {
-    await capture("GHSA-aaaa-bbbb-cccc");
-    const receipt = join(root, "observe", "observation.json");
-    const moved = await run(DRY_RUN_CLI, ["--target", target, "--out", join(root, "live-family"), "--osv-snapshot", manifest, "--observe-live-osv", receipt], env("GHSA-dddd-eeee-ffff"), CHILD_MS);
+    const { receipt, family, result } = observe("moved", "GHSA-dddd-eeee-ffff");
+    const moved = await result;
+    expect(moved.killed, `observe stopped for ${moved.killed}: ${moved.stderr}`).toBeNull();
     expect(moved.signal).toBeNull();
     expect(moved.code).toBe(1);
     expect(moved.stderr).toMatch(/Live OSV advisories moved against the committed snapshot/);
@@ -112,6 +147,34 @@ describe("dry-run --observe-live-osv exit code (GitLab #1036)", () => {
     expect(moved.stderr).toContain("DEP-OSV-GHSA-aaaa-bbbb-cccc-chosen@1.0.0");
     // The receipt and the live-built family are still written: the alert carries its evidence.
     expect((JSON.parse(readFileSync(receipt, "utf8")) as { comparison: { status: string } }).comparison.status).toBe("finding-change");
-    expect(existsSync(join(root, "live-family", "findings.json"))).toBe(true);
-  });
+    expect(existsSync(join(family, "findings.json"))).toBe(true);
+  }, TEST_MS);
+});
+
+// The bound itself: it must fail a child that is genuinely stuck, and must not fail a slow one.
+describe("child bound (GitLab #1668)", () => {
+  it("kills a child that stops making CPU progress, naming the stall", async () => {
+    const hung = await runBounded(["-e", "setInterval(() => {}, 1000)"], {}, { stallMs: 1_500 });
+    expect(hung.killed).toBe("stall");
+    expect(hung.signal).toBe("SIGKILL");
+  }, TEST_MS);
+
+  it("kills a child hung inside a grandchild, because the group is what is measured", async () => {
+    const hung = await runBounded(["-e", "require('node:child_process').spawn('sleep', ['600'], { stdio: 'ignore' }); setInterval(() => {}, 1000)"], {}, { stallMs: 1_500 });
+    expect(hung.killed).toBe("stall");
+  }, TEST_MS);
+
+  it("kills a child that spins forever at the wall backstop", async () => {
+    const spinning = await runBounded(["-e", "for (;;);"], {}, { wallCeilingMs: 1_000 });
+    expect(spinning.killed).toBe("wall-ceiling");
+    expect(spinning.signal).toBe("SIGKILL");
+  }, TEST_MS);
+
+  it("lets a child that is slow but still computing finish: it reads CPU progress, not wall time", async () => {
+    // ~2.5 s of CPU against a 1 s stall window. A wall deadline of that size would have killed it.
+    const slow = await runBounded(["-e", "const end = process.cpuUsage().user + 2_500_000; while (process.cpuUsage().user < end); console.log('done')"], {}, { stallMs: 1_000 });
+    expect(slow.killed).toBeNull();
+    expect(slow.code).toBe(0);
+    expect(slow.stdout).toMatch(/done/);
+  }, TEST_MS);
 });

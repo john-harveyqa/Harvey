@@ -160,6 +160,7 @@ const AD_HOC_TIMEOUT_BACKLOG: Record<string, string> = {
     "#1437: CHILD_TIMEOUT_MS + 10_000 (130s): spawns the real report-render entry in a child. Measured 41.8s for 2 tests under host load average ~90.",
   "src/scan/mechanical-phase-cross-process.test.ts":
     "#1437: 2 * WALL_CEILING_MS + 60_000 (660s) on the cold/warm cross-process test: two real child scans. Measured 104.4s for the file under host load average ~90; one sibling test (#1463) timed out at the 30s default in that run.",
+  "src/cli/dry-run-observe-cli.test.ts": "CPU-progress bound with a 180 s wall backstop (#1668)",
   "src/cli/fix-execute.test.ts":
     "60-120s per test: each one builds a corpus and spawns the CLIENT's own suites concurrently, so its wall time tracks a spawned toolchain, not this repo's. Measured 20.5s for the whole file on an idle machine.",
   "src/cli/sync-stdio.test.ts":
