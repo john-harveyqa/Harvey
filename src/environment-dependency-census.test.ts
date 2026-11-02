@@ -1,16 +1,15 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildEnvironmentInventory, compareEnvironmentInventory } from "./environment-dependency-census.js";
+import { buildEnvironmentInventory, censusAckMatches, censusAckPatternProblem, censusGate, compareEnvironmentInventory, parseCensusAcks } from "./environment-dependency-census.js";
 import { readCensusSnapshot } from "./environment-dependency-census-discovery.js";
-import { censusJson, censusPopulation, ENVIRONMENT_CLASSES, validateEnvironmentInventory, type EnvironmentInventory } from "./environment-dependency-census-schema.js";
-import { CORPUS } from "./scan/calibration.js";
-import { EXTERNAL_CORPUS } from "./scan/external-corpus.js";
-import { SEMANTIC_CORPUS } from "./scan/semantic-corpus.js";
+import { populationProblems } from "./environment-dependency-census-population.js";
+import { censusJson, censusPopulation, validateEnvironmentInventory, type EnvironmentInventory } from "./environment-dependency-census-schema.js";
+import { CENSUS_INVENTORY_PATH, TEST_DEPS_MANIFEST_PATH, VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dirs: string[] = [];
@@ -28,24 +27,28 @@ function repository(files: Record<string, string | Buffer> = { "unusual/place.ts
   return { root, git, committed, current };
 }
 
-/** Two branches off one census commit, each changing inputs then regenerating as the last commit, as an MR does. */
+/**
+ * Two branches off one commit, each changing inputs and committing nothing generated, as an MR does
+ * since GitLab #1688. `mergeTree` is the server-side mergeability question: `git merge-tree
+ * --write-tree` exits 0 with the merged tree, or 1 with the conflicted paths.
+ */
 function mergeControl(files: Record<string, string>, left: Record<string, string>, right: Record<string, string>) {
   const p = repository(files);
   const identity = ["-c", "user.name=Census test", "-c", "user.email=census@example.invalid", "-c", "commit.gpgsign=false"];
-  // --allow-empty: an unchanged inventory must reach the merge assertion rather than fail a commit.
-  const commit = (message: string) => { p.git(["add", "."]); p.git([...identity, "commit", "--quiet", "--allow-empty", "-m", message]); };
-  const inventoryPath = join(p.root, "src/environment-dependency-inventory.json");
+  const commit = (message: string) => { p.git(["add", "."]); p.git([...identity, "commit", "--quiet", "-m", message]); };
   const branch = (name: string, start: string, edits: Record<string, string>) => {
     p.git(["checkout", "--quiet", "-b", name, start]);
     for (const [path, text] of Object.entries(edits)) { mkdirSync(dirname(join(p.root, path)), { recursive: true }); writeFileSync(join(p.root, path), text); }
     commit(`${name} inputs`);
-    mkdirSync(dirname(inventoryPath), { recursive: true }); writeFileSync(inventoryPath, censusJson(p.committed()));
-    commit(`${name} census`);
   };
-  branch("base", "HEAD", {});
-  branch("left", "base", left);
-  branch("right", "base", right);
-  return { p, inventoryPath, merge: () => p.git([...identity, "merge", "--quiet", "--no-edit", "left"]) };
+  branch("left", "HEAD", left);
+  branch("right", "left~1", right);
+  const mergeTree = () => {
+    const result = spawnSync("git", ["merge-tree", "--write-tree", "--name-only", "left", "right"], { cwd: p.root, encoding: "utf8" });
+    const [tree = "", ...conflicted] = result.stdout.trim().split("\n");
+    return { status: result.status, tree, conflicted: conflicted.filter(Boolean) };
+  };
+  return { p, mergeTree };
 }
 
 describe("environment census discovery and typed completeness (#1906)", () => {
@@ -66,16 +69,87 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     const { classes } = censusPopulation(inventory.venues, inventory.rows);
     expect(classes.find((r) => r.dependencyClass === "hardware")?.rows).toBe(1);
     expect(classes.find((r) => r.dependencyClass === "database")?.emptyReason).toContain("not proof");
-    expect(compareEnvironmentInventory(p.current(), inventory)).toEqual({ ok: true, problems: [] });
+    expect(compareEnvironmentInventory(p.current(), inventory)).toEqual({ ok: true, problems: [], gated: [] });
   });
 
-  it("physical add and remove controls change the production completeness verdict", () => {
+  it("physical add and remove controls change the production completeness verdict; only added or changed rows are gated", () => {
     const p = repository(); const before = p.committed();
     writeFileSync(join(p.root, "new-venue"), "measured result 73 with shell bash\n");
-    expect(compareEnvironmentInventory(p.current(), before).problems).toContain("unregistered-venue: new-venue needs an owned row or explicit unresolved reason in a regenerated immutable census");
+    const added = compareEnvironmentInventory(p.current(), before);
+    expect(added.problems).toContain("unregistered-venue: new-venue needs an owned row or explicit unresolved reason in a regenerated immutable census");
+    expect(added.gated).toContain("new-venue#whole-content:unresolved:unclassified-content");
+    expect(added.gated.every((id) => id.startsWith("new-venue#"))).toBe(true);
     rmSync(join(p.root, "new-venue")); rmSync(join(p.root, "unusual/place.ts"));
     writeFileSync(join(p.root, "other"), "keeps the examined population nonempty\n");
-    expect(compareEnvironmentInventory(p.current(), before).problems).toContain("removed-venue: unusual/place.ts; the retained population no longer exists");
+    const removed = compareEnvironmentInventory(p.current(), before);
+    expect(removed.problems).toContain("removed-venue: unusual/place.ts; the retained population no longer exists");
+    expect(removed.problems.some((line) => line.startsWith("removed-dependency: unusual/place.ts#"))).toBe(true);
+    expect(removed.gated.some((id) => id.startsWith("unusual/place.ts#"))).toBe(false);
+  });
+
+  // GitLab #1688 census gate: the trailer grammar and the match it implies.
+  it("Census-Ack trailers acknowledge rows by whole id or glob, one per line", () => {
+    expect(parseCensusAcks("")).toEqual([]);
+    expect(parseCensusAcks("\n a#b \n\nsrc/*\n")).toEqual(["a#b", "src/*"]);
+    expect(censusAckMatches("a#b", "a#b")).toBe(true);
+    expect(censusAckMatches("a#b", "a#bc")).toBe(false);
+    expect(censusAckMatches("a#", "a#b")).toBe(false);
+    expect(censusAckMatches("src/x.ts#*", "src/x.ts#content-hint:runtime:unresolved-reference")).toBe(true);
+    expect(censusAckMatches("src/x.ts#*", "src/x.tsx#content-hint:runtime:unresolved-reference")).toBe(false);
+    expect(censusAckMatches("src/*", "src/deep/x.ts#whole-content:unresolved:unclassified-content")).toBe(true);
+    expect(censusAckMatches("src/x.t?#*", "src/x.ts#a")).toBe(true);
+    expect(censusAckMatches("a.b#*", "aXb#c")).toBe(false);
+    expect(censusGate(["a#1", "b#2", "scope"], ["a#*"])).toEqual({ acknowledged: ["a#1"], unacknowledged: ["b#2", "scope"] });
+    expect(censusGate(["a#1", "b#2"], ["*"])).toEqual({ acknowledged: ["a#1", "b#2"], unacknowledged: [] });
+    expect(censusGate(["a#1"], [])).toEqual({ acknowledged: [], unacknowledged: ["a#1"] });
+    // A pattern needs a file or directory before its first wildcard; an exact id never needs one.
+    expect(censusAckPatternProblem("*")).toContain("has no literal path prefix");
+    expect(censusAckPatternProblem("src*")).toContain("has no literal path prefix");
+    expect(censusAckPatternProblem("?/x")).toContain("has no literal path prefix");
+    expect(censusAckPatternProblem("src/*")).toBeNull();
+    expect(censusAckPatternProblem("knip.json#*")).toBeNull();
+    expect(censusAckPatternProblem(".gitlab-ci.yml#content-hint:*")).toBeNull();
+    expect(censusAckPatternProblem("analyzer")).toBeNull();
+  });
+
+  // GitLab #1688 (operator ruling 2026-11-01): reads are rows keyed by what is read, and a row's
+  // identity carries no line number, so moving code re-gates nothing while a new read is a new row.
+  it("env and node:fs reads are rows keyed by name; moving code changes no row; a new read is a new gated row", () => {
+    const source = [
+      'import { readFileSync } from "node:fs";',
+      'import * as fs from "node:fs";',
+      "const env = process.env;",
+      "const { HOME, LANG: lang } = process.env;",
+      'export const a = process.env.ALPHA + process.env["BETA"] + env.GAMMA + HOME + lang;',
+      'export const b = readFileSync("briefs/one.md", "utf8") + fs.readFileSync(`${process.cwd()}/two.txt`, "utf8");',
+      "export const c = process.env[a] + readFileSync(a);",
+      "",
+    ].join("\n");
+    const p = repository({ "src/reads.ts": source, "unusual/place.ts": "export const x = [71, 'opaque label'];\n" });
+    const before = p.committed();
+    const ids = before.rows.filter((r) => r.venue === "src/reads.ts" && r.id.includes("-read:")).map((r) => r.id).sort();
+    expect(ids).toEqual([
+      "src/reads.ts#env-read:locale:LANG",
+      "src/reads.ts#env-read:runtime:ALPHA",
+      "src/reads.ts#env-read:runtime:BETA",
+      "src/reads.ts#env-read:runtime:GAMMA",
+      "src/reads.ts#env-read:runtime:HOME",
+      "src/reads.ts#env-read:runtime:dynamic",
+      "src/reads.ts#file-read:unresolved:briefs/one.md",
+      "src/reads.ts#file-read:unresolved:dynamic",
+      "src/reads.ts#file-read:unresolved:two.txt",
+    ]);
+    expect(before.rows.find((r) => r.id === "src/reads.ts#env-read:runtime:dynamic")?.reason).toContain("computed at run time");
+    expect(before.rows.some((r) => /registry-import-boundary\/\d|REASON@\d/.test(r.id))).toBe(false);
+    // Moving code: the same reads lower in the file. The venue moves; no row does.
+    writeFileSync(join(p.root, "src/reads.ts"), `// moved\n// down\n// three\n${source}`);
+    const moved = compareEnvironmentInventory(p.current(), before);
+    expect(moved.problems.some((line) => line.startsWith("changed-venue: src/reads.ts"))).toBe(true);
+    expect(moved.gated).toEqual([]);
+    // A new read is a new gated row, keyed by its name.
+    writeFileSync(join(p.root, "src/reads.ts"), `${source}export const d = process.env.DELTA + readFileSync("briefs/three.md", "utf8");\n`);
+    const added = compareEnvironmentInventory(p.current(), before);
+    expect(added.gated).toEqual(["src/reads.ts#env-read:runtime:DELTA", "src/reads.ts#file-read:unresolved:briefs/three.md"]);
   });
 
   it("hidden inline addition is red and immutable ref reads ignore dirty bytes", () => {
@@ -87,13 +161,13 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     expect(regenerated.rows.find((r) => r.venue === "unusual/place.ts" && r.dependency === "unclassified-content")).toMatchObject({ state: "wholly-unbound", resolution: "unresolved", observedIdentity: null, pinSource: null, assertionVenue: null });
   });
 
-  it("census implementation/test files are covered while only circular outputs are excluded", () => {
-    const p = repository({ "src/environment-dependency-census.ts": "export const measured = 1;\n", "src/environment-dependency-census.test.ts": "const raw = 'captured';\n", "src/environment-dependency-inventory.json": "{}\n", "docs/design/environment-dependency-census.md": "generated population\n" });
+  it("census implementation/test files are covered while only the circular design document is excluded", () => {
+    const p = repository({ "src/environment-dependency-census.ts": "export const measured = 1;\n", "src/environment-dependency-census.test.ts": "const raw = 'captured';\n", "docs/design/environment-dependency-census.md": "generated population\n" });
     const before = p.committed();
     expect(before.venues.map((v) => v.path)).toEqual(["src/environment-dependency-census.test.ts", "src/environment-dependency-census.ts"]);
     writeFileSync(join(p.root, "src/environment-dependency-census.ts"), "export const measured = 2;\n");
     expect(compareEnvironmentInventory(p.current(), before).ok).toBe(false);
-    expect(before.exclusions.map((e) => e.path)).toEqual(["src/environment-dependency-inventory.json", "docs/design/environment-dependency-census.md"]);
+    expect(before.exclusions.map((e) => e.path)).toEqual(["docs/design/environment-dependency-census.md"]);
   });
 
   it("retains unresolved residue inside an adapted workflow after hidden literal regeneration", () => {
@@ -185,31 +259,41 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     expect(() => validateEnvironmentInventory(before)).not.toThrow();
   });
 
-  // The defect this pins: schema 1 rewrote a commit pin on every regeneration, so every merge left
-  // every other open MR in conflict even when their inputs were disjoint (GitLab #1570, MEASURED
-  // 2026-10-27: two hunks, both in `source`). Each branch below also adds a file, which under schema
-  // 1 made the identical `venues: N+1` edit on both sides: a clean merge to a wrong total.
-  it("branches with disjoint census inputs merge cleanly into exactly the regenerated inventory (GitLab #1570)", () => {
-    const { p, inventoryPath, merge } = mergeControl({ "left/a.ts": "export const a = 1;\n", "right/b.ts": "export const b = 2;\n" },
+  // GitLab #1688 criterion 2, scripted: the defect this pins is that a committed, tree-derived
+  // inventory was a merge input. Schema 1 conflicted on every merge (commit pin); schema 2 still
+  // conflicted whenever two MRs touched the same input or added adjacent files, and merged cleanly to a
+  // stale value when a row embedded another file's line numbers (#1570). With nothing generated in
+  // the tree, the merge question is only about the sources, and the census of the merged tree is
+  // generated from that tree.
+  it("branches with disjoint inputs and nothing generated merge with no conflict, and the merged tree's census is the merged tree's (GitLab #1688)", () => {
+    const { p, mergeTree } = mergeControl({ "left/a.ts": "export const a = 1;\n", "right/b.ts": "export const b = 2;\n" },
       { "left/a.ts": "export const a = 11;\n", "left/new.ts": "export const added = 'left';\n" },
       { "right/b.ts": "export const b = 22;\n", "right/new.ts": "export const added = 'right';\n" });
-    merge();
-    const merged = readFileSync(inventoryPath, "utf8");
-    expect(merged).toBe(censusJson(p.committed()));
-    expect(compareEnvironmentInventory(p.current(), JSON.parse(merged))).toEqual({ ok: true, problems: [] });
-    // The guarantee survives the merge: evidence that changes without a regeneration is still red.
-    writeFileSync(join(p.root, "left/a.ts"), "export const a = 111;\n");
-    expect(compareEnvironmentInventory(p.current(), JSON.parse(merged)).problems).toContain("changed-venue: left/a.ts; content, literal receipt, ownership or format changed");
+    const merged = mergeTree();
+    expect(merged).toMatchObject({ status: 0, conflicted: [] });
+    expect(merged.tree).toMatch(/^[0-9a-f]{40}$/);
+    const inventory = buildEnvironmentInventory(readCensusSnapshot(p.root, p.git(["-c", "user.name=Census test", "-c", "user.email=census@example.invalid", "-c", "commit.gpgsign=false", "commit-tree", merged.tree, "-p", "left", "-p", "right", "-m", "merged"]).trim()));
+    expect(inventory.venues.map((v) => v.path)).toEqual(["left/a.ts", "left/new.ts", "right/b.ts", "right/new.ts"]);
+    expect(inventory.venues.find((v) => v.path === "left/a.ts")?.sha256).not.toBe(buildEnvironmentInventory(readCensusSnapshot(p.root, "right")).venues.find((v) => v.path === "left/a.ts")?.sha256);
   });
 
-  it("branches that change the same census input still conflict in the inventory, forcing a regeneration (GitLab #1570)", () => {
+  it("branches that change the same input conflict only where the source itself conflicts, never on a generated receipt (GitLab #1688)", () => {
     const original = "export const first = 1;\nexport const pad1 = 0;\nexport const pad2 = 0;\nexport const pad3 = 0;\nexport const pad4 = 0;\nexport const last = 9;\n";
-    const { p, merge } = mergeControl({ "shared.ts": original },
+    const { mergeTree } = mergeControl({ "shared.ts": original },
       { "shared.ts": original.replace("first = 1", "first = 2") },
       { "shared.ts": original.replace("last = 9", "last = 8") });
-    // The source edits are far apart and merge; the file's single receipt holds one digest, not both.
-    expect(merge).toThrow();
-    expect(p.git(["diff", "--name-only", "--diff-filter=U"]).trim()).toBe("src/environment-dependency-inventory.json");
+    // Under the committed inventory this pair conflicted on the file's single receipt (schema 2 test,
+    // 2026-10-27) even though the far-apart source edits merge.
+    expect(mergeTree()).toMatchObject({ status: 0, conflicted: [] });
+  });
+
+  it("no generated verification artifact is tracked, and the directory they are written to is ignored (GitLab #1688)", () => {
+    const tracked = execFileSync("git", ["ls-files", "--", "src/environment-dependency-inventory.json", "src/test-deps-manifest.json", VERIFY_ARTIFACT_DIR], { cwd: ROOT, encoding: "utf8" }).trim();
+    expect(tracked).toBe("");
+    for (const path of [CENSUS_INVENTORY_PATH, TEST_DEPS_MANIFEST_PATH]) {
+      const ignored = spawnSync("git", ["check-ignore", "-q", path], { cwd: ROOT });
+      expect(ignored.status, path).toBe(0);
+    }
   });
 
   it("removing identity, pin, owner, consumer or assertion cannot leave a pinned classification", () => {
@@ -253,72 +337,24 @@ describe("environment census discovery and typed completeness (#1906)", () => {
 
 type Fields = Record<string, unknown>;
 
-describe("committed environment population and existing owner seams (#1906)", () => {
-  // Whether the committed inventory still matches the current tree is `pnpm validate:env-census`
-  // (`--check`), a `pnpm verify` step with no vitest budget (operator ruling on #1494, 2026-10-21).
-  // This test used to spawn that same check and timed out at 30 s on the 3-core CI runner (#1497):
-  // MEASURED 2026-10-22 it costs ~15 s of CPU and 1.8 GB RSS over ~3,000 blobs. What stays here is everything that is cheap to read
-  // from the committed JSON: its schema and immutable-provenance contract, and its agreement with the
-  // registries the rest of the suite imports.
-  it("committed inventory validates and preserves actual narrower populations and historical identities", () => {
-    const inventory = JSON.parse(readFileSync(join(ROOT, "src/environment-dependency-inventory.json"), "utf8")) as EnvironmentInventory;
-    expect(() => validateEnvironmentInventory(inventory)).not.toThrow();
-    expect(censusPopulation(inventory.venues, inventory.rows).classes.map((c) => c.dependencyClass)).toEqual([...ENVIRONMENT_CLASSES]);
-    expect(inventory.reconciliations.find((r) => r.registry === "#1853 external-corpus schema")?.members.map((m) => m.key)).toEqual(EXTERNAL_CORPUS.flatMap((t) => Object.keys(t.modules).map((module) => `${t.slug}:${module}`)).sort());
-    expect(inventory.reconciliations.find((r) => r.registry === "CORPUS imported/spread entries")?.members.map((m) => m.key)).toEqual(CORPUS.map((r) => r.id).sort());
-    expect(inventory.reconciliations.find((r) => r.registry === "SEMANTIC_CORPUS")?.members.map((m) => m.key)).toEqual(SEMANTIC_CORPUS.map((r) => r.slug).sort());
-    for (const target of EXTERNAL_CORPUS) for (const [module, baseline] of Object.entries(target.modules)) {
-      const expected = "reason" in baseline ? "revalidateNotRunReasons" : "mutationScore" in baseline ? "scoreMutationBaseline" : "scoreExternalBaseline";
-      const row = inventory.rows.find((r) => r.dependency === `${target.slug}@${module}`)!;
-      expect(row.consumer.location?.anchor, `${target.slug}:${module}`).toBe(expected);
-      expect(row.assertionVenue?.location.anchor, `${target.slug}:${module}`).toBe(`${expected}-call`);
-    }
-    expect(inventory.rows.find((r) => r.evidence.anchor === "CORPUS/M9P-REMIX-LEAK-POS")).toMatchObject({ assertionVenue: null });
-    expect(inventory.rows.find((r) => r.evidence.anchor === "CORPUS/M6-P-JSON-EQUAL")?.assertionVenue?.location.anchor).toBe("scoreM6IndicatorCorpus");
-    const truffle = inventory.rows.filter((r) => r.dependency === "trufflehog" && r.evidence.anchor === "captured-output");
-    expect(truffle).toHaveLength(2);
-    expect(truffle.every((r) => r.pinSource?.identity === "3.97.0" && r.observedIdentity === "3.96.0" && r.state === "recorded" && r.assertionVenue?.scope === "output-schema" && r.schemaOwner?.includes("#1901"))).toBe(true);
-    expect(inventory.rows.find((r) => r.venue === "src/__fixtures__/current-mechanical-run-32334325227.json" && r.dependency === "semgrep")).toMatchObject({ observedIdentity: "1.164.0", state: "recorded", pinSource: null });
-    expect(inventory.rows.find((r) => r.dependency === "historical-M2-stack")).toMatchObject({ state: "recorded", resolution: "dynamic", freshness: { enforcedBy: null } });
-    // #1480 removed the GitHub tree; its hosted-preflight locale row went with it. A census still
-    // holding a .github venue was regenerated before the removal, not after.
-    expect(inventory.venues.filter((venue) => venue.path.startsWith(".github/")).map((venue) => venue.path)).toEqual([]);
-    expect(inventory.rows.filter((r) => r.venue === "docs/tier1-runbook.md" && r.decision?.reference.includes("#1367")).every((r) => r.state === "wholly-unbound" && r.decision?.disposition === "unverified")).toBe(true);
-    expect(inventory.rows.some((r) => r.venue === "reports/atc/captures/m8-mutation-broad.json" && r.dependency === "historical-audit-environment")).toBe(true);
-    const gitLabVenues = inventory.venues.filter((venue) => venue.path === ".gitlab-ci.yml" || venue.path.startsWith("ci/gitlab/")).map((venue) => venue.path);
-    expect(gitLabVenues).toEqual([
-      ".gitlab-ci.yml",
-      "ci/gitlab/README.txt",
-      "ci/gitlab/bootstrap-runtime.sh",
-      "ci/gitlab/deploy-production.sh",
-      "ci/gitlab/empty-store-install-falsifier.sh",
-      "ci/gitlab/expect-failure.sh",
-      "ci/gitlab/gate-liveness.sh",
-      // GitLab #1042 (independent gates) and #887 (the connected venue's CLI pin and stand-up).
-      "ci/gitlab/independent-gates.sh",
-      "ci/gitlab/install-docker-cli.sh",
-      "ci/gitlab/install-mechanical-binaries.sh",
-      // #887: psql for the product's Advisor pass; without it 12 live rows miss.
-      "ci/gitlab/install-psql.sh",
-      "ci/gitlab/install-supabase-cli.sh",
-      "ci/gitlab/install-vitals.sh",
-      "ci/gitlab/macos-arm64-preflight.sh",
-      "ci/gitlab/migration-map.json",
-      "ci/gitlab/pipeline-semantics.mjs",
-      "ci/gitlab/prepare-unprivileged.sh",
-      "ci/gitlab/replay-before-script.mjs",
-      "ci/gitlab/run-connected-gate.sh",
-      "ci/gitlab/run-heavy-shard.sh",
-      "ci/gitlab/run-scored-source-gates.sh",
-      "ci/gitlab/run-unprivileged.sh",
-      "ci/gitlab/semantic-freshness-negative-control.sh",
-      "ci/gitlab/validate-migration.mjs",
-      "ci/gitlab/validate-migration.test.mjs",
-    ]);
-    expect(inventory.rows.filter((row) => row.venue === ".gitlab-ci.yml").map((row) => row.dependencyClass).sort()).toEqual([
-      // database: heavy:prisma-cli-e2e stands up Postgres inside its dind service (#1416).
-      // mutable-data: schedule:freshness checks live OSV and the vendors' release feeds (#1503).
-      "clock", "database", "mutable-data", "package-manager", "runtime", "shell", "tool", "unresolved",
-    ]);
+describe("population contract of this repository (#1906, GitLab #1688)", () => {
+  // The contract runs inside `pnpm validate:env-census` against the inventory that step just
+  // generated (src/environment-dependency-census-population.ts): generating the real inventory costs
+  // seconds and about 2 GB, which the operator kept out of vitest (#1494). What stays here is the
+  // failing direction: an inventory of some other tree does not satisfy this repository's contract.
+  it("rejects an inventory that describes another tree, naming every missing registry, row and venue", () => {
+    const problems = populationProblems(repository().committed());
+    expect(problems).toContain("#1853 external-corpus schema members differ from EXTERNAL_CORPUS");
+    expect(problems).toContain("CORPUS imported/spread entries differ from CORPUS");
+    expect(problems).toContain("SEMANTIC_CORPUS members differ from SEMANTIC_CORPUS");
+    expect(problems).toContain("trufflehog captured-output rows: 0, expected 2");
+    expect(problems).toContain("historical-M2-stack row is not recorded/dynamic with no freshness enforcer");
+    expect(problems.some((problem) => problem.startsWith("CI venues differ from the reviewed list"))).toBe(true);
+    expect(problems.some((problem) => problem.startsWith(".gitlab-ci.yml dependency classes"))).toBe(true);
+  });
+
+  it("names a .github venue, which only a census of a tree older than #1480 can hold", () => {
+    const problems = populationProblems(repository({ ".github/workflows/old.yml": "jobs:\n  evidence:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo proof\n" }).committed());
+    expect(problems).toContain(".github venues present: .github/workflows/old.yml");
   });
 });

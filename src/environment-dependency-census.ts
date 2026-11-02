@@ -27,10 +27,34 @@ export function buildEnvironmentInventory(snapshot: CensusSnapshot): Environment
   return inventory;
 }
 
-export function compareEnvironmentInventory(current: EnvironmentInventory, recorded: unknown): { ok: boolean; problems: string[] } {
+/**
+ * Row identity without line numbers (GitLab #1688, reinstating #1570's change): every
+ * EvidenceLocation keeps its `line` in the artifact for a reader, but the compare drops it, so code
+ * that moves (in the row's own file or in the file its consumer, pin or assertion points at) changes
+ * no row. Rows are keyed by file plus what is read or declared, never by a position.
+ */
+function withoutLines(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutLines);
+  if (value && typeof value === "object") {
+    const location = "anchor" in value && "path" in value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !(location && key === "line")).map(([key, child]) => [key, withoutLines(child)]));
+  }
+  return value;
+}
+const identityJson = (value: unknown): string => censusJson(withoutLines(value));
+
+/**
+ * `problems` is the whole review list. `gated` is the subset the census gate (GitLab #1688) refuses
+ * without a `Census-Ack` trailer: every added or changed dependency row by id, plus the three
+ * structural changes under fixed keys. Venue changes and every removal are disclosure only: a venue
+ * line moves whenever a file's bytes move, and a removal declares no new dependency. Rows and
+ * reconciliations are compared without their line numbers.
+ */
+export function compareEnvironmentInventory(current: EnvironmentInventory, recorded: unknown): { ok: boolean; problems: string[]; gated: string[] } {
   validateEnvironmentInventory(current);
   validateEnvironmentInventory(recorded);
   const problems: string[] = [];
+  const gated: string[] = [];
   const before = new Map(recorded.venues.map((v) => [v.id, v]));
   const after = new Map(current.venues.map((v) => [v.id, v]));
   for (const venue of current.venues) {
@@ -42,14 +66,46 @@ export function compareEnvironmentInventory(current: EnvironmentInventory, recor
   const priorRows = new Map(recorded.rows.map((r) => [r.id, r]));
   const nextRows = new Map(current.rows.map((r) => [r.id, r]));
   for (const r of current.rows) {
-    if (!priorRows.has(r.id)) problems.push(`unregistered-dependency: ${r.id}`);
-    else if (censusJson(r) !== censusJson(priorRows.get(r.id))) problems.push(`changed-dependency: ${r.id}`);
+    if (!priorRows.has(r.id)) { problems.push(`unregistered-dependency: ${r.id}`); gated.push(r.id); }
+    else if (identityJson(r) !== identityJson(priorRows.get(r.id))) { problems.push(`changed-dependency: ${r.id}`); gated.push(r.id); }
   }
   for (const r of recorded.rows) if (!nextRows.has(r.id)) problems.push(`removed-dependency: ${r.id}`);
-  if (censusJson(current.reconciliations) !== censusJson(recorded.reconciliations)) problems.push("registry-reconciliation-changed: existing owner population or links differ");
-  if (censusJson(current.exclusions) !== censusJson(recorded.exclusions) || censusJson(current.limitations) !== censusJson(recorded.limitations)) problems.push("scope-changed: exclusions or limitations require regenerated evidence");
-  if (censusJson(current.analyzer) !== censusJson(recorded.analyzer)) problems.push("analyzer-changed: dependency vocabulary requires regenerated evidence");
-  return { ok: problems.length === 0, problems };
+  if (identityJson(current.reconciliations) !== identityJson(recorded.reconciliations)) { problems.push("registry-reconciliation-changed: existing owner population or links differ"); gated.push("registry-reconciliation"); }
+  if (censusJson(current.exclusions) !== censusJson(recorded.exclusions) || censusJson(current.limitations) !== censusJson(recorded.limitations)) { problems.push("scope-changed: exclusions or limitations require regenerated evidence"); gated.push("scope"); }
+  if (censusJson(current.analyzer) !== censusJson(recorded.analyzer)) { problems.push("analyzer-changed: dependency vocabulary requires regenerated evidence"); gated.push("analyzer"); }
+  return { ok: problems.length === 0, problems, gated };
+}
+
+/** The trailer values of `git log --format=%(trailers:key=Census-Ack,valueonly,unfold) <base>..HEAD`: one pattern per non-blank line. */
+export function parseCensusAcks(trailers: string): string[] {
+  return trailers.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+}
+
+/**
+ * A pattern must name a file or a directory before its first wildcard (operator ruling 2026-11-01):
+ * `src/cli/*` and `knip.json#*` are patterns, `*` and `src*` are refused. An exact row id has no
+ * wildcard and is always accepted.
+ */
+export function censusAckPatternProblem(pattern: string): string | null {
+  const wildcard = pattern.search(/[*?]/);
+  if (wildcard === -1) return null;
+  const prefix = pattern.slice(0, wildcard);
+  if (prefix.includes("/") || prefix.includes("#")) return null;
+  return `Census-Ack pattern \`${pattern}\` has no literal path prefix: name at least a directory (\`src/cli/*\`) or a file (\`knip.json#*\`) before the first wildcard`;
+}
+
+/** A `Census-Ack` pattern acknowledges a row id when it matches the whole id; `*` spans any text and `?` one character. */
+export function censusAckMatches(pattern: string, rowId: string): boolean {
+  const source = pattern.split(/([*?])/).map((part) => (part === "*" ? ".*" : part === "?" ? "." : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("");
+  return new RegExp(`^${source}$`).test(rowId);
+}
+
+/** Which gated rows the trailers acknowledge and which they leave standing (GitLab #1688). */
+export function censusGate(gated: readonly string[], acks: readonly string[]): { acknowledged: string[]; unacknowledged: string[] } {
+  const acknowledged: string[] = [];
+  const unacknowledged: string[] = [];
+  for (const id of gated) (acks.some((pattern) => censusAckMatches(pattern, id)) ? acknowledged : unacknowledged).push(id);
+  return { acknowledged, unacknowledged };
 }
 
 export function summarizeEnvironmentInventory(inventory: EnvironmentInventory, snapshot: Pick<CensusSnapshot, "commit" | "mode">): string {

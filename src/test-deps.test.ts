@@ -1,18 +1,18 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  buildManifest, checkManifest, classifyTrace, coarsen, contentSha, directoryCounts, emptyEdges, formatSelection, listingSha, MANIFEST_PATH, parseManifest,
-  parseNameStatus, pruneToAncestors, rowDigest, selectionBase, selectTests, staleExplained, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
+  buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, MANIFEST_PATH, manifestControls, parseManifest,
+  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
+import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 
 /** A fixture affects-nothing rule: the real list is empty, so the branch is exercised through injection. */
 const ALLOW_DOCS_X: readonly PathPolicy[] = [{ pattern: /^docs\/design\/x\.md$/, reason: "fixture: measured to be read by no test" }];
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const COMMIT = "a".repeat(40);
 const created: string[] = [];
 afterEach(() => { for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -36,7 +36,7 @@ function manifest(tests: Record<string, TestRow>): Manifest {
     for (const p of r.lists) listings[p] = "y";
     for (const p of r.content) contents[p] = "z";
   }
-  return { version: 2, generator: "test", paths, listings, contents, tests };
+  return { version: 3, generator: "test", commit: COMMIT, paths, listings, contents, tests };
 }
 
 const isSuite = (path: string): boolean => SUITE.includes(path);
@@ -78,27 +78,13 @@ describe("classifyTrace", () => {
     expect(pruneToAncestors(["", "src", "briefs"])).toEqual([""]);
   });
 
-  it("keeps the read edge for the manifest and the census inventory but records no receipt for either: readers are selected, and regenerating the artifact stales nothing", () => {
-    // The census fingerprints the manifest; hashing the inventory would make each regeneration
-    // stale the other forever. Dropping the EDGE instead is the #1105 shape (MR !97 verifier:
-    // an inventory edit ran 28 files without the census test, which then failed).
-    for (const generated of ["src/test-deps-manifest.json", "src/environment-dependency-inventory.json"]) {
-      const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-"));
-      created.push(root);
-      for (const path of ["src/a.test.ts", generated]) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), "v1"); }
-      const universe = new Set(["src/a.test.ts", generated]);
-      const suite = ["src/a.test.ts"];
-      const rows = classifyTrace([{ test: "src/a.test.ts", kind: "read", path: generated }], universe, suite);
-      expect(rows["src/a.test.ts"]!.reads, generated).toEqual([generated]);
-      const built = buildManifest(rows, root, universe, "fixture");
-      expect(Object.keys(built.paths), generated).toEqual(["src/a.test.ts"]);
-      const selection = selectTests(built, changed([generated, "M"]), (p) => suite.includes(p));
-      expect(selection.kind === "selected" ? [...selection.files.keys()] : selection.reason, generated).toEqual(["src/a.test.ts"]);
-      writeFileSync(join(root, generated), "v2: regenerated");
-      expect(checkManifest(built, root, universe, suite).problems, generated).toEqual([]);
-      expect(listingSha("src", universe), generated).toBe(listingSha("src", new Set(suite)));
-      expect(contentSha("src", root, universe), generated).toBe(contentSha("src", root, new Set(suite)));
-    }
+  it("a read of a generated artifact under the ignored directory is outside the universe and records no edge (GitLab #1688)", () => {
+    // The artifacts are ignored, so git's tracked-plus-unignored universe never holds them; a test
+    // that reads one depends on nothing a diff can name, and regenerating one stales no receipt.
+    const generated = `${VERIFY_ARTIFACT_DIR}/test-deps-manifest.json`;
+    const universe = new Set(["src/a.test.ts"]);
+    const rows = classifyTrace([{ test: "src/a.test.ts", kind: "read", path: generated }], universe, ["src/a.test.ts"]);
+    expect(rows["src/a.test.ts"]).toMatchObject({ imports: ["src/a.test.ts"], reads: [], lists: [] });
   });
 
   it("coarsens a near-complete directory read into one content edge and leaves partial reads alone", () => {
@@ -131,7 +117,7 @@ describe("checkManifest against a real tree", () => {
       { test: "src/a.test.ts", kind: "read", path: "src/data.json" },
       { test: "src/a.test.ts", kind: "list", path: "briefs" },
     ], universe, suite);
-    return { root, universe, suite, manifest: buildManifest(rows, root, universe, "fixture") };
+    return { root, universe, suite, manifest: buildManifest(rows, root, universe, "fixture", COMMIT) };
   }
 
   it("passes on the tree it was built from and round-trips through JSON", () => {
@@ -210,12 +196,15 @@ describe("checkManifest against a real tree", () => {
     ]);
   });
 
-  it("rejects a manifest of another version or shape", () => {
-    expect(() => parseManifest(JSON.stringify({ version: 3, paths: {}, listings: {}, contents: {}, tests: {} }))).toThrow(/version 3 is not 2/);
-    expect(() => parseManifest(JSON.stringify({ version: 2, paths: {}, tests: {} }))).toThrow(/no listings/);
-    expect(() => parseManifest(JSON.stringify({ version: 2, paths: {}, listings: {}, tests: {} }))).toThrow(/no contents/);
-    expect(() => parseManifest(JSON.stringify({ version: 2, paths: {}, listings: {}, contents: {}, tests: { t: { imports: [] } } }))).toThrow(/no reads array/);
-    expect(() => parseManifest(JSON.stringify({ version: 1, paths: {}, listings: {}, contents: {}, tests: {} }))).toThrow(/version 1 is not 2/);
+  it("rejects a manifest of another version or shape, including one that names no commit", () => {
+    expect(() => parseManifest(JSON.stringify({ version: 4, commit: COMMIT, paths: {}, listings: {}, contents: {}, tests: {} }))).toThrow(/version 4 is not 3/);
+    expect(() => parseManifest(JSON.stringify({ version: 2, paths: {}, listings: {}, contents: {}, tests: {} }))).toThrow(/version 2 is not 3/);
+    expect(() => parseManifest(JSON.stringify({ version: 3, paths: {}, listings: {}, contents: {}, tests: {} }))).toThrow(/names no commit/);
+    expect(() => parseManifest(JSON.stringify({ version: 3, commit: "abc", paths: {}, listings: {}, contents: {}, tests: {} }))).toThrow(/names no commit/);
+    expect(() => parseManifest(JSON.stringify({ version: 3, commit: COMMIT, paths: {}, tests: {} }))).toThrow(/no listings/);
+    expect(() => parseManifest(JSON.stringify({ version: 3, commit: COMMIT, paths: {}, listings: {}, tests: {} }))).toThrow(/no contents/);
+    expect(() => parseManifest(JSON.stringify({ version: 3, commit: COMMIT, paths: {}, listings: {}, contents: {}, tests: { t: { imports: [] } } }))).toThrow(/no reads array/);
+    expect(() => buildManifest({}, "/", new Set(), "fixture", "not-a-sha")).toThrow(/full sha/);
   });
 });
 
@@ -308,6 +297,22 @@ describe("selectTests: fail-safe triggers", () => {
     expect(selectionBase({ HARVEY_TEST_SELECTION: "full", HARVEY_TEST_SELECTION_BASE: "abc" })).toEqual({ full: "HARVEY_TEST_SELECTION=full" });
   });
 
+  it("a full run publishes the manifest on the default branch, on a schedule and on request; a merge-request or bare run does not (GitLab #1688)", () => {
+    expect(publishReason({ CI_PIPELINE_SOURCE: "push", CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" })).toBe("pipeline on the default branch main");
+    expect(publishReason({ CI_PIPELINE_SOURCE: "schedule", HARVEY_SCHEDULE_KIND: "light" })).toBe("scheduled pipeline");
+    expect(publishReason({ HARVEY_TEST_DEPS_TRACE: "1" })).toBe("HARVEY_TEST_DEPS_TRACE=1");
+    expect(publishReason({ CI_PIPELINE_SOURCE: "merge_request_event", CI_MERGE_REQUEST_DIFF_BASE_SHA: "def" })).toBeNull();
+    // The version every selecting run trusts is written only from a pipeline on the default branch (push or schedule); a traced merge-request pipeline or a local trace is refused in code, and a probe version is not.
+    expect(publishVersion({ CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" })).toEqual({ version: "main" });
+    expect(publishVersion({ CI_PIPELINE_SOURCE: "schedule", CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" })).toEqual({ version: "main" });
+    expect(publishVersion({ CI: "true", CI_PIPELINE_SOURCE: "merge_request_event", CI_COMMIT_BRANCH: "feature/x", CI_DEFAULT_BRANCH: "main", HARVEY_TEST_DEPS_TRACE: "1" })).toEqual({ reason: "refusing to publish test-deps-manifest/main from branch feature/x: only a pipeline on the default branch publishes that version" });
+    expect(publishVersion({ CI: "true", CI_PIPELINE_SOURCE: "merge_request_event", CI_DEFAULT_BRANCH: "main" })).toEqual({ reason: expect.stringContaining("from a pipeline with no branch") });
+    expect(publishVersion({ HARVEY_TEST_DEPS_TRACE: "1" })).toEqual({ reason: expect.stringContaining("from outside CI") });
+    expect(publishVersion({ CI_COMMIT_BRANCH: "feature/x", CI_DEFAULT_BRANCH: "main", HARVEY_TEST_DEPS_PACKAGE_VERSION: "probe" })).toEqual({ version: "probe" });
+    expect(publishReason({ CI_PIPELINE_SOURCE: "push", CI_COMMIT_BRANCH: "topic", CI_DEFAULT_BRANCH: "main" })).toBeNull();
+    expect(publishReason({})).toBeNull();
+  });
+
   it("parses git name-status with renames expanded and unknown letters treated as modified", () => {
     expect(parseNameStatus("M\tsrc/a.ts\nA\tsrc/new.ts\nD\tsrc/old.ts\nT\tsrc/mode.ts\n\n")).toEqual([
       { path: "src/a.ts", status: "M" }, { path: "src/new.ts", status: "A" }, { path: "src/old.ts", status: "D" }, { path: "src/mode.ts", status: "M" },
@@ -318,102 +323,60 @@ describe("selectTests: fail-safe triggers", () => {
 describe("policy", () => {
   it("every rule carries a reason and the two lists do not overlap", () => {
     for (const rule of [...ALWAYS_FULL, ...AFFECTS_NOTHING]) expect(rule.reason.length).toBeGreaterThan(10);
-    // Both generated artifacts ARE read by tests (src/test-deps.test.ts, src/environment-dependency-
-    // census.test.ts), so neither may claim to affect nothing: their readers are selected by edge.
-    for (const path of ["src/test-deps-manifest.json", "src/environment-dependency-inventory.json"]) {
-      expect(affectsNothingReason(path)).toBeNull();
-      expect(alwaysFullReason(path)).toBeNull();
-    }
     expect(alwaysFullReason(".gitignore")).not.toBeNull();
     expect(alwaysFullReason("src/test-deps.test.ts")).not.toBeNull();
     expect(alwaysFullReason("src/testing-helpers.ts")).toBeNull();
     expect(affectsNothingReason("src/findings.ts")).toBeNull();
+    expect(MANIFEST_PATH.startsWith(`${VERIFY_ARTIFACT_DIR}/`)).toBe(true);
   });
 });
 
-// Criterion 4 negative controls against the COMMITTED manifest: the measured tree, not a fixture.
-// Skipped only while the manifest does not exist yet: the bootstrap `pnpm test-deps --full` traces
-// this file before there is anything to read. On every committed tree the manifest is present.
-/** The controls below read the COMMITTED manifest; during the bootstrap trace (none yet, or one of an older version) they skip rather than deadlock the regeneration that would produce it. */
-function committedManifestIsCurrent(): boolean {
-  try { parseManifest(readFileSync(join(REPO_ROOT, MANIFEST_PATH), "utf8")); return true; } catch { return false; }
-}
+// GitLab #1603 criterion 4, kept where the manifest is produced (GitLab #1688): the CLI refuses to
+// publish a trace that fails these, and a selecting run falls back to FULL on a fetched one that does.
+describe("manifestControls", () => {
+  const ci = ".gitlab-ci.yml";
+  function publishable(): Manifest {
+    return manifest({
+      "src/scored-gates.test.ts": row({ imports: ["src/scored-gates.test.ts"], reads: [ci] }),
+      "src/ci-liveness.test.ts": row({ imports: ["src/ci-liveness.test.ts"], reads: [ci], children: [ci] }),
+      "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"], reads: ["src/data.json"], children: ["src/cli/tool.ts"], lists: ["briefs"], content: ["docs"] }),
+    });
+  }
 
-describe.skipIf(!committedManifestIsCurrent())("the committed manifest (GitLab #1603 criterion 4)", () => {
-  const manifestOnDisk = (): Manifest => parseManifest(readFileSync(join(REPO_ROOT, MANIFEST_PATH), "utf8"));
-  const suiteOf = (m: Manifest) => (path: string): boolean => path in m.tests;
-
-  it("(a) a .gitlab-ci.yml-only change is the full suite, and scored-gates and ci-liveness depend on the file by measurement", () => {
-    const committed = manifestOnDisk();
-    expect(selectTests(committed, changed([".gitlab-ci.yml", "M"]), suiteOf(committed))).toEqual({ kind: "full", reason: ".gitlab-ci.yml changed (CI configuration (GitLab #1105): 14 light tests read it)" });
-    for (const test of ["src/scored-gates.test.ts", "src/ci-liveness.test.ts"]) {
-      const r = committed.tests[test];
-      expect(r, test).toBeDefined();
-      expect([...r!.reads, ...r!.children], test).toContain(".gitlab-ci.yml");
-    }
+  it("passes a manifest with the #1105 CI readers, a child-only read, a src/ data read, self-imports and receipts for every edge", () => {
+    expect(manifestControls(publishable())).toEqual([]);
   });
 
-  it("a change to the census inventory selects src/environment-dependency-census.test.ts and a change to the manifest selects src/test-deps.test.ts, with no receipt recorded for either", () => {
-    const committed = manifestOnDisk();
-    const selected = (path: string): string[] => {
-      const s = selectTests(committed, changed([path, "M"]), suiteOf(committed));
-      return s.kind === "selected" ? [...s.files.keys()] : [`FULL: ${s.reason}`];
-    };
-    expect(selected("src/environment-dependency-inventory.json")).toContain("src/environment-dependency-census.test.ts");
-    expect(selected(MANIFEST_PATH)).toContain("src/test-deps.test.ts");
-    for (const path of ["src/environment-dependency-inventory.json", MANIFEST_PATH]) expect(path in committed.paths, path).toBe(false);
+  it("(a) names a CI reader that lost its .gitlab-ci.yml edge or its row", () => {
+    const lost = publishable();
+    lost.tests["src/scored-gates.test.ts"] = row({ imports: ["src/scored-gates.test.ts"] });
+    expect(manifestControls(lost)).toEqual(["control (a): src/scored-gates.test.ts no longer reads .gitlab-ci.yml"]);
+    delete lost.tests["src/ci-liveness.test.ts"];
+    expect(manifestControls(lost)).toContain("control (a): no row for src/ci-liveness.test.ts");
   });
 
-  it("(b) a file read only by a spawned child selects the spawning test, and not once the child edge is gone", () => {
-    const committed = manifestOnDisk();
-    const candidates: Array<[string, string]> = [];
-    for (const [test, r] of Object.entries(committed.tests)) {
-      const inProcess = new Set([...r.imports, ...r.reads]);
-      for (const path of r.children) if (!inProcess.has(path)) candidates.push([test, path]);
-    }
-    // A path the policy always answers with the full suite (package.json, once a pnpm child reads it)
-    // yields kind "full", which shows nothing about edge selection: pick one that is selectable (#1616).
-    const pickable = candidates.find(([, p]) => selectTests(committed, changed([p, "M"]), suiteOf(committed)).kind === "selected");
-    expect(pickable).toBeDefined();
-    const [test, path] = pickable!;
-    const sel = selectTests(committed, changed([path, "M"]), suiteOf(committed));
-    expect(sel.kind, `${test} <- ${path}`).toBe("selected");
-    expect(sel.kind === "selected" && sel.files.get(test)).toContainEqual({ path, why: "read by a child process" });
-    const without = parseManifest(JSON.stringify(committed));
-    without.tests[test]!.children = without.tests[test]!.children.filter((p) => p !== path);
-    const after = selectTests(without, changed([path, "M"]), suiteOf(without));
-    const stillChosenByChildEdge = after.kind === "selected" && (after.files.get(test) ?? []).some((r) => r.path === path && r.why === "read by a child process");
-    expect(stillChosenByChildEdge).toBe(false);
+  it("(b) and (c) fail when no row shows a child-only read or a src/ file read as data", () => {
+    const noChild = publishable();
+    noChild.tests["src/a.test.ts"] = row({ imports: ["src/a.test.ts"], reads: ["src/data.json"] });
+    expect(manifestControls(noChild)).toEqual(["control (b): no row has a child-process read its parent did not make"]);
+    const noData = publishable();
+    noData.tests["src/a.test.ts"] = row({ imports: ["src/a.test.ts"], children: ["src/cli/tool.ts"] });
+    expect(manifestControls(noData)).toEqual(["control (c): no row reads a src/ file as data without importing it"]);
   });
 
-  it("(c) a src/ file read as data, not imported, selects its reader", () => {
-    const committed = manifestOnDisk();
-    const candidates: Array<[string, string]> = [];
-    for (const [test, r] of Object.entries(committed.tests)) {
-      const imported = new Set(r.imports);
-      for (const path of r.reads) if (path.startsWith("src/") && !imported.has(path) && !path.endsWith(".test.ts")) candidates.push([test, path]);
-    }
-    // A path the policy always answers with the full suite (package.json, once a pnpm child reads it)
-    // yields kind "full", which shows nothing about edge selection: pick one that is selectable (#1616).
-    const pickable = candidates.find(([, p]) => selectTests(committed, changed([p, "M"]), suiteOf(committed)).kind === "selected");
-    expect(pickable).toBeDefined();
-    const [test, path] = pickable!;
-    const sel = selectTests(committed, changed([path, "M"]), suiteOf(committed));
-    expect(sel.kind === "selected" && sel.files.get(test), `${test} <- ${path}`).toContainEqual({ path, why: "read at runtime" });
-  });
-
-  it("every row imports its own file, and every path a row names has a receipt except the two unreceipted artifacts, which have none", () => {
-    const committed = manifestOnDisk();
-    const unreceipted = new Set([MANIFEST_PATH, "src/environment-dependency-inventory.json"]);
-    for (const path of unreceipted) expect(path in committed.paths, path).toBe(false);
-    for (const [test, r] of Object.entries(committed.tests)) {
-      expect(r.imports, test).toContain(test);
-      for (const path of [...r.imports, ...r.reads, ...r.children]) {
-        if (unreceipted.has(path)) continue;
-        expect(committed.paths[path], `${test}: ${path}`).toMatch(/^[0-9a-f]{64}$/);
-      }
-      for (const prefix of r.lists) expect(committed.listings[prefix], `${test}: ${prefix}/`).toMatch(/^[0-9a-f]{64}$/);
-      for (const prefix of r.content) expect(committed.contents[prefix], `${test}: ${prefix}/`).toMatch(/^[0-9a-f]{64}$/);
-    }
+  it("a row without its own import, or an edge without a receipt, is named", () => {
+    const m = publishable();
+    m.tests["src/a.test.ts"] = row({ imports: ["src/a.ts"], reads: ["src/data.json"], children: ["src/cli/tool.ts"] });
+    delete m.paths["src/data.json"];
+    delete m.listings["briefs"];
+    m.tests["src/b.test.ts"] = row({ imports: ["src/b.test.ts"], lists: ["briefs"], content: ["docs"] });
+    m.paths["src/b.test.ts"] = "x";
+    delete m.contents["docs"];
+    expect(manifestControls(m)).toEqual([
+      "row src/a.test.ts does not import its own file",
+      "row src/a.test.ts names src/data.json (reads) with no receipt",
+      "row src/b.test.ts names briefs/ (lists) with no receipt",
+      "row src/b.test.ts names docs/ (content) with no receipt",
+    ]);
   });
 });

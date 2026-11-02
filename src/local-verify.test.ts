@@ -168,6 +168,8 @@ describe("local-verify CLI entrypoint", () => {
   it("selects the full gate for source, mixed, empty, missing-base, and failed-diff states, handing the merge base to the test step when it has one", () => {
     // With a merge base in hand, the full gate tells `pnpm verify` which base to select tests
     // against (GitLab #1603); without one (failed diff, unknown ref) it must not invent a base.
+    // With no manifest on disk (none ever is, in this fixture) it first asks for main's published
+    // one (GitLab #1688); the stub records the attempt and leaves none, which is the fail-safe path.
     for (const f of [
       fixture({ "src/example.ts": "export {};\n" }),
       fixture({ "docs/policy.md": "changed\n", "src/example.ts": "export {};\n" }),
@@ -175,16 +177,26 @@ describe("local-verify CLI entrypoint", () => {
     ]) {
       const result = runFixture(f);
       expect(result.status, result.stderr).toBe(0);
-      expect(marker(f.marker)).toEqual([`pnpm verify [HARVEY_TEST_SELECTION_BASE=${f.base}]`]);
+      expect(marker(f.marker)).toEqual(["pnpm test-deps:fetch", `pnpm verify [HARVEY_TEST_SELECTION_BASE=${f.base}]`]);
+      expect(result.stdout).toContain("the test step runs the full suite");
     }
     const failedDiff = fixture({ "docs/policy.md": "changed\n" }, { failDiff: true });
     const failedDiffResult = runFixture(failedDiff);
     expect(failedDiffResult.status, failedDiffResult.stderr).toBe(0);
-    expect(marker(failedDiff.marker)).toEqual(["pnpm verify"]);
+    expect(marker(failedDiff.marker)).toEqual(["pnpm test-deps:fetch", "pnpm verify"]);
     const missing = fixture({ "docs/policy.md": "changed\n" });
     const missingResult = runFixture(missing, { base: "definitely-not-a-ref" });
     expect(missingResult.status, missingResult.stderr).toBe(0);
-    expect(marker(missing.marker)).toEqual(["pnpm verify"]);
+    expect(marker(missing.marker)).toEqual(["pnpm test-deps:fetch", "pnpm verify"]);
+  });
+
+  it("skips the fetch when a manifest is already on disk (GitLab #1688)", () => {
+    const f = fixture({ "src/example.ts": "export {};\n" });
+    mkdirSync(join(f.root, ".harvey-verify"));
+    writeFileSync(join(f.root, ".harvey-verify/test-deps-manifest.json"), "{}\n");
+    const result = runFixture(f);
+    expect(result.status, result.stderr).toBe(0);
+    expect(marker(f.marker)).toEqual([`pnpm verify [HARVEY_TEST_SELECTION_BASE=${f.base}]`]);
   });
 
   it("propagates malformed TOML child failure and stops before the focused suite", () => {
@@ -206,6 +218,7 @@ describe("local-verify CLI entrypoint", () => {
     const f = fixture({ "src/example.ts": "export {};\n" });
     const result = runFixture(f, { fail: "pnpm" });
     expect(result.status).toBe(37);
-    expect(marker(f.marker)).toEqual([`pnpm verify [HARVEY_TEST_SELECTION_BASE=${f.base}]`]);
+    // The fetch attempt fails the same way and is ignored; the gate's own child failure propagates.
+    expect(marker(f.marker)).toEqual(["pnpm test-deps:fetch", `pnpm verify [HARVEY_TEST_SELECTION_BASE=${f.base}]`]);
   });
 });

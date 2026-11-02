@@ -1,33 +1,69 @@
 import "./sync-stdio.js";
-// Light-suite dependency manifest and test selection (GitLab #1603).
+// Light-suite dependency manifest and test selection (GitLab #1603, #1688).
 //
-//   test-deps [--full]          regenerate src/test-deps-manifest.json: trace the stale rows (or all)
-//   test-deps --check           recompute every receipt from the tree and fail on any difference
+//   test-deps [--full]          trace the stale rows (or all) and write .harvey-verify/test-deps-manifest.json
+//   test-deps --check           recompute every receipt from the tree and report any difference
+//   test-deps fetch             download main's latest published manifest from the package registry
+//   test-deps publish           upload .harvey-verify/test-deps-manifest.json to the package registry
 //   test-deps select [--base R] print the selection the run would make, without running anything
 //   test-deps run    [--base R] print the selection, then run exactly those files (or the full suite)
 //
-// The base is `--base`, else HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a
-// merge-request pipeline. Anything else is FULL, including a bare `pnpm verify`, main and schedules.
+// The manifest is never committed. A run whose selection is FULL on main or a schedule (or with
+// HARVEY_TEST_DEPS_TRACE=1) traces the suite while running it, writes the manifest (the CI job also
+// uploads it as an artifact for review) and publishes it, gzipped, to the project's generic package
+// registry as test-deps-manifest/<version>/test-deps-manifest.json.gz. A selecting run with no
+// manifest on disk fetches it from there by job token (CI_JOB_TOKEN) or private token
+// (GITLAB_TOKEN); locally, `pnpm test-deps:fetch` does the same through glab. The registry, not a
+// job artifact, because artifact download by job token is a Premium feature (MEASURED 2026-10-31:
+// HTTP 401 from a merge-request pipeline on the by-ref raw endpoint; GitLab docs list `job_token`
+// there as Premium and Ultimate only) and the project drops to Free on 2026-11-10, while the
+// generic package registry documents JOB-TOKEN for publish and download on Free. Whatever fails to
+// fetch, parse, or explain itself is FULL.
+//
+// The base is `--base`, else the manifest's own commit when that commit is an ancestor of HEAD (the
+// tree the receipts describe, so the diff is exactly what changed since the trace), else
+// HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 import {
-  buildManifest, checkManifest, classifyTrace, formatSelection, MANIFEST_PATH, manifestJson, parseManifest, parseNameStatus,
-  selectionBase, selectTests, staleExplained, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
+  buildManifest, checkManifest, classifyTrace, formatSelection, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
 } from "../test-deps.js";
+import { VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
 const TRACE_CONFIG = "tools/test-deps.vitest.config.ts";
+/** Generic package the published manifest lives in; the version names the publishing ref (HARVEY_TEST_DEPS_PACKAGE_VERSION overrides, for probes; `publishVersion` keeps `main` to the default branch). */
+const PACKAGE_NAME = "test-deps-manifest";
+const PACKAGE_FILE = "test-deps-manifest.json.gz";
 
 function git(root: string, args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
+/** The artifact directory is ignored here and skipped regardless: a tree without the ignore rule must not count this CLI's own output. */
+const isArtifact = (path: string): boolean => path.startsWith(`${VERIFY_ARTIFACT_DIR}/`);
+
 /** Tracked plus unignored paths: the same universe the environment census reads in check mode. */
 function gitUniverse(root: string): Set<string> {
-  return new Set(git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean));
+  return new Set(git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0").filter((path) => path && !isArtifact(path)));
+}
+
+function head(root: string): string {
+  return git(root, ["rev-parse", "--verify", "HEAD^{commit}"]).trim();
+}
+
+function isAncestor(root: string, commit: string): boolean {
+  try {
+    git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function vitestBin(root: string): string {
@@ -60,6 +96,71 @@ function readManifestOrReason(path: string): { manifest: Manifest } | { reason: 
 function isSuiteTestIn(suite: readonly string[]): (path: string) => boolean {
   const set = new Set(suite);
   return (path) => set.has(path);
+}
+
+/**
+ * The published manifest's registry URL and credential, from the pipeline's own variables or a
+ * private token. The same name/version/file is published on every main run (duplicates are allowed
+ * by default, and a download returns the most recently published file: MEASURED 2026-10-31,
+ * `~/.cache/claude-raw-logs/Harvey/2026-10-31-sweep-1688-registry-probe-local.log`), so a selecting
+ * run always reads main's latest and lets the receipts decide whether that tree is close enough.
+ */
+function registrySource(env: NodeJS.ProcessEnv): { url: string; headers: Record<string, string> } | { reason: string } {
+  const api = env.CI_API_V4_URL ?? "https://gitlab.com/api/v4";
+  const project = env.CI_PROJECT_ID ?? env.HARVEY_GITLAB_PROJECT_ID;
+  if (!project) return { reason: "no project id (CI_PROJECT_ID or HARVEY_GITLAB_PROJECT_ID)" };
+  const version = env.HARVEY_TEST_DEPS_PACKAGE_VERSION ?? PUBLISHED_VERSION;
+  const url = `${api}/projects/${encodeURIComponent(project)}/packages/generic/${PACKAGE_NAME}/${encodeURIComponent(version)}/${PACKAGE_FILE}`;
+  if (env.CI_JOB_TOKEN) return { url, headers: { "JOB-TOKEN": env.CI_JOB_TOKEN } };
+  if (env.GITLAB_TOKEN) return { url, headers: { "PRIVATE-TOKEN": env.GITLAB_TOKEN } };
+  return { reason: "no credential (CI_JOB_TOKEN or GITLAB_TOKEN); locally run `pnpm test-deps:fetch`" };
+}
+
+/** Download the published manifest to `manifestPath`. Returns the reason when nothing was written. */
+async function fetchManifest(manifestPath: string): Promise<{ fetched: true } | { reason: string }> {
+  const source = registrySource(process.env);
+  if ("reason" in source) return source;
+  let response: Response;
+  try {
+    response = await fetch(source.url, { headers: source.headers });
+  } catch (error) {
+    return { reason: `GET ${source.url} failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (!response.ok) return { reason: `GET ${source.url} returned HTTP ${response.status}` };
+  const body = Buffer.from(await response.arrayBuffer());
+  let text: string;
+  try {
+    text = gunzipSync(body).toString("utf8");
+    parseManifest(text);
+  } catch (error) {
+    return { reason: `GET ${source.url} returned ${body.length} bytes that are not a gzipped manifest: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  mkdirSync(dirname(manifestPath), { recursive: true });
+  writeFileSync(manifestPath, text);
+  console.log(`test-deps: fetched ${manifestPath} (${text.length} bytes, ${body.length} gzipped) from GET ${source.url}`);
+  return { fetched: true };
+}
+
+/** Upload the manifest on disk to the registry. Returns the reason when nothing was published. */
+async function publishManifest(manifestPath: string): Promise<{ published: true } | { reason: string }> {
+  // Refused in code, not by the absence of a trace variable: a traced merge-request pipeline must
+  // never overwrite the version every selecting run trusts.
+  const target = publishVersion(process.env);
+  if ("reason" in target) return target;
+  const source = registrySource(process.env);
+  if ("reason" in source) return source;
+  const manifest = readManifest(manifestPath);
+  if (!manifest) return { reason: `${manifestPath} is missing` };
+  const body = gzipSync(readFileSync(manifestPath));
+  let response: Response;
+  try {
+    response = await fetch(source.url, { method: "PUT", headers: { ...source.headers, "Content-Type": "application/octet-stream" }, body });
+  } catch (error) {
+    return { reason: `PUT ${source.url} failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (!response.ok) return { reason: `PUT ${source.url} returned HTTP ${response.status}` };
+  console.log(`test-deps: published ${manifestPath} traced at ${manifest.commit} (${body.length} bytes gzipped) with PUT ${source.url} (HTTP ${response.status})`);
+  return { published: true };
 }
 
 /** One traced vitest run over `files`; returns the test files vitest reported as not passed. */
@@ -129,32 +230,35 @@ function generate(root: string, manifestPath: string, full: boolean): void {
     const records = trace(root, toTrace);
     Object.assign(rows, classifyTrace(records, universe, toTrace));
   } else console.log("test-deps: every row is current; nothing to trace");
-  const manifest = buildManifest(rows, root, universe, GENERATOR);
+  const manifest = buildManifest(rows, root, universe, GENERATOR, head(root));
+  const problems = manifestControls(manifest);
+  if (problems.length > 0) throw new Error(`test-deps: the traced manifest fails its controls, so nothing was written:\n${problems.join("\n")}`);
+  mkdirSync(dirname(manifestPath), { recursive: true });
   writeFileSync(manifestPath, manifestJson(manifest));
-  console.log(`test-deps: wrote ${manifestPath}: ${Object.keys(manifest.tests).length} tests, ${Object.keys(manifest.paths).length} files, ${Object.keys(manifest.listings).length} listings`);
+  console.log(`test-deps: wrote ${manifestPath} at ${manifest.commit}: ${Object.keys(manifest.tests).length} tests, ${Object.keys(manifest.paths).length} files, ${Object.keys(manifest.listings).length} listings`);
 }
 
 function check(root: string, manifestPath: string): boolean {
   const manifest = readManifest(manifestPath);
   if (!manifest) {
-    console.error(`test-deps: ${manifestPath} is missing; run \`pnpm test-deps --full\``);
+    console.error(`test-deps: ${manifestPath} is missing; run \`pnpm test-deps --full\` or \`pnpm test-deps:fetch\``);
     return false;
   }
   const result = checkManifest(manifest, root, gitUniverse(root), lightSuite(root));
-  console.log(`test-deps: ${Object.keys(manifest.tests).length} tests, ${Object.keys(manifest.paths).length} files, ${Object.keys(manifest.listings).length} listings checked against the working tree`);
+  console.log(`test-deps: ${Object.keys(manifest.tests).length} tests, ${Object.keys(manifest.paths).length} files, ${Object.keys(manifest.listings).length} listings (traced at ${manifest.commit}) checked against the working tree`);
   if (result.ok) {
     console.log("test-deps: manifest is current");
     return true;
   }
   console.error(result.problems.join("\n"));
-  console.error(`test-deps: manifest is stale (${result.stale.size} row(s) to re-trace, ${result.removed.size} to drop). Run \`pnpm test-deps\` and commit the result; check mode never rewrites it.`);
+  console.error(`test-deps: manifest is stale (${result.stale.size} row(s) to re-trace, ${result.removed.size} to drop). Run \`pnpm test-deps\`; check mode never rewrites it.`);
   return false;
 }
 
 function changedPaths(root: string, base: string): ChangedPath[] | null {
   try {
     const diff = parseNameStatus(git(root, ["diff", "--name-status", "--no-renames", base]));
-    const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
+    const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter((path) => path && !isArtifact(path));
     const seen = new Set(diff.map((c) => c.path));
     for (const path of untracked) if (!seen.has(path)) diff.push({ path, status: "A" });
     return diff;
@@ -163,41 +267,70 @@ function changedPaths(root: string, base: string): ChangedPath[] | null {
   }
 }
 
-function select(root: string, manifestPath: string, baseFlag: string | undefined): { files: string[] | null; text: string } {
+async function select(root: string, manifestPath: string, baseFlag: string | undefined): Promise<{ files: string[] | null; text: string }> {
   const where = baseFlag ? { base: baseFlag } : selectionBase(process.env);
   if ("full" in where) return { files: null, text: `test selection: FULL: ${where.full}` };
-  const read = readManifestOrReason(manifestPath);
-  if ("reason" in read) return { files: null, text: `test selection: FULL: ${read.reason}` };
+  let read = readManifestOrReason(manifestPath);
+  if ("reason" in read) {
+    const fetched = await fetchManifest(manifestPath);
+    if ("reason" in fetched) return { files: null, text: `test selection: FULL: ${read.reason}; ${fetched.reason}` };
+    read = readManifestOrReason(manifestPath);
+    if ("reason" in read) return { files: null, text: `test selection: FULL: ${read.reason}` };
+  }
   const manifest = read.manifest;
   const suite = lightSuite(root);
   const checked = checkManifest(manifest, root, gitUniverse(root), suite);
-  const changed = changedPaths(root, where.base);
-  if (changed === null) return { files: null, text: `test selection: FULL: could not diff against ${where.base}` };
-  const notes: string[] = [];
+  // The manifest's own commit is the tree its receipts describe. When HEAD descends from it, the
+  // diff against it is exactly what changed since the trace, including whatever merged to main
+  // after the trace and under this branch (a rebase), so those changes are selected too.
+  const ancestor = !baseFlag && isAncestor(root, manifest.commit);
+  const base = ancestor ? manifest.commit : where.base;
+  const changed = changedPaths(root, base);
+  if (changed === null) return { files: null, text: `test selection: FULL: could not diff against ${base}` };
+  const notes = [`test selection: manifest traced at ${manifest.commit}; ${baseFlag ? `selecting against --base ${base}` : ancestor ? "an ancestor of HEAD, so selecting against it" : `not an ancestor of HEAD, so selecting against ${base}`}`];
   if (!checked.ok) {
     // Stale only through dependencies this very change set names: every stale row is then a
-    // selected row, so selection is sound and the gate (`validate:test-deps`) still says regenerate.
-    if (!staleExplained(checked, changed)) return { files: null, text: `test selection: FULL: manifest is stale (${checked.problems[0]}${checked.problems.length > 1 ? `; +${checked.problems.length - 1} more` : ""})` };
-    notes.push(`test selection: manifest is stale for ${checked.stale.size} row(s), all through paths in this change; run \`pnpm test-deps\` and commit before pushing`);
+    // selected row, so selection is sound. Stale through anything else, the manifest describes a
+    // tree this run has no account of, and the whole suite runs.
+    if (!staleExplained(checked, changed)) return { files: null, text: `${notes.join("\n")}\ntest selection: FULL: manifest is stale (${checked.problems[0]}${checked.problems.length > 1 ? `; +${checked.problems.length - 1} more` : ""})` };
+    notes.push(`test selection: manifest is stale for ${checked.stale.size} row(s), all through paths in this change; they are selected`);
   }
   const selection = selectTests(manifest, changed, isSuiteTestIn(suite));
-  const text = [...notes, formatSelection(selection, where.base, changed.length)].join("\n");
+  const text = [...notes, formatSelection(selection, base, changed.length)].join("\n");
   return { files: selection.kind === "full" ? null : [...selection.files.keys()].sort(), text };
 }
 
-function run(root: string, manifestPath: string, baseFlag: string | undefined): number {
-  const { files, text } = select(root, manifestPath, baseFlag);
+async function run(root: string, manifestPath: string, baseFlag: string | undefined): Promise<number> {
+  const { files, text } = await select(root, manifestPath, baseFlag);
   console.log(text);
   if (files !== null && files.length === 0) {
     console.log("test selection: nothing selected; every changed path is on the reviewed affects-nothing list");
     return 0;
+  }
+  if (files === null) {
+    const publish = publishReason(process.env);
+    if (publish) {
+      // The full run doubles as the trace that publishes the manifest (GitLab #1688): the same
+      // files run once, under the tracer, and a passing suite leaves the manifest on disk (the job
+      // uploads it) and in the registry. A failing suite throws before anything is written. A
+      // publish that fails on a run meant to publish fails the run: every selecting run would
+      // otherwise silently fall back to FULL until someone noticed.
+      console.log(`test selection: full run traces the suite and writes ${manifestPath} (${publish})`);
+      generate(root, manifestPath, true);
+      const published = await publishManifest(manifestPath);
+      if ("reason" in published) {
+        if (process.env.CI) { console.error(`test-deps: NOT published: ${published.reason}`); return 1; }
+        console.log(`test-deps: not published (${published.reason}); the manifest is on disk for local selection`);
+      }
+      return 0;
+    }
   }
   const args = files === null ? ["run", "--passWithNoTests"] : ["run", ...files.map((f) => join(root, f))];
   const result = spawnSync(vitestBin(root), args, { cwd: root, stdio: "inherit", env: process.env });
   return result.status ?? 1;
 }
 
-function main(argv: string[]): number {
+async function main(argv: string[]): Promise<number> {
   const options: Record<string, string> = {};
   const flags = new Set<string>();
   const positional: string[] = [];
@@ -221,8 +354,14 @@ function main(argv: string[]): number {
     if (command || flags.has("--full") || options["--base"]) throw new Error("--check takes no command, --full or --base");
     return check(root, manifestPath) ? 0 : 1;
   }
+  if (command === "fetch" || command === "publish") {
+    if (flags.has("--full") || options["--base"]) throw new Error(`${command} takes no --full or --base`);
+    const result = command === "fetch" ? await fetchManifest(manifestPath) : await publishManifest(manifestPath);
+    if ("reason" in result) { console.error(`test-deps: nothing ${command === "fetch" ? "fetched" : "published"}: ${result.reason}`); return 1; }
+    return 0;
+  }
   if (command === "select") {
-    console.log(select(root, manifestPath, options["--base"]).text);
+    console.log((await select(root, manifestPath, options["--base"])).text);
     return 0;
   }
   if (command === "run") return run(root, manifestPath, options["--base"]);
@@ -235,7 +374,7 @@ function main(argv: string[]): number {
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

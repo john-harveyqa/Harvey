@@ -1,6 +1,8 @@
 {
   "ignoreBinaries": [
-    "tools/harvey-tsx"
+    "tools/harvey-tsx",
+    "glab",
+    "gunzip"
   ],
   "workspaces": {
     ".": {

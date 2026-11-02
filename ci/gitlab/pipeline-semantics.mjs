@@ -46,6 +46,9 @@ const deployNeeds = [
 ];
 const artifact = (expire_in, paths) => ({ when: "always", expire_in, paths });
 const extras = {
+  // GitLab #1688: the generated verification artifacts (census, census diff, test-deps manifest) are
+  // never committed; main's full run publishes the manifest here for merge-request pipelines to fetch.
+  "light:verify": { artifacts: artifact("3 days", [".harvey-verify/"]) },
   "light:delivery": { before_script: [...setup, "pnpm exec playwright install-deps chromium"], artifacts: artifact("7 days", [".report-pdf-acceptance/"]) },
   "security:semgrep-ast": { artifacts: artifact("30 days", ["semgrep.sarif"]) },
   "heavy:cli": {
