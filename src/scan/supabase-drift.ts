@@ -135,10 +135,10 @@ function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail 
     taxonomy: "Coverage — prod-vs-migration drift scope",
     location: "(supabase project schema)",
     evidence: ran
-      ? `The deployed database was compared against the end state of ${migrationCount} committed migration file${migrationCount === 1 ? "" : "s"}. COMPARED: which tables exist on each side within the explicitly compared schema set; whether row-level security is enabled on each table; and the identities (schema, table, name) of the RLS policies on each side. NOT COMPARED: column definitions, types, defaults and nullability; indexes and constraints; triggers; functions, including SECURITY DEFINER bodies; grants, roles and default privileges; installed extensions; and the BODIES of policies — Postgres stores a policy's USING/WITH CHECK clause as a normalised expression tree rather than the text the migration wrote, so a textual diff reports every policy as drifted and is not attempted here.`
+      ? `The deployed database was compared against the end state of ${migrationCount} committed migration file${migrationCount === 1 ? "" : "s"}. COMPARED: which tables exist on each side within the explicitly compared schema set; whether row-level security is enabled on each table; and the identities (schema, table, name) of the RLS policies on each side. Column identity and nullability are compared separately and scoped on SB-DRIFT-COLUMNS-00. NOT COMPARED: column types, defaults and constraints; indexes and constraints; triggers; functions, including SECURITY DEFINER bodies; grants, roles and default privileges; installed extensions; and the BODIES of policies — Postgres stores a policy's USING/WITH CHECK clause as a normalised expression tree rather than the text the migration wrote, so a textual diff reports every policy as drifted and is not attempted here.`
       : `${DRIFT_NOT_ASSESSED_PREFIX} ${reason}`,
     impact: ran
-      ? "A policy whose name is unchanged but whose USING clause was edited in the dashboard is NOT detected by this pass, and neither is a column, index, trigger, function or grant that differs between the deployed database and the migrations. The absence of a drift finding for those classes means they were never compared, not that they match."
+      ? "A policy whose name is unchanged but whose USING clause was edited in the dashboard is NOT detected by this pass, and neither is a column type, default, index, trigger, function or grant that differs between the deployed database and the migrations. The absence of a drift finding for those classes means they were never compared, not that they match."
       : "The absence of drift findings in this report means the question was never asked — not that the deployed database matches the committed migrations. A table whose RLS was disabled in the dashboard after the last migration would not appear anywhere in this report.",
     fix: ran
       ? "For the classes above, compare a `supabase db dump --schema public` of the deployed project against a local `supabase db reset` rebuilt from the committed migrations."
@@ -363,6 +363,7 @@ export function readDriftPassEvidence(artifactsDir: string, targetDir: string, n
   return {
     observed: true,
     generatedAt: connected.generatedAt,
-    driftFindings: findings.filter((f) => f.id.startsWith("SB-DRIFT-") && f.id !== "SB-DRIFT-00").length,
+    // GitLab #1346: SB-DRIFT-COLUMNS-00 is the column comparison's scope row, not a drift finding.
+    driftFindings: findings.filter((f) => f.id.startsWith("SB-DRIFT-") && !/^SB-DRIFT-(?:[A-Z]+-)?00$/.test(f.id)).length,
   };
 }

@@ -4,6 +4,7 @@ import { extname, isAbsolute, join, relative, sep } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
 import { parseLivePolicies, parseLiveTableNames, schemaSqlParseFailures } from "./migration-sql-parse.js";
 import { driftScopeCompared } from "./scan/supabase-drift.js";
+import { COLUMN_DRIFT_SCOPE_ID, columnScopeCompared, columnScopePopulation } from "./scan/supabase-column-drift.js";
 
 const RESIDUAL_SCOPE_STATUSES = ["implemented", "manual-review", "owned-follow-up", "intentional-exclusion"] as const;
 type ResidualScopeStatus = (typeof RESIDUAL_SCOPE_STATUSES)[number];
@@ -183,7 +184,15 @@ export function buildResidualScopeInventory(root: string, options: BuildOptions)
   const pythonDisclosures = pythonFiles.length ? disclosures(findings, "M1-LANG-00").filter(row => /python/i.test(`${row.title} ${row.evidence}`)) : [];
   const drift = disclosures(findings, "SB-DRIFT-00");
   const driftCompared = drift.filter(driftScopeCompared);
-  const mapped = new Set([...cache, ...m9Rows, ...sqlDisclosures, ...pythonDisclosures, ...drift].flatMap(row => row.id ? [row.id] : []));
+  // GitLab #1346: the column comparison's own scope rows. Implemented only when every supplied compared
+  // row states a parseable population with nothing unassessed and at least one table compared.
+  const columnRows = disclosures(findings, COLUMN_DRIFT_SCOPE_ID);
+  const columnPopulations = columnRows.filter(columnScopeCompared).map(row => columnScopePopulation(row));
+  const columnExamined = columnPopulations.reduce((sum, p) => sum + (p?.compared ?? 0), 0);
+  const columnUnresolved = columnPopulations.length
+    ? columnPopulations.reduce((sum, p) => sum + (p ? p.unassessed : 1), 0) || (columnExamined ? 0 : 1)
+    : 1;
+  const mapped = new Set([...cache, ...m9Rows, ...sqlDisclosures, ...pythonDisclosures, ...drift, ...columnRows].flatMap(row => row.id ? [row.id] : []));
   const sourceDisclosures = residualScopeDisclosures(findings).filter(row => !mapped.has(row.id!));
 
   const rows: ResidualScopeRow[] = [
@@ -243,10 +252,21 @@ export function buildResidualScopeInventory(root: string, options: BuildOptions)
       population: { examined: migrationFiles.length, unresolved: 0, files: migrationFiles }, coverage: "migration-column-drift folds DROP/RENAME/ADD history and checks literal PostgREST .from(table) query-chain column names in shipping JS/TS source.",
       reason: "This is an app-contract check over migration history, not a deployed-catalog column comparison.", provenance: "src/scan/migration-column-drift.ts shipping producer.", falsifier: "Reference a finally dropped literal column inside a matching .from(table) chain; the producer must emit SCHEMA-dropped-column-read.", nextStep: "Retain its literal-query boundary separately from connected database drift.",
     },
+    // GitLab #1346: like the table row above, implemented only on a supplied comparison — and only when
+    // that comparison left no table or schema unassessed. Its counts are the scope row's own.
     {
-      id: "database-drift-deployed-column-shape", domain: "database-drift", status: "owned-follow-up", title: "Deployed column identity and nullability drift",
-      population: { examined: 0, unresolved: 1, files: migrationFiles }, coverage: "The current connected drift query does not fetch deployed columns or nullability; table agreement cannot clear this class.", owner: "GitLab #1346",
-      reason: "No complete authorized live-column population is present in the supplied artifacts.", provenance: "Negative capability census of src/scan/supabase-drift.ts and the supplied connected artifacts.", falsifier: "A bound connected receipt containing complete authorized live-column identities/nullability plus migration expectations makes this class comparable.", nextStep: "Add a read-only catalog adapter and compare this population independently of table/policy identity.",
+      id: "database-drift-deployed-column-shape", domain: "database-drift", status: columnUnresolved ? "manual-review" : "implemented", title: "Deployed column identity and nullability drift",
+      population: { examined: columnExamined, unresolved: columnUnresolved, files: migrationFiles }, sourceFindingIds: columnRows.flatMap(row => row.id ? [row.id] : []),
+      coverage: columnPopulations.length
+        ? `The connected supabase-column-drift producer compared column identity and column nullability as separate contracts across ${columnPopulations.length} supplied scope row(s): ${columnExamined} table comparison(s) counted per contract, ${columnUnresolved} table(s) or schema(s) left unassessed. Types, defaults and constraints are not part of this row.`
+        : `No supplied ${COLUMN_DRIFT_SCOPE_ID} row records a column comparison (${columnRows.length} row(s) supplied), so no deployed column or nullability agreement is inferred for this target; table agreement cannot clear this class.`,
+      ...(columnUnresolved ? { owner: "Engagement reviewer — connected drift tier" } : {}),
+      reason: columnPopulations.length
+        ? (columnUnresolved ? `The ${COLUMN_DRIFT_SCOPE_ID} evidence lists each unassessed table with the statement the lifecycle fold could not replay, or the schema whose column catalog was not readable.` : "Every compared table's migration columns and deployed columns were read completely; identity and nullability are separate contracts.")
+        : "The connected column comparison did not run, or its result was not supplied to this inventory.",
+      provenance: columnRows.length ? `Findings ${columnRows.map(row => row.id).join(", ")} from the supplied engagement artifact; src/scan/supabase-column-drift.ts shipping producer.` : `No ${COLUMN_DRIFT_SCOPE_ID} finding was supplied; src/scan/supabase-column-drift.ts emits one on every connected run.`,
+      falsifier: `Supply the findings of a connected run whose ${COLUMN_DRIFT_SCOPE_ID} records a comparison with nothing unassessed; this row must become implemented. Remove it, or supply one with an unassessed table, and the row must return to unresolved.`,
+      nextStep: columnUnresolved ? `Resolve the tables and schemas ${COLUMN_DRIFT_SCOPE_ID} lists as unassessed (catalog access, or a migration statement the fold cannot replay), or run the connected pass with \`--migrations <client repo>\`; then regenerate.` : "Keep the identity and nullability populations in the connected receipt.",
     },
     {
       id: "database-drift-deployed-semantics", domain: "database-drift", status: "intentional-exclusion", title: "Deployed type, default, constraint, index, trigger and function drift",

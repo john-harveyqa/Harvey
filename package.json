@@ -10,6 +10,7 @@
   },
   "scripts": {
     "test:site-forms": "vitest run --config tools/site-forms.vitest.config.ts",
+    "test:pg-controls": "vitest run --config tools/pg-controls.vitest.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
@@ -88,6 +89,7 @@
     "guard-mutation-census": "tools/harvey-tsx src/cli/guard-mutation-census.ts"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.8",
     "@eslint/js": "^9.30.0",
     "@harvieux/verify-guard": "git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.1",
     "@puppeteer/browsers": "^3.0.6",

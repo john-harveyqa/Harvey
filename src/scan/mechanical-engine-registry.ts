@@ -176,6 +176,9 @@ const EXTERNAL_MECHANICAL_PRODUCER_OWNERS: Readonly<Record<string, ExternalMecha
   ["src/scan/supabase-drift.ts#checkMigrationDrift", {
   bridgeFile: "src/scan/supabase.ts", bridgeExport: "runSupabaseScan", runnerFile: "src/cli/scan.ts",
   }],
+  ["src/scan/supabase-column-drift.ts#checkColumnDrift", {
+    bridgeFile: "src/scan/supabase.ts", bridgeExport: "runSupabaseScan", runnerFile: "src/cli/scan.ts",
+  }],
   ["src/scan/prisma-app-perf.ts#detectPrismaAppPerfFindings", {
     bridgeFile: "src/scan/prisma-app-perf.ts", bridgeExport: "scanPrismaAppPerf", runnerFile: "src/cli/static-detect.ts",
   }],

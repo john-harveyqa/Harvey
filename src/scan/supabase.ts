@@ -70,6 +70,7 @@ import {
   type DriftLiveTable,
   type MigrationFile,
 } from "./supabase-drift.js";
+import { checkColumnDrift, type DriftColumnScope, type DriftLiveColumn } from "./supabase-column-drift.js";
 import {
   checkAuthConfig,
   deriveAuthMethods,
@@ -122,14 +123,25 @@ const DEFINER_FUNCTION_NAMES_SQL = `select p.proname as name from pg_proc p wher
 // whether an installed extension owns the table (pg_depend deptype 'e'). An extension's own tables
 // are legitimately absent from the client's migrations, and without this they read as "someone
 // created a table by hand".
-const driftTablesSql = (schema: string): string => `select n.nspname as schema, c.relname as name, c.relrowsecurity as "rlsEnabled", exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e') as "extensionOwned" from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'r' and n.nspname = '${schema}';`;
+// GitLab #1346: relkind 'p' too. A partitioned parent (`create table ... partition by`) is relkind 'p',
+// not 'r' — MEASURED 2026-10-31 on PostgreSQL 18.3 (PGlite) — so reading only 'r' reported every
+// migration-created partitioned table as missing from the deployed database.
+const DRIFT_RELKINDS = `c.relkind in ('r', 'p')`;
+const driftTablesSql = (schema: string): string => `select n.nspname as schema, c.relname as name, c.relrowsecurity as "rlsEnabled", exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e') as "extensionOwned" from pg_class c join pg_namespace n on n.oid = c.relnamespace where ${DRIFT_RELKINDS} and n.nspname = '${schema}';`;
 const driftPoliciesSql = (schema: string): string => `select schemaname as schema, tablename as "table", policyname as name from pg_policies where schemaname = '${schema}';`;
+// GitLab #1346 — the live half of the column comparison (src/scan/supabase-column-drift.ts): every
+// user column of every table in the schema, dropped columns excluded, with pg_attribute's own NOT NULL bit.
+const driftColumnsSql = (schema: string): string => `select n.nspname as schema, c.relname as "table", a.attname as name, a.attnotnull as "notNull" from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where ${DRIFT_RELKINDS} and n.nspname = '${schema}' and a.attnum > 0 and not a.attisdropped;`;
 
-// Catalog failure is scoped to one schema; incomplete responses must never become empty truth.
-async function queryDriftCatalog(query: (sql: string) => Promise<unknown>, schemas: string[]): Promise<{ tables: DriftLiveTable[]; policies: DriftLivePolicy[]; scope: DriftComparisonScope }> {
+// Catalog failure is scoped to one schema; incomplete responses must never become empty truth. The
+// column read is scoped further: its failure leaves the schema's table/policy comparison standing and
+// is disclosed on the column scope row (SB-DRIFT-COLUMNS-00) instead.
+async function queryDriftCatalog(query: (sql: string) => Promise<unknown>, schemas: string[]): Promise<{ tables: DriftLiveTable[]; policies: DriftLivePolicy[]; columns: DriftLiveColumn[]; scope: DriftComparisonScope; columnScope: DriftColumnScope }> {
   const tables: DriftLiveTable[] = [];
   const policies: DriftLivePolicy[] = [];
+  const columns: DriftLiveColumn[] = [];
   const scope: DriftComparisonScope = { schemas: [], queriesAttempted: 0, queriesCompleted: 0 };
+  const columnScope: DriftColumnScope = { schemas: [], queriesAttempted: 0, queriesCompleted: 0 };
   const read = async (sql: string): Promise<unknown> => {
     scope.queriesAttempted++;
     const result = await query(sql);
@@ -141,6 +153,7 @@ async function queryDriftCatalog(query: (sql: string) => Promise<unknown>, schem
       const visibility = await read(`select n.nspname as schema, has_schema_privilege(current_user, n.oid, 'USAGE') as "catalogAccessible" from pg_namespace n where n.nspname = '${schema}';`);
       if (!Array.isArray(visibility) || visibility.length !== 1 || visibility[0]?.schema !== schema || visibility[0]?.catalogAccessible !== true) {
         scope.schemas.push({ schema, status: "unassessed", reason: "schema absent or catalog access not established for the connected role" });
+        columnScope.schemas.push({ schema, status: "unassessed", reason: "schema absent or catalog access not established for the connected role" });
         continue;
       }
       const foundTables = await read(driftTablesSql(schema));
@@ -155,9 +168,23 @@ async function queryDriftCatalog(query: (sql: string) => Promise<unknown>, schem
     } catch {
       // Do not echo SQL transport errors: a backend response may contain private connection data.
       scope.schemas.push({ schema, status: "unassessed", reason: "catalog query failed or returned invalid metadata; retry the read-only catalog checks for this schema" });
+      columnScope.schemas.push({ schema, status: "unassessed", reason: "the schema's table catalog query failed, so its columns were not read" });
+      continue;
+    }
+    try {
+      columnScope.queriesAttempted++;
+      const found = await query(driftColumnsSql(schema));
+      columnScope.queriesCompleted++;
+      if (!Array.isArray(found) || !found.every((c) => c?.schema === schema && typeof c.table === "string" && typeof c.name === "string" && typeof c.notNull === "boolean")) {
+        throw new Error("invalid or foreign column catalog response");
+      }
+      columns.push(...found as DriftLiveColumn[]);
+      columnScope.schemas.push({ schema, status: "queried" });
+    } catch {
+      columnScope.schemas.push({ schema, status: "unassessed", reason: "column catalog query failed or returned invalid metadata; retry the read-only column read for this schema" });
     }
   }
-  return { tables, policies, scope };
+  return { tables, policies, columns, scope, columnScope };
 }
 
 // PostgREST config exposes the schema allow-list as `db_schema` (comma-separated).
@@ -356,6 +383,7 @@ async function scanHosted(ref: string, token: string, fetchImpl: typeof fetch, m
   // checkMigrationDrift is still called either way: it owns the SB-DRIFT-00 row in both cases.
   const drift = migrations.length > 0 ? await queryDriftCatalog((sql) => managementApiQuery(ref, sql, token, fetchImpl), driftSchemas) : undefined;
   findings.push(...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope));
+  findings.push(...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope));
 
   return findings;
 }
@@ -558,6 +586,7 @@ async function scanLocal(
     return [
       ...authorization.findings,
       ...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope),
+      ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
       ...localScopeFinding(restProbe),
       ...restScopeFindings,
       ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure) : []),

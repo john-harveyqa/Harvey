@@ -19,11 +19,13 @@ const exactScripts = new Map([
   ["light:verify", ["pnpm verify"]],
   ["light:delivery", [
     "source ci/gitlab/independent-gates.sh",
+    // GitLab #1346: real-PostgreSQL (PGlite) drift controls, out of light:verify for their WASM memory.
+    "gate pg-controls pnpm test:pg-controls",
     "pnpm exec playwright install chromium", "gate site-forms pnpm test:site-forms",
     'python3 -m venv "$CI_PROJECT_DIR/.report-pdf-venv"',
     '"$CI_PROJECT_DIR/.report-pdf-venv/bin/pip" install pypdf==6.10.0',
     'gate report-pdf-acceptance env HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"',
-    "gates_verdict site-forms report-pdf-acceptance",
+    "gates_verdict pg-controls site-forms report-pdf-acceptance",
   ]],
   ["light:site-build", ["cd site", "pnpm run build"]],
   ["policy:disclosure-and-conditional-scans", [

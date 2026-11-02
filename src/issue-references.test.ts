@@ -99,7 +99,8 @@ describe("client-facing issue references resolve (GitLab #1407)", () => {
     const inventory = buildResidualScopeInventory(root, { revision: "fixture", generatedAt: "2026-10-21T00:00:00.000Z", priorFindings: [
       { id: "CACHE-SCOPE-00", evidence: "2 read-through cache get/set pairs sit here. 1 cache write has no paired read." },
     ] });
-    expect(strings(inventory, "residualScope").filter(({ text }) => HAS_REF.test(text)).length, "owners, provenance and next steps naming issues exist in this fixture").toBeGreaterThan(2);
+    // GitLab #1346 delivered the column-drift row, whose owner was the third reference here.
+    expect(strings(inventory, "residualScope").filter(({ text }) => HAS_REF.test(text)).length, "owners, provenance and next steps naming issues exist in this fixture").toBeGreaterThan(1);
     expect(strings(inventory, "residualScope").flatMap(({ at, text }) => unresolvable(text).map((problem) => `${at}: ${problem}`))).toEqual([]);
   });
 
@@ -115,7 +116,8 @@ describe("client-facing issue references resolve (GitLab #1407)", () => {
       { id: "CACHE-SCOPE-00", evidence: "2 read-through cache get/set pairs sit here. 1 cache write has no paired read." },
     ] });
     const owners = inventory.rows.flatMap((row) => row.owner ? [row.owner] : []);
-    expect(owners.filter((owner) => /#\d/.test(owner)).length, "an owner naming an issue exists in this fixture").toBeGreaterThan(0);
+    // The only issue-named owner was GitLab #1346's column-drift row, which that issue delivered; the real
+    // inventory now names none, so the synthetic list below carries both directions of this check.
     expect(owners.length, "python, cache, Vitals, drift and exclusion owners are all present").toBeGreaterThanOrEqual(5);
     expect(closedIssueOwners(inventory.rows)).toEqual([]);
     const index: IssueIndex = { gitlabIssueIidRanges: [[1, 1500]], openGitlabIssueIids: [1346], githubToGitlab: { "2205": 1346, "2206": 1347 } };

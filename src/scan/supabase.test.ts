@@ -18,15 +18,19 @@ const RENDER_META: ReportMeta = {
 
 // #1494 — mutable per-test so the graphql-introspection wiring (which depends on pg_graphql being
 // in pg_extension) can be exercised without a second postgres mock; reset in afterEach below.
-const { mockExtensions } = vi.hoisted(() => ({
+const { mockExtensions, mockDrift } = vi.hoisted(() => ({
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
+  // GitLab #1346: the local-mode drift catalog, per test; undefined keeps every drift read empty.
+  mockDrift: { value: undefined as undefined | { tables: unknown[]; columns: unknown[] } },
 }));
 
 vi.mock("postgres", () => ({
   default: vi.fn(() => ({
     unsafe: vi.fn(async (query: string) => {
       if (query.includes("realtime")) return [{ rlsEnabled: true }];
-      if (query.includes("extensionOwned")) return [];
+      if (query.includes("catalogAccessible") && mockDrift.value) return [{ schema: "public", catalogAccessible: true }];
+      if (query.includes("attnotnull")) return mockDrift.value?.columns ?? [];
+      if (query.includes("extensionOwned")) return mockDrift.value?.tables ?? [];
       if (query.includes("policyname")) return [];
       if (query.includes("pg_tables")) return [{ schema: "public", name: "widgets", rlsEnabled: false }];
       if (query.includes("pg_extension")) return mockExtensions.value;
@@ -93,6 +97,7 @@ function restProbeFetch(schemas: string): typeof fetch {
 
 afterEach(() => {
   mockExtensions.value = [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }];
+  mockDrift.value = undefined;
 });
 
 describe("runSupabaseScan", () => {
@@ -431,6 +436,30 @@ describe("runSupabaseScan", () => {
   // #1330 (gate 4b). Local mode runs a strict subset of hosted mode's checks. The subset itself is
   // fine; returning it in silence is not — a locally-scanned project would read exactly like one
   // whose schema exposure and auth config were checked and found clean.
+  // GitLab #1346: scanLocal owns its own checkColumnDrift call; the hosted-mode tests do not reach it.
+  describe("local mode — column drift runs and reaches its scope row (#1346)", () => {
+    const splinterImpl = () => ({ lints: [] });
+
+    it("emits the not-assessed column scope row when no migrations are supplied", async () => {
+      const findings = await runSupabaseScan({ local: true, splinterImpl });
+      expect(findings.filter((f) => f.id === "SB-DRIFT-COLUMNS-00").map((f) => f.title)).toEqual(["Prod-vs-migration column drift was NOT assessed on this run"]);
+    });
+
+    it("compares the local catalog's columns against the migrations and reports the missing one", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-local-column-drift-"));
+      try {
+        writeFileSync(join(dir, "001.sql"), "create table public.widgets (id uuid primary key, label text not null);");
+        mockDrift.value = {
+          tables: [{ schema: "public", name: "widgets", rlsEnabled: false, extensionOwned: false }],
+          columns: [{ schema: "public", table: "widgets", name: "id", notNull: true }],
+        };
+        const findings = await runSupabaseScan({ local: true, splinterImpl, migrationsDir: dir });
+        expect(findings.filter((f) => f.id.startsWith("SB-DRIFT-COLUMN")).map((f) => f.id)).toEqual(["SB-DRIFT-COLUMNS-00", "SB-DRIFT-COLUMN-MISSING-public.widgets-label"]);
+        expect(findings.find((f) => f.id === "SB-DRIFT-COLUMNS-00")!.evidence).toContain("TABLES COMPARED FOR IDENTITY: 1.");
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  });
+
   describe("local mode — the omitted checks are disclosed, not silent (#1330)", () => {
     const splinterImpl = () => ({ lints: [] });
 
