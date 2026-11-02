@@ -23,8 +23,10 @@ import {
 
 type ProbeExecOptions = NonNullable<Parameters<RunContext["exec"]>[2]>;
 
-// Match spawnSync's default combined output budget without retaining an unbounded stream.
-const MAX_OUTPUT_BYTES = 1024 * 1024;
+// Match spawnSync's default combined output budget without retaining an unbounded stream. A probe
+// whose child's REPORT can outgrow this has that child write the report to a file instead (#1593:
+// quick-scan's M1 report passed 1 MiB on targets/calibration); the cap bounds what is held in memory.
+export const MAX_OUTPUT_BYTES = 1024 * 1024;
 const KILL_GRACE_MS = 500;
 const STREAM_CLOSE_GRACE_MS = 500;
 

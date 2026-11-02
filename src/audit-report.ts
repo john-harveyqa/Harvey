@@ -16,17 +16,20 @@ import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import { stripTerminalControls } from "./terminal-text.js";
 import { reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
-// The derived coverage report's rows, projected onto the report schema's CoverageRow.
+// The derived coverage report's rows, projected onto the report schema's CoverageRow. A reason or
+// detail can quote a child process's terminal output, so escape sequences and control characters
+// are removed here, at the one projection every deliverable passes through (GitLab #1593).
 export function coverageLedger(recorded: ModuleCoverage[], env?: EngagementEnv): CoverageRow[] {
   return buildAuditCoverage(recorded, env).rows.map((r) => ({
     module: r.module,
     name: r.name,
     status: r.status,
     ...(r.instance ? { instance: r.instance } : {}),
-    ...(r.reason ? { reason: r.reason } : {}),
-    ...(r.detail ? { detail: r.detail } : {}),
+    ...(r.reason ? { reason: stripTerminalControls(r.reason) } : {}),
+    ...(r.detail ? { detail: stripTerminalControls(r.detail) } : {}),
     ...(r.subStatus ? { subStatus: r.subStatus } : {}),
   }));
 }
