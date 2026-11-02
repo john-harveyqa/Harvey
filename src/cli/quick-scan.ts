@@ -301,7 +301,6 @@ function upgradeSentence(r: DependencyAdvisoryRollup): string {
   const rescan = "Re-scan after upgrading: an advisory published after this scan can still affect that release.";
   if (!r.upgrade) return `No upgrade release is stated for ${many ? `these ${r.advisoryCount} advisories` : "this advisory"}; the fix${many ? " for each" : ""} is in the paid report.`;
   if (r.upgrade.basis === "every-advisory") return `Upgrade to ${r.upgrade.release}${many ? `, a published fix every one of the ${r.advisoryCount} advisories names` : ""}. ${rescan}`;
-  if (!many) return `Upgrade to ${r.upgrade.release}, the nearest fix this advisory names. ${rescan}`;
   const { release, outside } = r.upgrade;
   if (outside === r.advisoryCount) return `Upgrade to ${release}: it is outside the affected range of all ${r.advisoryCount} advisories. ${rescan}`;
   const others = r.advisoryCount - outside;

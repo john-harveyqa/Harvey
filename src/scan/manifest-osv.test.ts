@@ -83,6 +83,25 @@ describe("checkManifestOsvAdvisories — what a declared range allows (#1503 par
     expect(row?.evidence).toContain("No registry-provenance check was possible: with no lockfile there is no recorded integrity hash to compare with the npm registry's published one");
   });
 
+  // GitLab #1566 (a)/(b) and #1575: the lockfile-less fix sentence is client-visible text. A pin names the
+  // release with the no-lockfile closing; a declared range never takes the single-version upgrade sentence.
+  it("words an exact pin's fix as an upgrade with the no-lockfile closing, never the lockfile one", async () => {
+    const [row] = rows(await run({ axios: "1.7.2" }, source({ axios: [AXIOS] })));
+    expect(row?.fix).toBe("Upgrade axios from 1.7.2 to 1.8.2, a published fix outside every affected SEMVER interval in GHSA-jr5f-v2jv-69x6. Affected SEMVER range: {>= 1.0.0 < 1.8.2}. Verify that an install resolves 1.8.2 after updating, and commit a lockfile so the version that resolves is auditable.");
+    expect(row?.fix).not.toContain("the lockfile resolves");
+  });
+
+  it("keeps a declared range's fix as the boundary sentence, not a pinned upgrade (#1566 mutant b)", async () => {
+    const [row] = rows(await run({ axios: "^1.7.2" }, source({ axios: [AXIOS] })));
+    expect(row?.fix).toBe("Declare axios at a version outside every affected range of GHSA-jr5f-v2jv-69x6 (OSV fix boundaries: 1.8.2), and commit a lockfile so the version that resolves is auditable.");
+  });
+
+  it("keeps an exact pin's fix as the no-fixed-version sentence when the advisory names no fix (#1566 mutants c, d)", async () => {
+    const unfixed = advisory("GHSA-unfixed", "axios", [{ introduced: "1.0.0" }]);
+    const [row] = rows(await run({ axios: "1.7.2" }, source({ axios: [unfixed] })));
+    expect(row?.fix).toBe("GHSA-unfixed names no fixed version for axios; replace or remove the dependency, and commit a lockfile so the version that resolves is auditable.");
+  });
+
   // GitLab #1509 condition 2: the pin alone is not enough. An ECOSYSTEM range — evaluable here, so
   // the row is still delivered — keeps a pinned match at review.
   it("keeps an exact pin at review when OSV states the range as ECOSYSTEM, not SEMVER", async () => {

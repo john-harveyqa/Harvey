@@ -74,6 +74,7 @@ describe("lockfile-less exact pins in the free report", () => {
   it("labels a pin declared only under devDependencies as a dev dependency (#1558)", async () => {
     const { text, rollups } = await render({ devDependencies: { "dev-only-pkg": "1.5.0" } });
     expect(rollups.find((r) => r.package === "dev-only-pkg")?.devStatus).toBe("dev-only");
+    expect(rollups.find((r) => r.package === "dev-only-pkg")?.devBasis).toBe("manifest");
     expect(block(text, "dev-only-pkg")).toContain("dev-only-pkg@1.5.0 (dev dependency)");
     expect(text).toContain("Dev dependency: the manifest declares it only under devDependencies");
   });
@@ -133,8 +134,6 @@ describe("lockfile-less exact pins in the free report", () => {
   it("never calls a fix 'the highest' unless it is the highest of several advisories' nearest fixes (#1559)", async () => {
     const { rollups } = await render({ dependencies: { "two-line-pkg": "0.2.2" } });
     const wording = (advisoryCount: number): string => renderDependencyRollups([{ ...rollups[0]!, advisoryCount, upgrade: { release: "0.2.4", basis: "highest-nearest", outside: 1 } }]).join(" ").replace(/\s+/g, " ");
-    expect(wording(1)).toContain("Upgrade to 0.2.4, the nearest fix this advisory names.");
-    expect(wording(1)).not.toMatch(/highest|at least/);
     expect(wording(3)).toContain("Upgrade to 0.2.4, the highest of the nearest fixes the 3 advisories name. It is outside the affected range of 1 of them; for the other 2 it is not shown to be outside their affected range");
     expect(wording(3)).not.toMatch(/at least/i);
   });

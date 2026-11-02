@@ -175,6 +175,12 @@ describe("dependency advisories in the free report (#1543)", () => {
         expect(rollup.devStatus === "dev-only").toBe(proven);
         const headline = renderDependencyRollups([rollup]).find((l) => l.startsWith("    ["))!;
         expect(headline.includes("(dev dependency)")).toBe(proven);
+        // #1566 (e), (f): a lockfile-proven dev row says the lockfile proved it, and carries that basis as
+        // data. The manifest note's "with no lockfile" would be false on it.
+        expect(rollup.devBasis).toBe(proven ? "lockfile" : undefined);
+        const rendered = renderDependencyRollups([rollup]).join("\n").replace(/\s+/g, " ");
+        expect(rendered.includes("Dev dependency: the lockfile records it as reachable only through devDependencies.")).toBe(proven);
+        expect(rendered).not.toContain("with no lockfile, whether anything else pulls it into production is not established");
       }
     });
 

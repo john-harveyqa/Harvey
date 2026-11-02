@@ -3,6 +3,7 @@ import type { Finding } from "../findings.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { renderFidelityBreaches } from "../render-fidelity.js";
 import { parseOsvFindings, type OsvScanResult } from "./dependencies.js";
+import { osvRemediation, upgradeTarget } from "./osv-remediation.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
@@ -185,5 +186,31 @@ describe("OSV release-line remediation (#2042)", () => {
     expect(html).toContain(esc(delivered.evidence));
     expect(html).toContain(esc(delivered.fix));
     expect(renderFidelityBreaches(document, html)).toEqual([]);
+  });
+});
+
+// GitLab #1566 mutant (d): an unavailable remediation must say it established nothing, because the
+// lockfile-less producer reads `establishedSafe` to decide whether its fix sentence may be an upgrade.
+describe("osvRemediation establishedSafe (#1566)", () => {
+  const range = (events: Record<string, string>[]) => [{ package: { name: "fflate", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events }] }];
+  it.each([
+    ["no fixed boundary", "0.6.10", range([{ introduced: "0" }])],
+    ["an installed version that is no exact semver", "^0.6.10", range([{ introduced: "0" }, { fixed: "0.6.11" }])],
+    ["an installed version already past every fix", "0.9.0", range([{ introduced: "0" }, { fixed: "0.6.11" }])],
+  ])("is false, with the cannot-establish sentence, for %s", (_label, installed, affected) => {
+    const result = osvRemediation("fflate", installed, "GHSA-x", affected, "npm");
+    expect(result.establishedSafe).toBe(false);
+    expect(result.fix).toContain("Review GHSA-x, select a published version outside every affected interval");
+  });
+
+  // GitLab #1575: a single-advisory rollup can never be `highest-nearest`, which is why the renderer has
+  // no single-advisory branch for it. If this fails, that branch has to come back.
+  it("upgradeTarget over ONE advisory is always every-advisory, never highest-nearest", () => {
+    const fix = osvRemediation("fflate", "0.2.2", "GHSA-x", [{ package: { name: "fflate", ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "0.2.4" }, { introduced: "1.0.0" }, { fixed: "1.2.6" }] }] }], "npm").fix;
+    expect(upgradeTarget([fix])).toEqual({ release: "0.2.4", basis: "every-advisory" });
+  });
+
+  it("is true when a published fix outside every affected interval is established", () => {
+    expect(osvRemediation("fflate", "0.6.10", "GHSA-x", range([{ introduced: "0" }, { fixed: "0.6.11" }]), "npm").establishedSafe).toBe(true);
   });
 });

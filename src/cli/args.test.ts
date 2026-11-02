@@ -64,6 +64,44 @@ describe("assertKnownFlags", () => {
   });
 });
 
+describe("assertKnownFlags: stray positionals (#1567)", () => {
+  it("exits 2 naming the accepted flags on a positional path instead of letting a default target win", () => {
+    const { code, stderr } = captureExit(() => assertKnownFlags(FLAGS, ["some/dir", "--json"]));
+    expect(code).toBe(2);
+    expect(stderr).toContain("some/dir");
+    expect(stderr).toContain("--dir");
+  });
+
+  it("names the CLI's own target flag in the hint, and offers none it does not have", () => {
+    expect(captureExit(() => assertKnownFlags(["--root"], ["x"])).stderr).toContain("Pass the target as --root <path>");
+    const none = captureExit(() => assertKnownFlags(["--json"], ["x"])).stderr;
+    expect(none).not.toContain("Pass the target as");
+    expect(none).not.toContain("--dir");
+  });
+
+  it("refuses a positional after a complete flag/value pair", () => {
+    expect(captureExit(() => assertKnownFlags(FLAGS, ["--dir", "a", "b"])).code).toBe(2);
+  });
+
+  it("does not mistake a flag value, a valueless flag, or a valued flag after an unlisted boolean for a positional", () => {
+    expect(captureExit(() => assertKnownFlags(FLAGS, ["--json", "--out", "f.json", "--dir", "a"])).code).toBeUndefined();
+    // --seed-loss is boolean but not in the valueless table; it must not swallow the next known flag.
+    expect(captureExit(() => assertKnownFlags([...FLAGS, "--seed-loss"], ["--seed-loss", "--dir", "a"])).code).toBeUndefined();
+  });
+
+  it("keeps a value-taking --supabase working (scan.ts reads `--supabase <ref>`)", () => {
+    expect(captureExit(() => assertKnownFlags(["--supabase", "--functions"], ["--supabase", "local", "--functions", "fn"])).code).toBeUndefined();
+  });
+
+  it("allows exactly the documented number of positionals and refuses a second one", () => {
+    expect(captureExit(() => assertKnownFlags(FLAGS, ["x"], { positionals: 1 })).code).toBeUndefined();
+    const second = captureExit(() => assertKnownFlags(FLAGS, ["x", "y"], { positionals: 1 }));
+    expect(second.code).toBe(2);
+    expect(second.stderr).toContain("y");
+    expect(second.stderr).not.toContain("x,");
+  });
+});
+
 describe("targetDir", () => {
   it("reads --dir", () => {
     expect(targetDir(["node", "cli", "--dir", "a/b"])).toBe("a/b");
