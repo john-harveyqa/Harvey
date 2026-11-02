@@ -70,6 +70,7 @@ const FLAGS = [
   "--real",
 ] as const;
 
+assertKnownFlags(FLAGS); // before the --real branch: a stray positional must not start a clone run
 requirePinnedSemgrep("validate:source-recall");
 
 if (process.argv.includes("--real")) {
@@ -108,7 +109,7 @@ if (process.argv.includes("--real")) {
 }
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-assertKnownFlags(FLAGS);
+
 const dir = arg("--dir") ?? arg("--target") ?? join(repoRoot, "targets", "calibration");
 
 const corpus = sourceTierCorpus(); // throws loud if the answer key drifted

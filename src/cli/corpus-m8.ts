@@ -16,7 +16,7 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import { createBoundedLineRedactor, redactSecrets } from "../secret-redact.js";
 
 try {
-  assertKnownFlags(["--github-output", "--target", "--out", "--artifacts"], process.argv.slice(2).map((value) => redactSecrets(value)));
+  assertKnownFlags(["--github-output", "--target", "--out", "--artifacts"], process.argv.slice(2).map((value) => redactSecrets(value)), { positionals: 1 });
 
   const mode = process.argv.slice(2).find((token) => !token.startsWith("--"));
   const plan = buildM8CorpusPlan(EXTERNAL_CORPUS, M8_CORPUS_CONFIGS);

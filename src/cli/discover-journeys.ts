@@ -16,7 +16,7 @@ function positionalTarget(argv: string[]): string | undefined {
 }
 
 export function main(argv: string[] = process.argv): void {
-  assertKnownFlags(["--dir", "--target", "--out"], argv.slice(2));
+  assertKnownFlags(["--dir", "--target", "--out"], argv.slice(2), { positionals: 1 });
   const positional = positionalTarget(argv);
   const flagged = arg("--dir", argv) ?? arg("--target", argv);
   if (positional && flagged && resolve(positional) !== resolve(flagged)) throw new Error(`positional target (${positional}) and --dir/--target (${flagged}) disagree`);

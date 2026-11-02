@@ -25,37 +25,74 @@ export function arg(flag: string, argv: string[] = process.argv): string | undef
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
+// Boolean flags: they consume no value. --supabase and --functions are NOT here: scan.ts reads them
+// as `--supabase <ref>` / `--functions <dir>` outside --mechanical, and listing them made the value
+// look like a stray positional (GitLab #1567).
+const VALUELESS_FLAGS = new Set([
+  "--json", "--real", "--mechanical", "--list", "--update-baseline", "--print-pin", "--blind-spot", "--seed-loss",
+  "--seed-dark-knip", "--seed-dark-review", "--seed-untiered-miss", "--seed-dark-m1-tagged",
+  "--seed-missing-script", "--seed-broken-cadence", "--seed-unclassified", "--seed-dead-venue",
+]);
+
+export interface KnownFlagOptions {
+  /**
+   * How many positional arguments this CLI documents (default 0). A positional that no flag consumed
+   * is otherwise refused: the CLI would ignore it and fall back to a default target, which is how
+   * `quick-scan <path>` scanned the cwd, exit 0, wrong tree (GitLab #1567).
+   */
+  positionals?: number;
+}
+
 /**
- * Exit non-zero naming any `--flag` this CLI does not accept. Call BEFORE reading any argument, so
- * a typo can never reach a `?? process.cwd()` fallback and silently retarget the run.
+ * Exit non-zero naming any `--flag` this CLI does not accept, and any positional argument it does
+ * not document. Call BEFORE reading any argument, so a typo can never reach a `?? process.cwd()`
+ * fallback and silently retarget the run.
  *
  * Values are skipped by position: a token is only checked when it is not consumed as the value of a
- * preceding known flag, so `--out --dir` (a missing value) is reported rather than mistaken for one.
+ * preceding known flag. A known flag directly after a value-taking flag is not swallowed as its value
+ * (a boolean flag missing from VALUELESS_FLAGS must not turn the next `--dir x` into a stray `x`).
  */
-export function assertKnownFlags(known: readonly string[], argv: string[] = process.argv.slice(2)): void {
-  const valueless = new Set(["--json", "--real", "--mechanical", "--functions", "--supabase", "--list", "--update-baseline", "--print-pin"]);
+export function assertKnownFlags(known: readonly string[], argv: string[] = process.argv.slice(2), options: KnownFlagOptions = {}): void {
   const unknown: string[] = [];
+  const stray: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
-    if (token === undefined || !token.startsWith("--")) continue;
+    if (token === undefined) continue;
+    if (!token.startsWith("--")) {
+      stray.push(token);
+      continue;
+    }
     if (!known.includes(token)) {
       unknown.push(token);
       continue;
     }
-    if (!valueless.has(token)) i++; // consume this flag's value so it is not itself checked
+    if (VALUELESS_FLAGS.has(token)) continue;
+    const next = argv[i + 1];
+    if (next !== undefined && !known.includes(next)) i++; // consume this flag's value so it is not itself checked
   }
-  if (unknown.length === 0) return;
-  console.error(
-    `Unrecognized ${unknown.length === 1 ? "flag" : "flags"}: ${unknown.join(", ")}\n` +
-      `Accepted: ${[...known].sort().join(" ")}\n` +
-      `Refusing to run — an ignored flag would silently scan the wrong directory.`,
-  );
-  process.exit(2);
+  const accepted = `Accepted: ${[...known].sort().join(" ")}`;
+  if (unknown.length > 0) {
+    console.error(
+      `Unrecognized ${unknown.length === 1 ? "flag" : "flags"}: ${unknown.join(", ")}\n${accepted}\n` +
+        `Refusing to run — an ignored flag would silently scan the wrong directory.`,
+    );
+    process.exit(2);
+  }
+  const extra = stray.slice(options.positionals ?? 0);
+  if (extra.length > 0) {
+    const targetFlag = ["--dir", "--target", "--root", "--repo"].find((flag) => known.includes(flag));
+    console.error(
+      `Unexpected positional argument${extra.length === 1 ? "" : "s"}: ${extra.join(", ")}\n${accepted}\n` +
+        `${targetFlag ? `Pass the target as ${targetFlag} <path>; ` : ""}refusing to run on a default target instead.`,
+    );
+    process.exit(2);
+  }
 }
 
 /**
  * The directory to scan. Accepts `--dir` or `--target` (the spelling `dry-run.ts` uses) and falls
- * back to the process cwd. Pass both and it exits rather than picking a winner.
+ * back to the process cwd. Pass both and it exits rather than picking a winner. A stray positional
+ * is refused by `assertKnownFlags`, which every caller runs first, so the cwd fallback never absorbs a path.
  */
 export function targetDir(argv: string[] = process.argv): string {
   const dir = arg("--dir", argv);

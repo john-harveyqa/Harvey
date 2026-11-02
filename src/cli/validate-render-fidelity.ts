@@ -34,7 +34,7 @@ import { assertKnownFlags } from "./args.js";
 import type { FindingsDocument } from "../findings.js";
 
 const FLAGS = ["--seed-loss"] as const;
-assertKnownFlags(FLAGS);
+assertKnownFlags(FLAGS, process.argv.slice(2), { positionals: 1 });
 
 const path = process.argv.slice(2).find((a) => !a.startsWith("--"));
 if (!path) {
