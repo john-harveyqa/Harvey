@@ -116,6 +116,31 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     expect(hit.get("prop-spread-allowlist-input-type-text-decoys.tsx")).toBe(4);
     // GitLab #1547: an object-rest copy that keeps `type`, alone and after another key.
     expect(hit.get("prop-spread-allowlist-input-type-rest.tsx")).toBe(2);
+    // GitLab #1550: a fixed-list guard whose list is aliased, handed to a function or mutated by a
+    // hoisted function, or whose exit renders the value through a helper or a component (six that
+    // cleared before), plus two exits that return an <input> held in a variable (reported before).
+    expect(hit.get("prop-spread-allowlist-input-type-list-leaks.tsx")).toBe(8);
+    // GitLab #1548: twenty-five look-alikes of the new constraint arms, twenty-seven findings (the
+    // if-else and ternary that render the input in both branches count two each).
+    expect(hit.get("prop-spread-allowlist-input-type-constraint-shapes-reported.tsx")).toBe(27);
+    // GitLab #1548 (MR !128 verifier probes p03 and p19): a later constant spread whose constant is
+    // itself mutated is not fixed, so each stays reported. Twenty-six components, one per spelling
+    // (property assignment, Object.assign, alias, a function it is passed to, then the verifier's
+    // later rounds: index assignment, var, cast and reassigned alias, holder object, array,
+    // constructor, both ternary arms, a returned reference, the non-null, satisfies, ||, ??, && and
+    // comma wrappers, three deletes, an array callback); every arm of the exclusion is the only
+    // reader of at least one of them. Each hoisted-function form lives in its own file, because a
+    // function above disqualifies the constant arms for everything below it.
+    expect(hit.get("prop-spread-allowlist-input-type-constant-mutated.tsx")).toBe(26);
+    for (const hoisted of ["", "-bracket", "-arrow-type", "-arrow-index", "-fnexpr-type", "-fnexpr-index", "-let-type", "-let-index", "-var-type", "-var-index"]) {
+      expect(hit.get(`prop-spread-allowlist-input-type-constant-mutated-hoisted${hoisted}.tsx`), hoisted).toBe(1);
+    }
+    // GitLab #1546: the inline-literal loop copy names `type`, so this rule must carry it.
+    expect(hit.get("prop-spread-allowlist-input-type-loop-inline.tsx")).toBe(2);
+    // GitLab #1550 MEASURED GAP: a list exported here and mutated by another module reads as fixed.
+    // The corpus row P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-EXPORTED-LIST carries the falsifier; when
+    // a cross-file mechanism reports it (GitLab #1678), this expectation flips to 1.
+    expect(hit.get("prop-spread-allowlist-input-type-exported-list.tsx")).toBeUndefined();
   }, 120000);
 
   // GitLab #1547: object-rest destructuring carries the source's taint, except where the
@@ -139,6 +164,10 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     // onto the custom <Field>, where `type` is the component's own prop.
     expect(hit.get("prop-spread-allowlisted.tsx")).toBeUndefined();
     expect(hit.get("prop-spread-loop-allowlist.tsx")).toBeUndefined();
+    // GitLab #1548: a later constant spread that sets `type`, a positive guard, an equality chain.
+    expect(hit.get("prop-spread-allowlist-input-type-constraint-shapes.tsx")).toBeUndefined();
+    // GitLab #1546: inline-literal loops (a type-fixing attribute after one, a list without `type`).
+    expect(hit.get("prop-spread-loop-inline-list.tsx")).toBeUndefined();
   }, 120000);
 
   // One spread, one finding. Overlap is read off the Finding's own location (file:line), the unit a
@@ -328,5 +357,16 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-spread-injection:
     // hypothetical: dropping the `$ALLOW` identifier constraint makes both of these go dark.
     expect(hit.some((l) => l.startsWith("prop-spread-loop-own-keys.tsx"))).toBe(true);
     expect(hit.some((l) => l.startsWith("prop-spread-loop-tainted-list.tsx"))).toBe(true);
+  }, 120000);
+
+  // GitLab #1546: the same remedy over an INLINE array literal is cleared, but only when every member
+  // is a string literal. Counts per file, because "fires somewhere" does not tell five unsafe
+  // spellings from one.
+  it("clears an inline string-literal list and reports every inline list with a non-literal member", async () => {
+    const hit = await propSpreadHits();
+    expect(hit.filter((l) => l.startsWith("prop-spread-loop-inline-list.tsx"))).toEqual([]);
+    expect(hit.filter((l) => l.startsWith("prop-spread-loop-inline-list-unsafe.tsx"))).toHaveLength(5);
+    // The type-naming inline list moved to the type rule; the first rule no longer reports it.
+    expect(hit.filter((l) => l.startsWith("prop-spread-allowlist-input-type-loop-inline.tsx"))).toEqual([]);
   }, 120000);
 });

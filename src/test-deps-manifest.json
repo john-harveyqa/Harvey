@@ -73,12 +73,12 @@
   "docs/templates/epic.md": "1aa6670d5ff2688c47ccff6eeec66107dec660ac751f61c994dffaf88c040951",
   "docs/templates/implementation-brief.md": "ef4b47be3c7a165eda1df035c2c491ffa722d7614ed8eb8fef61f9a9f25c40a6",
   "docs/templates/user-story.md": "1390aaa1e059e7e548184553e4474dac0223418df6d172020cf40c12df02905c",
-  "dry-run/artifact-family.json": "644a6f7078fe3ee7a15a6fac6423773aa777017619a22cc7fadbb6f3b78f0548",
+  "dry-run/artifact-family.json": "53b03a4946f889e462b7056175b57f9191dee942038aefce055ec180821ed36b",
   "dry-run/build-report-doc.mjs": "cb4a6dec55da82a4ebfa61001d90086606b54256cabfb4ca70630b9a336f3395",
-  "dry-run/findings-report.json": "6ffe7433b78330d5354c539cfeab9ce085d24d9d1a4442253d991419a7669408",
-  "dry-run/findings.json": "3d548b8071a4a73bc30c71d8608028c860fc672ba3043be2c7808ee75e2fb098",
+  "dry-run/findings-report.json": "a0f5c443c80d5ff193b2c175a970f4ad7503bee042d0fb65edd7733ea3b0006c",
+  "dry-run/findings.json": "764db417b28e53bdb15bba87b0da224f5b79816e1660bdb88e15d58609d8824c",
   "dry-run/pii-data-map.json": "8df068ce85ed7bf261ab33eee15ff762f1b0f04f15173efde0da35ff48b2918e",
-  "dry-run/scorecard.json": "187616d5d7ef76eb3295f17311d45f212d1f546a4364252ba384fd348e6d66e1",
+  "dry-run/scorecard.json": "e5208ded081122c2413c4cc68358ba2afef4559a700a8438b1814c67de2e25b9",
   "epic-builder-web/app/api/clarify/route.ts": "6393212c102bf4b06c39e53869a85e4b2c6b34fdacda54c1dfa5785dfcb8cf69",
   "epic-builder-web/app/api/fanout/route.ts": "cf8e178502f05238eb022cb60e0603b1464098877b5cee218e322e3945e7e2e0",
   "epic-builder-web/app/api/login/route.ts": "8127378fe09de699ad26090abbb3f09c8c6ad893021a01d536fb591638c69332",
@@ -169,7 +169,7 @@
   "src/__fixtures__/corpus-cache-preflight/targets.mjs": "0113711cb962b6b75c17643dfea64050dd988151c28afd7d7270f1881b00e7ea",
   "src/__fixtures__/current-mechanical-run-32334325227.json": "e34efb038b702c4f11741de7e37e90058acdf672b11ce6f347cd6fc5f29607de",
   "src/__fixtures__/dispositions/scenarios.json": "0922d41b2b529f2452cc5a53ecb03c4f93521741041d0eff51b8f5cdcec4435a",
-  "src/__fixtures__/effectiveness-delivery/inventory-digest.json": "5207d51264ca4b5ce067db78a8a9179bc3d4679ce996ca71ab6619bb0a592f94",
+  "src/__fixtures__/effectiveness-delivery/inventory-digest.json": "f9d6c347dba4f6c930bcd33b3866a045e878726a96fb8aa12c5265ec1fda5a26",
   "src/__fixtures__/effectiveness-delivery/validation-worker.d.mts": "8efbe08812ed9e804ed73d6d967c8847022f19802fee627c838835f78b2d5094",
   "src/__fixtures__/effectiveness-delivery/validation-worker.mjs": "d257174d54376dae730ed5c6b82eb94f260724de8035206884405e66876aad43",
   "src/__fixtures__/effectiveness-delivery/worker.mjs": "1426b9b0be287962cc8a1ed4b5715ccd7983e1e8cab4a8153b03e8f220a48218",
@@ -396,7 +396,7 @@
   "src/cli/quick-scan-test-support.test.ts": "b2a42398e08655747ab3f38e9813959035bf8ba2b130e2104eae034cc235f38f",
   "src/cli/quick-scan-test-support.ts": "77336954c51f52e5ca6263a8d8dd45f9a13588e4ff6ac07c88c9d6c188e73620",
   "src/cli/quick-scan-workspace.test.ts": "f83bb55abf52e7192888eef75699d11303cab3baf614df4dc4727fb12c9a86b7",
-  "src/cli/quick-scan.test.ts": "eb35479b110ed5f39b92b7a627788adcb727f31c63476989046e90b468ff05f5",
+  "src/cli/quick-scan.test.ts": "13dcb2fe88d1bfe96b1dcab1f4e55a391648e72eec982c37cdcefd23377dcacb",
   "src/cli/quick-scan.ts": "72ecf6b435552588898816b8376a6b13ff17883546329e49e48db6ef8cdd2f14",
   "src/cli/recapture-trufflehog-fixtures.ts": "efcfeea146963ee95e256348933bbb1da99b6c612c0384e78646939fb7996df8",
   "src/cli/record-pass.ts": "5a15fe48bfe9239ded461e01f6ca6672776eb90bc48abc7d8389957d1774cf89",
@@ -468,8 +468,8 @@
   "src/conditional-scan.test.ts": "61a8580cb6fc86857f36e609e5563e219742fe5ba9b9a2e009aedeb699856397",
   "src/conditional-scan.ts": "f7c89568dc5a0c32cc262c93b78711ebbb6c80e374436f1a582f51b10c065d58",
   "src/conservation-change-filter.d.mts": "72395a26bcc267fd29728fab306597afa7312573e56caaa6f884f4d428308e20",
-  "src/conservation-change-filter.mjs": "54dcc2b0d03a13e022c713f5c7b976a8c3f51cb162d86a300764ac0b9fc37228",
-  "src/conservation-change-filter.test.ts": "f853369eaaa45e1e4d6a12d23f0ed6387c6275395cc47296d66b735ab7b4d91e",
+  "src/conservation-change-filter.mjs": "47123e28101e730d114f30b1b3ee646cdf70e82012b1340aa57c37e7131171f1",
+  "src/conservation-change-filter.test.ts": "951fba5cd071e8c176955cc255df1b8f24a7c033ba3ce1e9414657a161996886",
   "src/conservation-ledger.test.ts": "31f755bea9c5a2b31159dc8b00aea8c24d33dfdf57882d121e840aa7fb6c446e",
   "src/conservation-ledger.ts": "59b09ea268e329e4d3d06c785f1003f27299604a6506bb810e91f7540c445118",
   "src/corpus-advisory-freshness.test.ts": "3b2bafb5d9fa6be9ed17b60bd94224790ee72e42cc21db256ac4d84e6d618990",
@@ -1510,7 +1510,7 @@
   "src/scan/calibration/m9-ports.entries.ts": "fbf316f60f234a7d24af659137818503542446949881560ffb25c19fb2bc601b",
   "src/scan/calibration/owasp-multitenant.entries.ts": "da43f232e67d3e0c055cc9e88e7635b93b80382396c9e31e3a545ffb2264a4b4",
   "src/scan/calibration/owasp-nodejs.entries.ts": "5e696f3c798e8c98f1d51e336131a5037949ba32fdcfe1083e153ad5e2e31841",
-  "src/scan/calibration/owasp-react.entries.ts": "4d1d4358d413df4f7804d6adb220f804fb92122d0231a710219029eaa9e09ac1",
+  "src/scan/calibration/owasp-react.entries.ts": "748d88d1070b7ce1a4fd0feb7b88d0ac162a242c133823d693b7afaf012be8f8",
   "src/scan/calibration/rls-static-semantics.entries.ts": "d22e5f085c07e52d544204d2524a678956c5606325954cb8ee9745f0b221526e",
   "src/scan/calibration/runtime-pairings.ts": "51578b142e33e5d30dd05508bb65f050470b4ecfbd334961a48194081e81cd21",
   "src/scan/calibration/secrets.entries.ts": "2f717dcb4e38d325403c89f2b30b19e69c6a2533026ae1ada904da409220c73a",
@@ -1678,7 +1678,7 @@
   "src/scan/rules/semgrep/secrets.yml": "919717ca720685271c42a3b34215b27e1cd5d529ef75e1f4b9c4d236da7dd09f",
   "src/scan/rules/semgrep/shared-sources.test.ts": "2d6d4da8b77c9bc459cc5d472dd60f666df16bd1964fbcffebe5cf803ddbd485",
   "src/scan/rules/semgrep/silent-failure.yml": "7aa10dbc354a7b26c93c0c0f2acd430864c8eb26764063dd0ef1faa16c16eb41",
-  "src/scan/rules/semgrep/xss.yml": "3c07c9dce934dc48d73ddc165b6a38c1a89739a7dcc9b3e026edb4a30b3fd208",
+  "src/scan/rules/semgrep/xss.yml": "a3489a7280a91d9122e3edccd5abbc797b095b6dfdd4aefb2c645e488ad4ed61",
   "src/scan/rules/splinter.sql": "82a4a2b780a8ed88986bb2fcf08f87d4502f52a2318f51a2c0a4e151896434cd",
   "src/scan/runtime-feeds.test.ts": "98d3a52a1f7700b712d7dfbe0f0a44f0b69ba5455dbb4af14d2b3c9a3b92fc91",
   "src/scan/runtime-feeds.ts": "949b0bcfad0f7d99b2ca0cba04d203f3b70710cb7eb9dbd0d05259d82726caed",
@@ -1758,7 +1758,7 @@
   "src/secret-redact.test.ts": "ccd4cf65369a562842e9dea13c53535e47c10bdb69be0578021312bf98c4b9d1",
   "src/secret-redact.ts": "3a40086faed03fca8a9ab3543de39c34fd78901f8d389147472bfdf0b0a3df67",
   "src/secret-spawn-guard.test.ts": "a6f58fe624871e85c83abc42895b3244646c832d2610200529ff0a663477dea1",
-  "src/secret-spawn-policy.json": "83baac302254052712d5f9f7daf23b1beda7e4e529a70226f87f4064583a7fe3",
+  "src/secret-spawn-policy.json": "efbdd595e2f0de2a1a0edc257c54fe4842ad63824da8b8ad0de46499b3a8576f",
   "src/semantic-freshness.test.ts": "963a623c9dd74a191428623c4500c1236f1bd09475dddf6dbf743465ddc1e75b",
   "src/semantic-freshness.ts": "db7d1cd7a229139f5b135409154d8e556d6d965ce1023b971cfd4079f0d27e41",
   "src/semantic-triage.test.ts": "d86ebd183b4717004d98559a9ffb1191c8c2eb2003ad16d14461adb73457eadd",
@@ -2235,7 +2235,7 @@
   "vitest.test-boundary-yield.ts": "8385477f8524b50bea167bc402722876d0260c9113268dce603062993e9e4612"
  },
  "listings": {
-  "": "8bf3da4151e576a0f9687cb289805c130f3d794253f9a8dec1b0aa7dae03e34b",
+  "": "194870f3a0ec7c57054dc3befa24f10f9b6637a01197a3bed5f0975683d9b23f",
   "breadth-sweep/ungraded": "fc154d7c2d963811aecad2d3fac90847008b68a5916ad7ee6c280d675cd0ab79",
   "briefs": "a9eb02df074cced16ff58ee884900d80b674a78f9cb9d7cb1dc77f9ef9c53224",
   "ci/gitlab": "a820271a2de4a2c6021d2fb798f19594962e9ea0a43858af440b2d36cddd624d",
@@ -2553,13 +2553,13 @@
   "src/scan/calibration": "875da1deae1bb4a079ae6251ec391998f3688304b4a1fa06fd970bf0968b326d",
   "src/scan/rules/semgrep": "0a1b1cac9004f7f4a4545e7f5301d3d922418ae970d6904970f773dd3a769969",
   "sweeps": "14f8368a25158df350ec23285a06b851e75fc58280f104e0d1fac2c19e4a267e",
-  "targets/calibration": "b17b9afadc1338e7fe87fd478554384765d44f50a975eadfb0c2a3341f3dcaec",
+  "targets/calibration": "7cbe5362732d4c61ba93f0734dcbe2bd15e4cc9e0c9987d6cac207b194024ead",
   "targets/calibration/app": "9a0da3be19561270641c3f6177f1b79650764dd51e483c0be8d95c9ae843b4dd",
   "targets/calibration/dup": "49bcf39017359e4d91e22b877392c56b84cd3c8b98b5261a4e37468b39c52661",
   "targets/calibration/pages": "5150caa49338c86cb918a1ed578354f549dec42a968048a721b3c4c3b0dbc4f3",
   "targets/calibration/src/m5-unused-css": "e9cba928d292a5080a754bcd80409190b85e6b949be4175999eaaa5f92b4efe8",
   "targets/calibration/src/m8-vacuous-assertion": "3f3f50ddc782227725b2aa1c11a70bda1294aec2c1016456feec55d44f333695",
-  "targets/calibration/src/owasp-react": "dc4bc6c6fa9840f70fe689bfdff6a2a858213b3ba8be8bc7b6b35e30c7a733b3",
+  "targets/calibration/src/owasp-react": "70012b8a7ec62662f60678f5ca7a343c6b474716c1be2e952cf357a89972588a",
   "targets/calibration/supabase/migrations": "65d49f3c34dc22b1b212e914e5b5e14e2dd26a5527f9f47deab7396ef167993e",
   "targets/monorepo-service-app": "6c581e2b2fb48e56a5b0e7a64391322acc7f0930d57b753a8c38af781260db6a",
   "targets/prisma-xtenant-app/app/api": "a9efa5c527c4061a9fa66a498c69241767dc071db4778cb115633f54d93025a2",
@@ -2569,23 +2569,23 @@
   "tools": "a175b1e0b1252a25e84715ab79339d3f5cae4a4363049a46af85243f5fc2bfc3"
  },
  "contents": {
-  "": "342ffad1e5cf22df24645b4e245fbe43df7c2c621004b935813a1e6d89d7276a",
+  "": "cbcda01dc77151cecc0a6c826d3ba43185a172e963fba2b7d960215c38b0ca19",
   "docs": "024637b88b3cf5a4c77b8502caf271c3f4e0e6ec84ca62047457429ccc00bcdd",
   "epic-builder-web": "cf8a49691242ae31ed403f7941b791cc2c73016b127ae5a3d6fd3c6f5d37e115",
-  "src": "aec9eb2747e0a26944c5a648bce6227c8d09abcb6db6e7ce61bb51df8a130b91",
-  "src/cli": "897a8cd6ff7be58aec6ab7d49f4b03be90ead59141931b48c760738a134241cb",
+  "src": "8f38f4b5fe83353913febd43d2b3117f60a49226018e141c506c82c337afe4b2",
+  "src/cli": "87e36db8237d6cd722f51fa09a1b231da194b53411032e5aa782793dcce30d3f",
   "src/detectors/__fixtures__/handrolled": "8c42517c0903015f7956f2a801ae15d5fa9c00d55e0a94df0790df7ba40476e0",
   "src/detectors/__fixtures__/perf": "956740ad07aa2d53b28def2aa6cdc56bd514dd2be69792c6cb7a6574461496c2",
   "src/pentest": "2157cd99025f7004054edc031d18258b28adfd0cde6f7237f28dc6c7cfea4418",
-  "src/scan/calibration": "da2c03574c7bb68d959f01e87dd1753ebe375cbfb0547ed13fb3e869f905e032",
-  "src/scan/rules/semgrep": "7d857146678b72ea081767214190082cc3287d99792d955f91c51e4066b97bcd",
-  "targets": "4c1b8007baf6d491c19fb5b7422f8d77c484c589e6869edaad2ad60d207b6849",
+  "src/scan/calibration": "4e76f0404aae77cbc10f0cda69515c710ffd27d06112e0eff68ba256653205e4",
+  "src/scan/rules/semgrep": "6645cae7a2009d9768bd2677e0ecff782a645cc2fe48e0e8310f6715d01874cd",
+  "targets": "3c5e054b93f3ff0c997a3c369dea3c0905bd247a6096ed9fb66a5a44f48e9732",
   "targets/calibration/app": "24d60b6de997049c0f86acb77fe6355b8a670c2595427bf7d5f8b80bc0bf1993",
   "targets/calibration/app/api": "fa1bea7e387cb246e995d30e375e5e1cdbf3b4c47331320de2d4573f9ccdbb8e",
   "targets/calibration/dup": "330f863880106d41c7e01e755da5e89bb609d36111ef921808d5093951138557",
   "targets/calibration/lib": "339b080ccfa2ecfeb41bccaa17a24ae36f8da9e70ce9e9fd7c0cf0fd2f0d2211",
   "targets/calibration/pages": "9efee9278c539938ec35d4159819980dd0905c95ec1018f9cbe432371dc59897",
-  "targets/calibration/src/owasp-react": "d507be4f87ae5c509e1dcb4603722a71fc45e15f2f01c593021126231d7b27e5",
+  "targets/calibration/src/owasp-react": "37ee25bbafd9e61cf1eabe5b5c8f173da689ea831226f4bb05e1664e8c944146",
   "targets/test-only-export-control": "3cf66b5c691a8f99a0a46b49ee02594c524db9998a19808c1b7797aa195f09f4",
   "targets/vuln-seam-app": "1267a5d3a190bac2ba8608c56de2ec923ff0a2cc23cd52d14b5764e8bc724970"
  },
@@ -5528,6 +5528,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -5598,7 +5599,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "566188a0180e400e7b36801b85bdf8306eaf9a65520dd6814e03670c0e60ad4d"
+   "digest": "579ee68682ffe4838ec03773cd1063c81708a862f9b9d8109a737c1ebc7178c7"
   },
   "src/capacity-contract.test.ts": {
    "imports": [
@@ -8517,6 +8518,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -8669,7 +8671,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "093bfa5217eb4c32df5cb2d6cdab0965b98e26b1fc93214529fafc769d6feac7"
+   "digest": "af5732e595269f71847aaa39eab0c8d8c4919c4901dbc281f7093980eb014608"
   },
   "src/cli/dry-run.test.ts": {
    "imports": [
@@ -9053,6 +9055,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -9134,7 +9137,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "c138a3440aaab8b48438554cc7b92f6dd9e367a8cd51654a835fb10cf2f8d611"
+   "digest": "0a99ae4388d3c12c309842d0bed1c771c8e46809647ecbbfe769e7815c5c3a11"
   },
   "src/cli/epic-publish.test.ts": {
    "imports": [
@@ -14986,6 +14989,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -14999,7 +15003,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "70a862e133cb585094bf9aac20ca3a42590bf5931400e02a76c0dcf5fb9efe97"
+   "digest": "e1258968d5d3a99dd4c20bc70c3a3b7390aab9267f6325ccc4e838a034173120"
   },
   "src/conservation-ledger.test.ts": {
    "imports": [
@@ -20744,6 +20748,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -20768,7 +20773,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "cb601993cb10a2a8d26f459bb046d5bac8e94c013b7a0194d6a2fbf309e56bec"
+   "digest": "afbe8872a26a55290d5d30b2226a1c5d4b3b1a5c64f7f76ba82dd1b6e75983d5"
   },
   "src/disposable-target.test.ts": {
    "imports": [
@@ -23341,6 +23346,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -23357,7 +23363,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "b6a48275d87b823e8a99dc64abf75c475cb2e0ffdf3ab3efa1d40b0ea9773cd0"
+   "digest": "63ffecf67052e55712aca5fdd5963a956731d4c89de50420876ba0020a1997b9"
   },
   "src/environment-dependency-census.test.ts": {
    "imports": [
@@ -23457,6 +23463,7 @@
     "tools/pii-classify.mjs",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -23561,7 +23568,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "15023b51d94c0d194f7759d3b4860f5203ba9956225a8787cbe87f51998362a4"
+   "digest": "840d5d045a747dca5454f55314552dc23cdc50bcfd631b46bc042f3c663bb396"
   },
   "src/epic-builder/frontmatter.test.ts": {
    "imports": [
@@ -29360,6 +29367,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -29389,7 +29397,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "82309c284cc28416c980a8b3a2ed7f476a718afbf5ad36de966a1f3837fc621c"
+   "digest": "883f0be2b37e8e372693a8f802a848845c9bf6df897745dbf3e3ed23ec5186fe"
   },
   "src/heavy-test-plan.test.ts": {
    "imports": [
@@ -29876,6 +29884,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -29953,7 +29962,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "debf21e25450fbf44fd33a03b75d9b87b03984226b79dc148cab2254a7080f1e"
+   "digest": "6089766c767ce69da7f4e8e252ab2c91dd6412553634c30d6f7d56e07690ff9f"
   },
   "src/instruction-mirror-drift.test.ts": {
    "imports": [
@@ -29995,6 +30004,7 @@
     "tools/issue-reference-census.mjs",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -30033,7 +30043,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "b4a60af33cf6fc00ef40d7aba1b1c58e3fdee91cd17b2de834b83db35ddf5e88"
+   "digest": "7135713e635eeee48ce9ec53395b815b8f3485072d66b8b9d7c535121c6118e0"
   },
   "src/journey-adapter-registry.test.ts": {
    "imports": [
@@ -35169,6 +35179,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -35239,7 +35250,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "0f660cf1d50edce88510cf0df8940144efdbd1dfa0fc8215a1547d4711d5d241"
+   "digest": "950a6b9a054db5d57cc1a6fa03acb96766d17999a9b549636d27b762d59adba5"
   },
   "src/pii-protection-review-catalog.test.ts": {
    "imports": [
@@ -36491,6 +36502,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -36635,7 +36647,7 @@
    "opaque": [
     "jscpd"
    ],
-   "digest": "ba80a666e8c3209c51d5b56a932702056b1e89c0b2cfee926bb8668bb96562cb"
+   "digest": "4ae2ab436bff76d7f53e9302b01b22e6f83d6fe2947ea07a8065659d9db45753"
   },
   "src/quick-scan.test.ts": {
    "imports": [
@@ -38603,6 +38615,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -38628,7 +38641,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "eaa1c731420e6d6df4fe89c8e2ee1bfe718ae18725baa98d939d0107b1f4a39f"
+   "digest": "a8a8565399cf43ad7402cb5d226b149efb9201febf5f7b311a3dc2c02f5a8fee"
   },
   "src/sarif.test.ts": {
    "imports": [
@@ -39346,6 +39359,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -39415,7 +39429,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "08cf49f22c22b6dc79a5fb2f86445e5db2699f95581f1733f33ecaef3284c702"
+   "digest": "5173205a126cdaa0583f28971db058d17136b9892bf1e0b0d2697bef496a14ab"
   },
   "src/scan/calibration.test.ts": {
    "imports": [
@@ -40819,6 +40833,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -40837,7 +40852,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "a1115be5e1a395133a62897198cb64f2a237f3e077bbf328451ff657f31dad87"
+   "digest": "f42f2eb1cd5ac4c36b5b303c4e1133b4fee44dca8caad2a7b2a05d7f147bb215"
   },
   "src/scan/client-supplied-tenant.test.ts": {
    "imports": [
@@ -43088,6 +43103,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -43112,7 +43128,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "2999cb4c34e8148ddc5d000a067753bddad50331c6124a9d02d5ddae077d8768"
+   "digest": "c7b80ad6f0b75edda7bc8c57d34895a98f14a8107f2bbae70abad40f5e2e54a7"
   },
   "src/scan/leftover-auth.test.ts": {
    "imports": [
@@ -43231,6 +43247,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -43382,7 +43399,7 @@
    ],
    "repo": [],
    "opaque": [],
-   "digest": "9e2af69d8a70013bd15be941b1c5f0174e5c34fad52858bc055dd76bef07171a"
+   "digest": "101f997bfe13cd3f2c8657919f45771b92833bb48cd08f552fa5a5915a083737"
   },
   "src/scan/m8-corpus-artifacts.test.ts": {
    "imports": [
@@ -48683,6 +48700,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -48753,7 +48771,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "d040e25339d6dd1d5009d6dcabc17671cf455567f8dd5bebe6807c7e20f30ae3"
+   "digest": "72893dbfb9500f40dbb8a322f5539e98f9e7739438feb9b9c75891601d6cecc0"
   },
   "src/scan/registry-integrity.test.ts": {
    "imports": [
@@ -49244,6 +49262,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -49267,7 +49286,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "0dc5848703ff54d5107a5084930d79c4eb2c3fbbefa26433567ae70f48945a4c"
+   "digest": "f18905893722769f7cf3155f94bddf7d2c1e9a4d1d5b7a5098e4acdda5a6cf37"
   },
   "src/scan/rules/semgrep/shared-sources.test.ts": {
    "imports": [
@@ -49276,6 +49295,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -49301,7 +49321,7 @@
    "opaque": [
     "semgrep"
    ],
-   "digest": "fed611c1c08e225f1a88f4c71d8f42bc854b8d7667fcf7f3e407cdd46ed92025"
+   "digest": "7c98730d4522c79af4fc7b09fe99a7c22dabdc172e380ca30ef1d16b40750ed9"
   },
   "src/scan/runtime-feeds.test.ts": {
    "imports": [
@@ -49508,6 +49528,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -49542,7 +49563,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "14d6b2c2e4d82a66a3cbdf1fc51c2509e0229464534dddee58313099747f58f3"
+   "digest": "766cd5c91545d2e167571a059dc01a78b713f0d374768ad8a141bd44454c7285"
   },
   "src/scan/secbench.test.ts": {
    "imports": [
@@ -49731,6 +49752,7 @@
     "src/workspaces.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -49768,7 +49790,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "b9832d98e494744bf6554f59534686c5df1ca3c24f47dfab8ff2aa404ce4e5dd"
+   "digest": "96e7df1e7881ed66e72b0fd075fb4af11b5885d685babba5d07f3c0b32addede"
   },
   "src/scan/semgrep-family-cache.test.ts": {
    "imports": [
@@ -50226,6 +50248,7 @@
     "src/vitest-event-loop-probe.ts",
     "tools/test-deps-trace-setup.ts",
     "tools/test-deps-trace.mjs",
+    "vitest.sync-child-bound.ts",
     "vitest.test-boundary-yield.ts"
    ],
    "reads": [
@@ -50296,7 +50319,7 @@
    "content": [],
    "repo": [],
    "opaque": [],
-   "digest": "489962b9f44e1a945bfd2f715e9d60d0233656723ce3a26b59a806aeb4556ebc"
+   "digest": "e3d1f1178796db545d60ee0a4f7061d95b1b92b5a240c79a33e9d9849300cc66"
   },
   "src/scan/ssr-sanitizer.test.ts": {
    "imports": [
