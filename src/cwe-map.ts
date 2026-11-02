@@ -430,6 +430,9 @@ const NO_CWE: { match: (t: string) => boolean; reason: string }[] = [
   // #1280 — the two structural halves of prod-vs-migration drift. Neither is a weakness in itself: an
   // unmanaged table is a reproducibility/provenance defect (it vanishes on a rebuild from migrations),
   // and an unapplied migration is the deployment-ordering defect above reached from the other side.
+  // GitLab #1346 — the column halves carry the same provenance defect one level down: a column (or its
+  // NOT NULL) that differs between the deployed database and a rebuild from the migrations.
+  { match: (t) => t === "Prod-vs-migration drift — column not in migrations" || t === "Prod-vs-migration drift — column migration not applied" || t === "Prod-vs-migration drift — column nullability differs", reason: "schema-provenance drift at column level — the deployed column set or NOT NULL state is not reproducible from the committed migrations; a version-control/deployment correctness defect, not a weakness class an attacker exercises" },
   { match: (t) => t === "Prod-vs-migration drift — table not in migrations" || t === "Prod-vs-migration drift — migration not applied", reason: "schema-provenance drift — the deployed schema is not reproducible from the committed migrations; a version-control/deployment correctness defect, not a weakness class an attacker exercises" },
   { match: (t) => t.endsWith("— coverage not assessed") || t.endsWith("— reachability not assessed"), reason: "coverage/reachability disclosure — a not-assessed row, not a finding with a CWE" },
   // #1078: both are scope statements about the secret sweep, not detections. The first counts

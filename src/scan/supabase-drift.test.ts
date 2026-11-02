@@ -135,7 +135,9 @@ create policy "half written" on quotes for select using ((tenant_id = auth.uid()
       expect(row.evidence).toMatch(/NOT COMPARED/);
       expect(row.evidence).toMatch(/BODIES of policies/i);
       expect(row.impact).toMatch(/USING clause was edited in the dashboard is NOT detected/i);
-      for (const cls of ["column definitions", "indexes", "triggers", "grants"]) expect(row.evidence).toContain(cls);
+      for (const cls of ["column types", "indexes", "triggers", "grants"]) expect(row.evidence).toContain(cls);
+      // GitLab #1346: column identity and nullability moved to their own scope row; this one points there.
+      expect(row.evidence).toContain("Column identity and nullability are compared separately and scoped on SB-DRIFT-COLUMNS-00");
     });
 
     it("reports not-assessed, with the caller's reason, when there is no migration history", () => {

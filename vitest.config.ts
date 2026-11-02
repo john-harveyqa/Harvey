@@ -35,6 +35,13 @@ const BASE_EXCLUDE = [
   "site/.next/**",
   // Dedicated Next/Chromium suite runs in CI after browser installation via test:site-forms.
   "src/__tests__/site-browser-journeys.browser.test.ts",
+  // GitLab #1346: the real-PostgreSQL drift controls run in their own lane (test:pg-controls, gate
+  // pg-controls in light:delivery). One PGlite instance is PostgreSQL compiled to WASM, and the V8
+  // heap cap does not bound its linear memory: MEASURED 2026-10-31, `time -l` peak RSS 1.6 GB for
+  // that file against 141 MB for its PGlite-free sibling, inside a light:verify container whose
+  // worker OOM at its 3 GiB cap was #1573. Initial-memory and postgresql.conf options were tried and
+  // left the startup peak at 0.65-1.5 GB (WASM compilation plus initdb), so the file moved instead.
+  "src/**/*.pg.test.ts",
   // ".claude/**": agent worktrees are full repo copies (see eslint.config.mjs).
   ".claude/**",
   // pnpm 11's global-virtual-store fallback can materialize a full project snapshot under a local

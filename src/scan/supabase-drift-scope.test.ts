@@ -37,6 +37,8 @@ function fixture(failure?: "denied" | "query" | "foreign") {
       const names = schema === "extensions" ? ["maintenance_heartbeats"] : ["same_name"];
       return Response.json(names.map((name) => ({ schema: failure === "foreign" ? "foreign" : schema, name, rlsEnabled: true, extensionOwned: false })));
     }
+    // GitLab #1346: the deployed columns match the migrations' `id uuid`, so these table-scope tests see no column drift.
+    if (query.includes("attnotnull")) return Response.json((schema === "extensions" ? ["maintenance_heartbeats"] : ["same_name"]).map((table) => ({ schema, table, name: "id", notNull: false })));
     if (query.includes("nspname = 'cron'")) return Response.json([{ exists: false }]);
     return Response.json([]);
   });
@@ -58,6 +60,7 @@ globalThis.fetch = async (url, init) => {
   const schema = query.includes("= 'extensions'") ? 'extensions' : 'public';
   if (query.includes('catalogAccessible')) return Response.json([{ schema, catalogAccessible: true }]);
   if (query.includes('extensionOwned')) return Response.json([{ schema, name: schema === 'extensions' ? 'maintenance_heartbeats' : 'same_name', rlsEnabled: true, extensionOwned: false }]);
+  if (query.includes('attnotnull')) return Response.json([{ schema, table: schema === 'extensions' ? 'maintenance_heartbeats' : 'same_name', name: 'id', notNull: false }]);
   if (query.includes("nspname = 'cron'")) return Response.json([{ exists: false }]);
   return Response.json([]);
 };`);
@@ -68,7 +71,7 @@ globalThis.fetch = async (url, init) => {
     expect(run.status, run.stderr).toBe(0);
     const rows = JSON.parse(readFileSync(out, "utf8")) as { id: string; evidence: string }[];
     expect(rows.filter((row) => row.id.startsWith("SB-DRIFT-")).map((row) => row.id)).toEqual([
-      "SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table", "SB-DRIFT-TABLE-MISSING-extensions-same_name",
+      "SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table", "SB-DRIFT-TABLE-MISSING-extensions-same_name", "SB-DRIFT-COLUMNS-00",
     ]);
     expect(rows.find((row) => row.id === "SB-DRIFT-00")?.evidence).toContain("2/2 authorized schemas (public, extensions)");
   });
@@ -85,11 +88,12 @@ globalThis.fetch = async (url, init) => {
       const schema = query.includes("'tenant$archive'") ? "tenant$archive" : "public";
       if (query.includes("catalogAccessible")) return Response.json([{ schema, catalogAccessible: true }]);
       if (query.includes("extensionOwned")) return Response.json(schema === "public" ? [] : [{ schema, name: "maintenance_heartbeats", rlsEnabled: true, extensionOwned: false }]);
+      if (query.includes("attnotnull")) return Response.json(schema === "public" ? [] : [{ schema, table: "maintenance_heartbeats", name: "id", notNull: false }]);
       if (query.includes("nspname = 'cron'")) return Response.json([{ exists: false }]);
       return Response.json([]);
     });
     const rows = await runSupabaseScan({ projectRef: "synthetic", managementApiToken: "fixture-token", fetchImpl, migrationsDir: f.dir, driftSchemas: ["public", "tenant$archive"] });
-    expect(rows.filter(row => row.id.startsWith("SB-DRIFT-")).map(row => row.id)).toEqual(["SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table"]);
+    expect(rows.filter(row => row.id.startsWith("SB-DRIFT-")).map(row => row.id)).toEqual(["SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table", "SB-DRIFT-COLUMNS-00"]);
     expect(rows.find(row => row.id === "SB-DRIFT-00")?.evidence).toContain("1 live relations, 2 migration relations");
   });
 
@@ -122,6 +126,7 @@ globalThis.fetch = async (url, init) => {
         const schema = query.includes("'tenant$archive'") ? 'tenant$archive' : 'public';
         if (query.includes('catalogAccessible')) return Response.json([{schema, catalogAccessible: true}]);
         if (query.includes('extensionOwned')) return Response.json([{schema, name: schema === 'public' ? 'same_name' : 'events', rlsEnabled: false, extensionOwned: false}]);
+        if (query.includes('attnotnull')) return Response.json([{schema, table: schema === 'public' ? 'same_name' : 'events', name: 'id', notNull: false}]);
         if (query.includes('policyname')) return Response.json(schema === 'public' ? [] : [{schema, table: 'events', name: 'read$allowed'}]);
         if (query.includes("nspname = 'cron'")) return Response.json([{exists: false}]);
         return Response.json([]);
@@ -139,7 +144,7 @@ globalThis.fetch = async (url, init) => {
       "SB-DRIFT-TABLE-MISSING-public-Same_Name", "SB-DRIFT-TABLE-MISSING-public-a%2Eb",
       "SB-DRIFT-TABLE-MISSING-public-a%2Ec", "SB-DRIFT-TABLE-MISSING-public-a%2D%2Db",
       'SB-DRIFT-TABLE-MISSING-public-escaped"name',
-      "SB-DRIFT-POLICY-MISSING-tenant$archive.events-Case%2EPolicy",
+      "SB-DRIFT-POLICY-MISSING-tenant$archive.events-Case%2EPolicy", "SB-DRIFT-COLUMNS-00",
     ]);
     expect(drift[0]!.evidence).toContain("2 live relations, 6 migration relations");
     expect(drift[0]!.evidence).toContain("PUBLIC: not queried");
@@ -156,7 +161,7 @@ globalThis.fetch = async (url, init) => {
     const f = fixture();
     const findings = await runSupabaseScan({ projectRef: "synthetic", managementApiToken: "fixture-token", fetchImpl: f.fetchImpl, migrationsDir: f.dir });
     const drift = findings.filter((row) => row.id.startsWith("SB-DRIFT-"));
-    expect(drift.map((row) => row.id)).toEqual(["SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table"]);
+    expect(drift.map((row) => row.id)).toEqual(["SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table", "SB-DRIFT-COLUMNS-00"]);
     expect(drift[0]?.evidence).toContain("extensions: not queried");
     expect(drift[0]?.evidence).toContain("EXAMINED: 1/1 authorized schemas (public); 1 live relations, 2 migration relations");
     expect(drift[0]?.evidence).toContain("Catalog queries completed 3/3");
@@ -167,7 +172,7 @@ globalThis.fetch = async (url, init) => {
     const f = fixture();
     const findings = await runSupabaseScan({ projectRef: "synthetic", managementApiToken: "fixture-token", fetchImpl: f.fetchImpl, migrationsDir: f.dir, driftSchemas: ["public", "extensions"] });
     const drift = findings.filter((row) => row.id.startsWith("SB-DRIFT-"));
-    expect(drift.map((row) => row.id)).toEqual(["SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table", "SB-DRIFT-TABLE-MISSING-extensions-same_name"]);
+    expect(drift.map((row) => row.id)).toEqual(["SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table", "SB-DRIFT-TABLE-MISSING-extensions-same_name", "SB-DRIFT-COLUMNS-00"]);
     expect(drift[0]?.evidence).toContain("EXAMINED: 2/2 authorized schemas (public, extensions); 2 live relations, 4 migration relations");
     expect(drift[0]?.evidence).toContain("Catalog queries completed 6/6");
     const meta: ReportMeta = { client: "Synthetic", subtitle: "Scope", date: "2026-09-25", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not verified", authModel: "Supabase", headline: "Schema comparison", scope: "Synthetic catalog", methodology: "M1", outOfScope: "Production rows" };
@@ -183,7 +188,7 @@ globalThis.fetch = async (url, init) => {
     const findings = await runSupabaseScan({ projectRef: "synthetic", managementApiToken: "fixture-token", fetchImpl: f.fetchImpl, migrationsDir: f.dir, driftSchemas: ["public", "extensions"] });
     const drift = findings.filter((row) => row.id.startsWith("SB-DRIFT-"));
     // A foreign response invalidates public too; otherwise independent public comparison survives.
-    expect(drift.map((row) => row.id)).toEqual(failure === "foreign" ? ["SB-DRIFT-00"] : ["SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table"]);
+    expect(drift.map((row) => row.id)).toEqual(failure === "foreign" ? ["SB-DRIFT-00", "SB-DRIFT-COLUMNS-00"] : ["SB-DRIFT-00", "SB-DRIFT-TABLE-MISSING-public-missing_table", "SB-DRIFT-COLUMNS-00"]);
     expect(drift[0]?.evidence).toContain("UNASSESSED SCHEMAS:");
     expect(drift[0]?.evidence).toContain("extensions:");
     expect(drift.some((row) => row.id.startsWith("SB-DRIFT-TABLE-MISSING-extensions"))).toBe(false);
