@@ -15,8 +15,10 @@ When the warning fires, the owner prepares a reviewed refresh before the earlies
 expiry. Confirm that each target's pinned commit is unchanged, obtain authorization for
 the live OSV submission, and run `tools/harvey-tsx src/cli/corpus-advisory-snapshot.ts`
 from a fresh worktree. The scanner is the only writer of compressed payloads and manifest
-epochs. Regenerate `src/environment-dependency-inventory.json` with its owning census
-command after committing changed source or inputs. Do not edit `capturedAt`, `expiresAt`,
+epochs. Run `pnpm validate:env-census` after committing changed source or inputs and review the
+changed rows in `.harvey-verify/environment-dependency-census-diff.txt`; the inventory is generated,
+not committed, and an added or changed dependency row needs a `Census-Ack:` trailer on the branch
+(GitLab #1688). Do not edit `capturedAt`, `expiresAt`,
 payloads or hashes by hand, or move an expiry without an actual recapture.
 
 Review every target in the generated manifest, including targets with no findings.
