@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe } from "./fs-walk.js";
 import { detectPackageManager, installExtraCommand, npmOnlyFlags, resolvePackageManagerEvidence, withRestoredManifestAsync, type PackageManager, type PackageManagerResolution } from "./package-manager.js";
@@ -118,9 +118,133 @@ const INSTALL_INPUT_NAMES = new Set([
   ".npmrc",
   ".yarnrc",
   ".yarnrc.yml",
+  ".pnpmfile.mjs",
   ".pnpmfile.cjs",
   "pnpmfile.cjs",
 ]);
+
+// A pnpmfile is target code that pnpm runs inside the install, so every file pnpm may load as one
+// is an install input. MEASURED 2026-10-30 (GitLab #1473), one marker-writing hook per shape:
+// pnpm 11.1.3 loads a root .pnpmfile.mjs, else .pnpmfile.cjs, and the files named by the
+// `pnpmfile` (string or list) and `globalPnpmfile` settings of pnpm-workspace.yaml, which replace
+// the default; it ignores those settings in .npmrc. pnpm 10.33.4 loads .pnpmfile.cjs and honours
+// the settings in both files, including each `pnpmfile[]=` list entry of .npmrc. Neither version
+// loads pnpmfile.cjs/.mjs, .pnpmfile.js or a workspace member's pnpmfile. Both expand a leading `~`
+// to HOME and read pnpm-workspace.yaml with js-yaml, whose `<<` merge keys yaml's `merge: true`
+// reproduces (single, list and override cases measured). The union of versions is kept: the cache
+// path runs the target's own declared version.
+const PNPMFILE_SETTINGS = ["pnpmfile", "globalPnpmfile", "global-pnpmfile"] as const;
+const DEFAULT_PNPMFILES = [".pnpmfile.mjs", ".pnpmfile.cjs"] as const;
+
+// Which file pnpm opens for a name is the volume's decision, not a string comparison: on this
+// case-insensitive APFS host pnpm loads .PNPMFILE.MJS, .pnpmfile.mjſ (long s), .pnpmﬁle.mjs (fi
+// ligature), pnpm-workſpace.yaml, an NFD-stored file for an NFC setting and hooks/xß.cjs for
+// `hooks/xss.cjs` (MEASURED 2026-10-30, #1473 re-verification). A second round of name folding in
+// code was still short of the volume, so inputs are identified by asking it: lstat the candidate
+// name and hold the walked entry with the same dev+ino, keyed by its real on-disk name. On a
+// case-sensitive volume the same lstat finds only the exact name, exactly as pnpm does.
+function fileIdentity(path: string): string | undefined {
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    return stat ? `${stat.dev}:${stat.ino}` : undefined;
+  } catch (error) {
+    if (["ENOTDIR", "ELOOP", "ENAMETOOLONG", "EILSEQ"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  }
+}
+
+/** One walk's view: is this entry the file the volume resolves an input name or configured path to? */
+function inputMatcher(root: string, configured: Iterable<string>): (dir: string, path: string) => boolean {
+  const configuredIds = new Set([...configured].map((path) => fileIdentity(join(root, path))).filter((id): id is string => id !== undefined));
+  const byDir = new Map<string, Set<string>>();
+  return (dir, path) => {
+    let ids = byDir.get(dir);
+    if (!ids) {
+      ids = new Set([...INSTALL_INPUT_NAMES].map((name) => fileIdentity(join(dir, name))).filter((id): id is string => id !== undefined));
+      byDir.set(dir, ids);
+    }
+    if (ids.size === 0 && configuredIds.size === 0) return false;
+    const id = fileIdentity(path);
+    return id !== undefined && (ids.has(id) || configuredIds.has(id));
+  };
+}
+
+interface PnpmfileShape {
+  /** Target-relative files named by a pnpmfile setting, as written; install inputs alongside INSTALL_INPUT_NAMES. */
+  configured: Set<string>;
+  /** Settings naming code no snapshot can hold, so an operator-authorized install fails closed. */
+  uncovered: string[];
+  /** Config-dependency plugins whose pnpmfile pnpm fetches into node_modules/.pnpm-config. */
+  plugins: string[];
+}
+
+function pnpmfileShape(readRoot: (name: string) => string | undefined): PnpmfileShape {
+  const shape: PnpmfileShape = { configured: new Set(), uncovered: [], plugins: [] };
+  const settings: Array<[string, unknown]> = [];
+  const workspace = readRoot("pnpm-workspace.yaml");
+  if (workspace !== undefined) {
+    try {
+      const parsed = (parseYaml(workspace, { merge: true }) ?? {}) as Record<string, unknown>;
+      for (const key of PNPMFILE_SETTINGS) if (parsed[key] !== undefined && parsed[key] !== null) settings.push([`pnpm-workspace.yaml ${key}`, parsed[key]]);
+      const configDependencies = parsed.configDependencies;
+      if (configDependencies && typeof configDependencies === "object") {
+        // pnpm 11.1.3 calcPnpmfilePathsOfPluginDeps: these names load pnpmfile.mjs/.cjs from the plugin.
+        shape.plugins = Object.keys(configDependencies).filter((name) => name.startsWith("pnpm-plugin-") || name.startsWith("@pnpm/plugin-") || name.includes("/pnpm-plugin-")).sort();
+      }
+    } catch (error) {
+      shape.uncovered.push(`pnpm-workspace.yaml could not be parsed for pnpmfile settings: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  for (const line of readRoot(".npmrc")?.split(/\r?\n/) ?? []) {
+    const match = /^\s*(pnpmfile|global-pnpmfile|globalPnpmfile)(\[\])?\s*=\s*(.*?)\s*$/.exec(line);
+    if (match) settings.push([`.npmrc ${match[1]}${match[2] ?? ""}`, match[3]]);
+  }
+  for (const [source, value] of settings) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      const text = typeof item === "string" ? item.replace(/^(["'])(.*)\1$/, "$2") : undefined;
+      const path = text === undefined ? undefined : posix.normalize(text);
+      const problem = text === undefined || path === undefined ? "is not a path string"
+        // pnpm on POSIX loads a root file whose name literally contains the backslash (MEASURED).
+        : text.includes("\\") ? "contains a backslash, which pnpm on POSIX reads as part of a file name the snapshot does not key"
+          : text.includes("${") ? "expands an environment variable"
+            : text.startsWith("~") ? "resolves outside the target (pnpm expands ~ to HOME)"
+              : posix.isAbsolute(text) || /^[A-Za-z]:/.test(text) || path === "." || path === ".." || path.startsWith("../") ? "resolves outside the target"
+                : path.split("/").some((segment) => SKIP_DIRS.has(segment)) ? "is inside a directory the install-input walk skips"
+                  : !/\.[cm]?js$/.test(path) ? "has no .cjs/.mjs/.js extension, so Node module resolution may load a different file"
+                    : undefined;
+      if (problem) shape.uncovered.push(`${source} ${JSON.stringify(item)} ${problem}`);
+      else shape.configured.add(path!);
+    }
+  }
+  return shape;
+}
+
+/** Read a root settings file under whatever on-disk name the volume resolves it to, as pnpm does. */
+function readRootText(root: string): (name: string) => string | undefined {
+  return (name) => {
+    const path = join(root, name);
+    return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path, "utf8") : undefined;
+  };
+}
+
+/** Disclose target pnpmfile code a pnpm install may run, and the shapes no install input covers. */
+function pnpmfileExecutionReason(root: string, manager: PackageManager): string | undefined {
+  if (manager !== "pnpm") return undefined;
+  const shape = pnpmfileShape(readRootText(root));
+  // Name only what the install-input walk holds, by its on-disk spelling. "(absent)" means the
+  // volume resolves the configured path to nothing, which is the same answer pnpm gets.
+  const configured = new Map([...shape.configured].map((path) => [path, fileIdentity(join(root, path))]));
+  const wanted = new Set([...DEFAULT_PNPMFILES.map((name) => fileIdentity(join(root, name))), ...configured.values()].filter((id): id is string => id !== undefined));
+  const pnpmfiles = installInputs(root).filter((path) => wanted.has(fileIdentity(path) ?? "")).map((path) => relative(root, path));
+  const absent = [...configured].filter(([, id]) => id === undefined).map(([path]) => `${path} (absent)`);
+  const files = [...pnpmfiles, ...absent].sort();
+  const parts = [
+    ...(files.length > 0 ? [`target pnpmfile code may execute during pnpm install and rewrite source/configuration: ${files.join(", ")}; modules a pnpmfile imports are not install inputs`] : []),
+    ...(shape.uncovered.length > 0 ? [`pnpmfile settings not covered as install inputs: ${shape.uncovered.join("; ")}`] : []),
+    ...(shape.plugins.length > 0 ? [`config-dependency plugin pnpmfiles execute from node_modules/.pnpm-config, pinned by pnpm-workspace.yaml rather than held as target files: ${shape.plugins.join(", ")}`] : []),
+  ];
+  return parts.length > 0 ? parts.join("; ") : undefined;
+}
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "coverage", ".yarn-cache"]);
 const INSTALL_LIFECYCLE_HOOKS = new Set(["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"]);
@@ -634,6 +758,7 @@ function combineReasons(...reasons: (string | undefined)[]): string | undefined 
 
 function installInputs(root: string): string[] {
   const files: string[] = [];
+  const held = inputMatcher(root, pnpmfileShape(readRootText(root)).configured);
   const walk = (dir: string): void => {
     for (const entry of readEntriesSafe(dir).entries) {
       if (entry.isDirectory) {
@@ -641,7 +766,7 @@ function installInputs(root: string): string[] {
         continue;
       }
       const rel = relative(root, entry.path).replaceAll("\\", "/");
-      if (isInstallInput(rel)) files.push(entry.path);
+      if (held(dir, entry.path) || isPrefixInput(rel)) files.push(entry.path);
     }
   };
   walk(root);
@@ -821,6 +946,8 @@ interface OperatorInputSnapshot {
   directories: Map<string, Stats>;
   files: Map<string, { content: Buffer; mode: number }>;
   captured: boolean;
+  /** Configured pnpmfile paths fixed from the captured inputs, so an install that rewrites the setting leaves the checked set intact. */
+  pnpmfiles: ReadonlySet<string>;
   resolution?: PackageManagerResolution;
   configuration?: string;
   failure?: DependencyPreparationResult;
@@ -846,12 +973,13 @@ function regularInput(path: string): { content: Buffer; mode: number } {
   }
 }
 
-function isInstallInput(path: string): boolean {
-  return INSTALL_INPUT_NAMES.has(basename(path)) || [".yarn/patches/", ".yarn/plugins/", ".yarn/releases/", "patches/"].some((prefix) => path.startsWith(prefix));
+function isPrefixInput(path: string): boolean {
+  return [".yarn/patches/", ".yarn/plugins/", ".yarn/releases/", "patches/"].some((prefix) => path.startsWith(prefix));
 }
 
 function readOperatorInputs(snapshot: OperatorInputSnapshot, files: OperatorInputSnapshot["files"] = new Map(), checkTopology = true): OperatorInputSnapshot["files"] {
   assertOperatorBoundary(snapshot);
+  const held = inputMatcher(snapshot.root, snapshot.pnpmfiles);
   const walk = (dir: string): void => {
     const current = lstatSync(dir);
     const original = snapshot.directories.get(dir);
@@ -861,9 +989,11 @@ function readOperatorInputs(snapshot: OperatorInputSnapshot, files: OperatorInpu
       if (SKIP_DIRS.has(entry.name)) continue;
       const path = relative(snapshot.root, entry.path).replaceAll("\\", "/");
       if (entry.isSymbolicLink) throw new Error(`operator install-input topology contains a symbolic link: ${path}`);
-      if (INSTALL_INPUT_NAMES.has(entry.name) && !entry.isFile) throw new Error(`operator install input is not a regular file: ${path}`);
+      const input = held(dir, entry.path);
+      if (input && !entry.isFile) throw new Error(`operator install input is not a regular file: ${path}`);
+      if (input && process.platform !== "win32" && entry.name.includes("\\")) throw new Error(`operator install input name contains a backslash the snapshot path does not key: ${JSON.stringify(entry.name)}`);
       if (entry.isDirectory) walk(entry.path);
-      else if (isInstallInput(path)) files.set(path, regularInput(entry.path));
+      else if (input || isPrefixInput(path)) files.set(path, regularInput(entry.path));
     }
   };
   walk(snapshot.root);
@@ -902,14 +1032,16 @@ function restoreOperatorInputs(snapshot: OperatorInputSnapshot): string[] {
   attempt(() => {
     directory(snapshot.root);
     for (const path of snapshot.files.keys()) parents(path);
+    const held = inputMatcher(snapshot.root, snapshot.pnpmfiles);
     const walk = (dir: string): void => {
       assertOperatorBoundary(snapshot);
       if (!lstatSync(dir).isDirectory()) throw new Error(`operator restoration refuses a non-directory: ${dir}`);
       for (const entry of readEntriesLstatSafe(dir)) {
         if (SKIP_DIRS.has(entry.name)) continue;
         const path = relative(snapshot.root, entry.path).replaceAll("\\", "/");
-        if (entry.isSymbolicLink || (isInstallInput(path) && !snapshot.files.has(path) && !entry.isDirectory)) rmSync(entry.path, { force: true });
-        else if (INSTALL_INPUT_NAMES.has(entry.name) && !snapshot.files.has(path)) rmSync(entry.path, { recursive: true, force: true });
+        const input = held(dir, entry.path);
+        if (entry.isSymbolicLink || ((input || isPrefixInput(path)) && !snapshot.files.has(path) && !entry.isDirectory)) rmSync(entry.path, { force: true });
+        else if (input && !snapshot.files.has(path)) rmSync(entry.path, { recursive: true, force: true });
         else if (entry.isDirectory) walk(entry.path);
       }
     };
@@ -964,12 +1096,26 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
   try {
     if (options.installationPolicy) {
       const parent = realpathSync(dirname(resolve(options.targetDir)));
-      snapshot = { root: join(parent, basename(resolve(options.targetDir))), ancestors: new Map(), directories: new Map(), files: new Map(), captured: false };
+      snapshot = { root: join(parent, basename(resolve(options.targetDir))), ancestors: new Map(), directories: new Map(), files: new Map(), captured: false, pnpmfiles: new Set() };
       for (let dir = parent; ; dir = dirname(dir)) {
         snapshot.ancestors.set(dir, lstatSync(dir));
         if (dirname(dir) === dir) break;
       }
       snapshot.files = readOperatorInputs(snapshot, snapshot.files);
+      // Parse the settings from the contained snapshot, never by following target topology again.
+      const captured = snapshot.files;
+      const pnpmfiles = pnpmfileShape((name) => {
+        const id = fileIdentity(join(snapshot!.root, name));
+        const hit = id === undefined ? undefined : [...captured.keys()].find((path) => !path.includes("/") && fileIdentity(join(snapshot!.root, path)) === id);
+        return hit === undefined ? undefined : captured.get(hit)!.content.toString("utf8");
+      });
+      if (pnpmfiles.uncovered.length > 0) {
+        throw new Error(`target pnpmfile settings name code no install-input snapshot can hold: ${pnpmfiles.uncovered.join("; ")}`);
+      }
+      if (pnpmfiles.configured.size > 0) {
+        snapshot.pnpmfiles = pnpmfiles.configured;
+        snapshot.files = readOperatorInputs(snapshot, new Map());
+      }
       snapshot.resolution = resolvePackageManagerEvidence(snapshot.root);
       const hash = createHash("sha256");
       for (const [path, file] of [...snapshot.files].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) hash.update(path).update("\0").update(file.content).update("\0");
@@ -1196,7 +1342,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
       assertOperatorInputsUnchanged(operatorInputs!);
       const reason = `operator-selected ${manager}@${version} using ${policy.lockfile}; ${policy.provenance}; original source conflict retained: ${resolution.status === "not-assessed" ? resolution.detail : resolution.status}; frozen installation completed; cache reuse disabled`;
       options.onEvent?.(`DEPENDENCY PREP OPERATOR ${reason}`);
-      return { status: "non-cacheable", complete: true, cacheable: false, packageManager: manager, packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason, sourceTreeCacheable: false, sourceTreeReason: "operator-selected mixed-lock installation is never cacheable" };
+      return { status: "non-cacheable", complete: true, cacheable: false, packageManager: manager, packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason, sourceTreeCacheable: false, sourceTreeReason: combineReasons("operator-selected mixed-lock installation is never cacheable", pnpmfileExecutionReason(options.targetDir, manager))! };
     } catch (error) {
       return incomplete(`operator-authorized frozen installation failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1213,7 +1359,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
       mkdirSync(storeDir, { recursive: true });
       await runInstall({ bin: manager, args, cwd: options.targetDir, env: environment }, "legacy");
       options.onEvent?.(`DEPENDENCY PREP BYPASS ${manager}: ${reason}; legacy install completed and quality-scan remains non-cacheable`);
-      return { status: "non-cacheable", complete: true, cacheable: false, packageManager: manager, packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason, sourceTreeCacheable: false, sourceTreeReason: `unkeyed legacy ${manager} install may execute lifecycle code` };
+      return { status: "non-cacheable", complete: true, cacheable: false, packageManager: manager, packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason, sourceTreeCacheable: false, sourceTreeReason: combineReasons(`unkeyed legacy ${manager} install may execute lifecycle code`, pnpmfileExecutionReason(options.targetDir, manager))! };
     } catch (error) {
       return incomplete(`${reason}; ${manager} install failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -1253,6 +1399,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
   );
   const preInstallSourceTreeReason = combineReasons(
     projectLifecycleReason(options.targetDir),
+    pnpmfileExecutionReason(options.targetDir, manager),
     lockfileLifecycleReason(manager, lockText),
   );
   let hit: PreparationReceipt | undefined;
