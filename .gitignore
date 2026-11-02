@@ -45,6 +45,12 @@ stryker.probe.config.json
 audit-runs/
 harvey-readiness-e2e-*/
 
+# #1688 — generated verification artifacts: the environment-dependency census of the tree under test,
+# its diff against the comparison base, and the light-suite dependency manifest. Written by
+# `pnpm verify`, uploaded as light:verify's job artifacts, never committed: a committed copy was a
+# merge input that conflicted between unrelated MRs on nearly every merge (src/verify-artifacts.ts).
+/.harvey-verify/
+
 # The sweep ledger's canonical home (operator ruling 2026-10-18, #1428): repository root, not
 # `.git/`, which a clone does not carry. Ignored rather than committed — it is working state, and
 # ignoring it also stops the environment-dependency census writing rows for it into a committed

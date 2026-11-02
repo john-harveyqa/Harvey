@@ -5,12 +5,17 @@ import { gunzipSync } from "node:zlib";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { censusDigest, censusGitObject, type EvidenceLocation, type EvidenceVenue } from "./environment-dependency-census-schema.js";
+import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 
-// Only circular outputs are excluded. Census implementation and tests are ordinary inputs.
+// Only the circular output is excluded. Census implementation and tests are ordinary inputs. The
+// inventory itself is no longer tracked (GitLab #1688): it is written under .harvey-verify/, which
+// is ignored in this repository and skipped here regardless, so a tree without that ignore rule
+// (a fixture, a stale clone) still never censuses the census's own output.
 export const CENSUS_SELF_PATHS = [
-  "src/environment-dependency-inventory.json",
   "docs/design/environment-dependency-census.md",
 ] as const;
+
+const isCensusSelf = (path: string): boolean => (CENSUS_SELF_PATHS as readonly string[]).includes(path) || path.startsWith(`${VERIFY_ARTIFACT_DIR}/`);
 
 export interface CensusFile {
   path: string; bytes: Buffer; text: string | null; format: string;
@@ -67,13 +72,12 @@ export function readCensusSnapshot(root: string, ref: string | undefined, workin
     return { path: entry.slice(tab + 1), mode, kind, oid: oid! };
   });
   const files: CensusFile[] = [];
-  const self = new Set<string>(CENSUS_SELF_PATHS);
   if (workingTree) {
     // Include indexed removals (detected by the comparison), tracked modifications, and
     // unignored additions. This makes the local gate useful before a commit, too.
     const paths = [...new Set(git(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).toString().split("\0").filter(Boolean))].sort();
     for (const path of paths) {
-      if (self.has(path)) continue;
+      if (isCensusSelf(path)) continue;
       const parts = path.split("/");
       if (parts.some((part) => !part || part === "." || part === "..")) throw new Error(`invalid working-tree path ${path}`);
       for (let index = 1; index < parts.length; index++) {
@@ -95,7 +99,7 @@ export function readCensusSnapshot(root: string, ref: string | undefined, workin
       } else files.push(decode(path, readFileSync(join(root, path)), stat.mode & 0o111 ? "100755" : "100644"));
     }
   } else {
-    const blobs = entries.filter((e) => e.kind === "blob" && !self.has(e.path));
+    const blobs = entries.filter((e) => e.kind === "blob" && !isCensusSelf(e.path));
     const batch = blobs.length ? git(["cat-file", "--batch"], blobs.map((e) => e.oid).join("\n") + "\n") : Buffer.alloc(0);
     let offset = 0;
     for (const entry of blobs) {
@@ -110,7 +114,7 @@ export function readCensusSnapshot(root: string, ref: string | undefined, workin
       if (entry.mode === "120000") { file.text = null; file.format = "symlink"; file.limitation = "Committed symlink bytes are retained; host destination is not followed."; }
       files.push(file);
     }
-    for (const entry of entries.filter((e) => e.kind !== "blob" && !self.has(e.path))) files.push({ ...decode(entry.path, Buffer.from(`${entry.kind} ${entry.oid}`), "160000", entry.oid), text: null, format: "gitlink", limitation: "Gitlink contents are outside this committed tree; the target identity is retained, dependency contents unresolved." });
+    for (const entry of entries.filter((e) => e.kind !== "blob" && !isCensusSelf(e.path))) files.push({ ...decode(entry.path, Buffer.from(`${entry.kind} ${entry.oid}`), "160000", entry.oid), text: null, format: "gitlink", limitation: "Gitlink contents are outside this committed tree; the target identity is retained, dependency contents unresolved." });
   }
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return { commit, mode: workingTree ? "working-tree" : "committed", files };

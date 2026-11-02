@@ -125,19 +125,40 @@ path-filtered ones, light:site-build and light:runtime-freshness, which ci:migra
 in its output on every pipeline so their absence is never read as a suite that ran. Those counts
 are a measurement of that day's tree, not a contract; re-trace before quoting them.
 Inside light:verify the TEST step is selected, not path-filtered (GitLab #1603): `pnpm verify`
-runs `pnpm test:select` (src/cli/test-deps.ts), which reads src/test-deps-manifest.json, a
-committed trace of every light test file's imports, runtime reads (src/ included), child-process
-loads and reads, directory listings and git commands (tools/test-deps-trace.mjs), and runs exactly
-the files whose measured inputs the merge request changed, printing "N of M" and the reason for
-each file. It prints "FULL: <reason>" and runs everything when the manifest is missing or stale
-(`pnpm validate:test-deps`, in the same chain, fails that case), when a changed path is covered by
-no measured edge and is not on the reviewed list in src/test-selection-policy.ts, when the change
-touches the toolchain or CI configuration (package.json, the lockfile, vitest/tsconfig, the tracer,
-.gitlab-ci.yml, ci/gitlab/**), on the default branch, on schedules, and whenever there is no
-merge-request diff base. The job itself still runs on every pipeline with no `changes:` rule, so
-the contract above is unchanged: selection is a property of the test step, backstopped by the
-full run on every main pipeline, and a miss found there is a manifest defect to file and fix.
-Typecheck, lint, knip, test-only-exports, precision, doctrine and both census checks run in full.
+runs `pnpm test:select` (src/cli/test-deps.ts), which reads .harvey-verify/test-deps-manifest.json,
+a trace of every light test file's imports, runtime reads (src/ included), child-process loads and
+reads, directory listings and git commands (tools/test-deps-trace.mjs), and runs exactly the files
+whose measured inputs changed since the commit the manifest was traced at, printing "N of M" and
+the reason for each file. The manifest is not committed (GitLab #1688): the full run on main and on
+the weekly light schedule traces the suite while running it, writes the manifest (this job uploads
+.harvey-verify/ under artifacts for review, kept past expiry for main's latest pipeline) and
+publishes it gzipped to the project's generic package registry
+(PUT /projects/:id/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz by job
+token), and a merge-request pipeline downloads that file by job token before selecting. The
+registry rather than the job artifact because artifact download by job token is Premium-only
+(MEASURED 2026-10-31: HTTP 401 from a merge-request pipeline) and the project drops to Free on
+2026-11-10. It prints "FULL: <reason>" and runs everything when no manifest can be fetched or
+parsed, when it is stale through any path outside the diff, when a changed path is covered by no measured edge and is not on the reviewed list in
+src/test-selection-policy.ts, when the change touches the toolchain or CI configuration
+(package.json, the lockfile, vitest/tsconfig, the tracer, .gitlab-ci.yml, ci/gitlab/**), on the
+default branch, on schedules, and whenever there is no merge-request diff base. The job itself
+still runs on every pipeline with no `changes:` rule, so the contract above is unchanged:
+selection is a property of the test step, backstopped by the full run on every main pipeline, and
+a miss found there is a manifest defect to file and fix. A trace that fails its measured controls
+(manifestControls in src/test-deps.ts) is not published at all, so selecting runs keep the previous
+manifest or run FULL. Typecheck, lint, knip, test-only-exports, precision, doctrine and the
+environment census run in full; the census (`pnpm validate:env-census`) generates the inventory of
+the tree under test into .harvey-verify/, checks this repository's population contract, generates
+the comparison base in a process of its own (the merge-request diff base; on main the parent
+commit) and writes the rows that differ to .harvey-verify/environment-dependency-census-diff.txt,
+uploaded with the same artifacts. Census gate (operator ruling 2026-11-01): an added or changed
+dependency row fails the step until a commit in <base>..HEAD carries a `Census-Ack: <row id or
+glob>` trailer for it (the failure prints the exact trailers to add; a pattern must name a file or
+directory before its first wildcard, a bare `*` is refused); venue changes and removals are
+disclosed. Reads are rows keyed by what they read (`<file>#env-read:<class>:<NAME>`,
+`<file>#file-read:unresolved:<literal path>`), so a new env-var or file read in an existing file is a
+new row, and row identity carries no line number, so moving code re-gates nothing. On main a merge commit's rows were gated on the merge-request pipeline and are disclosed
+(the squash keeps only the MR title, so branch trailers do not reach main); a direct push is gated.
 Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
 and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
 checks the remaining image-provided shell, Git, archive, compiler, and process tools before any

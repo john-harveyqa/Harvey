@@ -3,7 +3,8 @@
 // A test runs when anything it was MEASURED to depend on changed. The measurement is a trace of the
 // suite (tools/test-deps-trace.mjs) that records, per test file, the modules it and its child
 // processes loaded, the repo files they read, the directories they listed, and the git commands they
-// ran. src/cli/test-deps.ts turns that trace into src/test-deps-manifest.json and consumes it.
+// ran. src/cli/test-deps.ts turns that trace into .harvey-verify/test-deps-manifest.json (not
+// committed since GitLab #1688: main publishes it, selecting runs fetch it) and consumes it.
 //
 // Why a manifest and not vitest's own `--changed`: #1105 measured 178 light test files that read
 // repo files OUTSIDE their import graph at runtime (.gitlab-ci.yml, ci/gitlab/*, root manifests,
@@ -21,27 +22,26 @@
 // manifest is missing or stale, a changed path is covered by no measured edge and no reviewed
 // policy, the change touches the toolchain or CI (src/test-selection-policy.ts), the pipeline is
 // on the default branch or a schedule, or there is no base to diff against.
+//
+// The manifest is not committed (GitLab #1688). The full run on main traces the suite and publishes
+// the manifest to the project's package registry; a selecting run fetches main's latest one, checks
+// its receipts against the tree it is about to test, and diffs against the commit the manifest was
+// traced at when that commit is an ancestor of HEAD. A committed manifest was a merge input that
+// conflicted between unrelated merge requests on nearly every merge.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { affectsNothingReason, alwaysFullReason, isUntracedNonReader, type PathPolicy } from "./test-selection-policy.js";
+import { TEST_DEPS_MANIFEST_PATH } from "./verify-artifacts.js";
 
-export const MANIFEST_PATH = "src/test-deps-manifest.json";
-/** 2 (2026-10-29): rows keep read edges for the unreceipted artifacts (`UNRECEIPTED`); a version-1 manifest predates that and is regenerated in full. */
-const MANIFEST_VERSION = 2;
-
+export const MANIFEST_PATH = TEST_DEPS_MANIFEST_PATH;
 /**
- * Generated artifacts whose READ EDGES are recorded but which carry no RECEIPT (no content hash,
- * and no part in a directory's names-or-contents hash). The manifest, because a row that read it
- * would otherwise go stale on every regeneration. The environment census inventory, because it
- * fingerprints this manifest (MEASURED 2026-10-29: regenerating it after the manifest commit left
- * `--check` with `dependency changed: src/environment-dependency-inventory.json`), so hashing it
- * would make "manifest -> commit -> census -> commit" a cycle neither side could close. The edge
- * stays: a change to either file still selects every test that reads it (MR !97's verifier
- * measured the miss when the edge was dropped: an inventory edit ran 28 files without
- * src/environment-dependency-census.test.ts, which then failed 1 of 15).
+ * 3 (2026-10-31, GitLab #1688): the manifest records the commit it was traced at, so a selecting
+ * run can diff against that commit; it lives in the ignored artifact directory and carries no
+ * special-cased generated paths (those are outside the git universe now, so their edges drop).
+ * An older manifest is unreadable and the run is FULL.
  */
-const UNRECEIPTED: ReadonlySet<string> = new Set([MANIFEST_PATH, "src/environment-dependency-inventory.json"]);
+const MANIFEST_VERSION = 3;
 
 /** One line of tracer output. `child` marks records written by a spawned process. */
 export interface TraceRecord {
@@ -65,6 +65,8 @@ export interface TestRow extends TestEdges {
 export interface Manifest {
   version: number;
   generator: string;
+  /** HEAD when the manifest was traced: the tree its receipts describe when that tree was clean. */
+  commit: string;
   /** Every file some row depends on, with its content hash. */
   paths: Record<string, string>;
   /** Every `lists` prefix, hashed over the tracked NAMES under it. */
@@ -104,18 +106,18 @@ function isUnder(path: string, prefix: string): boolean {
   return prefix === "" || path === prefix || path.startsWith(`${prefix}/`);
 }
 
-/** Tracked paths under `prefix`, never including the unreceipted artifacts (writing them must not stale any receipt). */
+/** Tracked paths under `prefix`. */
 function under(prefix: string, universe: ReadonlySet<string>): string[] {
-  return [...universe].filter((path) => !UNRECEIPTED.has(path) && isUnder(path, prefix)).sort();
+  return [...universe].filter((path) => isUnder(path, prefix)).sort();
 }
 
 /** Hash of the tracked names under `prefix`: changes when a file is added, removed or renamed there. */
-export function listingSha(prefix: string, universe: ReadonlySet<string>): string {
+function listingSha(prefix: string, universe: ReadonlySet<string>): string {
   return sha256(under(prefix, universe).join("\n"));
 }
 
 /** Hash of the tracked names and contents under `prefix`: changes when anything there changes. */
-export function contentSha(prefix: string, root: string, universe: ReadonlySet<string>): string {
+function contentSha(prefix: string, root: string, universe: ReadonlySet<string>): string {
   return sha256(under(prefix, universe).map((path) => `${path}\0${fileSha(root, path) ?? "absent"}`).join("\n"));
 }
 
@@ -241,7 +243,8 @@ export function coarsen(edges: TestEdges, counts: ReadonlyMap<string, number>): 
 }
 
 /** Assemble a manifest: rows coarsened, every file edge hashed from the tree, every prefix hashed from the universe. */
-export function buildManifest(rows: Record<string, TestRow>, root: string, universe: ReadonlySet<string>, generator: string): Manifest {
+export function buildManifest(rows: Record<string, TestRow>, root: string, universe: ReadonlySet<string>, generator: string, commit: string): Manifest {
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`test-deps: manifest commit must be a full sha, got ${commit}`);
   const paths: Record<string, string> = {};
   const listings: Record<string, string> = {};
   const contents: Record<string, string> = {};
@@ -260,14 +263,13 @@ export function buildManifest(rows: Record<string, TestRow>, root: string, unive
     for (const prefix of row.content) contentful.add(prefix);
   }
   for (const path of [...files].sort()) {
-    if (UNRECEIPTED.has(path)) continue;
     const sha = fileSha(root, path);
     if (sha === null) throw new Error(`test-deps: traced dependency ${path} is not a readable file`);
     paths[path] = sha;
   }
   for (const prefix of [...listed].sort()) listings[prefix] = listingSha(prefix, universe);
   for (const prefix of [...contentful].sort()) contents[prefix] = contentSha(prefix, root, universe);
-  return { version: MANIFEST_VERSION, generator, paths, listings, contents, tests };
+  return { version: MANIFEST_VERSION, generator, commit, paths, listings, contents, tests };
 }
 
 export function manifestJson(manifest: Manifest): string {
@@ -279,6 +281,7 @@ export function parseManifest(text: string): Manifest {
   if (!value || typeof value !== "object") throw new Error("test-deps manifest is not an object");
   const manifest = value as Partial<Manifest>;
   if (manifest.version !== MANIFEST_VERSION) throw new Error(`test-deps manifest version ${String(manifest.version)} is not ${MANIFEST_VERSION}`);
+  if (typeof manifest.commit !== "string" || !/^[0-9a-f]{40}$/.test(manifest.commit)) throw new Error("test-deps manifest names no commit it was traced at");
   for (const key of ["paths", "listings", "contents", "tests"] as const) {
     if (!manifest[key] || typeof manifest[key] !== "object") throw new Error(`test-deps manifest has no ${key} object`);
   }
@@ -367,7 +370,6 @@ export function checkManifest(manifest: Manifest, root: string, universe: Readon
     }
     for (const kind of FILE_EDGE_KINDS) {
       for (const path of row[kind]) {
-        if (UNRECEIPTED.has(path)) continue;
         if (!(path in manifest.paths)) { stale.add(test); flag(`row ${test} names ${path} (${kind}) with no recorded hash`); }
         else if (movedPaths.has(path)) stale.add(test);
       }
@@ -474,6 +476,65 @@ export function selectionBase(env: NodeJS.ProcessEnv): { base: string } | { full
   if (env.HARVEY_TEST_SELECTION_BASE) return { base: env.HARVEY_TEST_SELECTION_BASE };
   if (env.CI_PIPELINE_SOURCE === "merge_request_event" && env.CI_MERGE_REQUEST_DIFF_BASE_SHA) return { base: env.CI_MERGE_REQUEST_DIFF_BASE_SHA };
   return { full: "no selection base (not a merge-request pipeline and HARVEY_TEST_SELECTION_BASE unset)" };
+}
+
+/**
+ * Why a run whose selection is FULL also traces the suite and writes the manifest: main and the
+ * weekly light schedule publish it as a job artifact for every selecting run to fetch (#1688), and
+ * HARVEY_TEST_DEPS_TRACE=1 asks for the same from any run. Null means a plain full run.
+ */
+/** The registry version selecting runs read; only a pipeline on the default branch may publish it. */
+export const PUBLISHED_VERSION = "main";
+
+/**
+ * The version a run may publish to. `main` is what every selecting run trusts, so only a pipeline on
+ * the default branch (a push or a schedule there) may write it; any other version (a probe named by
+ * HARVEY_TEST_DEPS_PACKAGE_VERSION) may be written from anywhere a credential allows.
+ */
+export function publishVersion(env: NodeJS.ProcessEnv): { version: string } | { reason: string } {
+  const version = env.HARVEY_TEST_DEPS_PACKAGE_VERSION ?? PUBLISHED_VERSION;
+  if (version === PUBLISHED_VERSION && !(env.CI_COMMIT_BRANCH && env.CI_COMMIT_BRANCH === env.CI_DEFAULT_BRANCH)) {
+    return { reason: `refusing to publish test-deps-manifest/${PUBLISHED_VERSION} from ${env.CI_COMMIT_BRANCH ? `branch ${env.CI_COMMIT_BRANCH}` : env.CI ? "a pipeline with no branch" : "outside CI"}: only a pipeline on the default branch publishes that version` };
+  }
+  return { version };
+}
+
+export function publishReason(env: NodeJS.ProcessEnv): string | null {
+  if (env.HARVEY_TEST_DEPS_TRACE === "1") return "HARVEY_TEST_DEPS_TRACE=1";
+  if (env.CI_PIPELINE_SOURCE === "schedule") return "scheduled pipeline";
+  if (env.CI_COMMIT_BRANCH && env.CI_DEFAULT_BRANCH && env.CI_COMMIT_BRANCH === env.CI_DEFAULT_BRANCH) return `pipeline on the default branch ${env.CI_DEFAULT_BRANCH}`;
+  return null;
+}
+
+/**
+ * Measured properties a publishable manifest of THIS repository must have (GitLab #1603 criterion
+ * 4, kept at the point of production now that no committed copy exists for a test to read): the
+ * #1105 readers of the CI configuration carry that edge, some test reads a src/ file as data and
+ * some child reads a file its parent did not, every row imports its own file, and every path a row
+ * names has a receipt. A trace that loses any of these is not published; selecting runs then fall
+ * back to the full suite instead of selecting from a manifest with a known hole.
+ */
+export function manifestControls(manifest: Manifest): string[] {
+  const problems: string[] = [];
+  for (const test of ["src/scored-gates.test.ts", "src/ci-liveness.test.ts"]) {
+    const row = manifest.tests[test];
+    if (!row) { problems.push(`control (a): no row for ${test}`); continue; }
+    if (![...row.reads, ...row.children].includes(".gitlab-ci.yml")) problems.push(`control (a): ${test} no longer reads .gitlab-ci.yml`);
+  }
+  let childOnly = false;
+  let dataRead = false;
+  for (const [test, row] of Object.entries(manifest.tests)) {
+    if (!row.imports.includes(test)) problems.push(`row ${test} does not import its own file`);
+    const inProcess = new Set([...row.imports, ...row.reads]);
+    if (row.children.some((path) => !inProcess.has(path))) childOnly = true;
+    if (row.reads.some((path) => path.startsWith("src/") && !row.imports.includes(path) && !path.endsWith(".test.ts"))) dataRead = true;
+    for (const kind of FILE_EDGE_KINDS) for (const path of row[kind]) if (!(path in manifest.paths)) problems.push(`row ${test} names ${path} (${kind}) with no receipt`);
+    for (const prefix of row.lists) if (!(prefix in manifest.listings)) problems.push(`row ${test} names ${prefix}/ (lists) with no receipt`);
+    for (const prefix of row.content) if (!(prefix in manifest.contents)) problems.push(`row ${test} names ${prefix}/ (content) with no receipt`);
+  }
+  if (!childOnly) problems.push("control (b): no row has a child-process read its parent did not make");
+  if (!dataRead) problems.push("control (c): no row reads a src/ file as data without importing it");
+  return problems;
 }
 
 /** Parse `git diff --name-status --no-renames` output. Unknown letters are reported as modified. */

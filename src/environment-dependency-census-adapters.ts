@@ -100,7 +100,9 @@ function consumer(location: EvidenceLocation, reason: string): EnvironmentDepend
 
 function sourceRecords(ctx: AdapterContext, file: CensusFile, symbol: string) {
   return censusSourceRecords(ctx.files, file.path, symbol, ({ file: dependencyFile, node, dependency }) => {
-    const key = `registry-import-boundary/${node.getStart()}`;
+    // Keyed by the dependency, not the import's offset (GitLab #1688): a second import of the same
+    // dependency in the file merges into this row's links below.
+    const key = "registry-import-boundary";
     const dependencyClass = dependency.startsWith("node:") || dependency === "standalone-entry-point" ? "runtime" : "tool";
     const id = `${dependencyFile.path}#${key}:${dependencyClass}:${dependency}`;
     const link = `${file.path}#${symbol}`;
@@ -154,6 +156,93 @@ function genericRows(ctx: AdapterContext): void {
   }
 }
 
+const FS_MODULES = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"]);
+const FS_READERS = new Set(["readFileSync", "readFile", "readdirSync", "readdir", "existsSync", "statSync", "stat", "lstatSync", "lstat", "openSync", "open", "accessSync", "access", "realpathSync", "realpath", "createReadStream", "opendirSync", "opendir", "readlinkSync", "readlink"]);
+const LOCALE_ENV = new Set(["LANG", "LC_ALL", "LC_COLLATE", "TZ"]);
+
+/**
+ * Reads keyed by what is read (GitLab #1688, operator ruling 2026-11-01). In every parsed
+ * TypeScript/JavaScript file: `process.env.NAME`, `process.env["NAME"]`, `const { NAME } =
+ * process.env` and the same through a direct alias (`const env = process.env`) become one row per
+ * name; a call to a node:fs reader bound by import becomes one row per literal path (the string
+ * parts of its first argument, joined with `/`). A computed name or path is one `dynamic` row per
+ * file and kind: disclosed, keyed once, and not re-gated by a second computed read. Copies
+ * (`{ ...process.env }`), shell files and other unparsed text keep only their whole-content venue.
+ */
+function readRows(ctx: AdapterContext): void {
+  for (const file of ctx.snapshot.files) {
+    const source = file.source;
+    if (!source) continue;
+    const fsNames = new Set<string>();
+    const fsNamespaces = new Set<string>();
+    const envAliases = new Set<string>();
+    const isProcessEnvLiteral = (node: ts.Expression): boolean => {
+      if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return isProcessEnvLiteral(node.expression);
+      return ts.isPropertyAccessExpression(node) && node.name.text === "env" && ts.isIdentifier(node.expression) && node.expression.text === "process";
+    };
+    const isProcessEnv = (node: ts.Expression): boolean => isProcessEnvLiteral(node) || (ts.isIdentifier(node) && envAliases.has(node.text));
+    const bindings = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && FS_MODULES.has(node.moduleSpecifier.text) && node.importClause) {
+        if (node.importClause.name) fsNamespaces.add(node.importClause.name.text);
+        const named = node.importClause.namedBindings;
+        if (named && ts.isNamespaceImport(named)) fsNamespaces.add(named.name.text);
+        if (named && ts.isNamedImports(named)) for (const element of named.elements) ((element.propertyName ?? element.name).text === "promises" ? fsNamespaces : fsNames).add(element.name.text);
+      }
+      if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name) && isProcessEnvLiteral(node.initializer)) envAliases.add(node.name.text);
+      ts.forEachChild(node, bindings);
+    };
+    bindings(source);
+    const seen = new Set<string>();
+    const emit = (key: "env-read" | "file-read", name: string, node: ts.Node): void => {
+      const dynamic = name === "dynamic";
+      const dependencyClass: EnvironmentClass = key === "env-read" ? LOCALE_ENV.has(name) ? "locale" : "runtime" : "unresolved";
+      const id = `${file.path}#${key}:${dependencyClass}:${name}`;
+      if (seen.has(id)) return;
+      seen.add(id);
+      row(ctx, file, key, dependencyClass, name, {
+        classification: "vocabulary-candidate",
+        evidence: { path: file.path, anchor: key, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1 },
+        // A candidate row stays `unresolved` by schema; the computed case is carried by its name and reason.
+        reason: dynamic
+          ? `A ${key === "env-read" ? "process.env access" : "node:fs read"} whose ${key === "env-read" ? "name" : "path"} is computed at run time: recorded once per file, its names are not keyed.`
+          : `Static ${key === "env-read" ? "environment-variable read" : "node:fs read"} keyed by ${key === "env-read" ? "variable name" : "the literal parts of its path"} (GitLab #1688): a new name is a new gated row. Presence is not proof the read executes.`,
+      });
+    };
+    const isFsCallee = (callee: ts.LeftHandSideExpression): boolean => {
+      if (ts.isIdentifier(callee)) return fsNames.has(callee.text);
+      if (!ts.isPropertyAccessExpression(callee)) return false;
+      const owner = callee.expression;
+      if (ts.isIdentifier(owner)) return fsNamespaces.has(owner.text);
+      return ts.isPropertyAccessExpression(owner) && owner.name.text === "promises" && ts.isIdentifier(owner.expression) && fsNamespaces.has(owner.expression.text);
+    };
+    const pathLiterals = (node: ts.Node, out: string[]): void => {
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push(node.text);
+      else if (ts.isTemplateExpression(node)) { out.push(node.head.text); for (const span of node.templateSpans) out.push(span.literal.text); }
+      else ts.forEachChild(node, (child) => pathLiterals(child, out));
+    };
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(node) && isProcessEnv(node.expression)) emit("env-read", node.name.text, node);
+      else if (ts.isElementAccessExpression(node) && isProcessEnv(node.expression)) emit("env-read", ts.isStringLiteralLike(node.argumentExpression) && !ts.isTemplateExpression(node.argumentExpression) ? node.argumentExpression.text : "dynamic", node);
+      else if (ts.isVariableDeclaration(node) && node.initializer && ts.isObjectBindingPattern(node.name) && isProcessEnv(node.initializer)) {
+        for (const element of node.name.elements) {
+          const name = element.propertyName ?? element.name;
+          emit("env-read", element.dotDotDotToken ? "dynamic" : ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : "dynamic", element);
+        }
+      } else if (ts.isCallExpression(node) && node.arguments.length > 0 && isFsCallee(node.expression)) {
+        const callee = node.expression;
+        if (FS_READERS.has(ts.isIdentifier(callee) ? callee.text : (callee as ts.PropertyAccessExpression).name.text)) {
+          const parts: string[] = [];
+          pathLiterals(node.arguments[0]!, parts);
+          const name = parts.map((part) => part.replace(/^\/+|\/+$/g, "")).filter(Boolean).join("/");
+          emit("file-read", name || "dynamic", node);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+}
+
 function reasonRows(ctx: AdapterContext): void {
   const authority = ctx.files.get("src/recorded-reasons.ts");
   if (!authority) return;
@@ -162,12 +251,18 @@ function reasonRows(ctx: AdapterContext): void {
   const members: CensusReconciliation["members"] = [];
   for (const file of ctx.snapshot.files) {
     if (!file.text || !file.text.includes("REASON:")) continue;
+    const blockKeys = new Map<string, number>();
     for (const reason of parseRecordedReasons(file.text, file.path)) {
       const f = reason.fields;
-      const evidence = { path: file.path, anchor: `REASON@${reason.line}`, line: reason.line };
+      const text = Object.values(f).join("\n");
+      // Keyed by the block's own fields, not its line (GitLab #1688): a moved reason keeps its rows;
+      // two identical blocks in one file take an ordinal.
+      const digest = censusDigest(text).slice(0, 12);
+      const ordinal = blockKeys.get(digest) ?? 0;
+      blockKeys.set(digest, ordinal + 1);
+      const evidence = { path: file.path, anchor: `REASON@${digest}${ordinal ? `~${ordinal + 1}` : ""}`, line: reason.line };
       const decisional = f.KIND === "decisional";
       const live = f["FALSIFIER-TIER"];
-      const text = Object.values(f).join("\n");
       const classes = CLASS_HINTS.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
       if (!classes.length) classes.push("unresolved");
       const ids = classes.map((kind) => row(ctx, file, evidence.anchor, kind, decisional ? "recorded-decision" : live ? `live-tier-${live}` : "empirical-falsifier", {
@@ -181,7 +276,7 @@ function reasonRows(ctx: AdapterContext): void {
         links: ["src/cli/validate-reasons.ts", "#1909"],
         reason: `${decisional ? `Decisional record; acceptance is unverified because OWNER/DECISION fields can name a pending operator question` : "Empirical reason with environment/tool identities not supplied by the reason format"}. ${f.REASON ?? ""}${reason.parseErrors.length ? ` Parser reports: ${reason.parseErrors.join("; ")}` : ""}`,
       }).id);
-      members.push({ key: `${file.path}:${reason.line}`, evidence, rowIds: ids, reason: "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run." });
+      members.push({ key: `${file.path}:${evidence.anchor}`, evidence, rowIds: ids, reason: "Reused parsed reason fields; no new reason or baseline was authored and no live falsifier was run." });
     }
   }
   ctx.reconciliations.push({ registry: authority.path, owner: "src/recorded-reasons.ts", state: "present", members, reason: "All decoded committed files are offered to the existing parser, including venues beyond its normal roots. Parsed blocks remain declarations; parse examples and historical prose are not evidence of current execution." });
@@ -483,8 +578,11 @@ function workflowRows(ctx: AdapterContext): void {
         const env = { ...object(data.env), ...object(job.env), ...object(step.env) };
         for (const key of ["LANG", "LC_ALL", "LC_COLLATE", "TZ"]) if (env[key] !== undefined) declared(`steps/${index}/${key}`, "locale", key, env[key], "Declared locale/timezone selection can change sorting, parsing or timestamps; no observed libc/timezone-database identity is implied.");
         if (typeof step.run === "string") {
-          for (const match of step.run.matchAll(/(?:^|[\s"'])(?:export\s+)?(LANG|LC_ALL|LC_COLLATE|TZ)=([^\s;"']+)/g)) declared(`steps/${index}/inline-${match[1]}-${match.index}`, "locale", match[1]!, match[2]!, "Inline shell environment assignment is discovered from executable step content; it is not an observed environment receipt.");
-          for (const match of step.run.matchAll(/["'](LANG|LC_ALL|LC_COLLATE|TZ)["']\s*:\s*["']([^"']+)["']/g)) declared(`steps/${index}/mapping-${match[1]}-${match.index}`, "locale", match[1]!, match[2]!, "A locale/timezone mapping literal appears inside the executable step. Its declared value is recorded without assuming every branch applies it or that a run occurred.");
+          // Keyed by the variable's ordinal within the step, not its character offset (GitLab #1688).
+          const ordinals = new Map<string, number>();
+          const ordinal = (kind: string, name: string): string => { const key = `${kind}-${name}`; const n = (ordinals.get(key) ?? 0) + 1; ordinals.set(key, n); return `${key}-${n}`; };
+          for (const match of step.run.matchAll(/(?:^|[\s"'])(?:export\s+)?(LANG|LC_ALL|LC_COLLATE|TZ)=([^\s;"']+)/g)) declared(`steps/${index}/${ordinal("inline", match[1]!)}`, "locale", match[1]!, match[2]!, "Inline shell environment assignment is discovered from executable step content; it is not an observed environment receipt.");
+          for (const match of step.run.matchAll(/["'](LANG|LC_ALL|LC_COLLATE|TZ)["']\s*:\s*["']([^"']+)["']/g)) declared(`steps/${index}/${ordinal("mapping", match[1]!)}`, "locale", match[1]!, match[2]!, "A locale/timezone mapping literal appears inside the executable step. Its declared value is recorded without assuming every branch applies it or that a run occurred.");
         }
       }
     }
@@ -531,6 +629,7 @@ function historicalRows(ctx: AdapterContext): void {
 export function applyCensusAdapters(snapshot: CensusSnapshot, venues: EvidenceVenue[]): { rows: EnvironmentDependencyRow[]; reconciliations: CensusReconciliation[] } {
   const ctx: AdapterContext = { snapshot, venues, rows: [], reconciliations: [], files: new Map(snapshot.files.map((f) => [f.path, f])) };
   genericRows(ctx);
+  readRows(ctx);
   reasonRows(ctx);
   capturedTools(ctx);
   corpusRows(ctx);
