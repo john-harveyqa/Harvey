@@ -1,10 +1,25 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { inspectCorpusDependencyInputs, prepareCorpusDependencies } from "./corpus-dependency-preparation.js";
 import { readEntriesLstatSafe, readRecursiveSafe } from "./fs-walk.js";
+
+// Whether this volume resolves `requested` to the file stored as `stored`: the question pnpm's own
+// open() asks. APFS folds case, Unicode case and normalisation; ext4 folds nothing (GitLab #1473).
+function volumeResolves(stored: string, requested: string): boolean {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-volume-fold-"));
+  try {
+    mkdirSync(dirname(join(dir, stored)), { recursive: true });
+    writeFileSync(join(dir, stored), "");
+    return lstatSync(join(dir, requested), { throwIfNoEntry: false })?.ino === lstatSync(join(dir, stored)).ino;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 describe("relocatable corpus dependency preparation (#1872)", () => {
   const dirs: string[] = [];
@@ -198,6 +213,83 @@ describe("relocatable corpus dependency preparation (#1872)", () => {
       expect(moved.status).toBe("miss");
       expect(moved.key).not.toBe(first.key);
     }
+  });
+
+  // pnpm 11.1.3 loads a root .pnpmfile.mjs and the files named by pnpm-workspace.yaml `pnpmfile`;
+  // both are target code inside the install, so they key the receipt and are disclosed (GitLab #1473).
+  // A 4th element names the [stored, requested] pair a volume must resolve for pnpm to load the hook;
+  // where this volume does not, pnpm does not load it either and it must not be held or disclosed.
+  it.each([
+    [".pnpmfile.mjs", {}, ".pnpmfile.mjs"],
+    ["a pnpm-workspace.yaml pnpmfile setting", { "pnpm-workspace.yaml": "pnpmfile:\n  - hooks/install.cjs\n" }, "hooks/install.cjs"],
+    ["a pnpm 10 .npmrc pnpmfile setting", { ".npmrc": "pnpmfile=./hooks/install.cjs\n" }, "hooks/install.cjs"],
+    ["a pnpm 10 .npmrc pnpmfile[] list", { ".npmrc": "pnpmfile[]=hooks/install.cjs\npnpmfile[]=hooks/later.cjs\n" }, "hooks/install.cjs"],
+    ["a YAML << merge key", { "pnpm-workspace.yaml": "base: &b {pnpmfile: hooks/install.cjs}\n<<: *b\n" }, "hooks/install.cjs"],
+    ["an upper-case .PNPMFILE.MJS", {}, ".PNPMFILE.MJS", [".PNPMFILE.MJS", ".pnpmfile.mjs"]],
+    ["a long-s .pnpmfile.mj\u017f", {}, ".pnpmfile.mj\u017f", [".pnpmfile.mj\u017f", ".pnpmfile.mjs"]],
+    ["an fi-ligature .pnpm\ufb01le.mjs", {}, ".pnpm\ufb01le.mjs", [".pnpm\ufb01le.mjs", ".pnpmfile.mjs"]],
+    ["a setting whose directory is Hooks/ on disk", { "pnpm-workspace.yaml": "pnpmfile: hooks/install.cjs\n" }, "Hooks/install.cjs", ["Hooks/install.cjs", "hooks/install.cjs"]],
+    ["a setting in pnpm-work\u017fpace.yaml", { "pnpm-work\u017fpace.yaml": "pnpmfile: hooks/install.cjs\n" }, "hooks/install.cjs", ["pnpm-work\u017fpace.yaml", "pnpm-workspace.yaml"]],
+    ["an NFC setting naming an NFD-stored file", { "pnpm-workspace.yaml": "pnpmfile: hooks/caf\u00e9.cjs\n" }, "hooks/cafe\u0301.cjs", ["hooks/cafe\u0301.cjs", "hooks/caf\u00e9.cjs"]],
+    ["an NFC setting naming a file in an NFD-stored directory", { "pnpm-workspace.yaml": "pnpmfile: caf\u00e9/install.cjs\n" }, "cafe\u0301/install.cjs", ["cafe\u0301/install.cjs", "caf\u00e9/install.cjs"]],
+    ["a setting hooks/xss.cjs for a file stored as hooks/x\u00df.cjs", { "pnpm-workspace.yaml": "pnpmfile: hooks/xss.cjs\n" }, "hooks/x\u00df.cjs", ["hooks/x\u00df.cjs", "hooks/xss.cjs"]],
+  ] as Array<[string, Record<string, string>, string, (readonly [string, string])?]>)("keys the receipt on, and discloses, a target pnpmfile loaded through %s (#1473)", async (_label, settings, hook, fold) => {
+    const loads = fold === undefined || volumeResolves(fold[0], fold[1]);
+    const target = fixture("pnpm");
+    for (const [path, content] of Object.entries(settings)) writeFileSync(join(target, path), content);
+    mkdirSync(dirname(join(target, hook)), { recursive: true });
+    writeFileSync(join(target, hook), "export const hooks = {};\n");
+    const cacheDir = mkdtempSync(join(tmpdir(), "harvey-dependency-pnpmfile-"));
+    dirs.push(cacheDir);
+    const options = { targetDir: target, cacheDir, targetRevision: "pin", targetTree: "tree", packageManagerVersion: "11.1.3", runInstall: vi.fn() };
+    const cold = await prepareCorpusDependencies(options);
+    expect(cold).toMatchObject({ status: "miss", complete: true });
+    const before = inspectCorpusDependencyInputs(target, "pnpm", "11.1.3").installConfiguration;
+    writeFileSync(join(target, hook), "export const hooks = { readPackage: (pkg) => pkg };\n");
+    const after = inspectCorpusDependencyInputs(target, "pnpm", "11.1.3").installConfiguration;
+    if (!loads) {
+      expect(cold.sourceTreeReason ?? "").not.toContain(hook);
+      expect(after).toBe(before);
+      return;
+    }
+    expect(cold.sourceTreeCacheable).toBe(false);
+    // Named by its on-disk spelling, because that is the file the install-input walk holds.
+    expect(cold.sourceTreeReason).toContain(`target pnpmfile code may execute during pnpm install and rewrite source/configuration: ${hook}`);
+    expect(cold.sourceTreeReason).toContain("modules a pnpmfile imports are not install inputs");
+    if (fold) expect(cold.sourceTreeReason).not.toContain(`${fold[1]} (absent)`);
+    expect(after).not.toBe(before);
+    expect((await prepareCorpusDependencies(options)).key).not.toBe(cold.key);
+  });
+
+  it("discloses every pnpmfile shape no install input can hold, and only for pnpm (#1473)", async () => {
+    const target = fixture("pnpm");
+    writeFileSync(join(target, "pnpm-workspace.yaml"), [
+      "pnpmfile:", "  - ../outside.cjs", "  - /abs/hook.cjs", "  - ~/home-hook.cjs", "  - 'hooks\\back.cjs'", "  - node_modules/dep/hook.cjs", "  - hooks/no-extension", "  - ${HOOK}.cjs",
+      "globalPnpmfile: hooks/global.cjs",
+      "configDependencies:", "  pnpm-plugin-fixture: 1.0.0+sha512-fixture", "  plain-config: 1.0.0+sha512-fixture", "",
+    ].join("\n"));
+    mkdirSync(join(target, "hooks"));
+    writeFileSync(join(target, "hooks", "global.cjs"), "module.exports = {};\n");
+    const options = { targetDir: target, cacheDir: mkdtempSync(join(tmpdir(), "harvey-dependency-pnpmfile-shape-")), targetRevision: "pin", targetTree: "tree", packageManagerVersion: "11.1.3", runInstall: vi.fn() };
+    dirs.push(options.cacheDir);
+    const result = await prepareCorpusDependencies(options);
+    expect(result.sourceTreeReason).toContain("rewrite source/configuration: hooks/global.cjs;");
+    for (const disclosed of [
+      'pnpm-workspace.yaml pnpmfile "../outside.cjs" resolves outside the target',
+      'pnpm-workspace.yaml pnpmfile "/abs/hook.cjs" resolves outside the target',
+      'pnpm-workspace.yaml pnpmfile "~/home-hook.cjs" resolves outside the target (pnpm expands ~ to HOME)',
+      'pnpm-workspace.yaml pnpmfile "hooks\\\\back.cjs" contains a backslash',
+      'pnpm-workspace.yaml pnpmfile "node_modules/dep/hook.cjs" is inside a directory the install-input walk skips',
+      'pnpm-workspace.yaml pnpmfile "hooks/no-extension" has no .cjs/.mjs/.js extension',
+      'pnpm-workspace.yaml pnpmfile "${HOOK}.cjs" expands an environment variable',
+      "config-dependency plugin pnpmfiles execute from node_modules/.pnpm-config, pinned by pnpm-workspace.yaml rather than held as target files: pnpm-plugin-fixture",
+    ]) expect(result.sourceTreeReason).toContain(disclosed);
+    expect(result.sourceTreeReason).not.toContain("plain-config");
+
+    const npmTarget = fixture("npm");
+    writeFileSync(join(npmTarget, ".pnpmfile.mjs"), "export const hooks = {};\n");
+    const npm = await prepareCorpusDependencies({ ...options, targetDir: npmTarget, packageManagerVersion: "11.12.1" });
+    expect(npm.sourceTreeReason ?? "").not.toContain("pnpmfile");
   });
 
   it("keeps quality results fresh for executable Knip control config and install hooks", async () => {
