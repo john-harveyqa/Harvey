@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "b5e79636b72e54251d711f260ef36fe06ffd856502df887377979b4accd5b4df",
-    "entryId": "DD-0075",
-    "at": "2026-10-31"
+    "sha": "6d026e684a69ed57bc102872d12efa1db239bcdafab1bda4b249640836e56130",
+    "entryId": "DD-0080",
+    "at": "2026-11-02"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "d883d65505a75aaaad0efe2c4b731a436b56bede4126e94076ef6dbf56ecf762",
@@ -25,9 +25,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/corpus-advisory-refresh.md": {
-    "sha": "f27ad4153b20d06fbfbc41a332068c4d3d84193a13e833c5843a5c0153229f68",
-    "entryId": "DD-0010",
-    "at": "2026-10-18"
+    "sha": "b7e031f983bfa890340742964f6883ebd6e5da34f7cf2b98cb3a481ef05293ef",
+    "entryId": "DD-0081",
+    "at": "2026-11-02"
   },
   "docs/runbooks/dry-run-calibration.md": {
     "sha": "a3bba3709430c50d2ebadf55e22cb2c814c54157d10e2eefddc77c2c907798a7",
