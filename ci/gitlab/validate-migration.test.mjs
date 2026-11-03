@@ -283,6 +283,7 @@ test("actual shell proves a failing gate no longer skips its siblings (#1042)", 
     assert.equal(unrun.status, 1); assert.match(unrun.stderr, /claimed gate\(s\) never ran: second/);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
+mutation("Renovate drops --allow-scripts and so loses the pnpmfileChecksum", (c) => { c["dependency:renovate"].script = c["dependency:renovate"].script.map((l) => l.replace(" --allow-scripts=true", "")); }, /dependency:renovate/);
 mutation("Renovate becomes a deployment action", (c) => { c["dependency:renovate"].environment.action = "start"; }, /dependency:renovate.environment/);
 
 test("actual shell proves early success suppresses a failing production command", async () => {
