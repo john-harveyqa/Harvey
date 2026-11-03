@@ -9,7 +9,16 @@
   "automerge": false,
   "prConcurrentLimit": 4,
   "branchConcurrentLimit": 4,
+  "constraints": {
+    "node": "24.19.0",
+    "pnpm": "11.1.3"
+  },
   "packageRules": [
+    {
+      "description": "Never bump the packageManager field: the pnpm version is pinned in CI, tests and scripts that must move together (deliberate upgrade only)",
+      "matchDepTypes": ["packageManager"],
+      "enabled": false
+    },
     {
       "description": "Group non-major npm updates after the seven-day cooldown",
       "matchManagers": ["npm"],
@@ -19,6 +28,12 @@
     {
       "description": "Require explicit review for all major updates",
       "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "On 0.x any minor can break, so a 0.x package needs dashboard approval like a major; own group so one approval gate cannot hold the whole minor/patch group",
+      "matchCurrentVersion": "/^0\\./",
+      "groupName": "npm 0.x updates",
       "dependencyDashboardApproval": true
     }
   ]
