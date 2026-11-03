@@ -20,6 +20,12 @@
       "enabled": false
     },
     {
+      "description": "Packages the root and site/ declare with different ranges: Renovate's lockfile-only path runs a recursive `pnpm update name@version` that forces every importer onto one version (!136: root @types/node ^24 resolved to 22.20.5, ERR_PNPM_OUTDATED_LOCKFILE). Bump the declared ranges instead",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@types/node", "eslint", "eslint-plugin-react-hooks"],
+      "rangeStrategy": "bump"
+    },
+    {
       "description": "Group non-major npm updates after the seven-day cooldown",
       "matchManagers": ["npm"],
       "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
