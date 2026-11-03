@@ -269,6 +269,11 @@ dependency:renovate:
   cache: []
   script:
     - test -n "$RENOVATE_TOKEN"
+    # Renovate 44.88.0 gives hostRule credentials to git only for gomod, cargo and a few other managers, not
+    # npm, so pnpm's fetch of the private @harvieux/verify-guard git dependency had none (!136 got no lockfile
+    # update). GitLab prints a script line unexpanded, so the token never reaches the job log.
+    - git config --global url."https://oauth2:${RENOVATE_TOKEN}@gitlab.com/".insteadOf "https://gitlab.com/"
+    - 'git ls-remote https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git HEAD >/dev/null 2>&1 || { echo "RENOVATE_TOKEN cannot read the private ci-infrastructure dependency"; exit 1; }'
     - renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "renovate"'

@@ -94,6 +94,8 @@ const exactScripts = new Map([
   ["security:semgrep-ast", ["source ci/gitlab/install-mechanical-binaries.sh", "semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools"]],
   ["dependency:renovate", [
     'test -n "$RENOVATE_TOKEN"',
+    'git config --global url."https://oauth2:${RENOVATE_TOKEN}@gitlab.com/".insteadOf "https://gitlab.com/"',
+    'git ls-remote https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git HEAD >/dev/null 2>&1 || { echo "RENOVATE_TOKEN cannot read the private ci-infrastructure dependency"; exit 1; }',
     'renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true',
   ]],
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],

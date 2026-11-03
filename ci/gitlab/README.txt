@@ -203,7 +203,11 @@ replacing them with checkboxes: security:semgrep-ast runs pinned Semgrep over th
 fails on findings or engine/config errors; dependency:renovate runs pinned Renovate against only
 this project, with onboarding and automerge disabled, and refuses to start without RENOVATE_TOKEN.
 Renovate uses the dependency-maintenance environment with action verify so its protected token can
-be scoped to that job without opening a production deployment. They remain partial until planted-failure and merge-request-creation acceptance runs close the
+be scoped to that job without opening a production deployment. Renovate 44.88.0 gives hostRule credentials to
+git only for gomod, cargo and a few other managers, not npm, so the job writes a global git url rewrite
+from RENOVATE_TOKEN (the CI log shows the script line unexpanded) and runs git ls-remote on the private
+ci-infrastructure dependency first, failing loudly if the token cannot read it; without it pnpm's lockfile
+update for @harvieux/verify-guard died on a credentials prompt (GitLab #1382, !136). They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
 Five schedule kinds are admitted: dependencies and freshness below, light (light:verify, the full light suite with no test selection, weekly on Wednesday on the default branch, #1613; operator-created, alert is the pipeline-failure email), heavy (heavy:cli's three shards
