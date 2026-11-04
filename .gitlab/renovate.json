@@ -41,6 +41,12 @@
       "matchCurrentVersion": "/^0\\./",
       "groupName": "npm 0.x updates",
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "ajv is an exact pin bound to the SARIF export's provenance receipt (src/sarif.test.ts: the validator version must equal the committed receipt), so a bump must update that receipt in the same change; deliberate upgrade only, own group",
+      "matchPackageNames": ["ajv"],
+      "groupName": "ajv (SARIF validator pin)",
+      "dependencyDashboardApproval": true
     }
   ]
 }
