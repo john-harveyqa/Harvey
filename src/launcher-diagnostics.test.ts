@@ -195,7 +195,6 @@ const RECORDED_COMMANDS: readonly { file: string; fragment: string; reason: stri
   { file: "src/audit-runners.ts", fragment: "const command = `pnpm exec tsx src/cli/hotspot-scan.ts", reason: "records the argv ctx.exec runs on the line above" },
   { file: "src/scored-gates.ts", fragment: "`pnpm exec tsx src/cli/<gate>.ts` command", reason: "documents the command shape the gate parser recognises" },
   { file: "src/scan/calibration/owasp-nodejs.entries.ts", fragment: "re-measured via `pnpm exec tsx src/cli/validate-calibration.ts` after each rule landed", reason: "how a past recall re-measurement was taken (#1200-#1203)" },
-  { file: "src/scan/calibration/b15-nextjs-authz.entries.ts", fragment: "nothing of the class fired (`pnpm exec tsx src/cli/validate-calibration.ts`, FAIL row)", reason: "the run behind a dated 2026-07-31 MEASURED GAP ruling" },
 ];
 function unguardedLaunchText(file: string, text: string): string[] {
   return text.split("\n").flatMap((line, index) => {

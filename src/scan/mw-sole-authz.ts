@@ -1,0 +1,1711 @@
+// GitLab #1001 (GitHub #1679 archived) / B15 row P-MW-SOLE-AUTHZ — "middleware is the sole authz
+// layer: a route reads privileged data with no session/role check of its own". #1366 ruled it a
+// MEASURED GAP and named the discriminator: the signal is CROSS-FILE — does a Next.js middleware
+// exist for this app, and does its `config.matcher` actually admit this route?
+//
+// OPERATOR RULING 2026-11-02 ("narrow allowlist"), after three verifier rounds found false gates in
+// every general reading of middleware control flow: this pass does NOT evaluate middleware code. It
+// claims only what is provable from what it reads, and DISCLOSES everything else. It claims a route
+// only when ALL of these hold:
+//   1. the app-root middleware (`middleware.*`, or `proxy.*` where the app's Next is provably 16+,
+//      any of .ts/.tsx/.js/.jsx) matches one of the GATE SHAPES below, read literally from the
+//      function Next runs, `(isProxy ? proxy : middleware) || default`, bound once; its module runs
+//      nothing at load but imports of the gate's libraries (each the real package, not a tsconfig
+//      alias) and inert declarations; and its app's next.config, if any, passes the same module rule
+//      (one export of a literal, no write to it anywhere, no wrapper) and sets only allowlisted keys
+//      with literal values (SAFE_CONFIG_KEYS); its packages are registry versions, unoverridden,
+//      and a middleware.* runs on a Next provably patched for CVE-2025-29927 (design note:
+//      docs/design/mw-sole-authz-allowlist.md). Both shapes deny a caller with no session before
+//      any statement that could let that caller through, which is what makes the claim true;
+//   2. the route is ADMITTED by that middleware's EXPORTED matcher, compared case-sensitively as Next
+//      compares it (no exported config = every route). A matcher object with any key but `source`
+//      (a `has`/`missing` condition, Next's documented prefetch exemption included) or a pattern this
+//      pass does not evaluate, or a config with a duplicate key, is `unresolved` and disclosed
+//      (M1-MWSOLE-00), never "covered". A dynamic route is covered only by a matcher that admits its
+//      whole subtree (`<prefix>/:path*`, or `(.*)` when it also admits an optional catch-all's bare
+//      prefix), and an intercepting route is never resolved;
+//   3. the shape's deny does not redirect the caller to this very route (also M1-MWSOLE-00);
+//   4. the route itself runs a service-role (RLS-bypassing) query and makes no session/auth call,
+//      signature or shared-secret check in its body or a helper GateResolver resolves (a presence
+//      match, counted in M1-MWSOLE-SCOPE-00: GitLab #1701).
+//
+// GATE SHAPES (the whole allowlist; each has its own unit test and mutant). Every library name is
+// the import itself, never shadowed or redeclared in the module:
+//   read-then-deny — at the top of the exported function, after nothing but declarations that run
+//     nothing (no initializer, a literal, or an identifier):
+//       const <v> = await getToken({ req })      (next-auth/jwt; `req` the entry's own parameter,
+//                                                optionally `secret: process.env.X`, nothing else), or
+//       const { data: { user } } = await <c>.auth.getUser()
+//                                                (no argument; <c> = createServerClient(…) from
+//                                                @supabase/ssr, declared earlier in it, its cookie
+//                                                adapter reading `<req>.cookies.getAll()`; no default
+//                                                on `user`),
+//     IMMEDIATELY followed by `if (!<v>) <deny>` with no else (nothing runs between the two, so a
+//     later rebinding of <v> comes too late to change the check).
+//     Supabase getSession, getToken `raw`/`decode` and getServerSession are NOT shapes.
+//   verify-or-deny — at the top, after the same pure declarations, one of which reads the middleware's
+//     own request parameter: `<req>.cookies.get("<name>")?.value` (optionally `?? ""`) or
+//     `<req>.headers.get("authorization")` into <t>, bound once: `try { <s> = jwt.verify(<t>,
+//     <secret>[, <opts>]) | await jwtVerify(<t>, <secret>[, <opts>]) … } catch { <deny> }` (jwt from
+//     "jsonwebtoken", called with no callback; jwtVerify from "jose", awaited), with no `finally`, a
+//     secret read from the environment and never a literal or a fallback to one, and no "none"
+//     among `algorithms`. A caller with no session sends an empty token, the verifier throws, and
+//     the catch denies.
+//   <deny> is literal and structural, never a name match: `return NextResponse|Response.redirect(new
+//   URL("<path>", …)[, <3xx | init>])` to a different path, `return new NextResponse|Response(…,
+//   <init>)`, `return NextResponse|Response.json(…, <init>)`, or a `throw` (in read-then-deny), as the
+//   first statement of the branch. <init> holds ONLY a literal 401/403 `status`, a literal
+//   `statusText` and literal-string headers none of which is `x-middleware-*`. A rewrite is not a
+//   deny: it serves another route's content at this URL, possibly this very page.
+//
+// EVERY other app-root middleware — whether it reads identity or not, whether it denies or not — is
+// disclosed in M1-MWSOLE-01 by name as not confirmed to block a caller with no session, so no
+// middleware produces a silent zero. The real gates in the pinned corpus (boxyhq, cravab,
+// multi-tenant-starter, saas-lite) all fall outside the allowlist and are disclosed there.
+//
+// WHY THE ORIGINAL PLANT DOES NOT FIRE, and must not. `targets/calibration/pages/api/admin/
+// dashboard.js` was planted as this class, but `middleware.ts`'s matcher excludes every `/api` path,
+// and that middleware never denies anyone either. The row moved to a sub-app whose middleware really
+// does deny (`apps/console/`, the verify-or-deny shape).
+//
+// SCOPE, stated so a silence is not read as a clean bill of health:
+//   - privileged access means a Supabase SERVICE-ROLE chain (owner-id.ts's `isServiceRooted`). A
+//     Prisma/Drizzle/raw-SQL route, or a read reached only through an imported data-access helper,
+//     is not examined (GitLab #1658).
+//   - App Router `page.*` server components and `route.*` handlers, Pages Router `pages/api/**` and
+//     `getServerSideProps` pages. Server Actions are not routes, and a check in a parent `layout.*`
+//     is not read (operator ruling 2026-10-31: a layout does not clear a route).
+// Review tier, never free-count.
+
+import ts from "typescript";
+import type { Finding } from "../findings.js";
+import { callChainNames, loc, parse, type SourceInput } from "../detectors/common.js";
+import { collectPathAliases, GateResolver, stripLiteralsAndComments, type PathAlias } from "../detectors/app-router.js";
+import { collectServiceClientNames, isServiceRooted } from "../detectors/owner-id.js";
+import { mechanicalFinding } from "./common.js";
+import type { ResolvedTree } from "./dependencies.js";
+
+const SOURCE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
+// Any `middleware.*` / `proxy.*` name, including the multi-part ones a custom `pageExtensions`
+// admits (`middleware.page.ts`, verifier probe F1). Group 2 is everything after the base name.
+const MIDDLEWARE_FILE = /(?:^|\/)(middleware|proxy)\.((?:[\w-]+\.)*(?:ts|tsx|js|jsx|mts|mjs|cts|cjs))$/;
+// Next's default pageExtensions: a middleware with any other suffix loads only if next.config says so.
+const DEFAULT_PAGE_EXTENSIONS = new Set(["ts", "tsx", "js", "jsx"]);
+const NEXT_CONFIG = /^next\.config\.(?:js|mjs|cjs|ts|mts|cts)$/;
+// The ONLY next.config keys a confirmed gate's app may set (supervisor decision 2026-11-02, the
+// narrow allowlist applied to config): each takes literal values and none touches routing, request
+// handling, module resolution or `process.env`. Every other key, method or computed config is
+// disclosed (verifier round 9: webpack/turbopack aliases, `output: "export"`, `env` inlining a
+// literal secret, a rewrite added by a helper called from `headers()`).
+//   reactStrictMode, productionBrowserSourceMaps   client React/devtools behaviour only;
+//   poweredByHeader, compress, generateEtags       response headers and encoding of served pages;
+//   images                                         the /_next/image optimizer's sources and sizes;
+//   typescript, eslint                             build-time type/lint failure flags.
+const SAFE_CONFIG_KEYS = new Set(["reactStrictMode", "productionBrowserSourceMaps", "poweredByHeader", "compress", "generateEtags", "images", "typescript", "eslint"]);
+const NON_PRODUCT_SEGMENT = /(?:^|\/)(?:node_modules|__tests__|__mocks__|test|tests|e2e|examples?|fixtures?)\//;
+// The only modules a confirmed gate may import: anything else runs load-time code this pass does
+// not read (it could patch NextResponse or the verifier: probes C1, C2). `server-only` is the
+// marker package whose only effect is to fail a client bundle.
+const GATE_LIBRARIES = new Set(["next/server", "next-auth/jwt", "jose", "jsonwebtoken", "@supabase/ssr", "server-only"]);
+
+// A route authenticating its caller by any means: a session/user read, or proof of a shared secret
+// (a webhook signature, a cron/bearer secret compared against an env var). A PRESENCE match: it is
+// counted and disclosed in M1-MWSOLE-SCOPE-00, and GitLab #1701 tracks making it a consumed check.
+const ROUTE_AUTH =
+  /\bauth\s*\.\s*(?:uid|getUser|getSession|getClaims)\b|\bgetServerSession\b|\bgetSession\b|\bgetUser\b|\bgetClaims\b|\bgetCurrentUser\b|\bgetAuthUser\b|\bgetAuthenticatedUser\b|\bauth\s*\(\s*\)|\brequireAuth\b|\brequireUser\b|\brequireSession\b|\brequireAdmin\b|\bwithAuth\b|\bassertAuth\w*|\bassertPermission\b|\bcheckAuth\b|\bverifySession\b|\bverifyToken\b|\bverifyJwt\b|\bjwt\s*\.\s*verify\b|\bjwtVerify\b|\bcurrentUser\s*\(|\bgetAuth\s*\(|\bcreateHmac\b|\bconstructEvent\b|\btimingSafeEqual\b|\bverif\w*Signature\b|\bprocess\s*\.\s*env\s*\.\s*\w*(?:SECRET|TOKEN|API_KEY)\b/;
+
+type MiddlewareCoverage = "covered" | "excluded" | "unresolved";
+interface Matcher {
+  source: string;
+  re: RegExp;
+}
+
+interface Middleware {
+  path: string;
+  /** Directory the middleware governs: its routes live under `<root>app/` and `<root>pages/`. */
+  root: string;
+  /** Why the middleware is not a confirmed gate, quoted in M1-MWSOLE-01; undefined when it is one. */
+  why: string | undefined;
+  /** The allowlisted gate the middleware forms, or undefined (disclosed as M1-MWSOLE-01). */
+  gate: Gate | undefined;
+  /** `undefined` = no matcher, which Next reads as every route. `null` = present but not evaluable. */
+  matchers: Matcher[] | null | undefined;
+}
+
+// Next.js `config.matcher` uses path-to-regexp source syntax: `:name`, `:name(<re>)`, unnamed
+// `(<re>)` groups, and `? * +` modifiers that take the preceding `/` with them. Anything outside
+// that grammar returns undefined so the route reads `unresolved`, never `covered`.
+export function matcherToRegExp(source: string): RegExp | undefined {
+  if (!source.startsWith("/")) return undefined;
+  let out = "";
+  let i = 0;
+  const escape = (c: string) => c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  while (i < source.length) {
+    const c = source[i] as string;
+    if (c === "\\") {
+      const next = source[i + 1];
+      if (next === undefined) return undefined;
+      out += escape(next);
+      i += 2;
+      continue;
+    }
+    if (c === ":" || c === "(") {
+      let pattern = "[^\\/#\\?]+?";
+      if (c === ":") {
+        const name = /^[A-Za-z0-9_]+/.exec(source.slice(i + 1))?.[0];
+        if (!name) return undefined;
+        i += 1 + name.length;
+      }
+      if (source[i] === "(") {
+        let depth = 0;
+        let j = i;
+        for (; j < source.length; j++) {
+          if (source[j] === "\\") { j++; continue; }
+          if (source[j] === "(") depth++;
+          else if (source[j] === ")" && --depth === 0) break;
+        }
+        if (depth !== 0) return undefined;
+        pattern = source.slice(i + 1, j);
+        i = j + 1;
+      }
+      const mod = /[?*+]/.test(source[i] ?? "") ? (source[i++] as string) : "";
+      let prefix = "";
+      if (out.endsWith("\\/")) {
+        out = out.slice(0, -2);
+        prefix = "\\/";
+      }
+      const one = `${prefix}(?:${pattern})`;
+      out += mod === "" ? one : mod === "?" ? `(?:${one})?` : mod === "*" ? `(?:${one})*` : `(?:${one})+`;
+      continue;
+    }
+    if (c === "?" || c === "*" || c === "+") return undefined;
+    out += escape(c);
+    i++;
+  }
+  // Case-SENSITIVE, as Next matches: next@16.2.10 keeps only the regexp's source
+  // (dist/lib/try-to-parse-path.js:58) and rebuilds it with no flags
+  // (dist/shared/lib/router/utils/middleware-route-matcher.js:15). A case-insensitive reading
+  // admitted /admin under an "/ADMIN" matcher Next never runs there (verifier probe M3).
+  try {
+    return new RegExp(`^${out}[\\/#\\?]?$`);
+  } catch {
+    return undefined;
+  }
+}
+
+const unwrap = (e: ts.Expression): ts.Expression => {
+  let x = e;
+  while (ts.isAsExpression(x) || ts.isSatisfiesExpression(x) || ts.isParenthesizedExpression(x)) x = x.expression;
+  return x;
+};
+const stringValue = (expr: ts.Expression): string | undefined => {
+  const e = unwrap(expr);
+  return ts.isStringLiteralLike(e) ? e.text : undefined;
+};
+
+// `export const config = { matcher: … }`, EXPORTED (Next reads no other: a module-local `config`
+// leaves the middleware running on every route, verifier probe M2). One literal, an array of
+// literals, or an array of `{ source: "<literal>" }` objects; anything else makes the whole matcher
+// unevaluable. ANY other key on a matcher object (`has`, `missing`, `locale`) makes whether the
+// middleware runs depend on the request or the config, so the matcher is unresolved. That includes
+// the prefetch exemption from Next's own docs: anyone can send `next-router-prefetch: 1` and skip
+// the middleware (verifier probes D1, D2; D1 confirmed on a next@16.2.10 server).
+function readMatchers(sf: ts.SourceFile): Matcher[] | null | undefined {
+  for (const stmt of sf.statements) {
+    // `export { config }` is a form this pass does not resolve: unresolved, never "every route".
+    if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause) && stmt.exportClause.elements.some((el) => el.name.text === "config")) return null;
+    if (!ts.isVariableStatement(stmt) || !isExported(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || decl.name.text !== "config") continue;
+      if (!decl.initializer) return null;
+      const init = unwrap(decl.initializer);
+      // Only plain `key: value` pairs, each key once: a later duplicate or spread wins at runtime
+      // (probe M11, confirmed on next@16.2.10: `matcher` twice ran the second), and a getter runs
+      // code (M9). Any of these makes the matcher unresolved.
+      if (!ts.isObjectLiteralExpression(init) || !uniquePlainKeys(init)) return null;
+      const prop = init.properties.find((p) => propName(p) === "matcher");
+      if (!prop) return undefined;
+      if (!ts.isPropertyAssignment(prop)) return null;
+      const value = unwrap(prop.initializer);
+      const elements = ts.isArrayLiteralExpression(value) ? [...value.elements] : [value];
+      const out: Matcher[] = [];
+      for (const el0 of elements) {
+        const el = unwrap(el0);
+        let source = stringValue(el);
+        if (source === undefined && ts.isObjectLiteralExpression(el)) {
+          if (el.properties.length !== 1 || el.properties.some((p) => !ts.isPropertyAssignment(p) || propName(p) !== "source")) return null;
+          const src = el.properties[0];
+          if (src && ts.isPropertyAssignment(src)) source = stringValue(src.initializer);
+        }
+        const re = source === undefined ? undefined : matcherToRegExp(source);
+        if (!re || source === undefined) return null;
+        out.push({ source, re });
+      }
+      return out;
+    }
+  }
+  return undefined;
+}
+
+// Every property is a plain `key: value` (or a method, where `methods` allows it) with a static,
+// unique key: no spread, no computed key, no getter or setter, no key given twice.
+function uniquePlainKeys(obj: ts.ObjectLiteralExpression, methods = false): boolean {
+  const seen = new Set<string>();
+  for (const p of obj.properties) {
+    if (!(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || (methods && ts.isMethodDeclaration(p)))) return false;
+    const key = propName(p) ?? (p.name && ts.isNumericLiteral(p.name) ? p.name.text : undefined);
+    if (key === undefined || seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
+const isExported = (s: ts.Statement) => ts.canHaveModifiers(s) && (ts.getModifiers(s) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+const isDefault = (s: ts.Statement) => ts.canHaveModifiers(s) && (ts.getModifiers(s) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+
+// The function Next.js actually runs, resolved as Next resolves it:
+//   const handlerUserland = (isProxy ? mod.proxy : mod.middleware) || mod.default;
+// (next@16.2.10 dist/build/templates/middleware.js:77, isProxy for a `proxy.*` file). So a
+// `middleware.*` exporting `middleware` runs that, never its default export (verifier probe R21),
+// and a `proxy` export from a `middleware.*` never runs (R22). Undefined when the module exports
+// neither; null when it exports the name in a form this pass does not read (a re-export, an imported
+// binding, `export *`) or rebinds it after declaring it (R23, R24): the gate is then searched
+// nowhere, rather than in code no request runs.
+function middlewareEntry(sf: ts.SourceFile, isProxy: boolean): ts.Node | null | undefined {
+  const named = exportedValue(sf, isProxy ? "proxy" : "middleware");
+  return named !== undefined ? named : exportedValue(sf, "default");
+}
+
+function exportedValue(sf: ts.SourceFile, name: string): ts.Node | null | undefined {
+  // A local declaration, bound exactly once in the whole module (no reassignment, no redeclaration).
+  const local = (id: string): ts.Node | null => {
+    if (bindingCount(sf, id) !== 1) return null;
+    for (const s of sf.statements) {
+      if (ts.isFunctionDeclaration(s) && s.name?.text === id) return s;
+      if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === id) return d.initializer ? unwrap(d.initializer) : null;
+    }
+    return null;
+  };
+  let starExport = false;
+  for (const s of sf.statements) {
+    if (name === "default") {
+      if (ts.isFunctionDeclaration(s) && isExported(s) && isDefault(s)) return s.name ? local(s.name.text) : s;
+      if (ts.isExportAssignment(s) && !s.isExportEquals) return ts.isIdentifier(s.expression) ? local(s.expression.text) : unwrap(s.expression);
+    } else {
+      if (ts.isFunctionDeclaration(s) && isExported(s) && !isDefault(s) && s.name?.text === name) return local(name);
+      if (ts.isVariableStatement(s) && isExported(s) && s.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)) return local(name);
+    }
+    if (ts.isExportDeclaration(s) && s.exportClause === undefined) starExport = true;
+    if (ts.isExportDeclaration(s) && s.exportClause && ts.isNamedExports(s.exportClause)) {
+      for (const el of s.exportClause.elements) if (el.name.text === name) return s.moduleSpecifier ? null : local((el.propertyName ?? el.name).text);
+    }
+  }
+  return starExport && name !== "default" ? null : undefined;
+}
+
+// ---- The allowlist (operator ruling 2026-11-02; tightened after the fourth and fifth verifiers).
+// Literal, structural matching only, with every binding and argument the shape names resolved to
+// the library and to the request itself. ----
+
+type GateShape = "read-then-deny" | "verify-or-deny";
+interface Gate {
+  shape: GateShape;
+  /** Source text of the deny statement, quoted in the client's evidence. */
+  deny: string;
+  /** Path a redirect deny sends the caller to; undefined for a 401/403 or a throw. */
+  target: string | undefined;
+}
+const SHAPE_TEXT: Record<GateShape, string> = {
+  "read-then-deny": "a verified session read at the top of the middleware immediately followed by `if (!<session>)` and a deny",
+  "verify-or-deny": "a session cookie or Authorization header verified at the top of the middleware, with the verifier's catch denying",
+};
+
+// Reasons a shape was recognized but its credential is one a caller can forge (supervisor decision
+// 2026-11-02, coordinator item 8: the disclosure names the specific reason).
+const FORGEABLE = {
+  getSession: "it reads the session with Supabase `auth.getSession()`, which trusts the session cookie without checking it with the Supabase server, so a forged cookie passes",
+  raw: "it reads the token with `getToken({ raw: true })`, which returns the cookie string without verifying it, so a forged cookie passes",
+  decode: "it gives `getToken` its own `decode`, which replaces next-auth's verification, so a forged cookie may pass",
+  none: "its verifier accepts the `none` algorithm, so an unsigned token passes",
+  literalSecret: "its verifier's secret is, or falls back to, a literal in the source, so anyone who reads the code can sign a token it accepts",
+  publicSecret: "its verifier's secret is a NEXT_PUBLIC_ environment value, which Next inlines into the client bundle, so every visitor can sign a token it accepts",
+  unresolvedSecret: "its verifier's secret is read in a form this pass does not resolve to an environment value",
+  jwksNotHttps: "its verifier fetches keys from a JWKS URL this pass does not prove is a literal https:// address",
+  publicKeyAlgorithms: "its verifier uses a public key without an `algorithms` list limited to asymmetric algorithms, so the key could be read as an HMAC secret anyone holding it can sign with",
+  privateKey: "its verifier's key literal contains a PRIVATE KEY block, so anyone who reads the code holds a signing key",
+} as const;
+
+const strip = (e: ts.Expression): ts.Expression => {
+  let x = e;
+  while (ts.isParenthesizedExpression(x) || ts.isAwaitExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isSatisfiesExpression(x)) x = x.expression;
+  return x;
+};
+// Like strip, but keeps an `await`: jose's jwtVerify only rejects INSIDE the try when awaited.
+const stripTypes = (e: ts.Expression): ts.Expression => {
+  let x = e;
+  while (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isSatisfiesExpression(x)) x = x.expression;
+  return x;
+};
+const snippet = (sf: ts.SourceFile, node: ts.Node) => node.getText(sf).replace(/\s+/g, " ").slice(0, 140);
+const propName = (p: ts.ObjectLiteralElementLike | ts.BindingElement): string | undefined => {
+  const n = ts.isBindingElement(p) ? (p.propertyName ?? p.name) : p.name;
+  return n !== undefined && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : undefined;
+};
+
+/** Local import binding -> { module, imported name } ("default" for a default or namespace import). */
+function importsOf(sf: ts.SourceFile): Map<string, { module: string; name: string }> {
+  const out = new Map<string, { module: string; name: string }>();
+  for (const s of sf.statements) {
+    if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !s.importClause) continue;
+    const module = s.moduleSpecifier.text;
+    if (s.importClause.name) out.set(s.importClause.name.text, { module, name: "default" });
+    const nb = s.importClause.namedBindings;
+    if (nb && ts.isNamespaceImport(nb)) out.set(nb.name.text, { module, name: "default" });
+    if (nb && ts.isNamedImports(nb)) for (const el of nb.elements) out.set(el.name.text, { module, name: (el.propertyName ?? el.name).text });
+  }
+  return out;
+}
+
+function boundNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : boundNames(el.name)));
+}
+
+// Declarations and writes of `name` inside `root`: each declaration (variable, function, class,
+// parameter) and each assignment or ++/--.
+function bindingCount(root: ts.Node, name: string): number {
+  let n = 0;
+  const visit = (x: ts.Node) => {
+    if ((ts.isVariableDeclaration(x) || ts.isParameter(x)) && boundNames(x.name).includes(name)) n++;
+    else if ((ts.isFunctionDeclaration(x) || ts.isClassDeclaration(x)) && x.name?.text === name) n++;
+    else if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(strip(x.left)) && (strip(x.left) as ts.Identifier).text === name) n++;
+    else if ((ts.isPrefixUnaryExpression(x) || ts.isPostfixUnaryExpression(x)) && (x.operator === ts.SyntaxKind.PlusPlusToken || x.operator === ts.SyntaxKind.MinusMinusToken) && ts.isIdentifier(x.operand) && x.operand.text === name) n++;
+    ts.forEachChild(x, visit);
+  };
+  visit(root);
+  return n;
+}
+
+type Imports = ReturnType<typeof importsOf>;
+// `local` IS the named export of `module`: imported under that name and not re-declared anywhere in
+// the file (a local `const getToken = …` shadows the import: verifier probe R10).
+function isLibrary(sf: ts.SourceFile, imports: Imports, local: string, module: RegExp, name: string): boolean {
+  const imp = imports.get(local);
+  return imp !== undefined && module.test(imp.module) && imp.name === name && bindingCount(sf, local) === 0;
+}
+
+const isLiteral = (e: ts.Expression) => ts.isStringLiteralLike(e) || ts.isNumericLiteral(e) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword;
+// A declaration that runs nothing: no initializer, a literal, or an identifier.
+const isPure = (d: ts.VariableDeclaration) => d.initializer === undefined || isLiteral(d.initializer) || ts.isIdentifier(d.initializer);
+const isProcessEnv = (e0: ts.Expression): boolean => {
+  const e = strip(e0);
+  return ts.isPropertyAccessExpression(e) && e.name.text === "env" && ts.isIdentifier(e.expression) && e.expression.text === "process";
+};
+// `process.env.NAME` or `process.env["NAME"]`, optionally `!`: the name of the environment value
+// read, never a literal in the source.
+const envReadName = (e0: ts.Expression): string | undefined => {
+  const e = strip(e0);
+  if (ts.isPropertyAccessExpression(e) && isProcessEnv(e.expression)) return e.name.text;
+  if (ts.isElementAccessExpression(e) && isProcessEnv(e.expression) && ts.isStringLiteralLike(e.argumentExpression)) return e.argumentExpression.text;
+  return undefined;
+};
+const isEnvRead = (e0: ts.Expression): boolean => envReadName(e0) !== undefined;
+
+// The environment variable an expression reads, resolving one module-level `const`: a direct read,
+// `const X = process.env.X`, `const { X } = process.env` (probe S1), or `env.X` after
+// `const env = process.env` (S8). Undefined when it is none of these.
+function envName(sf: ts.SourceFile, e0: ts.Expression): string | undefined {
+  const direct = envReadName(e0);
+  if (direct !== undefined) return direct;
+  const e = strip(e0);
+  const moduleConst = (name: string): { init: ts.Expression; key: string | undefined } | undefined => {
+    if (bindingCount(sf, name) !== 1) return undefined;
+    for (const st of sf.statements) {
+      if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const d of st.declarationList.declarations) {
+        if (!d.initializer) continue;
+        if (ts.isIdentifier(d.name) && d.name.text === name) return { init: d.initializer, key: undefined };
+        if (ts.isObjectBindingPattern(d.name)) {
+          const el = d.name.elements.find((x) => ts.isIdentifier(x.name) && x.name.text === name);
+          if (el && !el.initializer && !el.dotDotDotToken) return { init: d.initializer, key: propName(el) };
+        }
+      }
+    }
+    return undefined;
+  };
+  if (ts.isIdentifier(e)) {
+    const c = moduleConst(e.text);
+    if (!c) return undefined;
+    if (c.key !== undefined) return isProcessEnv(c.init) ? c.key : undefined;
+    return envReadName(c.init);
+  }
+  if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) {
+    const c = moduleConst(e.expression.text);
+    return c && c.key === undefined && isProcessEnv(c.init) ? e.name.text : undefined;
+  }
+  return undefined;
+}
+
+// A secret the pass can trust as a secret: an environment value that is not `NEXT_PUBLIC_*`,
+// which Next inlines into the client bundle by convention, so every visitor holds it (probe S4).
+function secretEnv(ctx: ShapeContext, e: ts.Expression): boolean {
+  const name = envName(ctx.sf, e);
+  if (name === undefined) return false;
+  if (name.startsWith("NEXT_PUBLIC_")) {
+    ctx.notes.push(FORGEABLE.publicSecret);
+    return false;
+  }
+  return true;
+}
+// `<req>`: the entry's own request parameter, exactly.
+const isReq = (e: ts.Expression | undefined, req: string | undefined) => e !== undefined && req !== undefined && ts.isIdentifier(strip(e)) && (strip(e) as ts.Identifier).text === req;
+
+// An options object this pass can read fully: a literal object with no spread.
+function plainObject(e: ts.Expression | undefined): ts.ObjectLiteralExpression | undefined {
+  if (!e) return undefined;
+  const x = unwrap(e);
+  if (!ts.isObjectLiteralExpression(x) || x.properties.some((p) => ts.isSpreadAssignment(p))) return undefined;
+  return x;
+}
+
+interface ShapeContext {
+  sf: ts.SourceFile;
+  imports: Imports;
+  req: string | undefined;
+  /** The specific forgeable-credential reason, when a near-shape is refused for one. */
+  notes: string[];
+}
+
+// `getToken({ req })` or `getToken({ req, secret: process.env.X })`, with `req` the entry's own
+// request: nothing else. A fabricated request authenticates every caller (verifier probe B2,
+// confirmed against next-auth), and a custom `decode` (B1) or `raw: true` (R1) skips verification.
+function tokenArgsOk(ctx: ShapeContext, call: ts.CallExpression): boolean {
+  const opts = plainObject(call.arguments[0]);
+  if (!opts || call.arguments.length !== 1) return false;
+  let req = false;
+  for (const p of opts.properties) {
+    const key = propName(p);
+    if (key === "raw") ctx.notes.push(FORGEABLE.raw);
+    if (key === "decode") ctx.notes.push(FORGEABLE.decode);
+    if (key === "req" && ts.isShorthandPropertyAssignment(p) && p.name.text === ctx.req) req = true;
+    else if (key === "req" && ts.isPropertyAssignment(p) && isReq(p.initializer, ctx.req)) req = true;
+    else if (key === "secret" && ts.isPropertyAssignment(p) && secretEnv(ctx, p.initializer)) continue;
+    else if (key === "secret" && ts.isShorthandPropertyAssignment(p) && secretEnv(ctx, p.name)) continue;
+    else {
+      if (key === "secret") secretRefusal(ctx, ts.isPropertyAssignment(p) ? p.initializer : p);
+      return false;
+    }
+  }
+  return req;
+}
+
+// The value a session read binds, for read-then-deny; undefined when the declaration is not one.
+function sessionRead(ctx: ShapeContext, decl: ts.VariableDeclaration, clients: ReadonlySet<string>): string | undefined {
+  const { sf, imports } = ctx;
+  // Awaited: an un-awaited read binds a Promise, which `if (!<v>)` never finds falsy.
+  if (!decl.initializer || !ts.isAwaitExpression(stripTypes(decl.initializer))) return undefined;
+  const init = strip(decl.initializer);
+  if (!ts.isCallExpression(init)) return undefined;
+  const callee = init.expression;
+  if (ts.isIdentifier(decl.name) && ts.isIdentifier(callee)) {
+    return isLibrary(sf, imports, callee.text, /^next-auth\/jwt$/, "getToken") && tokenArgsOk(ctx, init) ? decl.name.text : undefined;
+  }
+  // `const { data: { user } } = await <client>.auth.getUser()`, where <client> is a Supabase
+  // createServerClient result fed the request's own cookies, and getUser() takes NO argument (an
+  // argument is a token it validates instead of the caller's: probe B4). getSession is not
+  // accepted: it reads the session cookie without verifying it server-side (probe R14).
+  if (!ts.isObjectBindingPattern(decl.name) || !ts.isPropertyAccessExpression(callee)) return undefined;
+  const authAccess = callee.expression;
+  if (!ts.isPropertyAccessExpression(authAccess) || authAccess.name.text !== "auth" || !ts.isIdentifier(authAccess.expression) || !clients.has(authAccess.expression.text)) return undefined;
+  if (callee.name.text === "getSession") ctx.notes.push(FORGEABLE.getSession);
+  if (callee.name.text !== "getUser" || init.arguments.length !== 0) return undefined;
+  const data = decl.name.elements.find((el) => propName(el) === "data");
+  if (!data || data.initializer || !ts.isObjectBindingPattern(data.name)) return undefined;
+  const hit = data.name.elements.find((el) => propName(el) === "user");
+  // A default (`{ user = {…} }`) replaces the null a caller with no session gets (probe R12).
+  return hit && !hit.initializer && ts.isIdentifier(hit.name) ? hit.name.text : undefined;
+}
+
+// A function (arrow, function expression or method) whose whole body returns `<req>.cookies.getAll()`.
+function returnsRequestCookies(fn: ts.Node, req: string | undefined): boolean {
+  if (!(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isMethodDeclaration(fn)) || !fn.body || fn.parameters.length !== 0) return false;
+  let body: ts.Expression | undefined;
+  if (ts.isBlock(fn.body)) {
+    const [only] = fn.body.statements;
+    body = fn.body.statements.length === 1 && only && ts.isReturnStatement(only) ? only.expression : undefined;
+  } else body = fn.body;
+  if (!body) return false;
+  const call = strip(body);
+  return ts.isCallExpression(call) && call.arguments.length === 0 && ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "getAll"
+    && ts.isPropertyAccessExpression(call.expression.expression) && call.expression.expression.name.text === "cookies" && isReq(call.expression.expression.expression, req);
+}
+
+// `const <c> = createServerClient(<url>, <key>, { cookies: { getAll: () => <req>.cookies.getAll(), setAll… } })`
+// from @supabase/ssr: the only client whose auth.getUser() the read-then-deny shape trusts. The
+// cookie adapter must read the request's own cookies, or it can inject a fixed session (probe B5);
+// a local fake object (R13) or a wrapper module (B7) is not the library.
+function supabaseClient(ctx: ShapeContext, decl: ts.VariableDeclaration): string | undefined {
+  if (!ts.isIdentifier(decl.name) || !decl.initializer) return undefined;
+  const init = strip(decl.initializer);
+  if (!ts.isCallExpression(init) || !ts.isIdentifier(init.expression) || !isLibrary(ctx.sf, ctx.imports, init.expression.text, /^@supabase\/ssr$/, "createServerClient")) return undefined;
+  const [url, key, options] = init.arguments;
+  const configValue = (e: ts.Expression | undefined) => e !== undefined && (isEnvRead(e) || ts.isStringLiteralLike(strip(e)));
+  if (init.arguments.length !== 3 || !configValue(url) || !configValue(key)) return undefined;
+  const opts = plainObject(options);
+  const cookies = opts?.properties.length === 1 && opts.properties[0] && ts.isPropertyAssignment(opts.properties[0]) && propName(opts.properties[0]) === "cookies" ? plainObject(opts.properties[0].initializer) : undefined;
+  if (!cookies) return undefined;
+  let getAll = false;
+  for (const p of cookies.properties) {
+    const name = propName(p);
+    if (name === "setAll") continue;
+    const fn = ts.isPropertyAssignment(p) ? p.initializer : p;
+    if (name !== "getAll" || !returnsRequestCookies(fn, ctx.req)) return undefined;
+    getAll = true;
+  }
+  return getAll ? decl.name.text : undefined;
+}
+
+const DENY_STATUS = new Set(["401", "403"]);
+const REDIRECT_STATUS = new Set(["301", "302", "303", "307", "308"]);
+// A literal number, allowing `401 as const`.
+const numberText = (e: ts.Expression): string | undefined => {
+  const x = unwrap(e);
+  return ts.isNumericLiteral(x) ? x.text : undefined;
+};
+// A response init that carries ONLY what makes it a deny: a literal `status` from `statuses`, and
+// optionally a literal `statusText` and literal-string headers none of which is an `x-middleware-*`
+// instruction (an `x-middleware-next` header makes Next continue to the route: probes A7, B9; a
+// spread, a variable or `NextResponse.next().headers` can carry one: B10 runtime-confirmed, C3).
+function safeInit(e: ts.Expression | undefined, statuses: ReadonlySet<string>, statusRequired: boolean): boolean {
+  if (e === undefined) return !statusRequired;
+  const num = numberText(e);
+  if (num !== undefined) return statuses === REDIRECT_STATUS && statuses.has(num);
+  const obj = plainObject(e);
+  if (!obj) return false;
+  let status = false;
+  for (const p of obj.properties) {
+    if (!ts.isPropertyAssignment(p)) return false;
+    const key = propName(p);
+    if (key === "status") {
+      const value = numberText(p.initializer);
+      // Every `status` key must be a deny status, so a later duplicate has no other value to set (R3).
+      if (value === undefined || !statuses.has(value)) return false;
+      status = true;
+    } else if (key === "statusText") {
+      if (!ts.isStringLiteralLike(unwrap(p.initializer))) return false;
+    } else if (key === "headers") {
+      const headers = plainObject(p.initializer);
+      if (!headers) return false;
+      for (const h of headers.properties) {
+        const name = ts.isPropertyAssignment(h) ? propName(h) : undefined;
+        if (!ts.isPropertyAssignment(h) || name === undefined || /^x-middleware-/i.test(name) || !ts.isStringLiteralLike(unwrap(h.initializer))) return false;
+      }
+    } else return false;
+  }
+  return status || !statusRequired;
+}
+
+// A response that keeps the caller out, recognized by structure: a redirect to a literal path, or a
+// 401/403 response, each with an init carrying nothing else. A rewrite is NOT a deny: it serves
+// another route's content at this URL, which may be this very page (probes W1-W3). A call to a
+// function merely NAMED like a deny is not one.
+function denyExpression(sf: ts.SourceFile, e0: ts.Expression, imports: Imports): Omit<Gate, "shape"> | undefined {
+  const e = strip(e0);
+  const isResponse = (x: ts.Expression) => ts.isIdentifier(x) && ((x.text === "NextResponse" && isLibrary(sf, imports, "NextResponse", /^next\/server$/, "NextResponse")) || (x.text === "Response" && bindingCount(sf, "Response") === 0 && !imports.has("Response")));
+  if (ts.isNewExpression(e) && isResponse(e.expression) && (e.arguments?.length ?? 0) === 2 && safeInit(e.arguments?.[1], DENY_STATUS, true)) return { deny: snippet(sf, e), target: undefined };
+  if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression) || !isResponse(e.expression.expression)) return undefined;
+  const method = e.expression.name.text;
+  if (method === "json" && e.arguments.length === 2 && safeInit(e.arguments[1], DENY_STATUS, true)) return { deny: snippet(sf, e), target: undefined };
+  if (method !== "redirect" || e.arguments.length > 2 || !safeInit(e.arguments[1], REDIRECT_STATUS, false)) return undefined;
+  const url = e.arguments[0];
+  if (!url || !ts.isNewExpression(url) || !ts.isIdentifier(url.expression) || url.expression.text !== "URL") return undefined;
+  const path = url.arguments?.[0];
+  if (!path || !ts.isStringLiteralLike(path) || !path.text.startsWith("/")) return undefined;
+  return { deny: snippet(sf, e), target: normalizePath(path.text.split(/[?#]/)[0] as string) };
+}
+
+// The path a redirect lands on, as the URL parser resolves it: dot segments collapse
+// (`/admin/../admin` is `/admin`, probe B15) and a trailing slash is the same route (R5).
+const normalizePath = (raw: string) => {
+  const p = new URL(raw, "http://h").pathname;
+  return p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p;
+};
+
+// The deny that a branch takes FIRST: `return <deny>`, `throw …` (when allowed), or a block whose
+// first statement is one of those.
+function denyStatement(sf: ts.SourceFile, s: ts.Statement, allowThrow: boolean, imports: Imports): Omit<Gate, "shape"> | undefined {
+  if (ts.isBlock(s)) {
+    const first = s.statements[0];
+    return first ? denyStatement(sf, first, allowThrow, imports) : undefined;
+  }
+  if (ts.isReturnStatement(s) && s.expression) return denyExpression(sf, s.expression, imports);
+  if (allowThrow && ts.isThrowStatement(s)) return { deny: snippet(sf, s), target: undefined };
+  return undefined;
+}
+
+// `<req>.cookies.get("<name>")?.value` (optionally `?? ""`) or `<req>.headers.get("authorization")`,
+// where <req> is the middleware's own request parameter (a fake object's cookies is not: probe V10).
+function isCredentialRead(e0: ts.Expression, req: string): boolean {
+  let e = strip(e0);
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+    if (!ts.isStringLiteralLike(e.right) || e.right.text !== "") return false;
+    e = strip(e.left);
+  }
+  if (ts.isPropertyAccessExpression(e) && e.name.text === "value") e = strip(e.expression);
+  if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression) || e.expression.name.text !== "get") return false;
+  const owner = e.expression.expression;
+  const arg = e.arguments[0];
+  if (!ts.isPropertyAccessExpression(owner) || !ts.isIdentifier(owner.expression) || owner.expression.text !== req || !arg || !ts.isStringLiteralLike(arg)) return false;
+  return owner.name.text === "cookies" || (owner.name.text === "headers" && arg.text.toLowerCase() === "authorization");
+}
+
+// A secret read from the environment and nothing else: `process.env.X`,
+// `new TextEncoder().encode(process.env.X)`, or a module constant holding one of those. A literal,
+// or a fallback to one (`?? "dev-secret"`, probe A5; `?? ""`, V2), is refused: anyone who reads the
+// code holds that key.
+function envSecret(ctx: ShapeContext, e0: ts.Expression | undefined, depth = 0): boolean {
+  if (!e0) return false;
+  const e = strip(e0);
+  if (envName(ctx.sf, e) !== undefined) return secretEnv(ctx, e);
+  // `String(<env>)` and `Buffer.from(<env>, "<encoding>")` only change the form of an environment
+  // secret (probes R4, R5), with the globals not shadowed.
+  if (ts.isCallExpression(e) && e.arguments[0] && envName(ctx.sf, e.arguments[0]) !== undefined) {
+    const c = e.expression;
+    const isString = ts.isIdentifier(c) && c.text === "String" && e.arguments.length === 1 && bindingCount(ctx.sf, "String") === 0;
+    const isBuffer = ts.isPropertyAccessExpression(c) && c.name.text === "from" && ts.isIdentifier(c.expression) && c.expression.text === "Buffer" && bindingCount(ctx.sf, "Buffer") === 0 && e.arguments.length === 2 && ts.isStringLiteralLike(e.arguments[1]!);
+    if (isString || isBuffer) return secretEnv(ctx, e.arguments[0]);
+  }
+  if (ts.isCallExpression(e) && e.arguments.length === 1 && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "encode") {
+    const enc = strip(e.expression.expression);
+    if (ts.isNewExpression(enc) && ts.isIdentifier(enc.expression) && enc.expression.text === "TextEncoder" && (enc.arguments?.length ?? 0) === 0 && bindingCount(ctx.sf, "TextEncoder") === 0) return envSecret(ctx, e.arguments[0], depth);
+  }
+  if (ts.isIdentifier(e) && depth === 0 && bindingCount(ctx.sf, e.text) === 1) {
+    for (const s of ctx.sf.statements) {
+      if (!ts.isVariableStatement(s) || !(s.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === e.text) return envSecret(ctx, d.initializer, 1);
+    }
+  }
+  secretRefusal(ctx, e);
+  return false;
+}
+
+// The TRUE reason a secret was refused (verifier probes S1-S3 once read "a literal" for an
+// environment value the pass did not resolve; R1, R2 and R5 called a JWKS URL, a PEM public key and
+// a base64 encoding argument "a literal secret"). Only a secret that IS a literal, falls back to one
+// (`??`, `||`), or is a module constant holding one, is called a literal.
+function secretRefusal(ctx: ShapeContext, e: ts.Node): void {
+  const literalSecret = (n0: ts.Node, depth = 0): boolean => {
+    const n = ts.isExpression(n0 as ts.Expression) ? strip(n0 as ts.Expression) : n0;
+    if (ts.isStringLiteralLike(n)) return true;
+    if (ts.isBinaryExpression(n) && (n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || n.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return literalSecret(n.left, depth) || literalSecret(n.right, depth);
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "encode" && n.arguments[0]) return literalSecret(n.arguments[0], depth);
+    if (ts.isIdentifier(n) && depth === 0) {
+      for (const st of ctx.sf.statements) {
+        if (!ts.isVariableStatement(st)) continue;
+        for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === n.text && d.initializer) return literalSecret(d.initializer, 1);
+      }
+    }
+    return false;
+  };
+  ctx.notes.push(literalSecret(e) ? FORGEABLE.literalSecret : FORGEABLE.unresolvedSecret);
+}
+
+// A jose key set fetched from an issuer over https: `createRemoteJWKSet(new URL("https://…"))` from
+// jose, inline or in a module constant. The keys are the issuer's public keys, so nothing in the
+// source can sign a token they accept (probe R1). A URL from the environment is not proven https
+// (R3) and keeps the unresolved reason.
+function remoteJwks(ctx: ShapeContext, e0: ts.Expression | undefined, depth = 0): boolean {
+  if (!e0) return false;
+  const e = strip(e0);
+  if (ts.isIdentifier(e) && depth === 0 && bindingCount(ctx.sf, e.text) === 1) {
+    for (const st of ctx.sf.statements) {
+      if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === e.text) return remoteJwks(ctx, d.initializer, 1);
+    }
+    return false;
+  }
+  if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression) || !isLibrary(ctx.sf, ctx.imports, e.expression.text, /^jose$/, "createRemoteJWKSet")) return false;
+  const url = e.arguments[0] && strip(e.arguments[0]);
+  const href = url && ts.isNewExpression(url) && ts.isIdentifier(url.expression) && url.expression.text === "URL" && bindingCount(ctx.sf, "URL") === 0 && url.arguments?.length === 1 ? url.arguments[0] : undefined;
+  if (href && ts.isStringLiteralLike(href) && href.text.startsWith("https://")) return true;
+  if (href) ctx.notes.push(FORGEABLE.jwksNotHttps);
+  return false;
+}
+
+// jsonwebtoken given an asymmetric PUBLIC key literal (a PEM `-----BEGIN PUBLIC KEY-----` block,
+// inline or in a module constant) with `algorithms` limited to asymmetric ones: the key in the
+// source can only verify, never sign (probe R2). Without that algorithms list it is disclosed with
+// its reason, since a public key read as an HMAC secret would let anyone holding it sign.
+function publicKey(ctx: ShapeContext, e0: ts.Expression | undefined, opts: ts.Expression | undefined): boolean {
+  if (!e0) return false;
+  let e = strip(e0);
+  if (ts.isIdentifier(e) && bindingCount(ctx.sf, e.text) === 1) {
+    for (const st of ctx.sf.statements) {
+      if (!ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const)) continue;
+      for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === (e as ts.Identifier).text && d.initializer) e = strip(d.initializer);
+    }
+  }
+  if (!ts.isStringLiteralLike(e) || !/^-----BEGIN PUBLIC KEY-----/.test(e.text)) return false;
+  // A literal that also carries a private key is a signing key in the source (verifier probe K04).
+  if (/PRIVATE KEY/.test(e.text)) {
+    ctx.notes.push(FORGEABLE.privateKey);
+    return false;
+  }
+  const obj = plainObject(opts);
+  const algs = obj?.properties.find((p) => propName(p) === "algorithms");
+  const ok = algs !== undefined && ts.isPropertyAssignment(algs) && ts.isArrayLiteralExpression(algs.initializer) && algs.initializer.elements.length > 0 && algs.initializer.elements.every((x) => ts.isStringLiteralLike(x) && /^(?:RS|PS|ES)(?:256|384|512)$|^EdDSA$/.test(x.text));
+  if (!ok) ctx.notes.push(FORGEABLE.publicKeyAlgorithms);
+  return ok;
+}
+
+// Options a verifier is given: absent, or a plain object whose `algorithms` (if any) is a literal
+// list without "none" (supervisor decision, probes V2, V18).
+function safeOptions(ctx: ShapeContext, e: ts.Expression | undefined): boolean {
+  if (e === undefined) return true;
+  const obj = plainObject(e);
+  if (!obj) return false;
+  const algs = obj.properties.find((p) => propName(p) === "algorithms");
+  if (!algs) return true;
+  if (!ts.isPropertyAssignment(algs) || !ts.isArrayLiteralExpression(algs.initializer)) return false;
+  if (algs.initializer.elements.some((x) => ts.isStringLiteralLike(x) && x.text.toLowerCase() === "none")) ctx.notes.push(FORGEABLE.none);
+  return algs.initializer.elements.every((x) => ts.isStringLiteralLike(x) && x.text.toLowerCase() !== "none");
+}
+
+// The verifier call inside the try: `await jwtVerify(<t>, <secret>[, <opts>])` from jose (awaited,
+// or its rejection escapes the try: probes V6, V7), or `jwt.verify(<t>, <secret>[, <opts>])` from
+// jsonwebtoken with no callback (a callback makes it report instead of throw: probe V5). Returns the
+// token identifier.
+function verifiedToken(ctx: ShapeContext, e0: ts.Expression): string | undefined {
+  const { sf, imports } = ctx;
+  const e = stripTypes(e0);
+  const awaited = ts.isAwaitExpression(e);
+  const call = strip(e);
+  if (!ts.isCallExpression(call)) return undefined;
+  const c = call.expression;
+  const jose = ts.isIdentifier(c) && isLibrary(sf, imports, c.text, /^jose$/, "jwtVerify");
+  const jsonwebtoken = ts.isPropertyAccessExpression(c) && c.name.text === "verify" && ts.isIdentifier(c.expression) && isLibrary(sf, imports, c.expression.text, /^jsonwebtoken$/, "default");
+  if (!(jose ? awaited : jsonwebtoken) || call.arguments.length > 3) return undefined;
+  const [token, secret, opts] = call.arguments;
+  const secretOk = (jose && remoteJwks(ctx, secret)) || (jsonwebtoken && publicKey(ctx, secret, opts)) || envSecret(ctx, secret);
+  const optionsOk = safeOptions(ctx, opts);
+  if (!token || !ts.isIdentifier(token) || !secretOk || !optionsOk) return undefined;
+  return token.text;
+}
+
+/** The allowlisted gate the middleware's exported function forms, or undefined. */
+function recognizeGate(sf: ts.SourceFile, entry: ts.Node | undefined, notes: string[]): Gate | undefined {
+  if (!entry || !(ts.isFunctionDeclaration(entry) || ts.isArrowFunction(entry) || ts.isFunctionExpression(entry)) || !entry.body || !ts.isBlock(entry.body)) return undefined;
+  const fn = entry.body;
+  const reqParam = entry.parameters[0];
+  const reqName = reqParam && ts.isIdentifier(reqParam.name) ? reqParam.name.text : undefined;
+  // The request parameter is bound once, by the parameter itself: a `var req = SERVICE_REQ` or an
+  // assignment inside the body feeds the shape a request of the module's choosing (probes X4, X5).
+  if (reqName !== undefined && bindingCount(entry.body, reqName) !== 0) return undefined;
+  const ctx: ShapeContext = { sf, imports: importsOf(sf), req: reqName, notes };
+  const clients = new Set<string>();
+  const credentials = new Set<string>();
+  const stmts = fn.statements;
+  for (let i = 0; i < stmts.length; i++) {
+    const s = stmts[i]!;
+    if (ts.isTryStatement(s)) {
+      if (s.finallyBlock || !s.catchClause) return undefined;
+      const denied = denyStatement(sf, s.catchClause.block, false, ctx.imports);
+      const first = s.tryBlock.statements[0];
+      if (!denied || !first) return undefined;
+      let call: ts.Expression | undefined;
+      if (ts.isExpressionStatement(first) && ts.isBinaryExpression(first.expression) && first.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) call = first.expression.right;
+      else if (ts.isVariableStatement(first) && first.declarationList.declarations.length === 1) call = first.declarationList.declarations[0]?.initializer;
+      else if (ts.isExpressionStatement(first)) call = first.expression;
+      const token = call ? verifiedToken(ctx, call) : undefined;
+      // The token must be the request's own credential, bound once (no redeclaration or
+      // reassignment in between: probes V8, V9).
+      return token !== undefined && credentials.has(token) && bindingCount(fn, token) === 1 ? { shape: "verify-or-deny", ...denied } : undefined;
+    }
+    // Before the shape: only declarations that run nothing (a literal or identifier initializer),
+    // the shape's own credential read, or a Supabase client. Anything else (an if, a return, a
+    // call, an IIFE, a write to the request) may let a caller through first (probes R16, R17, V16).
+    if (!ts.isVariableStatement(s)) return undefined;
+    const decls = s.declarationList.declarations;
+    if (decls.length !== 1) {
+      if (decls.every(isPure)) continue;
+      return undefined;
+    }
+    const decl = decls[0]!;
+    const value = sessionRead(ctx, decl, clients);
+    if (value !== undefined) {
+      const check = stmts[i + 1];
+      if (!check || !ts.isIfStatement(check) || check.elseStatement) return undefined;
+      const cond = check.expression;
+      if (!(ts.isPrefixUnaryExpression(cond) && cond.operator === ts.SyntaxKind.ExclamationToken && ts.isIdentifier(cond.operand) && cond.operand.text === value)) return undefined;
+      const denied = denyStatement(sf, check.thenStatement, true, ctx.imports);
+      return denied ? { shape: "read-then-deny", ...denied } : undefined;
+    }
+    const client = supabaseClient(ctx, decl);
+    if (client !== undefined) clients.add(client);
+    else if (ctx.req !== undefined && ts.isIdentifier(decl.name) && decl.initializer && isCredentialRead(decl.initializer, ctx.req)) credentials.add(decl.name.text);
+    else if (!isPure(decl)) return undefined;
+  }
+  return undefined;
+}
+
+const TS_CONFIG = /(?:^|\/)(?:tsconfig|jsconfig)(?:\.[\w.-]+)?\.json$/;
+const MODULE_EXTENSIONS = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".d.ts", "/index.ts", "/index.tsx", "/index.js", "/index.jsx"];
+
+function readJsonc(text: string): Record<string, unknown> | undefined {
+  try {
+    const body = text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str: string | undefined) => str ?? "").replace(/,(\s*[}\]])/g, "$1");
+    const value: unknown = JSON.parse(body);
+    return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Whether a library specifier the gate imports provably resolves to the package: no tsconfig or
+// jsconfig governing the middleware maps it (exactly or by a wildcard) to a path in the repository,
+// and no `baseUrl` puts a same-named local module ahead of node_modules (verifier probe B8). A
+// config this pass does not read, or one that extends a config it does not have, is not proof.
+function libraryAliasProblem(path: string, specs: readonly string[], files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[]): string | undefined {
+  const configs = allPaths.filter((p) => TS_CONFIG.test(p) && !/(?:^|\/)node_modules\//.test(p) && path.startsWith(p.slice(0, p.lastIndexOf("/") + 1)));
+  for (const configPath of configs) {
+    const dir = configPath.slice(0, configPath.lastIndexOf("/") + 1);
+    const seen = new Set<string>();
+    let current: string | undefined = configPath;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const file = files.get(current);
+      const json = file ? readJsonc(file.text) : undefined;
+      if (!json) return `its ${current} is not a config this pass reads, so whether it maps a library name to a local path is unknown`;
+      const options = (json.compilerOptions ?? {}) as Record<string, unknown>;
+      const paths = (options.paths ?? {}) as Record<string, unknown>;
+      for (const spec of specs) {
+        const key = Object.keys(paths).find((k) => k === spec || (k.endsWith("*") && spec.startsWith(k.slice(0, -1))));
+        if (key !== undefined) return `its ${current} maps "${key}" to a path in the repository, so "${spec}" is not the library`;
+        if (typeof options.baseUrl === "string") {
+          const base = `${dir}${options.baseUrl}/`.replace(/\/\.\//g, "/").replace(/^\.\//, "");
+          if (MODULE_EXTENSIONS.some((ext) => allPaths.includes(`${base}${spec}${ext}`))) return `its ${current} sets a baseUrl under which a local "${spec}" shadows the library`;
+        }
+      }
+      const parent = json.extends;
+      if (parent === undefined) current = undefined;
+      else if (typeof parent === "string" && parent.startsWith(".")) {
+        const resolved = `${current.slice(0, current.lastIndexOf("/") + 1)}${parent}`.split("/").reduce<string[]>((acc, seg) => (seg === ".." ? acc.slice(0, -1) : seg === "." || seg === "" ? acc : [...acc, seg]), []).join("/");
+        current = resolved.endsWith(".json") ? resolved : `${resolved}.json`;
+      } else return `its ${current} extends ${JSON.stringify(parent)}, a config this pass does not read, so whether it maps a library name to a local path is unknown`;
+    }
+  }
+  return undefined;
+}
+
+// A module-level initializer that runs nothing that could patch a library: a literal (or a literal
+// array/object), an identifier, a function, or an environment secret.
+function inertInitializer(sf: ts.SourceFile, e0: ts.Expression): boolean {
+  const e = unwrap(e0);
+  if (isLiteral(e) || ts.isIdentifier(e) || ts.isArrowFunction(e) || ts.isFunctionExpression(e) || isEnvRead(e) || isProcessEnv(e)) return true;
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every((x) => inertInitializer(sf, x));
+  if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && inertInitializer(sf, p.initializer));
+  return envSecret({ sf, imports: new Map(), req: undefined, notes: [] }, e, 1);
+}
+
+// The module around a confirmed gate runs nothing at load that this pass does not read: only
+// imports of the gate's own libraries (type-only imports aside), inert declarations, functions, the
+// entry and the config. A top-level assignment can patch NextResponse.redirect or jwt.verify
+// (probes C1, C2), a local import runs its own load-time code, and a tsconfig `paths` alias can
+// point a library name at a local stub (B8). Returns the reason, or undefined.
+function moduleProblem(sf: ts.SourceFile, path: string, files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[]): string | undefined {
+  const specs: string[] = [];
+  for (const s of sf.statements) {
+    if (ts.isImportDeclaration(s)) {
+      if (s.importClause?.isTypeOnly) continue;
+      const spec = ts.isStringLiteral(s.moduleSpecifier) ? s.moduleSpecifier.text : "";
+      if (!GATE_LIBRARIES.has(spec)) return `it imports "${spec}", whose load-time code this pass does not read`;
+      specs.push(spec);
+      continue;
+    }
+    if (ts.isFunctionDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) continue;
+    if (ts.isExportDeclaration(s) && !s.moduleSpecifier) continue;
+    if (ts.isExportAssignment(s) && !s.isExportEquals && inertInitializer(sf, s.expression)) continue;
+    if (ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression)) continue;
+    // A jose remote key set is lazy (it fetches on first verify) and patches nothing, so a module
+    // constant holding one, over a literal https URL, is inert too (probe R1).
+    const imports = importsOf(sf);
+    const jwksConst = (d: ts.VariableDeclaration) => d.initializer !== undefined && remoteJwks({ sf, imports, req: undefined, notes: [] }, d.initializer, 1);
+    if (ts.isVariableStatement(s) && s.declarationList.declarations.every((d) => d.initializer === undefined || inertInitializer(sf, d.initializer) || jwksConst(d))) continue;
+    return `its module runs \`${snippet(sf, s).slice(0, 80)}\` at load, which this pass does not evaluate`;
+  }
+  return libraryAliasProblem(path, specs, files, allPaths);
+}
+
+function readMiddleware(path: string, sf: ts.SourceFile, root: string, projectRoot: string, files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[], locked: LockedVersions | undefined): Middleware {
+  const entry = middlewareEntry(sf, MIDDLEWARE_FILE.exec(path)?.[1] === "proxy");
+  const notes: string[] = [];
+  const shape = entry ? recognizeGate(sf, entry, notes) : undefined;
+  const imported = [...importsOf(sf).values()].map((i) => i.module).concat(sf.statements.filter(ts.isImportDeclaration).map((d) => (ts.isStringLiteral(d.moduleSpecifier) ? d.moduleSpecifier.text : "")));
+  const problem = shape ? (moduleProblem(sf, path, files, allPaths) ?? buildInputProblem(projectRoot, files, allPaths) ?? packageProblem(projectRoot, imported, files, allPaths, locked)) : undefined;
+  const gate = problem ? undefined : shape;
+  const why = gate ? undefined : (problem ?? (entry ? (notes[0] ?? "it matches none of the confirmed gate shapes") : "its exported entry point is not one this pass reads"));
+  return { path, root, why, gate, matchers: readMatchers(sf) };
+}
+
+// A value made only of literals: strings, numbers, booleans, null, and arrays or plain objects of
+// those, each key once. No identifier, function, method or environment read.
+function literalTree(e0: ts.Expression): boolean {
+  const e = unwrap(e0);
+  if (isLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || (ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand))) return true;
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every((x) => literalTree(x));
+  return ts.isObjectLiteralExpression(e) && uniquePlainKeys(e) && e.properties.every((p) => ts.isPropertyAssignment(p) && literalTree(p.initializer));
+}
+
+// A next.config value that runs nothing at load: a literal, an identifier, a function or method,
+// an environment read, or an array or object of those with each key once (a duplicate key is read
+// last-wins, M11's class).
+function configValueInert(e0: ts.Expression): boolean {
+  const e = unwrap(e0);
+  if (isLiteral(e) || ts.isIdentifier(e) || ts.isArrowFunction(e) || ts.isFunctionExpression(e) || isEnvRead(e) || ts.isNoSubstitutionTemplateLiteral(e)) return true;
+  if (ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand)) return true;
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every((x) => configValueInert(x));
+  if (ts.isObjectLiteralExpression(e)) return uniquePlainKeys(e, true) && e.properties.every((p) => !ts.isPropertyAssignment(p) || configValueInert(p.initializer));
+  return false;
+}
+
+// The next.config module runs nothing that could make the config Next reads differ from the literal
+// this pass reads (the moduleProblem rule, applied to next.config): only imports, inert
+// declarations, functions, the config literal and ONE export of it. A write to the config binding,
+// to `module.exports` or `exports` (probes N1, N2: N1 confirmed on next@16.2.10, `/stats` served the
+// data), an `Object.assign` (N3), an element write (N4), an IIFE (N12), a conditional (Q3) or a
+// wrapper or function config (N5, N6) means the config is disclosed. Returns the literal or the reason.
+function readNextConfig(sf: ts.SourceFile, configPath: string): ts.ObjectLiteralExpression | string {
+  const unread = `its ${configPath} does not export a literal object this pass reads, so whether it rewrites or renames routes is unknown`;
+  const runs = (node: ts.Node) => `its ${configPath} runs \`${snippet(sf, node).slice(0, 80)}\` at load, so the config Next reads may differ from the literal this pass reads`;
+  let exported: ts.Expression | undefined;
+  let exportStatement: ts.Node | undefined;
+  for (const st of sf.statements) {
+    if (ts.isImportDeclaration(st) || ts.isFunctionDeclaration(st) || ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) continue;
+    if (ts.isExpressionStatement(st) && ts.isStringLiteral(st.expression)) continue;
+    if (ts.isVariableStatement(st) && st.declarationList.declarations.every((d) => d.initializer === undefined || configValueInert(d.initializer))) continue;
+    const isModuleExports = ts.isExpressionStatement(st) && ts.isBinaryExpression(st.expression) && st.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && st.expression.left.getText(sf).replace(/\s+/g, "") === "module.exports";
+    if ((isModuleExports || (ts.isExportAssignment(st) && !st.isExportEquals)) && exportStatement === undefined) {
+      exported = ts.isExportAssignment(st) ? st.expression : ((st as ts.ExpressionStatement).expression as ts.BinaryExpression).right;
+      exportStatement = st;
+      continue;
+    }
+    return runs(st);
+  }
+  if (!exported) return unread;
+  let value = unwrap(exported);
+  let binding: string | undefined;
+  if (ts.isIdentifier(value)) {
+    binding = value.text;
+    let found: ts.Expression | undefined;
+    for (const st of sf.statements) if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name) && d.name.text === binding && d.initializer) found = d.initializer;
+    if (!found || bindingCount(sf, binding) !== 1) return unread;
+    value = unwrap(found);
+  }
+  if (!ts.isObjectLiteralExpression(value) || !configValueInert(value)) return unread;
+  // No write to the config anywhere in the module, not even inside a function that might run: not
+  // through its binding, `module.exports`, `exports`, `this` (a config method's receiver), or any
+  // local alias of those (`const a = nextConfig`).
+  const names = new Set(["module", "exports", ...(binding ? [binding] : [])]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    const collect = (n: ts.Node) => {
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && !names.has(n.name.text)) {
+        const init = strip(n.initializer);
+        if ((ts.isIdentifier(init) && names.has(init.text)) || init.kind === ts.SyntaxKind.ThisKeyword) {
+          names.add(n.name.text);
+          grew = true;
+        }
+      }
+      ts.forEachChild(n, collect);
+    };
+    collect(sf);
+  }
+  let write: ts.Node | undefined;
+  const root = (x: ts.Expression): ts.Expression => {
+    let r = strip(x);
+    while (ts.isPropertyAccessExpression(r) || ts.isElementAccessExpression(r)) r = strip(r.expression);
+    return r;
+  };
+  const visit = (n: ts.Node) => {
+    if (write || n === exportStatement) return;
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+      const r = root(n.left);
+      if (r.kind === ts.SyntaxKind.ThisKeyword || (ts.isIdentifier(r) && names.has(r.text))) write = n;
+    }
+    if (ts.isDeleteExpression(n)) write = n;
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && /^(?:Object|Reflect)$/.test(n.expression.expression.text)) write = n;
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return write ? runs(write) : value;
+}
+
+// Why this app's next.config stops a claim, or undefined when it provably leaves middleware routing
+// at Next's defaults: it passes the module rule, and every key it sets is in SAFE_CONFIG_KEYS with
+// literal values. A blocklist of routing keys missed webpack/turbopack aliases, `output: "export"`
+// and `env` (round 9), so only an allowlist is sound.
+function nextConfigProblem(projectRoot: string, files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[]): string | undefined {
+  const configPaths = allPaths.filter((p) => p.startsWith(projectRoot) && !p.slice(projectRoot.length).includes("/") && NEXT_CONFIG.test(p.slice(projectRoot.length)));
+  for (const configPath of [...new Set(configPaths)].sort()) {
+    const file = files.get(configPath);
+    if (!file) return `its ${configPath} is not a file this pass reads, so whether it rewrites or renames routes is unknown`;
+    const obj = readNextConfig(parse(configPath, file.text), configPath);
+    if (typeof obj === "string") return obj;
+    for (const p of obj.properties) {
+      const key = propName(p) ?? "";
+      if (!SAFE_CONFIG_KEYS.has(key) || !ts.isPropertyAssignment(p) || !literalTree(p.initializer)) return `its ${configPath} sets \`${key}\`, which is not one of the keys this pass confirms leave routing, request handling, module resolution and the environment alone`;
+      // `typescript.tsconfigPath` points the build at a tsconfig whose `paths` this pass does not read (probe N05).
+      if (key === "typescript" && ts.isObjectLiteralExpression(p.initializer) && p.initializer.properties.some((q) => propName(q) === "tsconfigPath")) return `its ${configPath} sets \`typescript.tsconfigPath\`, so the build resolves modules through a tsconfig this pass does not read`;
+    }
+  }
+  return undefined;
+}
+
+// `next` declared at or above the app is provably 16 or later: a range whose every comparator has
+// a lower bound of 16+ (`^16.2.0`, `>=16`, `16.1.0`). A `||`, `<` or hyphen-range token matches no
+// comparator, so it fails the range.
+function provablyNext16(range: string): boolean {
+  const r = range.trim();
+  if (!r) return false;
+  return r.split(/\s+/).every((t) => {
+    const m = /^(?:\^|~|>=|=)?v?(\d+)(?:\.\d+){0,2}(?:-[\w.]+)?$/.exec(t);
+    return m !== null && Number(m[1]) >= 16;
+  });
+}
+
+// The packages a gate's correctness rests on: Next itself and the libraries a shape may import.
+const GATE_PACKAGES = ["next", "next-auth", "jose", "jsonwebtoken", "@supabase/ssr", "server-only"];
+// The verification libraries that must be listed (operator ruling 2026-11-03). `next` is required
+// separately (its version decides CVE-2025-29927); `server-only` verifies nothing.
+const REQUIRED_LISTING = ["next-auth", "jose", "jsonwebtoken", "@supabase/ssr"];
+const packageOf = (spec: string) => (spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : (spec.split("/")[0] ?? spec));
+// An override, resolution or pnpm override that names `pkg` (`pkg`, `**/pkg`, `foo>pkg`,
+// `pkg@^16`), at any depth of the block.
+function overridesPackage(block: unknown, pkg: string): boolean {
+  if (!block || typeof block !== "object") return false;
+  const escaped = pkg.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const re = new RegExp(`(?:^|[/>])${escaped}(?:@[^/>]*)?$`);
+  return Object.entries(block as Record<string, unknown>).some(([key, value]) => re.test(key) || overridesPackage(value, pkg));
+}
+const overridesNext = (block: unknown) => overridesPackage(block, "next");
+// A registry version or range (`^14.2.25`, `16.x`, `>=15.2.3`, `latest`): no `file:`, `link:`,
+// `npm:` alias, `workspace:`, git or URL specifier, all of which carry a `:`, `/` or `#`.
+const registrySpec = (spec: unknown) => typeof spec === "string" && spec.trim() !== "" && !/[:/#]/.test(spec);
+
+// CVE-2025-29927: a request carrying `x-middleware-subrequest` skipped middleware entirely, so a
+// middleware.* is a gate only on a Next provably at or above the fix for its release line
+// (GHSA-f82v-jwr5-mffw: 12.3.5, 13.5.9, 14.2.25, 15.2.3; 16.x was never affected). Confirmed on a
+// next@15.1.0 server: the gated page served its data to `x-middleware-subrequest:
+// middleware:middleware:middleware:middleware:middleware` (verifier probe K3).
+const CVE_29927_FIXED: Record<number, [number, number, number]> = { 12: [12, 3, 5], 13: [13, 5, 9], 14: [14, 2, 25], 15: [15, 2, 3] };
+function patchedFor29927(major: number, minor: number, patch: number, prerelease: boolean): boolean {
+  if (major >= 16) return true;
+  // A prerelease below 16 is not provably after the fix: 14.3.0-canary.87 sorts above 14.2.25 but
+  // was published in May 2024, ten months before it (verifier probe V01, runtime-confirmed).
+  if (prerelease) return false;
+  const fixed = CVE_29927_FIXED[major];
+  if (!fixed) return false;
+  const [, fm, fp] = fixed;
+  if (minor !== fm) return minor > fm;
+  return patch >= fp;
+}
+// Every version the range admits is patched: each `||` branch is ONE comparator whose lower bound is
+// patched and whose span stays on a patched line (`>=` reaches every later line, so its lower bound
+// must be on 15 or later).
+function patchedRange29927(range: string): boolean {
+  const branches = range.split("||").map((b) => b.trim());
+  return branches.length > 0 && branches.every((b) => {
+    const m = /^(\^|~|>=|=)?v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?(-[\w.]+)?$/.exec(b);
+    if (!m) return false;
+    const [, op = "", maj, min, pat, pre] = m;
+    const num = (x: string | undefined) => (x === undefined || x === "x" || x === "*" ? 0 : Number(x));
+    if (!patchedFor29927(Number(maj), num(min), num(pat), pre !== undefined)) return false;
+    return op !== ">=" || Number(maj) >= 15;
+  });
+}
+
+interface PackageScan {
+  /** The disclosure reason, when the declared packages do not prove the gate. */
+  problem?: string;
+  /** Where `next` is declared, and how. */
+  next?: { dir: string; spec: unknown };
+  /** Every gate package some package.json at or above the app declares. */
+  declared?: ReadonlySet<string>;
+}
+
+// Every package.json from the app up to the repository root, as the installed tree would read
+// them: a gate package declared with anything but a registry range (a `file:` stub, probe K1; an
+// `npm:` alias, K2), an override, resolution or pnpm override of one (V4-V6), a `.pnpmfile.cjs`
+// whose readPackage can rewrite any of them (K4), or a pnpm-workspace.yaml (overrides, catalogs),
+// none of which this pass resolves, makes the gate unproven.
+function scanPackages(projectRoot: string, packages: readonly string[], files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[]): PackageScan {
+  const dirs: string[] = [];
+  for (let dir = projectRoot; ; dir = dir.slice(0, dir.slice(0, -1).lastIndexOf("/") + 1)) {
+    dirs.push(dir);
+    if (dir === "") break;
+  }
+  const declared = new Set<string>();
+  let next: PackageScan["next"];
+  for (const dir of dirs) {
+    if (allPaths.includes(`${dir}pnpm-workspace.yaml`)) return { problem: `${dir}pnpm-workspace.yaml, which this pass does not read, can override or catalog the packages this gate rests on` };
+    if (allPaths.includes(`${dir}.pnpmfile.cjs`) || allPaths.includes(`${dir}.pnpmfile.mjs`)) return { problem: `${dir}.pnpmfile can rewrite any dependency at install (readPackage), so the packages this gate rests on are not proven` };
+    const manifest = files.get(`${dir}package.json`);
+    if (!manifest) continue;
+    let pkg: Record<string, unknown>;
+    try {
+      pkg = JSON.parse(manifest.text) as Record<string, unknown>;
+    } catch {
+      return { problem: `${dir}package.json does not parse, so the packages this gate rests on are not proven` };
+    }
+    const pnpm = pkg.pnpm as Record<string, unknown> | undefined;
+    for (const name of packages) {
+      if (overridesPackage(pkg.overrides, name) || overridesPackage(pkg.resolutions, name) || overridesPackage(pnpm?.overrides, name)) return { problem: `${dir}package.json overrides the installed ${name}, so the declared version does not prove it` };
+      if (declared.has(name)) continue;
+      const spec = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].map((k) => (pkg[k] as Record<string, unknown> | undefined)?.[name]).find((v) => v !== undefined);
+      if (spec === undefined) continue;
+      declared.add(name);
+      if (!registrySpec(spec)) return { problem: `${dir}package.json declares ${name} as ${JSON.stringify(spec)}, which is not a registry version, so the import may not be the library` };
+      if (name === "next") next = { dir, spec };
+    }
+  }
+  return { next, declared };
+}
+
+// Lockfile versions per package directory. An array is several versions this pass could not
+// attribute to the app's own importer.
+type LockedVersions = ReadonlyMap<string, ReadonlyMap<string, string | readonly string[]>>;
+
+// GitLab #1001 rounds 11-12 (verifier probes LK1, LK5, LK6, X1-X3): the root importer's own next,
+// never the first component found, and never "the only next in the lockfile", which can belong to a
+// nested package or another importer. package-lock records the root's by path; with no such entry
+// the versions recorded anywhere are passed as a list, which the pass discloses.
+export function rootLockedNext(tree: ResolvedTree | undefined): LockedVersions | undefined {
+  if (!tree) return undefined;
+  const next = tree.rootVersions?.get("next") ?? tree.candidates?.get("next") ?? [];
+  return new Map([["", new Map([["next", next]])]]);
+}
+
+// npm's `satisfies` for the range forms this pass accepts: `||` branches of ONE comparator each,
+// `^`, `~`, `>=`, `=` or none, over X, X.Y or X.Y.Z with optional x/* wildcards and a prerelease.
+// A prerelease version satisfies only a comparator whose own prerelease shares its X.Y.Z, as npm
+// does. undefined: a form this pass does not parse (the caller discloses it).
+function parseSemver(v: string): { n: [number, number, number]; pre: string[] } | undefined {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(v.trim());
+  return m ? { n: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split(".") : [] } : undefined;
+}
+function compareSemver(a: { n: number[]; pre: string[] }, b: { n: number[]; pre: string[] }): number {
+  for (let i = 0; i < 3; i++) if ((a.n[i] ?? 0) !== (b.n[i] ?? 0)) return (a.n[i] ?? 0) - (b.n[i] ?? 0);
+  if (!a.pre.length || !b.pre.length) return (a.pre.length ? -1 : 0) + (b.pre.length ? 1 : 0);
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    const x = a.pre[i], y = b.pre[i];
+    if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
+    if (x === y) continue;
+    const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+    if (nx && ny) return Number(x) - Number(y);
+    return nx ? -1 : ny ? 1 : x < y ? -1 : 1;
+  }
+  return 0;
+}
+function satisfiesSpec(version: string, spec: string): boolean | undefined {
+  const v = parseSemver(version);
+  if (!v) return undefined;
+  const branches = spec.split("||").map((b) => b.trim());
+  let any = false;
+  for (const b of branches) {
+    if (b === "" || b === "*" || b === "x") {
+      if (!v.pre.length) any = true;
+      continue;
+    }
+    const m = /^(\^|~|>=|=)?\s*v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?(?:-([0-9A-Za-z.-]+))?$/.exec(b);
+    if (!m) return undefined;
+    const [, op = "", majS, minS, patS, preS] = m;
+    const wild = (x: string | undefined) => x === undefined || x === "x" || x === "*";
+    if (preS !== undefined && (wild(minS) || wild(patS))) return undefined;
+    const n: [number, number, number] = [Number(majS), wild(minS) ? 0 : Number(minS), wild(patS) ? 0 : Number(patS)];
+    const lo = { n, pre: preS ? preS.split(".") : [] };
+    let hi: number[] | undefined;
+    if (op === ">=") hi = undefined;
+    else if (op === "^") hi = n[0] > 0 || wild(minS) ? [n[0] + 1, 0, 0] : n[1] > 0 || wild(patS) ? [0, n[1] + 1, 0] : [0, 0, n[2] + 1];
+    else if (op === "~") hi = wild(minS) ? [n[0] + 1, 0, 0] : [n[0], n[1] + 1, 0];
+    else if (wild(minS)) hi = [n[0] + 1, 0, 0];
+    else if (wild(patS)) hi = [n[0], n[1] + 1, 0];
+    else {
+      if (compareSemver(v, lo) === 0) any = true;
+      continue;
+    }
+    if (v.pre.length && !(lo.pre.length && lo.n.every((x, i) => x === v.n[i]))) continue;
+    if (compareSemver(v, lo) >= 0 && (hi === undefined || compareSemver(v, { n: hi, pre: ["0"] }) < 0)) any = true;
+  }
+  return any;
+}
+
+// The installed next version, where a lockfile beside the declaring package.json records it: an
+// npm package-lock.json among the inputs, or the scan context's root lockfile tree.
+function lockedNext(dir: string, files: ReadonlyMap<string, SourceInput>, locked: LockedVersions | undefined): string | readonly string[] | undefined {
+  const fromContext = locked?.get(dir)?.get("next");
+  if (fromContext) return fromContext;
+  const lock = files.get(`${dir}package-lock.json`);
+  if (!lock) return undefined;
+  try {
+    const json = JSON.parse(lock.text) as { packages?: Record<string, { version?: string }>; dependencies?: Record<string, { version?: string }> };
+    return json.packages?.["node_modules/next"]?.version ?? json.dependencies?.next?.version ?? [];
+  } catch {
+    return [];
+  }
+}
+
+// Build-time inputs this pass does not evaluate, each able to change what the gate runs (operator
+// ruling 2026-11-03, verifier probes O01-O03, L09). Their presence stops a claim:
+// - a Babel config at or above the app, which can rewrite any module at build (O01);
+// - instrumentation.* at the app or its src/, which Next runs at server start and which can set
+//   the environment the gate reads (O03);
+// - a .env file Next loads from the app directory (.env, .env.local, .env.<mode>, .env.<mode>.local),
+//   which can define the secret the gate reads (O02). This pass does not read their contents, so
+//   presence alone discloses;
+// - a package.json `browser`, `imports` or `exports` field naming a gate package (L09).
+const BABEL_CONFIG = /^(?:\.babelrc(?:\.(?:json|js|cjs|mjs|cts))?|babel\.config\.(?:json|js|cjs|mjs|cts|ts))$/;
+const INSTRUMENTATION = /^(?:src\/)?instrumentation\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
+const NEXT_ENV_FILE = /^\.env(?:\.(?:development|production|test))?(?:\.local)?$/;
+function strings(v: unknown): string[] {
+  if (typeof v === "string") return [v];
+  if (Array.isArray(v)) return v.flatMap(strings);
+  if (v && typeof v === "object") return Object.entries(v as Record<string, unknown>).flatMap(([k, x]) => [k, ...strings(x)]);
+  return [];
+}
+function buildInputProblem(projectRoot: string, files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[]): string | undefined {
+  const local = (p: string) => (p.startsWith(projectRoot) ? p.slice(projectRoot.length) : undefined);
+  for (const p of allPaths) {
+    const rel = local(p);
+    if (rel === undefined) continue;
+    if (INSTRUMENTATION.test(rel)) return `${p}, which Next runs at server start and this pass does not evaluate, can set the environment or patch the modules the gate relies on`;
+    if (NEXT_ENV_FILE.test(rel)) return `its app directory holds ${p}, which Next loads into the environment and this pass does not read, so it may define the secret the gate reads`;
+  }
+  for (let dir = projectRoot; ; dir = dir.slice(0, dir.slice(0, -1).lastIndexOf("/") + 1)) {
+    const babel = allPaths.find((p) => p.startsWith(dir) && BABEL_CONFIG.test(p.slice(dir.length)));
+    if (babel) return `${babel}, a Babel config this pass does not evaluate, can rewrite any module the gate imports at build`;
+    const manifest = files.get(`${dir}package.json`);
+    if (manifest) {
+      let pkg: Record<string, unknown> = {};
+      try {
+        pkg = JSON.parse(manifest.text) as Record<string, unknown>;
+      } catch {
+        // scanPackages discloses an unparseable manifest.
+      }
+      for (const field of ["browser", "imports", "exports"]) {
+        const lib = strings(pkg[field]).map(packageOf).find((name) => GATE_PACKAGES.includes(name));
+        if (lib) return `${dir}package.json's \`${field}\` field names ${lib}, an alias this pass does not resolve, so the import may not be the library`;
+      }
+    }
+    if (dir === "") break;
+  }
+  return undefined;
+}
+
+// Why the packages behind a confirmed middleware.* gate do not prove it, or undefined.
+function packageProblem(projectRoot: string, imported: readonly string[], files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[], locked: LockedVersions | undefined): string | undefined {
+  const libraries = [...new Set(imported.map(packageOf).filter((p) => GATE_PACKAGES.includes(p)))];
+  const scan = scanPackages(projectRoot, [...new Set(["next", ...libraries])], files, allPaths);
+  if (scan.problem) return scan.problem;
+  const advisory = "CVE-2025-29927 let a request carrying `x-middleware-subrequest` skip middleware entirely on Next before 12.3.5, 13.5.9, 14.2.25 and 15.2.3";
+  if (!scan.next) return `${advisory}, and no package.json this pass reads declares this app's next version`;
+  const { dir, spec } = scan.next;
+  const installed = lockedNext(dir, files, locked);
+  const pre = (v: string) => (/\d-/.test(v) ? " (a prerelease before 16 is not proven to carry the fix)" : "");
+  // Several next versions in the root lockfile, none attributed to the app's own importer (probes LK5, LK6).
+  const lockAt = dir === "" ? "the lockfile at the repository root" : `the lockfile in ${dir}`;
+  if (typeof installed === "object") return `${advisory}, and ${lockAt} records ${installed.length ? `next at ${installed.join(", ")}` : "no next"} without an entry this pass proves is the app's own install`;
+  // Round 12 (verifier probe X5): a lockfile whose next falls outside what package.json declares is
+  // stale, and an install resolves the declaration, not the lockfile.
+  if (installed !== undefined) {
+    const sat = typeof spec === "string" ? satisfiesSpec(installed, spec) : undefined;
+    if (sat === undefined) return `${advisory}, and ${dir}package.json declares next ${JSON.stringify(spec)}, a form this pass does not check against the next ${installed} that ${lockAt} records`;
+    if (!sat) return `${advisory}, and the lockfile's next does not match what package.json declares: ${dir}package.json declares next ${JSON.stringify(spec)} and ${lockAt} records ${installed}`;
+  }
+  if (installed !== undefined && !patchedRange29927(installed)) return `${advisory}, and ${lockAt} installs next ${installed}${pre(installed)}`;
+  if (installed === undefined && !(typeof spec === "string" && patchedRange29927(spec))) return `${advisory}, and ${dir}package.json declares next ${JSON.stringify(spec)}, whose lowest admitted version is not provably patched${typeof spec === "string" ? pre(spec) : ""}`;
+  // Operator ruling 2026-11-03: a gate library the middleware imports must be LISTED in a
+  // package.json at or above the app; an unlisted one may resolve to anything on the module path
+  // (a hoisted transitive copy, a stub), so the import is not proven to be the library.
+  const unlisted = libraries.find((lib) => REQUIRED_LISTING.includes(lib) && !scan.declared?.has(lib));
+  return unlisted ? `it imports ${unlisted}, which no package.json at or above the app declares, so this pass does not prove the import resolves to the library` : undefined;
+}
+
+// Next runs `proxy.*` only from version 16; an older Next ignores the file (probe D9). The declared
+// range proves the installed version only when nothing at or above the app overrides it: npm
+// `overrides`, yarn `resolutions` and `pnpm.overrides` can pin next below 16 (probes V4-V6), and a
+// pnpm-workspace.yaml (which this pass does not read) can carry overrides and catalogs.
+function proxyVersionProblem(projectRoot: string, files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[]): string | undefined {
+  const dirs: string[] = [];
+  for (let dir = projectRoot; ; dir = dir.slice(0, dir.slice(0, -1).lastIndexOf("/") + 1)) {
+    dirs.push(dir);
+    if (dir === "") break;
+  }
+  const lead = "Next runs proxy.* only from version 16";
+  let declared: { dir: string; range: unknown } | undefined;
+  for (const dir of dirs) {
+    if (allPaths.includes(`${dir}pnpm-workspace.yaml`)) return `${lead}, and ${dir}pnpm-workspace.yaml, which this pass does not read, can override or catalog this app's next version`;
+    if (allPaths.includes(`${dir}.pnpmfile.cjs`) || allPaths.includes(`${dir}.pnpmfile.mjs`)) return `${lead}, and ${dir}.pnpmfile can rewrite this app's next version at install`;
+    const manifest = files.get(`${dir}package.json`);
+    if (!manifest) continue;
+    let pkg: Record<string, unknown>;
+    try {
+      pkg = JSON.parse(manifest.text) as Record<string, unknown>;
+    } catch {
+      return `${lead}, and ${dir}package.json does not parse, so this app's Next version is unknown`;
+    }
+    const pnpm = pkg.pnpm as Record<string, unknown> | undefined;
+    if (overridesNext(pkg.overrides) || overridesNext(pkg.resolutions) || overridesNext(pnpm?.overrides)) return `${lead}, and ${dir}package.json overrides the installed next version, so the declared range does not prove it`;
+    const deps = (key: string) => (pkg[key] as Record<string, unknown> | undefined)?.next;
+    if (declared === undefined && (deps("dependencies") ?? deps("devDependencies")) !== undefined) declared = { dir, range: deps("dependencies") ?? deps("devDependencies") };
+  }
+  if (declared === undefined) return `${lead}, and no package.json this pass reads declares this app's Next version`;
+  const { dir, range } = declared;
+  return typeof range === "string" && provablyNext16(range) ? undefined : `${lead}, and ${dir}package.json declares next ${JSON.stringify(range)}, which is not provably 16 or later`;
+}
+
+interface RouteShape {
+  url: string;
+  /** Static segments before the first dynamic one. */
+  prefix: string[];
+  /** Any `[x]`, `[...x]` or `[[...x]]` segment: the route serves more than one URL. */
+  dynamic: boolean;
+  /** The first dynamic segment is an optional catch-all, so the route also serves its bare prefix. */
+  servesPrefix: boolean;
+  /** Under an intercepting segment (`(.)x`, `(..)x`, `(...)x`): which URL renders it depends on
+   * client navigation, so coverage is never resolved (probe P6). */
+  intercepting: boolean;
+}
+
+/** The URLs a route file serves (`url` puts `1` for each dynamic segment), or undefined when the
+ * file is not a request entry point. */
+export function routeShape(relative: string, text: string): RouteShape | undefined {
+  let segments: string[];
+  let intercepting = false;
+  const app = /^app\/(.*\/)?(?:page|route)\.(?:ts|tsx|js|jsx|mjs)$/.exec(relative);
+  const pages = /^pages\/(.*)\.(?:ts|tsx|js|jsx|mjs)$/.exec(relative);
+  if (app) {
+    const raw = (app[1] ?? "").split("/").filter(Boolean);
+    if (raw.some((s) => s.startsWith("_"))) return undefined;
+    intercepting = raw.some((s) => /^\(\.{1,3}\)/.test(s));
+    segments = raw.filter((s) => !(s.startsWith("(") && s.endsWith(")")) && !s.startsWith("@")).map((s) => s.replace(/^\(\.{1,3}\)/, ""));
+  } else if (pages) {
+    segments = (pages[1] as string).split("/");
+    if (segments[0] !== "api" && !/\bgetServerSideProps\b/.test(text)) return undefined;
+    if (segments.some((s) => s.startsWith("_")) || /^(?:404|500)$/.test(segments.join("/"))) return undefined;
+    if (segments[segments.length - 1] === "index") segments.pop();
+  } else return undefined;
+  const firstDynamic = segments.findIndex((s) => s.startsWith("["));
+  return {
+    url: `/${segments.map((s) => (s.startsWith("[") ? "1" : s)).join("/")}`,
+    prefix: firstDynamic < 0 ? segments : segments.slice(0, firstDynamic),
+    dynamic: firstDynamic >= 0,
+    servesPrefix: firstDynamic >= 0 && (segments[firstDynamic] ?? "").startsWith("[[..."),
+    intercepting,
+  };
+}
+
+const LITERAL_SEGMENT = /^[A-Za-z0-9_.~-]+$/;
+const literalPrefix = (source: string) => {
+  const out: string[] = [];
+  for (const seg of source.split("/").slice(1)) {
+    if (!LITERAL_SEGMENT.test(seg)) break;
+    out.push(seg);
+  }
+  return out;
+};
+// A matcher that admits every URL under its literal prefix: `<prefix>/:name*` or `<prefix>/(.*)`.
+// `<prefix>/(.*)` does not admit the bare `<prefix>`, which an optional catch-all `[[...x]]` also
+// serves (probe P1, confirmed on next@16.2.10: `/admin/(.*)` guarded `/admin/x` and served `/admin`),
+// so that URL is tested too.
+function coversSubtree(matcher: Matcher, shape: Pick<RouteShape, "prefix" | "servesPrefix">): boolean {
+  const m = /^((?:\/[A-Za-z0-9_.~-]+)*)\/(?::[A-Za-z0-9_]+\*|\(\.\*\))$/.exec(matcher.source);
+  if (!m) return false;
+  const segs = (m[1] ?? "").split("/").filter(Boolean);
+  if (shape.servesPrefix && !matcher.re.test(`/${shape.prefix.join("/")}`)) return false;
+  return segs.length <= shape.prefix.length && segs.every((s, i) => s === shape.prefix[i]);
+}
+const disjoint = (a: readonly string[], b: readonly string[]) => a.slice(0, Math.min(a.length, b.length)).some((s, i) => s !== b[i]);
+
+// Whether a middleware's matcher admits a route. A static route is tested at its one URL. A
+// dynamic route serves many URLs, so testing one stand-in is unsound (probe D3: `/admin/:id(\d+)`
+// admits `/admin/1` while `/admin/abc` is served unguarded, confirmed on next@16.2.10): it is
+// covered only when a matcher provably admits its whole subtree, excluded only when every matcher's
+// literal prefix diverges from the route's, and unresolved otherwise (D3-D6, D13).
+export function middlewareCoverage(mw: Pick<Middleware, "matchers">, url: string, shape?: Pick<RouteShape, "prefix" | "dynamic" | "servesPrefix" | "intercepting">): MiddlewareCoverage {
+  if (mw.matchers === null || shape?.intercepting) return "unresolved";
+  if (mw.matchers === undefined) return "covered";
+  if (!shape?.dynamic) return mw.matchers.some((m) => m.re.test(url)) ? "covered" : "excluded";
+  if (mw.matchers.some((m) => coversSubtree(m, shape))) return "covered";
+  if (mw.matchers.every((m) => disjoint(literalPrefix(m.source), shape.prefix))) return "excluded";
+  return "unresolved";
+}
+
+function firstServiceRoleQuery(sf: ts.SourceFile): ts.CallExpression | undefined {
+  const serviceNames = collectServiceClientNames(sf, sf);
+  let hit: ts.CallExpression | undefined;
+  const visit = (node: ts.Node) => {
+    if (hit) return;
+    if (ts.isCallExpression(node)) {
+      const names = callChainNames(node);
+      if ((names.includes("from") || names.includes("rpc")) && isServiceRooted(node, serviceNames)) {
+        hit = node;
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return hit;
+}
+
+function isClientModule(sf: ts.SourceFile): boolean {
+  const first = sf.statements[0];
+  return first !== undefined && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use client";
+}
+
+/** Staged population counts, so a zero is legible as WHICH stage emptied. */
+interface MwSoleAuthzCensus {
+  middlewares: number;
+  /** Middlewares matching an allowlisted gate shape. */
+  gatingMiddlewares: number;
+  /** Every other app-root middleware: disclosed as M1-MWSOLE-01. */
+  unrecognizedMiddlewares: number;
+  /** Request-entry routes behind a gate: its matcher admits them, or is not evaluable. */
+  routes: number;
+  serviceRoleRoutes: number;
+  /** Service-role routes JUDGED: admitted, and not the target of the gate's own deny. */
+  covered: number;
+  /** Request-entry routes under a gate's root that its matcher excludes (any data access). */
+  excluded: number;
+  /** Service-role routes not judged: matcher not evaluable, or the deny sends the caller to the route itself. */
+  unresolved: number;
+  selfAuthenticated: number;
+  emitted: number;
+}
+
+// Why Next would not run this middleware file as written, or undefined. `projectRoot` holds
+// next.config and package.json; `servedRoot` is where Next serves routes from (`app/`/`pages/` at
+// the project root, else under `src/`). Next 16 loads a middleware at either convention level, the
+// project root or `src/`, whichever holds the app (verified on next@16.2.10: `src/middleware.ts`
+// beside a root `app/` and a root `middleware.ts` beside `src/app` both gated the page, probes L1
+// and F3; next@16.2.10 dist/build/index.js treats `/` and `/src` as convention levels). That holds
+// only from 16, so a middleware away from the app's own level needs a Next provably 16+.
+function placementProblem(path: string, dir: string, projectRoot: string, servedRoot: string, siblings: readonly string[], files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[]): string | undefined {
+  const [, kind, ext] = MIDDLEWARE_FILE.exec(path) ?? [];
+  if (NON_PRODUCT_SEGMENT.test(path)) return "it sits under a test, fixture or example directory, which this pass does not read as product code";
+  if (siblings.length > 1) return `Next sees more than one middleware or proxy file for this app (${siblings.join(", ")}), and which one runs is not resolved`;
+  const config = nextConfigProblem(projectRoot, files, allPaths);
+  if (config) return config;
+  if (!DEFAULT_PAGE_EXTENSIONS.has(ext ?? "")) return `its extension .${ext} is outside Next's default pageExtensions, so Next loads it only when next.config names that extension`;
+  if (kind === "proxy") return proxyVersionProblem(projectRoot, files, allPaths);
+  if (dir !== servedRoot) {
+    const version = proxyVersionProblem(projectRoot, files, allPaths);
+    if (version) return `it sits at ${dir || "the project root"}, not beside the app's ${servedRoot}app/ or ${servedRoot}pages/; Next loads it there from version 16, and ${version.replace(/^Next runs proxy\.\* only from version 16, and /, "")}`;
+  }
+  return undefined;
+}
+
+export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliases: readonly PathAlias[] = collectPathAliases([...files]), targetPaths?: readonly string[], locked?: LockedVersions): { findings: Finding[]; census: MwSoleAuthzCensus } {
+  const census: MwSoleAuthzCensus = { middlewares: 0, gatingMiddlewares: 0, unrecognizedMiddlewares: 0, routes: 0, serviceRoleRoutes: 0, covered: 0, excluded: 0, unresolved: 0, selfAuthenticated: 0, emitted: 0 };
+  const findings: Finding[] = [];
+  const product = files.filter((f) => SOURCE_EXT.test(f.path) && !NON_PRODUCT_SEGMENT.test(f.path));
+  const sources = new Map(product.map((f) => [f.path, parse(f.path, f.text)]));
+  const byPath = new Map(files.map((f) => [f.path, f]));
+  // Every path in the target when the caller has them (the registry passes the context's whole
+  // path inventory, GitLab #1705), else every input path: an app whose only page is `page.mdx`
+  // still has an app root, and its middleware is still disclosed (verifier probe D17).
+  const allPaths = [...new Set([...(targetPaths ?? []), ...files.map((f) => f.path)])];
+  const hasRoutes = (dir: string) => allPaths.some((p) => p.startsWith(`${dir}app/`) || p.startsWith(`${dir}pages/`));
+  const gates = new GateResolver(sources, [...aliases]);
+
+  const middlewares: (Middleware & { gate: Gate })[] = [];
+  const unrecognized: Middleware[] = [];
+  // A file at a project's convention level, the project root or its `src/`, where the project
+  // serves an `app/` or `pages/` at either level, is Next's middleware; a
+  // `utils/supabase/middleware.ts` helper is not.
+  const candidates: { path: string; dir: string; projectRoot: string; servedRoot: string }[] = [];
+  for (const path of allPaths.filter((p) => MIDDLEWARE_FILE.test(p) && !/(?:^|\/)node_modules\//.test(p) && !/\.d\.[cm]?ts$/.test(p)).sort()) {
+    const dir = path.slice(0, path.lastIndexOf("/") + 1);
+    const parent = dir.endsWith("src/") ? dir.slice(0, -4) : undefined;
+    const projectRoot = parent !== undefined && (hasRoutes(parent) || hasRoutes(dir)) ? parent : hasRoutes(dir) || hasRoutes(`${dir}src/`) ? dir : undefined;
+    if (projectRoot === undefined) continue;
+    candidates.push({ path, dir, projectRoot, servedRoot: hasRoutes(projectRoot) ? projectRoot : `${projectRoot}src/` });
+  }
+  for (const { path, dir, projectRoot, servedRoot } of candidates) {
+    census.middlewares++;
+    const root = servedRoot;
+    const siblings = candidates.filter((c) => c.projectRoot === projectRoot).map((c) => c.path);
+    const placed = placementProblem(path, dir, projectRoot, servedRoot, siblings, byPath, allPaths);
+    const sf = sources.get(path);
+    let mw: Middleware;
+    if (placed) mw = { path, root, why: placed, gate: undefined, matchers: undefined };
+    else if (!sf) mw = { path, root, why: "it is not a file this pass reads", gate: undefined, matchers: undefined };
+    else mw = readMiddleware(path, sf, root, projectRoot, byPath, allPaths, locked);
+    if (mw.gate) {
+      census.gatingMiddlewares++;
+      middlewares.push({ ...mw, gate: mw.gate });
+    } else unrecognized.push(mw);
+  }
+  census.unrecognizedMiddlewares = unrecognized.length;
+
+  for (const mw of middlewares) {
+    for (const [path, sf] of sources) {
+      if (!path.startsWith(mw.root)) continue;
+      const shape = routeShape(path.slice(mw.root.length), sf.text);
+      if (shape === undefined || isClientModule(sf)) continue;
+      const url = shape.url;
+      // A route the matcher excludes is not behind the middleware at all, so it is counted apart
+      // and never enters the "N routes sit behind it" scope statement.
+      const coverage = middlewareCoverage(mw, url, shape);
+      if (coverage === "excluded") {
+        census.excluded++;
+        continue;
+      }
+      census.routes++;
+      const query = firstServiceRoleQuery(sf);
+      if (!query) continue;
+      census.serviceRoleRoutes++;
+      if (coverage === "unresolved" || mw.gate.target === url) {
+        census.unresolved++;
+        continue;
+      }
+      census.covered++;
+      if (ROUTE_AUTH.test(stripLiteralsAndComments(sf, sf)) || gates.gateIn(ROUTE_AUTH, path, sf) !== undefined) {
+        census.selfAuthenticated++;
+        continue;
+      }
+      census.emitted++;
+      findings.push(
+        mechanicalFinding({
+          id: `AUTH-mw-sole-authz-${path.replace(/[^a-zA-Z0-9]+/g, "-")}`,
+          title: `${path} — service-role read whose only authorization check found is ${mw.path}`,
+          severity: "Medium",
+          category: "Broken access control",
+          taxonomy: "Middleware is the sole authorization layer for a privileged route",
+          location: loc(path, sf, query),
+          evidence: `Heuristic "mw-sole-authz": ${mw.path} matches the confirmed gate shape "${mw.gate.shape}" (${SHAPE_TEXT[mw.gate.shape]}), with the deny \`${mw.gate.deny}\`, and its matcher admits \`${url}\`, the URL this file serves. Scope of this claim: from the source as committed, this pass verified the gate's shape (read literally, not executed), the matcher, that next.config sets only keys it confirms leave routing and module resolution alone, that each verification library is a listed registry package with no override, and that the app's Next version is at or above the CVE-2025-29927 fix. It does not evaluate these build-time inputs: a Babel config, instrumentation.* files, committed .env* files, tsconfig path aliases in any file other than a tsconfig*.json or jsconfig*.json, and package.json browser, imports and exports aliases. Where it found one that could change the gate, it disclosed the middleware instead of making this claim. This file runs a service-role (RLS-bypassing) query and makes no session/auth call, signature check or shared-secret comparison in its own body or in any helper this pass resolved, so that middleware is the only authorization check this pass found between a caller and this data. Not examined: a check in a parent layout, a framework plugin, or a gateway outside the scanned tree.`,
+          impact: `If the middleware stops running for this URL — a matcher edit, a framework middleware-bypass bug such as CVE-2025-29927 (one request header skipped Next.js middleware entirely), or a rewrite that lands here — no check this pass can see stands between the caller and the service-role read, and the database does not re-check either, because the service-role client bypasses RLS.`,
+          fix: "Re-check the caller in the route (or in a data-access function every caller goes through): read the session server-side and verify the role before the service-role query runs. Keep the middleware as the first layer, not the only one.",
+          precisionTier: "review",
+          cwe: ["CWE-862: Missing Authorization"],
+          owasp: ["A01:2021 - Broken Access Control"],
+        }),
+      );
+    }
+  }
+  findings.push(...coverageDisclosure(census), ...unrecognizedDisclosure(unrecognized), ...scopeDisclosure(census));
+  return { findings, census };
+}
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+
+// Service-role routes behind a confirmed gate that were not judged are counted and disclosed.
+function coverageDisclosure(census: MwSoleAuthzCensus): Finding[] {
+  if (census.unresolved === 0) return [];
+  const n = census.unresolved;
+  return [
+    {
+      id: "M1-MWSOLE-00",
+      title: `${n} service-role route${n === 1 ? "" : "s"} not judged for sole-middleware authorization`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — sole-middleware authorization not judged (middleware coverage unresolved)",
+      location: "(repo-wide)",
+      status: "Open",
+      evidence:
+        `The mw-sole-authz pass found ${plural(census.gatingMiddlewares, "a middleware", `${census.gatingMiddlewares} middlewares`)} matching a confirmed gate shape, but ${routes(n)} behind ${plural(census.gatingMiddlewares, "it", "them")} under a \`config.matcher\` this pass does not evaluate ` +
+        "(a non-literal or unparseable pattern, a `has`/`missing` request condition, a config key given twice or spread, or a pattern not proven to admit every URL a dynamic, catch-all or intercepting route serves), or at the very URL the deny sends a caller to, so whether the middleware keeps a caller with no session out of " +
+        `${plural(n, "it", "them")} was not judged.`,
+      impact:
+        "For these routes, middleware-only authorization was neither confirmed nor ruled out. Zero AUTH-mw-sole-authz findings on this codebase is not a statement that every service-role route re-checks its caller.",
+      fix: "Confirm by hand that each of these routes either re-checks the caller itself or is deliberately public; a static matcher literal lets the pass judge them.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
+}
+
+// Operator ruling 2026-11-02: EVERY app-root middleware outside the allowlist is named, whether it
+// reads identity or not and whether or not it denies. The allowlist is narrow on purpose, so not
+// recognizing a gate is not evidence there is none; the client must see which layers were not
+// examined rather than a silent zero.
+function unrecognizedDisclosure(list: readonly Middleware[]): Finding[] {
+  if (list.length === 0) return [];
+  // Every one is named, with no "and N more" cap: a name the client never sees is not a
+  // disclosure (the round-8 calibration target grew to 11 unconfirmed middlewares and the cap hid one).
+  const shown = list.map((m) => `${m.path} (not confirmed to block a caller with no session: ${m.why})`).join("; ");
+  return [
+    {
+      id: "M1-MWSOLE-01",
+      title: `${list.length} ${plural(list.length, "middleware", "middlewares")} not confirmed to block a caller with no session; the routes behind ${plural(list.length, "it", "them")} were not judged`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
+      location: "(repo-wide)",
+      status: "Open",
+      // Review, like M5-POLY-DISCLOSE-CSHARP: a coverage disclosure scored by the calibration gate
+      // (P-MW-SOLE-AUTHZ-UNCONFIRMED-DISCLOSED) without entering the free count.
+      precisionTier: "review",
+      evidence:
+        `The mw-sole-authz pass judges a route only behind a middleware matching one of its confirmed gate shapes: ${Object.values(SHAPE_TEXT).join("; or ")}. ` +
+        `${plural(list.length, "This middleware does", "These middlewares do")} not: ${shown}. ` +
+        `Whether ${plural(list.length, "it protects", "they protect")} any route was neither confirmed nor ruled out, so no route behind ${plural(list.length, "it", "them")} was judged (GitLab #1702).`,
+      impact:
+        "A route relying on one of these middlewares alone would not be reported. Zero AUTH-mw-sole-authz findings here is neither a statement that these routes re-check the caller nor that the middleware is not an authorization layer.",
+      fix: "Confirm by hand whether each middleware denies a caller with no session and, for the routes it governs, whether each route re-checks the caller itself.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
+}
+
+function routes(n: number): string {
+  return `${n} route${n === 1 ? " sits" : "s sit"}`;
+}
+
+// GitLab #1001 item 5: the scope limit reaches the client whenever there IS a confirmed gate, emitted
+// or not. Only routes actually judged are called judged (a cravab report once called 20 routes judged
+// while all 20 were disclosed as not judged: 2026-11-02 verifier).
+function scopeDisclosure(census: MwSoleAuthzCensus): Finding[] {
+  if (census.gatingMiddlewares === 0) return [];
+  const g = census.gatingMiddlewares;
+  const notJudged = census.routes - census.covered;
+  const otherData = census.routes - census.serviceRoleRoutes;
+  const cleared = census.selfAuthenticated
+    ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared because a session/auth call, signature check or secret comparison appears in the route or a helper it calls (a presence match: this pass did not confirm that the check runs or is enforced, GitLab #1701)`
+    : "";
+  return [
+    {
+      id: "M1-MWSOLE-SCOPE-00",
+      title: `Sole-middleware authorization was judged only for Supabase service-role reads in the route file (${notJudged} of ${census.routes} route${census.routes === 1 ? "" : "s"} not judged)`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — sole-middleware authorization scope (Supabase service-role reads in the route file only)",
+      location: "(repo-wide)",
+      status: "Open",
+      evidence:
+        `${g} middleware${g === 1 ? "" : "s"} in this codebase ${g === 1 ? "matches" : "match"} a confirmed gate shape, and ${routes(census.routes)} behind ${g === 1 ? "it" : "them"}. ` +
+        `The mw-sole-authz pass judges a route only when it runs a Supabase service-role query in the route file itself: ${census.covered} ${plural(census.covered, "was", "were")} judged${cleared}; ` +
+        (census.unresolved ? `${census.unresolved} other service-role route${census.unresolved === 1 ? " was" : "s were"} not judged (disclosed in M1-MWSOLE-00); ` : "no other service-role route went unjudged; ") +
+        `the other ${otherData} were not judged for middleware-only authorization, because data read through Prisma, Drizzle, raw SQL, or a service-role call inside an imported module is outside this pass (GitLab #1658).`,
+      impact:
+        "A route outside that scope may rely on the middleware alone and would not be reported. Zero AUTH-mw-sole-authz findings is a statement about service-role reads in route files, not about every route behind the middleware.",
+      fix: "For routes that read data another way, confirm by hand that each re-checks the caller server-side (in the route or in the data-access function it calls) rather than relying on the middleware alone.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
+}
+
+export function detectMiddlewareSoleAuthzFindings(files: SourceInput[], aliases?: readonly PathAlias[], targetPaths?: readonly string[], locked?: LockedVersions): Finding[] {
+  return analyzeMiddlewareSoleAuthz(files, aliases, targetPaths, locked).findings;
+}

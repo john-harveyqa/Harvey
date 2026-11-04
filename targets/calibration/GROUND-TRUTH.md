@@ -1290,7 +1290,7 @@ one issue per commit. Answer key: `src/scan/calibration/b15-nextjs-authz.entries
 |---|---|---|---|
 | P-BOLA-BODY-OWNER | `pages/api/billing/invoice.js:14` | route scopes the query to `req.body.tenantId` (client-supplied) instead of the session's tenant id — object/function-level authz gap (BOLA/BFLA). **Graduated (#433)**: caught at review by `bola-owner` (`src/scan/bola-owner.ts`) | #131 |
 | P-MW-MATCHER-EXCLUDES-API | `middleware.ts` (`config.matcher`) | matcher `/((?!api\|_next/static\|_next/image\|favicon.ico).*)` excludes every `/api/*` path from the middleware entirely | #132 |
-| P-MW-SOLE-AUTHZ | `pages/api/admin/dashboard.js:11` | reads `admin_metrics` with no session/role check of its own — relies entirely on `middleware.ts`, no defense in depth | #133 |
+| P-MW-SOLE-AUTHZ | `apps/console/app/admin/metrics/page.tsx:11` | reads `admin_metrics` on the service-role client with no session/role check of its own, on a route the console sub-app's `middleware.ts` admits and guards (it returns 403 to any non-admin) — that middleware is the only layer, no defense in depth. **Graduated (GitLab #1001)**: caught at review by `mw-sole-authz` (`src/scan/mw-sole-authz.ts`). Moved from `pages/api/admin/dashboard.js`, which the root matcher excludes (see N-MW-SOLE-AUTHZ-NOT-COVERED), and kept away from the root `middleware.ts`, which denies no one (see N-MW-SOLE-AUTHZ-NONDENYING) | #133 |
 | P-DRAFTMODE-NO-SECRET | `pages/api/preview/enable.js:8` | `draftMode().enable()` runs unconditionally, no secret/token check | #134 |
 | P-HOST-HEADER-URL | `lib/reset-link.js:11` | password-reset link built from `headers().get("host")` — attacker-controlled, enables reset-link poisoning | #135 |
 | P-CLIENT-RENDER-AUTHZ | `app/admin/page.tsx:11` + `components/AdminDashboardClient.jsx:8` | server fetches the full admin dataset unconditionally; the only gate is the client component's `if (!isAdmin) return null` — data already shipped in the RSC payload | #136 |
@@ -1301,7 +1301,30 @@ one issue per commit. Answer key: `src/scan/calibration/b15-nextjs-authz.entries
 |---|---|---|
 | N-BOLA-SESSION-OWNER | `pages/api/billing/invoice-safe.js` | query scoped to `session.user.tenantId`; `req.body.tenantId` is never read. |
 | N-MW-MATCHER-INCLUDES-API | `lib/middleware-matcher-safe.ts` | `config.matcher` has no `api` exclusion — `/api/*` still runs through the middleware auth check. |
-| N-MW-DEFENSE-IN-DEPTH | `pages/api/admin/dashboard-safe.js` | calls `getServerSession()` and checks the role itself before returning `admin_metrics`, in addition to middleware. |
+| N-MW-DEFENSE-IN-DEPTH | `pages/api/admin/dashboard-safe.js` | calls `getServerSession()` and checks the role itself before returning `admin_metrics`. (The matcher excludes `/api`, so middleware never covers it; corrected by GitLab #1001.) |
+| N-MW-SOLE-AUTHZ-GUARDED | `apps/console/app/admin/metrics-guarded/page.tsx` | the covered twin of P-MW-SOLE-AUTHZ: same middleware-admitted route shape and service-role read, but re-checks the role server-side and redirects before the query (GitLab #1001). |
+| N-MW-SOLE-AUTHZ-NONDENYING | `app/admin/page.tsx` | admitted by the root `middleware.ts` and ungated, but that middleware reads the token and lets every caller through, so it is no authorization layer and `mw-sole-authz` must not call it the sole one (GitLab #1001, operator ruling 2026-10-31). |
+| N-MW-SOLE-AUTHZ-NOT-COVERED | `pages/api/admin/dashboard.js` | the former P-MW-SOLE-AUTHZ plant: no check of its own, but the matcher excludes `/api`, so the middleware is no layer there rather than the sole one; `mw-sole-authz` must not claim it. It does not test the matcher check (the root middleware denies no one, so the route is never judged); N-MW-SOLE-AUTHZ-MATCHER-EXCLUDED does. Its real classes are P-MW-MATCHER-EXCLUDES-API and `Unauthenticated debug/admin route` (GitLab #1001). |
+| N-MW-SOLE-AUTHZ-MATCHER-EXCLUDED | `apps/console/app/reports/page.tsx` | the matcher control: the same denying console `middleware.ts` and the same unchecked service-role read as P-MW-SOLE-AUTHZ, but `/reports` is outside the middleware's `/admin/:path*` matcher, so the middleware never runs there; `mw-sole-authz` must not claim it, and does if it stops reading the matcher (GitLab #1001). |
+| N-MW-SOLE-AUTHZ-GET-BYPASS | `apps/portal/app/reports/page.tsx` | the unlisted-shape control: `apps/portal/middleware.ts` returns for every GET before its token read and redirect, so a page load is never denied; the middleware is not a confirmed gate shape, so the page is not claimed and the middleware is disclosed in `M1-MWSOLE-01` (GitLab #1001). |
+| N-MW-SOLE-AUTHZ-DENY-BY-NAME | `apps/kiosk/app/reports/page.tsx` | the deny-by-name control: `apps/kiosk/middleware.ts` answers `!token` with `unauthorized(req)`, a local function that only logs and lets the caller through; a deny is recognized by structure, never by name, so the page is not claimed (GitLab #1001). |
+| N-MW-SOLE-AUTHZ-DECODE-NOT-VERIFY | `apps/ledger/app/reports/page.tsx` | the verifier-identity control: `apps/ledger/middleware.ts` reads the session cookie and denies in a catch, but the call in its try is `jwt.decode`, which checks no signature; the verifier is recognized by identity (jsonwebtoken's `verify`, an awaited jose `jwtVerify`), so the page is not claimed (GitLab #1001). |
+| N-MW-SOLE-AUTHZ-PREFETCH-EXEMPT | `apps/prefetch/app/reports/page.tsx` | the prefetch-exemption control: `apps/prefetch/middleware.ts` denies a caller with no session, but its matcher's documented `missing: next-router-prefetch` exemption lets any caller who sends that header skip it; the route is disclosed as not judged (`M1-MWSOLE-00`), never claimed (GitLab #1001 round 7). |
+| N-MW-SOLE-AUTHZ-DYNAMIC-SEGMENT | `apps/vault/app/reports/[id]/page.tsx` | the dynamic-segment control: `apps/vault/middleware.ts` admits only `/reports/:id(\d+)`, and this `[id]` page also serves `/reports/abc` with no middleware; a dynamic route is claimed only under a matcher that covers every URL it serves (GitLab #1001 round 7). |
+| N-MW-SOLE-AUTHZ-DENY-PASSTHROUGH | `apps/relay/app/reports/page.tsx` | the deny-init control: `apps/relay/middleware.ts` returns a 401 that carries `x-middleware-next`, so Next continues to the page; a deny's init may carry only a literal status, statusText and plain headers (GitLab #1001 round 7). |
+| N-MW-SOLE-AUTHZ-FORGEABLE-DECODE | `apps/forge/app/reports/page.tsx` | the library-arguments control: `apps/forge/middleware.ts` passes `getToken` its own `decode`, which accepts a forged cookie; getToken counts only as `getToken({ req })` with the entry's own request (GitLab #1001 round 7). |
+| N-MW-SOLE-AUTHZ-MODULE-PATCH | `apps/patched/app/reports/page.tsx` | the module-top-level control: `apps/patched/middleware.ts` replaces `NextResponse.redirect` at load, so its deny lets every caller through (GitLab #1001 round 7). |
+| N-MW-SOLE-AUTHZ-PROXY-OLD-NEXT | `apps/legacy/app/reports/page.tsx` | the Next-version control: `apps/legacy/proxy.ts` is a gate shape, but this target declares next ^14 and Next before 16 never runs `proxy.*` (GitLab #1001 round 7). |
+| N-MW-SOLE-AUTHZ-NEXTCONFIG-REWRITES | `apps/rewired/app/reports/page.tsx` | the next.config control: `apps/rewired/next.config.js` rewrites `/stats` to this page, and the middleware's matcher never sees `/stats` (GitLab #1001 round 7). |
+| N-MW-SOLE-AUTHZ-NEXTCONFIG-MUTATED | `apps/remapped/app/reports/page.tsx` | the next.config-module control: `apps/remapped/next.config.js` exports a literal and then adds `rewrites` to it, so `/stats` serves this page past the matcher; any write to the exported config is disclosed (GitLab #1001 round 8). |
+| N-MW-SOLE-AUTHZ-OPTIONAL-CATCHALL | `apps/archive/app/reports/[[...slug]]/page.tsx` | the optional-catch-all control: the `/reports/(.*)` matcher admits `/reports/x` but not `/reports`, which this page also serves; disclosed as not judged (GitLab #1001 round 8). |
+| N-MW-SOLE-AUTHZ-DUPLICATE-MATCHER | `apps/dupe/app/reports/page.tsx` | the duplicate-key control: `apps/dupe/middleware.ts` gives `matcher` twice and Next runs the second, which never admits this page; disclosed as not judged (GitLab #1001 round 8). |
+| N-MW-SOLE-AUTHZ-PUBLIC-SECRET | `apps/beacon/app/reports/page.tsx` | the public-secret control: `apps/beacon/middleware.ts` verifies with a `NEXT_PUBLIC_` secret every visitor holds; disclosed as forgeable (GitLab #1001 round 8). |
+| N-MW-SOLE-AUTHZ-INTERCEPTING | `apps/gallery/app/reports/(.)photo/page.tsx` | the intercepting-route control: an intercepting route's URL depends on client navigation, so it is counted and disclosed as not judged (GitLab #1001 round 8). |
+| N-MW-SOLE-AUTHZ-UNLISTED-LIBRARY | `apps/unlisted/app/reports/page.tsx` | the unlisted-library control: `apps/unlisted/middleware.ts` verifies with jose, which no package.json at or above it lists, so the import is not proven to be the library; disclosed, not claimed (GitLab #1001 round 10, operator ruling 2026-11-03). |
+| P-MW-SOLE-AUTHZ-UNLISTED-DISCLOSED | `(repo-wide)` | `M1-MWSOLE-01` names `apps/unlisted/middleware.ts` with the unlisted-library reason (GitLab #1001 round 10). |
+| P-MW-SOLE-AUTHZ-FORGEABLE-DISCLOSED | `(repo-wide)` | `M1-MWSOLE-01` names `apps/forge/middleware.ts` with its specific forgeable reason (a custom `decode`), not the generic one (GitLab #1001 round 7). |
+| P-MW-SOLE-AUTHZ-UNCONFIRMED-DISCLOSED | `(repo-wide)` | `M1-MWSOLE-01` names `apps/portal/middleware.ts` as not confirmed to block a caller with no session: every middleware outside the confirmed gate shapes is disclosed, never a silent zero (GitLab #1001, operator ruling 2026-11-02). |
 | N-DRAFTMODE-SECRET-CHECKED | `pages/api/preview/enable-safe.js` | validates `req.query.secret` against `process.env.PREVIEW_SECRET` before `draftMode().enable()` runs. |
 | N-HOST-HEADER-FIXED-ORIGIN | `lib/reset-link-safe.js` | builds the link from `process.env.NEXT_PUBLIC_SITE_URL`; `headers()`/Host is never read. |
 | N-SERVER-ROLE-CHECK | `app/admin/page-safe.tsx` | checks the role server-side and redirects BEFORE querying `admin_metrics` — the query never runs for a non-admin. |
@@ -1315,6 +1338,14 @@ spread; `app/admin/page.tsx` uses no `.eq()` chain and passes `metrics={data}` a
 a spread, so that rule stays silent on this fixture (verified live below). `P-MW-SOLE-AUTHZ` is a
 `SELECT`, not an insert/update/delete, so the existing `harvey-route-noauth` mutation rule does not
 fire on `pages/api/admin/dashboard.js` — keeps this class isolated from the B7 route-noauth pair.
+
+**Updated by GitLab #1001 (operator ruling 2026-10-31, path A):** `P-MW-SOLE-AUTHZ` graduated to review
+tier on `src/scan/mw-sole-authz.ts` and its plant moved to a console sub-app, `apps/console/`, whose
+`middleware.ts` verifies the session token and returns 403 to non-admins. Neither earlier location could
+measure the class: `middleware.ts`'s matcher excludes `/api`, and `middleware.ts` itself reads the token
+but never denies anyone, so on both `pages/api/admin/dashboard.js` and `app/admin/page.tsx` the
+middleware is no layer at all. The rule requires an identity-conditioned deny, and those two files are
+now its negative controls.
 
 ### B15 live result (2026-07-10, static binaries: semgrep, gitleaks, trufflehog, osv-scanner; no Docker)
 
@@ -2209,7 +2240,7 @@ The other two #221 shapes stay semantic (business/whole-program context an AST p
 and were already seeded before #221 in earlier batches, not new here: trusting a client-supplied
 security-relevant value is `P-CLIENT-PAYMENT-AMOUNT`/`P-CLIENT-PRIV-HEADER` (Batch B14 above); a
 permission check present only in the UI is `P-CLIENT-RENDER-AUTHZ`/`P-MW-SOLE-AUTHZ` (Batch B15
-above) — both got a matching LLM-prompt lens added to `docs/scan-extras.txt`'s HIGH section (#328).
+above) — both got a matching LLM-prompt lens added to `docs/scan-extras.txt`'s HIGH section (#328). Both have since graduated to review-tier mechanical rules (#1811; GitLab #1001).
 
 ## Batch B21 (#1021) — D-091 silent side-effect failure (zero-row update / unchecked mutation / void async)
 

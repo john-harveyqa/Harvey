@@ -28,6 +28,7 @@ import { detectIdempotencyFindings } from "./idempotency.js";
 import { detectJobTenantScopeFindings, jobTenantScopeScannedFiles } from "./job-tenant-scope.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
 import { detectMigrationColumnDriftFindings, droppedColumns } from "./migration-column-drift.js";
+import { detectMiddlewareSoleAuthzFindings, rootLockedNext } from "./mw-sole-authz.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
 import {
   createMechanicalProducerRecord,
@@ -189,6 +190,16 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     invoke: (context, selected) => detectDedupWithoutUniqueFindings([...selected], uniqueConstraints([...context.schemas.orderedMigrations, ...context.schemas.snapshots])),
   }),
   detector({ id: "bola-cross-file", order: 260, module: "M1", implementation: { file: "src/scan/bola-cross-file.ts", exportName: "detectBolaCrossFileFindings" }, findingIds: ["AUTH-bola-cross-file-*"], taxonomies: ["Object-level authorization gap across a module boundary"], prerequisites: ["shared import graph"], invoke: (_context, selected) => detectBolaCrossFileFindings([...selected]) }),
+  detector({
+    id: "mw-sole-authz", order: 265, module: "M1", implementation: { file: "src/scan/mw-sole-authz.ts", exportName: "detectMiddlewareSoleAuthzFindings" }, findingIds: ["AUTH-mw-sole-authz-*", "M1-MWSOLE-00", "M1-MWSOLE-01", "M1-MWSOLE-SCOPE-00"],
+    taxonomies: ["Middleware is the sole authorization layer for a privileged route", "Coverage — sole-middleware authorization not judged (middleware coverage unresolved)", "Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)", "Coverage — sole-middleware authorization scope (Supabase service-role reads in the route file only)"],
+    prerequisites: ["shared path-alias inventory", "target path inventory", "package and tsconfig manifests"],
+    // GitLab #1001 round 7 / #1705: the gate is claimed only where next.config, the app's Next
+    // version and its tsconfig are read, and an app root is found from every target path (an
+    // `.mdx`-only app still has one), so the pass also gets the manifests and the path inventory.
+    // Round 9: and the root lockfile's installed versions, which decide CVE-2025-29927 for next.
+    invoke: (context, selected) => detectMiddlewareSoleAuthzFindings([...selected, ...context.loadedSources.filter((file) => /(?:^|\/)(?:package|(?:tsconfig|jsconfig)(?:\.[\w.-]+)?)\.json$/.test(file.path))], context.pathAliases, context.paths, rootLockedNext(context.dependencyTree)),
+  }),
   detector({
     id: "job-tenant-scope", order: 270, module: "M1", implementation: { file: "src/scan/job-tenant-scope.ts", exportName: "detectJobTenantScopeFindings" }, findingIds: ["AUTH-job-tenant-scope-*", "M1-JOBPATH-00"], taxonomies: ["Service-role query in a background-job path with no tenant predicate", "Coverage — background-job directories outside the job-tenant-scope path convention"],
     applicableFiles: { description: "background-job path files admitted by jobTenantScopeScannedFiles", select: (context) => jobTenantScopeScannedFiles(context.sourceFiles) },

@@ -19,24 +19,15 @@
 //     What made the shape reachable was not business context; it was the RPC contract, that a
 //     `"use server"` module's exported function is an endpoint and its parameters are therefore
 //     client-supplied by construction.
-//   - permission checks present only in the UI → this half has since SPLIT too, and the paragraph
-//     that named both its rows was true for one day. #1811 GRADUATED P-CLIENT-RENDER-AUTHZ to
-//     `expectedTier: "review"` on detectClientRenderOnlyAuthz (src/detectors/app-router.ts).
-//     P-MW-SOLE-AUTHZ is the one member still `expectedTier: "none"` with gapKind "measured-gap" —
-//     planted, scanned, nothing of the class fired — OUTSTANDING WORK tracked on #1679.
+//   - permission checks present only in the UI → this half SPLIT, and both of its rows are now
+//     mechanical at review tier. #1811 GRADUATED P-CLIENT-RENDER-AUTHZ on detectClientRenderOnlyAuthz
+//     (src/detectors/app-router.ts); GitLab #1001 GRADUATED P-MW-SOLE-AUTHZ on src/scan/mw-sole-authz.ts
+//     (operator ruling 2026-10-31), after moving its plant behind a middleware that really denies (apps/console/middleware.ts).
 //
-// REASON: the middleware-sole-authorization check has no mechanical rule — P-MW-SOLE-AUTHZ was planted and scanned and nothing of the class fired, and the discriminating signal is cross-file (does a middleware.ts exist, and does its matcher actually cover this route), which nobody has built a pass for yet
-// KIND: empirical
-// PROVENANCE: MEASURED 2026-08-01 — `pnpm exec tsx src/cli/validate-calibration.ts` prints `GAP P-MW-SOLE-AUTHZ` and `No-mechanical-rule gaps (excluded from recall): 4/4 held — 3 by design, 1 measured-gap`. This block covered TWO rows until #1811 graduated P-CLIENT-RENDER-AUTHZ, and its falsifier tested only the graduated one, so it exited 0 and reasons-drift correctly reported STALE (run 30694879524) — half a reason had died and taken the whole claim's re-test with it. Narrowed to the row whose blocker holds; the graduated row's claim is deleted, not left to rot. New falsifier exercised both directions the same day: exit 1 as committed, exit 0 against a copy of the entry file with P-MW-SOLE-AUTHZ re-tiered to "review", exit 127 against a copy with the row absent.
-// FALSIFIER: f=src/scan/calibration/b15-nextjs-authz.entries.ts; test -f "$f" || exit 127; grep -q 'id: "P-MW-SOLE-AUTHZ"' "$f" || exit 127; ! grep -q 'id: "P-MW-SOLE-AUTHZ".*expectedTier: "none"' "$f"
-// TOUCHES: src/scan/calibration/b15-nextjs-authz.entries.ts
-//
-// It exits 0 on the RE-TIER rather than on a scan, deliberately and not as a proxy for convenience:
-// since #1677 a mechanical rule reaching the row fails the graduation guard by name, so the row
-// stops reading `none` the moment the class becomes detectable. The corpus tier is therefore a
-// faithful reading of the world, and the check needs no scanner binaries in the daily reasons job.
-// It is scoped to ONE row on purpose: a falsifier covering N rows dies the moment any ONE of them
-// graduates, which is exactly how this block went stale.
+// The REASON block that stood here ("the middleware-sole-authorization check has no mechanical
+// rule") is RETIRED, not left to rot: its falsifier exited 0 on the re-tier, which is exactly the
+// event it was written to detect. Its measured content is retained on the P-MW-SOLE-AUTHZ row in
+// b15-nextjs-authz.entries.ts as the record GitLab #1001 closes.
 //
 // These entries carry `module: "M9"` because the detector runs in the static-detect AST pass
 // (src/cli/static-detect.ts), NOT runMechanicalScan — the same arrangement M7/M10 use to stay
@@ -55,8 +46,8 @@
 // shapes stay semantic/paid-tier", the same superseded claim the header above corrects and the one
 // PR #1683 flagged on 2026-07-31 and could not edit; RE-MEASURED 2026-08-01, the value shape is
 // mechanical (`validate-calibration` prints `PASS P-CLIENT-TRUSTED-PRICE review`, N-SERVER-DERIVED-
-// PRICE cleared) and the render shape is too (#1811), leaving P-MW-SOLE-AUTHZ as the only #221
-// shape with no mechanical rule.
+// PRICE cleared), the render shape is too (#1811), and so is P-MW-SOLE-AUTHZ (GitLab #1001), so no
+// #221 shape is left without a mechanical rule.
 //
 // #465 widening (operator ruling, 2026-07-17): the detector now also fires on the three shapes
 // proposit's real instances take — bare `.eq("id", …)`, INSERT-value owner ids, and no-in-body-

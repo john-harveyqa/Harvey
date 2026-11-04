@@ -156,6 +156,10 @@ interface VersionClaim {
 export interface ResolvedTree {
   versions: ReadonlyMap<string, string>;
   source: string;
+  /** Every distinct version the lockfile records per name (`versions` keeps only the first found). */
+  candidates?: ReadonlyMap<string, readonly string[]>;
+  /** The root importer's own installation, where the lockfile records it by path (package-lock `node_modules/<name>`). */
+  rootVersions?: ReadonlyMap<string, string>;
 }
 
 const EXACT_VERSION = /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -224,8 +228,16 @@ export function resolvedTree(dir: string): ResolvedTree | undefined {
   const deps = collectDependencies(dir);
   if (deps.source === "package.json") return undefined;
   const versions = new Map<string, string>();
-  for (const c of deps.components) if (c.version && !versions.has(c.name)) versions.set(c.name, c.version);
-  return { versions, source: deps.source };
+  const candidates = new Map<string, string[]>();
+  for (const c of deps.components) {
+    if (!c.version) continue;
+    if (!versions.has(c.name)) versions.set(c.name, c.version);
+    const seen = candidates.get(c.name) ?? [];
+    if (!seen.includes(c.version)) candidates.set(c.name, [...seen, c.version]);
+  }
+  const rootVersions = new Map<string, string>();
+  for (const i of deps.installations) if (i.name && i.version && i.path === `node_modules/${i.name}`) rootVersions.set(i.name, i.version);
+  return { versions, source: deps.source, candidates, rootVersions };
 }
 
 // `manifestPath` is the manifest's path relative to the scanned root ("package.json" for the

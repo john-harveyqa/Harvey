@@ -15,9 +15,11 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
     "expres": "1.0.0",
+    "jsonwebtoken": "^9.0.2",
     "left-pad": "git+https://github.com/left-pad/left-pad.git",
     "lodash": "4.17.11",
     "next": "^14.2.5",
+    "next-auth": "^4.24.15",
     "pg": "^8.12.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

@@ -996,9 +996,9 @@ describe("#353/#354/#433 mechanical graduations (real detectors over the committ
 
   it("the #433 bola-owner AST fires exactly once across the whole target — every other pages/api fixture stays silent", () => {
     // One hit total pins more than the corpus pair: the session-scoped sibling (invoice-safe),
-    // the no-session handlers (order/get.js P-IDOR-PARAM, admin/dashboard.js P-MW-SOLE-AUTHZ —
-    // whose by-design LLM-tier status this pass must not swallow), and the bare-id IDOR shape
-    // (order/scoped.js) are all non-hits, measured, not assumed.
+    // the no-session handlers (order/get.js P-IDOR-PARAM, admin/dashboard.js — the matcher-excluded
+    // control N-MW-SOLE-AUTHZ-NOT-COVERED since GitLab #1001, which this pass must not swallow either),
+    // and the bare-id IDOR shape (order/scoped.js) are all non-hits, measured, not assumed.
     const bola = detectBolaOwnerFindings(mechanicalFixtures);
     expect(bola).toHaveLength(1);
     expect(bola[0]?.location).toContain("pages/api/billing/invoice.js");
