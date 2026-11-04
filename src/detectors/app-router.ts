@@ -1208,7 +1208,7 @@ function ownerIdScopeNote(nextId: NextId, noun: string, sitesExamined: number, a
 // them — a false negative — and a keyword in an unrelated string caused a false positive. Blanking
 // literal/comment content first means only real code tokens can match. (Comments are stripped after
 // literal interiors so a `//` inside a string is never mistaken for a comment start.)
-function stripLiteralsAndComments(sf: ts.SourceFile, action: ts.Node): string {
+export function stripLiteralsAndComments(sf: ts.SourceFile, action: ts.Node): string {
   const start = action.getStart(sf);
   const chars = sf.text.slice(start, action.getEnd()).split("");
   const blank = (from: number, to: number) => {
@@ -1503,7 +1503,7 @@ function resultIsConsumed(call: ts.CallExpression, action: ts.Node): boolean {
 
 // Resolves the action's callees and returns the name of the first one whose own body satisfies
 // `pattern` — the gate, recognised without knowing what it is called.
-class GateResolver {
+export class GateResolver {
   private readonly declared = new Map<string, Map<string, ts.Node>>();
   private readonly imports = new Map<string, Map<string, ImportedBinding>>();
   private readonly dynamic = new Map<string, DynamicImports>();

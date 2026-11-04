@@ -117,6 +117,9 @@ const SECURITY: Record<string, [string, string | null]> = {
   // privileged rows are serialized into the payload before the client component decides not to
   // render them, so the "check" never had anything to protect.
   "M1 — Authorization enforced only by a client-side conditional render": ["602", "A01"],
+  // GitLab #1001. The route itself performs no authorization: the only gate is a middleware it
+  // does not control, so a bypassed or narrowed middleware leaves the service-role read with none.
+  "Middleware is the sole authorization layer for a privileged route": ["862", "A01"],
   "Client-supplied payment amount trusted by server": ["602", "A04"],
   // #135/#1366 — Host / X-Forwarded-Host used to build an absolute link. CWE-807 (Reliance on
   // Untrusted Inputs in a Security Decision) rather than CWE-601 (open redirect): nothing here

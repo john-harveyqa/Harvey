@@ -70,33 +70,28 @@ describe("negative control: the b15 header", () => {
 
     expect(violationsFor(source, rows)).toEqual([]);
 
-    // The exact wording #1811 left behind, restored.
+    // The exact wording the header carried before GitLab #1001 graduated P-MW-SOLE-AUTHZ, restored.
     const reverted = source.replace(
-      "The one `none` row leaves the recall denominator",
-      'The two "none" rows leave the recall denominator',
+      "All ten\n// tiered rows are `review` since GitLab #1001 graduated P-MW-SOLE-AUTHZ",
+      "Six of the\n// tiered rows are `review`; P-MW-SOLE-AUTHZ is the one `none` row",
     );
     expect(reverted, "the corrected sentence was not found — this control is testing nothing").not.toBe(source);
 
     const violations = violationsFor(reverted, rows);
-    expect(violations.map((v) => [v.claim, v.stated, v.actual])).toEqual([["at least 2 none rows", "2", "1"]]);
+    expect(violations.map((v) => [v.claim, v.stated, v.actual])).toEqual([["tier of P-MW-SOLE-AUTHZ", '"none"', '"review"']]);
   });
 
   it("fails when the ROWS move under a correct header", async () => {
     const rows = await loadRows(B15);
     const source = readFileSync(B15, "utf8");
 
-    // The defect as it actually arrives: a class graduates and nobody edits the prose.
-    const graduated = rows.map((r) => (r.id === "P-MW-SOLE-AUTHZ" ? { ...r, expectedTier: "review", gapKind: undefined } : r));
-    const violations = violationsFor(source, graduated);
+    // The defect as it actually arrives: a graduated class regresses and nobody edits the prose.
+    const regressed = rows.map((r) => (r.id === "P-MW-SOLE-AUTHZ" ? { ...r, expectedTier: "none", gapKind: "measured-gap" } : r));
+    const violations = violationsFor(source, regressed);
 
-    // Three distinct claims about that row survive in the header — its count, its tier and its gap
-    // kind — and every one of them has to notice. The tier claim is stated in two separate clauses,
-    // so it is reported twice; what matters is that no kind of claim stays silent.
-    expect([...new Set(violations.map((v) => v.claim))].sort()).toEqual([
-      "at least 1 none rows",
-      "gap kind of P-MW-SOLE-AUTHZ",
-      "tier of P-MW-SOLE-AUTHZ",
-    ]);
+    // Two kinds of claim about that row survive in the header — its tier (stated in two clauses, so
+    // reported twice) and the batch-wide "no `none` row left" — and both have to notice.
+    expect([...new Set(violations.map((v) => v.claim))].sort()).toEqual(["no none rows", "tier of P-MW-SOLE-AUTHZ"]);
     expect(violations.length).toBeGreaterThanOrEqual(3);
   });
 });

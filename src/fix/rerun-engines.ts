@@ -114,7 +114,7 @@ export const M1_WITHHELD_SCOPE: Readonly<Record<string, keyof typeof M1_SCOPE_NO
   "audit-log-tenant": "same-file", "webhook-signature": "same-file", "migration-column-drift": "schema", idempotency: "same-file",
   "stale-quota-read": "same-file", "service-role-literal": "import-graph", "emitter-error": "same-file", "express-powered-by": "same-file",
   "express-security-headers": "same-file", "raw-body-limit": "same-file", "ssr-sanitizer": "same-file", "prop-overshare": "same-file",
-  "dedup-unique": "schema", "bola-cross-file": "import-graph", "job-tenant-scope": "same-file", "path-scope-disclosure": "disclosure",
+  "dedup-unique": "schema", "bola-cross-file": "import-graph", "mw-sole-authz": "import-graph", "job-tenant-scope": "same-file", "path-scope-disclosure": "disclosure",
   "secret-rotation": "same-file", "env-schema": "env-schema", "m1-exception-flow": "same-file", "m1-hardcoded-tenant": "same-file",
 };
 

@@ -560,7 +560,6 @@ const RESIDUAL_BASELINE: Readonly<Record<string, number>> = {
   "m4-m5.entries.ts": 1,
   "m7-initplan-static.entries.ts": 2,
   "m7.entries.ts": 2,
-  "m9-authz.entries.ts": 4,
   "m9-checks.entries.ts": 1,
   "owasp-multitenant.entries.ts": 6,
   "owasp-react.entries.ts": 1,

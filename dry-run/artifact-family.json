@@ -4,7 +4,7 @@
   "producer": "src/cli/dry-run.ts",
   "source": {
     "target": "targets/calibration",
-    "targetTree": "0682823480f227d9eba52c9c1c24afa0539cf4c0",
+    "targetTree": "23c7ebde38470dd252b59c46f44f11764b239d88",
     "semgrepRegistry": {
       "schema": 1,
       "identity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647",
@@ -58,9 +58,9 @@
       }
     },
     "advisorySnapshot": {
-      "digest": "a537bb727e984197be95f45b4aa62d092cbb845100f79fb3549d3c0b89b81d42",
-      "capturedAt": "2026-10-29T21:15:48.000Z",
-      "expiresAt": "2026-11-28T21:15:48.000Z",
+      "digest": "3c57ff2d08dd665eb227fa78869092b7eb0eae88ccbae2911dbd733f513a41e4",
+      "capturedAt": "2026-11-03T23:30:06.535Z",
+      "expiresAt": "2026-12-03T23:30:06.535Z",
       "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
     }
   },
@@ -108,16 +108,16 @@
   },
   "artifacts": {
     "findings.json": {
-      "sha256": "7acf25fe30893d072469db62a6dbb29ca08e791343ada103a9eeb5ceb104d595"
+      "sha256": "d877d4910c84072eac9d0ca0d73614247ffd89015410a66c5acfb3a51baea9f1"
     },
     "pii-data-map.json": {
       "sha256": "f6ebffce42126c05a99c0ad8b3b2029be171fb17ef29af9c12678a14857d39d9"
     },
     "scorecard.json": {
-      "sha256": "aa596b52bb86749a875de183002762159eabdaed1d4eaa2af4357552ed0dffc6"
+      "sha256": "15f951b30dda10db04e97a32a1f11721fdc3096f83743f15b5daab548f602238"
     },
     "findings-report.json": {
-      "sha256": "4d56363ac13872b7b2580f674aa664d39166a334e365ef5242348979dd41096b"
+      "sha256": "421e710ede11fc75126a8729a01422326811d2c74b4ca8f809e4bf6bccc71754"
     }
   },
   "transformations": {

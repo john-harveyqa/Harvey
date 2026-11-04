@@ -226,7 +226,7 @@ export class MechanicalScanContext {
     this.serviceRoleSources = Object.freeze(inventory.filter((file) => WALK_SOURCE.test(basename(file.path)) || /^(tsconfig|jsconfig)\.json$/.test(basename(file.path))));
     this.workspace = immutable(collectWorkspaceManifests(root));
     const dependencyTree = resolvedTree(root);
-    this.dependencyTree = dependencyTree ? Object.freeze({ source: dependencyTree.source, versions: readonlyMap(dependencyTree.versions) }) : undefined;
+    this.dependencyTree = dependencyTree ? Object.freeze({ source: dependencyTree.source, versions: readonlyMap(dependencyTree.versions), candidates: dependencyTree.candidates && readonlyMap(dependencyTree.candidates), rootVersions: dependencyTree.rootVersions && readonlyMap(dependencyTree.rootVersions) }) : undefined;
     this.framework = detectTargetFramework(root);
     this.pathAliases = immutable(collectPathAliases([...this.loadedSources]));
     const orderedMigrations = inventory

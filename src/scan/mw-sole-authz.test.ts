@@ -1,0 +1,807 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { walkSourceFiles } from "./common.js";
+import { resolvedTree } from "./dependencies.js";
+import { analyzeMiddlewareSoleAuthz, detectMiddlewareSoleAuthzFindings, matcherToRegExp, middlewareCoverage, rootLockedNext, routeShape } from "./mw-sole-authz.js";
+
+// GitLab #1001, operator ruling 2026-11-02 ("narrow allowlist"): a route is claimed only behind a
+// middleware matching one of two CONFIRMED GATE SHAPES, read literally; every other app-root
+// middleware is disclosed by name (M1-MWSOLE-01). These tests pin each shape, each way a shape
+// must fail, the disclosures, and every probe the MR !113 verifiers ran (the committed fixture).
+
+const H = `import { NextResponse } from "next/server";\nimport { getToken } from "next-auth/jwt";\n`;
+const RD = `return NextResponse.redirect(new URL("/login", req.url));`;
+// The canonical read-then-deny gate.
+const MIDDLEWARE = `${H}export async function middleware(req) {
+  const token = await getToken({ req });
+  if (!token) ${RD}
+  return NextResponse.next();
+}
+export const config = { matcher: ["/((?!api|_next/static|favicon.ico).*)"] };
+`;
+const ADMIN_CLIENT = `import { createClient } from "@supabase/supabase-js";
+export const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);`;
+const UNGATED_PAGE = `import { admin } from "../../lib/admin";
+export default async function Page() {
+  const { data } = await admin.from("admin_metrics").select("metric");
+  return <pre>{JSON.stringify(data)}</pre>;
+}`;
+const GUARDED_PAGE = `import { admin } from "../../lib/admin";
+import { getServerSession } from "next-auth";
+import { redirect } from "next/navigation";
+export default async function Page() {
+  const session = await getServerSession();
+  if (session?.user?.role !== "admin") redirect("/");
+  const { data } = await admin.from("admin_metrics").select("metric");
+  return <pre>{JSON.stringify(data)}</pre>;
+}`;
+
+// Round 9: a gate is claimed only where the app's package.json proves a Next patched for
+// CVE-2025-29927 and declares the gate's libraries from the registry, so every test app carries one
+// (a test or probe that brings its own root package.json replaces it).
+const DEFAULT_PACKAGE = JSON.stringify({ dependencies: { next: "^16.2.10", "next-auth": "^4.24.11", jose: "^5.9.6", jsonwebtoken: "^9.0.2", "@supabase/ssr": "^0.5.2" } });
+const files = (extra: Record<string, string>, middleware: string | null = MIDDLEWARE) =>
+  Object.entries({ ...(middleware === null ? {} : { "middleware.ts": middleware }), "lib/admin.ts": ADMIN_CLIENT, "package.json": DEFAULT_PACKAGE, ...extra }).map(([path, text]) => ({ path, text }));
+type Findings = ReturnType<typeof detectMiddlewareSoleAuthzFindings>;
+const soleRows = (fs: Findings) => fs.filter((f) => f.id.startsWith("AUTH-mw-sole-authz-")).map((f) => f.location);
+const ids = (fs: Findings) => fs.map((f) => f.id).sort();
+const withMw = (mw: string, extra: Record<string, string> = { "app/admin/page.tsx": UNGATED_PAGE }) => analyzeMiddlewareSoleAuthz(files(extra, mw));
+const fn = (body: string, pre = "") => `${H}${pre}\nexport async function middleware(req) {\n${body}\n}`;
+const T = `  const token = await getToken({ req });\n`;
+
+describe("confirmed gate shapes: the route is judged and, with no check of its own, reported", () => {
+  const gates: Record<string, string> = {
+    "read-then-deny: getToken, then a redirect to another path": MIDDLEWARE,
+    "read-then-deny: getToken with the secret from the environment": fn(`  const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });\n  if (!token) ${RD}\n  return NextResponse.next();`),
+    "read-then-deny: a 401 with a literal statusText and a plain header": fn(`${T}  if (!token) return new NextResponse("no", { status: 401, statusText: "Unauthorized", headers: { "www-authenticate": "Bearer" } });`),
+    "read-then-deny: a redirect with a literal 3xx status": fn(`${T}  if (!token) return NextResponse.redirect(new URL("/login", req.url), 307);`),
+    "verify-or-deny: a `server-only` marker import beside the gate's libraries": `import "server-only";\nimport jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "verify-or-deny: a module-level key from the environment": `import { jwtVerify } from "jose";\nimport { NextResponse } from "next/server";\nconst KEY = new TextEncoder().encode(process.env.JWT_SECRET);\nexport async function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { await jwtVerify(token, KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "read-then-deny: getToken, then `new NextResponse(…, { status: 401 })`": fn(`${T}  if (!token) return new NextResponse("no", { status: 401 });\n  return NextResponse.next();`),
+    "read-then-deny: getToken, then `NextResponse.json(…, { status: 403 })`": fn(`${T}  if (!token) return NextResponse.json({ error: "no" }, { status: 403 });\n  return NextResponse.next();`),
+    "read-then-deny: getToken, then `new Response(…, { status: 401 })`": fn(`${T}  if (!token) return new Response("no", { status: 401 });`),
+    "read-then-deny: getToken, then a throw": fn(`${T}  if (!token) throw new Error("unauthenticated");\n  return NextResponse.next();`),
+    "read-then-deny: getToken, then a block whose first statement denies": fn(`${T}  if (!token) {\n    ${RD}\n  }\n  return NextResponse.next();`),
+    "read-then-deny: supabase `{ data: { user } } = await supabase.auth.getUser()`, the client fed the request's cookies": fn(`  const supabase = createServerClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, { cookies: { getAll: () => req.cookies.getAll(), setAll(list) { list.forEach((c) => req.cookies.set(c.name, c.value)); } } });\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) ${RD}\n  return NextResponse.next();`, `import { createServerClient } from "@supabase/ssr";`),
+    "read-then-deny: declarations that run nothing (a literal, an identifier, none) before the read": fn(`  const started = 0;\n  const label = "mw", base = started;\n  let seen;\n${T}  if (!token) ${RD}\n  return NextResponse.next();`),
+    "read-then-deny: `let`/`var` bound once": fn(`  let token = await getToken({ req });\n  if (!token) ${RD}\n  return NextResponse.next();`),
+    "verify-or-deny: a session cookie, jsonwebtoken `jwt.verify`, a 403 in the catch (the console proxy's body)": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  let session;\n  try {\n    session = jwt.verify(token, process.env.KEY, { algorithms: ["HS256"] });\n  } catch {\n    return new NextResponse("Forbidden", { status: 403 });\n  }\n  return NextResponse.next();\n}`,
+    "verify-or-deny: jose `jwtVerify` on the Authorization header, a redirect in the catch": `import { jwtVerify } from "jose";\nimport { NextResponse } from "next/server";\nexport async function middleware(req) {\n  const header = req.headers.get("authorization");\n  try {\n    await jwtVerify(header, new TextEncoder().encode(process.env.K));\n  } catch {\n    ${RD}\n  }\n}`,
+  };
+  for (const [name, mw] of Object.entries(gates)) {
+    it(name, () => {
+      const r = withMw(mw);
+      expect(soleRows(r.findings)).toEqual(["app/admin/page.tsx:3"]);
+      expect(r.census).toMatchObject({ gatingMiddlewares: 1, unrecognizedMiddlewares: 0, covered: 1, emitted: 1 });
+    });
+  }
+
+  it("says what it confirmed: the shape, the deny, and what it did not examine (and only for a confirmed shape)", () => {
+    const row = detectMiddlewareSoleAuthzFindings(files({ "app/admin/page.tsx": UNGATED_PAGE })).find((f) => f.id.startsWith("AUTH-mw-sole-authz-"));
+    expect(row).toMatchObject({ precisionTier: "review", severity: "Medium", taxonomy: "Middleware is the sole authorization layer for a privileged route" });
+    expect(row?.evidence).toContain('matches the confirmed gate shape "read-then-deny"');
+    expect(row?.evidence).toContain("with the deny `NextResponse.redirect(new URL(\"/login\", req.url))`");
+    // Operator ruling 2026-11-03 (round 11): the claim is scoped to what was verified, and names the
+    // build-time inputs it does not evaluate. The old absolute wording must not come back.
+    expect(row?.evidence).not.toContain("before anything else runs");
+    expect(row?.evidence).toContain("Scope of this claim: from the source as committed, this pass verified the gate's shape (read literally, not executed), the matcher, that next.config sets only keys");
+    // Round 12 nit: server-only verifies nothing and need not be listed, so the text names verification libraries.
+    expect(row?.evidence).toContain("that each verification library is a listed registry package with no override");
+    for (const input of ["a Babel config", "instrumentation.* files", "committed .env* files", "tsconfig path aliases in any file other than a tsconfig*.json or jsconfig*.json", "package.json browser, imports and exports aliases"]) expect(row?.evidence).toContain(input);
+    expect(row?.evidence).toContain("its matcher admits `/admin`");
+    expect(row?.evidence).toContain("Not examined: a check in a parent layout");
+    expect(`${row?.evidence} ${row?.impact}`).not.toContain("the only thing between");
+  });
+
+  it("clears the benign twin, a route that re-checks the role, and a route whose gate lives in an imported helper", () => {
+    expect(soleRows(detectMiddlewareSoleAuthzFindings(files({ "app/admin/page.tsx": GUARDED_PAGE })))).toEqual([]);
+    const helper = `import { getServerSession } from "next-auth";\nimport { redirect } from "next/navigation";\nexport async function ensureAdmin() { const s = await getServerSession(); if (s?.user?.role !== "admin") redirect("/"); }`;
+    const page = `import { admin } from "../../lib/admin";\nimport { ensureAdmin } from "../../lib/guard";\nexport default async function Page() { await ensureAdmin(); const { data } = await admin.from("t").select("a"); return <p>{data?.length}</p>; }`;
+    expect(soleRows(detectMiddlewareSoleAuthzFindings(files({ "lib/guard.ts": helper, "app/admin/page.tsx": page })))).toEqual([]);
+  });
+});
+
+describe("outside the allowlist: never claimed, always disclosed by name (M1-MWSOLE-01)", () => {
+  const unlisted: Record<string, string> = {
+    "an early return before the read (every GET passes)": fn(`  if (req.method === "GET") return NextResponse.next();\n${T}  if (!token) ${RD}\n  return NextResponse.next();`),
+    "a statement between the read and the check (a fail-open error branch)": fn(`  const supabase = createServerClient("u", "k", { cookies: { getAll: () => req.cookies.getAll() } });\n  const { data: { user }, error } = await supabase.auth.getUser();\n  if (error) return NextResponse.next();\n  if (!user) ${RD}`, `import { createServerClient } from "@supabase/ssr";`),
+    "a condition on a value DERIVED from the session (`token?.role ?? \"guest\"`)": fn(`${T}  const role = token?.role ?? "guest";\n  if (!role) ${RD}`),
+    "a condition that is not exactly `!<session>`": fn(`${T}  if (token?.sub === undefined) ${RD}`),
+    "a compound condition (`!token && …`)": fn(`${T}  if (!token && !req.nextUrl.pathname.startsWith("/public")) ${RD}`),
+    "a check with an else branch": fn(`${T}  if (!token) ${RD}\n  else return NextResponse.next();`),
+    "a deny that is only a function NAMED unauthorized": fn(`${T}  if (!token) return unauthorized(req);`, `function unauthorized(req) { console.warn(req.url); return NextResponse.next(); }`),
+    "next/navigation's `redirect()` is not a middleware response": fn(`${T}  if (!token) return redirect("/login");`, `import { redirect } from "next/navigation";`),
+    "a redirect to a URL that is not a literal path": fn(`${T}  if (!token) return NextResponse.redirect(req.nextUrl);`),
+    "a response with a status other than 401/403": fn(`${T}  if (!token) return new NextResponse("hello", { status: 200 });`),
+    "a 401 status inside `NextResponse.next()`'s options": fn(`${T}  if (!token) return NextResponse.next({ headers: { "x-status": "401" }, status: 401 });`),
+    "getToken that is not next-auth's": `import { NextResponse } from "next/server";\nasync function getToken() { return { anonymous: true }; }\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) ${RD}\n}`,
+    "`<client>.auth.getUser()` in a module that imports no Supabase client": fn(`  const { data: { user } } = await client.auth.getUser();\n  if (!user) ${RD}`, `const client = makeClient();`),
+    "a session read reassigned before the check": fn(`  let token = await getToken({ req });\n  token = { ...token, seen: 1 };\n  if (!token) ${RD}`),
+    "a verifier whose try has a finally": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); } finally { console.log("done"); }\n}`,
+    "a verifier fed a constant, not a credential read": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = "eyJhbGciOiJIUzI1NiJ9.e30.x";\n  try { jwt.verify(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); }\n}`,
+    "a verifier whose catch lets the caller through": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY); } catch { return NextResponse.next(); }\n}`,
+    "a middleware that reads no identity at all (next-intl)": `import createMiddleware from "next-intl/middleware";\nexport default createMiddleware({ locales: ["en"] });`,
+    "a wrapper export (`withAuth`)": `import { withAuth } from "next-auth/middleware";\nexport default withAuth(function middleware(req) {});`,
+    "a wrapper export (Clerk's `clerkMiddleware` with `auth.protect()`)": `import { clerkMiddleware } from "@clerk/nextjs/server";\nexport default clerkMiddleware(async (auth) => { await auth.protect(); });`,
+    "next-auth's middleware re-exported": `export { default } from "next-auth/middleware";`,
+    // GitLab #1001 round 6 (fourth verifier): each line below was a false gate inside the two shapes.
+    "a rewrite, which serves another route's content at this URL (W1-W3)": fn(`${T}  if (!token) return NextResponse.rewrite(new URL("/denied", req.url));\n  return NextResponse.next();`),
+    "supabase getSession, which reads the cookie without verifying it (R14)": fn(`  const supabase = createServerClient("u", "k", { cookies: { getAll: () => req.cookies.getAll() } });\n  const { data: { session } } = await supabase.auth.getSession();\n  if (!session) ${RD}`, `import { createServerClient } from "@supabase/ssr";`),
+    "getToken with `raw: true`, which returns the cookie without verifying it (R1)": fn(`  const token = await getToken({ req, raw: true });\n  if (!token) ${RD}`),
+    "getToken with an empty secret (R26)": fn(`  const token = await getToken({ req, secret: "" });\n  if (!token) ${RD}`),
+    "a session read that is not awaited (a Promise is never falsy)": fn(`  const token = getToken({ req });\n  if (!token) ${RD}`),
+    "a deny status a spread can override (R2, V19)": fn(`${T}  if (!token) return new NextResponse("no", { status: 401, ...opts });`, `const opts = { status: 200 };`),
+    "a second `status` key after the 401 (R3)": fn(`${T}  if (!token) return new NextResponse("no", { status: 401, status: 200 });`),
+    "a supabase `user` with a default (R12)": fn(`  const supabase = createServerClient("u", "k", { cookies: { getAll: () => req.cookies.getAll() } });\n  const { data: { user = { id: "anon" } } } = await supabase.auth.getUser();\n  if (!user) ${RD}`, `import { createServerClient } from "@supabase/ssr";`),
+    "a supabase client that is a local object, not createServerClient (R13)": fn(`  const supabase = { auth: { getUser: async () => ({ data: { user: { id: "anon" } } }) } };\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) ${RD}`, `import { createServerClient } from "@supabase/ssr";`),
+    "a module-level `getToken` shadowing the import (R8, R10)": fn(`${T}  if (!token) ${RD}`, `function getToken() { return { sub: "anon" }; }`),
+    "a declaration before the read that calls something (R17)": fn(`  const _ = req.cookies.set("next-auth.session-token", process.env.SERVICE_JWT);\n${T}  if (!token) ${RD}`),
+    "a declaration before the read that runs a response factory": fn(`  const res = NextResponse.next();\n${T}  if (!token) ${RD}\n  return res;`),
+    "jwt.sign given the secret, which verifies nothing": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.sign(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "a supabase client that is not a createServerClient result": fn(`  const supabase = req;\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) ${RD}`),
+    "jwt.decode, which verifies nothing (V3)": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.decode(token, { json: true }); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    // GitLab #1001 round 7 (fifth verifier): each line below was a false gate inside the two shapes.
+    "getServerSession, whose options can replace verification": `import { NextResponse } from "next/server";\nimport { getServerSession } from "next-auth";\nexport async function middleware(req) {\n  const session = await getServerSession();\n  if (!session) ${RD}\n}`,
+    "a deny carrying `x-middleware-next`, which makes Next continue to the route (A7, B9)": fn(`${T}  if (!token) return NextResponse.json({ error: "no" }, { status: 401, headers: { "x-middleware-next": "1" } });`),
+    "a deny copying `NextResponse.next().headers` (B10, runtime-confirmed)": fn(`${T}  if (!token) return new NextResponse("no", { status: 401, headers: NextResponse.next().headers });`),
+    "a deny whose headers are a module constant (C3)": fn(`${T}  if (!token) return new NextResponse("no", { status: 401, headers: PASS });`, `const PASS = { "x-middleware-next": "1" };`),
+    "a deny header whose VALUE is not a literal (m05)": fn(`${T}  if (!token) return new NextResponse("no", { status: 401, headers: { "www-authenticate": challenge } });`, `const challenge = "Bearer";`),
+    "a deny statusText that is not a literal (m27)": fn(`${T}  if (!token) return new NextResponse("no", { status: 401, statusText: reason });`, `const reason = "Unauthorized";`),
+    "a deny init with any other key": fn(`${T}  if (!token) return new Response(null, { status: 403, duplex: "half" });`),
+    "a deny status through a variable (B11)": fn(`${T}  if (!token) return new NextResponse("no", { status: UNAUTHORIZED });`, `const UNAUTHORIZED = 401;`),
+    "a redirect whose init carries `x-middleware-next`": fn(`${T}  if (!token) return NextResponse.redirect(new URL("/login", req.url), { headers: { "x-middleware-next": "1" } });`),
+    "getToken given a fabricated request (B2, runtime-confirmed)": fn(`  const token = await getToken({ req: { headers: req.headers, cookies: { getAll: () => [] } } });\n  if (!token) ${RD}`),
+    "getToken with any other option": fn(`  const token = await getToken({ req, cookieName: "x" });\n  if (!token) ${RD}`),
+    "supabase getUser given a token instead of the caller's (B4)": fn(`  const supabase = createServerClient("u", "k", { cookies: { getAll: () => req.cookies.getAll() } });\n  const { data: { user } } = await supabase.auth.getUser(process.env.SERVICE_JWT);\n  if (!user) ${RD}`, `import { createServerClient } from "@supabase/ssr";`),
+    "a supabase cookie adapter that injects a fixed session (B5)": fn(`  const supabase = createServerClient("u", "k", { cookies: { getAll: () => [{ name: "sb-x-auth-token", value: process.env.SERVICE_SESSION }] } });\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) ${RD}`, `import { createServerClient } from "@supabase/ssr";`),
+    "a top-level monkeypatch of NextResponse (C1)": fn(`${T}  if (!token) ${RD}`, `(NextResponse as any).redirect = () => NextResponse.next();`),
+    "a top-level replacement of jwt.verify (C2)": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\njwt.verify = () => ({});\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "a value import from a local module, whose load-time code is not read": fn(`${T}  if (!token) ${RD}`, `import "./lib/patch";`),
+    "a `verify` from a module that is not jsonwebtoken": `import jwt from "jose";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "jwt.verify with a callback, which reports instead of throwing (V5)": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY, (err) => {}); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "jose jwtVerify not awaited, so its rejection escapes the try (V6, V7)": `import { jwtVerify } from "jose";\nimport { NextResponse } from "next/server";\nexport async function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { const { payload } = jwtVerify(token, new TextEncoder().encode(process.env.K)); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "algorithms including 'none' (V2, V18)": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY, { algorithms: ["HS256", "none"] }); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "an empty-literal secret (V2)": `import { jwtVerify } from "jose";\nimport { NextResponse } from "next/server";\nconst KEY = new TextEncoder().encode("");\nexport async function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { await jwtVerify(token, KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "the credential variable redeclared before the verify (V8)": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  var token = req.cookies.get("session")?.value ?? "";\n  var token = SERVICE_JWT;\n  try { jwt.verify(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+    "a credential read from an object that is not the request (V10)": `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const fake = req;\n  const token = fake.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`,
+  };
+  for (const [name, mw] of Object.entries(unlisted)) {
+    it(name, () => {
+      const r = withMw(mw);
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(r.census).toMatchObject({ middlewares: 1, gatingMiddlewares: 0, unrecognizedMiddlewares: 1 });
+      expect(ids(r.findings)).toEqual(["M1-MWSOLE-01"]);
+      expect(r.findings[0]?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session:");
+      expect(r.findings[0]?.precisionTier).toBe("review");
+    });
+  }
+
+  it("says when the entry point itself was not read (next-auth v5 `export { auth as middleware }`, #1702)", () => {
+    const r = withMw(`export { auth as middleware } from "./auth";`, { "auth.ts": `export const { auth } = NextAuth({});`, "app/admin/page.tsx": UNGATED_PAGE });
+    expect(r.findings[0]?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its exported entry point is not one this pass reads)");
+  });
+
+  it("names every unconfirmed middleware, with plural grammar, next to a confirmed one", () => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "apps/b/middleware.ts": `import createMiddleware from "next-intl/middleware";\nexport default createMiddleware({});`, "apps/b/app/page.tsx": UNGATED_PAGE, "apps/c/middleware.ts": fn(`  if (req.method === "GET") return NextResponse.next();\n${T}  if (!token) ${RD}`), "apps/c/app/page.tsx": UNGATED_PAGE, "app/admin/page.tsx": UNGATED_PAGE }));
+    const row = r.findings.find((f) => f.id === "M1-MWSOLE-01");
+    expect(row?.title).toBe("2 middlewares not confirmed to block a caller with no session; the routes behind them were not judged");
+    expect(row?.evidence).toContain("apps/b/middleware.ts (not confirmed");
+    expect(row?.evidence).toContain("apps/c/middleware.ts (not confirmed");
+    expect(soleRows(r.findings)).toEqual(["app/admin/page.tsx:3"]);
+  });
+});
+
+// Next resolves the handler as `(isProxy ? mod.proxy : mod.middleware) || mod.default`
+// (next@16.2.10 dist/build/templates/middleware.js:77); a gate anywhere else never runs.
+describe("entry point and middleware file, resolved the way Next resolves them", () => {
+  const GATE = `async (req) => {\n${T}  if (!token) ${RD}\n  return NextResponse.next();\n}`;
+  const OPEN = `(req) => NextResponse.next()`;
+  const NEXT16 = { "package.json": JSON.stringify({ dependencies: { next: "^16.2.10", "next-auth": "^4.24.11" } }) };
+  const notConfirmed = (mw: string, path = "middleware.ts", extra: Record<string, string> = {}) => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, [path]: mw, ...extra }, null));
+    return { claimed: soleRows(r.findings).length > 0, disclosed: r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence.includes(`${path} (not confirmed`) === true };
+  };
+  it("a named `middleware` export wins over a gating default export (R21)", () => {
+    expect(notConfirmed(`${H}export default ${GATE};\nexport const middleware = ${OPEN};`)).toEqual({ claimed: false, disclosed: true });
+  });
+  it("a `proxy` export from middleware.ts never runs; the default does (R22)", () => {
+    expect(notConfirmed(`${H}export const proxy = ${GATE};\nexport default ${OPEN};`)).toEqual({ claimed: false, disclosed: true });
+  });
+  it("an exported binding reassigned after its declaration is not read (R23, R24)", () => {
+    expect(notConfirmed(`${H}let mw = ${GATE};\nmw = ${OPEN};\nexport { mw as middleware };`)).toEqual({ claimed: false, disclosed: true });
+    expect(notConfirmed(`${H}export let middleware = ${GATE};\nmiddleware = ${OPEN};`)).toEqual({ claimed: false, disclosed: true });
+    // A rebinding inside a function: nothing runs at load, but any caller of swap() replaces the gate.
+    expect(notConfirmed(`${H}export let middleware = ${GATE};\nexport function swap() { middleware = ${OPEN}; }`)).toEqual({ claimed: false, disclosed: true });
+  });
+  it("proxy.ts runs `proxy`, then `default`, on a Next provably 16 or later", () => {
+    expect(notConfirmed(`${H}export const proxy = ${GATE};`, "proxy.ts", NEXT16).claimed).toBe(true);
+    expect(notConfirmed(`${H}export default ${GATE};`, "proxy.ts", NEXT16).claimed).toBe(true);
+    expect(notConfirmed(`${H}export const middleware = ${GATE};\nexport default ${OPEN};`, "proxy.ts", NEXT16)).toEqual({ claimed: false, disclosed: true });
+  });
+  it("proxy.ts is not a gate where Next is not provably 16+ (D9): an older Next never runs proxy.*", () => {
+    for (const next of ["15.5.0", "^15.0.0 || ^16.0.0", ">=15", "latest"]) {
+      const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "proxy.ts": `${H}export const proxy = ${GATE};`, "package.json": JSON.stringify({ dependencies: { next, "next-auth": "^4.24.11" } }) }, null));
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain(`proxy.ts (not confirmed to block a caller with no session: Next runs proxy.* only from version 16, and package.json declares next ${JSON.stringify(next)}`);
+    }
+    expect(notConfirmed(`${H}export const proxy = ${GATE};`, "proxy.ts", { "package.json": JSON.stringify({ name: "no-next-declared" }) })).toEqual({ claimed: false, disclosed: true });
+    expect(notConfirmed(`${H}export const proxy = ${GATE};`, "proxy.ts", { "package.json": JSON.stringify({ devDependencies: { next: ">=16.1.0", "next-auth": "^4.24.11" } }) }).claimed).toBe(true);
+  });
+  it("middleware.tsx and middleware.jsx are middlewares too (D8, D9)", () => {
+    for (const path of ["middleware.tsx", "middleware.jsx", "proxy.tsx"]) expect(notConfirmed(`${OPEN.replace("(req) =>", "export default (req) =>")}`, path)).toEqual({ claimed: false, disclosed: true });
+    expect(notConfirmed(`${H}export const middleware = ${GATE};`, "middleware.tsx").claimed).toBe(true);
+  });
+  it("names a middleware under a test/fixture/example app instead of dropping it (D14)", () => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "apps/test/middleware.ts": MIDDLEWARE, "apps/test/app/admin/page.tsx": UNGATED_PAGE }, null));
+    expect(soleRows(r.findings)).toEqual([]);
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("apps/test/middleware.ts (not confirmed to block a caller with no session: it sits under a test, fixture or example directory");
+  });
+  it("finds the app root from a non-source page (`page.mdx`, D17), including from the target's path inventory alone (#1705)", () => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.mdx": "# Admin" }, `${H}export function middleware(req) { return NextResponse.next(); }`));
+    expect(ids(r.findings)).toEqual(["M1-MWSOLE-01"]);
+    const fromPaths = analyzeMiddlewareSoleAuthz(files({}, `${H}export function middleware(req) { return NextResponse.next(); }`), undefined, ["app/admin/page.mdx"]);
+    expect(ids(fromPaths.findings)).toEqual(["M1-MWSOLE-01"]);
+  });
+  // Round 9: Next 16 loads a middleware at either convention level, the project root or src/,
+  // whichever holds the app (both confirmed on next@16.2.10, probes F3 and L1). Before 16 that is
+  // not proven, so it needs a Next provably 16+.
+  it("reads a middleware one convention level away from the app on Next 16+ (F3, L1), and discloses it otherwise", () => {
+    const rootBesideSrc = analyzeMiddlewareSoleAuthz(files({ "src/app/admin/page.tsx": UNGATED_PAGE.replace("../../lib", "../../../lib"), "middleware.ts": MIDDLEWARE }, null));
+    expect(soleRows(rootBesideSrc.findings)).toEqual(["src/app/admin/page.tsx:3"]);
+    const srcBesideRoot = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "src/middleware.ts": MIDDLEWARE }, null));
+    expect(soleRows(srcBesideRoot.findings)).toEqual(["app/admin/page.tsx:3"]);
+    const next15 = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "src/middleware.ts": MIDDLEWARE, "package.json": JSON.stringify({ dependencies: { next: "^15.5.0", "next-auth": "^4.24.11" } }) }, null));
+    expect(next15.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("src/middleware.ts (not confirmed to block a caller with no session: it sits at src/, not beside the app's app/ or pages/; Next loads it there from version 16");
+    // A src/app tree beside a root app/ is not served (Next serves the root app), so it is no route (L2).
+    const unserved = analyzeMiddlewareSoleAuthz(files({ "app/page.tsx": "export default function H() { return null; }", "src/app/admin/page.tsx": UNGATED_PAGE.replace("../../lib", "../../../lib"), "src/middleware.ts": MIDDLEWARE }, null));
+    expect(soleRows(unserved.findings)).toEqual([]);
+    // Two middleware files for one app: which one runs is not resolved (L6, L7).
+    const two = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "middleware.ts": MIDDLEWARE, "src/middleware.ts": MIDDLEWARE }, null));
+    expect(soleRows(two.findings)).toEqual([]);
+    expect(two.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("Next sees more than one middleware or proxy file for this app (middleware.ts, src/middleware.ts)");
+  });
+  it("names a non-default extension (F4) and a custom pageExtensions (F1)", () => {
+    const mts = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "middleware.mts": MIDDLEWARE }, null));
+    expect(mts.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("middleware.mts (not confirmed to block a caller with no session: its extension .mts is outside Next's default pageExtensions");
+    const page = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.page.tsx": UNGATED_PAGE, "middleware.page.ts": MIDDLEWARE, "next.config.js": `module.exports = { pageExtensions: ["page.ts", "page.tsx"] };` }, null));
+    expect(page.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("middleware.page.ts (not confirmed to block a caller with no session: its next.config.js sets `pageExtensions`");
+  });
+  it("claims only where next.config provably leaves middleware routing at Next's defaults (D7, D8)", () => {
+    const withConfig = (text: string, extraPaths: string[] = []) => analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, ...(text ? { "next.config.js": text } : {}) }), undefined, extraPaths);
+    expect(soleRows(withConfig(`module.exports = { reactStrictMode: true, poweredByHeader: false, images: { remotePatterns: [{ hostname: "x.example" }] }, typescript: { ignoreBuildErrors: true } };`).findings)).toEqual(["app/admin/page.tsx:3"]);
+    expect(soleRows(withConfig(`const nextConfig = { images: {} };\nexport default nextConfig;`).findings)).toEqual(["app/admin/page.tsx:3"]);
+    for (const key of ["async rewrites() { return []; }", "pageExtensions: ['tsx']", "basePath: '/x'", "i18n: { locales: ['en'], defaultLocale: 'en' }", "trailingSlash: true", "skipMiddlewareUrlNormalize: true"]) {
+      const r = withConfig(`module.exports = { ${key} };`);
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its next.config.js sets `");
+    }
+    for (const text of [`module.exports = withPlugins({});`, `module.exports = (phase) => ({});`, `module.exports = { ...base };`]) {
+      expect(withConfig(text).findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("does not export a literal object this pass reads");
+    }
+    expect(withConfig("", ["next.config.mts"]).findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("its next.config.mts is not a file this pass reads");
+  });
+  it("requires a library import to be the package itself (B8): no tsconfig `paths` or `baseUrl` shadow, no unread `extends`", () => {
+    const tsconfig = (json: object, extra: Record<string, string> = {}) => analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "tsconfig.json": JSON.stringify(json), ...extra }));
+    expect(soleRows(tsconfig({ compilerOptions: { baseUrl: ".", paths: { "@/*": ["./src/*"] } } }).findings)).toEqual(["app/admin/page.tsx:3"]);
+    for (const paths of [{ "next-auth/jwt": ["./lib/fake.ts"] }, { "next-auth/*": ["./lib/*"] }, { "next/*": ["./shim/*"] }]) {
+      const r = tsconfig({ compilerOptions: { paths } });
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toMatch(/its tsconfig\.json maps "[^"]+" to a path in the repository/);
+    }
+    expect(tsconfig({ compilerOptions: { baseUrl: "." } }, { "next-auth/jwt.ts": "export const getToken = async () => ({});" }).findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("sets a baseUrl under which a local \"next-auth/jwt\" shadows the library");
+    expect(tsconfig({ extends: "@acme/tsconfig" }).findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain('extends "@acme/tsconfig", a config this pass does not read');
+    expect(soleRows(tsconfig({ extends: "./tsconfig.base.json" }, { "tsconfig.base.json": "{ /* base */ \"compilerOptions\": { \"strict\": true, }, }" }).findings)).toEqual(["app/admin/page.tsx:3"]);
+  });
+  it("reads the matcher only from an EXPORTED config (M2), and matches case-sensitively, as Next does (M3)", () => {
+    const local = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE }, `${MIDDLEWARE.split("export const config")[0]}const config = { matcher: ["/dashboard/:path*"] };`));
+    expect(soleRows(local.findings)).toEqual(["app/admin/page.tsx:3"]);
+    const upper = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE }, `${MIDDLEWARE.split("export const config")[0]}export const config = { matcher: ["/ADMIN/:path*"] };`));
+    expect(upper.census).toMatchObject({ excluded: 1, emitted: 0 });
+  });
+});
+
+// Coordinator item 8: a forgeable credential is disclosed with ITS reason, not the generic one.
+describe("forgeable credentials are named in the disclosure", () => {
+  const why = (mw: string) => withMw(mw).findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence ?? "";
+  const verify = (secret: string, opts = "") => `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, ${secret}${opts}); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`;
+  it("getSession, raw, a custom decode, a 'none' algorithm and a literal or fallback secret", () => {
+    expect(why(fn(`  const supabase = createServerClient("u", "k", { cookies: { getAll: () => req.cookies.getAll() } });\n  const { data: { session } } = await supabase.auth.getSession();\n  if (!session) ${RD}`, `import { createServerClient } from "@supabase/ssr";`))).toContain("Supabase `auth.getSession()`, which trusts the session cookie");
+    expect(why(fn(`  const token = await getToken({ req, raw: true });\n  if (!token) ${RD}`))).toContain("`getToken({ raw: true })`");
+    expect(why(fn(`  const token = await getToken({ req, decode: async () => ({}) });\n  if (!token) ${RD}`))).toContain("its own `decode`");
+    expect(why(verify("process.env.KEY", `, { algorithms: ["HS256", "none"] }`))).toContain("accepts the `none` algorithm");
+    for (const secret of [`process.env.KEY ?? "dev-secret"`, `"hardcoded"`, `""`]) expect(why(verify(secret))).toContain("secret is, or falls back to, a literal in the source");
+    expect(why(fn(`  const token = await getToken({ req, secret: "s" });\n  if (!token) ${RD}`))).toContain("secret is, or falls back to, a literal in the source");
+  });
+});
+
+// GitLab #1001 round 8 (sixth verifier): each class below held a false gate; four were confirmed
+// on a next@16.2.10 server (N1, N2, P1, M11).
+describe("round 8: next.config mutation, optional catch-alls, duplicate keys, version overrides, env forms, intercepting routes", () => {
+  const GATE = `${H}export async function middleware(req) {\n${T}  if (!token) ${RD}\n  return NextResponse.next();\n}\n`;
+  const ADMIN_PAGE = { "app/admin/page.tsx": UNGATED_PAGE };
+  const run = (extra: Record<string, string>, mw = `${GATE}export const config = { matcher: ["/admin/:path*"] };`) => analyzeMiddlewareSoleAuthz(files({ ...ADMIN_PAGE, ...extra }, mw));
+  const why = (r: ReturnType<typeof run>) => r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence ?? "";
+  it("discloses a next.config whose exported literal is mutated, wrapped or computed (N1-N4, N10-N12, Q3)", () => {
+    const rw = `async () => [{ source: "/stats", destination: "/admin" }]`;
+    for (const text of [
+      `const c = {};\nc.rewrites = ${rw};\nmodule.exports = c;`,
+      `module.exports = {};\nmodule.exports.rewrites = ${rw};`,
+      `const c = {};\nObject.assign(c, { rewrites: ${rw} });\nmodule.exports = c;`,
+      `const c = {};\nc["rewrites"] = ${rw};\nmodule.exports = c;`,
+      `exports.rewrites = ${rw};`,
+      `module.exports = { reactStrictMode: true };\nmodule.exports = require("./x")(module.exports);`,
+      `const c = {};\n(() => { c.rewrites = ${rw}; })();\nmodule.exports = c;`,
+      `const c = { reactStrictMode: true };\nif (process.env.X) c.rewrites = ${rw};\nmodule.exports = c;`,
+      `const c = { reactStrictMode: true, async headers() { c.rewrites = ${rw}; return []; } };\nmodule.exports = c;`,
+      `const c = { images: { domains: load() } };\nmodule.exports = c;`,
+      `const c = { reactStrictMode: true };\nconst a = c;\na.rewrites = ${rw};\nmodule.exports = c;`,
+      `const c = { reactStrictMode: true, async headers() { const a = this; a.rewrites = ${rw}; return []; } };\nmodule.exports = c;`,
+      `const c = { reactStrictMode: true, async headers() { this.rewrites = ${rw}; return []; } };\nmodule.exports = c;`,
+      `const c = { reactStrictMode: true };\nglobalThis.patchNextConfig?.();\nmodule.exports = c;`,
+    ]) {
+      const r = run({ "next.config.js": text });
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(why(r)).toMatch(/its next\.config\.js (?:runs `|does not export a literal object)/);
+    }
+    expect(soleRows(run({ "next.config.js": `const c = { reactStrictMode: true, images: { domains: ["x"] } };\nmodule.exports = c;` }).findings)).toEqual(["app/admin/page.tsx:3"]);
+  });
+  it("discloses a duplicate key in next.config or in the middleware's config (M11, runtime-confirmed)", () => {
+    expect(why(run({ "next.config.js": `module.exports = { reactStrictMode: true, reactStrictMode: false };` }))).toContain("does not export a literal object this pass reads");
+    expect(why(run({ "next.config.js": `const c = { reactStrictMode: true };` }))).toContain("does not export a literal object this pass reads");
+    const dup = run({}, `${GATE}export const config = { matcher: ["/admin/:path*"], matcher: ["/nothing"] };`);
+    expect(dup.census).toMatchObject({ unresolved: 1, emitted: 0 });
+    const twoSources = run({}, `${GATE}export const config = { matcher: [{ source: "/admin/:path*", source: "/nothing" }] };`);
+    expect(twoSources.census).toMatchObject({ unresolved: 1, emitted: 0 });
+  });
+  it("tests the bare prefix of an optional catch-all against a `(.*)` matcher (P1, runtime-confirmed)", () => {
+    const page = (matcher: string, route = "app/admin/[[...slug]]/page.tsx") => analyzeMiddlewareSoleAuthz(files({ [route]: UNGATED_PAGE.replace("../../lib", "../../../lib") }, `${GATE}export const config = { matcher: ["${matcher}"] };`));
+    expect(page("/admin/(.*)").census).toMatchObject({ unresolved: 1, emitted: 0 });
+    expect(page("/admin/:path*").census).toMatchObject({ covered: 1, emitted: 1 });
+    expect(page("/(.*)").census).toMatchObject({ covered: 1, emitted: 1 });
+    expect(page("/admin/(.*)", "app/admin/[...slug]/page.tsx").census).toMatchObject({ covered: 1, emitted: 1 });
+  });
+  it("counts an intercepting route as not judged instead of dropping it (P6)", () => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/(.)photo/page.tsx": UNGATED_PAGE.replace("../../lib", "../../../lib") }, `${GATE}export const config = { matcher: ["/admin/:path*"] };`));
+    expect(r.census).toMatchObject({ routes: 1, serviceRoleRoutes: 1, unresolved: 1, emitted: 0 });
+    expect(ids(r.findings)).toContain("M1-MWSOLE-00");
+  });
+  it("does not prove a proxy's Next version where an override, resolution or pnpm workspace can change it (V4-V6)", () => {
+    const proxy = `${H}export async function proxy(req) {\n${T}  if (!token) ${RD}\n  return NextResponse.next();\n}\n`;
+    const r = (extra: Record<string, string>, paths: string[] = []) => analyzeMiddlewareSoleAuthz(files({ ...ADMIN_PAGE, "proxy.ts": proxy, ...extra }, null), undefined, paths);
+    expect(soleRows(r({ "package.json": JSON.stringify({ dependencies: { next: "^16.2.0", "next-auth": "^4.24.11" } }) }).findings)).toEqual(["app/admin/page.tsx:3"]);
+    for (const pkg of [{ dependencies: { next: "^16.2.0", "next-auth": "^4.24.11" }, overrides: { next: "15.5.0" } }, { dependencies: { next: "^16.2.0", "next-auth": "^4.24.11" }, resolutions: { "**/next": "15.5.0" } }, { dependencies: { next: "^16.2.0", "next-auth": "^4.24.11" }, pnpm: { overrides: { "foo>next": "15.5.0" } } }, { dependencies: { next: "^16.2.0", "next-auth": "^4.24.11" }, overrides: { foo: { next: "15.5.0" } } }]) {
+      expect(why(r({ "package.json": JSON.stringify(pkg) }))).toContain("package.json overrides the installed next version");
+    }
+    expect(why(r({ "package.json": JSON.stringify({ dependencies: { next: "^16.2.0", "next-auth": "^4.24.11" } }) }, ["pnpm-workspace.yaml"]))).toContain("pnpm-workspace.yaml, which this pass does not read, can override or catalog this app's next version");
+  });
+  it("resolves process.env in every form it reads, refuses NEXT_PUBLIC_, and says so truthfully (S1-S4, S8)", () => {
+    const token = (secret: string, pre = "") => fn(`  const token = await getToken({ req, secret: ${secret} });\n  if (!token) ${RD}\n  return NextResponse.next();`, pre);
+    for (const [secret, pre] of [[`process.env["NEXTAUTH_SECRET"]`, ""], ["NEXTAUTH_SECRET", "const { NEXTAUTH_SECRET } = process.env;"], ["env.NEXTAUTH_SECRET", "const env = process.env;"], ["S", "const S = process.env.NEXTAUTH_SECRET;"]]) {
+      expect(soleRows(withMw(token(secret!, pre)).findings)).toEqual(["app/admin/page.tsx:3"]);
+    }
+    expect(withMw(token("process.env.NEXT_PUBLIC_AUTH_SECRET")).findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("a NEXT_PUBLIC_ environment value, which Next inlines into the client bundle");
+    expect(withMw(token("process.env[name]", "const name = \"X\";")).findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("read in a form this pass does not resolve");
+    const shorthand = fn(`  const token = await getToken({ req, secret });\n  if (!token) ${RD}\n  return NextResponse.next();`, "const { secret } = process.env;");
+    expect(soleRows(withMw(shorthand).findings)).toEqual(["app/admin/page.tsx:3"]);
+  });
+});
+
+// GitLab #1001 round 9 (seventh verifier): every false gate came from build or deploy configuration
+// read as inert, so the allowlist now covers the config too.
+describe("round 9: config allowlist, package declarations, CVE-2025-29927, request rebinding, key forms", () => {
+  const run = (extra: Record<string, string>, mw = MIDDLEWARE) => analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, ...extra }, mw));
+  const why = (r: ReturnType<typeof run>) => r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence ?? "";
+  const pkg = (deps: Record<string, string>, extra: object = {}) => JSON.stringify({ dependencies: { next: "^16.2.10", "next-auth": "^4.24.11", ...deps }, ...extra });
+  it("discloses every next.config key outside the allowlist (C1-C4, E8, E9)", () => {
+    for (const cfg of [`{ env: { JWT_SECRET: "dev" } }`, `{ output: "export" }`, `{ turbopack: { resolveAlias: { "next-auth/jwt": "./x.js" } } }`, `{ webpack(config) { return config; } }`, `{ async headers() { return []; } }`, `{ experimental: { foo: true } }`, `{ images: { loaderFile: process.env.X } }`]) {
+      const r = run({ "next.config.js": `module.exports = ${cfg};` });
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(why(r)).toContain("which is not one of the keys this pass confirms leave routing, request handling, module resolution and the environment alone");
+    }
+  });
+  it("discloses a gate library declared with anything but a registry version, or overridden (K1, K2, K4)", () => {
+    for (const spec of ["file:./vendor/stub", "link:../x", "npm:not-next-auth@1.0.0", "github:a/b", "https://x.example/a.tgz", "workspace:*"]) {
+      expect(why(run({ "package.json": pkg({ "next-auth": spec }) }))).toContain(`package.json declares next-auth as ${JSON.stringify(spec)}, which is not a registry version`);
+    }
+    expect(why(run({ "package.json": pkg({}, { overrides: { "next-auth": "4.0.0" } }) }))).toContain("package.json overrides the installed next-auth");
+    expect(why(analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE }), undefined, [".pnpmfile.cjs"]))).toContain(".pnpmfile can rewrite any dependency at install");
+    expect(why(analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE }), undefined, ["pnpm-workspace.yaml"]))).toContain("pnpm-workspace.yaml, which this pass does not read, can override or catalog the packages this gate rests on");
+    expect(soleRows(run({ "package.json": pkg({ "next-auth": "^4.24.11" }) }).findings)).toEqual(["app/admin/page.tsx:3"]);
+  });
+  // Operator ruling 2026-11-03: a gate library the middleware imports must be LISTED.
+  it("discloses a gate library that no package.json at or above the app lists, and accepts one listed above it", () => {
+    for (const [lib, mw] of [["next-auth", MIDDLEWARE], ["jsonwebtoken", `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\nexport function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, process.env.KEY); } catch { return new NextResponse("x", { status: 403 }); }\n  return NextResponse.next();\n}`]] as const) {
+      const r = run({ "package.json": JSON.stringify({ dependencies: { next: "^16.2.10" } }) }, mw);
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(why(r)).toContain(`it imports ${lib}, which no package.json at or above the app declares`);
+    }
+    // Listed at the repository root, above an apps/web app: proven.
+    const mono = analyzeMiddlewareSoleAuthz(files({ "apps/web/middleware.ts": MIDDLEWARE, "apps/web/app/admin/page.tsx": UNGATED_PAGE.replace("../../lib", "../../../../lib"), "apps/web/package.json": JSON.stringify({ name: "web" }) }, null));
+    expect(soleRows(mono.findings)).toEqual(["apps/web/app/admin/page.tsx:3"]);
+  });
+  it("claims a middleware.* only on a Next provably patched for CVE-2025-29927 (K3, runtime-confirmed)", () => {
+    for (const next of ["15.1.0", "^14.2.5", "~13.5.8", ">=14.2.25", "14.x", "15.2.3-canary.1", "^11.1.4"]) {
+      const r = run({ "package.json": JSON.stringify({ dependencies: { next, "next-auth": "^4.24.11" } }) });
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(why(r)).toContain("CVE-2025-29927 let a request carrying `x-middleware-subrequest` skip middleware entirely");
+    }
+    for (const next of ["14.2.25", "^14.2.25", "~13.5.9", "^12.3.5", ">=15.2.3", "^15.2.3 || ^16.0.0", "16.x", "16.0.0-canary.1"]) {
+      expect(soleRows(run({ "package.json": JSON.stringify({ dependencies: { next, "next-auth": "^4.24.11" } }) }).findings)).toEqual(["app/admin/page.tsx:3"]);
+    }
+    // The lockfile's installed version decides where it is present (the calibration target's
+    // ^14.2.5 range installs 14.2.35).
+    const locked = run({ "package.json": JSON.stringify({ dependencies: { next: "^14.2.5", "next-auth": "^4.24.11" } }), "package-lock.json": JSON.stringify({ packages: { "node_modules/next": { version: "14.2.35" } } }) });
+    expect(soleRows(locked.findings)).toEqual(["app/admin/page.tsx:3"]);
+    const lockedOld = run({ "package.json": JSON.stringify({ dependencies: { next: "^14.2.5", "next-auth": "^4.24.11" } }), "package-lock.json": JSON.stringify({ packages: { "node_modules/next": { version: "14.2.24" } } }) });
+    expect(why(lockedOld)).toContain("installs next 14.2.24");
+    const viaContext = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "package.json": JSON.stringify({ dependencies: { next: "^14.2.5", "next-auth": "^4.24.11" } }) }), undefined, undefined, new Map([["", new Map([["next", "14.2.35"]])]]));
+    expect(soleRows(viaContext.findings)).toEqual(["app/admin/page.tsx:3"]);
+    expect(why(run({ "package.json": JSON.stringify({ name: "x" }) }))).toContain("no package.json this pass reads declares this app's next version");
+  });
+  it("rejects a rebound request parameter (X4, X5)", () => {
+    const r = run({}, `${H}const SERVICE_REQ = { headers: {} };\nexport async function middleware(req) {\n  var req = SERVICE_REQ;\n${T}  if (!token) ${RD}\n  return NextResponse.next();\n}`);
+    expect(soleRows(r.findings)).toEqual([]);
+    const assigned = run({}, `${H}export async function middleware(req) {\n  req = globalThis.fake;\n${T}  if (!token) ${RD}\n}`);
+    expect(soleRows(assigned.findings)).toEqual([]);
+  });
+  it("accepts a jose remote JWKS over https, an asymmetric public key, and env-secret transforms; otherwise names the TRUE reason (R1-R5, J1)", () => {
+    const verify = (head: string, call: string, pre = "") => `${head}${pre}export async function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { ${call} } catch { return new NextResponse("x", { status: 401 }); }\n  return NextResponse.next();\n}`;
+    const JOSE = `import { jwtVerify, createRemoteJWKSet } from "jose";\nimport { NextResponse } from "next/server";\n`;
+    const JWT = `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\n`;
+    const PEM = `"-----BEGIN PUBLIC KEY-----\\nMFkw\\n-----END PUBLIC KEY-----"`;
+    expect(soleRows(run({}, verify(JOSE, "await jwtVerify(token, JWKS);", `const JWKS = createRemoteJWKSet(new URL("https://issuer.example/jwks.json"));\n`)).findings)).toEqual(["app/admin/page.tsx:3"]);
+    expect(soleRows(run({}, verify(JOSE, `await jwtVerify(token, createRemoteJWKSet(new URL("https://issuer.example/jwks.json")));`)).findings)).toEqual(["app/admin/page.tsx:3"]);
+    expect(why(run({}, verify(JOSE, `await jwtVerify(token, createRemoteJWKSet(new URL("http://issuer.example/jwks.json")));`)))).toContain("JWKS URL this pass does not prove is a literal https:// address");
+    expect(why(run({}, verify(JOSE, "await jwtVerify(token, JWKS);", "const JWKS = createRemoteJWKSet(new URL(process.env.JWKS_URL));\n")))).toContain("JWKS URL this pass does not prove is a literal https:// address");
+    expect(soleRows(run({}, verify(JWT, `jwt.verify(token, PUBLIC_KEY, { algorithms: ["ES256"] });`, `const PUBLIC_KEY = ${PEM};\n`)).findings)).toEqual(["app/admin/page.tsx:3"]);
+    expect(why(run({}, verify(JWT, "jwt.verify(token, PUBLIC_KEY);", `const PUBLIC_KEY = ${PEM};\n`)))).toContain("public key without an `algorithms` list limited to asymmetric algorithms");
+    expect(why(run({}, verify(JWT, `jwt.verify(token, PUBLIC_KEY, { algorithms: ["HS256"] });`, `const PUBLIC_KEY = ${PEM};\n`)))).toContain("public key without an `algorithms` list limited to asymmetric algorithms");
+    expect(soleRows(run({}, verify(JWT, "jwt.verify(token, String(process.env.JWT_SECRET));")).findings)).toEqual(["app/admin/page.tsx:3"]);
+    expect(soleRows(run({}, verify(JWT, `jwt.verify(token, Buffer.from(process.env.JWT_SECRET, "base64"));`)).findings)).toEqual(["app/admin/page.tsx:3"]);
+    expect(why(run({}, verify(JWT, `jwt.verify(token, Buffer.from(process.env.JWT_SECRET ?? "dev", "base64"));`)))).toContain("read in a form this pass does not resolve");
+    expect(why(run({}, verify(JWT, `jwt.verify(token, process.env.JWT_SECRET || "dev");`)))).toContain("is, or falls back to, a literal in the source");
+  });
+});
+
+describe("routes behind a confirmed gate", () => {
+  it("does not claim a route the matcher EXCLUDES, and does not count it as one that 'sits behind' the middleware", () => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "pages/api/health.js": `export default async function handler(req, res) { res.json({}); }`, "pages/api/admin/dashboard.js": `import { admin } from "../../../lib/admin";\nexport default async function handler(req, res) { const { data } = await admin.from("t").select("*"); res.json(data); }`, "app/admin/page.tsx": UNGATED_PAGE }));
+    expect(r.census).toMatchObject({ routes: 1, excluded: 2, emitted: 1 });
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 middleware in this codebase matches a confirmed gate shape, and 1 route sits behind it");
+  });
+
+  it("does not claim the very route the deny redirects to: disclosed as not judged (M1-MWSOLE-00)", () => {
+    // A dot segment resolves to the route itself (B15), and a trailing slash is the same route (R5).
+    expect(withMw(fn(`${T}  if (!token) return NextResponse.redirect(new URL("/admin/../admin", req.url));`)).census).toMatchObject({ unresolved: 1, emitted: 0 });
+    expect(withMw(fn(`${T}  if (!token) return NextResponse.redirect(new URL("/admin/", req.url));`)).census).toMatchObject({ unresolved: 1, emitted: 0 });
+    const r = withMw(fn(`${T}  if (!token) return NextResponse.redirect(new URL("/admin", req.url));`));
+    expect(r.census).toMatchObject({ unresolved: 1, emitted: 0 });
+    expect(ids(r.findings)).toEqual(["M1-MWSOLE-00", "M1-MWSOLE-SCOPE-00"]);
+    // Only routes actually judged are called judged (cravab once read "20 did and were judged").
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("0 were judged; 1 other service-role route was not judged (disclosed in M1-MWSOLE-00)");
+  });
+
+  // Round 7 (D1, D2): the prefetch exemption from Next's own docs is NOT a cover. Anyone can send
+  // `next-router-prefetch: 1` and skip the middleware (confirmed on a next@16.2.10 server).
+  it("discloses any `has` or `missing` condition, the prefetch exemption included, as unresolved", () => {
+    for (const cond of [`has: [{ type: "cookie", key: "beta" }]`, `missing: [{ type: "cookie", key: "session" }]`, `missing: [{ type: "header", key: "next-router-prefetch" }]`, `missing: [{ type: "header", key: "purpose", value: "prefetch" }]`, `locale: false`]) {
+      const r = withMw(`${MIDDLEWARE.split("export const config")[0]}export const config = { matcher: [{ source: "/admin/:path*", ${cond} }] };`);
+      expect(r.census).toMatchObject({ unresolved: 1, emitted: 0 });
+      expect(r.findings.find((f) => f.id === "M1-MWSOLE-00")?.evidence).toContain("1 route sits behind it under a `config.matcher` this pass does not evaluate");
+    }
+  });
+
+  it("does not treat a 'use client' component as a route", () => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": `"use client";\n${UNGATED_PAGE}` }));
+    expect(r.census).toMatchObject({ gatingMiddlewares: 1, routes: 0, serviceRoleRoutes: 0, emitted: 0 });
+  });
+
+  it("counts judged routes only, and counts the ones cleared by a presence match (#1701)", () => {
+    const page = `import { admin } from "../../lib/admin";\nimport { getServerSession } from "next-auth";\nexport default async function Page() { const { data } = await admin.from("t").select("a"); return <p>{data?.length}</p>; }`;
+    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": page }));
+    expect(r.census).toMatchObject({ covered: 1, selfAuthenticated: 1, emitted: 0 });
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 was judged, of which 1 was cleared because a session/auth call, signature check or secret comparison appears in the route or a helper it calls (a presence match");
+  });
+
+  it("discloses the scope (Supabase service-role reads only) even when nothing fires", () => {
+    const prisma = `import { prisma } from "../../lib/db";\nexport async function GET() { return Response.json(await prisma.user.findMany()); }`;
+    const r = analyzeMiddlewareSoleAuthz(files({ "app/api/users/route.ts": prisma }, MIDDLEWARE.replace("api|", "")));
+    expect(ids(r.findings)).toEqual(["M1-MWSOLE-SCOPE-00"]);
+    expect(r.findings[0]?.title).toContain("1 of 1 route not judged");
+    expect(r.findings[0]?.evidence).toContain("0 were judged; no other service-role route went unjudged; the other 1 were not judged for middleware-only authorization");
+    expect(r.findings[0]?.evidence).not.toContain("M1-MWSOLE-00");
+    expect(detectMiddlewareSoleAuthzFindings(files({ "app/api/users/route.ts": prisma }, null))).toEqual([]);
+  });
+});
+
+// GitLab #1001 round 11 (eighth verifier, operator ruling 2026-11-03 "scope the claim, then ship"):
+// eight false gates and three forgeable claims, all from build-time inputs or version edge cases.
+describe("round 11: build-time inputs, prerelease floors, the root importer's next, private keys", () => {
+  const run = (extra: Record<string, string>, mw = MIDDLEWARE) => analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, ...extra }, mw));
+  const why = (r: ReturnType<typeof run>) => r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence ?? "";
+  const pkg = (deps: Record<string, string>, extra: object = {}) => JSON.stringify({ dependencies: { next: "^16.2.10", "next-auth": "^4.24.11", ...deps }, ...extra });
+  const ROW = ["app/admin/page.tsx:3"];
+  it("never claims on a Next prerelease below 16, which is not provably after the CVE-2025-29927 fix (V01 runtime-confirmed, V02)", () => {
+    for (const next of ["14.3.0-canary.87", "^15.3.0-canary.0", "15.2.3-canary.1", "~14.2.26-canary.0"]) {
+      const r = run({ "package.json": pkg({ next }) });
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(why(r)).toContain(`declares next ${JSON.stringify(next)}, whose lowest admitted version is not provably patched (a prerelease before 16 is not proven to carry the fix)`);
+    }
+    const lockedCanary = run({ "package.json": pkg({ next: "^14.3.0-canary.0" }), "package-lock.json": JSON.stringify({ packages: { "node_modules/next": { version: "14.3.0-canary.87" } } }) });
+    expect(why(lockedCanary)).toContain("installs next 14.3.0-canary.87 (a prerelease before 16 is not proven to carry the fix)");
+    // The release lines' own fixes, and every 16.x prerelease (all published after the fix), still claim.
+    for (const next of ["14.2.25", "15.2.3", "^15.3.0", "16.0.0-canary.1"]) expect(soleRows(run({ "package.json": pkg({ next }) }).findings)).toEqual(ROW);
+  });
+  it("reads the ROOT importer's next from the lockfile, never the first component found (LK1, LK5, LK6)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mw-sole-authz-lk-"));
+    try {
+      // package-lock records the root's own install by path: node_modules/next is 15.1.0, though a
+      // nested 15.2.3 sorts first.
+      writeFileSync(join(dir, "package.json"), pkg({ next: "15.1.0", "@acme/ui": "^1.0.0" }));
+      writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "app", lockfileVersion: 3, requires: true, packages: { "": { dependencies: { next: "15.1.0", "@acme/ui": "^1.0.0" } }, "node_modules/@acme/ui": { version: "1.0.0" }, "node_modules/@acme/ui/node_modules/next": { version: "15.2.3" }, "node_modules/next": { version: "15.1.0" } } }));
+      const tree = resolvedTree(dir);
+      expect(tree?.versions.get("next")).toBe("15.2.3");
+      expect(rootLockedNext(tree)?.get("")?.get("next")).toBe("15.1.0");
+      const lk1 = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "package.json": pkg({ next: "15.1.0" }) }), undefined, undefined, rootLockedNext(tree));
+      expect(soleRows(lk1.findings)).toEqual([]);
+      expect(why(lk1)).toContain("the lockfile at the repository root installs next 15.1.0");
+      // The same tree with the root entry listed BEFORE the nested one: only the top-level path is the root's.
+      writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "app", lockfileVersion: 3, requires: true, packages: { "": { dependencies: { next: "15.1.0", "@acme/ui": "^1.0.0" } }, "node_modules/next": { version: "15.1.0" }, "node_modules/@acme/ui": { version: "1.0.0" }, "node_modules/@acme/ui/node_modules/next": { version: "15.2.3" } } }));
+      expect(rootLockedNext(resolvedTree(dir))?.get("")?.get("next")).toBe("15.1.0");
+      // pnpm records several next versions without a path: the pass does not pick one.
+      rmSync(join(dir, "package-lock.json"));
+      writeFileSync(join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      next:\n        specifier: ^14.2.3\n        version: 14.2.3\n\npackages:\n\n  next@14.2.25:\n    resolution: {integrity: sha512-a}\n\n  next@14.2.3:\n    resolution: {integrity: sha512-b}\n\nsnapshots:\n\n  next@14.2.25: {}\n\n  next@14.2.3: {}\n");
+      const pnpm = rootLockedNext(resolvedTree(dir));
+      expect(pnpm?.get("")?.get("next")).toEqual(["14.2.25", "14.2.3"]);
+      const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": UNGATED_PAGE, "package.json": pkg({ next: "^15.2.3" }) }), undefined, undefined, pnpm);
+      expect(soleRows(r.findings)).toEqual([]);
+      expect(why(r)).toContain("the lockfile at the repository root records next at 14.2.25, 14.2.3 without an entry this pass proves is the app's own install");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // Round 12 (X1-X3): a single recorded version is NOT the root's just because it is alone: it may
+    // be a nested package's or another importer's. With no root entry, the pass discloses.
+    expect(rootLockedNext({ source: "yarn.lock", versions: new Map([["next", "15.2.5"]]), candidates: new Map([["next", ["15.2.5"]]]) })?.get("")?.get("next")).toEqual(["15.2.5"]);
+    expect(rootLockedNext({ source: "yarn.lock", versions: new Map(), candidates: new Map() })?.get("")?.get("next")).toEqual([]);
+    expect(rootLockedNext(undefined)).toBeUndefined();
+  });
+  it("uses the lockfile's next only when it satisfies what package.json declares (X5), else discloses with a true reason", () => {
+    const lockOf = (v: string) => JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { next: "x" } }, "node_modules/next": { version: v } } });
+    const claim = (next: string, v: string) => run({ "package.json": pkg({ next }), "package-lock.json": lockOf(v) });
+    // X5: package.json pins 15.1.0, a stale lock says 16.2.10; an install resolves 15.1.0.
+    const x5 = claim("15.1.0", "16.2.10");
+    expect(soleRows(x5.findings)).toEqual([]);
+    expect(why(x5)).toContain("the lockfile's next does not match what package.json declares: package.json declares next \"15.1.0\" and the lockfile at the repository root records 16.2.10");
+    // Each accepted range form, both ways. The calibration plant's pair (^14.2.5, 14.2.35) claims.
+    const pairs: [string, string, boolean][] = [
+      ["^14.2.5", "14.2.35", true], ["^14.2.5", "15.0.0", false], ["^14.2.5", "14.2.4", false],
+      ["~14.2.25", "14.2.30", true], ["~14.2.25", "14.3.0", false], ["~14", "14.9.0", true], ["~14", "15.0.0", false],
+      ["14.x", "14.2.35", true], ["14.x", "15.2.3", false], ["14.2.x", "14.2.35", true], ["14.2.x", "14.3.0", false], ["*", "16.2.10", true],
+      [">=15.2.3", "16.2.10", true], [">=15.2.3", "15.2.2", false], ["=16.2.10", "16.2.10", true], ["v16.2.10", "16.2.10", true],
+      ["^15.2.3 || ^16.0.0", "16.2.10", true], ["^14.2.25 || ^15.2.3", "16.2.10", false],
+      ["^0.5.2", "0.5.9", true], ["^0.5.2", "0.6.0", false], ["^0.0.3", "0.0.4", false],
+      ["^16.0.0-canary.1", "16.0.0-canary.3", true], ["^16.0.0", "16.1.0-canary.2", false], ["^16.0.0-canary.3", "16.0.0-canary.1", false],
+    ];
+    for (const [next, v, ok] of pairs) {
+      const r = claim(next, v);
+      expect(why(r).includes("does not match what package.json declares"), `${next} vs ${v}`).toBe(!ok);
+    }
+    expect(soleRows(claim("^14.2.5", "14.2.35").findings)).toEqual(ROW);
+    // A form this pass does not parse is disclosed, never guessed.
+    for (const next of [">=15.2.3 <16", "15.2.3 - 16.0.0", "latest"]) expect(why(claim(next, "16.2.10"))).toContain(`declares next ${JSON.stringify(next)}, a form this pass does not check against the next 16.2.10`);
+    // A package-lock beside the manifest with no root next is not proof either (X1).
+    const x1 = run({ "package.json": pkg({ next: "^16.2.10" }), "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/a/node_modules/next": { version: "16.2.10" } } }) });
+    expect(why(x1)).toContain("the lockfile at the repository root records no next without an entry this pass proves is the app's own install");
+  });
+  it("discloses a gate whose app has a build-time input this pass does not evaluate (O01-O03, L09)", () => {
+    const cases: [Record<string, string>, string][] = [
+      [{ ".babelrc": `{ "plugins": ["./fake.js"] }` }, ".babelrc, a Babel config this pass does not evaluate"],
+      [{ "babel.config.js": "module.exports = {};" }, "babel.config.js, a Babel config"],
+      [{ "instrumentation.ts": "export function register() {}" }, "instrumentation.ts, which Next runs at server start"],
+      [{ "src/instrumentation.js": "export function register() {}" }, "src/instrumentation.js, which Next runs at server start"],
+      [{ ".env": "JWT_SECRET=dev" }, "its app directory holds .env, which Next loads into the environment"],
+      [{ ".env.production.local": "JWT_SECRET=dev" }, "its app directory holds .env.production.local"],
+      [{ "package.json": pkg({}, { browser: { "next-auth/jwt": "./lib/fake.js" } }) }, "package.json's `browser` field names next-auth"],
+      [{ "package.json": pkg({ jsonwebtoken: "^9.0.2" }, { imports: { "#jwt": "jsonwebtoken" } }) }, "package.json's `imports` field names jsonwebtoken"],
+      [{ "package.json": pkg({}, { exports: { ".": { default: "./index.js" }, "./auth": "next-auth/jwt" } }) }, "package.json's `exports` field names next-auth"],
+    ];
+    for (const [extra, reason] of cases) {
+      const r = run(extra);
+      expect(soleRows(r.findings), reason).toEqual([]);
+      expect(why(r)).toContain(reason);
+    }
+    // Next loads .env files from the app directory only, and an example file is never loaded; a
+    // browser field naming another package aliases nothing the gate imports.
+    for (const extra of [{ ".env.example": "JWT_SECRET=" }, { ".env.staging": "X=1" }, { "instrumentation-client.ts": "export {}" }, { "package.json": pkg({}, { browser: { fs: false } }) }] as Record<string, string>[]) expect(soleRows(run(extra).findings), JSON.stringify(extra)).toEqual(ROW);
+    const mono = (extra: Record<string, string>) => soleRows(analyzeMiddlewareSoleAuthz(files({ "apps/web/middleware.ts": MIDDLEWARE, "apps/web/app/admin/page.tsx": UNGATED_PAGE.replace("../../lib", "../../../../lib"), "apps/web/package.json": JSON.stringify({ name: "web" }), ...extra }, null)).findings);
+    expect(mono({})).toEqual(["apps/web/app/admin/page.tsx:3"]);
+    expect(mono({ ".env": "X=1", "instrumentation.ts": "export {}" })).toEqual(["apps/web/app/admin/page.tsx:3"]);
+    // A Babel config above the app still applies to its build.
+    expect(mono({ "babel.config.json": "{}" })).toEqual([]);
+  });
+  it("discloses a next.config that sets typescript.tsconfigPath (N05)", () => {
+    const r = run({ "next.config.js": `module.exports = { typescript: { tsconfigPath: "config/ts.json" } };` });
+    expect(soleRows(r.findings)).toEqual([]);
+    expect(why(r)).toContain("its next.config.js sets `typescript.tsconfigPath`, so the build resolves modules through a tsconfig this pass does not read");
+    expect(soleRows(run({ "next.config.js": `module.exports = { typescript: { ignoreBuildErrors: true } };` }).findings)).toEqual(ROW);
+  });
+  it("refuses a key literal that carries a PRIVATE KEY block (K04)", () => {
+    const JWT = `import jwt from "jsonwebtoken";\nimport { NextResponse } from "next/server";\n`;
+    const mw = (key: string) => `${JWT}const PUBLIC_KEY = "${key}";\nexport async function middleware(req) {\n  const token = req.cookies.get("session")?.value ?? "";\n  try { jwt.verify(token, PUBLIC_KEY, { algorithms: ["ES256"] }); } catch { return new NextResponse("x", { status: 401 }); }\n  return NextResponse.next();\n}`;
+    const PUB = "-----BEGIN PUBLIC KEY-----\\nMFkw\\n-----END PUBLIC KEY-----";
+    const r = run({ "package.json": pkg({ jsonwebtoken: "^9.0.2" }) }, mw(`${PUB}\\n-----BEGIN PRIVATE KEY-----\\nMIGH\\n-----END PRIVATE KEY-----`));
+    expect(soleRows(r.findings)).toEqual([]);
+    expect(why(r)).toContain("its verifier's key literal contains a PRIVATE KEY block, so anyone who reads the code holds a signing key");
+    expect(soleRows(run({ "package.json": pkg({ jsonwebtoken: "^9.0.2" }) }, mw(PUB)).findings)).toEqual(ROW);
+  });
+});
+
+// Every probe the MR !113 verifiers ran (rounds 2-9, 11 and 12), plus the round-10 listing-rule probes,
+// committed so no later round can regress them.
+// The bar is the operator's: each comes out correct, or (when a row was expected and none came)
+// disclosed. Never a false gate, never a silent zero.
+describe("every verifier probe so far (src/scan/__fixtures__/mw-sole-authz-probes.json)", () => {
+  const fixture = JSON.parse(readFileSync(fileURLToPath(new URL("./__fixtures__/mw-sole-authz-probes.json", import.meta.url)), "utf8")) as { probes: { set: string; name: string; expectRow: boolean; files: Record<string, string>; lockfiles?: Record<string, string> }[] };
+  // An app-root middleware, read from the probe's own files and independently of the detector: a
+  // `middleware.*` / `proxy.*` beside an `app/`, `pages/`, `src/app/` or `src/pages/` tree.
+  const appRootMiddleware = (paths: string[]) => paths.some((p) => {
+    const m = /^(.*?)(?:middleware|proxy)\.[\w.]+$/.exec(p);
+    if (m === null || /node_modules\//.test(p)) return false;
+    // Both convention levels: beside the file, and (for a file in src/) beside its parent (round 9, L1).
+    const dirs = [m[1] ?? "", ...((m[1] ?? "").endsWith("src/") ? [(m[1] ?? "").slice(0, -4)] : [])];
+    return dirs.some((dir) => paths.some((q) => ["app/", "pages/", "src/app/", "src/pages/"].some((d) => q.startsWith(`${dir}${d}`))));
+  });
+  // A probe's lockfiles reach the pass the way production's do: resolvedTree over a real directory,
+  // then rootLockedNext (round 11, LK1-LK7).
+  const lockedFor = (lockfiles: Record<string, string> | undefined) => {
+    if (!lockfiles) return undefined;
+    const dir = mkdtempSync(join(tmpdir(), "mw-sole-authz-probe-"));
+    try {
+      for (const [name, text] of Object.entries(lockfiles)) writeFileSync(join(dir, name), text);
+      return rootLockedNext(resolvedTree(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const verdicts = fixture.probes.map((p) => {
+    const { findings, census } = analyzeMiddlewareSoleAuthz(files(p.files, null), undefined, undefined, lockedFor(p.lockfiles));
+    const got = findings.some((f) => f.id.startsWith("AUTH-mw-sole-authz-"));
+    const disclosed = findings.some((f) => f.id === "M1-MWSOLE-00" || f.id === "M1-MWSOLE-01") || census.selfAuthenticated > 0;
+    let verdict = got === p.expectRow ? (got ? "row" : "no row") : got ? "FALSE GATE" : disclosed ? "disclosed" : "SILENT ZERO";
+    // Round 7 (coordinator item 7): "no row" is not enough when the middleware is not a gate. Every
+    // app-root middleware that is not a confirmed gate must be NAMED in M1-MWSOLE-01.
+    if (!got && !p.expectRow && census.gatingMiddlewares === 0 && appRootMiddleware(Object.keys(p.files)) && !findings.some((f) => f.id === "M1-MWSOLE-01")) verdict = "SILENT ZERO";
+    const unlisted = findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence.includes("which no package.json at or above the app declares") === true;
+    return { probe: `${p.set} | ${p.name}`, verdict, unlisted };
+  });
+  it("holds all 445 probes", () => {
+    expect(fixture.probes).toHaveLength(445);
+  });
+  it("has no false gate and no silent zero", () => {
+    expect(verdicts.filter((v) => v.verdict === "FALSE GATE" || v.verdict === "SILENT ZERO")).toEqual([]);
+  });
+  it("still confirms the 97 probes that are allowlisted gates (a shape dropped from the allowlist shows here)", () => {
+    expect(verdicts.filter((v) => v.verdict === "row")).toHaveLength(97);
+  });
+  // Operator ruling 2026-11-03: a gate library no package.json at or above the app lists is disclosed.
+  // Round-8 V3, V7 and V10 bring a package.json listing next but not next-auth, so they moved from
+  // confirmed to disclosed; the round-10 probes N1-N4 are the rule's own, N5-N7 its listed controls.
+  it("discloses exactly the probes whose gate library no package.json at or above the app lists", () => {
+    expect(verdicts.filter((v) => v.unlisted).map((v) => v.probe.replace(/ \| (\w+) .*/, " | $1"))).toEqual([
+      "round-8 verifier (probe7.ts) | V3",
+      "round-8 verifier (probe7.ts) | V7",
+      "round-8 verifier (probe7.ts) | V10",
+      "round-10 executor (listing rule, operator ruling 2026-11-03) | N1",
+      "round-10 executor (listing rule, operator ruling 2026-11-03) | N2",
+      "round-10 executor (listing rule, operator ruling 2026-11-03) | N3",
+      "round-10 executor (listing rule, operator ruling 2026-11-03) | N4",
+      "round-11 verifier (probe10.ts) | L04",
+      "round-11 verifier (probe10.ts) | L05",
+    ]);
+  });
+});
+
+describe("matcherToRegExp — Next.js path-to-regexp matcher sources", () => {
+  const admits = (source: string, url: string) => matcherToRegExp(source)?.test(url);
+  it("evaluates the negative-lookahead exclusion form", () => {
+    const src = "/((?!api|_next/static|_next/image|favicon.ico).*)";
+    expect(admits(src, "/admin/metrics")).toBe(true);
+    expect(admits(src, "/")).toBe(true);
+    expect(admits(src, "/api/admin/dashboard")).toBe(false);
+  });
+  it("evaluates named params and their modifiers", () => {
+    expect(admits("/dashboard/:path*", "/dashboard")).toBe(true);
+    expect(admits("/dashboard/:path*", "/dashboard/a/b")).toBe(true);
+    expect(admits("/dashboard/:path*", "/dash")).toBe(false);
+    expect(admits("/dashboard/:path+", "/dashboard")).toBe(false);
+    expect(admits("/items/:id(\\d+)", "/items/1")).toBe(true);
+    expect(admits("/items/:id(\\d+)", "/items/x")).toBe(false);
+    expect(admits("/about", "/about/")).toBe(true);
+  });
+  it("refuses what it cannot evaluate instead of guessing", () => {
+    expect(matcherToRegExp("about")).toBeUndefined();
+    expect(matcherToRegExp("/a/((b)")).toBeUndefined();
+    expect(matcherToRegExp("/a/*")).toBeUndefined();
+  });
+  it("reads `{ source }` objects and treats an absent matcher as every route", () => {
+    expect(middlewareCoverage({ matchers: undefined }, "/x")).toBe("covered");
+    expect(middlewareCoverage({ matchers: null }, "/x")).toBe("unresolved");
+    const mw = `${MIDDLEWARE.split("export const config")[0]}export const config = { matcher: [{ source: "/admin/:path*" }] };`;
+    expect(soleRows(detectMiddlewareSoleAuthzFindings(files({ "app/admin/page.tsx": UNGATED_PAGE, "app/public/page.tsx": UNGATED_PAGE }, mw)))).toEqual(["app/admin/page.tsx:3"]);
+  });
+});
+
+// Round 7 (D3-D6, D13): a dynamic route serves many URLs, so one stand-in proves nothing. D3 was
+// confirmed on next@16.2.10: `/admin/:id(\d+)` guarded `/admin/1` and served `/admin/abc`.
+describe("dynamic routes: claimed only when the matcher provably covers every URL they serve", () => {
+  const page = (route = "", matcher = "") => analyzeMiddlewareSoleAuthz(files({ [route]: UNGATED_PAGE.replace("../../lib", "../../../lib") }, `${MIDDLEWARE.split("export const config")[0]}export const config = { matcher: ["${matcher}"] };`));
+  it("covers a dynamic, catch-all or optional catch-all route under a `<prefix>/:path*` or `(.*)` matcher", () => {
+    for (const [route, matcher] of [["app/admin/[id]/page.tsx", "/admin/:path*"], ["app/admin/[...slug]/page.tsx", "/admin/:path*"], ["app/admin/[[...slug]]/page.tsx", "/admin/:rest*"], ["app/admin/[id]/page.tsx", "/:path*"], ["app/admin/[id]/page.tsx", "/(.*)"]]) {
+      expect(page(route, matcher).census).toMatchObject({ covered: 1, emitted: 1 });
+    }
+  });
+  it("discloses as unresolved a dynamic route a narrower matcher may miss", () => {
+    for (const [route, matcher] of [["app/admin/[id]/page.tsx", "/admin/:id(\\\\d+)"], ["app/admin/[...slug]/page.tsx", "/admin/:slug"], ["app/admin/[[...slug]]/page.tsx", "/admin/:path+"], ["app/[slug]/page.tsx", "/((?!public-).*)"], ["app/[locale]/admin/page.tsx", "/:locale(en|fr)/admin"], ["app/admin/[id]/page.tsx", "/admin/x/:path*"]]) {
+      const r = page(route, matcher);
+      expect(r.census).toMatchObject({ unresolved: 1, emitted: 0 });
+      expect(ids(r.findings)).toContain("M1-MWSOLE-00");
+    }
+  });
+  it("excludes a dynamic route only when every matcher's literal prefix diverges from it", () => {
+    expect(page("app/blog/[slug]/page.tsx", "/admin/:path*").census).toMatchObject({ excluded: 1, unresolved: 0, emitted: 0 });
+  });
+});
+
+describe("routeShape", () => {
+  it("maps App Router and Pages Router entry files to the URL they serve", () => {
+    expect(routeShape("app/(marketing)/admin/[id]/page.tsx", "")?.url).toBe("/admin/1");
+    expect(routeShape("app/page.tsx", "")?.url).toBe("/");
+    expect(routeShape("app/_private/page.tsx", "")?.url).toBeUndefined();
+    expect(routeShape("app/admin/layout.tsx", "")?.url).toBeUndefined();
+    expect(routeShape("pages/api/admin/index.js", "")?.url).toBe("/api/admin");
+    expect(routeShape("pages/settings.tsx", "export async function getServerSideProps() {}")?.url).toBe("/settings");
+    expect(routeShape("pages/about.tsx", "export default function A() {}")?.url).toBeUndefined();
+    expect(routeShape("pages/_app.tsx", "export async function getServerSideProps() {}")?.url).toBeUndefined();
+  });
+});
+
+// The live calibration target, read the way runMechanicalScan reads it. Only the console proxy is a
+// confirmed gate it can judge (verify-or-deny); the prefetch and vault gates leave their routes
+// unresolved, and every other middleware is disclosed by name.
+describe("mw-sole-authz over targets/calibration", () => {
+  const root = fileURLToPath(new URL("../../targets/calibration", import.meta.url));
+  // The production seam passes the package manifests and the root lockfile's versions (the
+  // registry's `mw-sole-authz` invoke); read the same files here.
+  const configs = ["tsconfig.json", "jsconfig.json", "package.json", "package-lock.json"].flatMap((name) => {
+    try {
+      return [{ path: name, text: readFileSync(join(root, name), "utf8") }];
+    } catch {
+      return [];
+    }
+  });
+  const result = analyzeMiddlewareSoleAuthz([...walkSourceFiles(root), ...configs]);
+  it("fires on the covered plant only", () => {
+    expect(soleRows(result.findings)).toEqual(["apps/console/app/admin/metrics/page.tsx:11"]);
+    expect(ids(result.findings)).toEqual(["AUTH-mw-sole-authz-apps-console-app-admin-metrics-page-tsx", "M1-MWSOLE-00", "M1-MWSOLE-01", "M1-MWSOLE-SCOPE-00"]);
+  });
+  it("keeps the staged population legible", () => {
+    expect(result.census).toMatchObject({ middlewares: 18, gatingMiddlewares: 6, unrecognizedMiddlewares: 12, routes: 7, serviceRoleRoutes: 7, covered: 2, selfAuthenticated: 1, emitted: 1, unresolved: 5, excluded: 1 });
+  });
+  it("names every unconfirmed middleware, uncapped: root, portal, kiosk, ledger, the round-7 forge, patched, relay, legacy and rewired controls, the round-8 beacon and remapped ones, and the round-10 unlisted one", () => {
+    const row = result.findings.find((f) => f.id === "M1-MWSOLE-01");
+    for (const mw of ["apps/beacon/middleware.ts", "apps/forge/middleware.ts", "apps/kiosk/middleware.ts", "apps/legacy/proxy.ts", "apps/ledger/middleware.ts", "apps/patched/middleware.ts", "apps/portal/middleware.ts", "apps/relay/middleware.ts", "apps/remapped/middleware.ts", "apps/rewired/middleware.ts", "apps/unlisted/middleware.ts", "; middleware.ts"]) expect(row?.evidence).toContain(`${mw} (not confirmed to block a caller with no session`);
+    expect(result.findings.some((f) => /^apps\/(?:portal|kiosk|ledger|prefetch|vault|relay|forge|patched|legacy|rewired|remapped|archive|dupe|beacon|gallery|unlisted)\//.test(f.location))).toBe(false);
+    // Round 10 (operator ruling 2026-11-03): apps/unlisted's jose is listed by no package.json at or above it.
+    expect(row?.evidence).toContain("apps/unlisted/middleware.ts (not confirmed to block a caller with no session: it imports jose, which no package.json at or above the app declares");
+    // The prefetch exemption (D1), the numeric-only matcher over a dynamic route (D3), the `(.*)`
+    // matcher over an optional catch-all (P1), the duplicate matcher (M11) and the intercepting route
+    // (P6) leave their routes not judged: they reach the client as M1-MWSOLE-00, never as a claim.
+    expect(result.findings.find((f) => f.id === "M1-MWSOLE-00")?.title).toBe("5 service-role routes not judged for sole-middleware authorization");
+  });
+  it("reads the console proxy's matcher: /reports (N-MW-SOLE-AUTHZ-MATCHER-EXCLUDED) is excluded, not claimed", () => {
+    expect(result.findings.some((f) => f.location.startsWith("apps/console/app/reports/"))).toBe(false);
+  });
+});

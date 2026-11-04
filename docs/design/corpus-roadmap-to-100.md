@@ -170,15 +170,18 @@ their product surface.
 | class | lens | why not mechanical |
 |---|---|---|
 | `missing-object-property-level-authz` (BOLA/BFLA, broad) | owasp | object-level authz needs request+identity context |
-| `middleware-matcher-excludes-api-routes` | nextjs | matcher regex vs route inventory — whole-program |
-| `middleware-sole-authz-layer` | nextjs | MEASURED GAP — planted and scanned, nothing of the class fired; outstanding work on GitHub #1679 / GitLab #1001 |
-| `draft-mode-enable-missing-secret` | nextjs | control-flow: is the enable path guarded? |
-| `host-header-trusted-in-url-construction` | nextjs | taint from `Host` into reset-link URL |
 | `supabase-storage-rls-ownership-gap` | supabase | policy checks auth not ownership — policy-body semantics |
 | `supabase-storage-unrestricted-upload-policy` | supabase | `WITH CHECK(true)` — policy-body semantics (code-side is `P-UPLOAD-NO-LIMIT`) |
 | `supabase-secdef-function-privileged-write-noauth` | supabase | SECURITY DEFINER + missing `auth.uid()` — semantics |
 
 `server-component-conditional-client-auth-gate` (`P-CLIENT-RENDER-AUTHZ`) no longer belongs in this table: graduated to review tier by GitHub #1811 (absent from `github-issue-map.csv`, so no GitLab number is resolvable) — `detectClientRenderOnlyAuthz` (`src/detectors/app-router.ts`).
+
+Four more nextjs rows left this table because each graduated to a review-tier mechanical rule (re-read against `src/scan/calibration/b15-nextjs-authz.entries.ts` on 2026-10-30):
+
+- `middleware-sole-authz-layer` (`P-MW-SOLE-AUTHZ`): GitLab #1001 (GitHub #1679 archived) — `src/scan/mw-sole-authz.ts`, a cross-file pass. It claims a route only behind a middleware matching one of two literal gate shapes (operator ruling 2026-11-02, `docs/design/mw-sole-authz-allowlist.md`) whose exported `config.matcher` admits the route, when the route has no auth check of its own. Every other middleware is disclosed by name (`M1-MWSOLE-01`), not judged. The plant moved to `apps/console/app/admin/metrics/page.tsx`, behind a middleware that really denies (`apps/console/middleware.ts`), because the old one sat behind a matcher that excludes it and a root middleware that denies no one.
+- `middleware-matcher-excludes-api-routes` (`P-MW-MATCHER-EXCLUDES-API`): GitHub #354 — leftover-auth's `mw-matcher-excludes-api` check (`src/scan/leftover-auth.ts`).
+- `draft-mode-enable-missing-secret` (`P-DRAFTMODE-NO-SECRET`): GitHub #354 — leftover-auth's `draftmode-no-secret` check.
+- `host-header-trusted-in-url-construction` (`P-HOST-HEADER-URL`): GitHub #1366 — leftover-auth's `host-header-url` check, a `mustCatch` row.
 
 ### 4b. Connected (live Supabase — Advisor / Management API, connected tier)
 
