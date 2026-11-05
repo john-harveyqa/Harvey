@@ -225,7 +225,12 @@ directly because pnpm 11 rewrites a script exit 127, their "could not check, not
 schedule:dry-run-advisory (#1036): the dry-run with --observe-live-osv, which runs osv-scanner live over the
 calibration lockfiles, compares it with the committed capture the dry-run replays
 (src/scan/__fixtures__/dry-run-osv/), retains the observation receipt for 30 days, and fails when the
-database would change a delivered row. Both alert through GitLab's pipeline-failure email to the schedule owner. Both
+database would change a delivered row. Both alert through GitLab's pipeline-failure email to the schedule owner.
+The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify and schedule:coverage-light (#1121): the
+full light collection under coverage (pnpm coverage:light), its CoverageReceiptV1, the measured ratchet
+against coverage.baseline.json and two seeded controls, keeping coverage/ (raw map, summary, LCOV, HTML,
+receipt, ratchet report) for 30 days; HARVEY_RUN_JOB=coverage-light runs it on demand. It is never in a
+merge-request pipeline (docs/design/coverage-ratchets.md). The dependencies and freshness
 schedules are operator-created. Every other job refuses schedule pipelines, and any other schedule
 stays inert. light:runtime-freshness runs the runtime-feed check on a merge request only when it
 changes the runtime table or that check, so the table's age never blocks an unrelated one. Scheduled and

@@ -93,6 +93,19 @@ const exactScripts = new Map([
     "source ci/gitlab/install-mechanical-binaries.sh",
     'tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-advisory/live-family" --observe-live-osv "$CI_PROJECT_DIR/.dry-run-advisory/observation.json"',
   ]],
+  // GitLab #1121: the full light collection under coverage, its receipt and ratchet, and two seeded
+  // controls that must fail on the file they seeded (exit 1), never for an unrelated reason (exit 3).
+  ["schedule:coverage-light", [
+    "source ci/gitlab/independent-gates.sh",
+    "gate coverage-run pnpm coverage:light",
+    "gate coverage-receipt tools/harvey-tsx src/cli/coverage-ratchet.ts receipt --consumer light",
+    "gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light",
+    'gate coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression',
+    'gate coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion',
+    "if [ -f coverage/light/receipt.json ]; then cp coverage.baseline.json coverage/light/baseline.next.json; fi",
+    "if [ -f coverage/light/receipt.json ]; then tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json; fi",
+    "gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion",
+  ]],
   ["manual:site-smoke", ["pnpm site-smoke"]],
   ["manual:supervised-declines-selftest", ["tools/harvey-tsx src/cli/validate-supervised-declines.ts --selftest"]],
   ["security:semgrep-ast", ["source ci/gitlab/install-mechanical-binaries.sh", "semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools"]],
@@ -165,7 +178,9 @@ function validate(config, map, sourceWorkflows) {
   if (!same(config.workflow?.rules, expectedWorkflowRules)) fail("workflow rules must exactly preserve the ordered migration event boundary");
   return validateEffectivePipeline(config, exactScripts);
 }
+let configurationControls = 0;
 function expectRejected(label, config, map, sourceWorkflows, mutate) {
+  configurationControls += 1;
   const candidateConfig = JSON.parse(JSON.stringify(config));
   const candidateMap = JSON.parse(JSON.stringify(map));
   mutate(candidateConfig, candidateMap);
@@ -428,14 +443,18 @@ expectRejected("render-fidelity runs from any schedule kind", config, map, sourc
 expectRejected("render-fidelity schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; });
 expectRejected("heavy schedule never reaches render-fidelity", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules.pop(); });
 expectRejected("render-fidelity blocks merge requests", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+// GitLab #1121: the coverage ratchet rides the light schedule on main only, never a merge request, and keeps its artifacts.
+expectRejected("coverage ratchet runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("coverage ratchet blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+expectRejected("coverage ratchet drops its browsable report", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].artifacts.paths = ["coverage/light/receipt.json"]; });
 // GitLab #1042: every job with independent gates keeps the `gate <id>` wrapper on each of them and
 // the verdict that claims them; stripping the wrappers restores the first-failure masking shape.
-for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity"]) {
+for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity", "schedule:coverage-light"]) {
   expectRejected(`${job} stops at its first failing gate`, config, map, sourceWorkflows, (c) => { c[job].script = [c[job].script[0].replace(/^gate [a-z0-9-]+ /gm, "").replace(/^gates_verdict .*\n/m, "").replace(/^source ci\/gitlab\/independent-gates\.sh\n/m, "")]; });
 }
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 54 configuration and 22 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); ${configurationControls} configuration and 22 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
 // GitLab #1105: say which automatic jobs a pipeline may lack and why, so their absence is read as a
 // path filter and not as a suite that ran. Every other automatic job runs on every merge-request
 // and default-branch pipeline whatever the diff touches; light:verify has no skip path.

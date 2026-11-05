@@ -7,6 +7,9 @@ import { HEAVY_CLI_TESTS } from "./src/heavy-cli-tests.js";
 // SUITE_INCLUDE lives in src/ for the same reason HEAVY_CLI_TESTS does: so the reconciliation
 // against `git ls-files` in src/suite-scope.test.ts can DERIVE the scope rather than restate it.
 import { SUITE_INCLUDE } from "./src/suite-scope.js";
+// GitLab #1121 — the coverage include/exclude is derived from the independent census of tracked
+// code, never written here, so the provider's file set and the ratchet's denominator are one list.
+import { coverageOptions } from "./src/coverage-census.js";
 
 // M8 (#72 §M8) added targets/calibration/test-quality/ — a real Stryker mutation-testing
 // fixture with its own isolated npm project and, deliberately, one weak test
@@ -208,6 +211,9 @@ export default defineConfig({
     reporters: ["default", fileURLToPath(new URL("./vitest.infrastructure-errors.ts", import.meta.url))],
     testTimeout: TIMEOUT_MS,
     hookTimeout: TIMEOUT_MS,
+    // GitLab #1121 — inert unless a run passes `--coverage`, so `pnpm verify`, test selection and the
+    // dependency trace run exactly as before. Why each option is what it is: src/coverage-census.ts.
+    coverage: coverageOptions(heavyRun ? "coverage/heavy" : "coverage/light"),
     exclude: heavyRun ? BASE_EXCLUDE : [...BASE_EXCLUDE, ...HEAVY_CLI_TESTS],
     // One file at a time: measured above, this set flakes on its own RPC channel when its members
     // run concurrently, with nothing else on the machine.

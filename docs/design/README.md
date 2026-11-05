@@ -14,6 +14,7 @@
 | [exploratory-pentest.md](exploratory-pentest.md) | Exploratory dynamic pen testing beyond verify-only: local two-tenant harness, PostgREST/Server-Action/storage probe checklist, safety rails | #5 |
 | [m6-simplification-eval.md](m6-simplification-eval.md) | M6 rubric: what counts as a simplification/reuse opportunity, LLM rubric-agreement eval (not a precision gate), why M6 is paid-only | #72 |
 | [generated-verification-artifacts.md](generated-verification-artifacts.md) | Why the environment census and the test-deps manifest are generated per pipeline and never committed; how each guarantee the committed copies gave is kept; the manifest's publish/fetch path and fail-safes; transition for open MRs | #1688 |
+| [coverage-ratchets.md](coverage-ratchets.md) | Harvey's own code coverage: istanbul over V8 (measured), the independent census denominator, `CoverageReceiptV1`, the blob-keyed ratchet rules, the weekly light-schedule producer and what a merge request measures | GitLab #1121 |
 | [portability-cold-target.md](portability-cold-target.md) | Per-module (M1–M10) dependence on target-provided/operator/client-granted assets; provision-or-degrade table for a cold third-party target, cold-engagement provisioning sequence | #512 |
 
 Tracker adapter implementation details live in the interface sketches of `epic-builder.md` §8 (issue #22).
