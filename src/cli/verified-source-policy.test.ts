@@ -39,5 +39,5 @@ describe("verified-source-policy git calls under starvation (#1535)", () => {
     await new Promise((resolve) => child.on("close", resolve));
     const result = JSON.parse(stdout.trim().split("\n").pop()!) as { status: string; reason?: string };
     expect(result).toMatchObject({ status: "observed" });
-  }, 90_000);
+  });
 });
