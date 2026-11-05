@@ -825,6 +825,10 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
   const fixtureMap = new Map<string, JourneyFixture>();
   const pageObjectMap = new Map<string, JourneyPageObject>();
   const suitePopulation = new Set<string>();
+  // Test files a config-backed suite claimed. A script-only fallback rests on a dependency and a script
+  // name alone, so it never re-claims one: a Vitest Browser project's playwright provider package
+  // otherwise invented a second suite over the same files (GitLab #1729).
+  const configOwner = new Map<string, JourneySuite>();
 
   const populateSuite = (
     suite: JourneySuite,
@@ -834,6 +838,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
     shape: ConfigShape,
     configDirectory: string,
     evidence: JourneyEvidence[],
+    excluded: ReadonlySet<string> = new Set(),
   ): void => {
     const projectIdsByName = new Map<string, JourneyProject["id"]>();
     for (const projectShape of shape.projects) {
@@ -845,8 +850,10 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       });
     }
     for (const candidate of files) {
+      if (excluded.has(candidate.path)) continue;
       const matchingNames = matchingProjectNames(candidate.path, workspace, adapter, configDirectory, shape);
       if (matchingNames.length === 0) continue;
+      if (family.id !== `${adapter.id}:script-only`) configOwner.set(candidate.path, suite);
       let source: string;
       try { source = readFileSync(candidate.absolute, "utf8"); }
       catch { continue; }
@@ -974,6 +981,18 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
           adapterId: adapter.id, configFamilyId: family.id,
         })),
       ]);
+      const shape = configShape(family.shape, undefined);
+      const candidates = files.filter((file) => matchingProjectNames(file.path, workspace, adapter, workspace.dir, shape).length > 0).map((file) => file.path);
+      const owned = new Set(candidates.filter((path) => configOwner.has(path)));
+      if (candidates.length > 0 && owned.size === candidates.length) {
+        const owners = sorted([...owned].map((path) => configOwner.get(path)!.configPath));
+        observations.push({
+          status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
+          unitsExamined: candidates.length, provenance: evidence,
+          scope: `${workspace.dir} (no script-only suite: every candidate test file belongs to the suite configured at ${owners.join(", ")})`,
+        });
+        continue;
+      }
       const id = journeySuiteId(workspace.id, adapter.id, family.id, workspace.manifestPath);
       const suite: JourneySuite = {
         id, workspaceId: workspace.id, adapterId: adapter.id, framework: adapter.framework,
@@ -984,7 +1003,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       };
       suites.push(suite);
       suitePopulation.add(`${workspace.id}\0${adapter.id}`);
-      populateSuite(suite, workspace, adapter, family, configShape(family.shape, undefined), workspace.dir, evidence);
+      populateSuite(suite, workspace, adapter, family, shape, workspace.dir, evidence, owned);
     }
   }
 

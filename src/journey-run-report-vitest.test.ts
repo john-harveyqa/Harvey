@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { classifyTask, flattenPlaywrightReport, parseFrameworkReport, redactJsonReport } from "./journey-run-report.js";
 import { parseVitestJsonReport, parseVitestVerboseOrder } from "./journey-run-report-vitest.js";
 import type { JourneyRunTaskV1 } from "./journey-run-schema.js";
+import { SecretRegistry } from "./secret-argv.js";
 import { redactSecrets } from "./secret-redact.js";
 
 const ROOT = "/work/target";
@@ -100,5 +101,46 @@ describe("report redaction (#1434 5a)", () => {
     const clean = '{ "a" : 1 }';
     expect(redactJsonReport(clean, (value) => value)).toBe(clean);
     expect(redactJsonReport("not json SECRET", (value) => value.replace("SECRET", "[R]"))).toBe("not json [R]");
+  });
+
+  // GitLab #1732: approved values reach a report as an object key (Playwright config.metadata, a
+  // Vitest test's meta) or as a JSON number (a value cast with Number()), not only inside strings.
+  // The redactor is composed exactly as executeJourneyRun composes it.
+  const KEY = "tenant-7f3a9c2e";
+  const PIN = "73915824";
+  const WIDE = "12345678901234567890";
+  function production(...values: string[]): (text: string) => string {
+    const secrets = new SecretRegistry({ includeShortValues: true });
+    secrets.register(...values);
+    return (text) => redactSecrets(secrets.redact(text));
+  }
+  const reports = {
+    "playwright-json": (meta: string) => `{"config":{"rootDir":"${ROOT}/e2e","metadata":${meta},"projects":[{"id":"","name":"","outputDir":"${ROOT}/test-results"}]},"suites":[],"errors":[],"stats":{"expected":0,"unexpected":0,"flaky":0,"skipped":0}}`,
+    "vitest-json": (meta: string) => `{"numTotalTests":1,"testResults":[{"name":"${ROOT}/e2e/a.browser.test.ts","status":"passed","message":"","assertionResults":[{"ancestorTitles":[],"title":"t","status":"passed","failureMessages":[],"meta":${meta}}]}]}`,
+  } as const;
+  const shapes = {
+    key: { meta: `{"${KEY}":true}`, value: KEY },
+    number: { meta: `{"pin":${PIN}}`, value: PIN },
+    "number wider than a double": { meta: `{"account":${WIDE}}`, value: WIDE },
+  } as const;
+  const cases = (Object.keys(reports) as (keyof typeof reports)[]).flatMap((kind) => (Object.keys(shapes) as (keyof typeof shapes)[]).map((shape) => [kind, shape] as const));
+
+  it.each(cases)("%s: redacts an approved value held as a JSON %s and the report still parses", (kind, shape) => {
+    const { meta, value } = shapes[shape];
+    const text = reports[kind](meta);
+    expect(parseFrameworkReport(kind, text, ROOT), "the unredacted fixture is a valid report").toMatchObject({ ok: true });
+    const redacted = redactJsonReport(text, production(value));
+    expect(redacted).not.toContain(value);
+    expect(redacted).toContain("[REDACTED]");
+    expect(parseFrameworkReport(kind, redacted, ROOT)).toMatchObject({ ok: true });
+  });
+
+  it("keeps every entry when two keys differ only by the redacted value, and leaves untouched numbers byte-exact", () => {
+    const text = `{"metadata":{"a-${KEY}":1,"a-${KEY.toUpperCase()}":2,"a-[REDACTED]":3},"big":${WIDE},"float":1.0,"note":"${KEY}"}`;
+    const redacted = redactJsonReport(text, production(KEY, KEY.toUpperCase()));
+    expect(Object.values(JSON.parse(redacted).metadata as Record<string, number>).sort()).toEqual([1, 2, 3]);
+    expect(redacted).toContain(`"big":${WIDE}`);
+    expect(redacted).toContain('"float":1.0');
+    expect(redacted).not.toContain(KEY);
   });
 });

@@ -1,6 +1,7 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const directoryOrder = vi.hoisted(() => ({ reverse: false }));
@@ -17,6 +18,8 @@ vi.mock("./fs-walk.js", async (importOriginal) => {
 
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { serializeJourneyInventoryV1, validateJourneyInventoryV1 } from "./journey-schema.js";
+
+const VITEST_BROWSER_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "journey-run", "vitest-browser");
 
 describe("candidate journey discovery", () => {
   let root: string;
@@ -181,6 +184,57 @@ describe("candidate journey discovery", () => {
     });
     const withoutDependencies = discoverJourneyInventory(root);
     expect(withoutDependencies.suites).toEqual([]);
+  });
+
+  // GitLab #1729: a Vitest Browser project declares its browser provider package (playwright). The
+  // script-only Playwright fallback used to read that dependency as a second suite over the same files.
+  it("discovers a Vitest Browser fixture that declares the playwright provider as one suite with each test once", () => {
+    cpSync(VITEST_BROWSER_FIXTURE, root, { recursive: true });
+    renameSync(join(root, "vitest.config.ts.txt"), join(root, "vitest.config.ts"));
+    renameSync(join(root, "e2e", "checkout.browser.test.ts.txt"), join(root, "e2e", "checkout.browser.test.ts"));
+    expect(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).devDependencies).toHaveProperty("playwright");
+
+    const inventory = discoverJourneyInventory(root);
+    // The run's conservation denominator is the inventory's test population: each test exactly once.
+    expect(inventory.tests.map((test) => test.title).sort()).toEqual(["recovers on retry", "rejects an expired coupon", "renders the page body", "totals the cart"]);
+    expect(inventory.suites.map((suite) => [suite.adapterId, suite.configFamilyId])).toEqual([["vitest-browser", "vitest-browser:config"]]);
+    expect(inventory.summary).toMatchObject({ suites: 1, tests: 4 });
+    expect(inventory.observations).toContainEqual(expect.objectContaining({
+      status: "examined", subject: "tests", adapterId: "playwright", configFamilyId: "playwright:script-only", unitsExamined: 1,
+      scope: expect.stringContaining("vitest.config.ts"),
+    }));
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+  });
+
+  it("still discovers a genuine Playwright project that also runs Vitest, giving each shared-pattern file to the configured suite only", () => {
+    manifest(".", {
+      // The bare `playwright` package ships the test runner too (`playwright/test`), so it is not provider-only evidence.
+      name: "playwright-and-vitest", packageManager: "npm@11.5.1",
+      devDependencies: { playwright: "1.64.1", vitest: "3.2.7" },
+      scripts: { "test:e2e": "playwright test", test: "vitest run" },
+    });
+    write("package-lock.json", "{}\n");
+    write("vitest.config.ts", "export default { test: { environment: 'node', include: ['src/**/*.test.ts'] } };\n");
+    write("src/sum.test.ts", "it('adds', () => {});\n");
+    write("e2e/home.spec.ts", "test('home loads', () => {});\n");
+    const unitOnly = discoverJourneyInventory(root);
+    expect(unitOnly.suites.map((suite) => [suite.adapterId, suite.configFamilyId])).toEqual([["playwright", "playwright:script-only"]]);
+    expect(unitOnly.tests.map((test) => test.title)).toEqual(["home loads"]);
+
+    // Add Vitest Browser beside it: the Playwright fallback keeps its own file and yields the one the config claims.
+    manifest(".", {
+      name: "playwright-and-vitest-browser", packageManager: "npm@11.5.1",
+      devDependencies: { "@playwright/test": "1.64.1", "@vitest/browser": "3.2.7", vitest: "3.2.7" },
+      scripts: { "test:e2e": "playwright test", "test:browser": "vitest run" },
+    });
+    write("vitest.config.ts", "export default { test: { include: ['e2e/**/*.browser.test.ts'], browser: { enabled: true, provider: 'playwright', instances: [{ browser: 'chromium' }] } } };\n");
+    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
+    const both = discoverJourneyInventory(root);
+    const titlesBy = (adapterId: string) => both.tests.filter((test) => both.suites.find((suite) => suite.id === test.suiteId)!.adapterId === adapterId).map((test) => test.title).sort();
+    expect(both.suites.map((suite) => suite.adapterId).sort()).toEqual(["playwright", "vitest-browser"]);
+    expect(titlesBy("playwright")).toEqual(["home loads"]);
+    expect(titlesBy("vitest-browser")).toEqual(["checks out"]);
+    expect(validateJourneyInventoryV1(both)).toEqual([]);
   });
 
   it("links Playwright tests only to projects whose static testMatch includes the file", () => {

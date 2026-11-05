@@ -25,6 +25,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(REPO_ROOT, "src", "__fixtures__", "journey-run");
 const CLI = join(REPO_ROOT, "src", "cli", "run-journeys.ts");
 const CANARY = "fixture-canary-7f3a9c2e-9d41-4c1b";
+const PIN_CANARY = "73915824";
 const CHILD_DEADLINE_MS = 20_000;
 const temporary: string[] = [];
 
@@ -89,7 +90,7 @@ function noProcessWasStarted(result: Awaited<ReturnType<typeof run>>): void {
 
 describe("journey run — real Playwright directions (#1159)", () => {
   it("passing: binds every discovered test, retains a verified receipt, and redacts an approved value from every retained file", async () => {
-    const result = await run("passing", { approvedEnvNames: ["HARVEY_FIXTURE_TOKEN"], env: { HARVEY_FIXTURE_TOKEN: CANARY } });
+    const result = await run("passing", { approvedEnvNames: ["HARVEY_FIXTURE_PIN", "HARVEY_FIXTURE_TOKEN"], env: { HARVEY_FIXTURE_TOKEN: CANARY, HARVEY_FIXTURE_PIN: PIN_CANARY } });
     expect(result.task).toMatchObject({ status: "planned", admission: { decision: "admitted" }, health: "passing", argv: ["npm", "run", "test:e2e", "--", "--reporter=json"] });
     expect(result.task.execution).toMatchObject({ state: "exited", exitCode: 0, report: { status: "parsed" }, classification: { evidence: "machine-report" } });
     expect(result.artifact.summary.tests).toMatchObject({ passing: 2 });
@@ -100,8 +101,10 @@ describe("journey run — real Playwright directions (#1159)", () => {
     const taskDir = join(result.out, "run", "tasks", readNamesSafe(join(result.out, "run", "tasks"))[0]!);
     const retained = [readFileSync(join(result.out, "run", "journey-run.json"), "utf8"), readFileSync(join(taskDir, "report.json"), "utf8"), readFileSync(join(taskDir, "stdout.log"), "utf8"), readFileSync(join(taskDir, "stderr.log"), "utf8")];
     expect(readFileSync(join(taskDir, "report.json"), "utf8")).toContain("fixture token: [REDACTED]");
-    for (const text of retained) expect(text).not.toContain(CANARY);
-    expect(result.artifact.environment.approvedNames).toEqual(["HARVEY_FIXTURE_TOKEN"]);
+    // The fixture config's metadata puts the approved values into the report as a key and a number (GitLab #1732).
+    expect(JSON.parse(readFileSync(join(taskDir, "report.json"), "utf8")).config.metadata).toMatchObject({ "tenant-[REDACTED]": true, pin: "[REDACTED]" });
+    for (const text of retained) { expect(text).not.toContain(CANARY); expect(text).not.toContain(PIN_CANARY); }
+    expect(result.artifact.environment.approvedNames).toEqual(["HARVEY_FIXTURE_PIN", "HARVEY_FIXTURE_TOKEN"]);
   });
 
   it("failing: distinguishes the failing test from the passing one and keeps the framework's error text", async () => {
