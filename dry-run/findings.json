@@ -41822,7 +41822,7 @@
       "CWE-269: Improper Privilege Management"
     ],
     "owasp": [
-      "A01:2021 - Broken Access Control"
+      "A04:2021 - Insecure Design"
     ]
   },
   {
@@ -41848,7 +41848,7 @@
       "CWE-269: Improper Privilege Management"
     ],
     "owasp": [
-      "A01:2021 - Broken Access Control"
+      "A04:2021 - Insecure Design"
     ]
   },
   {
@@ -42196,6 +42196,9 @@
     "precisionTier": "review",
     "cwe": [
       "CWE-269: Improper Privilege Management"
+    ],
+    "owasp": [
+      "A04:2021 - Insecure Design"
     ]
   },
   {
@@ -42217,6 +42220,9 @@
     "precisionTier": "review",
     "cwe": [
       "CWE-269: Improper Privilege Management"
+    ],
+    "owasp": [
+      "A04:2021 - Insecure Design"
     ]
   },
   {
@@ -70691,7 +70697,7 @@
       "CWE-807: Reliance on Untrusted Inputs in a Security Decision"
     ],
     "owasp": [
-      "A01:2021 - Broken Access Control"
+      "A04:2021 - Insecure Design"
     ]
   },
   {

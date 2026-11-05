@@ -285,6 +285,21 @@ describe("#1411: every app-route replay class carries its CWE to SARIF and the r
     expect(classifyFindingCwe({ id: "x", taxonomy, category: "c" })).toMatchObject({ kind: "cwe", owasp: [owasp] });
   });
 
+  // GitLab #1465: each static/dynamic pair names one OWASP category, MITRE's (re-measured 2026-11-04).
+  it.each([
+    ["Host header trusted in URL construction", "807"],
+    ["M2 — Auth attack / password-reset host-header poisoning", "807"],
+    ["Role with BYPASSRLS defeats row-level security (static)", "269"],
+    ["RLS enabled without FORCE — owner bypasses policies (static)", "269"],
+    ["SECURITY DEFINER granted to anon (static)", "269"],
+    ["pg_cron job calls a SECURITY DEFINER function", "269"],
+    ["M2 — App-route / ANON-PRIVILEGED-RPC", "269"],
+  ])("%s is CWE-%s under A04:2021 like its twin", (taxonomy, cwe) => {
+    const c = classifyFindingCwe({ id: "x", taxonomy, category: "c" });
+    expect(c).toMatchObject({ kind: "cwe", owasp: ["A04:2021 - Insecure Design"] });
+    expect((c as { cwe: string[] }).cwe[0]).toMatch(new RegExp(`^CWE-${cwe}:`));
+  });
+
   it("covers the whole replay registry", () => {
     expect(AUTOMATED_REPLAY_IDS.length).toBeGreaterThanOrEqual(20);
   });
