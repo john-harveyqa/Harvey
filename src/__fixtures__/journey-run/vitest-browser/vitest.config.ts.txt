@@ -1,0 +1,11 @@
+import { defineConfig } from 'vitest/config';
+
+// Harvey-owned fixture (GitLab #1434). retry: 2 is the fixture's own declaration so the sessionStorage
+// marker test is flaky without any Harvey flag; Harvey only adds the JSON reporter and, on request, shuffle.
+export default defineConfig({
+  test: {
+    include: ['e2e/**/*.test.ts'],
+    retry: 2,
+    browser: { enabled: true, provider: 'playwright', headless: true, instances: [{ browser: 'chromium' }] },
+  },
+});

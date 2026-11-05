@@ -1,0 +1,18 @@
+import { describe, expect, it } from 'vitest';
+
+describe('checkout', () => {
+  it('renders the page body', () => {
+    expect(document.body).toBeTruthy();
+  });
+  it('totals the cart', () => {
+    expect(1 + 1).toBe(2);
+  });
+  it('rejects an expired coupon', () => {
+    expect(1 + 1).toBe(3);
+  });
+  it('recovers on retry', () => {
+    const attempts = Number(sessionStorage.getItem('attempts') ?? '0') + 1;
+    sessionStorage.setItem('attempts', String(attempts));
+    expect(attempts).toBeGreaterThan(1);
+  });
+});
