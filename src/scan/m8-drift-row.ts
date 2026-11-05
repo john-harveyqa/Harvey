@@ -24,7 +24,7 @@ export interface MutationRunCounts {
 /**
  * The single "M8 mutation baseline" row for one target. `runScan` is the Stryker run: a stub in
  * tests, the install-and-mutate path in corpus-drift. A target the manifest says is not scoreable
- * gets a failing row rather than no row, so a job that measured nothing cannot exit 0.
+ * gets a failing row rather than no row, so a job that measured nothing never exits 0.
  */
 export async function m8DriftRow(
   target: Pick<ExternalTarget, "slug" | "m8" | "modules">,

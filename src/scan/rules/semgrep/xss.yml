@@ -2151,7 +2151,7 @@ rules:
                           case $O.$M:
                             ...
                         }
-                    # What makes `Obj` fixed cannot be written as a Semgrep pattern: the JavaScript
+                    # What makes `Obj` fixed is not written as a Semgrep pattern: the JavaScript
                     # pattern parser rejects `enum`, and a pattern ignores `as const`, so it would
                     # also accept a plain mutable object. It is read off the text instead: the Nth
                     # declaration in the file (N up to eight, each arm skipping N-1 atomically) of

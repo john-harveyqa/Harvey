@@ -27,7 +27,7 @@ const PIN = "a".repeat(40);
 // mirror (harvieux-enterprises-group/harvey-corpus-mirror) holds 15 branches that omit both, so no
 // capture can be taken for them and a snapshot-mode run of either dies at its clone before any
 // lockfile row. Falsifier, exit 0 when the pin is reachable again (1 while it is refused, 127 when
-// it cannot be checked): git ls-remote --exit-code https://github.com/<repo> <pin>
+// the check does not run): git ls-remote --exit-code https://github.com/<repo> <pin>
 const UNCAPTURED = new Map([["flori-web", "jharvieux/harvey-corpus-flori-web"], ["effective", "jharvieux/harvey-corpus-effective"]]);
 
 function store(overrides: { payload?: unknown; manifestEntry?: Record<string, unknown>; tamper?: boolean } = {}): string {

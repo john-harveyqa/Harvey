@@ -5,7 +5,7 @@
 // on real repositories.
 //
 // Unlike the advisory snapshot it has no expiry: a published npm version's dist.integrity never
-// changes, and a version the registry does not publish cannot become published later. What can
+// changes, and a version the registry does not publish stays unpublished. What can
 // go stale is the lockfile, which the pin fixes, so a capture is bound to its pin and replay
 // refuses a payload whose bytes or pin differ from the manifest.
 
