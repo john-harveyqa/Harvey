@@ -149,4 +149,35 @@ describe("journey task admission", () => {
     expect(result.tasks[0]!.admission).toMatchObject({ decision: "rejected", reasonCode: "no-declared-command", authority: null });
     expect(result.tasks[0]!.request).toBeNull();
   });
+
+  describe("report path substituted into argv (Vitest, #1434)", () => {
+    function vitestTarget(): string {
+      const root = mkdtempSync(join(tmpdir(), "harvey-journey-admit-vitest-"));
+      temporary.push(root);
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "admit-vitest", private: true, scripts: { "test:e2e": "vitest run" }, devDependencies: { vitest: "3.2.7", "@vitest/browser": "3.2.7" } }));
+      writeFileSync(join(root, "package-lock.json"), JSON.stringify({ name: "admit-vitest", lockfileVersion: 3 }));
+      writeFileSync(join(root, "vitest.config.ts"), "export default { test: { browser: { enabled: true } } };\n");
+      mkdirSync(join(root, "e2e"));
+      writeFileSync(join(root, "e2e", "a.browser.test.ts"), "import { it } from 'vitest';\nit('one', () => {});\n");
+      for (const name of ["vitest", "@vitest/browser"]) { mkdirSync(join(root, "node_modules", name), { recursive: true }); writeFileSync(join(root, "node_modules", name, "package.json"), JSON.stringify({ name, version: "3.2.7" })); }
+      return root;
+    }
+
+    it("plans a placeholder and admits the real per-task path, so the argv Harvey records names no machine-specific directory", () => {
+      const root = vitestTarget();
+      const { admit, grant, bound, plan } = setup(root);
+      expect(plan.tasks[0]!.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--outputFile.json=<task-report-path>"]);
+      const task = admit(bound(grant())).tasks[0]!;
+      expect(task.admission.decision).toBe("admitted");
+      expect(task.request!.args).toEqual(["run", "test:e2e", "--", "--reporter=json", `--outputFile.json=${join(root, "harvey-out", "task", "report.json")}`]);
+      expect(task.request!.reportPath).toBe(join(root, "harvey-out", "task", "report.json"));
+    });
+
+    it("refuses when an approved value would appear only in the substituted path, which the pre-substitution argv check cannot see", () => {
+      const { admit, grant, bound } = setup(vitestTarget());
+      const result = admit(bound(grant({ approvedEnvNames: ["OUTPUT_DIR_NAME"] })), { OUTPUT_DIR_NAME: "harvey-out" });
+      expect(result.tasks[0]!.admission).toMatchObject({ decision: "refused", reasonCode: "unsafe-argv", reason: expect.stringContaining("report path") });
+      expect(result.tasks[0]!.request).toBeNull();
+    });
+  });
 });

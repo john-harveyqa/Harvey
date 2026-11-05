@@ -2,10 +2,12 @@
 //
 // The light suite's src/journey-run.e2e.test.ts keeps every fixture browser-free so it needs no
 // Chromium. These cases launch a REAL Chromium (Playwright's, and Vitest Browser's playwright
-// provider), so they live in the heavy suite: registered in src/heavy-test-workloads.json, run by the
-// heavy:cli job after `pnpm exec playwright install chromium`. A missing browser fails these cases
-// loudly; it is never a skip, because a skipped browser test would make the directions unobserved.
-import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+// provider), so they run in `pnpm test:journey-browser` (tools/journey-browser.vitest.config.ts),
+// the CI browser step beside test:site-forms, after `pnpm exec playwright install chromium`. They are
+// not in the heavy:cli shard registry because that registry demands a hosted weight observation per
+// workload. A missing browser fails these cases loudly; it is never a skip, because a skipped
+// browser test would make the directions unobserved.
+import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";

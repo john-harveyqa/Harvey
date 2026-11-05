@@ -35,6 +35,8 @@ const BASE_EXCLUDE = [
   "site/.next/**",
   // Dedicated Next/Chromium suite runs in CI after browser installation via test:site-forms.
   "src/__tests__/site-browser-journeys.browser.test.ts",
+  // GitLab #1434: the M8 journey-run cases that launch a real Chromium run in test:journey-browser, beside site-forms.
+  "src/journey-run.browser.test.ts",
   // GitLab #1346: the real-PostgreSQL drift controls run in their own lane (test:pg-controls, gate
   // pg-controls in light:delivery). One PGlite instance is PostgreSQL compiled to WASM, and the V8
   // heap cap does not bound its linear memory: MEASURED 2026-10-31, `time -l` peak RSS 1.6 GB for

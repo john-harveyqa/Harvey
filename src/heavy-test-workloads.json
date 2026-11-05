@@ -504,19 +504,6 @@
         "src/mutation-scan.ts",
         "src/mutation-scan.test.ts"
       ]
-    },
-    {
-      "id": "journey-run-browser",
-      "testFile": "src/journey-run.browser.test.ts",
-      "weightSeconds": 10,
-      "paths": [
-        "src/__fixtures__/journey-run/",
-        "src/journey-run",
-        "src/journey-schema.ts",
-        "src/journey-discovery.ts",
-        "src/journey-adapter",
-        "src/producer-execution-receipt.ts"
-      ]
     }
   ],
   "gates": [
