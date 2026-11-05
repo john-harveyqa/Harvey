@@ -337,6 +337,8 @@ export async function resolveVerifiedScanScope(dir: string, options: VerifiedSca
   // elapsed=10208ms`, ~/.cache/claude-raw-logs/Harvey/2026-10-21-mr50-job-17353317247.log) without
   // being wrong. The same 10 s now bounds its CPU, and a child that stops consuming CPU for 10 s
   // (blocked on a FIFO or a lock) is still terminated, so neither bound reads the host's load.
+  // #1734: runGuardCommand adds a wall ceiling of 10x the CPU budget (100 s here) for a child that
+  // trickles CPU or whose CPU no sample manages to read; it reads load, but only at ten times the budget.
   const { policyCpuBudgetMs = 10_000, policyStallMs = 10_000, policyMaxOutputBytes = 16 * 1024 * 1024, ...limits } = options;
   const withinBound = (value: number): boolean => Number.isSafeInteger(value) && value > 0 && value <= 10_000;
   if (!withinBound(policyCpuBudgetMs) || !withinBound(policyStallMs)

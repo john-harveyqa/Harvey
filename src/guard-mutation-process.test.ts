@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runGuardCommand } from "./guard-mutation-process.js";
+import { GroupCpuMeter } from "./process-group-cpu.js";
 
 const dirs: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -11,6 +12,12 @@ function fixture(source: string) {
   const dir = mkdtempSync(join(tmpdir(), "harvey-guard-process-")); dirs.push(dir);
   const script = join(dir, "child.cjs"); writeFileSync(script, source);
   return { dir, options: { command: [process.execPath, script], cwd: dir, bundleDir: dir, outputPrefix: "child", timeoutMs: 5_000, killGraceMs: 150 } };
+}
+
+function cpuOnly(options: ReturnType<typeof fixture>["options"]) {
+  const rest: Partial<typeof options> & Omit<typeof options, "timeoutMs"> = { ...options };
+  delete rest.timeoutMs;
+  return rest;
 }
 
 describe("isolated guard processes and first-byte responsiveness", () => {
@@ -115,11 +122,6 @@ process.stdout.write('FIRST:'+ 'x'.repeat(10000)); process.stderr.write('SECOND:
 // child and a runaway child are still terminated, and a starved one that keeps progressing is not.
 describe("CPU-bounded guard processes (#1497)", () => {
   const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-  const cpuOnly = (options: ReturnType<typeof fixture>["options"]) => {
-    const rest: Partial<typeof options> & Omit<typeof options, "timeoutMs"> = { ...options };
-    delete rest.timeoutMs;
-    return rest;
-  };
   // Holds the child stopped for `stopMs` of every `stopMs + runMs`: a controlled stand-in for a busy
   // host, which a wall deadline confuses with a stuck child. The child may not finish until the
   // starver releases it `holdMs` after it reported its pid, so how long it takes is set by this test
@@ -144,16 +146,19 @@ while(!fs.existsSync('release')) spin(); process.stdout.write('DONE\\n');`;
   it("terminates a group that stops making CPU progress, and not before the stall bound", async () => {
     const p = fixture("process.stdout.write('READY\\n'); setInterval(()=>{},1000);");
     const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 10_000, stallMs: 600 } });
-    expect(result.state).toBe("timed-out"); expect(result.terminationAcknowledged).toBe(true);
-    expect(result.error).toMatch(/no CPU progress for \d+ms \(stall bound 600ms\)/);
+    expect(result).toMatchObject({ state: "timed-out", boundReached: "cpu-stall", terminationAcknowledged: true });
+    expect(result.error).toMatch(/^cpu-stall: process group made no CPU progress for \d+ms \(stall bound 600ms\)$/);
+    expect(result.cpu!.samples.read).toBeGreaterThan(0);
     expect(result.elapsedMs).toBeGreaterThanOrEqual(600);
   });
 
   it("terminates a group that spends its CPU budget, however long that takes", async () => {
     const p = fixture("process.stdout.write('READY\\n'); for(;;){}");
     const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 400, stallMs: 5_000 } });
-    expect(result.state).toBe("timed-out"); expect(result.terminationAcknowledged).toBe(true);
-    expect(result.error).toBe("process group used its 400ms CPU budget");
+    expect(result).toMatchObject({ state: "timed-out", boundReached: "cpu-budget", terminationAcknowledged: true });
+    expect(result.error).toBe("cpu-budget: process group used its 400ms CPU budget");
+    expect(result.cpu).toMatchObject({ budgetMs: 400, stallMs: 5_000, wallCeilingMs: 4_000 });
+    expect(result.cpu!.usedMs).toBeGreaterThanOrEqual(400);
   });
 
   it("lets a starved child that keeps progressing finish, where a wall deadline of the stall bound kills it", async () => {
@@ -165,12 +170,115 @@ while(!fs.existsSync('release')) spin(); process.stdout.write('DONE\\n');`;
       try { return await runGuardCommand({ ...cpuOnly(p.options), ...bound }); } finally { finished = true; await starved; }
     };
     const cpu = await run({ cpuBound: { budgetMs: 5_000, stallMs: 1_000 } });
-    expect(cpu).toMatchObject({ state: "exited", exitCode: 0, error: null });
+    expect(cpu).toMatchObject({ state: "exited", exitCode: 0, error: null, boundReached: null });
     expect(cpu.stdout.tail).toBe("DONE\n");
     // The same starvation outlasts a wall deadline equal to the stall bound: that is the defect.
     expect(cpu.elapsedMs).toBeGreaterThan(1_000);
     const wall = await run({ timeoutMs: 1_000 });
-    expect(wall.state).toBe("timed-out");
+    expect(wall).toMatchObject({ state: "timed-out", boundReached: "wall-deadline", cpu: null });
+  });
+
+  // #1684's control, on the production runner: the leader idles and only its grandchild spins. A meter
+  // that read the leader alone would see no progress and call it a stall; reading the group, the
+  // grandchild's CPU spends the budget, and the group kill takes the grandchild with it.
+  it("measures the whole group: an idle leader with a spinning grandchild spends its budget, never stalls", async () => {
+    const p = fixture(`const {spawn}=require('node:child_process'); const fs=require('node:fs');
+const child=spawn(process.execPath,['-e','for(;;){}'],{stdio:'ignore'});
+fs.writeFileSync('grandchild.pid',String(child.pid)); setInterval(()=>{},1000);`);
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 1_500, stallMs: 1_000 } });
+    expect(result).toMatchObject({ state: "timed-out", boundReached: "cpu-budget", terminationAcknowledged: true });
+    expect(() => process.kill(Number(readFileSync(join(p.dir, "grandchild.pid"), "utf8")), 0)).toThrow();
+  });
+
+  // #1734: the wall ceiling. The child sleeps and burns about 1 ms of CPU every 5 s, so it never spends
+  // its budget; the stall bound is set past the test so only the ceiling can end it. The child exits by
+  // itself at 12 s, so a missing ceiling fails on the assertion and not on the test timeout.
+  it("ends a trickle-CPU child at the wall ceiling with its own reason", async () => {
+    const p = fixture(`process.stdout.write('READY\\n');
+const burn=()=>{const t=process.cpuUsage(); while(process.cpuUsage(t).user+process.cpuUsage(t).system<1000){}};
+burn(); setInterval(burn,5000); setTimeout(()=>process.exit(0),12000);`);
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 5_000, stallMs: 25_000, wallCeilingMs: 6_000 } });
+    expect(result).toMatchObject({ state: "timed-out", boundReached: "wall-ceiling", terminationAcknowledged: true });
+    expect(result.error).toMatch(/^wall-ceiling: process group ran \d+ms of wall time, past its 6000ms ceiling, having used \d+ms of its 5000ms CPU budget$/);
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(6_000);
+    expect(result.cpu!.usedMs).toBeLessThan(5_000);
+  });
+});
+
+// #1734: what a failed CPU sample means. The meter's reads are replaced here so a failure can be made
+// to happen on demand on both platforms; the real samplers' own failure shapes are pinned in
+// process-group-cpu.test.ts and the darwin-only control below.
+describe("CPU-bound decisions when the meter cannot read the group (#1734)", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  // Idle for 1.5 s, then exit 0: three times the 500 ms stall bound, so any rule that reads a failed
+  // sample as "no progress" kills it.
+  const idleThenExit = "process.stdout.write('READY\\n'); setTimeout(()=>{},1500);";
+
+  it.each([
+    ["the sampler throws (ps past its timeout)", async function (this: GroupCpuMeter) { throw new Error("Command failed: ps -Ao pid=,pgid=,time= (timed out)"); }],
+    ["the sample lists no member of the group", async function (this: GroupCpuMeter) { this.members = 0; return 0; }],
+  ])("records sampler-unavailable and does not call it a stall when %s", async (_label, advance) => {
+    vi.spyOn(GroupCpuMeter.prototype, "advance").mockImplementation(advance);
+    const p = fixture(idleThenExit);
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 10_000, stallMs: 500 } });
+    expect(result).toMatchObject({ state: "exited", exitCode: 0, error: null, boundReached: null });
+    expect(result.cpu!.samples.read).toBe(0);
+    expect(result.cpu!.samples["sampler-unavailable"]).toBeGreaterThan(2);
+    expect(result.cpu!.lastSamplerError).toMatch(/timed out|no member/);
+  });
+
+  it("still calls a stall once a read lands that saw no progress since the last read that did, failures in between", async () => {
+    let call = 0;
+    vi.spyOn(GroupCpuMeter.prototype, "advance").mockImplementation(async function (this: GroupCpuMeter) {
+      call++;
+      // A first read that sees startup CPU, then failures, then reads that see nothing new.
+      if (call > 1 && call <= 4) throw new Error("ps timed out");
+      this.members = 1;
+      const gained = call === 1 ? 40 : 0;
+      this.total += gained;
+      return gained;
+    });
+    const p = fixture("process.stdout.write('READY\\n'); setInterval(()=>{},1000);");
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 10_000, stallMs: 1_000 } });
+    expect(result).toMatchObject({ state: "timed-out", boundReached: "cpu-stall" });
+    expect(result.error).toMatch(/^cpu-stall: process group made no CPU progress for \d+ms \(stall bound 1000ms\); 3 CPU sample\(s\) sampler-unavailable, last: Error: ps timed out$/);
+  });
+
+  // A trickle that shows progress on every read defeats the stall bound by construction; the default
+  // ceiling (10x the CPU budget: 1 500 ms here) is what ends it, and a sampler that never settles
+  // meets the same ceiling.
+  it.each([
+    ["a trickle that progresses on every read", async function (this: GroupCpuMeter) { this.members = 1; this.total += 1; return 1; }],
+    ["a sample that never settles", () => new Promise<number>(() => {})],
+  ])("ends %s at the default wall ceiling, not as a stall", async (label, advance) => {
+    vi.spyOn(GroupCpuMeter.prototype, "advance").mockImplementation(advance);
+    // Exits by itself at 6 s, so a missing ceiling fails on the assertion and not on the test timeout.
+    const p = fixture("process.stdout.write('READY\\n'); setTimeout(()=>{},6000);");
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 150, stallMs: 300 } });
+    expect(result).toMatchObject({ state: "timed-out", boundReached: "wall-ceiling", terminationAcknowledged: true });
+    expect(result.cpu!.wallCeilingMs).toBe(1_500);
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(1_500);
+    if (label.includes("never settles")) expect(result.error).toMatch(/; a CPU sample has been in flight for \d+ms$/);
+  });
+
+  it("refuses a wall ceiling that is not a finite positive time", async () => {
+    const p = fixture("");
+    for (const wallCeilingMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 1_000, stallMs: 1_000, wallCeilingMs } })).rejects.toThrow("finite positive time bounds");
+    }
+  });
+
+  // The real macOS sampler, made to print what ps would never print. Linux reads kernel-formatted
+  // /proc stat lines and spawns nothing, so it has no counterpart here.
+  it.skipIf(process.platform !== "darwin")("treats ps output it cannot parse as sampler-unavailable on macOS", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "harvey-guard-ps-")); dirs.push(bin);
+    writeFileSync(join(bin, "ps"), "#!/bin/sh\necho 'ps: garbled listing'\n", { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
+    const p = fixture(idleThenExit);
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 10_000, stallMs: 500 } });
+    expect(result).toMatchObject({ state: "exited", exitCode: 0, error: null, boundReached: null });
+    expect(result.cpu!.samples.read).toBe(0);
+    expect(result.cpu!.lastSamplerError).toContain("not pid, pgid and time");
   });
 
   it("refuses both bounds at once, and neither", async () => {

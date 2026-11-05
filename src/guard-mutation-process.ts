@@ -17,10 +17,26 @@ export interface GuardCommandResult {
   exitCode: number | null;
   signal: string | null;
   state: "exited" | "timed-out" | "aborted" | "spawn-error" | "output-limited";
+  /** Which bound ended a `timed-out` group; null for every other state. */
+  boundReached: "wall-deadline" | "cpu-budget" | "cpu-stall" | "wall-ceiling" | null;
+  /** The CPU bound's record; null without `cpuBound`. */
+  cpu: GuardCpuRecord | null;
   terminationAcknowledged: boolean;
   error: string | null;
   stdout: GuardOutput;
   stderr: GuardOutput;
+}
+
+interface GuardCpuRecord {
+  budgetMs: number;
+  stallMs: number;
+  wallCeilingMs: number;
+  /** CPU the meter read while the group was live: a lower bound (process-group-cpu.ts). */
+  usedMs: number;
+  /** A sample that failed, or that did not see the group at all, is `sampler-unavailable`: it is
+   * evidence of nothing, so it never counts toward a stall (#1734). */
+  samples: { read: number; "sampler-unavailable": number };
+  lastSamplerError: string | null;
 }
 
 interface GuardOutput {
@@ -37,6 +53,10 @@ interface GuardOutput {
 const TAIL_BYTES = 16 * 1024;
 const HEARTBEAT_MS = 50;
 const CPU_SAMPLE_MS = 250;
+// #1734: the default wall ceiling of a CPU-bounded group, as a multiple of its CPU budget. It is the
+// one bound that does read host load, so it is set far past what load does to a child that is making
+// progress: the policy child needs ~1 s of its 10 s CPU budget (scan-scope.ts) and gets 100 s of wall.
+const WALL_CEILING_PER_CPU_BUDGET = 10;
 
 /** All potentially long work runs outside the caller's event loop. Deadlines cover silent
  * children and terminate abandoned Vitest workers through their process groups. */
@@ -49,11 +69,13 @@ export async function runGuardCommand(options: {
   timeoutMs?: number;
   /**
    * Bound the owned group by its own CPU instead of wall time (#1497): terminate it once it has used
-   * `budgetMs` of CPU, or once its CPU has not advanced for `stallMs` (blocked on something that
-   * never answers, such as a FIFO). A child starved by a busy host keeps advancing, only more slowly,
-   * so it is never cut off for the host's load. Supplying this disarms the wall deadline.
+   * `budgetMs` of CPU, or once two reads of its CPU `stallMs` apart show no advance (blocked on
+   * something that never answers, such as a FIFO). A child starved by a busy host keeps advancing,
+   * only more slowly, so it is never cut off for the host's load. A sample that could not be taken is
+   * not a read and proves no stall (#1734). `wallCeilingMs` (default 10x `budgetMs`) ends a group that
+   * trickles CPU forever, or whose every CPU sample fails. Supplying this disarms the wall deadline.
    */
-  cpuBound?: { budgetMs: number; stallMs: number };
+  cpuBound?: { budgetMs: number; stallMs: number; wallCeilingMs?: number };
   killGraceMs: number;
   signal?: AbortSignal;
   onFirstByte?: () => void;
@@ -66,7 +88,8 @@ export async function runGuardCommand(options: {
 }): Promise<GuardCommandResult> {
   const { command, cwd, bundleDir, outputPrefix, timeoutMs, cpuBound, killGraceMs, signal } = options;
   const positive = (value: number | undefined): boolean => value !== undefined && Number.isFinite(value) && value > 0;
-  const bounded = cpuBound === undefined ? positive(timeoutMs) : timeoutMs === undefined && positive(cpuBound.budgetMs) && positive(cpuBound.stallMs);
+  const bounded = cpuBound === undefined ? positive(timeoutMs)
+    : timeoutMs === undefined && positive(cpuBound.budgetMs) && positive(cpuBound.stallMs) && (cpuBound.wallCeilingMs === undefined || positive(cpuBound.wallCeilingMs));
   if (!command[0] || !bounded || !positive(killGraceMs)) throw new Error("guard command requires a command and finite positive time bounds (a wall deadline or a CPU bound, not both)");
   if (options.maxOutputBytes !== undefined && (!Number.isSafeInteger(options.maxOutputBytes) || options.maxOutputBytes <= 0)) throw new Error("guard command output limit must be a positive safe integer");
   if (process.platform === "win32") throw new Error("guard mutation process-group isolation requires Linux or macOS");
@@ -84,6 +107,7 @@ export async function runGuardCommand(options: {
   let lastTick = started;
   let maxParentBlockMs = 0;
   let state: GuardCommandResult["state"] = "exited";
+  let boundReached: GuardCommandResult["boundReached"] = null;
   let error: string | null = null;
   let acknowledged = true;
   let retainedBytes = 0;
@@ -120,32 +144,57 @@ export async function runGuardCommand(options: {
       resolveClose({ code: null, signal: null });
     }, killGraceMs + 1_000);
   };
-  const deadline = timeoutMs === undefined ? undefined : setTimeout(() => terminate("timed-out"), timeoutMs);
+  const deadline = timeoutMs === undefined ? undefined : setTimeout(() => { boundReached = "wall-deadline"; terminate("timed-out"); }, timeoutMs);
   let cpuSampler: NodeJS.Timeout | undefined;
+  let cpu: GuardCpuRecord | null = null;
   if (cpuBound !== undefined && child.pid !== undefined) {
+    const record: GuardCpuRecord = cpu = {
+      budgetMs: cpuBound.budgetMs, stallMs: cpuBound.stallMs, wallCeilingMs: cpuBound.wallCeilingMs ?? WALL_CEILING_PER_CPU_BUDGET * cpuBound.budgetMs,
+      usedMs: 0, samples: { read: 0, "sampler-unavailable": 0 }, lastSamplerError: null,
+    };
     const meter = new GroupCpuMeter(child.pid);
-    let progressAt = performance.now();
-    let sampling = false;
-    let sampleError: string | null = null;
+    // When a read last saw the group's CPU advance (spawn, before the first read). A stall is the
+    // span from there to a later read that saw no advance: the counters are cumulative, so two reads
+    // bracket every unit a live member used between them, however many samples failed in between.
+    let progressAt = started;
+    let samplingSince: number | null = null;
+    const end = (bound: "cpu-budget" | "cpu-stall" | "wall-ceiling", why: string) => {
+      const unavailable = record.samples["sampler-unavailable"];
+      const inFlight = samplingSince === null ? "" : `; a CPU sample has been in flight for ${Math.round(performance.now() - samplingSince)}ms`;
+      error ??= `${bound}: ${why}${unavailable === 0 ? "" : `; ${unavailable} CPU sample(s) sampler-unavailable, last: ${record.lastSamplerError}`}${inFlight}`;
+      boundReached = bound;
+      terminate("timed-out");
+    };
     cpuSampler = setInterval(() => {
       if (state !== "exited") return;
-      // Judged on every tick, not only when a sample lands: a sampler that hangs or keeps failing
-      // observes no progress, so the group is terminated (fail closed) rather than left unbounded.
-      const stalledMs = performance.now() - progressAt;
-      if (stalledMs >= cpuBound.stallMs) {
-        error ??= `process group made no CPU progress for ${Math.round(stalledMs)}ms (stall bound ${cpuBound.stallMs}ms)${sampleError === null ? "" : `; last CPU sample failed: ${sampleError}`}`;
-        terminate("timed-out");
+      // Judged on every tick, so a sampler that hangs or keeps failing still meets this bound.
+      const wallMs = performance.now() - started;
+      if (wallMs >= record.wallCeilingMs) {
+        end("wall-ceiling", `process group ran ${Math.round(wallMs)}ms of wall time, past its ${record.wallCeilingMs}ms ceiling, having used ${record.usedMs}ms of its ${cpuBound.budgetMs}ms CPU budget`);
         return;
       }
-      if (sampling) return;
-      sampling = true;
+      if (samplingSince !== null) return;
+      samplingSince = performance.now();
       meter.advance().then((gained) => {
-        if (gained > 0) progressAt = performance.now();
-        if (state === "exited" && meter.total >= cpuBound.budgetMs) {
-          error ??= `process group used its ${cpuBound.budgetMs}ms CPU budget`;
-          terminate("timed-out");
+        samplingSince = null;
+        const readAt = performance.now();
+        if (meter.members === 0) {
+          // The leader is live until "close", so a sample without it did not see the group.
+          record.samples["sampler-unavailable"]++;
+          record.lastSamplerError = "the sample listed no member of the process group";
+          return;
         }
-      }, (cause: unknown) => { sampleError = String(cause); }).finally(() => { sampling = false; });
+        record.samples.read++;
+        record.usedMs = meter.total;
+        if (gained > 0) progressAt = readAt;
+        if (state !== "exited") return;
+        if (meter.total >= cpuBound.budgetMs) end("cpu-budget", `process group used its ${cpuBound.budgetMs}ms CPU budget`);
+        else if (readAt - progressAt >= cpuBound.stallMs) end("cpu-stall", `process group made no CPU progress for ${Math.round(readAt - progressAt)}ms (stall bound ${cpuBound.stallMs}ms)`);
+      }, (cause: unknown) => {
+        samplingSince = null;
+        record.samples["sampler-unavailable"]++;
+        record.lastSamplerError = String(cause);
+      });
     }, CPU_SAMPLE_MS);
   }
   const abort = () => terminate("aborted");
@@ -205,7 +254,7 @@ export async function runGuardCommand(options: {
     command, startedAt, firstByteAt, finishedAt: new Date().toISOString(),
     elapsedMs: finished - started, fromFirstByteMs: firstByte === null ? null : finished - firstByte,
     maxParentBlockMs: Math.max(0, maxParentBlockMs), exitCode: terminal.code, signal: terminal.signal,
-    state, terminationAcknowledged: acknowledged, error,
+    state, boundReached, cpu, terminationAcknowledged: acknowledged, error,
     stdout: outputReceipt(outputs[0]!), stderr: outputReceipt(outputs[1]!),
   };
 }

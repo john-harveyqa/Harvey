@@ -406,6 +406,8 @@ process.stdout.write(JSON.stringify({pid: process.pid, attacked, admitted, reaso
     finally { clearInterval(heartbeat); }
     expect(failure).toBeInstanceOf(SourceCopyError);
     expect((failure as Error).message).toContain("timed-out");
+    // #1734: which bound ended the child reaches the refusal the caller sees, not only the runner's result.
+    expect((failure as Error).message).toMatch(/error=cpu-stall: process group made no CPU progress for \d+ms \(stall bound 5000ms\)/);
     expect((failure as Error).cause).toMatchObject({ state: "timed-out", terminationAcknowledged: true, firstByteAt: expect.any(String) });
     expect(ticks).toBeGreaterThan(20);
   });
