@@ -4,6 +4,7 @@
 //   pnpm dynamic-validate <target-dir | repo-url> [--pin <commit>] [--out <artifacts-dir>] [--execute]
 //                         [--upstream-findings <ActiveExploitInputV1.json>]  (#1158 — seeds active-exploit)
 //                         [--webhook-contracts <{webhookContracts:[...]}.json>]  (#1177 — seeds webhook replay)
+//                         [--retain-probe-outputs <dir>]  (GitLab #1582 — keep each probe's seeds/results, redacted)
 //
 // Default is ASSESS-ONLY: clone (if a URL) + report a go/no-go verdict with its coverage and any
 // limitations — useful for triaging which public repos are dynamic-validation candidates at all.
@@ -86,6 +87,19 @@ if (webhookContractsPath) {
   }
 }
 
+// GitLab #1582 — the per-probe temp directories are removed at teardown either way; with this flag
+// they are first copied here with apikey/Authorization/Cookie values and the run's own credentials
+// redacted, so a probe-to-pentest.ts hop can be traced after the stack is gone.
+let retainProbeOutputs: string | undefined;
+if (args.includes("--retain-probe-outputs")) {
+  const value = flag("--retain-probe-outputs");
+  if (!value || value.startsWith("--")) refuseFlag("--retain-probe-outputs", "expects a directory path but none was given");
+  else retainProbeOutputs = resolve(value);
+}
+const retainedNote = (): void => {
+  if (retainProbeOutputs) console.log(`  probe outputs retained (credentials redacted) under ${retainProbeOutputs}`);
+};
+
 const isUrl = /^(https?:\/\/|git@)/.test(targetArg);
 const targetDir = isUrl ? mkdtempSync(join(tmpdir(), "harvey-dynval-clone-")) : resolve(targetArg);
 if (isUrl) {
@@ -137,6 +151,7 @@ if (detectOrm(targetDir) === "prisma") {
     layout: prismaLayout,
     migrateCommand,
     safeScope: { allowDestructive: true, allowNonLocal: false },
+    retainProbeOutputs,
   });
   console.log(`  isolation: container ${container} on host port ${port} (teardown scoped to this container only)`);
   console.log(`  app auth: ${customAuth.reason}`);
@@ -146,6 +161,7 @@ if (detectOrm(targetDir) === "prisma") {
   } finally {
     stop();
   }
+  retainedNote();
   console.log(`\n${prismaResult.reason}`);
   for (const l of prismaResult.limitations) console.log(`  limitation: ${l}`);
   for (const n of prismaResult.notes) console.log(`  note: ${n}`);
@@ -209,6 +225,7 @@ const result = runMultiProjectDynamicValidation({
       safeScope: { allowDestructive: true, allowNonLocal: false },
       upstreamFindings,
       webhookContracts,
+      retainProbeOutputs,
     });
     console.log(`  ${tag}live stand-up workdir: ${workdir}`);
     console.log(`  ${tag}isolation: project-id ${projectId} on ports api=${ports.api} db=${ports.db} (#604 — teardown scoped to this project only)`);
@@ -217,6 +234,7 @@ const result = runMultiProjectDynamicValidation({
   },
 });
 
+retainedNote();
 console.log(`\n${result.reason}`);
 for (const l of result.limitations) console.log(`  limitation: ${l}`);
 for (const n of result.notes) console.log(`  note: ${n}`);
