@@ -122,7 +122,7 @@ describe("candidate journey discovery", () => {
     expect(inventory.pageObjects.some((pageObject) => pageObject.path === "apps/web/e2e/pages/checkout.page.ts" && pageObject.names.includes("CheckoutPage"))).toBe(true);
     expect(inventory.commands).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "package-script", scope: "full", bin: "pnpm", args: ["run", "qa:e2e"] }),
-      expect.objectContaining({ kind: "package-script", scope: "focused", cwd: "apps/web", bin: "pnpm", args: ["run", "qa:e2e", "--", "e2e/admin.spec.ts"] }),
+      expect.objectContaining({ kind: "package-script", scope: "focused", cwd: "apps/web", bin: "pnpm", args: ["run", "qa:e2e", "e2e/admin.spec.ts"] }),
       expect.objectContaining({ kind: "ci-literal", scope: "ci", bin: "pnpm", args: ["run", "ci:e2e"] }),
       expect.objectContaining({ kind: "ci-literal", scope: "ci", bin: "pnpm", args: ["exec", "playwright", "test", "--project", "chromium", "e2e/admin.spec.ts"] }),
     ]));
@@ -205,6 +205,26 @@ describe("candidate journey discovery", () => {
       ["chromium", 1],
       ["firefox", 1],
     ]);
+  });
+
+  it.each([
+    ["pnpm@11.1.3", "pnpm-lock.yaml", "pnpm", ["run", "e2e", "e2e/cart.spec.ts"]],
+    ["npm@11.5.1", "package-lock.json", "npm", ["run", "e2e", "--", "e2e/cart.spec.ts"]],
+    ["yarn@1.22.22", "yarn.lock", "yarn", ["run", "e2e", "e2e/cart.spec.ts"]],
+  ])("shapes focused commands for %s with the measured forwarding rule", (packageManager, lockfile, bin, expectedArgs) => {
+    manifest(".", { name: "forwarding", packageManager, scripts: { e2e: "playwright test" } });
+    write(lockfile, lockfile === "package-lock.json" ? "{}\n" : "\n");
+    write("playwright.config.ts", "export default defineConfig({ testDir: './e2e' });\n");
+    write("e2e/cart.spec.ts", "test('cart', () => {});\n");
+    const inventory = discoverJourneyInventory(root);
+    expect(inventory.commands.filter((command) => command.scope === "focused")).toEqual([
+      expect.objectContaining({ bin, args: expectedArgs }),
+    ]);
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    const wrong = structuredClone(inventory);
+    const focused = wrong.commands.find((command) => command.scope === "focused")!;
+    focused.args = bin === "npm" ? focused.args.filter((arg) => arg !== "--") : [...focused.args.slice(0, 2), "--", ...focused.args.slice(2)];
+    expect(validateJourneyInventoryV1(wrong).some((problem) => problem.includes("forwarding shape"))).toBe(true);
   });
 
   it("counts generated, malformed, dynamic, unreadable, unsupported, missing-script, and zero-test states", () => {

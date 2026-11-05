@@ -17,6 +17,7 @@ import {
   journeyPageObjectId,
   journeyProjectId,
   journeySuiteId,
+  focusedForwardingTokens,
   journeyTestId,
   validateJourneyInventoryV1,
   type JourneyAdapterDefinition,
@@ -688,7 +689,7 @@ function packageCommands(
         const focused = addCommand(commands, {
           kind: "package-script", scope: "focused", workspaceId: workspace.id, adapterId: suite.adapterId,
           suiteId: suite.id, testId: test.id, cwd: workspace.dir, bin: focusBase.bin,
-          args: [...focusBase.args, "--", ...adapter.focusedArgs(focusedTestPath)], evidence,
+          args: [...focusBase.args, ...focusedForwardingTokens(manager), ...adapter.focusedArgs(focusedTestPath)], evidence,
         });
         suite.commandIds.push(focused.id);
         test.commandIds.push(focused.id);
