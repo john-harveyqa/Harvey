@@ -34,6 +34,7 @@ export interface JourneyExecutionProfile {
 }
 
 const PLAYWRIGHT_SHUFFLE_FALSIFIER = "test -x node_modules/.bin/playwright || exit 127; node_modules/.bin/playwright test --help 2>/dev/null | grep -q -- '--shuffle'";
+const WDIO_REPEAT_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" @wdio/config 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -f "$d/package/build/node/index.js" || exit 127; grep -q 'requires that either the --spec or --suite flag' "$d/package/build/node/index.js"; r=$?; rm -rf "$d"; test "$r" -le 1 || exit 127; test "$r" -eq 1`;
 const VITEST_REPEAT_FALSIFIER = "test -x node_modules/.bin/vitest || exit 127; node_modules/.bin/vitest --help 2>/dev/null | grep -qiE -- '--repeat'";
 const CYPRESS_CONTROL_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" cypress 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -d "$d/package/dist" || exit 127; grep -rqiE -- '--(repeat|shuffle)' "$d/package/dist"; r=$?; rm -rf "$d"; exit $r`;
 const WDIO_SHUFFLE_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" @wdio/cli 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -f "$d/package/build/index.js" || exit 127; grep -qi shuffle "$d/package/build/index.js"; r=$?; rm -rf "$d"; exit $r`;
@@ -108,18 +109,18 @@ const vitestBrowser: JourneyExecutionProfile = {
 
 // REASON: The Cypress CLI has no repeat or shuffle option, so both controls are recorded as unsupported for Cypress suites.
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-10-20 — option strings read from the published cypress@16.2.0 tarball (package/dist/cli-*.js): --spec, --reporter, --reporter-options, --browser, --headless, --quiet, --pass-with-no-tests; zero matches for repeat or shuffle. The package was read, not executed. Falsifier re-run 2026-10-21 against the published tarball (cypress@16.2.0, exit 1): it reads `npm pack` output because Cypress is not a Harvey dependency, so the earlier node_modules form exited 127 on every run (GitLab #1421).
+// PROVENANCE: MEASURED 2026-10-20 — option strings read from the published cypress@16.2.0 tarball (package/dist/cli-*.js): --spec, --reporter, --reporter-options, --browser, --headless, --quiet, --pass-with-no-tests; zero matches for repeat or shuffle. The package was read, not executed. Falsifier re-run 2026-10-21 against the published tarball (cypress@16.2.0, exit 1): it reads `npm pack` output because Cypress is not a Harvey dependency, so the earlier node_modules form exited 127 on every run (GitLab #1421). Report mechanisms MEASURED 2026-11-04 by executing cypress 16.2.0 (Electron, `retries: 2`, one passing, one failing, one flaky and one skipped test): `--reporter json` prints one mocha-JSON block per spec to STDOUT interleaved with Cypress's own table (`--reporter-options output=<path>` wrote no file); each test carries `currentRetry` (a flaky test reports 1 or more) but `file` is null, so a block binds to a spec only by its position after the `Running: <spec>` header. `--reporter junit --reporter-options mochaFile=<path>` writes a file whose Root Suite names the spec, but a test that passed on retry is indistinguishable from a clean pass and a skipped test has no testcase element.
 // FALSIFIER: d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" cypress 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -d "$d/package/dist" || exit 127; grep -rqiE -- '--(repeat|shuffle)' "$d/package/dist"; r=$?; rm -rf "$d"; exit $r
 // TOUCHES: src/journey-run-registry.ts
 const cypress: JourneyExecutionProfile = {
   adapterId: "cypress",
   dependencyPackages: ["cypress"],
-  measured: { tool: "cypress", version: "16.2.0", method: "CLI option strings read from the published tarball; not executed", date: "2026-10-20" },
+  measured: { tool: "cypress", version: "16.2.0", method: "CLI option strings read from the published tarball (2026-10-20); json and junit reporters executed against a real Electron run (2026-11-04)", date: "2026-11-04" },
   report: () => ({
     expectation: {
       kind: "none",
       parser: "not-implemented",
-      reason: "Cypress emits per-spec mocha reporter output rather than one bound report file; no machine report was measured this round, so outcomes for this suite are exit-code-only.",
+      reason: "Measured 2026-11-04: Cypress's built-in json reporter writes to stdout with no spec path and its junit reporter cannot tell a retried pass from a clean pass, so no built-in report gives per-test, flaky and spec-bound rows; binding needs a Harvey-owned reporter module (GitLab #1434 remainder). Outcomes for this suite are exit-code-only.",
       falsifier: NO_REPORT_FALSIFIER("cypress-json"),
     },
     args: [],
@@ -130,27 +131,27 @@ const cypress: JourneyExecutionProfile = {
   classifiers: { missingBrowser: [], missingService: [], noTests: [], startupError: [], suiteLoadError: [] },
 };
 
-// REASON: @wdio/cli's run command has --repeat ("Repeat specific specs and/or suites N times") and no shuffle option; Harvey's full-suite task passes no --spec/--suite, so repetition is recorded as not applied for a full run rather than assumed to work.
+// REASON: @wdio/cli has no shuffle option, and its --repeat flag refuses a full run: `wdio run <config> --repeat 2` with no --spec/--suite exits 1 with "The --repeat flag requires that either the --spec or --suite flag is also set" before any test starts, so repetition is recorded as unsupported for Harvey's full-suite task.
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-10-20 — option table read from the published @wdio/cli@10.1.0 tarball (package/build/index.js); the --repeat/full-run interaction itself was not exercised this round. Falsifier re-run 2026-10-21 against the published tarball (@wdio/cli@10.1.0, exit 1): it reads `npm pack` output because @wdio/cli is not a Harvey dependency, so the earlier node_modules form exited 127 on every run (GitLab #1421).
-// FALSIFIER: d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" @wdio/cli 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -f "$d/package/build/index.js" || exit 127; grep -qi shuffle "$d/package/build/index.js"; r=$?; rm -rf "$d"; exit $r
+// PROVENANCE: MEASURED 2026-11-04 — executed @wdio/cli@10.1.0 (mocha framework, chrome 156 headless) twice: `wdio run wdio.conf.js --repeat 2` exited 1 with that error and ran zero tests; `wdio run wdio.conf.js --spec test/a.e2e.js --repeat 2` exited 1 only because the fixture's second test fails, and ran the spec twice (two sessions, `#0-0` and `#0-1`). The option table was also read from the published tarball 2026-10-20 (no shuffle option). Shuffle falsifier re-run 2026-10-21 against the published tarball (@wdio/cli@10.1.0, exit 1; GitLab #1421).
+// FALSIFIER: d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" @wdio/config 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -f "$d/package/build/node/index.js" || exit 127; grep -q 'requires that either the --spec or --suite flag' "$d/package/build/node/index.js"; r=$?; rm -rf "$d"; test "$r" -le 1 || exit 127; test "$r" -eq 1
 // TOUCHES: src/journey-run-registry.ts
 const webdriverio: JourneyExecutionProfile = {
   adapterId: "webdriverio",
   dependencyPackages: ["@wdio/cli", "webdriverio"],
-  measured: { tool: "@wdio/cli", version: "10.1.0", method: "run-command option table read from the published tarball; not executed", date: "2026-10-20" },
+  measured: { tool: "@wdio/cli", version: "10.1.0", method: "run-command option table read from the published tarball (2026-10-20); executed with mocha framework, spec and junit reporters and --repeat (2026-11-04)", date: "2026-11-04" },
   report: () => ({
     expectation: {
       kind: "none",
       parser: "not-implemented",
-      reason: "WebdriverIO's JSON reporter is a separate package the target may not declare; no machine report was measured this round, so outcomes for this suite are exit-code-only.",
+      reason: "Measured 2026-11-04: WebdriverIO's built-in spec reporter prints to stdout and its junit and json reporters are separate packages (@wdio/junit-reporter, wdio-json-reporter) the target may not declare, so no built-in report is guaranteed; binding needs a Harvey-owned reporter module (GitLab #1434 remainder). Outcomes for this suite are exit-code-only.",
       falsifier: NO_REPORT_FALSIFIER("wdio-json"),
     },
     args: [],
     env: {},
   }),
   repetition: (count) => (count > 1
-    ? { mechanism: "unsupported", applied: 1, falsifier: "test -f node_modules/@wdio/cli/build/index.js || exit 127; grep -q 'wdio-repeat-full-run' src/journey-run-registry.ts", args: [] }
+    ? { mechanism: "unsupported", applied: 1, falsifier: WDIO_REPEAT_FALSIFIER, args: [] }
     : { mechanism: "not-requested", applied: 1, args: [] }),
   shuffle: (seed) => unsupportedShuffle(seed, WDIO_SHUFFLE_FALSIFIER),
   classifiers: { missingBrowser: [], missingService: [], noTests: [], startupError: [], suiteLoadError: [] },

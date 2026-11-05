@@ -316,6 +316,8 @@ heavy:cli:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       source ci/gitlab/install-mechanical-binaries.sh
+      # src/journey-run.browser.test.ts (#1434) launches a real Chromium; it fails, never skips, without one.
+      pnpm exec playwright install chromium
       HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 3
       HARVEY_CI_SCRIPT
   artifacts:
