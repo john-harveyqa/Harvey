@@ -804,11 +804,20 @@ rules:
       # pinned corpus clones: 0 remix-utils importers, 2 `@carbon/auth` importers. Clearing it would
       # hide a reachable open redirect, so P-REDIRECT-REMIX-UTILS-SAFE-REDIRECT and
       # P-REDIRECT-LOCAL-SAFE-REDIRECT both fire.
+      #
+      # The template regex admits no second backtick anywhere, so it matches one bare template
+      # literal and nothing that merely STARTS with one. The MR !161 verifier found the first cut, a
+      # prefix regex over any expression, cleared `` `/login` === p ? next : "/" ``,
+      # `` `/x`.replace("/x", next) `` and `` `/x/${id}` && next `` (P-REDIRECT-TPL-PREFIX-OVERMATCH).
+      # It is not anchored on a closing backtick because semgrep does not bind one: MEASURED
+      # 2026-11-05 (semgrep 1.173.0), `` `/x/${next}` `` binds as `` `/x/${next ``, ending at the last
+      # interpolated expression. N-REDIRECT-FIXED-SEGMENT fails if that ever changes and the regex
+      # stops matching. A template nesting another template inside `${...}` is not cleared.
       - patterns:
           - pattern: $SAMEORIGIN
           - metavariable-regex:
               metavariable: $SAMEORIGIN
-              regex: ^`/[A-Za-z0-9_.~-]
+              regex: ^`/[A-Za-z0-9_.~-][^`]*$
       - patterns:
           - pattern: '"$SAMEORIGINHEAD" + $SAMEORIGINREST'
           - metavariable-regex:
