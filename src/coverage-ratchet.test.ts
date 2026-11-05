@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Census } from "./coverage-census.js";
 import {
-  assembleUnion, baselineJson, baselineProblems, baselineRow, buildReceipt, compareToBaseline, fileCounts, parseBaseline, parseReceipt, seedReceipt,
+  assembleUnion, baselineJson, baselineProblems, buildReceipt, compareToBaseline, fileCounts, parseBaseline, parseReceipt, planUpdate, seedReceipt,
   type CoverageBaseline, type CoverageReceiptV1, type IstanbulFile, type IstanbulMap, type ReceiptInput,
 } from "./coverage-ratchet.js";
 
@@ -73,8 +73,12 @@ function receiptOf(map: IstanbulMap, overrides: Partial<ReceiptInput> = {}): Cov
   return built.receipt;
 }
 
+/** A baseline holding `receipt` as its consumer's first measurement, written by the production update path. */
 function baselineFrom(receipt: CoverageReceiptV1, controlPlane: Record<string, string> = {}): CoverageBaseline {
-  return { version: 1, generator: "test", controlPlane, consumers: { [receipt.consumer]: baselineRow(receipt) } };
+  const plan = planUpdate(receipt, { version: 1, generator: "test", controlPlane, consumers: {} }, () => true, undefined, "test");
+  if (!("baseline" in plan)) throw new Error(plan.refused.join("\n"));
+  delete plan.baseline.lastUpdate;
+  return plan.baseline;
 }
 
 const failing = (findings: ReturnType<typeof compareToBaseline>) => findings.filter((f) => f.failing).map((f) => `${f.kind}: ${f.message}`);
@@ -210,12 +214,97 @@ describe("compareToBaseline: the measured ratchet", () => {
     expect(failing(compareToBaseline(worse, base, tracked))).not.toContain("regression: control-plane regression light src/a.ts statements: uncovered 1 -> 2 (covered 2/3 -> 2/4)");
   });
 
+  it("test-file set shrink: fewer executed test files than the baseline fails, the same or more passes", () => {
+    const fewer = structuredClone(receiptOf(goodMap()));
+    fewer.tests.files = [];
+    expect(failing(compareToBaseline(fewer, base, tracked))).toEqual(["regression: test-file set shrank: light ran 0 test files, the baseline 1"]);
+    const more = structuredClone(receiptOf(goodMap()));
+    more.tests.files = ["src/a.test.ts", "src/b.test.ts"];
+    expect(failing(compareToBaseline(more, base, tracked))).toEqual([]);
+  });
+
+  // The real light baseline is 58,123/78,018 statements. At that size one statement is 0.0013
+  // percentage points, so a comparison of rounded percentages sees no change at all: both sides
+  // display 74.50%. Only integer counts notice the drop, per file and in aggregate.
+  it("a one-unit drop at the real baseline's scale fails per file and in aggregate", () => {
+    const large = structuredClone(receiptOf(goodMap()));
+    large.files["src/a.ts"]!.statements = { covered: 58123, total: 78015 };
+    large.totals.statements = { covered: 58123, total: 78018 };
+    const bigBase = baselineFrom(large);
+    expect(failing(compareToBaseline(large, bigBase, tracked))).toEqual([]);
+    const dropped = structuredClone(large);
+    dropped.files["src/a.ts"]!.statements.covered--;
+    dropped.totals.statements.covered--;
+    expect(failing(compareToBaseline(dropped, bigBase, tracked))).toEqual([
+      "regression: threshold regression light src/a.ts statements: covered 58123 -> 58122 of 78015",
+      "regression: aggregate light statements fell from 58123/78018 (74.50%) to 58122/78018 (74.50%)",
+    ]);
+  });
+
   it("refuses to compare across a platform, tool or option change", () => {
     const other = { ...receiptOf(goodMap()), platform: "darwin-arm64" };
     expect(failing(compareToBaseline(other, base, tracked))[0]).toMatch(/^identity: the baseline was measured on linux-x64 and this receipt on darwin-arm64/);
     expect(failing(compareToBaseline({ ...receiptOf(goodMap()), tools: { node: "v24", vitest: "3.2.8", provider: "3.2.7" } }, base, tracked))[0]).toMatch(/^identity: vitest changed/);
     expect(failing(compareToBaseline({ ...receiptOf(goodMap()), configDigest: "sha256:other" }, base, tracked))[0]).toMatch(/^identity: coverage options changed/);
     expect(failing(compareToBaseline({ ...receiptOf(goodMap()), consumer: "heavy-shard-1" }, base, tracked))[0]).toMatch(/^identity: no baseline row for consumer heavy-shard-1/);
+  });
+});
+
+describe("planUpdate: a baseline update never blesses a loss silently", () => {
+  // The verifier's reproduction on MR !151: an edited file loses ten covered statements while an
+  // unchanged file gains ten, so the aggregate holds and `check` fails only on the stale row.
+  const before = (() => {
+    const r = structuredClone(receiptOf(goodMap()));
+    r.files["src/a.ts"]!.statements = { covered: 1011, total: 1150 };
+    r.files["src/b.ts"]!.statements = { covered: 100, total: 200 };
+    r.totals.statements = { covered: 1111, total: 1350 };
+    return r;
+  })();
+  const base = baselineFrom(before);
+  const after = structuredClone(before);
+  after.files["src/a.ts"]!.blob = "blob-edited";
+  after.files["src/a.ts"]!.statements.covered = 1001;
+  after.files["src/b.ts"]!.statements.covered = 110;
+  const decrease = "decrease light src/a.ts statements (edited source): covered 1011/1150 -> 1001/1150, uncovered 139 -> 149";
+
+  it("lists an edited file's decrease that check only reports, and refuses it without a reason", () => {
+    expect(failing(compareToBaseline(after, base, tracked))).toEqual(["stale: src/b.ts statements improved 100 -> 110 of 200; tighten the baseline row"]);
+    const plan = planUpdate(after, base, tracked, undefined, "test");
+    expect("refused" in plan && plan.refused).toEqual([decrease]);
+  });
+
+  it("records each accepted decrease and the reason when one is given", () => {
+    const plan = planUpdate(after, base, tracked, "split the parser", "test");
+    if (!("baseline" in plan)) throw new Error(plan.refused.join("\n"));
+    expect(plan.baseline.lastUpdate).toEqual({ head: "h1", acceptedRegressions: [decrease], reason: "split the parser" });
+    expect(plan.baseline.consumers.light?.files["src/a.ts"]?.statements).toEqual({ covered: 1001, total: 1150 });
+  });
+
+  it("writes a measurement with no loss, and lists a regression check already names only once", () => {
+    const tightened = planUpdate(before, base, tracked, undefined, "test");
+    expect("baseline" in tightened && tightened.baseline.lastUpdate).toEqual({ head: "h1", acceptedRegressions: [], reason: "no regressions" });
+    const unchangedLoss = structuredClone(before);
+    unchangedLoss.files["src/b.ts"]!.statements.covered = 99;
+    unchangedLoss.totals.statements.covered = 1110;
+    const plan = planUpdate(unchangedLoss, base, tracked, undefined, "test");
+    expect("refused" in plan && plan.refused).toEqual(["threshold regression light src/b.ts statements: covered 100 -> 99 of 200", "aggregate light statements fell from 1111/1350 (82.30%) to 1110/1350 (82.22%)"]);
+  });
+
+  it("lists a smaller test-file set", () => {
+    const fewer = structuredClone(before);
+    fewer.tests.files = [];
+    expect(planUpdate(fewer, base, tracked, undefined, "test")).toMatchObject({ refused: ["test-file set shrank: light ran 0 test files, the baseline 1"] });
+  });
+
+  it("lists every loss behind an identity change, which check never compares row by row", () => {
+    const moved = { ...structuredClone(after), platform: "linux-arm64" };
+    moved.tests.files = [];
+    const plan = planUpdate(moved, base, tracked, undefined, "test");
+    expect("refused" in plan && plan.refused).toEqual([
+      "the baseline was measured on linux-x64 and this receipt on linux-arm64; platform-specific branches make the two incomparable, so re-baseline from this platform's receipt",
+      "test-file set shrank: light ran 0 test files, the baseline 1",
+      decrease,
+    ]);
   });
 });
 

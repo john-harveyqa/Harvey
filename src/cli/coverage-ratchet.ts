@@ -8,7 +8,8 @@ import "./sync-stdio.js";
 //                                                --seed perturbs the receipt in memory (a CI negative control: it must exit 1;
 //                                                exit 3 means nothing was seedable)
 //   coverage-ratchet update  --consumer <name> [--accept-regressions <reason>]
-//                                                rewrite that consumer's baseline row, refusing a regression without a reason
+//                                                rewrite that consumer's baseline row; every regression and every per-file or
+//                                                aggregate decrease (edited files included) is listed and refused without a reason
 //   coverage-ratchet union   --consumer <name> --expect a,b --input <dir> ...
 //                                                merge producer receipts of one head into a union receipt
 //
@@ -24,7 +25,7 @@ import {
   censusProblems, classifyCandidates, coverageConfigDigest, coverageOptions, gitHead, measuredPaths, modifiedTrackedPaths, trackedFiles, typeOnlyDetector, type CoverageConsumer,
 } from "../coverage-census.js";
 import {
-  assembleUnion, baselineJson, baselineProblems, baselineRow, buildReceipt, compareToBaseline, display, METRICS, parseBaseline, parseReceipt, sha256,
+  assembleUnion, baselineJson, baselineProblems, buildReceipt, compareToBaseline, display, METRICS, parseBaseline, parseReceipt, planUpdate, sha256,
   seedReceipt, type CoverageBaseline, type CoverageReceiptV1, type Finding, type IstanbulMap, type SeedKind, type VitestReport,
 } from "../coverage-ratchet.js";
 
@@ -148,9 +149,9 @@ function loadBaseline(path: string): CoverageBaseline {
   return existsSync(path) ? parseBaseline(readFileSync(path, "utf8")) : { version: 1, generator: GENERATOR, controlPlane: {}, consumers: {} };
 }
 
-function compare(receipt: CoverageReceiptV1, baseline: CoverageBaseline): Finding[] {
+function isTracked(): (path: string) => boolean {
   const tracked = new Set(trackedFiles(ROOT).map((f) => f.path));
-  return compareToBaseline(receipt, baseline, (p) => tracked.has(p));
+  return (p) => tracked.has(p);
 }
 
 function printFindings(findings: Finding[]): void {
@@ -174,7 +175,7 @@ function runCheck(consumer: string, baselinePath: string, seed: SeedKind | undef
     receipt = seeded.receipt;
     seededFile = seeded.file;
   }
-  const findings = compare(receipt, baseline);
+  const findings = compareToBaseline(receipt, baseline, isTracked());
   const problems = [...census().problems, ...baselineProblems(baseline)];
   if (!seed) writeFileSync(join(ROOT, "coverage", consumer, "ratchet.json"), `${JSON.stringify({ consumer, head: receipt.head, problems, findings }, null, 2)}\n`);
   printTotals(receipt);
@@ -193,32 +194,26 @@ function runUpdate(consumer: string, baselinePath: string, accept: string | unde
   const receipt = loadReceipt(consumer);
   const baseline = loadBaseline(baselinePath);
   const old = baseline.consumers[consumer];
-  const findings = compare(receipt, baseline);
-  // A first measurement has nothing to regress from. Every other blocking finding is either a
-  // regression or an identity change that hides one, and neither is blessed without a reason.
-  const blocking = findings.filter((f) => f.failing && f.kind !== "stale" && !(f.kind === "identity" && !old));
-  printFindings(findings);
-  if (blocking.length > 0 && !accept) {
-    console.error(`coverage ratchet: refusing to update: ${blocking.length} regression/identity finding(s) above. Fix them, or pass --accept-regressions "<reason>" to record them as accepted in the baseline.`);
+  const plan = planUpdate(receipt, baseline, isTracked(), accept, GENERATOR);
+  printFindings(plan.findings);
+  if ("refused" in plan) {
+    for (const item of plan.refused) console.error(`coverage ratchet: would accept: ${item}`);
+    console.error(`coverage ratchet: refusing to update: ${plan.refused.length} regression(s), identity change(s) or decrease(s) above. Fix them, or pass --accept-regressions "<reason>" to record each as accepted in the baseline.`);
     return 1;
   }
-  const next: CoverageBaseline = {
-    ...baseline,
-    generator: GENERATOR,
-    consumers: { ...baseline.consumers, [consumer]: baselineRow(receipt) },
-    lastUpdate: { head: receipt.head, acceptedRegressions: blocking.map((f) => f.message), reason: accept ?? (old ? "no regressions" : `first ${consumer} measurement`) },
-  };
-  const problems = baselineProblems(next);
+  const problems = baselineProblems(plan.baseline);
   if (problems.length > 0) {
     for (const p of problems) console.error(`coverage ratchet: ${p}`);
     return 1;
   }
-  writeFileSync(baselinePath, baselineJson(next));
+  writeFileSync(baselinePath, baselineJson(plan.baseline));
   const before = new Set(Object.keys(old?.files ?? {}));
   const after = new Set(Object.keys(receipt.files));
   console.log(`coverage ratchet: wrote ${baselinePath} for ${consumer} at ${receipt.head}`);
   for (const metric of METRICS) console.log(`  ${metric.padEnd(10)} ${old ? display(old.totals[metric]) : "(none)"} -> ${display(receipt.totals[metric])}`);
-  console.log(`  files: +${[...after].filter((p) => !before.has(p)).length} -${[...before].filter((p) => !after.has(p)).length}; tightened ${findings.filter((f) => f.kind === "stale").length} row metric(s); accepted ${blocking.length} regression(s)`);
+  console.log(`  test files: ${old ? old.testFileCount : "(none)"} -> ${receipt.tests.files.length}`);
+  console.log(`  files: +${[...after].filter((p) => !before.has(p)).length} -${[...before].filter((p) => !after.has(p)).length}; tightened ${plan.findings.filter((f) => f.kind === "stale").length} row metric(s); accepted ${plan.accepted.length} regression(s) or decrease(s)`);
+  for (const item of plan.accepted) console.log(`  accepted: ${item}`);
   return 0;
 }
 

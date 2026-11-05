@@ -90,6 +90,7 @@ each raw input.
 | denominator change | yes | a file whose blob is unchanged reports a different total for any metric |
 | stale (improvement) | yes | a file whose blob is unchanged gained coverage the baseline does not record |
 | new uncovered file | yes | a measured file absent from the baseline has statements and none executed |
+| test-file set shrink | yes | the receipt ran fewer test files than the baseline's `testFileCount` |
 | denominator shrink, stale row | yes | a baseline row whose file left the measured set while still tracked (reclassified), or whose file is gone |
 | control-plane regression or stale | yes | for a `controlPlane` file, uncovered count up (regression) or down (stale), even when the file was edited |
 | aggregate regression | yes | consumer-wide covered/total fell below the baseline's, per metric, compared by cross-multiplication |
@@ -101,10 +102,13 @@ made the edit. Failing it would turn every weekly run red after any source chang
 readers to ignore the gate. The blob test is what makes the strict rules precise: a file nobody
 touched that lost coverage lost it because a test stopped reaching it.
 
-`coverage-ratchet update --consumer light` rewrites the consumer's row. It refuses any regression or
-identity change unless `--accept-regressions "<reason>"` is given, and then records every accepted
-finding and the reason in the baseline's `lastUpdate`, so the blessing is visible in the diff that
-made it. A first measurement for a consumer needs no reason.
+`coverage-ratchet update --consumer light` rewrites the consumer's row. It lists every regression and
+identity finding, and also every loss `check` does not fail on: each per-file and aggregate covered
+count that fell or uncovered count that rose (edited files included, and every row behind an identity
+change, which `check` never compares row by row), each still-tracked row that left the measured set,
+and a smaller test-file set. It refuses a non-empty list unless `--accept-regressions "<reason>"` is
+given, and then records each listed item and the reason in the baseline's `lastUpdate`, so the
+blessing is visible in the diff that made it. A first measurement for a consumer needs no reason.
 
 ## The control-plane set
 

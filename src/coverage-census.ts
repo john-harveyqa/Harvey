@@ -15,8 +15,8 @@
 // denominator deletion; a map row the census does not measure fails as a scope leak.
 //
 // Classification is in three stages, and every stage is total:
-//   1. language — a candidate outside the JS/TS family is not-assessed by language (V8 coverage
-//      measures neither shell nor Python);
+//   1. language — a candidate outside the JS/TS family is not-assessed by language (the istanbul
+//      provider instruments only modules Vite transforms, so neither shell nor Python);
 //   2. kind     — tests, declarations and test support are excluded wherever they live;
 //   3. root     — the longest matching path rule decides the rest. A candidate no rule matches is
 //      `unclassified`, which is the failure this module exists to raise: a new first-party root
@@ -50,8 +50,9 @@ const JS_FAMILY = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
 const OTHER_LANGUAGE = /\.(?:sh|bash|py)$/;
 
 // The issues that own the consumers these rows are missing: #1737 (child-process capture, #1121's
-// remainder) and #1736 (consumers outside root Vitest). Kept in one place so the
-// census test can require every not-assessed row to name a live follow-up.
+// remainder) and #1736 (consumers outside root Vitest). The census test checks only that every
+// not-assessed row names a `GitLab #N` reference; it does not check the issue is still open, because
+// the light suite makes no network call. Whether these two are open is a review question.
 const CHILD_CAPTURE_FOLLOW_UP = "GitLab #1737";
 const OTHER_CONSUMERS_FOLLOW_UP = "GitLab #1736";
 
@@ -60,7 +61,7 @@ const LIGHT_ONLY: Disposition = { kind: "measured", consumers: ["light"] };
 const VITEST_MAIN_PROCESS: Disposition = {
   kind: "excluded",
   category: "test-runner-config",
-  reason: "a Vitest config is evaluated in Vitest's main process; worker V8 coverage never observes it, and it is not product code",
+  reason: "a Vitest config is evaluated in Vitest's main process; the istanbul provider instruments only modules a worker loads through Vite, so it never observes it, and it is not product code",
 };
 const TYPE_ONLY: Disposition = { kind: "excluded", category: "type-only", reason: "declares types only; TypeScript erases it to an empty module, so it holds no executable location" };
 const VITEST_SETUP_FILE: Disposition = {
@@ -121,7 +122,7 @@ const ROOT_RULES: readonly RootRule[] = [
 
 const OTHER_LANGUAGE_DISPOSITION: Disposition = {
   kind: "not-assessed",
-  reason: "shell and Python sources: V8 coverage measures only JavaScript, and no coverage tool for these languages is wired",
+  reason: "shell and Python sources: the istanbul provider instruments only JavaScript-family modules Vite transforms, and no coverage tool for these languages is wired",
   followUp: OTHER_CONSUMERS_FOLLOW_UP,
 };
 

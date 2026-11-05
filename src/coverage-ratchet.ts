@@ -36,7 +36,7 @@ interface Range {
   start: Position;
   end: Position;
 }
-/** One file of an Istanbul coverage map, as the V8 provider writes coverage-final.json. */
+/** One file of an Istanbul coverage map, as the istanbul provider writes coverage-final.json. */
 export interface IstanbulFile {
   path: string;
   statementMap: Record<string, Range>;
@@ -367,6 +367,10 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
   if (base.configDigest !== receipt.configDigest) fail("identity", `coverage options changed (${base.configDigest} -> ${receipt.configDigest}); re-baseline`);
   if (findings.length > 0) return findings;
 
+  // Fewer executed test files is a shrunken measurement even when every counter held: the lost files
+  // were reaching code nothing else checks the same way.
+  if (receipt.tests.files.length < base.testFileCount) fail("regression", testShrinkMessage(consumer, base.testFileCount, receipt.tests.files.length));
+
   for (const [path, old] of Object.entries(base.files)) {
     const now = receipt.files[path];
     if (now) continue;
@@ -409,8 +413,75 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
   return findings;
 }
 
+const testShrinkMessage = (consumer: string, before: number, after: number) => `test-file set shrank: ${consumer} ran ${after} test files, the baseline ${before}`;
+
+interface Loss {
+  file?: string;
+  metric?: Metric;
+  message: string;
+}
+
+/**
+ * Everything a measurement lost against a baseline row, independent of the check rules: every per-file
+ * and aggregate covered count that fell or uncovered count that rose (edited sources included), every
+ * still-tracked row that left the measured set, and a smaller test-file set. `check` reports an edited
+ * file rather than failing it, so this is what keeps `update` from writing such a loss into the
+ * baseline unseen.
+ */
+function losses(receipt: CoverageReceiptV1, base: BaselineConsumer, isTracked: (path: string) => boolean): Loss[] {
+  const consumer = receipt.consumer;
+  const out: Loss[] = [];
+  const lost = (o: Count, n: Count) => n.covered < o.covered || uncovered(n) > uncovered(o);
+  const counts = (o: Count, n: Count) => `covered ${o.covered}/${o.total} -> ${n.covered}/${n.total}, uncovered ${uncovered(o)} -> ${uncovered(n)}`;
+  if (receipt.tests.files.length < base.testFileCount) out.push({ message: testShrinkMessage(consumer, base.testFileCount, receipt.tests.files.length) });
+  for (const [path, old] of Object.entries(base.files)) {
+    const now = receipt.files[path];
+    if (!now) {
+      if (isTracked(path)) out.push({ file: path, message: `removed row ${consumer} ${path}: still tracked, no longer measured (statements ${display(old.statements)})` });
+      continue;
+    }
+    const edited = old.blob === "" || old.blob !== now.blob ? " (edited source)" : "";
+    for (const metric of METRICS) {
+      if (lost(old[metric], now[metric])) out.push({ file: path, metric, message: `decrease ${consumer} ${path} ${metric}${edited}: ${counts(old[metric], now[metric])}` });
+    }
+  }
+  for (const metric of METRICS) {
+    if (lost(base.totals[metric], receipt.totals[metric])) out.push({ metric, message: `decrease ${consumer} aggregate ${metric}: ${counts(base.totals[metric], receipt.totals[metric])}` });
+  }
+  return out;
+}
+
+type UpdatePlan = { findings: Finding[]; refused: string[] } | { findings: Finding[]; accepted: string[]; baseline: CoverageBaseline };
+
+/**
+ * Decide a baseline update. Every blocking finding and every loss is listed, and a non-empty list is
+ * refused unless a reason is given; with one, each item is recorded in `lastUpdate.acceptedRegressions`
+ * so the blessing is visible in the diff that made it. A loss already named by a failing regression
+ * finding for the same file and metric is listed once.
+ */
+export function planUpdate(receipt: CoverageReceiptV1, baseline: CoverageBaseline, isTracked: (path: string) => boolean, accept: string | undefined, generator: string): UpdatePlan {
+  const consumer = receipt.consumer;
+  const old = baseline.consumers[consumer];
+  const findings = compareToBaseline(receipt, baseline, isTracked);
+  // A first measurement has nothing to regress from, so its missing-row identity finding blocks nothing.
+  const blocking = findings.filter((f) => f.failing && f.kind !== "stale" && !(f.kind === "identity" && !old));
+  const named = (l: Loss) => findings.some((f) => f.failing && f.kind === "regression" && f.file === l.file && f.metric === l.metric);
+  const items = [...blocking.map((f) => f.message), ...(old ? losses(receipt, old, isTracked).filter((l) => !named(l)).map((l) => l.message) : [])];
+  if (items.length > 0 && !accept) return { findings, refused: items };
+  return {
+    findings,
+    accepted: items,
+    baseline: {
+      ...baseline,
+      generator,
+      consumers: { ...baseline.consumers, [consumer]: baselineRow(receipt) },
+      lastUpdate: { head: receipt.head, acceptedRegressions: items, reason: accept ?? (old ? "no regressions" : `first ${consumer} measurement`) },
+    },
+  };
+}
+
 /** The baseline row a receipt would become. */
-export function baselineRow(receipt: CoverageReceiptV1): BaselineConsumer {
+function baselineRow(receipt: CoverageReceiptV1): BaselineConsumer {
   return {
     head: receipt.head,
     platform: receipt.platform,
