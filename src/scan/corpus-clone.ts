@@ -7,7 +7,7 @@
 // loudly, not re-baseline).
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { SecretInArgvError } from "../secret-argv.js";
 
@@ -67,11 +67,28 @@ export function ensureCorpusCloneCache(repo: string, commit: string, cacheDir: s
   const cached = join(cacheDir, repo.replace(/\//g, "__"));
   if (!isFreshClone(cached, commit)) {
     console.error(`  corpus-clone-cache: ${repo}@${commit.slice(0, 8)} not cached (or stale) — cloning fresh`);
-    // A stale/corrupted slot can already be a git repo (e.g. the pin moved since it was
-    // populated) — cloneAtPin assumes a slot it can `git init` and `remote add origin` into
-    // clean, so a leftover .git here would collide with a stale "origin". Clear it first.
-    rmSync(cached, { recursive: true, force: true });
-    cloneAtPin(repo, commit, cached);
+    // The slot may be the only local copy of a pin whose upstream is gone (private, suspended
+    // account, deleted repo), so nothing may touch it until a replacement has fully landed
+    // (GitLab #1739). Clone into a sibling directory (same filesystem, so renames are cheap),
+    // then move the old slot aside and the new one in. A failed clone throws with the slot intact;
+    // a failed swap puts the old slot back.
+    mkdirSync(cacheDir, { recursive: true });
+    const swap = mkdtempSync(`${cached}.swap-`);
+    try {
+      const fresh = join(swap, "new");
+      cloneAtPin(repo, commit, fresh);
+      const old = join(swap, "old");
+      const hadSlot = existsSync(cached);
+      if (hadSlot) renameSync(cached, old);
+      try {
+        renameSync(fresh, cached);
+      } catch (error) {
+        if (hadSlot) renameSync(old, cached);
+        throw error;
+      }
+    } finally {
+      rmSync(swap, { recursive: true, force: true });
+    }
   }
   return cached;
 }

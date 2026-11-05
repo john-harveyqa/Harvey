@@ -3,14 +3,20 @@
 // path is proven to skip the network entirely by pointing its "repo" at one that does not exist —
 // a real fetch attempt would throw, so a clean copy proves the network was never touched.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
 import { cloneAtPin, cloneAtPinCached, ensureCorpusCloneCache, isFreshClone } from "./corpus-clone.js";
+
+// Passthrough spy so one test can make the final slot swap fail (GitLab #1739).
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
 
 const dirs: string[] = [];
 function tmp(prefix: string): string {
@@ -106,6 +112,64 @@ describe("whole-pin seed cache slot (#2153)", () => {
     expect(ensureCorpusCloneCache(repo, pin, cache)).toBe(slot);
     expect(fetches()).toBe(1);
     expectNoMaintenance(readGitTrace(trace));
+  });
+});
+
+// GitLab #1739: the slot may be the only local copy of a pin whose upstream is gone, so a failed
+// refresh must leave it exactly as it was.
+describe("cache slot replacement is atomic (#1739)", () => {
+  function seedDirtySlot(): { repo: string; source: string; pin: string; cache: string; slot: string } {
+    const { repo, source, pin } = offlineOrigin();
+    const cache = tmp("slot-atomic-");
+    const slot = ensureCorpusCloneCache(repo, pin, cache);
+    writeFileSync(join(slot, "only-local-copy.txt"), "irreplaceable\n");
+    expect(isFreshClone(slot, pin)).toBe(false);
+    return { repo, source, pin, cache, slot };
+  }
+  const slotName = (repo: string) => repo.replaceAll("/", "__");
+
+  it("keeps an existing slot and fails loudly when the upstream is unreachable", () => {
+    const { repo, source, pin, cache, slot } = seedDirtySlot();
+    const before = gitSnapshot(slot);
+    rmSync(source, { recursive: true, force: true });
+    expect(() => ensureCorpusCloneCache(repo, pin, cache)).toThrow();
+    expect(readFileSync(join(slot, "only-local-copy.txt"), "utf8")).toBe("irreplaceable\n");
+    expect(readFileSync(join(slot, "marker.txt"), "utf8")).toBe("pinned content\n");
+    expect(gitSnapshot(slot)).toEqual(before);
+    expect(readNamesSafe(cache)).toEqual([slotName(repo)]);
+  });
+
+  it("replaces a dirty slot with a clean pin and leaves no sibling directory behind", () => {
+    const { repo, pin, cache, slot } = seedDirtySlot();
+    expect(ensureCorpusCloneCache(repo, pin, cache)).toBe(slot);
+    expect(isFreshClone(slot, pin)).toBe(true);
+    expect(existsSync(join(slot, "only-local-copy.txt"))).toBe(false);
+    expect(readNamesSafe(cache)).toEqual([slotName(repo)]);
+  });
+
+  it("puts the old slot back when the swap itself fails", () => {
+    const { repo, pin, cache, slot } = seedDirtySlot();
+    const rename = vi.mocked(renameSync);
+    const real = rename.getMockImplementation()!;
+    rename.mockImplementation((from, to) => {
+      if (to === slot && String(from).endsWith(`${sep}new`)) throw new Error("injected swap failure");
+      real(from, to);
+    });
+    try {
+      expect(() => ensureCorpusCloneCache(repo, pin, cache)).toThrow("injected swap failure");
+    } finally {
+      rename.mockImplementation(real);
+    }
+    expect(readFileSync(join(slot, "only-local-copy.txt"), "utf8")).toBe("irreplaceable\n");
+    expect(readNamesSafe(cache)).toEqual([slotName(repo)]);
+  });
+
+  it("populates a missing slot in a cache directory that does not exist yet", () => {
+    const { repo, pin } = offlineOrigin();
+    const cache = join(tmp("slot-fresh-"), "not-yet");
+    const slot = ensureCorpusCloneCache(repo, pin, cache);
+    expect(isFreshClone(slot, pin)).toBe(true);
+    expect(readNamesSafe(cache)).toEqual([slotName(repo)]);
   });
 });
 
@@ -283,7 +347,9 @@ describe("helper-owned fetch maintenance policy (#1870)", () => {
     const fetches = trace.filter((event) => event.event === "start" && event.argv?.includes("fetch"))
       .map((event) => event.argv);
     const gitExecutable = expect.stringMatching(/(?:^|[\\/])git(?:\.exe)?$/);
-    const initial = [gitExecutable, "-C", cached ?? into, "fetch", "--no-auto-maintenance", "-q", "--depth", "1", "origin", pin];
+    // A cold slot is cloned into a sibling swap directory and renamed in (GitLab #1739).
+    const slotClone = cached && mode === "cold-cache" ? expect.stringContaining(`${cached}.swap-`) : undefined;
+    const initial = [gitExecutable, "-C", slotClone ?? cached ?? into, "fetch", "--no-auto-maintenance", "-q", "--depth", "1", "origin", pin];
     const verify = [gitExecutable, "-C", into, "fetch", "--no-auto-maintenance", "-q", "--depth", "1", `https://github.com/${repo}`, pin];
     expect(fetches).toEqual(mode === "no-cache" ? [initial] : mode === "cold-cache" ? [initial, verify] : [verify]);
     expect(gitOutput(into, "rev-parse", "HEAD")).toBe(pin);
