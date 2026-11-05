@@ -12,7 +12,7 @@ import "./sync-stdio.js";
 //                          exits 1 unless a commit in <base>..HEAD carries a `Census-Ack: <row id or
 //                          glob>` trailer for it; venue changes and removals are disclosed, not
 //                          gated; on the default branch a merge commit's rows were gated on the
-//                          merge-request pipeline and are disclosed (the squash drops branch
+//                          merge-request pipeline and are disclosed (a squash merge drops branch
 //                          trailers), a direct push is gated. Exit 1 on a generation rejection, an
 //                          invalid inventory, or a population problem. --without-population-contract
 //                          skips the contract (it describes THIS repository, so the CLI's own tests
@@ -132,9 +132,10 @@ try {
       // The gate (GitLab #1688, operator ruling 2026-11-01): an added or changed dependency row is
       // an undeclared dependency until a commit on the branch says otherwise. The trailer travels in
       // the commits <base>..HEAD, so a merge-request pipeline reads the branch's own messages. The
-      // squash merge keeps only the title, so on the default branch a merge commit's rows were gated
-      // on the merge-request pipeline and are disclosed here; a commit that is not a merge (a direct
-      // push) is gated like a branch.
+      // project merges with rebase_merge and squash_option default_off (read live 2026-11-04), so a
+      // squash is optional; one keeps only the title and drops the branch's trailers. Hence on the
+      // default branch a merge commit's rows were gated on the merge-request pipeline and are
+      // disclosed here; a commit that is not a merge (a direct push) is gated like a branch.
       const trailers = parseCensusAcks(git(root, ["log", "--format=%(trailers:key=Census-Ack,valueonly,unfold)", "--end-of-options", `${base}..HEAD`]) ?? "");
       // A bare or prefix-less glob is refused in code (operator ruling 2026-11-01): it still fails
       // the run, and it acknowledges nothing, so the rows it meant to cover are listed below.
@@ -149,9 +150,9 @@ try {
           ? `Census gate: ${gate.acknowledged.length} added or changed dependency row(s) acknowledged by Census-Ack trailers in ${base}..HEAD; they stay in ${CENSUS_DIFF_PATH}.`
           : "Census gate: no added or changed dependency row since the base.");
       } else if (process.env.CI && onDefaultBranch(process.env) && parents >= 2) {
-        console.log(`Census gate: ${gate.unacknowledged.length} added or changed dependency row(s) since the parent commit; HEAD is a merge commit, so they were gated on the merge-request pipeline and the squash dropped the branch's Census-Ack trailers. Disclosed above and in ${CENSUS_DIFF_PATH}, not failed.`);
+        console.log(`Census gate: ${gate.unacknowledged.length} added or changed dependency row(s) since the parent commit; HEAD is a merge commit, so they were gated on the merge-request pipeline and a squash merge, when used, drops the branch's Census-Ack trailers. Disclosed above and in ${CENSUS_DIFF_PATH}, not failed.`);
       } else {
-        console.error(`Census gate: ${gate.unacknowledged.length} added or changed dependency row(s) since ${base} (${why}) are not acknowledged by a Census-Ack trailer in ${base}..HEAD. Add to a commit message on this branch, one trailer per row (\`*\` spans any text, \`?\` one character):`);
+        console.error(`Census gate: ${gate.unacknowledged.length} added or changed dependency row(s) since ${base} (${why}) are not acknowledged by a Census-Ack trailer in ${base}..HEAD. Add to a commit message on this branch, one trailer per row (\`*\` spans any text and \`?\` one character, but a pattern must name a file or directory before its first wildcard, e.g. \`src/cli/*\` or \`knip.json#*\`; a bare \`*\` or \`src*\` is refused):`);
         for (const id of gate.unacknowledged) console.error(`  Census-Ack: ${id}`);
         console.error("Venue changes and removals are disclosed, not gated; an acknowledged row stays in the diff report.");
         process.exitCode = 1;

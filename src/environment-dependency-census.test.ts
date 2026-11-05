@@ -140,7 +140,8 @@ describe("environment census discovery and typed completeness (#1906)", () => {
       "src/reads.ts#file-read:unresolved:two.txt",
     ]);
     expect(before.rows.find((r) => r.id === "src/reads.ts#env-read:runtime:dynamic")?.reason).toContain("computed at run time");
-    expect(before.rows.some((r) => /registry-import-boundary\/\d|REASON@\d/.test(r.id))).toBe(false);
+    // This fixture has no REASON block and no registry import; the keying of those rows is pinned by the test below.
+    expect(before.rows.filter((r) => r.id.includes("registry-import-boundary") || r.id.includes("#REASON@"))).toEqual([]);
     // Moving code: the same reads lower in the file. The venue moves; no row does.
     writeFileSync(join(p.root, "src/reads.ts"), `// moved\n// down\n// three\n${source}`);
     const moved = compareEnvironmentInventory(p.current(), before);
@@ -150,6 +151,43 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     writeFileSync(join(p.root, "src/reads.ts"), `${source}export const d = process.env.DELTA + readFileSync("briefs/three.md", "utf8");\n`);
     const added = compareEnvironmentInventory(p.current(), before);
     expect(added.gated).toEqual(["src/reads.ts#env-read:runtime:DELTA", "src/reads.ts#file-read:unresolved:briefs/three.md"]);
+  });
+
+  it("REASON and registry-import-boundary rows are keyed by content, so moving their lines re-gates nothing (GitLab #1688, #1725)", () => {
+    const reasonBlock = [
+      "// REASON: moved-line probe, not a real claim",
+      "// PROVENANCE: ASSUMED 2026-11-01 census keying fixture",
+      "// FALSIFIER: true",
+      "// OWNER: census-test",
+      "",
+    ].join("\n");
+    const semantic = (pad: string) => [
+      `${pad}import { readFileSync } from "node:fs";`,
+      "export const MAX_PASS_AGE_MS = 1;",
+      "export function scoreSemanticPass() { return readFileSync; }",
+      'export const SEMANTIC_CORPUS = [{ slug: "probe", repo: "o/r", ref: "main", recordedCaught: 1, recordedOn: "2026-11-01", source: "docs/probe.md" }];',
+      "",
+    ].join("\n");
+    const files = (pad: string): Record<string, string> => ({
+      "src/recorded-reasons.ts": "export function parseRecordedReasons() { return []; }\nexport function revalidateReasons() { return []; }\n",
+      "src/scan/semantic-corpus.ts": semantic(pad),
+      "src/probe-reason.ts": `${pad}${reasonBlock}export const probe = 1;\n`,
+    });
+    const p = repository(files(""));
+    const before = p.committed();
+    const keyed = (inventory: EnvironmentInventory) => inventory.rows.map((r) => r.id).filter((id) => id.includes("registry-import-boundary") || id.includes("#REASON@")).sort();
+    // Exact shapes: the import is keyed by its dependency, the block by a 12-hex digest of its fields.
+    const ids = keyed(before);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toMatch(/^src\/probe-reason\.ts#REASON@[0-9a-f]{12}:[a-z-]+:[a-z-]+$/);
+    expect(ids[1]).toBe("src/scan/semantic-corpus.ts#registry-import-boundary:runtime:node:fs");
+    // Move both. The padding starts with a code line: an import's `node.pos` includes leading
+    // comments, so comment-only padding would leave the first-statement import at offset 0.
+    const pad = "export const PADDING = 1;\n// padding\n// padding\n";
+    for (const [path, text] of Object.entries(files(pad))) writeFileSync(join(p.root, path), text);
+    const moved = compareEnvironmentInventory(p.current(), before);
+    expect(moved.gated).toEqual([]);
+    expect(keyed(p.current())).toEqual(ids);
   });
 
   it("hidden inline addition is red and immutable ref reads ignore dirty bytes", () => {
