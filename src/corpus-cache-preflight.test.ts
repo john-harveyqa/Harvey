@@ -247,6 +247,15 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       file: "fixture.osv.json.gz", sha256: createHash("sha256").update(bytes).digest("hex"), targetCommit: commit,
       capturedAt: "2026-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z", osvScannerVersion: "fixture-osv-1",
     }])) }));
+    // The registry integrity capture the snapshot-mode run replays (GitLab #1556): the fixture's
+    // lockfiles carry no advisory, so an empty answer set is the complete capture.
+    const registryIntegrity = join(fixtureRoot, "registry-integrity");
+    mkdirSync(registryIntegrity);
+    const integrityBytes = gzipSync(JSON.stringify({ schema: 1, capturedAt: "2026-01-01T00:00:00Z", registry: "https://registry.npmjs.org", integrity: {} }));
+    writeFileSync(join(registryIntegrity, "fixture.registry-integrity.json.gz"), integrityBytes);
+    writeFileSync(join(registryIntegrity, "manifest.json"), JSON.stringify({ schema: 1, targets: Object.fromEntries(["fixture-first", "fixture-later"].map((slug) => [slug, {
+      file: "fixture.registry-integrity.json.gz", sha256: createHash("sha256").update(integrityBytes).digest("hex"), targetCommit: commit, capturedAt: "2026-01-01T00:00:00Z",
+    }])) }));
     // The detect-only consumer does not recognize strictEqual as a supported assertion;
     // its one assertion-free-suite finding is retained by both cache passes.
     writeFileSync(targets, JSON.stringify(["fixture-first", "fixture-later"].map((slug) => ({ slug, repo: "fixture/cache-target", commit, modules: { M4: { counted: 0, total: 0 }, M8: { counted: 1, total: 1 }, "M1-boundary": { counted: 0, total: 0 } }, ...(slug === "fixture-later" ? { scanRoots: { "M5-knip": "nested" } } : {}) }))));
@@ -274,6 +283,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       NODE_COMPILE_CACHE: compileCache,
       HARVEY_PREFLIGHT_TARGETS: targets,
       HARVEY_PREFLIGHT_ADVISORIES: advisories,
+      HARVEY_PREFLIGHT_REGISTRY_INTEGRITY: registryIntegrity,
       HARVEY_CORPUS_EXTERNAL_STATE_MODE: "live",
       HARVEY_CURRENT_MECHANICAL_READINESS: "0",
       HARVEY_SEMGREP_REGISTRY_SNAPSHOT_MODE: "reuse",

@@ -11,6 +11,7 @@ registerHooks({
     if (context.parentURL?.endsWith("/src/cli/corpus-drift.ts")) {
       if (specifier === "../scan/external-corpus.js") return { url: new URL("./targets.mjs", import.meta.url).href, shortCircuit: true };
       if (specifier === "../corpus-advisory-snapshot.js") return { url: new URL("./snapshot.mjs", import.meta.url).href, shortCircuit: true };
+      if (specifier === "../corpus-registry-integrity.js") return { url: new URL("./registry-integrity.mjs", import.meta.url).href, shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },
