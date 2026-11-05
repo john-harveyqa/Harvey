@@ -592,17 +592,21 @@ describe("effectiveness producer inventory (#1910)", () => {
     const inventory = freshInventory();
     expect(await validateEffectivenessInventory(inventory)).toEqual([]);
     // 77: GitLab #1373 added configuration:path-identity-coverage (M1-PATH-00); #1498/#1499 added the runtime interpreter version producer; #1503 added dependency-advisory:manifest-osv-advisories.
-    // 119 local Semgrep rules: GitLab #1517 added harvey-jsx-prop-allowlist-admits-type (xss.yml).
+    // 78: GitLab #1001 (6694dd318, 2026-11-04) added structural-ast:mw-sole-authz (M1 cross-file middleware-sole-authz).
+    // 123 local Semgrep rules: GitLab #1517 added harvey-jsx-prop-allowlist-admits-type (xss.yml) = 119; 123d83fe3 (2026-10-30)
+    // added harvey-secret-in-router-state, harvey-json-state-injection, harvey-unvalidated-resource-origin; 305c0b50a (2026-10-31)
+    // added harvey-vite-config-env-exposure.
     expect(inventory.receipt).toMatchObject({
-      mechanicalDefinitions: 77,
+      mechanicalDefinitions: 78,
       localSemgrepFamilies: 10,
-      localSemgrepRuleIds: 119,
+      localSemgrepRuleIds: 123,
       registrySemgrepPacks: 6,
     });
-    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(77);
+    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(78);
     expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:path-identity-coverage");
+    expect(inventory.receipt.mechanicalProducerIds).toContain("structural-ast:mw-sole-authz");
     expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
-    expect(inventory.receipt.localSemgrepRules).toHaveLength(119);
+    expect(inventory.receipt.localSemgrepRules).toHaveLength(123);
     expect(inventory.receipt.registrySemgrepPackIds).toEqual([
       "p/nextjs",
       "p/owasp-top-ten",
@@ -761,7 +765,6 @@ describe("effectiveness producer inventory (#1910)", () => {
   it("reconciles #1948 producers without manufacturing scored venue coverage", () => {
     const inventory = freshInventory();
     const unscored = [
-      "mechanical:structural-ast:m1-exception-flow",
       "mechanical:structural-ast:m5-exception-flow",
       "mechanical:structural-ast:m5-hardcoded-deployment",
       "mechanical:structural-ast:m5-polyglot-quality",
@@ -775,6 +778,14 @@ describe("effectiveness producer inventory (#1910)", () => {
         exemptionId: expect.stringMatching(/^exemption:unscored:/),
       });
     }
+
+    // d9ba3e2eb (2026-10-29) scores the M1EXC-* rows live in validate-calibration, so the M1 exception-flow
+    // producer is the one #1948 producer with a real venue; it carries no unscored exemption.
+    expect(producer(inventory, "mechanical:structural-ast:m1-exception-flow")).toMatchObject({
+      populationClass: "true-finding-producer",
+      venueIds: ["validate-calibration"],
+    });
+    expect(producer(inventory, "mechanical:structural-ast:m1-exception-flow").exemptionId).toBeUndefined();
 
     const m5Polyglot = producer(inventory, "mechanical:structural-ast:m5-polyglot-quality");
     expect(new Set(m5Polyglot.findingFamilies.map((row) => row.kind))).toEqual(

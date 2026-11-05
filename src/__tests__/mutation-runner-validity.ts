@@ -14,6 +14,15 @@ import { assertCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, 
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const FIXTURE = join(ROOT, "src", "__fixtures__", "mutation-runner-validity");
+// The receipt must record the toolchain the workspace actually ran, so the expectation is the installed
+// version (the fixture symlinks ROOT's node_modules), not a literal that every renovate bump falsifies (#1723).
+function installedVersion(pkg: string): string {
+  const { version } = JSON.parse(readFileSync(join(ROOT, "node_modules", pkg, "package.json"), "utf8")) as { version: string };
+  if (!/^\d+\.\d+\.\d+/.test(version)) throw new Error(`${pkg} has no installed semver version: ${version}`);
+  return version;
+}
+const INSTALLED_STRYKER = installedVersion("@stryker-mutator/core");
+const INSTALLED_VITEST = installedVersion("vitest");
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -62,13 +71,13 @@ describe("installed Vitest/Stryker completed-test validity (#2089)", () => {
     };
     const report = artifact.rawReport;
     expect(report, `CLI stderr:\n${cli.stderr}\nartifact:\n${JSON.stringify(artifact, null, 2)}`).toBeTruthy();
-    expect(report.framework).toMatchObject({ name: "StrykerJS", version: "9.6.1" });
+    expect(report.framework).toMatchObject({ name: "StrykerJS", version: INSTALLED_STRYKER });
     expect(report.config).toMatchObject({ testRunner: "vitest", coverageAnalysis: "perTest", vitest: { related: false, configFile: "vitest.config.ts" } });
     assertCommandExecutionReceipt(artifact.executionReceipt);
     verifyCommandExecutionReceiptArtifacts(artifact.executionReceipt);
     expect(artifact.executionReceipt).toMatchObject({
       outcome: { state: "exited", exitCode: 0 },
-      toolchain: expect.arrayContaining([{ name: "StrykerJS", version: "9.6.1" }, { name: "vitest", version: "3.2.6" }]),
+      toolchain: expect.arrayContaining([{ name: "StrykerJS", version: INSTALLED_STRYKER }, { name: "vitest", version: INSTALLED_VITEST }]),
       measurements: { completedTests: 2, testsDiscovered: 2, suiteLoadErrors: 1 },
       artifacts: [{ role: "report" }],
     });
@@ -95,7 +104,7 @@ describe("installed Vitest/Stryker completed-test validity (#2089)", () => {
     verifyCommandExecutionReceiptArtifacts(nativeReceipt);
     expect(nativeReceipt).toMatchObject({
       outcome: { state: "exited", exitCode: 1 },
-      toolchain: [{ name: "vitest", version: "3.2.6" }],
+      toolchain: [{ name: "vitest", version: INSTALLED_VITEST }],
       measurements: { completedTests: 0, testsDiscovered: 2, suiteLoadErrors: 1 },
       artifacts: [{ role: "report" }],
     });

@@ -1230,6 +1230,8 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
   });
 
   const invalidM1Reports: Array<[string, () => string]> = [
+    ["empty capture", () => ""],
+    ["truncated JSON capture", () => quickScanOutput().slice(0, 40)],
     ["legacy text", () => "4,778 lines of application code across 400 file(s)"],
     ["legacy JSON grade", () => JSON.stringify({ size: { files: 400 }, grade: "A", score: 100 })],
     ...([
