@@ -17,16 +17,18 @@ const PID_MAX_LIMIT = 4_194_304;
 // budget under-counts a group whose work runs in short-lived children (the wall ceiling in
 // guard-mutation-process.ts still ends it), and a stall is misread only when a whole stall window's
 // progress happened in members that started and exited between reads while the leader used no CPU.
-// The kernel does keep the figure: proc_pid_rusage(RUSAGE_INFO_V2).ri_child_user_time read 1.03 s for
-// the same reaped child through python3 ctypes (MEASURED 2026-11-05); Node has no binding for it, and
-// choosing a transport (native addon, helper process) was not attempted this round: GitLab #1744.
-// The control in process-group-cpu.test.ts ("credits CPU of a child that started and exited between
-// two reads") pins this on macOS and the #1537 accounting on Linux.
+// The kernel does keep the figure: proc_pid_rusage(RUSAGE_INFO_V2).ri_child_user_time read 1.03 s, via
+// python3 ctypes, for a parent that had reaped a 1 s CPU child (MEASURED 2026-11-05); Node has no
+// binding for it, and choosing a transport (native addon, helper process) was not attempted this
+// round: GitLab #1744. The control in process-group-cpu.test.ts ("credits CPU of a child that started
+// and exited between two reads") pins this on macOS and the #1537 accounting on Linux. The falsifier
+// runs this meter across a leader that reaps a 600 ms child between two reads and exits 0 once the
+// meter credits it.
 //
-// REASON: macOS `ps` reports only a live member's own CPU, including under `-S` ("sum exited children"), so a group member's CPU after its last sample is never read
+// REASON: on macOS the meter credits none of a group member's CPU after its last sample, because `ps` (including under -S, "sum exited children") reports only a live member's own CPU
 // KIND: empirical
 // PROVENANCE: MEASURED 2026-11-05
-// FALSIFIER: [ "$(uname)" = Darwin ] || exit 127; node -e 'const c=require("node:child_process"); const leader=`require("node:child_process").spawnSync(process.execPath,["-e","const t=process.cpuUsage();while(process.cpuUsage(t).user<6e5);"]);console.log(1);setInterval(()=>{},1e3)`; const p=c.spawn(process.execPath,["-e",leader],{stdio:["ignore","pipe","ignore"]}); const end=(code)=>{p.kill("SIGKILL");process.exit(code)}; setTimeout(()=>end(127),60e3).unref(); p.stdout.once("data",()=>{try{const t=(a)=>c.execFileSync("ps",[...a,"-o","time=","-p",String(p.pid)],{encoding:"utf8"}).trim().split(":").reduce((s,x)=>s*60+Number(x),0); const reaped=t(["-S"])-t([]); end(Number.isFinite(reaped)?(reaped>=0.4?0:1):127)}catch{end(127)}})'
+// FALSIFIER: test -f src/process-group-cpu.ts && test -d node_modules/tsx || exit 127; [ "$(uname)" = Darwin ] || exit 127; node --import tsx --input-type=module -e 'try { const {GroupCpuMeter}=await import("./src/process-group-cpu.ts"); const {spawn}=await import("node:child_process"); const leader=`console.log("ready");process.stdin.once("data",()=>{require("node:child_process").spawnSync(process.execPath,["-e","const t=process.cpuUsage();while(process.cpuUsage(t).user<6e5);"]);console.log("done")})`; const p=spawn(process.execPath,["-e",leader],{detached:true,stdio:["pipe","pipe","ignore"]}); const end=(code)=>{try{process.kill(-p.pid,"SIGKILL")}catch{} process.exit(code)}; setTimeout(()=>end(127),60e3).unref(); let out=""; p.stdout.on("data",(d)=>{out+=d}); const until=async(s)=>{while(!out.includes(s)) await new Promise((r)=>setTimeout(r,20))}; await until("ready"); const meter=new GroupCpuMeter(p.pid); await meter.advance(); p.stdin.write("go\n"); await until("done"); end((await meter.advance())>=400?0:1) } catch { process.exit(127) }'
 // TOUCHES: src/process-group-cpu.ts, src/guard-mutation-process.ts
 type MemberCpu = number | { cpuMs: number; ppid: number; reapedMs: number };
 
