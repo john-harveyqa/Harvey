@@ -131,6 +131,9 @@ describe("the live rule set", () => {
       "harvey-jwt-decode-render",
       "harvey-jwt-verify-noalg",
       "harvey-ldap-injection",
+      // GitLab #1588: `safeRedirect`, named as the check it deliberately does NOT treat as a guard
+      // (an interior tab passes it and still resolves off-site), so the token is a disclosure.
+      "harvey-open-redirect",
       "harvey-path-traversal",
       // GitLab #1515: `session` and `code`, named as the vocabulary words it deliberately does NOT
       // read, the same disclosure (and the same two tokens) as harvey-secret-in-url-param below.

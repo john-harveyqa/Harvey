@@ -60,10 +60,12 @@ x-request-source: &request_source
     - pattern: $U.searchParams
     # #1221: the App Router request body — the shape 17 of 21 rules were blind to.
     - pattern: await $REQ.json()
-    # GitLab #1093: the multipart/urlencoded half of the request body, the Remix / React Router
-    # `action`, Next route-handler and Server Action form POST. The receiver is BOUND, never free: a
-    # `.get()`/`.getAll()` is a source only on a name assigned from `await <request>.formData()` in
-    # the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
+    # GitLab #1093: the multipart/urlencoded half of the request body, as the Remix / React Router
+    # `action` and a Next route handler read it, off `request.formData()`. A Next Server Action never
+    # calls that: it receives the form as a FormData PARAMETER, which is GitLab #1594's arm below,
+    # not this one (an earlier version of this comment claimed this arm covered it). The receiver is
+    # BOUND, never free: a `.get()`/`.getAll()` is a source only on a name assigned from
+    # `await <request>.formData()` in the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
     # multipart call is the benign twin a name test would admit, so it stays silent
     # (N-FORMDATA-OUTBOUND), as does a same-named `formData` that no request produced.
     - patterns:
@@ -90,6 +92,105 @@ x-request-source: &request_source
         - metavariable-regex:
             metavariable: $REQ
             regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    # GitLab #1589: the WHOLE request FormData handed to something that turns it into a plain object:
+    # `Object.fromEntries(formData)` (then `schema.parse(...)` over it, which taint follows through
+    # the call) and a validator called on it, carbon's dominant remix-validated-form idiom
+    # `await validator(schema).validate(formData)` then `validation.data.<field>`. Bound to
+    # `await <request>.formData()` exactly as the `.get()` arm is, so a server-built FormData
+    # (N-FORMDATA-WHOLE-OUTBOUND) and a FormData parameter of an arbitrary helper stay silent. The
+    # validator method names are the remix-validated-form / zod / zod-form-data spellings; the
+    # validator's schema is NOT read, so a value it has narrowed is still reported (review tier).
+    # Corpus, MEASURED 2026-11-05 (15 reachable pinned targets, 3 repeats per arm, set-identical):
+    # +65 rows, all on carbon, 0 removed, every one read against source. 11 are real (form-field
+    # redirect targets, 5 of them through carbon's own safeRedirect, which GitLab #1588 measured
+    # bypassable); 48 are open redirects to cross-file same-origin `path.to.*` builders (GitLab
+    # #1746); 6 are DB-derived values (3 storage paths over stored document names, 3 logged DB
+    # errors). All review tier.
+    - patterns:
+        - pattern-either:
+            - pattern: Object.fromEntries($FD)
+            - pattern: Object.fromEntries($FD.entries())
+            - patterns:
+                - pattern: $FDVALIDATOR.$FDCHECK($FD)
+                - metavariable-regex:
+                    metavariable: $FDCHECK
+                    regex: ^(?:validate|parse|safeParse|parseAsync|safeParseAsync)$
+        - pattern-either:
+            - pattern-inside: |
+                $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                const $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                let $FD = await $REQ.formData();
+                ...
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    - patterns:
+        - pattern-either:
+            - pattern: Object.fromEntries(await $REQ.formData())
+            - pattern: Object.fromEntries((await $REQ.formData()).entries())
+            - patterns:
+                - pattern: $FDVALIDATOR.$FDCHECK(await $REQ.formData())
+                - metavariable-regex:
+                    metavariable: $FDCHECK
+                    regex: ^(?:validate|parse|safeParse|parseAsync|safeParseAsync)$
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    # GitLab #1594: the Next.js SERVER ACTION form POST. An action never sees a request object: it
+    # receives the submitted form as a `FormData` PARAMETER (`(formData: FormData)`, or
+    # `(prevState, formData: FormData)` under useActionState), and every Server Action is a public
+    # POST endpoint. The parameter is a source only inside a `"use server"` directive, the module's
+    # (P-SERVER-ACTION-FILE-DIRECTIVE) or the function's own (P-SERVER-ACTION-FN-DIRECTIVE); a helper
+    # that merely takes a FormData stays silent (N-FORMDATA-HELPER-PARAM). ONE region serves both
+    # directive positions: MEASURED 2026-11-05 (semgrep 1.173.0), `"use server"; ...` opens at a
+    # function-body directive and spans the rest of that body, and dedicated function-level clauses
+    # changed no result on any probe, so they are not carried. The arrow `=> { ... }` twins ARE
+    # needed (the #1544 finding again): without them every block-bodied action arrow went silent,
+    # measured the same day on P3/P6/P8-shaped probes. Typed parameters bind by their
+    # `FormData` annotation under any name; an untyped parameter binds only under the name
+    # `formData`. KNOWN OVER-MATCH, MEASURED the same day: the statement pattern also matches the
+    # exact literal deep inside another statement (`const label = "use server";` opens the region
+    # after it). Population on the 15 reachable pinned corpus clones: 67 exact `"use server"`
+    # literals, every one on a directive line, so the over-match costs 0 rows today. Corpus effect,
+    # MEASURED the same day (3 repeats per arm, set-identical): 0 rows moved. The arm engages, on 13
+    # new source sites in the corpus's two Server Action files that read a FormData parameter
+    # (saas-lite, subscription-payments), and none of them reaches a sink.
+    - patterns:
+        - pattern-either:
+            - pattern: $SAFD.get(...)
+            - pattern: $SAFD.getAll(...)
+            - pattern: Object.fromEntries($SAFD)
+            - pattern: Object.fromEntries($SAFD.entries())
+            - patterns:
+                - pattern: $SAVALIDATOR.$SACHECK($SAFD)
+                - metavariable-regex:
+                    metavariable: $SACHECK
+                    regex: ^(?:validate|parse|safeParse|parseAsync|safeParseAsync)$
+        - pattern-inside: |
+            "use server";
+            ...
+        - pattern-either:
+            - pattern-inside: |
+                function $SAFN(..., $SAFD: FormData, ...) { ... }
+            - pattern-inside: |
+                (..., $SAFD: FormData, ...) => ...
+            - pattern-inside: |
+                (..., $SAFD: FormData, ...) => { ... }
+            - patterns:
+                - pattern-either:
+                    - pattern-inside: |
+                        function $SAFNJS(..., $SAFD, ...) { ... }
+                    - pattern-inside: |
+                        (..., $SAFD, ...) => ...
+                    - pattern-inside: |
+                        (..., $SAFD, ...) => { ... }
+                - metavariable-regex:
+                    metavariable: $SAFD
+                    regex: ^formData$
     # #984: App Router next/headers request sources.
     - pattern: cookies()
     - pattern: headers()
@@ -228,6 +329,14 @@ x-dom-source: &dom_source
   pattern-either:
     - pattern: location.hash
     - pattern: location.search
+    # Found while working GitLab #1595: semgrep's `location.hash` does NOT match
+    # `window.location.hash` or `document.location.hash`. MEASURED 2026-11-05 (semgrep 1.173.0):
+    # of five innerHTML/document.write probes, only the bare `location.hash` one fired. The
+    # qualified spellings are listed explicitly (P-DOM-WINDOW-LOCATION-HASH).
+    - pattern: window.location.hash
+    - pattern: window.location.search
+    - pattern: document.location.hash
+    - pattern: document.location.search
     - pattern: router.query.$K
     - pattern: $RT.query.$K
     - pattern: $SP.get(...)
@@ -1033,8 +1142,174 @@ rules:
       allow-list applied in another module, in middleware or in a CSP frame-src/form-action directive
       is not read, so a correctly restricted value can still appear here; a URL arriving as a
       component prop from a caller is not treated as untrusted, so that case is not assessed.
+      The page address is recognised as: location.search / location.hash (also through window. or
+      document., a local copy of the location object, or `search`/`hash` destructured from it), a
+      parameter typed `Location`, useSearchParams(), a pages-router `query` on a useRouter() result,
+      destructured from useRouter(), or on a router-named variable, and new URL(...) over the page's
+      href (also through a local copy or a destructured `href`). Two spellings are not followed: a
+      `query` destructured from a router variable in a second step, and a Location received inside a
+      destructured props object (GitLab #1755).
+    # GitLab #1595: NOT *dom_source. That block's bare `$SP.get(...)` read ANY `.get()` as the page
+    # address, so a `new Map(...).get(name)` or a `settings.get("dashboardUrl")` reaching iframe src
+    # fired with a message saying the URL came from the query string. MEASURED 2026-11-05 (semgrep
+    # 1.173.0): both fired, as did `.searchParams.get()` on a URL the module built from a constant
+    # (N-OWASP-REACT-RESOURCE-URL-MAP-GET, N-OWASP-REACT-RESOURCE-URL-SETTINGS-GET). Every source
+    # below is the page address or derived from it: a `URLSearchParams` built over
+    # location.search/hash is tainted through its constructor argument, so the `.get()` needs no arm
+    # of its own; `new URL(...)` is a source only over the page's own location. Metavariables carry a
+    # RO prefix so none unify with the sanitizer's. *dom_source keeps its bare `.get()`: its other
+    # consumers have browser-only sinks and their own measured trade-off (x-dom-source above).
     pattern-sources:
-      - *dom_source
+      - pattern-either:
+          # `location.search` does not match `window.location.search` (MEASURED the same day; the
+          # existing positive was reaching this rule only through the bare `.get()`), so the
+          # location object is bound by its spelling.
+          - patterns:
+              - pattern-either:
+                  - pattern: $ROLOCOBJ.search
+                  - pattern: $ROLOCOBJ.hash
+              - metavariable-regex:
+                  metavariable: $ROLOCOBJ
+                  regex: ^(?:window\.)?(?:document\.)?location$
+          - pattern: useSearchParams()
+          - patterns:
+              - pattern: $RORT.query.$RORK
+              - metavariable-regex:
+                  metavariable: $RORT
+                  regex: ^_?(router|nextRouter|appRouter|Router)$
+          - patterns:
+              - pattern-either:
+                  - pattern: new URL($ROLOC, ...).searchParams
+                  - patterns:
+                      - pattern: $ROURL.searchParams
+                      - pattern-either:
+                          - pattern-inside: |
+                              const $ROURL = new URL($ROLOC, ...);
+                              ...
+                          - pattern-inside: |
+                              let $ROURL = new URL($ROLOC, ...);
+                              ...
+                          - pattern-inside: |
+                              $ROURL = new URL($ROLOC, ...);
+                              ...
+              - metavariable-regex:
+                  metavariable: $ROLOC
+                  regex: ^(?:(?:window\.)?(?:document\.)?location(?:\.href)?|document\.URL|document\.documentURI)$
+          # The same receivers through a local binding, bound by WHAT WAS ASSIGNED, never by the
+          # local's name, so a Map or settings object is not read as the page address whatever it is
+          # called. Found by the #1595 acceptance verifier: main's bare `.get()` caught these by accident and the first
+          # cut of this list dropped them. One planted positive per arm, each silent with only its
+          # own arm deleted (P-OWASP-REACT-RESOURCE-URL-LOCATION-ALIAS, -HREF-ALIAS,
+          # -DESTRUCTURED-SEARCH, -DESTRUCTURED-HREF, -LOCATION-PARAM, -ROUTER-ALIAS,
+          # -ROUTER-QUERY-DESTRUCTURED); same-named locals from elsewhere stay silent
+          # (N-OWASP-REACT-RESOURCE-URL-ALIAS-NOT-LOCATION). Destructured names are regex-filtered
+          # by their own binding metavariable, not unified with the use: a metavariable unified with
+          # the use stops at the first field of a multi-key object pattern (the #1544 finding).
+          - patterns:
+              - pattern-either:
+                  - pattern: $ROLA.search
+                  - pattern: $ROLA.hash
+              - pattern-either:
+                  - pattern-inside: |
+                      const $ROLA = $ROLASRC;
+                      ...
+                  - pattern-inside: |
+                      let $ROLA = $ROLASRC;
+                      ...
+                  - pattern-inside: |
+                      $ROLA = $ROLASRC;
+                      ...
+              - metavariable-regex:
+                  metavariable: $ROLASRC
+                  regex: ^(?:window\.)?(?:document\.)?location$
+          - patterns:
+              - pattern-either:
+                  - pattern: new URL($ROH, ...).searchParams
+                  - patterns:
+                      - pattern: $ROHURL.searchParams
+                      - pattern-either:
+                          - pattern-inside: |
+                              const $ROHURL = new URL($ROH, ...);
+                              ...
+                          - pattern-inside: |
+                              let $ROHURL = new URL($ROH, ...);
+                              ...
+              - pattern-either:
+                  - pattern-inside: |
+                      const $ROH = $ROHSRC;
+                      ...
+                  - pattern-inside: |
+                      let $ROH = $ROHSRC;
+                      ...
+                  - pattern-inside: |
+                      $ROH = $ROHSRC;
+                      ...
+              - metavariable-regex:
+                  metavariable: $ROHSRC
+                  regex: ^(?:(?:window\.)?(?:document\.)?location(?:\.href)?|document\.URL|document\.documentURI)$
+          - patterns:
+              - pattern: new URL($ROHD, ...).searchParams
+              - metavariable-regex:
+                  metavariable: $ROHD
+                  regex: ^href$
+              - pattern-inside: |
+                  const { ..., $ROHDB, ... } = $ROHDSRC;
+                  ...
+              - metavariable-regex:
+                  metavariable: $ROHDB
+                  regex: ^href$
+              - metavariable-regex:
+                  metavariable: $ROHDSRC
+                  regex: ^(?:window\.)?(?:document\.)?location$
+          # A parameter TYPED `Location` is the page address handed in by a caller.
+          - patterns:
+              - pattern-either:
+                  - pattern: $ROLP.search
+                  - pattern: $ROLP.hash
+              - pattern-either:
+                  - pattern-inside: |
+                      function $ROLPFN(..., $ROLP: Location, ...) { ... }
+                  - pattern-inside: |
+                      (..., $ROLP: Location, ...) => ...
+                  - pattern-inside: |
+                      (..., $ROLP: Location, ...) => { ... }
+          - patterns:
+              - pattern: $RODS
+              - metavariable-regex:
+                  metavariable: $RODS
+                  regex: ^(?:search|hash)$
+              - pattern-inside: |
+                  const { ..., $RODSB, ... } = $RODSSRC;
+                  ...
+              - metavariable-regex:
+                  metavariable: $RODSB
+                  regex: ^(?:search|hash)$
+              - metavariable-regex:
+                  metavariable: $RODSSRC
+                  regex: ^(?:window\.)?(?:document\.)?location$
+          - patterns:
+              - pattern: $RORA.query.$RORAK
+              - pattern-either:
+                  - pattern-inside: |
+                      const $RORA = useRouter();
+                      ...
+                  - pattern-inside: |
+                      let $RORA = useRouter();
+                      ...
+                  - pattern-inside: |
+                      $RORA = useRouter();
+                      ...
+          - patterns:
+              - pattern: $RORQ.$RORQK
+              - metavariable-regex:
+                  metavariable: $RORQ
+                  regex: ^query$
+              - pattern-inside: |
+                  const { ..., $RORQB, ... } = useRouter();
+                  ...
+              - metavariable-regex:
+                  metavariable: $RORQB
+                  regex: ^query$
     pattern-sanitizers:
       - patterns:
           - pattern-either:

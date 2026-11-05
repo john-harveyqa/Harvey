@@ -59,6 +59,7 @@ const NARROW_BY_DESIGN: Record<string, string> = {
   "harvey-mass-assignment": "body-only by design: the bug is spreading the whole body, so a header or query source is not this weakness",
   "harvey-idor-param": "an IDOR source is an IDENTIFIER (query/route param/searchParams), so cookies and headers are out of class — #1221's two missing shapes were added to its own list instead",
   "harvey-prototype-pollution": "a recursive merge pollutes via KEYS, so an attacker-controlled STRING is inert — route params and searchParams.get are out of class, and URLSearchParams/cookies()/headers() keep their entries in internal slots a deep merge never walks (#1224)",
+  "harvey-unvalidated-resource-origin": "page-address sources only (location search/hash, useSearchParams, a router's query, new URL(<location>).searchParams): its finding text tells the client the URL came from the page's own address, which a bare `.get()` (*dom_source) made false for Map and settings reads (GitLab #1595)",
   "harvey-lib-path-traversal": "library entry points (exported function parameters), not request accessors",
   "harvey-lib-command-injection": "library entry points",
   "harvey-lib-code-injection": "library entry points",
@@ -324,6 +325,13 @@ describe("canonical request-taint source block (#1221)", () => {
       "formdata-alias.ts": "export async function action({ request }) {\n  const body = await request.formData();\n  return fetch(`/x/${body.getAll(\"a\")}`);\n}\n",
       "formdata-assigned.ts": "export async function POST(req) {\n  let fields;\n  fields = await req.formData();\n  return fetch(`/x/${fields.get(\"a\")}`);\n}\n",
       "formdata-chained.ts": "export async function POST(request) {\n  const v = (await request.formData()).get(\"a\");\n  return fetch(`/x/${v}`);\n}\n",
+      // GitLab #1589: the WHOLE request FormData, flattened or validated, bound the same way.
+      "formdata-whole-fromentries.ts": "export async function POST(request) {\n  const formData = await request.formData();\n  const f = Object.fromEntries(formData);\n  return fetch(`/x/${f.a}`);\n}\n",
+      "formdata-whole-validator.ts": "export async function action({ request }) {\n  const v = await validator(s).validate(await request.formData());\n  return fetch(`/x/${v.data.a}`);\n}\n",
+      // GitLab #1594: a Server Action's FormData PARAMETER, under a module directive and under a
+      // function-body directive (block-bodied arrow, the spelling `=> ...` alone does not reach).
+      "server-action-module.ts": "\"use server\";\nexport async function save(prev: unknown, data: FormData) {\n  const v = data.get(\"a\");\n  return fetch(`/x/${v}`);\n}\n",
+      "server-action-inline.tsx": "export default function Page() {\n  const act = async (formData: FormData) => {\n    \"use server\";\n    const v = formData.get(\"a\");\n    await fetch(`/x/${v}`);\n  };\n  return <form action={act} />;\n}\n",
     };
 
     // The shapes the binding requirement exists to SPARE. Each was measured firing before #1544.
@@ -340,6 +348,11 @@ describe("canonical request-taint source block (#1221)", () => {
       "benign-formdata-outbound.ts": "export async function up(file) {\n  const formData = new FormData();\n  formData.append(\"f\", file);\n  await fetch(\"https://api.example.com/u\", { method: \"POST\", body: formData });\n  return fetch(`/x/${formData.get(\"f\")}`);\n}\n",
       "benign-formdata-param.ts": "export function h(formData) {\n  return fetch(`/x/${formData.get(\"a\")}`);\n}\n",
       "benign-formdata-not-request.ts": "export async function POST(request) {\n  const formData = await loadSavedForm(\"x\");\n  return fetch(`/x/${formData.get(\"a\")}`);\n}\n",
+      // GitLab #1589: the whole-object arms keep the same provenance requirement.
+      "benign-formdata-whole-outbound.ts": "export async function up(file) {\n  const formData = new FormData();\n  formData.append(\"f\", file);\n  const v = await validator(s).validate(formData);\n  return fetch(`/x/${Object.fromEntries(formData).f}${v.data.f}`);\n}\n",
+      "benign-formdata-whole-param.ts": "export function h(formData) {\n  return fetch(`/x/${Object.fromEntries(formData).a}`);\n}\n",
+      // GitLab #1594: a TYPED FormData parameter with no "use server" directive is a helper, not an action.
+      "benign-formdata-typed-helper.ts": "export async function h(formData: FormData) {\n  const v = formData.get(\"a\");\n  return fetch(`/x/${v}`);\n}\n",
     };
 
     let matched: Set<string>;
