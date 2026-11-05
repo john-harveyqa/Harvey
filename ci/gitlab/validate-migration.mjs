@@ -147,14 +147,18 @@ function validate(config, map, sourceWorkflows) {
   }
 
   checkNo127ThroughPnpm(config);
+  // GitLab #1740: scheduled and API pipelines opt out of redundant-pipeline auto-cancel. The api
+  // rule precedes the default-branch rule because an API pipeline on main also sets CI_COMMIT_BRANCH.
   const expectedWorkflowRules = [
-    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"' },
-    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"' },
-    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"' },
-    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"' },
-    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"' },
-    { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
-    { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' }, { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' }, { when: "never" },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"', auto_cancel: { on_new_commit: "none" } },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"', auto_cancel: { on_new_commit: "none" } },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"', auto_cancel: { on_new_commit: "none" } },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"', auto_cancel: { on_new_commit: "none" } },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"', auto_cancel: { on_new_commit: "none" } },
+    { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" },
+    { if: '$CI_PIPELINE_SOURCE == "api"', auto_cancel: { on_new_commit: "none" } },
+    { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
+    { if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' }, { if: '$CI_PIPELINE_SOURCE == "web"' }, { when: "never" },
   ];
   if (!same(config.workflow?.rules, expectedWorkflowRules)) fail("workflow rules must exactly preserve the ordered migration event boundary");
   return validateEffectivePipeline(config, exactScripts);
@@ -379,6 +383,9 @@ expectRejected("heavy job stops executing tests", config, map, sourceWorkflows, 
 expectRejected("source-match consumer removed", config, map, sourceWorkflows, (c) => { c["heavy:calibration-and-recall"].script.pop(); });
 expectRejected("deploy bypasses acceptance", config, map, sourceWorkflows, (c) => { c["deploy:production"].needs = []; });
 expectRejected("any schedule admitted", config, map, sourceWorkflows, (c) => { c.workflow.rules[0].if = '$CI_PIPELINE_SOURCE == "schedule"'; });
+// GitLab #1740: a scheduled or API pipeline waiting for the runner must survive the next push to main.
+expectRejected("schedule auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[3].auto_cancel; });
+expectRejected("api auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[6].auto_cancel; });
 expectRejected("scheduled pipeline runs the required gates", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.shift(); });
 expectRejected("scheduled Renovate leaves the protected default branch", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'; });
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
@@ -426,7 +433,7 @@ for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure
 }
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 52 configuration and 22 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); 54 configuration and 22 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
 // GitLab #1105: say which automatic jobs a pipeline may lack and why, so their absence is read as a
 // path filter and not as a suite that ran. Every other automatic job runs on every merge-request
 // and default-branch pipeline whatever the diff touches; light:verify has no skip path.

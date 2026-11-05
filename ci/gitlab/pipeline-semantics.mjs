@@ -221,7 +221,11 @@ function compileRules(rules, job, name) {
   if (!Array.isArray(rules) || !rules.length) fail(`${name} must have effective rules`);
   blocking(job.allow_failure, name); when(job.when, name);
   const compiled = rules.map((rule) => {
-    keys(rule, new Set(["if", "changes", "when", "allow_failure"]), `${name}.rule`);
+    keys(rule, new Set(["if", "changes", "when", "allow_failure", ...(name === "workflow" ? ["auto_cancel"] : [])]), `${name}.rule`);
+    if (rule.auto_cancel !== undefined) {
+      keys(rule.auto_cancel, new Set(["on_new_commit"]), `${name}.rule.auto_cancel`);
+      if (rule.auto_cancel.on_new_commit !== "none") fail(`${name}.rule.auto_cancel.on_new_commit must be none`);
+    }
     blocking(rule.allow_failure, `${name}.rule`); when(rule.when, `${name}.rule`);
     if (rule.changes !== undefined) {
       if (!Object.hasOwn(changeDomains, name) || !Array.isArray(rule.changes)) fail(`${name} has unreviewed change paths`);
@@ -234,7 +238,7 @@ function compileRules(rules, job, name) {
       if (!rule.condition(vars)) continue;
       if (rule.changes && ["push", "merge_request_event"].includes(vars.CI_PIPELINE_SOURCE) && !changedIn(changeDomains[name], path)) continue;
       const defaultFailure = rule.when === "manual" ? false : job.when === "manual";
-      return { when: rule.when ?? job.when ?? "on_success", allowFailure: rule.allow_failure ?? job.allow_failure ?? defaultFailure };
+      return { autoCancel: rule.auto_cancel?.on_new_commit, when: rule.when ?? job.when ?? "on_success", allowFailure: rule.allow_failure ?? job.allow_failure ?? defaultFailure };
     }
     return { when: "never", allowFailure: false };
   };
@@ -281,6 +285,8 @@ export function validateEffectivePipeline(config, scripts) {
       const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
+      // GitLab #1740: only scheduled and API pipelines opt out of redundant-pipeline auto-cancel, whatever the branch.
+      if (admitted && actualWorkflow.autoCancel !== (scheduled || source === "api" ? "none" : undefined)) fail(`workflow auto-cancel mismatch: ${label}`);
       scenarios++;
       if (!admitted) continue;
       const automaticEvent = source === "merge_request_event" || (defaultRef && !scheduled);
