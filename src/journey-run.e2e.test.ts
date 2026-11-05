@@ -157,6 +157,16 @@ describe("journey run — real Playwright directions (#1159)", () => {
     expect(result.artifact.tests[0]).toMatchObject({ health: "present-unrun", reason: { reasonCode: "missing-service" }, evidence: { denominator: 0 } });
   });
 
+  it("unresponsive-service: a web server that starts but never answers is present-unrun missing-service, not a framework crash (#1434 6b)", async () => {
+    const result = await run("unresponsive-service");
+    expect(result.task.execution!.state).toBe("exited");
+    expect(result.task.execution!.exitCode).not.toBe(0);
+    expect(result.task.health).toBe("present-unrun");
+    expect(result.task.healthReason).toMatchObject({ reasonCode: "missing-service", reason: expect.stringContaining("config.webServer") });
+    expect(result.task.execution!.classification.matched).toEqual(["Timed out waiting \\d+ms from config\\.webServer"]);
+    expect(result.artifact.tests[0]).toMatchObject({ health: "present-unrun", reason: { reasonCode: "missing-service" }, evidence: { denominator: 0 } });
+  });
+
   it("unauthorized-target: a production-class base URL is refused before the first request", async () => {
     const result = await run("unauthorized-target");
     expect(result.task.admission).toMatchObject({ decision: "refused", reasonCode: "origin-production-class" });
