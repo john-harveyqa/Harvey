@@ -437,21 +437,46 @@ export function parseFrameworkReport(kind: "playwright-json" | "vitest-json", te
  * redacting the file's bytes left a document that no longer parsed and the whole report was lost as
  * `unreadable`. Text that is not JSON falls back to whole-text redaction; JSON that no redaction
  * touched keeps its exact bytes.
+ *
+ * Object keys and numbers are scalars an approved value reaches too (GitLab #1732: a value used as a
+ * metadata key, or cast with Number()). A number is matched on its source text, so one wider than a
+ * double is seen as written; a redacted number becomes a string, and an untouched one keeps its bytes.
+ * Two keys that redact to the same text both survive, the later one suffixed `#2`, `#3`, ...
  */
 export function redactJsonReport(text: string, redact: (text: string) => string): string {
-  let value: unknown;
-  try { value = JSON.parse(text); } catch { return redact(text); }
   let changed = false;
-  const walk = (node: unknown): unknown => {
-    if (typeof node === "string") {
-      const next = redact(node);
-      if (next !== node) changed = true;
-      return next;
-    }
-    if (Array.isArray(node)) return node.map(walk);
-    if (isObject(node)) return Object.fromEntries(Object.entries(node).map(([key, entry]) => [key, walk(entry)]));
-    return node;
+  const scrub = (value: string): string => {
+    const next = redact(value);
+    if (next !== value) changed = true;
+    return next;
   };
-  const redacted = walk(value);
+  let redacted: unknown;
+  try {
+    redacted = parseWithSource(text, (_key, value, context) => {
+      if (typeof value === "string") return scrub(value);
+      if (typeof value === "number" && context.source !== undefined) {
+        const next = scrub(context.source);
+        return next === context.source ? rawJSON(context.source) : next;
+      }
+      if (!isObject(value)) return value;
+      const rebuilt = Object.create(null) as Record<string, unknown>;
+      for (const [key, entry] of Object.entries(value)) {
+        const base = scrub(key);
+        let name = base;
+        for (let suffix = 2; Object.hasOwn(rebuilt, name); suffix++) name = `${base}#${suffix}`;
+        rebuilt[name] = entry;
+      }
+      return rebuilt;
+    });
+  } catch (error) {
+    if (error instanceof SyntaxError) return redact(text);
+    throw error;
+  }
   return changed ? JSON.stringify(redacted) : text;
 }
+
+// Node >= 24 (package.json engines) implements TC39 JSON.parse source text access: a reviver's third
+// argument carries each primitive's source, and JSON.rawJSON re-emits it verbatim. TypeScript 5.9's
+// lib declares neither.
+const parseWithSource = JSON.parse as (text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown) => unknown;
+const rawJSON = (JSON as unknown as { rawJSON: (text: string) => unknown }).rawJSON;

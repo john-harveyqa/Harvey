@@ -2,4 +2,9 @@ import { defineConfig } from 'playwright/test';
 
 // Harvey-owned fixture (GitLab #1159). workers: 1 keeps repeat-each repetitions sequential so the
 // marker-based flaky fixture is deterministic; it is the fixture's own declaration, not a Harvey flag.
-export default defineConfig({ testDir: './e2e', reporter: 'list', workers: 1 });
+// metadata carries approved values into the JSON report as an object key and as a number, the two
+// shapes a string-only redaction walk missed (GitLab #1732).
+export default defineConfig({
+  testDir: './e2e', reporter: 'list', workers: 1,
+  metadata: { [`tenant-${process.env.HARVEY_FIXTURE_TOKEN}`]: true, pin: Number(process.env.HARVEY_FIXTURE_PIN) },
+});
