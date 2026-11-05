@@ -15,7 +15,7 @@ const baseline = (tolerance?: number): MutationBaseline => ({
   mutationScore: 20, killed: 7, valid: 35, coveredScope: ["lib/a.ts"], note: "synthetic", ...(tolerance === undefined ? {} : { tolerance }),
 });
 const target = (b: MutationBaseline = baseline()) => ({ slug: "synthetic", m8: m8Config, modules: { M8: b, "M1-boundary": { counted: 0, total: 0, note: "" } } }) as unknown as Parameters<typeof m8DriftRow>[0];
-const run = (counts: MutationRunCounts) => vi.fn(async (_config: M8CorpusConfig) => counts);
+const run = (counts: MutationRunCounts) => vi.fn(async () => counts);
 
 describe("m8DriftRow: the M8 verdict corpus-drift --m8 delivers (#1568)", () => {
   it("fails the row and the exit when one more mutant is killed (8/35 against a 7/35 baseline)", async () => {
