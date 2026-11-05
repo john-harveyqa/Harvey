@@ -324,6 +324,9 @@ describe("canonical request-taint source block (#1221)", () => {
       "formdata-alias.ts": "export async function action({ request }) {\n  const body = await request.formData();\n  return fetch(`/x/${body.getAll(\"a\")}`);\n}\n",
       "formdata-assigned.ts": "export async function POST(req) {\n  let fields;\n  fields = await req.formData();\n  return fetch(`/x/${fields.get(\"a\")}`);\n}\n",
       "formdata-chained.ts": "export async function POST(request) {\n  const v = (await request.formData()).get(\"a\");\n  return fetch(`/x/${v}`);\n}\n",
+      // GitLab #1589: the WHOLE request FormData, flattened or validated, bound the same way.
+      "formdata-whole-fromentries.ts": "export async function POST(request) {\n  const formData = await request.formData();\n  const f = Object.fromEntries(formData);\n  return fetch(`/x/${f.a}`);\n}\n",
+      "formdata-whole-validator.ts": "export async function action({ request }) {\n  const v = await validator(s).validate(await request.formData());\n  return fetch(`/x/${v.data.a}`);\n}\n",
     };
 
     // The shapes the binding requirement exists to SPARE. Each was measured firing before #1544.
@@ -340,6 +343,9 @@ describe("canonical request-taint source block (#1221)", () => {
       "benign-formdata-outbound.ts": "export async function up(file) {\n  const formData = new FormData();\n  formData.append(\"f\", file);\n  await fetch(\"https://api.example.com/u\", { method: \"POST\", body: formData });\n  return fetch(`/x/${formData.get(\"f\")}`);\n}\n",
       "benign-formdata-param.ts": "export function h(formData) {\n  return fetch(`/x/${formData.get(\"a\")}`);\n}\n",
       "benign-formdata-not-request.ts": "export async function POST(request) {\n  const formData = await loadSavedForm(\"x\");\n  return fetch(`/x/${formData.get(\"a\")}`);\n}\n",
+      // GitLab #1589: the whole-object arms keep the same provenance requirement.
+      "benign-formdata-whole-outbound.ts": "export async function up(file) {\n  const formData = new FormData();\n  formData.append(\"f\", file);\n  const v = await validator(s).validate(formData);\n  return fetch(`/x/${Object.fromEntries(formData).f}${v.data.f}`);\n}\n",
+      "benign-formdata-whole-param.ts": "export function h(formData) {\n  return fetch(`/x/${Object.fromEntries(formData).a}`);\n}\n",
     };
 
     let matched: Set<string>;

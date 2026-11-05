@@ -71,6 +71,48 @@ x-request-source: &request_source
         - metavariable-regex:
             metavariable: $REQ
             regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    # GitLab #1589: the WHOLE request FormData handed to something that turns it into a plain object:
+    # `Object.fromEntries(formData)` (then `schema.parse(...)` over it, which taint follows through
+    # the call) and a validator called on it, carbon's dominant remix-validated-form idiom
+    # `await validator(schema).validate(formData)` then `validation.data.<field>`. Bound to
+    # `await <request>.formData()` exactly as the `.get()` arm is, so a server-built FormData
+    # (N-FORMDATA-WHOLE-OUTBOUND) and a FormData parameter of an arbitrary helper stay silent. The
+    # validator method names are the remix-validated-form / zod / zod-form-data spellings; the
+    # validator's schema is NOT read, so a value it has narrowed is still reported (review tier).
+    - patterns:
+        - pattern-either:
+            - pattern: Object.fromEntries($FD)
+            - pattern: Object.fromEntries($FD.entries())
+            - patterns:
+                - pattern: $FDVALIDATOR.$FDCHECK($FD)
+                - metavariable-regex:
+                    metavariable: $FDCHECK
+                    regex: ^(?:validate|parse|safeParse|parseAsync|safeParseAsync)$
+        - pattern-either:
+            - pattern-inside: |
+                $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                const $FD = await $REQ.formData();
+                ...
+            - pattern-inside: |
+                let $FD = await $REQ.formData();
+                ...
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    - patterns:
+        - pattern-either:
+            - pattern: Object.fromEntries(await $REQ.formData())
+            - pattern: Object.fromEntries((await $REQ.formData()).entries())
+            - patterns:
+                - pattern: $FDVALIDATOR.$FDCHECK(await $REQ.formData())
+                - metavariable-regex:
+                    metavariable: $FDCHECK
+                    regex: ^(?:validate|parse|safeParse|parseAsync|safeParseAsync)$
+        - metavariable-regex:
+            metavariable: $REQ
+            regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
     # #984: App Router next/headers request sources.
     - pattern: cookies()
     - pattern: headers()
