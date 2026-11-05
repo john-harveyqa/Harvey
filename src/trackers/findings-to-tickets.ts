@@ -290,10 +290,12 @@ export async function fileFindings(tracker: Tracker, findings: Finding[], opts: 
   // Bodies read once per legacy ticket; undefined when the adapter returns none.
   const legacyBodies = new Map<string, string | undefined>();
   const legacyCovers = async (hit: CreatedRef, t: PlannedTicket): Promise<boolean> => {
-    if (!tracker.readBody) return true; // unreadable: rows sharing the legacy location in this run claim it
+    // No readBody means the ticket's class is unknown: file the row (as before the rename) rather than
+    // claim a ticket whose class was never checked.
+    if (!tracker.readBody) return false;
     if (!legacyBodies.has(hit.id)) legacyBodies.set(hit.id, await call(() => tracker.readBody!(hit.id)));
     const body = legacyBodies.get(hit.id);
-    return body === undefined || mentionsClass(body, legacyClass(t.finding));
+    return body !== undefined && mentionsClass(body, legacyClass(t.finding));
   };
   const legacyTickets = new Map<string, { ref: CreatedRef; tickets: PlannedTicket[] }>();
   for (const t of plan.tickets) {

@@ -126,6 +126,12 @@ export class LinearTracker implements Tracker, TicketWriteback {
     await this.#updateIssue(id, { labelIds });
   }
 
+  async readBody(id: string): Promise<string | undefined> {
+    const data = await this.#graphql<{ issue: { description: string | null } }>(
+      `query($id: String!) { issue(id: $id) { description } }`, { id });
+    return data.issue?.description ?? undefined;
+  }
+
   async updateStory(id: string, patch: UpdateStoryPatch): Promise<void> {
     const input: Record<string, unknown> = {};
     if (patch.body !== undefined) input.description = patch.body;

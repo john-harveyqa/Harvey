@@ -157,6 +157,11 @@ export class AzureDevOpsTracker implements Tracker, TicketWriteback {
     await this.#patchWorkItem(id, [{ op: "add", path: "/fields/System.Tags", value: labels.join("; ") }]);
   }
 
+  async readBody(id: string): Promise<string | undefined> {
+    const item = await trackerFetchJson<AdoWorkItem>(this.#fetch, `${this.#workItemApiUrl(id)}?api-version=${this.#apiVersion}`, { method: "GET", headers: { Authorization: this.#auth } });
+    return item.fields?.["System.Description"] ?? undefined;
+  }
+
   async updateStory(id: string, patch: UpdateStoryPatch): Promise<void> {
     const ops: JsonPatchOp[] = [];
     if (patch.body !== undefined) ops.push({ op: "add", path: "/fields/System.Description", value: patch.body });

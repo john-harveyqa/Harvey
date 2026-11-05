@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
 import { verifyResultToFinding } from "../pentest/live-standup.js";
+import { AzureDevOpsTracker } from "./azure-devops.js";
+import { JiraTracker } from "./jira.js";
+import { LinearTracker } from "./linear.js";
 import { TrackerError } from "./http.js";
 import { makePacer } from "./rate-limit.js";
 import type { AttachedRef, CreatedRef, ItemInput, Tracker, UpdateStoryPatch } from "./types.js";
@@ -200,8 +203,9 @@ describe("#824 paid-tier / content gate", () => {
       expect(patch.appendBody).toContain(findingMarker(row, "eng"));
     });
 
-    it("an unreadable body is claimed by every row of the run sharing the legacy location, one append naming each class", async () => {
-      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }); // no readBody
+    it("a body naming both classes is claimed by both rows: one append, each class named", async () => {
+      const both = `${legacyBody("NO-RATE-LIMIT")}\nRemediate the MISSING-AUTH-SWEEP weakness`;
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }, { "LEGACY-1": both });
       const rows = [proven("NO-RATE-LIMIT"), proven("MISSING-AUTH-SWEEP")];
       const res = await fileFindings(tracker, rows, opts);
       expect(res.created).toHaveLength(0);
@@ -211,6 +215,41 @@ describe("#824 paid-tier / content gate", () => {
       expect(text).toContain("Re-audit note: NO-RATE-LIMIT");
       expect(text).toContain("Re-audit note: MISSING-AUTH-SWEEP");
       for (const r of rows) expect(text).toContain(findingMarker(r, "eng"));
+    });
+
+    it("a tracker without readBody never claims a legacy ticket: the row files its own and nothing is appended", async () => {
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }); // takeover case, class never checked
+      const res = await fileFindings(tracker, [proven("MISSING-AUTH-SWEEP")], opts);
+      expect(res.created).toHaveLength(1);
+      expect(res.legacyMatched).toHaveLength(0);
+      expect(calls.filter((c) => c.op === "updateStory")).toHaveLength(0);
+    });
+
+    describe.each(["jira", "azure", "linear"] as const)("through the real %s readBody", (name) => {
+      const withRealRead = (description: string) => {
+        const fetchImpl: typeof fetch = async () => {
+          if (name === "linear") return Response.json({ data: { issue: { description } } });
+          if (name === "jira") return Response.json({ fields: { description: { type: "doc", version: 1, content: description.split("\n").map((line) => ({ type: "paragraph", content: [{ type: "text", text: line }] })) } } });
+          return Response.json({ fields: { "System.Description": description } });
+        };
+        const real = name === "linear" ? new LinearTracker({ apiKey: "fixture-token", teamId: "T", fetchImpl })
+          : name === "jira" ? new JiraTracker({ baseUrl: "https://fixture.test", email: "fixture@example.test", apiToken: "fixture-token", projectKey: "P", fetchImpl })
+            : new AzureDevOpsTracker({ orgUrl: "https://dev.azure.com/fixture", project: "P", pat: "fixture-token", fetchImpl });
+        const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+        tracker.readBody = (id) => real.readBody!(id);
+        return { tracker, calls };
+      };
+
+      it("the unnamed class files its own ticket; the named class is matched", async () => {
+        const first = withRealRead(legacyBody("NO-RATE-LIMIT"));
+        const other = await fileFindings(first.tracker, [proven("MISSING-AUTH-SWEEP")], opts);
+        expect(other.created).toHaveLength(1);
+        expect(first.calls.filter((c) => c.op === "updateStory")).toHaveLength(0);
+        const second = withRealRead(legacyBody("NO-RATE-LIMIT"));
+        const same = await fileFindings(second.tracker, [proven("NO-RATE-LIMIT")], opts);
+        expect(same.created).toHaveLength(0);
+        expect(same.legacyMatched).toHaveLength(1);
+      });
     });
 
     it("a class the legacy ticket's own body does not name files its own ticket and leaves that ticket untouched", async () => {
@@ -229,7 +268,7 @@ describe("#824 paid-tier / content gate", () => {
 
     it("a producer that never carried the shared label (M2-APP-XTENANT-BOLA) is not folded into it", async () => {
       const bola = finding({ id: "M2-APP-XTENANT-BOLA", taxonomy: "M2 \u2014 App-route / cross-tenant (BOLA)", location: url, category: "Dynamic pen-test (M2)" });
-      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }, { "LEGACY-1": legacyBody("XTENANT-BOLA") }); // the body even names the class: only the label history excludes it
       const res = await fileFindings(tracker, [bola], opts);
       expect(res.created).toHaveLength(1);
       expect(calls.filter((c) => c.op === "updateStory")).toHaveLength(0);
@@ -246,7 +285,7 @@ describe("#824 paid-tier / content gate", () => {
     });
 
     it("the CLI summary line names the legacy matches, so an appended note is visible without --out", async () => {
-      const { tracker } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+      const { tracker } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }, { "LEGACY-1": `${legacyBody("NO-RATE-LIMIT")}\nRemediate the MISSING-AUTH-SWEEP weakness` });
       const res = await fileFindings(tracker, [proven("NO-RATE-LIMIT"), proven("MISSING-AUTH-SWEEP")], opts);
       expect(ticketSummaryLine(res, false)).toContain("filed 0, matched-legacy 2 (a re-audit note was appended to 1 existing ticket(s)), skipped 0 already-present");
     });
