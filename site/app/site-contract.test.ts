@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import sitemap from "./sitemap";
 
@@ -120,5 +121,145 @@ describe("site toolchain isolation under pnpm", () => {
       if (!allowedMajors.includes(resolved.split(".")[0])) shadowed.push(`${name}: site resolves ${resolved}, eslint-config-next declares ${range}`);
     }
     expect(shadowed).toEqual([]);
+  });
+});
+
+// GitLab #1070 — the free RLS checker runs in the visitor's browser against their LIVE Supabase
+// project, so the set of HTTP methods it can send is a safety property, not a style choice. It sends
+// no DELETE (and no UPDATE): the reasoning, the measurement and the falsifier are the SAFETY block of
+// src/supabase-write-probe.ts. These two guards keep the shipped page and the code honest about it.
+const CHECKER = join(APP_DIR, "supabase-security-checker/page.tsx");
+const REPO_ROOT = join(SITE_DIR, "..");
+const SAFE_METHODS = new Set(["GET", "HEAD", "POST"]);
+
+type ReadSource = (absolutePath: string) => string | undefined;
+const readFromDisk: ReadSource = (p) => {
+  try {
+    return statSync(p).isFile() ? readFileSync(p, "utf8") : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Every file the checker page reaches through relative imports, including src/ helpers. */
+function importGraph(entry: string, read: ReadSource): Map<string, string> {
+  const files = new Map<string, string>();
+  const queue = [entry];
+  while (queue.length > 0) {
+    const file = queue.shift() as string;
+    if (files.has(file)) continue;
+    const text = read(file);
+    if (text === undefined) throw new Error(`checker import graph: cannot read ${relative(REPO_ROOT, file)}`);
+    files.set(file, text);
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const specifiers: string[] = [];
+    sf.forEachChild(function visit(node): void {
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        specifiers.push(node.moduleSpecifier.text);
+      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
+        specifiers.push(node.arguments[0].text);
+      }
+      node.forEachChild(visit);
+    });
+    for (const spec of specifiers.filter((s) => s.startsWith("."))) {
+      const base = join(dirname(file), spec.replace(/\.js$/, ""));
+      const hit = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((ext) => base + ext).find((c) => read(c) !== undefined);
+      if (!hit) throw new Error(`checker import graph: ${relative(REPO_ROOT, file)} imports ${spec}, which resolves to no file`);
+      queue.push(hit);
+    }
+  }
+  return files;
+}
+
+/**
+ * Names every place a reachable file could send a method other than GET/HEAD/POST. Fails closed:
+ * a request init or method the AST cannot read as a literal is a violation too, because a helper
+ * that computes `method` is exactly how a DELETE would get past a text search.
+ */
+function requestMethodCensus(files: Map<string, string>): string[] {
+  const out: string[] = [];
+  for (const [file, text] of files) {
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const at = (node: ts.Node, what: string) =>
+      out.push(`${relative(REPO_ROOT, file)}:${sf.getLineAndCharacterOfPosition(node.getStart()).line + 1} ${what}`);
+    const literal = (node: ts.Node): string | undefined =>
+      ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined;
+    sf.forEachChild(function visit(node): void {
+      const text = literal(node);
+      if (text !== undefined && text.trim().toUpperCase() === "DELETE") at(node, `the string "${text}"`);
+      const callee = ts.isCallExpression(node) || ts.isNewExpression(node) ? node.expression : undefined;
+      const calleeName = callee && (ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined);
+      if ((ts.isCallExpression(node) && calleeName === "fetch") || (ts.isNewExpression(node) && calleeName === "Request")) {
+        const init = node.arguments?.[1];
+        if (init && (!ts.isObjectLiteralExpression(init) || init.properties.some((p) => ts.isSpreadAssignment(p)))) {
+          at(init, `${calleeName}() with a request init that is not a plain object literal`);
+        }
+      }
+      if (ts.isNewExpression(node) && calleeName === "XMLHttpRequest") at(node, "XMLHttpRequest (its method is not readable here)");
+      if (ts.isCallExpression(node) && calleeName === "delete" && callee && ts.isPropertyAccessExpression(callee) && /\.from\(/.test(callee.expression.getText(sf))) {
+        at(node, "a supabase-js .from(...).delete() call");
+      }
+      if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && node.name.getText(sf).replace(/["']/g, "") === "method") {
+        const value = ts.isPropertyAssignment(node) ? literal(node.initializer) : undefined;
+        if (value === undefined) at(node, "a `method` that is not a string literal");
+        else if (!SAFE_METHODS.has(value.toUpperCase())) at(node, `method "${value}"`);
+      }
+      node.forEachChild(visit);
+    });
+  }
+  return out;
+}
+
+describe("free RLS checker — no DELETE (GitLab #1070)", () => {
+  // The notice as a reader sees it: JSX text collapsed, entities decoded, tags dropped.
+  const page = readFileSync(CHECKER, "utf8");
+  const notice = (page.match(/<b>Still a thin slice, not an audit\.<\/b>([\s\S]*?)<\/div>/)?.[1] ?? "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&apos;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  it("tells the client the real limit, not that a DELETE probe would risk a change", () => {
+    expect(notice).toContain("it deliberately sends no UPDATE or DELETE");
+    expect(notice).toContain("Row-level security silently filters out a row it would refuse to delete");
+    expect(notice).toContain("a refused delete gets the same empty success as one that matched nothing");
+    expect(notice).toContain("triggers that write elsewhere even when a delete matches no row");
+    expect(notice).toContain("UPDATE and DELETE authorization are tested only in a full audit, against an isolated copy of your stack");
+    expect(page).not.toMatch(/can(?:'|&apos;|no)t be probed without risking a change|cannot be made non-destructive/i);
+  });
+
+  it("sends no DELETE from anything the checker page imports", () => {
+    const graph = importGraph(CHECKER, readFromDisk);
+    // The walk must actually reach the shared helper module, or a DELETE added there would be unseen.
+    expect([...graph.keys()].map((f) => relative(REPO_ROOT, f))).toContain("src/supabase-write-probe.ts");
+    expect(requestMethodCensus(graph)).toEqual([]);
+  });
+
+  it("names a DELETE however it is spelled, including one computed in an imported helper", () => {
+    const census = (pageSource: string, helper = "export const ok = 1;\n") => {
+      const virtual = new Map([
+        ["/v/app/page.tsx", `import { ok } from "../lib/helper";\n${pageSource}`],
+        ["/v/lib/helper.ts", helper],
+      ]);
+      return requestMethodCensus(importGraph("/v/app/page.tsx", (p) => virtual.get(p)));
+    };
+    expect(census(`fetch(u, { method: "POST", headers });\n`)).toEqual([]);
+    expect(census(`fetch(u, { method: "DELETE" });\n`)).toEqual([
+      expect.stringContaining('method "DELETE"'),
+      expect.stringContaining('the string "DELETE"'),
+    ]);
+    expect(census(`fetch(u, { method: \`delete\` });\n`)).toHaveLength(2);
+    expect(census(`fetch(u, { method: "PATCH" });\n`)).toEqual([expect.stringContaining('method "PATCH"')]);
+    expect(census(`fetch(u, { ...base, headers });\n`)).toEqual([expect.stringContaining("not a plain object literal")]);
+    const helperPath = census(
+      `import { deleteInit } from "../lib/helper";\nfetch(u, deleteInit());\n`,
+      `export const deleteInit = () => ({ method: ["DEL", "ETE"].join("") });\n`,
+    );
+    expect(helperPath).toEqual([
+      expect.stringMatching(/app\/page\.tsx:3 fetch\(\) with a request init that is not a plain object literal/),
+      expect.stringMatching(/lib\/helper\.ts:1 a `method` that is not a string literal/),
+    ]);
+    expect(census(`client.from("t").delete().eq("id", x);\n`)).toEqual([expect.stringContaining(".from(...).delete()")]);
+    expect(census(`const x = new XMLHttpRequest();\n`)).toEqual([expect.stringContaining("XMLHttpRequest")]);
   });
 });

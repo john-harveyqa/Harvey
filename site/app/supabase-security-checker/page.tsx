@@ -610,10 +610,13 @@ export default function Checker() {
 
                 <div className="notice" style={{ marginTop: 22 }}>
                   <b>Still a thin slice, not an audit.</b> Even with the cross-tenant and write tests, this only probes
-                  tables the API advertises, and its write check is limited to INSERT (it never tests UPDATE or DELETE
-                  authorization, which can&apos;t be probed without risking a change). It can&apos;t test every RPC&apos;s
-                  internals, whether a <code>service_role</code> key leaks to the client, or whether your app-layer routes
-                  check ownership. A real audit stands up a seeded copy of your stack and proves each path.
+                  tables the API advertises, and its write check is limited to INSERT: it deliberately sends no UPDATE
+                  or DELETE. A delete that matches no row is easy to send, but it would not answer the question. Row-level
+                  security silently filters out a row it would refuse to delete, so a refused delete gets the same empty
+                  success as one that matched nothing, and a schema can attach triggers that write elsewhere even when a
+                  delete matches no row. UPDATE and DELETE authorization are tested only in a full audit, against an
+                  isolated copy of your stack. This tool also can&apos;t test every RPC&apos;s internals,
+                  whether a <code>service_role</code> key leaks to the client, or whether your app-layer routes check ownership. A real audit stands up a seeded copy of your stack and proves each path.
                 </div>
 
                 {/* Opt-in lead capture (#749). Everything above ran in-browser and sent Harvey nothing;
