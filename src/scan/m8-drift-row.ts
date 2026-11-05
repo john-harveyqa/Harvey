@@ -7,7 +7,7 @@
 import { isMutationBaseline, isNotRun, scoreMutationBaseline, type ExternalTarget } from "./external-corpus.js";
 import type { M8CorpusConfig } from "./m8-corpus.js";
 
-export interface DriftOutputRow {
+interface DriftOutputRow {
   slug: string;
   check: string;
   pass: boolean;

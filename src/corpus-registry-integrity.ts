@@ -29,7 +29,7 @@ export interface CorpusRegistryIntegrityManifest {
   targets: Record<string, CorpusRegistryIntegrityEntry>;
 }
 
-export interface LoadedCorpusRegistryIntegrity {
+interface LoadedCorpusRegistryIntegrity {
   /** Replays the capture; an answer it lacks aborts the run (RegistryIntegrityAbort). */
   source: RegistryIntegritySource;
   digest: string;
