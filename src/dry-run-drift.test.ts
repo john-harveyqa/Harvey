@@ -30,8 +30,13 @@ describe("dry-run PR relevance", () => {
     expect(decision.unresolved.some((edge) => edge.includes("runtime inputs") || edge.includes("computed"))).toBe(true);
   });
 
-  it("selects literal executable/data inputs and fails closed on unknown paths", () => {
+  // Split in two (#1536): each call walks the real producer graph, so one test holding both took 16 s
+  // at 3.4x load; each walk is now its own test and its own timeout budget.
+  it("selects literal data inputs", () => {
     expect(classifyDryRunChanges(ROOT, ["src/scan/rules/semgrep/auth.yml"])).toMatchObject({ relevant: true, reason: "producer-data" });
+  });
+
+  it("fails closed on unknown paths", () => {
     expect(classifyDryRunChanges(ROOT, ["new-producer-shape.bin"])).toMatchObject({ relevant: true, reason: "unknown" });
   });
 
@@ -45,10 +50,8 @@ describe("dry-run PR relevance", () => {
     expect(result.unresolved).toEqual(["src/cli/dry-run.ts -> ../missing-producer.js"]);
   });
 
-  it("preserves a proved unrelated documentation no-op", async () => {
-    const result = await runShippingFilter("export {};\n", "docs/input.md");
-    expect(result.output).toContain("relevant=false\n");
-    expect(result.output).toContain("reason=proved-unrelated-docs\n");
+  it("preserves a proved unrelated documentation no-op", () => {
+    expect(selectorDecision("export {};\n", "docs/input.md")).toMatchObject({ relevant: false, reason: "proved-unrelated-docs" });
   });
 
   it.each([
@@ -61,10 +64,10 @@ describe("dry-run PR relevance", () => {
     'const module = process.env.PRODUCER; await import(module);',
     'import { execFileSync as launch } from "node:child_process"; console.log(launch(process.execPath, ["tools/producer.mjs"], { encoding: "utf8" }));',
   ])("executes the shipping selector for data input %s", async (source) => {
-    const result = await runShippingFilter(source, "docs/input.md", true);
-    expect(result.before?.trim(), source).toBe("before");
-    expect(result.after?.trim(), source).toBe("after");
-    expect(result.output, source).toContain("relevant=true\n");
+    const result = await runShippingFilter(source, "docs/input.md");
+    expect(result.before.trim(), source).toBe("before");
+    expect(result.after.trim(), source).toBe("after");
+    expect(result.decision.relevant, source).toBe(true);
   });
 
   it("does not certify operating docs when the current producer has unresolved runtime inputs", () => {
@@ -74,17 +77,17 @@ describe("dry-run PR relevance", () => {
   });
 
   it("tracks a literal directory read across a newly added documentation member", async () => {
-    const result = await runShippingFilter('import { readdirSync } from "node:fs"; console.log(readdirSync("docs").sort().join(","));', "docs/new.md", true);
-    expect(result.before?.trim()).toBe("input.md");
-    expect(result.after?.trim()).toBe("input.md,new.md");
-    expect(result.output).toContain("relevant=true\n");
+    const result = await runShippingFilter('import { readdirSync } from "node:fs"; console.log(readdirSync("docs").sort().join(","));', "docs/new.md");
+    expect(result.before.trim()).toBe("input.md");
+    expect(result.after.trim()).toBe("input.md,new.md");
+    expect(result.decision.relevant).toBe(true);
   });
 
   it.each(["statSync", "lstatSync"])("regenerates for filesystem metadata from %s", async (api) => {
-    const result = await runShippingFilter(`import { ${api} as inspect } from "node:fs"; console.log(inspect("docs/input.md").size);`, "docs/input.md", true);
-    expect(result.before?.trim()).toBe("7");
-    expect(result.after?.trim()).toBe("6");
-    expect(result.output, api).toContain("relevant=true\n");
+    const result = await runShippingFilter(`import { ${api} as inspect } from "node:fs"; console.log(inspect("docs/input.md").size);`, "docs/input.md");
+    expect(result.before.trim()).toBe("7");
+    expect(result.after.trim()).toBe("6");
+    expect(result.decision.relevant, api).toBe(true);
   });
 
   it.each([
@@ -92,23 +95,50 @@ describe("dry-run PR relevance", () => {
     'import * as fs from "node:fs"; console.log(fs.existsSync("docs/new.md"));',
     'import * as fs from "node:fs"; console.log(fs["existsSync"]("docs/new.md"));',
   ])("regenerates for filesystem existence input %s", async (source) => {
-    const result = await runShippingFilter(source, "docs/new.md", true);
-    expect(result.before?.trim()).toBe("false");
-    expect(result.after?.trim()).toBe("true");
-    expect(result.output).toContain("relevant=true\n");
+    const result = await runShippingFilter(source, "docs/new.md");
+    expect(result.before.trim()).toBe("false");
+    expect(result.after.trim()).toBe("true");
+    expect(result.decision.relevant).toBe(true);
   });
 
-  it("executes the shipping selector for known producer and unknown-path changes", async () => {
+  it("selects regeneration for known producer and unknown-path changes", () => {
+    expect(selectorDecision('import "../producer.ts";', "src/producer.ts")).toMatchObject({ relevant: true, reason: "producer-dependency" });
+    expect(selectorDecision("export {};", "unclassified.bin")).toMatchObject({ relevant: true, reason: "unknown" });
+  });
+
+  // The ONE end-to-end case (#1536): the shipping CLI, a real git diff between two commits, and the
+  // tsx loader. Every selector decision above is the same function in-process, so spawning a child
+  // per case only re-measured process startup under load.
+  it("runs the shipping CLI over a real git diff for a docs no-op and a producer change", async () => {
     let workerYielded = false;
     const heartbeat = setImmediate().then(() => { workerYielded = true; });
-    expect((await runShippingFilter('import "../producer.ts";', "src/producer.ts")).output).toContain("relevant=true\n");
+    const repo = fixtureRepo("export {};\n");
+    const git = async (args: string[]): Promise<string> => (await execFileAsync("git", args, { cwd: repo, encoding: "utf8" })).stdout.trim();
+    const identity = ["-c", "user.email=fixture@example.test", "-c", "user.name=Fixture"];
+    for (const args of [["init", "-q"], ["add", "."], [...identity, "commit", "-qm", "base"]]) await git(args);
+    const commit = async (changed: string): Promise<{ base: string; head: string }> => {
+      const base = await git(["rev-parse", "HEAD"]);
+      applyChange(repo, changed);
+      await git(["add", "."]); await git([...identity, "commit", "-qm", `change ${changed}`]);
+      return { base, head: await git(["rev-parse", "HEAD"]) };
+    };
+    const loader = join(ROOT, "node_modules/tsx/dist/loader.mjs");
+    // #1480: the selector is the shipping CLI's `relevance` command, run as the GitHub dry-run-drift
+    // workflow's filter step ran it (`--base <PR base> --head HEAD`); that workflow went with the
+    // GitHub tree. With no GITHUB_OUTPUT the CLI prints its `key=value` outputs on stdout.
+    const env = { ...process.env };
+    delete env.GITHUB_OUTPUT;
+    const relevance = async (range: { base: string; head: string }): Promise<string> => (await execFileAsync(process.execPath, ["--import", loader, join(ROOT, "src/cli/dry-run-drift.ts"), "relevance", "--base", range.base, "--head", range.head], { cwd: repo, encoding: "utf8", env })).stdout;
+    const docs = await relevance(await commit("docs/input.md"));
     expect(workerYielded, "shipping child execution must service the worker event loop").toBe(true);
     await heartbeat;
-    expect((await runShippingFilter("export {};", "unclassified.bin")).output).toContain("relevant=true\n");
+    expect(docs).toContain("relevant=false\n");
+    expect(docs).toContain("reason=proved-unrelated-docs\n");
+    expect(await relevance(await commit("src/producer.ts"))).toContain("relevant=true\n");
   });
 });
 
-async function runShippingFilter(source: string, changed: string, executeProducer = false): Promise<{ output: string; before?: string; after?: string }> {
+function fixtureRepo(source: string): string {
   const repo = mkdtempSync(join(tmpdir(), "dry-run-shipping-filter-"));
   temporary.push(repo);
   for (const directory of ["src/cli", "tools", "docs"]) mkdirSync(join(repo, directory), { recursive: true });
@@ -119,26 +149,32 @@ async function runShippingFilter(source: string, changed: string, executeProduce
   writeFileSync(join(repo, "docs/input.md"), "before\n");
   symlinkSync("../docs/input.md", join(repo, "tools/input-link.md"));
   writeFileSync(join(repo, "unclassified.bin"), "before\n");
-  const git = async (args: string[]): Promise<string> => (await execFileAsync("git", args, { cwd: repo, encoding: "utf8" })).stdout.trim();
-  for (const args of [["init", "-q"], ["config", "user.email", "fixture@example.test"], ["config", "user.name", "Fixture"], ["add", "."], ["commit", "-qm", "base"]]) await git(args);
-  const base = await git(["rev-parse", "HEAD"]);
-  const loader = join(ROOT, "node_modules/tsx/dist/loader.mjs");
-  const producer = async (): Promise<string> => (await execFileAsync(process.execPath, ["--import", loader, join(repo, "src/cli/dry-run.ts")], {
+  return repo;
+}
+
+function applyChange(repo: string, changed: string): void {
+  writeFileSync(join(repo, changed), changed.endsWith(".ts") ? "export const changed = true;\n" : "after\n");
+}
+
+/** The shipping selector's own function over a fixture tree: no git and no child, the CLI is a thin wrapper over it. */
+function selectorDecision(source: string, changed: string): ReturnType<typeof classifyDryRunChanges> {
+  return classifyDryRunChanges(fixtureRepo(source), [changed]);
+}
+
+/**
+ * Runs the fixture producer before and after the change, then asks the selector about it. The
+ * producer is executed by Node's native TypeScript stripping (engines >=24), not the tsx loader, so
+ * each execution is one cheap child; the tsx path is exercised once, by the end-to-end test.
+ */
+async function runShippingFilter(source: string, changed: string): Promise<{ decision: ReturnType<typeof classifyDryRunChanges>; before: string; after: string }> {
+  const repo = fixtureRepo(source);
+  const producer = async (): Promise<string> => (await execFileAsync(process.execPath, [join(repo, "src/cli/dry-run.ts")], {
     cwd: repo, encoding: "utf8", env: { ...process.env, PRODUCER: join(repo, "tools/producer.mjs") },
   })).stdout;
-  const before = executeProducer ? await producer() : undefined;
-  writeFileSync(join(repo, changed), changed.endsWith(".ts") ? "export const changed = true;\n" : "after\n");
-  await git(["add", "."]); await git(["commit", "-qm", "change"]);
-  const after = executeProducer ? await producer() : undefined;
-  // #1480: the selector is the shipping CLI's `relevance` command, run as the GitHub dry-run-drift
-  // workflow's filter step ran it (`--base <PR base> --head HEAD`); that workflow went with the
-  // GitHub tree. With no GITHUB_OUTPUT the CLI prints its `key=value` outputs on stdout.
-  const env = { ...process.env };
-  delete env.GITHUB_OUTPUT;
-  const { stdout } = await execFileAsync(process.execPath, ["--import", loader, join(ROOT, "src/cli/dry-run-drift.ts"), "relevance", "--base", base, "--head", "HEAD"], {
-    cwd: repo, encoding: "utf8", env,
-  });
-  return { output: stdout, before, after };
+  const before = await producer();
+  applyChange(repo, changed);
+  const after = await producer();
+  return { decision: classifyDryRunChanges(repo, [changed]), before, after };
 }
 
 function family(dir: string, id = "F-1"): void {
