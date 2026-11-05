@@ -74,4 +74,7 @@ export interface Tracker {
   // brief's URL is only known after createStory returns, so the brief link is pushed into the
   // body with a follow-up updateStory call rather than being included at creation time.
   updateStory(id: string, patch: UpdateStoryPatch): Promise<void>;
+  // Current description text, for callers that must read what a ticket says before deciding whether
+  // it covers a finding (GitLab #1464). Adapters without a cheap read omit the method.
+  readBody?(id: string): Promise<string | undefined>;
 }

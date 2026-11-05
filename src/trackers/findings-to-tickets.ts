@@ -22,7 +22,7 @@
 import { PartialTrackerWriteError } from "./recovery.js";
 import { createHash } from "node:crypto";
 import type { Confidence, Finding, Severity } from "../findings.js";
-import { findingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
+import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
 import { renderFixSection } from "./fix-diff.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
 import type { CreatedRef, ItemInput, Tracker } from "./types.js";
@@ -91,6 +91,9 @@ interface PlannedTicket {
   body: string; // markdown, marker appended
   labels: string[];
   marker: string;
+  // The marker pre-#1411 code stamped on this finding's ticket (shared M2 app-route taxonomy), so a
+  // re-audit finds a ticket filed before the rename instead of filing a duplicate. Only M2-APP/EXT rows.
+  legacyMarker?: string;
   group: string; // the finding's category; "" in flat mode
 }
 
@@ -112,6 +115,11 @@ interface TicketPlan {
 interface FileResult {
   created: { marker: string; ref: CreatedRef }[];
   skipped: { marker: string; ref: CreatedRef }[]; // already filed by a prior run (default re-audit behavior)
+  // GitLab #1464: tickets found only by the marker an earlier Harvey version stamped (before M2
+  // app-route rows got a per-class taxonomy). The legacy marker carries no class, so one such ticket
+  // can be claimed by several current rows. Without --update it only gets a labelled note appended;
+  // with --update its body is rewritten like any other already-filed ticket.
+  legacyMatched: { marker: string; legacyMarker: string; ref: CreatedRef; action: "appended" | "updated" }[];
   updated: { marker: string; ref: CreatedRef }[]; // #747: already-filed tickets patched under --update
   excluded: Exclusion[]; // #824: findings the gate held back (disclosed, never silently dropped)
   failed: { marker: string; ref?: CreatedRef; stage: string; error: string }[];
@@ -172,12 +180,14 @@ function ticketBody(f: Finding, marker: string, paid: boolean): string {
 export function findingToTicket(f: Finding, opts: FileOptions = {}): PlannedTicket {
   const engagement = opts.engagement ?? "harvey";
   const marker = findingMarker(f, engagement, opts);
+  const legacyIdentity = legacyFindingIdentity(f, opts);
   return {
     finding: f,
     title: `[${f.severity}] ${f.title}`,
     body: ticketBody(f, marker, opts.paid ?? false),
     labels: ticketLabels(f),
     marker,
+    ...(legacyIdentity ? { legacyMarker: markerFor("finding", `${engagement}::${legacyIdentity}`) } : {}),
     group: opts.grouping === "flat" ? "" : f.category,
   };
 }
@@ -211,12 +221,45 @@ export function planTickets(findings: Finding[], opts: FileOptions = {}): Ticket
   return { grouping, epics, tickets, excluded };
 }
 
+// The CLI's one-line outcome. A legacy match is named so a note appended to (or a rewrite of) a
+// ticket the client already has is visible without opening the --out file.
+export function ticketSummaryLine(res: FileResult, update: boolean): string {
+  const tickets = new Set(res.legacyMatched.map((m) => m.ref.id)).size;
+  const legacy = res.legacyMatched.length
+    ? `, matched-legacy ${res.legacyMatched.length} (${update ? `${tickets} existing ticket(s) rewritten under --update` : `a re-audit note was appended to ${tickets} existing ticket(s)`})`
+    : "";
+  return `filed ${res.created.length}${legacy}, ${update ? `updated ${res.updated.length}` : `skipped ${res.skipped.length}`} already-present; epics: ${res.epicsCreated} created, ${res.epicsReused} reused.`;
+}
+
+// The class a legacy M2 app-route ticket would have named: the id's suffix (`M2-APP-NO-RATE-LIMIT`).
+function legacyClass(f: Finding): string {
+  return f.id.replace(/^M2-(APP|EXT)-/, "");
+}
+
+// Whole-token match, so `RATE-LIMIT` is not read out of `NO-RATE-LIMIT`.
+function mentionsClass(body: string, cls: string): boolean {
+  const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^A-Za-z0-9-])${escaped}($|[^A-Za-z0-9-])`).test(body);
+}
+
+// The note appended to a ticket an earlier audit opened, in the client's terms.
+function legacyNote(t: PlannedTicket): string {
+  const cls = legacyClass(t.finding);
+  return [
+    "", "---",
+    `**Re-audit note: ${cls}.** An earlier Harvey audit opened this ticket. The latest audit reports the same weakness class (${cls}) at the same location, so Harvey recorded it here instead of opening a duplicate. The marker below lets the next re-audit find this ticket directly.`,
+    "", `[${t.finding.severity}] ${t.finding.title}`, `**Location:** \`${t.finding.location}\``,
+    ...(t.finding.impact ? ["", `**Impact:** ${t.finding.impact}`] : []),
+    "", t.marker,
+  ].join("\n");
+}
+
 // File the plan through a tracker, skipping anything a prior run already filed (dedup via the
 // stable marker). This is the ONLY path that writes — callers gate it behind explicit
 // authorization. Grouped mode creates/reuses a category epic before filing its stories under it.
 export async function fileFindings(tracker: Tracker, findings: Finding[], opts: FileOptions = {}): Promise<FileResult> {
   const plan = planTickets(findings, opts);
-  const result: FileResult = { created: [], skipped: [], updated: [], failed: [], excluded: plan.excluded, epicsCreated: 0, epicsReused: 0, epics: [] };
+  const result: FileResult = { created: [], skipped: [], legacyMatched: [], updated: [], failed: [], excluded: plan.excluded, epicsCreated: 0, epicsReused: 0, epics: [] };
   // #747: every tracker call goes through the pacer — spacing + backoff-and-retry on a rate limit.
   const pacer = opts.pacer ?? makePacer();
   const call = <T>(fn: () => Promise<T>) => pacer.run(fn);
@@ -244,6 +287,15 @@ export async function fileFindings(tracker: Tracker, findings: Finding[], opts: 
     }
   }
 
+  // Bodies read once per legacy ticket; undefined when the adapter returns none.
+  const legacyBodies = new Map<string, string | undefined>();
+  const legacyCovers = async (hit: CreatedRef, t: PlannedTicket): Promise<boolean> => {
+    if (!tracker.readBody) return true; // unreadable: rows sharing the legacy location in this run claim it
+    if (!legacyBodies.has(hit.id)) legacyBodies.set(hit.id, await call(() => tracker.readBody!(hit.id)));
+    const body = legacyBodies.get(hit.id);
+    return body === undefined || mentionsClass(body, legacyClass(t.finding));
+  };
+  const legacyTickets = new Map<string, { ref: CreatedRef; tickets: PlannedTicket[] }>();
   for (const t of plan.tickets) {
     if (failedEpicCategories.has(t.group || "Uncategorized")) {
       result.failed.push({ marker: t.marker, stage: "epic prerequisite", error: `Category epic for ${t.group || "Uncategorized"} was not confirmed; story creation deferred` });
@@ -252,7 +304,12 @@ export async function fileFindings(tracker: Tracker, findings: Finding[], opts: 
     let ref: CreatedRef | undefined;
     let stage = "lookup";
     try {
-      const existing = await call(() => tracker.findByMarker(t.marker));
+      let existing = await call(() => tracker.findByMarker(t.marker));
+      let viaLegacy = false;
+      if (!existing && t.legacyMarker) {
+        const hit = await call(() => tracker.findByMarker(t.legacyMarker!));
+        if (hit && await legacyCovers(hit, t)) { existing = hit; viaLegacy = true; }
+      }
       const input: ItemInput = { title: t.title, description: t.body };
       const epicId = plan.grouping === "grouped" ? epicIdByCategory.get(t.group || "Uncategorized") : undefined;
       ref = existing ?? undefined;
@@ -263,9 +320,16 @@ export async function fileFindings(tracker: Tracker, findings: Finding[], opts: 
       }
       const known = ref;
       stage = "metadata";
-      if (tracker.completeStory) await call(() => tracker.completeStory!(known.id, input, t.labels, epicId));
-      else if (!existing) await call(() => tracker.setLabels(known.id, t.labels));
-      if (existing) {
+      // A legacy-matched ticket is the client's: leave its labels alone unless --update is set.
+      if (!viaLegacy || opts.update) {
+        if (tracker.completeStory) await call(() => tracker.completeStory!(known.id, input, t.labels, epicId));
+        else if (!existing) await call(() => tracker.setLabels(known.id, t.labels));
+      }
+      if (existing && viaLegacy) {
+        const group = legacyTickets.get(existing.id) ?? { ref: existing, tickets: [] };
+        group.tickets.push(t);
+        legacyTickets.set(existing.id, group);
+      } else if (existing) {
         if (opts.update) {
           stage = "update";
           await call(() => tracker.updateStory(existing.id, { body: t.body, labels: t.labels }));
@@ -278,6 +342,23 @@ export async function fileFindings(tracker: Tracker, findings: Finding[], opts: 
         result.created.push({ marker: t.marker, ref });
       }
       result.failed.push({ marker: t.marker, ...(ref ? { ref } : {}), stage, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  // One write per legacy ticket, after every row that claims it is known. Its text then holds each
+  // class's current marker, so the next re-audit matches by the per-class marker directly.
+  for (const { ref, tickets } of legacyTickets.values()) {
+    const [first, ...rest] = tickets as [PlannedTicket, ...PlannedTicket[]];
+    const sections = (list: PlannedTicket[]) => list.map(legacyNote).join("\n");
+    try {
+      if (opts.update) await call(() => tracker.updateStory(ref.id, { body: [first.body, sections(rest)].filter(Boolean).join("\n"), labels: first.labels }));
+      else await call(() => tracker.updateStory(ref.id, { appendBody: sections(tickets) }));
+      for (const t of tickets) {
+        result.legacyMatched.push({ marker: t.marker, legacyMarker: t.legacyMarker!, ref, action: opts.update ? "updated" : "appended" });
+        if (opts.update) result.updated.push({ marker: t.marker, ref });
+      }
+    } catch (error) {
+      for (const t of tickets) result.failed.push({ marker: t.marker, ref, stage: "legacy note", error: error instanceof Error ? error.message : String(error) });
     }
   }
 

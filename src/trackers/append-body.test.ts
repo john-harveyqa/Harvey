@@ -52,3 +52,12 @@ describe("brief links preserve remote descriptions on retry", () => {
     expect(writes).toBe(1);
   });
 });
+
+describe("readBody returns the remote description (#1464)", () => {
+  it("through the actual github and gitlab adapters", async () => {
+    const github = new GitHubTracker({ token: "fixture-token", owner: "o", repo: "r", fetchImpl: async () => Response.json({ body: "gh body" }) });
+    const gitlab = new GitLabTracker({ token: "fixture-token", projectId: "1", fetchImpl: async () => Response.json({ description: "gl body" }) });
+    expect(await github.readBody("1")).toBe("gh body");
+    expect(await gitlab.readBody("1")).toBe("gl body");
+  });
+});

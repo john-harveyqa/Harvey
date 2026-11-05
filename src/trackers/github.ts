@@ -173,6 +173,11 @@ export class GitHubTracker implements Tracker, TicketWriteback {
     });
   }
 
+  async readBody(id: string): Promise<string | undefined> {
+    const issue = await trackerFetchJson<GitHubIssue>(this.#fetch, this.#repoUrl(`/issues/${id}`), { method: "GET", headers: this.#headers() });
+    return issue.body ?? undefined;
+  }
+
   async updateStory(id: string, patch: UpdateStoryPatch): Promise<void> {
     let body = patch.body;
     if (patch.appendBody !== undefined) {

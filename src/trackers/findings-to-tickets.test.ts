@@ -3,10 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
+import { verifyResultToFinding } from "../pentest/live-standup.js";
 import { TrackerError } from "./http.js";
 import { makePacer } from "./rate-limit.js";
 import type { AttachedRef, CreatedRef, ItemInput, Tracker, UpdateStoryPatch } from "./types.js";
-import { fileFindings, filingEligibility, findingMarker, findingToTicket, planTickets, ticketLabels } from "./findings-to-tickets.js";
+import { fileFindings, filingEligibility, findingMarker, findingToTicket, planTickets, ticketLabels, ticketSummaryLine } from "./findings-to-tickets.js";
 
 function finding(over: Partial<Finding> = {}): Finding {
   return {
@@ -19,7 +20,7 @@ function finding(over: Partial<Finding> = {}): Finding {
 }
 
 // A Tracker double that records every call and lets a test pre-seed findByMarker hits.
-function fakeTracker(existingMarkers: Record<string, CreatedRef> = {}) {
+function fakeTracker(existingMarkers: Record<string, CreatedRef> = {}, bodies?: Record<string, string>) {
   const calls: { op: string; arg?: unknown; epicId?: string }[] = [];
   let n = 0;
   const tracker: Tracker = {
@@ -46,6 +47,7 @@ function fakeTracker(existingMarkers: Record<string, CreatedRef> = {}) {
       calls.push({ op: "updateStory", arg: { id, patch } });
     },
   };
+  if (bodies) tracker.readBody = async (id: string) => bodies[id];
   return { tracker, calls };
 }
 
@@ -163,6 +165,97 @@ describe("#824 paid-tier / content gate", () => {
     const plan = planTickets(noisy, { paid: false });
     expect(plan.tickets).toHaveLength(0);
     expect(plan.excluded).toHaveLength(2);
+  });
+
+  // GitLab #1464. The literal below is the marker pre-#1411 code stamped on a ticket for the legacy
+  // `M2 \u2014 App-route / seam probe` rows of reports/vuln-seam-app/M2.pass.json, engagement "eng"
+  // (sha1 of "eng::m2 \u2014 app-route / seam probe::http:/127.0.0.1/api/coupon/redeem"). It is FROZEN:
+  // a marker recomputed by current code would hide exactly the drift this guards.
+  describe("tickets filed before the per-class M2 taxonomy (#1464)", () => {
+    const FROZEN_LEGACY_MARKER = "<!-- harvey-finding:ac2e6459a8e2 -->";
+    const url = "http://127.0.0.1:3000/api/coupon/redeem";
+    const proven = (findingId: string, at = url) => verifyResultToFinding({
+      findingId, verdict: "proven", severity: "High", evidence: "i",
+      repro: { request: { method: "POST", url: at, headers: {} }, expected: "t", actual: "a" },
+    });
+    // What the pre-rename ticket body said about its class (see the `fix` text in M2.pass.json), plus the client's own edit.
+    const legacyBody = (cls: string) => `**Severity:** High\n\n**Location:** \`${url}\`\n\n**Fix:** Remediate the ${cls} weakness; the attached repro is the exact request that succeeded.\n\n---\ntaxonomy: M2 \u2014 App-route / seam probe\n\nCLIENT EDIT: owner is Dana\n${FROZEN_LEGACY_MARKER}`;
+    const legacyRef = { id: "LEGACY-1", url: "https://tracker/legacy" };
+    const opts = { grouping: "flat" as const, paid: true, engagement: "eng" };
+    const writes = (calls: { op: string }[]) => calls.filter((c) => ["createStory", "createEpic", "setLabels"].includes(c.op));
+
+    it("default mode only appends a labelled note: no body or label rewrite, nothing created", async () => {
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }, { "LEGACY-1": legacyBody("NO-RATE-LIMIT") });
+      const row = proven("NO-RATE-LIMIT");
+      const res = await fileFindings(tracker, [row], opts);
+      expect(res.created).toHaveLength(0);
+      expect(res.failed).toHaveLength(0);
+      expect(writes(calls)).toHaveLength(0);
+      expect(res.legacyMatched).toMatchObject([{ legacyMarker: FROZEN_LEGACY_MARKER, action: "appended" }]);
+      const updates = calls.filter((c) => c.op === "updateStory");
+      expect(updates).toHaveLength(1);
+      const patch = (updates[0]!.arg as { patch: Record<string, unknown> }).patch;
+      expect(Object.keys(patch)).toEqual(["appendBody"]);
+      expect(patch.appendBody).toContain("Re-audit note: NO-RATE-LIMIT");
+      expect(patch.appendBody).toContain(findingMarker(row, "eng"));
+    });
+
+    it("an unreadable body is claimed by every row of the run sharing the legacy location, one append naming each class", async () => {
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }); // no readBody
+      const rows = [proven("NO-RATE-LIMIT"), proven("MISSING-AUTH-SWEEP")];
+      const res = await fileFindings(tracker, rows, opts);
+      expect(res.created).toHaveLength(0);
+      const updates = calls.filter((c) => c.op === "updateStory");
+      expect(updates).toHaveLength(1);
+      const text = (updates[0]!.arg as { patch: { appendBody: string } }).patch.appendBody;
+      expect(text).toContain("Re-audit note: NO-RATE-LIMIT");
+      expect(text).toContain("Re-audit note: MISSING-AUTH-SWEEP");
+      for (const r of rows) expect(text).toContain(findingMarker(r, "eng"));
+    });
+
+    it("a class the legacy ticket's own body does not name files its own ticket and leaves that ticket untouched", async () => {
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }, { "LEGACY-1": legacyBody("NO-RATE-LIMIT") });
+      const res = await fileFindings(tracker, [proven("MISSING-AUTH-SWEEP")], opts);
+      expect(res.created).toHaveLength(1);
+      expect(res.legacyMatched).toHaveLength(0);
+      expect(calls.filter((c) => c.op === "updateStory")).toHaveLength(0);
+    });
+
+    it("never takes a class token out of a longer one", async () => {
+      const { tracker } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }, { "LEGACY-1": legacyBody("NO-RATE-LIMIT") });
+      const res = await fileFindings(tracker, [proven("RATE-LIMIT")], opts);
+      expect(res.created).toHaveLength(1);
+    });
+
+    it("a producer that never carried the shared label (M2-APP-XTENANT-BOLA) is not folded into it", async () => {
+      const bola = finding({ id: "M2-APP-XTENANT-BOLA", taxonomy: "M2 \u2014 App-route / cross-tenant (BOLA)", location: url, category: "Dynamic pen-test (M2)" });
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+      const res = await fileFindings(tracker, [bola], opts);
+      expect(res.created).toHaveLength(1);
+      expect(calls.filter((c) => c.op === "updateStory")).toHaveLength(0);
+    });
+
+    it("--update rewrites the legacy ticket like any other already-filed ticket", async () => {
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }, { "LEGACY-1": legacyBody("NO-RATE-LIMIT") });
+      const res = await fileFindings(tracker, [proven("NO-RATE-LIMIT")], { ...opts, update: true });
+      expect(res.created).toHaveLength(0);
+      expect(res.legacyMatched).toMatchObject([{ action: "updated" }]);
+      const patch = (calls.find((c) => c.op === "updateStory")!.arg as { patch: Record<string, unknown> }).patch;
+      expect(patch).toHaveProperty("body");
+      expect(patch).toHaveProperty("labels");
+    });
+
+    it("the CLI summary line names the legacy matches, so an appended note is visible without --out", async () => {
+      const { tracker } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+      const res = await fileFindings(tracker, [proven("NO-RATE-LIMIT"), proven("MISSING-AUTH-SWEEP")], opts);
+      expect(ticketSummaryLine(res, false)).toContain("filed 0, matched-legacy 2 (a re-audit note was appended to 1 existing ticket(s)), skipped 0 already-present");
+    });
+
+    it("does not match a ticket filed for a different location", async () => {
+      const { tracker } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+      const res = await fileFindings(tracker, [proven("NO-RATE-LIMIT", "http://127.0.0.1:3000/api/other")], opts);
+      expect(res.created).toHaveLength(1);
+    });
   });
 
   it("fileFindings on a free-tier run writes nothing and surfaces the exclusions", async () => {

@@ -346,9 +346,32 @@ export function normalizeLocation(location: string, options: FindingIdentityOpti
   return suffix ? `${canonical} ${suffix[1]!.toLowerCase()}` : canonical;
 }
 
+// GitLab #1411 split the shared M2 app-route labels into one taxonomy per replayed class; a legacy
+// row keeps its class only in its id (`M2-APP-<CLASS>` / `M2-EXT-<CLASS>`). The alias in
+// `normalizeTaxonomy` gives a legacy row the per-class IDENTITY of its successor (diff candidate
+// keys). It does NOT change a marker already stored in a tracker: that text was computed by the old
+// code, which is what `legacyFindingIdentity` reproduces. Whether the diff's `unresolved / possible
+// carry-over` outcome satisfies "persistent" is an open operator ruling (awaiting-decision, #1464).
+const LEGACY_M2_TAXONOMY: readonly { label: string; idPrefix: string; perClass: string }[] = [
+  { label: "m2 — app-route / seam probe", idPrefix: "M2-APP-", perClass: "m2 — app-route / " },
+  { label: "m2 — external-target app-route probe", idPrefix: "M2-EXT-", perClass: "m2 — external-target app-route / " },
+];
+
 function normalizeTaxonomy(f: Finding): string {
-  const t = (f.taxonomy || f.category || "").toLowerCase().trim();
-  return t.replace(/\s+/g, " ");
+  const t = (f.taxonomy || f.category || "").toLowerCase().trim().replace(/\s+/g, " ");
+  const legacy = LEGACY_M2_TAXONOMY.find((l) => l.label === t);
+  const cls = legacy && f.id?.startsWith(legacy.idPrefix) ? f.id.slice(legacy.idPrefix.length).trim().toLowerCase() : "";
+  return legacy && cls ? `${legacy.perClass}${cls}` : t;
+}
+
+// The identity pre-#1411 code computed for a per-class M2 app-route row (its shared taxonomy label):
+// the text inside a tracker marker filed before the rename. Undefined for any other finding.
+export function legacyFindingIdentity(f: Finding, options: FindingIdentityOptions = {}): string | undefined {
+  const t = normalizeTaxonomy(f);
+  // Keyed on label history, not the id prefix: only rows whose taxonomy is exactly the per-class
+  // label of their own id's class ever carried the shared label. `M2-APP-XTENANT-BOLA` never did.
+  const legacy = LEGACY_M2_TAXONOMY.find((l) => f.id?.startsWith(l.idPrefix) && t === `${l.perClass}${f.id.slice(l.idPrefix.length).trim().toLowerCase()}`);
+  return legacy ? `${legacy.label}::${normalizeLocation(f.location, options)}` : undefined;
 }
 
 // A candidate-location key; semantic evidence and provenance are checked before matching.
