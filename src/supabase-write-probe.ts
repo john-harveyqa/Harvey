@@ -50,8 +50,10 @@
 // (row and statement triggers, rules, updatable views, notifications, audit writes) without a server
 // option ordinary Supabase projects lack, (3) yields a response that distinguishes the
 // authorization fact being reported, and (4) has its safety control exercised through the exact
-// public PostgREST request. A random uuid, a preflight SELECT, tx=rollback, or an empty result meets none.
-// REASON: the free checker sends no DELETE because RLS USING hides denied rows behind the same empty success a zero-match delete returns, and a zero-row DELETE still fires statement triggers with no default rollback to undo it
+// public PostgREST request and fails when the rollback or the false predicate is removed. A random
+// uuid, a preflight SELECT, `Prefer: tx=rollback` under default configuration, an empty result, or a
+// table-specific convention meets none of them.
+// REASON: the free checker sends no DELETE because RLS USING hides denied rows behind the same empty success a zero-match delete returns (L1), and a zero-row DELETE still fires statement triggers (L2) with no default rollback to undo it (L3); the reason is gone only when L1 is false AND (L2 OR L3 is false), and L1 alone still holds it
 // KIND: empirical
 // PROVENANCE: MEASURED 2026-11-04 (node tools/postgrest-delete-probe.mjs exits 1 with L1, L2 and L3 all observed; with --control no-statement-trigger --control restrictive-arm-permits it exits 0; with Docker unreachable it exits 127)
 // FALSIFIER: node tools/postgrest-delete-probe.mjs

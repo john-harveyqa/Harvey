@@ -3,5 +3,6 @@
   "run": "harvey-delprobe-ff55338f",
   "error": "docker network create harvey-delprobe-ff55338f -> 1: failed to connect to the docker API at unix:///nonexistent.sock; check if the path is correct and if the daemon is running: dial unix /nonexistent.sock: connect: no such file or directory",
   "notChecked": true,
+  "digest": "d966ed2775085995ec3f7cb747cea86e93fe23352ffe1a3f025fda2e87dbec3b",
   "teardown": []
 }
