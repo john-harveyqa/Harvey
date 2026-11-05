@@ -298,7 +298,11 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
         const quickScan = argv.indexOf("quick-scan");
         if (quickScan < 0) return { ok: false, output: "This control executes the actual M1 quick-scan seam only; other module commands were not executed." };
         const { stdout } = await run([CLI, ...argv.slice(quickScan + 1)]);
-        const quick = JSON.parse(stdout) as { grade?: string; m1SourcePopulation: { productJsTs: { files: number } } };
+        // The M1 runner passes `--out <file>` and reads the report from there (GitLab #1593), so the
+        // capture is the file; stdout is empty by design and parsing it was the "Unexpected end of JSON input".
+        const reportPath = argv[argv.indexOf("--out") + 1]!;
+        expect(stdout).toBe("");
+        const quick = JSON.parse(readFileSync(reportPath, "utf8")) as { grade?: string; m1SourcePopulation: { productJsTs: { files: number } } };
         expect(quick.grade).toBeUndefined();
         expect(quick.m1SourcePopulation.productJsTs.files).toBe(0);
         return { ok: true, output: stdout };
