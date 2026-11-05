@@ -106,6 +106,23 @@ dropped: MEASURED 2026-07-25 on `targets/calibration`, the recorded finding was 
 `--findings-out` and the M7 row still asserted Lighthouse "not run" — a confident negative claim
 contradicted by evidence sitting in the directory `run-audit` had just read.
 
+## The not-assessed record: a measured reason that is not a pass (GitLab #1583)
+
+A dynamic-validate run can get far enough to measure WHY it probed nothing. For example, a Prisma
+app's schema applied and both teams were seeded, but `npm run build` failed on one route. That run
+must not write `M2.pass.json`: a fresh pass makes M2 read as assessed, and nothing was probed.
+Before #1583 it wrote nothing, so the named build failure reached only the console and run-audit
+printed M2's generic not-run wording. MEASURED 2026-10-27 on a broken-route copy of
+`targets/prisma-xtenant-app`.
+
+Every `dynamic-validate` outcome that writes no pass, on both the Supabase and the Prisma path, now
+writes `<artifacts-dir>/M2.not-assessed.json` instead (`recordM2NotAssessed`,
+`src/dynamic-validate.ts`). It holds the target, a timestamp, the measured reason with the
+cross-tenant BOLA NOT ASSESSED statement, a provenance tag and a falsifier. run-audit's M2 probe
+reads it through `findFreshNotAssessed` only when no fresh pass exists, holds it to the same
+target and freshness rules as a pass, and returns its reason as M2's NotAssessed row. M2's `ran`
+derivation is unchanged: the record never makes M2 assessed, and a later fresh pass outranks it.
+
 ## The write side — which passes emit their own artifact (#448/#1364)
 
 #448 asked for passes to write their own artifact rather than depend on an operator remembering a
