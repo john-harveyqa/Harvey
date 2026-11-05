@@ -1126,8 +1126,52 @@ rules:
       allow-list applied in another module, in middleware or in a CSP frame-src/form-action directive
       is not read, so a correctly restricted value can still appear here; a URL arriving as a
       component prop from a caller is not treated as untrusted, so that case is not assessed.
+    # GitLab #1595: NOT *dom_source. That block's bare `$SP.get(...)` read ANY `.get()` as the page
+    # address, so a `new Map(...).get(name)` or a `settings.get("dashboardUrl")` reaching iframe src
+    # fired with a message saying the URL came from the query string. MEASURED 2026-11-05 (semgrep
+    # 1.173.0): both fired, as did `.searchParams.get()` on a URL the module built from a constant
+    # (N-OWASP-REACT-RESOURCE-URL-MAP-GET, N-OWASP-REACT-RESOURCE-URL-SETTINGS-GET). Every source
+    # below is the page address or derived from it: a `URLSearchParams` built over
+    # location.search/hash is tainted through its constructor argument, so the `.get()` needs no arm
+    # of its own; `new URL(...)` is a source only over the page's own location. Metavariables carry a
+    # RO prefix so none unify with the sanitizer's. *dom_source itself is unchanged: its other
+    # consumers have browser-only sinks and their own measured trade-off (xss.yml, x-dom-source).
     pattern-sources:
-      - *dom_source
+      - pattern-either:
+          # `location.search` does not match `window.location.search` (MEASURED the same day; the
+          # existing positive was reaching this rule only through the bare `.get()`), so the
+          # location object is bound by its spelling.
+          - patterns:
+              - pattern-either:
+                  - pattern: $ROLOCOBJ.search
+                  - pattern: $ROLOCOBJ.hash
+              - metavariable-regex:
+                  metavariable: $ROLOCOBJ
+                  regex: ^(?:window\.)?(?:document\.)?location$
+          - pattern: useSearchParams()
+          - patterns:
+              - pattern: $RORT.query.$RORK
+              - metavariable-regex:
+                  metavariable: $RORT
+                  regex: ^_?(router|nextRouter|appRouter|Router)$
+          - patterns:
+              - pattern-either:
+                  - pattern: new URL($ROLOC, ...).searchParams
+                  - patterns:
+                      - pattern: $ROURL.searchParams
+                      - pattern-either:
+                          - pattern-inside: |
+                              const $ROURL = new URL($ROLOC, ...);
+                              ...
+                          - pattern-inside: |
+                              let $ROURL = new URL($ROLOC, ...);
+                              ...
+                          - pattern-inside: |
+                              $ROURL = new URL($ROLOC, ...);
+                              ...
+              - metavariable-regex:
+                  metavariable: $ROLOC
+                  regex: ^(?:(?:window\.)?(?:document\.)?location(?:\.href)?|document\.URL|document\.documentURI)$
     pattern-sanitizers:
       - patterns:
           - pattern-either:

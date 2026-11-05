@@ -391,7 +391,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     match: ["unvalidated-resource-origin"],
     expectedTier: "review",
     expectedSeverity: "Medium",
-    note: "Merged sheet, XSS Prevention: 'Validate URLs Before Rendering' — scheme validation 'is not enough for props that load or submit to a resource, such as `script src`, `iframe src`, `object data`, and `form action`: an arbitrary `https:` URL can still load attacker-controlled code or content, or send form data to an attacker, so those props need an allow-list of expected origins.' A FACET of an item Harvey already scores (P-XSS-HREF-JS covers the navigation half). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture, which reads ?widget= and ?submitTo= from the query string and renders them into an iframe and a form after the sheet's own scheme-only check. N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST is the remedy. GRADUATED by GitLab #1514 to harvey-unvalidated-resource-origin (xss.yml): *dom_source into iframe/script/embed src, object data and form action/formAction, cleared only by a same-file function whose return is gated on an origin/host membership test, so the scheme-only check here does not clear either prop. Review tier: an allow-list in another module or a CSP directive is not read.",
+    note: "Merged sheet, XSS Prevention: 'Validate URLs Before Rendering' — scheme validation 'is not enough for props that load or submit to a resource, such as `script src`, `iframe src`, `object data`, and `form action`: an arbitrary `https:` URL can still load attacker-controlled code or content, or send form data to an attacker, so those props need an allow-list of expected origins.' A FACET of an item Harvey already scores (P-XSS-HREF-JS covers the navigation half). MEASURED 2026-10-22 (live Semgrep run, no SEM-00): ZERO findings on the fixture, which reads ?widget= and ?submitTo= from the query string and renders them into an iframe and a form after the sheet's own scheme-only check. N-OWASP-REACT-RESOURCE-URL-ORIGIN-ALLOWLIST is the remedy. GRADUATED by GitLab #1514 to harvey-unvalidated-resource-origin (xss.yml): a page-address source (*dom_source until GitLab #1595 bound it to the location, useSearchParams and router.query) into iframe/script/embed src, object data and form action/formAction, cleared only by a same-file function whose return is gated on an origin/host membership test, so the scheme-only check here does not clear either prop. Review tier: an allow-list in another module or a CSP directive is not read.",
   },
   {
     id: "P-OWASP-REACT-RESOURCE-URL-PASSTHROUGH",
@@ -403,6 +403,16 @@ export const owaspReactEntries: CorpusEntry[] = [
     expectedSeverity: "Medium",
     mustCatch: true,
     note: "GitLab #1514: `allowedOrigin()` parses the URL and calls `ALLOWED_ORIGINS.has(url.origin)`, then returns `url.href` regardless. The remedy's look with none of its effect. harvey-unvalidated-resource-origin clears only a function whose RETURN is gated on the test (a ternary on it, or an early return when it fails), so this must fire; a sanitizer keyed on the function containing the test at all would turn this row red.",
+  },
+  {
+    id: "P-OWASP-REACT-RESOURCE-URL-HREF-PARAM",
+    kind: "positive",
+    cls: "Query parameter read through new URL(window.location.href).searchParams reaches iframe src",
+    location: "src/owasp-react/resource-url-href-param.tsx",
+    match: ["unvalidated-resource-origin"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "GitLab #1595: the rule's sources are now bound to the page address, and this spelling does not pass through location.search, so the `new URL(<location>).searchParams` arm is its only route. MEASURED 2026-11-05: silent with that arm deleted, firing with it. -> review.",
   },
   {
     id: "P-OWASP-REACT-ROUTER-STATE-SECRET",
@@ -925,6 +935,20 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "Query-string URL checked against an allow-list of origins before it reaches an iframe src",
     location: "src/owasp-react/resource-url-origin-allowlist.tsx",
     note: "Merged sheet's remedy for P-OWASP-REACT-RESOURCE-URL-ORIGIN: the destination is compared against a fixed set of expected ORIGINS, not just a scheme. MEASURED 2026-10-22: fully silent. It was silent before GitLab #1514 for the trivial reason that nothing read the class; harvey-unvalidated-resource-origin now reads it and clears this form through its origin-gated-return sanitizer, so the row fails if that sanitizer stops recognising the remedy.",
+  },
+  {
+    id: "N-OWASP-REACT-RESOURCE-URL-MAP-GET",
+    kind: "negative",
+    cls: "A Map lookup, not the page address, reaches an iframe src",
+    location: "src/owasp-react/resource-url-map-get-safe.tsx",
+    note: "GitLab #1595: a module-constant Map looked up by a prop. MEASURED 2026-11-05 firing harvey-unvalidated-resource-origin before #1595 (the shared *dom_source's bare `$SP.get(...)`), with a message claiming the URL came from the query string; silent once the rule's sources are bound to the page address.",
+  },
+  {
+    id: "N-OWASP-REACT-RESOURCE-URL-SETTINGS-GET",
+    kind: "negative",
+    cls: "A settings-store read, not the page address, reaches an iframe src",
+    location: "src/owasp-react/resource-url-settings-get-safe.tsx",
+    note: "GitLab #1595: `settings.get(\"dashboardUrl\")` into iframe src. MEASURED 2026-11-05 firing before #1595 for the same reason as N-OWASP-REACT-RESOURCE-URL-MAP-GET; silent after.",
   },
   {
     id: "N-OWASP-REACT-SSR-DOMPURIFY-JSDOM",
