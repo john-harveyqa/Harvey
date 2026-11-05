@@ -113,8 +113,8 @@ describe("corpus lockfile OSV rows under registry integrity replay (GitLab #1556
   it("reports lockfile DEP-OSV rows at high tier with the capture replayed, and every one at review without it", async () => {
     const replayed = tiers(await rows(loadCorpusRegistryIntegrity(slug, target.commit).source));
     const unreplayed = tiers(await rows({ unavailable: "a corpus snapshot-mode run with no registry source" }));
-    expect(replayed.high).toBeGreaterThan(0);
-    expect(unreplayed).toEqual({ review: replayed.high + (replayed.review ?? 0) });
+    expect(replayed.high ?? 0).toBeGreaterThan(0);
+    expect(unreplayed).toEqual({ review: (replayed.high ?? 0) + (replayed.review ?? 0) });
   });
 
   it("aborts rather than degrading when the capture lacks an answer the rows need", async () => {
