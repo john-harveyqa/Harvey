@@ -39,9 +39,9 @@ describe("process-group CPU meter (#1497)", () => {
     // insertion order, so the order is stated explicitly: both orders must credit the same total.
     it.each([["child before grandchild", false], ["grandchild before child", true]])("credits child and grandchild once when both are reaped inside one interval: %s", async (_label, grandchildFirst) => {
       // child 100 + grandchild 50 sampled; the child's final 200 includes the grandchild's final 200.
-      const childEntry: [number, MemberCpu] = [2, member(100, 1)];
-      const grandchildEntry: [number, MemberCpu] = [3, member(50, 2)];
-      const first = new Map<number, MemberCpu>([[1, member(10, 0)], ...(grandchildFirst ? [grandchildEntry, childEntry] : [childEntry, grandchildEntry])]);
+      const childEntry: [number, ReturnType<typeof member>] = [2, member(100, 1)];
+      const grandchildEntry: [number, ReturnType<typeof member>] = [3, member(50, 2)];
+      const first = new Map<number, ReturnType<typeof member>>([[1, member(10, 0)], ...(grandchildFirst ? [grandchildEntry, childEntry] : [childEntry, grandchildEntry])]);
       expect(await run([first, new Map([[1, member(12, 0, 400)]])])).toBe(412);
     });
     it("rolls a reaped grandchild into its still-live parent, then the parent into the leader", async () => {
