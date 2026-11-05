@@ -6,7 +6,7 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
-import { checkRuntimeVersions, RUNTIME_TABLE_AS_OF } from "./runtime-version.js";
+import { checkRuntimeVersions, NODE_LTS_CODENAMES, RUNTIME_TABLE_AS_OF } from "./runtime-version.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -179,6 +179,13 @@ describe("pin sources and range honesty (#1498)", () => {
     expect(iron[0]!.location).toBe(".nvmrc (lts/iron)");
     expect(iron[0]!.precisionTier).toBe("review");
     expect(ids(scanFiles({ ".nvmrc": "lts/*\n" }))).toEqual(["RUNTIME-VERSION-00"]);
+  });
+
+  it(".nvmrc lts/lithium resolves to line 26 (codename from nodejs/Release schedule.json v26, read 2026-11-05)", () => {
+    expect(NODE_LTS_CODENAMES.lithium).toBe("26");
+    const lithium = scanFiles({ ".nvmrc": "lts/Lithium\n" });
+    expect(ids(lithium)).toEqual(["RUNTIME-NODE-CVE"]);
+    expect(lithium[0]!.location).toBe(".nvmrc (lts/Lithium)");
   });
 
   it(".tool-versions: php and nodejs lines are pins; other runtimes are disclosed as not covered", () => {
