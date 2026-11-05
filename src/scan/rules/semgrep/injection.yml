@@ -41,8 +41,11 @@ x-request-source: &request_source
     - pattern: $U.searchParams
     # #1221: the App Router request body — the shape 17 of 21 rules were blind to.
     - pattern: await $REQ.json()
-    # GitLab #1093: the multipart/urlencoded half of the request body, the Remix / React Router
-    # `action`, Next route-handler and Server Action form POST. The receiver is BOUND, never free: a
+    # GitLab #1093: the multipart/urlencoded half of the request body, as the Remix / React Router
+    # `action` and a Next route handler read it, off `request.formData()`. A Next Server Action never
+    # calls that: it receives the form as a FormData PARAMETER, which is GitLab #1594's arm below,
+    # not this one (an earlier version of this comment claimed this arm covered it).
+    # The receiver is BOUND, never free: a
     # `.get()`/`.getAll()` is a source only on a name assigned from `await <request>.formData()` in
     # the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
     # multipart call is the benign twin a name test would admit, so it stays silent
@@ -113,6 +116,54 @@ x-request-source: &request_source
         - metavariable-regex:
             metavariable: $REQ
             regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    # GitLab #1594: the Next.js SERVER ACTION form POST. An action never sees a request object: it
+    # receives the submitted form as a `FormData` PARAMETER (`(formData: FormData)`, or
+    # `(prevState, formData: FormData)` under useActionState), and every Server Action is a public
+    # POST endpoint. The parameter is a source only inside a `"use server"` directive, the module's
+    # (P-SERVER-ACTION-FILE-DIRECTIVE) or the function's own (P-SERVER-ACTION-FN-DIRECTIVE); a helper
+    # that merely takes a FormData stays silent (N-FORMDATA-HELPER-PARAM). ONE region serves both
+    # directive positions: MEASURED 2026-11-05 (semgrep 1.173.0), `"use server"; ...` opens at a
+    # function-body directive and spans the rest of that body, and dedicated function-level clauses
+    # changed no result on any probe, so they are not carried. The arrow `=> { ... }` twins ARE
+    # needed (the #1544 finding again): without them every block-bodied action arrow went silent,
+    # measured the same day on P3/P6/P8-shaped probes. Typed parameters bind by their
+    # `FormData` annotation under any name; an untyped parameter binds only under the name
+    # `formData`. KNOWN OVER-MATCH, MEASURED the same day: the statement pattern also matches the
+    # exact literal deep inside another statement (`const label = "use server";` opens the region
+    # after it). Population on the 15 reachable pinned corpus clones: 67 exact `"use server"`
+    # literals, every one on a directive line, so the over-match costs 0 rows today.
+    - patterns:
+        - pattern-either:
+            - pattern: $SAFD.get(...)
+            - pattern: $SAFD.getAll(...)
+            - pattern: Object.fromEntries($SAFD)
+            - pattern: Object.fromEntries($SAFD.entries())
+            - patterns:
+                - pattern: $SAVALIDATOR.$SACHECK($SAFD)
+                - metavariable-regex:
+                    metavariable: $SACHECK
+                    regex: ^(?:validate|parse|safeParse|parseAsync|safeParseAsync)$
+        - pattern-inside: |
+            "use server";
+            ...
+        - pattern-either:
+            - pattern-inside: |
+                function $SAFN(..., $SAFD: FormData, ...) { ... }
+            - pattern-inside: |
+                (..., $SAFD: FormData, ...) => ...
+            - pattern-inside: |
+                (..., $SAFD: FormData, ...) => { ... }
+            - patterns:
+                - pattern-either:
+                    - pattern-inside: |
+                        function $SAFNJS(..., $SAFD, ...) { ... }
+                    - pattern-inside: |
+                        (..., $SAFD, ...) => ...
+                    - pattern-inside: |
+                        (..., $SAFD, ...) => { ... }
+                - metavariable-regex:
+                    metavariable: $SAFD
+                    regex: ^formData$
     # #984: App Router next/headers request sources.
     - pattern: cookies()
     - pattern: headers()
