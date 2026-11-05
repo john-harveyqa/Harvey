@@ -58,6 +58,8 @@ interface AdapterContext {
   files: Map<string, CensusFile>;
 }
 
+const M8_DRIFT_ROW = "src/scan/m8-drift-row.ts";
+
 function reference(ctx: AdapterContext, path: string, anchor: string, needle = anchor): EvidenceLocation {
   const file = ctx.files.get(path);
   if (!file) throw new Error(`environment census adapter lost authoritative source ${path}`);
@@ -413,15 +415,18 @@ function corpusRows(ctx: AdapterContext): void {
         const b = object(baseline);
         if (Object.hasOwn(b, "reason") && Object.hasOwn(b, "mutationScore")) throw new Error(`environment census: ambiguous external baseline ${slug}:${module}`);
         const scorerName = Object.hasOwn(b, "reason") ? "revalidateNotRunReasons" : Object.hasOwn(b, "mutationScore") ? "scoreMutationBaseline" : "scoreExternalBaseline";
+        const scoreMutationBaseline = scorerName === "scoreMutationBaseline";
         const scorer = reference(ctx, external.path, scorerName);
-        // Bind the scorer call; its nested mutation invocation may yield asynchronously.
+        // Bind the scorer call; its nested mutation invocation may yield asynchronously. The --m8 call lives in
+        // m8DriftRow so a stubbed run can test it (GitLab #1568); a revision from before that has it in corpus-drift,
+        // and the census of a branch also generates its base revision with this adapter.
         const assertionNeedle = scorerName === "scoreMutationBaseline" ? "scoreMutationBaseline(target.slug, baseline," : `${scorerName}(target, findings)`;
         const note = string(b.note) ?? string(b.reason) ?? "";
         const source = row(ctx, file, `${evidence.anchor}/${module}`, "source-revision", `${slug}@${module}`, {
           evidence: { ...evidence, anchor: `${evidence.anchor}/${module}` }, consumer: consumer(scorer, `The ${scorerName} consumer owns this specific baseline shape. Finding counts, mutation scores and not-run reasons have separate consumers; #1853 owns schema extraction.`),
           observedIdentity: commit, identitySource: commit ? evidence : null,
           pinSource: commit ? { location: evidence, identity: commit, scope: "environment-behavior" } : null,
-          assertionVenue: { location: reference(ctx, "src/cli/corpus-drift.ts", `${scorerName}-call`, assertionNeedle), scope: "environment-behavior", claim: scorerName === "scoreMutationBaseline" ? "The --m8 path scores the Stryker killed/valid baseline only when this target has mutation configuration and dependency preparation. The ordinary source pass defers this tier." : scorerName === "revalidateNotRunReasons" ? "The source path revalidates this not-run reason when real module findings appear. Silence preserves the reason and is not proof of successful or complete module execution." : "The source path scores this finding-count baseline at the declared target pin. This offline census does not rerun it." },
+          assertionVenue: { location: reference(ctx, scoreMutationBaseline && ctx.files.has(M8_DRIFT_ROW) ? M8_DRIFT_ROW : "src/cli/corpus-drift.ts", `${scorerName}-call`, assertionNeedle), scope: "environment-behavior", claim: scorerName === "scoreMutationBaseline" ? "The --m8 path scores the Stryker killed/valid baseline only when this target has mutation configuration and dependency preparation. The ordinary source pass defers this tier." : scorerName === "revalidateNotRunReasons" ? "The source path revalidates this not-run reason when real module findings appear. Silence preserves the reason and is not proof of successful or complete module execution." : "The source path scores this finding-count baseline at the declared target pin. This offline census does not rerun it." },
           freshness: { requirement: "Remeasure affected module baselines against the same target pin when scanner/toolchain/configuration behavior changes. Historical note dates are not expiry enforcement.", observedAt: dateIn(note), expiresAt: null, enforcedBy: null },
           state: commit && /^[a-f0-9]{40}$/.test(commit) ? "pinned" : commit ? "recorded" : "wholly-unbound", resolution: commit && /^[a-f0-9]{40}$/.test(commit) ? "identified" : "dynamic",
           owner: "#1853 external-corpus baselines", links: ["#1853", "src/cli/corpus-drift.ts", "#1909"],

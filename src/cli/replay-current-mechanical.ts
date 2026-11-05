@@ -19,6 +19,7 @@ import {
   type CurrentMechanicalTargetDefinition,
 } from "../corpus-mechanical-readiness.js";
 import { loadCorpusAdvisorySnapshot } from "../corpus-advisory-snapshot.js";
+import { loadCorpusRegistryIntegrity } from "../corpus-registry-integrity.js";
 import { EXTERNAL_CORPUS } from "../scan/external-corpus.js";
 import { runMechanicalScanDetailed } from "../scan/mechanical.js";
 import { binaryVersion, digestFiles, digestParts } from "../scan/mechanical-phase-cache.js";
@@ -65,6 +66,7 @@ for (const target of allTargets.filter((candidate) => mine.has(candidate.slug)))
   try {
     const prepared = prepareCurrentMechanicalTarget({ target, checkoutDir, preparedDir, cloneCacheDir: process.env.HARVEY_CORPUS_CACHE_DIR });
     const snapshot = loadCorpusAdvisorySnapshot(target.slug, target.commit);
+    const registryIntegrity = loadCorpusRegistryIntegrity(target.slug, target.commit);
     const targetTreeIdentity = `${prepared.checkoutTree}:${JSON.stringify(target.vendoredSubtrees ?? [])}:${prepared.preparedTreeSha256}`;
     const secretCandidateIdentity = digestParts([
       targetTreeIdentity,
@@ -79,6 +81,7 @@ for (const target of allTargets.filter((candidate) => mine.has(candidate.slug)))
       targetTree: targetTreeIdentity,
       advisoryDigest: snapshot.digest,
       advisoryVersion: snapshot.osvScannerVersion,
+      registryIntegrityDigest: registryIntegrity.digest,
       secretCandidateIdentity,
       registry,
     });
@@ -87,6 +90,7 @@ for (const target of allTargets.filter((candidate) => mine.has(candidate.slug)))
       skipNetworkChecks: true,
       skipBundleScan: true,
       advisorySnapshot: snapshot,
+      registryIntegrity: registryIntegrity.source,
       secretCandidateIdentity,
       phaseCache: plan.phaseCache,
     });
@@ -110,6 +114,7 @@ for (const target of allTargets.filter((candidate) => mine.has(candidate.slug)))
       bundleDigest: digestParts(["bundle-pinned-off-v1"]),
       advisorySha256: snapshot.digest,
       advisoryVersion: snapshot.osvScannerVersion,
+      registryIntegritySha256: registryIntegrity.digest,
       secretCandidateIdentity,
       findings: result.findings,
       producers: result.detectors,

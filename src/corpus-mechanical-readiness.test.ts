@@ -167,7 +167,7 @@ function artifact(side: CurrentMechanicalExecutionArtifact["side"]): CurrentMech
         emptyGitlinks: [{ path: "apps/web/app/(marketing)", object: "f".repeat(40), representation: "empty-directory" }],
         captureBeforeInstall: true, installMutationAtCapture: false, skipBundleScan: true,
         bundleDigest: digestParts(["bundle-pinned-off-v1"]),
-        advisorySha256: digest, advisoryVersion: "osv-1", secretCandidateIdentity: digest,
+        advisorySha256: digest, advisoryVersion: "osv-1", registryIntegritySha256: digest, secretCandidateIdentity: digest,
         findings: [structuredClone(finding)],
         producers: [{ detector: "producer", phase: "structural-ast", order: 1, module: "M1", unitsExamined: 1, examinedUnitIdentities: [{ producer: "producer", kind: "target-path", identity: "a.ts" }], examinedUnitDigest: mechanicalExaminedUnitDigest([{ producer: "producer", kind: "target-path", identity: "a.ts" }]), findings: 1, durationMs: 1, status: "ran" }],
         context: { filesPresent: 1 } as never,
@@ -286,7 +286,7 @@ describe("fresh current mechanical producer ↔ replay readiness", () => {
     expect(producer).toContain("installTargetDeps(scanDir, target.m8?.installFlags ?? [], {");
     expect(producer).toContain("targetTree: targetTreeIdentity");
     expect(producer).toContain("dependencyPreparation }");
-    expect(producer).toContain("runMutationScan(target.slug, scanDir, target.m8, dependencyPreparation)");
+    expect(producer).toContain("runMutationScan(target.slug, scanDir, config, dependencyPreparation)");
     expect(producer).toContain("join(scanDir, m5Root)");
     expect(producer).toContain("join(scanDir, target.schemaPath)");
     expect(producer).toContain("const semgrepOutcome = mechanicalRun.semgrepOutcome;");
@@ -710,7 +710,7 @@ describe("fresh current mechanical producer ↔ replay readiness", () => {
       writeFileSync(join(cacheDir, "producer-artifact.json"), "{}\n");
       expect(() => buildCurrentMechanicalPhasePlan({
         side: "independent-replay", repoRoot: new URL("..", import.meta.url).pathname, cacheDir,
-        targetRevision: target.commit, targetTree: digest, advisoryDigest: digest, advisoryVersion: "osv-1", secretCandidateIdentity: digest,
+        targetRevision: target.commit, targetTree: digest, advisoryDigest: digest, advisoryVersion: "osv-1", registryIntegrityDigest: digest, secretCandidateIdentity: digest,
         registry: { identity: digest, files: [] },
       })).toThrow(/namespace is not empty/);
     } finally {

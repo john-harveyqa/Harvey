@@ -81,17 +81,17 @@ import {
   fpFloorViolations,
   FREE_TIER_EXPECTATIONS,
   isMutationBaseline,
-  isNotRun,
   m10FindingsFromPrismaSchema,
   m10FindingsFromSchema,
   moduleMatches,
   revalidateNotRunReasons,
   scoreExternalBaseline,
   scoreFreeTierExpectation,
-  scoreMutationBaseline,
   type CountedBaselineDiagnostic,
   type ExternalTarget,
 } from "../scan/external-corpus.js";
+import { loadCorpusRegistryIntegrity } from "../corpus-registry-integrity.js";
+import { corpusDriftExitCode, m8DriftRow } from "../scan/m8-drift-row.js";
 import { mutationRunFromArtifact } from "../mutation-scan.js";
 import { assertCorpusScannerCacheVerification, inspectCorpusScannerSeed, type CorpusScannerRecord } from "../corpus-scanner-cache.js";
 import { planCorpusScannerRun, runCorpusScanner } from "../corpus-scanner-runner.js";
@@ -707,6 +707,9 @@ function targetMechanicalPlan(target: ExternalTarget, prepared: PreparedMechanic
   const scanDir = prepared.scanDir;
   const snapshot = externalStateMode !== "live" ? loadCorpusAdvisorySnapshot(target.slug, target.commit) : undefined;
   const deterministicSnapshot = externalStateMode === "snapshot" ? snapshot : undefined;
+  // GitLab #1556: a snapshot run replays the registry's published integrity the way it replays OSV, so
+  // lockfile OSV rows are tiered from content and not left at review. A missing capture or answer fails.
+  const registryIntegrity = deterministicSnapshot ? loadCorpusRegistryIntegrity(target.slug, target.commit) : undefined;
   const skipNetworkChecks = externalStateMode === "snapshot";
   const secretCandidateIdentity = deterministicSnapshot ? digestParts([
     targetTreeIdentity,
@@ -721,6 +724,7 @@ function targetMechanicalPlan(target: ExternalTarget, prepared: PreparedMechanic
     targetTree: targetTreeIdentity,
     advisoryDigest: deterministicSnapshot.digest,
     advisoryVersion: deterministicSnapshot.osvScannerVersion,
+    registryIntegrityDigest: registryIntegrity!.digest,
     secretCandidateIdentity,
     registry: { identity: sharedRegistry!.identity!, files: sharedRegistry!.files! },
     producerMode: forceColdCache ? "verify" : "read-write",
@@ -736,13 +740,14 @@ function targetMechanicalPlan(target: ExternalTarget, prepared: PreparedMechanic
     deterministicExternalState: deterministicSnapshot && secretCandidateIdentity ? {
       advisoryDigest: deterministicSnapshot.digest,
       advisoryVersion: deterministicSnapshot.osvScannerVersion,
+      registryIntegrityDigest: registryIntegrity!.digest,
       secretCandidateIdentity,
     } : undefined,
     registryPackIdentity: sharedRegistry,
     registrySnapshotMode: registrySnapshotMode as "refresh" | "reuse" | "unavailable",
     onEvent: (message) => console.error(`  ${target.slug}: ${message}`),
   }) : undefined);
-  return { targetTreeIdentity, scanDir, snapshot, deterministicSnapshot, skipNetworkChecks, secretCandidateIdentity, currentPlan, phaseCache };
+  return { targetTreeIdentity, scanDir, snapshot, deterministicSnapshot, registryIntegrity, skipNetworkChecks, secretCandidateIdentity, currentPlan, phaseCache };
 }
 
 function mechanicalSeedReadiness(prepared: PreparedMechanicalTarget, phaseCache: MechanicalPhaseCacheOptions): CorpusCacheSeedReadiness[] {
@@ -817,7 +822,7 @@ for (const target of targets) {
         cloneCacheDir: process.env.HARVEY_CORPUS_CACHE_DIR,
       });
     });
-    const { targetTreeIdentity, scanDir, snapshot, deterministicSnapshot, skipNetworkChecks, secretCandidateIdentity, currentPlan, phaseCache } = targetMechanicalPlan(target, prepared!, targetPhaseCacheDir);
+    const { targetTreeIdentity, scanDir, snapshot, deterministicSnapshot, registryIntegrity, skipNetworkChecks, secretCandidateIdentity, currentPlan, phaseCache } = targetMechanicalPlan(target, prepared!, targetPhaseCacheDir);
     if (advisoryObservation && snapshot) {
       advisoryObservation.targets[target.slug]!.snapshot = {
         artifactSha256: snapshot.digest,
@@ -855,6 +860,7 @@ for (const target of targets) {
       skipNetworkChecks,
       skipBundleScan: true,
       advisorySnapshot: deterministicSnapshot,
+      registryIntegrity: registryIntegrity?.source,
       advisoryParitySnapshot: externalStateMode === "live-verify" ? snapshot : undefined,
       advisoryFindingChangeDisposition: externalStateMode === "live-verify" ? "record" : "throw",
       onAdvisoryObservation: advisoryObservation ? (comparison) => {
@@ -905,6 +911,7 @@ for (const target of targets) {
           bundleDigest: digestParts(["bundle-pinned-off-v1"]),
           advisorySha256: deterministicSnapshot.digest,
           advisoryVersion: deterministicSnapshot.osvScannerVersion,
+          registryIntegritySha256: registryIntegrity!.digest,
           secretCandidateIdentity,
           findings: mechanicalRun.findings,
           producers: mechanicalRun.detectors,
@@ -928,25 +935,10 @@ for (const target of targets) {
     // binary. Targets whose M8 is not-run keep their recorded reason; the zero-test targets are
     // scored by the source-tier pass below, where #224's finding IS the count.
     if (m8) {
-      if (target.m8) {
-        const baseline = target.modules.M8;
-        if (!isMutationBaseline(baseline)) {
-          throw new Error(`${target.slug}: has an m8 config but its M8 baseline is not a MutationBaseline — the manifest disagrees with itself about whether this target is scoreable`);
-        }
-        const row = scoreMutationBaseline(target.slug, baseline, await runMutationScan(target.slug, scanDir, target.m8, dependencyPreparation));
-        rows.push({ slug: row.slug, check: "M8 mutation baseline", pass: row.pass, detail: row.detail });
-      } else {
-        // Asked to mutation-score a target the manifest says isn't scoreable. Not a silent no-op:
-        // the reason is recorded, so print it and fail rather than exiting 0 having measured
-        // nothing (the coverage guard — a job that scores nothing must not look green).
-        const baseline = target.modules.M8;
-        rows.push({
-          slug: target.slug,
-          check: "M8 mutation baseline",
-          pass: false,
-          detail: `NOT SCOREABLE: ${isNotRun(baseline) ? baseline.reason : "this target's M8 is scored by the source-tier pass (#224's zero-coverage finding), not by mutation testing — run it without --m8"}`,
-        });
-      }
+      // Asked to mutation-score a target the manifest says isn't scoreable is not a silent no-op:
+      // m8DriftRow records the reason and fails rather than exiting 0 having measured nothing (the
+      // coverage guard — a job that scores nothing must not look green).
+      rows.push(await m8DriftRow(target, (config) => runMutationScan(target.slug, scanDir, config, dependencyPreparation)));
       continue;
     }
 
@@ -1174,7 +1166,7 @@ console.error(
 for (const b of floorBreaches) console.error(`✗ SATURATED FLOOR ${b.slug} / ${b.module} — declared fpFloor, baseline carries ${b.counted} graded row(s)`);
 
 const failed = rows.filter((r) => !r.pass);
-if (failed.length === 0 && unscored.length === 0 && floorBreaches.length === 0) {
+if (corpusDriftExitCode(rows, unscored.length, floorBreaches.length) === 0) {
   if (cacheProducerJobId) {
     const ownership = corpusCacheOwnershipScope(EXTERNAL_CORPUS.map((target) => ({ ...target, installFlags: target.m8?.installFlags })), currentShard.index);
     writeCorpusCacheScoringReceipt(join(phaseCacheDir!, `shard${currentShard.index}`), {

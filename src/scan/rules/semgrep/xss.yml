@@ -1522,9 +1522,12 @@ rules:
   #    Semgrep does not match the bare-name pattern against it (MEASURED 2026-10-23, the round-4
   #    verifier's n01:17,23,29,35 and g02:27 were silent). Semgrep is single-file, so a list this
   #    file exports and another module mutates is not seen either (GitLab #1550).
-  #  - A switch is a fixed list only over string or number literal case labels: a label read off
-  #    the request (`case search.get("t"):`) is a pattern-not on the switch sanitizer (MEASURED
-  #    2026-10-23, the round-4 verifier's k02:23 was silent).
+  #  - A switch is a fixed list only over string or number literal case labels, or `Obj.Member`
+  #    where this file declares Obj as an enum or as an `as const` or Object.freeze'd object of
+  #    literals (GitLab #1552): a label read off the request (`case search.get("t"):`), a parameter,
+  #    or a member of anything else is a pattern-not on the switch sanitizer (MEASURED 2026-10-23,
+  #    the round-4 verifier's k02:23 was silent). The declaration is read off the text because the
+  #    JavaScript pattern parser rejects `enum` and a pattern ignores `as const`; see the arms.
   #  - NOT REACHED AT ALL: a sink anywhere in a switch whose `default:` is not its LAST clause,
   #    whether the sink's clause comes before the default, is the default, or follows it. MEASURED
   #    2026-10-23 (semgrep 1.164.0): `switch (t) { default: warn(); case "text": return <input
@@ -1607,7 +1610,20 @@ rules:
       (Array.from, Object.freeze, Object.keys, Object.values, Object.entries, JSON.stringify,
       String, console.*), or pushed to by a function declared above it (GitLab #1550).
       Nor is a switch on x.type whose case label is anything other than a string or number literal
-      (case search.get("t"):), since the caller then chooses the value the switch admits.
+      or a member of a fixed object this file declares (case search.get("t"):, case wanted:, case
+      cfg.type:), since the caller then chooses the value the switch admits. A fixed object is
+      read off the file's text, not its meaning: an enum, an object literal of string or number
+      values followed by as const (a compile-time marker only, it does not stop a write at run
+      time), or Object.freeze of one, among the first eight such declarations in the file; an enum
+      or constant that is imported, declared later than the eighth, or not in one of those shapes
+      is not fixed, so a switch over it stays reported. These are NOT read, so a switch over them
+      is silenced although the caller may choose the label: a parameter or local that shadows the
+      name of a fixed object declared elsewhere in the file (case CFG.T:); an as const object
+      declared in another function, or a file-level mutable binding of the same name as one; the
+      text enum X { or an as const object appearing only inside a comment or a string; a write to
+      an as const object or an enum at run time through a cast ((KINDS as any).TEXT = v); and
+      Object.assign(Kind, {...}) on an enum or an as const object (the same class as GitLab
+      #1690, applied to case-label objects).
       SCOPE OF THIS CHECK (GitLab #1517), so its silence elsewhere is not read as a clean bill of
       health: the allow-list is recognised only when it is spelled out in the same file with the
       string "type" among its literal members, in the same three spellings
@@ -2120,18 +2136,63 @@ rules:
                   ...
                   return <... <input {...$X}>...</input> ...>;
               }
-          # A case label that is not a string or number literal (`case search.get("t"):`) lets the
-          # caller choose the value the switch admits, so such a switch is not a fixed list.
+          # A case label that is not fixed lets the caller choose the value the switch admits, so
+          # such a switch is not a fixed list. Fixed is a string or number literal, or `Obj.Member`
+          # where this file declares Obj as an enum, or as an object literal marked `as const` (a
+          # compile-time marker, NOT a run-time guarantee) or frozen with Object.freeze, whose Member
+          # is a string literal (GitLab #1552). A label read from a call, a parameter or the request,
+          # an `Obj.Member` whose Obj is imported, a parameter or not in those shapes, or a longer
+          # chain, is not fixed. The text read misses six shapes, listed in the rule message.
           - pattern-not:
-              patterns:
-                - pattern: |
-                    switch ($E) {
-                      case $L:
-                        ...
-                    }
-                - metavariable-regex:
-                    metavariable: $L
-                    regex: ^(?!(?:"[^"\\\n]*"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)$)
+              pattern-either:
+                - patterns:
+                    - pattern: |
+                        switch ($SWD) {
+                          case $L:
+                            ...
+                        }
+                    - metavariable-regex:
+                        metavariable: $L
+                        regex: ^(?!(?:"[^"\\\n]*"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)$)(?![A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$)
+                - patterns:
+                    - pattern: |
+                        switch ($SWD) {
+                          case $O.$M:
+                            ...
+                        }
+                    # What makes `Obj` fixed is not written as a Semgrep pattern: the JavaScript
+                    # pattern parser rejects `enum`, and a pattern ignores `as const`, so it would
+                    # also accept a plain mutable object. It is read off the text instead: the Nth
+                    # declaration in the file (N up to eight, each arm skipping N-1 atomically) of
+                    # an enum, an object literal of string or number values followed by `as const`,
+                    # or Object.freeze of one, whose name is compared with the label's object.
+                    - pattern-not:
+                        patterns:
+                          - pattern: |
+                              switch ($SWD) {
+                                case $O.$M:
+                                  ...
+                              }
+                          - pattern-either:
+                            - pattern-regex: >-
+                                (?s)\A.*?(?|\benum\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*\{|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\)).*\z
+                            - pattern-regex: >-
+                                (?s)\A(?>.*?(?|\benum\s+[A-Za-z_$][\w$]*\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\))){1}.*?(?|\benum\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*\{|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\)).*\z
+                            - pattern-regex: >-
+                                (?s)\A(?>.*?(?|\benum\s+[A-Za-z_$][\w$]*\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\))){2}.*?(?|\benum\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*\{|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\)).*\z
+                            - pattern-regex: >-
+                                (?s)\A(?>.*?(?|\benum\s+[A-Za-z_$][\w$]*\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\))){3}.*?(?|\benum\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*\{|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\)).*\z
+                            - pattern-regex: >-
+                                (?s)\A(?>.*?(?|\benum\s+[A-Za-z_$][\w$]*\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\))){4}.*?(?|\benum\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*\{|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\)).*\z
+                            - pattern-regex: >-
+                                (?s)\A(?>.*?(?|\benum\s+[A-Za-z_$][\w$]*\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\))){5}.*?(?|\benum\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*\{|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\)).*\z
+                            - pattern-regex: >-
+                                (?s)\A(?>.*?(?|\benum\s+[A-Za-z_$][\w$]*\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\))){6}.*?(?|\benum\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*\{|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\)).*\z
+                            - pattern-regex: >-
+                                (?s)\A(?>.*?(?|\benum\s+[A-Za-z_$][\w$]*\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\))){7}.*?(?|\benum\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*\{|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*as\s+const\b|\bconst\s+(?P<FIXEDNAME>[A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*Object\.freeze\(\s*\{(?:\s*(?:[A-Za-z_$][\w$]*|\"[^\"\\\n]*\")\s*:\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)\s*,?)*\s*\}\s*\)).*\z
+                          - metavariable-comparison:
+                              metavariable: $FIXEDNAME
+                              comparison: str($FIXEDNAME) == str($O)
           - focus-metavariable: $X
       # GitLab #1548: `{ ...safe, ...FIXED }` where FIXED is a same-file const object literal with a
       # `type` key whose value is a string literal. The later spread wins, so the caller's type is

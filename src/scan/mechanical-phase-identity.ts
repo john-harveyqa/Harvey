@@ -27,6 +27,9 @@ interface PhaseIdentityOptions {
   deterministicExternalState?: {
     advisoryDigest: string;
     advisoryVersion: string;
+    // GitLab #1556: the registry-integrity capture decides the tier of every lockfile OSV row, so a
+    // cached dependency phase is only valid for the capture it was computed with.
+    registryIntegrityDigest: string;
     secretCandidateIdentity: string;
   };
 }
@@ -274,6 +277,7 @@ export function buildMechanicalPhaseCache(options: PhaseIdentityOptions): Mechan
       options: options.optionIdentity,
       advisorySnapshot: options.deterministicExternalState.advisoryDigest,
       advisoryVersion: options.deterministicExternalState.advisoryVersion,
+      registryIntegritySnapshot: options.deterministicExternalState.registryIntegrityDigest,
     };
   }
   return {

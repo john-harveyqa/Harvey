@@ -109,9 +109,13 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     // value into an <input>, two fixed lists mutated after their declaration, two guards that render
     // the input in the call before their exit, two lists mutated through `?.`, and four round-5
     // shapes (three lists mutated through a `!` non-null assertion, a switch whose case label is read
-    // off the request): the guard sanitizers must require an exit that is not the sink, over a list
-    // nothing adds to, and a switch over literal labels only.
-    expect(hit.get("prop-spread-allowlist-input-type-guard-not-exiting.tsx")).toBe(19);
+    // off the request), and three GitLab #1552 shapes (a parameter label, a mutable const member
+    // label, a parameter member beside an enum member), and two of the same label shapes (a request
+    // call, a parameter) whose default THROWS: the throw-default arms bound the thrown value to the
+    // same metavariable as the label exemption's switch subject, which silenced both until the
+    // exemption's subject was renamed. The guard sanitizers must require an exit that is not the
+    // sink, over a list nothing adds to, and a switch over fixed labels only.
+    expect(hit.get("prop-spread-allowlist-input-type-guard-not-exiting.tsx")).toBe(24);
     // ` type =` / ` type:` text where no override is, and a trailing untyped constant spread.
     expect(hit.get("prop-spread-allowlist-input-type-text-decoys.tsx")).toBe(4);
     // GitLab #1547: an object-rest copy that keeps `type`, alone and after another key.
@@ -157,6 +161,9 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     // A guard that leaves the function unless the type is in a fixed list (operator ruling: report
     // only where the values are not otherwise constrained).
     expect(hit.get("prop-spread-allowlist-input-type-guarded.tsx")).toBeUndefined();
+    // GitLab #1552: a switch whose case labels are enum members or members of an `as const` or
+    // frozen object declared in the file is a fixed list too.
+    expect(hit.get("prop-spread-allowlist-input-type-switch-fixed-labels.tsx")).toBeUndefined();
     expect(hit.get("prop-spread-allowlist-input-no-type.tsx")).toBeUndefined();
     // A wrapper forwarding its OWN props is not an attacker-controlled object.
     expect(hit.get("prop-spread-allowlist-input-own-props.tsx")).toBeUndefined();
