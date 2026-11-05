@@ -21,7 +21,6 @@ import { serializeJourneyInventoryV1 } from "./journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(REPO_ROOT, "src", "__fixtures__", "journey-run");
-const CASE_TIMEOUT_MS = 90_000;
 const CHILD_DEADLINE_MS = 60_000;
 const temporary: string[] = [];
 
@@ -85,7 +84,7 @@ describe("journey run — Vitest Browser against a real Chromium (#1434 5a, 5b)"
     expect(result.artifact.tests.some((row) => row.reason?.reasonCode === "report-parser-unavailable")).toBe(false);
     expect(result.artifact.projects.map((row) => row.health)).toEqual(["failing"]);
     expect(result.artifact.conservation).toMatchObject({ ok: true, tests: { inventory: 4, rows: 4, bound: 4 } });
-  }, CASE_TIMEOUT_MS);
+  });
 
   it("5b: a --shuffle-seed run records sequence-shuffle with its seed and the order the run actually used, and the order follows the seed", async () => {
     const first = await runFixture("vitest-browser", { shuffleSeed: 7 });
@@ -101,14 +100,14 @@ describe("journey run — Vitest Browser against a real Chromium (#1434 5a, 5b)"
     const unshuffled = await runFixture("vitest-browser");
     expect(unshuffled.task.shuffle).toEqual({ requested: false, mechanism: "not-requested" });
     expect(unshuffled.task.execution!.order, "no shuffle was requested, so no order claim is made").toBeUndefined();
-  }, CASE_TIMEOUT_MS * 4);
+  });
 
   it("a missing browser is present-unrun missing-browser, never a pass: the report lists the file with zero assertions", async () => {
     const result = await runFixture("vitest-browser", { env: { PLAYWRIGHT_BROWSERS_PATH: join(tmpdir(), "harvey-no-browsers-here") } });
     expect(result.task.health).toBe("present-unrun");
     expect(result.task.healthReason).toMatchObject({ reasonCode: "missing-browser" });
     expect(result.artifact.summary.tests).toMatchObject({ "present-unrun": 4, passing: 0 });
-  }, CASE_TIMEOUT_MS);
+  });
 });
 
 describe("journey run — Playwright browser artifacts (#1434 6a)", () => {
@@ -128,7 +127,7 @@ describe("journey run — Playwright browser artifacts (#1434 6a)", () => {
       expect(file.bytes).toBeGreaterThan(0);
     }
     expect(artifacts.files.find((file) => file.path.endsWith("trace.zip"))!.bytes).toBeGreaterThan(1_000);
-  }, CASE_TIMEOUT_MS);
+  });
 
   it("byte budget: a budget the trace exceeds leaves it listed with its digest but not copied, and marks the set truncated", async () => {
     // MEASURED 2026-11-04 (playwright 1.64.1, chromium headless shell): the screenshot is ~8 KB, the
@@ -144,7 +143,7 @@ describe("journey run — Playwright browser artifacts (#1434 6a)", () => {
     expect(trace.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(trace.bytes).toBeGreaterThan(budget - 9_000);
     expect(artifacts.files.some((file) => file.copied), "files that fit are still copied").toBe(true);
-  }, CASE_TIMEOUT_MS);
+  });
 
   it("file budget: a one-file budget stops collection after one file and says so", async () => {
     const limited = await runFixture("browser-artifacts", { artifactBudgets: { files: 1 } });
@@ -152,5 +151,5 @@ describe("journey run — Playwright browser artifacts (#1434 6a)", () => {
     expect(artifacts.files).toHaveLength(1);
     expect(artifacts.truncated).toBe(true);
     expect(limited.artifact.limits.artifactFileBudget).toBe(1);
-  }, CASE_TIMEOUT_MS);
+  });
 });
