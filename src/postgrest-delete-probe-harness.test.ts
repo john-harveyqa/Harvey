@@ -10,7 +10,7 @@ const tools = new URL("../tools/", import.meta.url).pathname;
 const work = mkdtempSync(join(tmpdir(), "delprobe-test-"));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-// A daemon address that cannot answer: the probe arms never run, so this needs no Docker.
+// A daemon address nothing listens on: the probe arms never run, so this needs no Docker.
 const noDocker = { ...process.env, DOCKER_HOST: "unix:///nonexistent.sock" };
 const node = (script: string, args: string[] = []) =>
   spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: noDocker, timeout: 30_000 });
