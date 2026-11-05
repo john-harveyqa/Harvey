@@ -1611,11 +1611,19 @@ rules:
       String, console.*), or pushed to by a function declared above it (GitLab #1550).
       Nor is a switch on x.type whose case label is anything other than a string or number literal
       or a member of a fixed object this file declares (case search.get("t"):, case wanted:, case
-      cfg.type:), since the caller then chooses the value the switch admits. A fixed object is an
-      enum, an object literal of string or number values followed by as const, or Object.freeze of
-      one, among the first eight such declarations in the file; an enum or constant that is
-      imported, declared later than the eighth, or not read-only is not fixed, so a switch over it
-      stays reported.
+      cfg.type:), since the caller then chooses the value the switch admits. A fixed object is
+      read off the file's text, not its meaning: an enum, an object literal of string or number
+      values followed by as const (a compile-time marker only, it does not stop a write at run
+      time), or Object.freeze of one, among the first eight such declarations in the file; an enum
+      or constant that is imported, declared later than the eighth, or not in one of those shapes
+      is not fixed, so a switch over it stays reported. These are NOT read, so a switch over them
+      is silenced although the caller may choose the label: a parameter or local that shadows the
+      name of a fixed object declared elsewhere in the file (case CFG.T:); an as const object
+      declared in another function, or a file-level mutable binding of the same name as one; the
+      text enum X { or an as const object appearing only inside a comment or a string; a write to
+      an as const object or an enum at run time through a cast ((KINDS as any).TEXT = v); and
+      Object.assign(Kind, {...}) on an enum or an as const object (the same class as GitLab
+      #1690, applied to case-label objects).
       SCOPE OF THIS CHECK (GitLab #1517), so its silence elsewhere is not read as a clean bill of
       health: the allow-list is recognised only when it is spelled out in the same file with the
       string "type" among its literal members, in the same three spellings
@@ -2130,15 +2138,16 @@ rules:
               }
           # A case label that is not fixed lets the caller choose the value the switch admits, so
           # such a switch is not a fixed list. Fixed is a string or number literal, or `Obj.Member`
-          # where this file declares Obj as an enum, or as an object literal made read-only with
-          # `as const` or Object.freeze whose Member is a string literal (GitLab #1552). A label
-          # read from a call, a parameter or the request, an `Obj.Member` whose Obj is imported, a
-          # parameter or not read-only, or a longer chain, is not fixed.
+          # where this file declares Obj as an enum, or as an object literal marked `as const` (a
+          # compile-time marker, NOT a run-time guarantee) or frozen with Object.freeze, whose Member
+          # is a string literal (GitLab #1552). A label read from a call, a parameter or the request,
+          # an `Obj.Member` whose Obj is imported, a parameter or not in those shapes, or a longer
+          # chain, is not fixed. The text read misses six shapes, listed in the rule message.
           - pattern-not:
               pattern-either:
                 - patterns:
                     - pattern: |
-                        switch ($E) {
+                        switch ($SWD) {
                           case $L:
                             ...
                         }
@@ -2147,7 +2156,7 @@ rules:
                         regex: ^(?!(?:"[^"\\\n]*"|'[^'\\\n]*'|-?\d+(?:\.\d+)?)$)(?![A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$)
                 - patterns:
                     - pattern: |
-                        switch ($E) {
+                        switch ($SWD) {
                           case $O.$M:
                             ...
                         }
@@ -2160,7 +2169,7 @@ rules:
                     - pattern-not:
                         patterns:
                           - pattern: |
-                              switch ($E) {
+                              switch ($SWD) {
                                 case $O.$M:
                                   ...
                               }

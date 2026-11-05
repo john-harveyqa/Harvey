@@ -247,6 +247,32 @@ export function SwitchCaseLabelFromParameterMemberBesideEnum({ search, config }:
   return <input {...safeProps} />;
 }
 
+export function SwitchCaseLabelFromRequestThrowingDefault({ search }: { search: URLSearchParams }) {
+  const userInput = JSON.parse(search.get("fieldProps") ?? "{}");
+  const safeProps = Object.fromEntries(Object.entries(userInput).filter(([key]) => ALLOWED_PROPS.has(key)));
+  switch (safeProps.type) {
+    case search.get("t"):
+      break;
+    default:
+      throw new Error("unsupported type");
+  }
+  return <input {...safeProps} />;
+}
+
+export function SwitchCaseLabelFromParameterThrowingDefault({ search, wanted }: { search: URLSearchParams; wanted: string }) {
+  const userInput = JSON.parse(search.get("fieldProps") ?? "{}");
+  const safeProps = Object.fromEntries(Object.entries(userInput).filter(([key]) => ALLOWED_PROPS.has(key)));
+  switch (safeProps.type) {
+    case "text":
+      break;
+    case wanted:
+      break;
+    default:
+      throw new Error("unsupported type");
+  }
+  return <input {...safeProps} />;
+}
+
 function Checkbox(props: Record<string, unknown>) {
   return <input type="checkbox" {...props} />;
 }

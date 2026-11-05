@@ -110,9 +110,12 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     // the input in the call before their exit, two lists mutated through `?.`, and four round-5
     // shapes (three lists mutated through a `!` non-null assertion, a switch whose case label is read
     // off the request), and three GitLab #1552 shapes (a parameter label, a mutable const member
-    // label, a parameter member beside an enum member): the guard sanitizers must require an exit
-    // that is not the sink, over a list nothing adds to, and a switch over fixed labels only.
-    expect(hit.get("prop-spread-allowlist-input-type-guard-not-exiting.tsx")).toBe(22);
+    // label, a parameter member beside an enum member), and two of the same label shapes (a request
+    // call, a parameter) whose default THROWS: the throw-default arms bound the thrown value to the
+    // same metavariable as the label exemption's switch subject, which silenced both until the
+    // exemption's subject was renamed. The guard sanitizers must require an exit that is not the
+    // sink, over a list nothing adds to, and a switch over fixed labels only.
+    expect(hit.get("prop-spread-allowlist-input-type-guard-not-exiting.tsx")).toBe(24);
     // ` type =` / ` type:` text where no override is, and a trailing untyped constant spread.
     expect(hit.get("prop-spread-allowlist-input-type-text-decoys.tsx")).toBe(4);
     // GitLab #1547: an object-rest copy that keeps `type`, alone and after another key.
