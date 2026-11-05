@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyBaseline, diffAgainstBaseline as rawDiff, diffReadiness, validateReadinessDiffV1, findingIdentity, normalizeLocation } from "./audit-diff.js";
 import { type AuditContext, type Finding, type FindingsDocument, type ReportMeta, validateFindings } from "./findings.js";
+import { verifyResultToFinding } from "./pentest/live-standup.js";
 import { discoverReadinessPlan } from "./audit-readiness.js";
 import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
 import { captureSourceSentinel } from "./disposable-target.js";
@@ -214,6 +215,74 @@ describe("readiness evidence comparison (#1898)", () => {
       const altered = structuredClone(original); mutate(altered);
       expect(() => diffReadiness(original, altered)).toThrow(/readiness/);
     }
+  });
+});
+
+describe("legacy M2 app-route taxonomy alias (#1464)", () => {
+  const legacy = (over: Partial<Finding>): Finding => ({
+    id: "M2-APP-NO-RATE-LIMIT", title: "NO-RATE-LIMIT: proven by live app-route probe", severity: "High", confidence: "Confirmed",
+    category: "Dynamic pen-test (M2)", taxonomy: "M2 \u2014 App-route / seam probe", location: "http://127.0.0.1:3000/api/coupon/redeem",
+    status: "Proven", evidence: "e", impact: "i", fix: "f", value: 4, ease: 3, safety: 4, ...over,
+  });
+  const current = (findingId: string, url = "http://127.0.0.1:3000/api/coupon/redeem"): Finding =>
+    verifyResultToFinding({
+      findingId, verdict: "proven", severity: "High", evidence: "i",
+      repro: { request: { method: "POST", url, headers: {} }, expected: "throttled", actual: "5/5 accepted" },
+    });
+
+  it("gives a pre-#1411 shared-label row the same identity as its per-class successor", () => {
+    expect(findingIdentity(legacy({}))).toBe(findingIdentity(current("NO-RATE-LIMIT")));
+  });
+
+  it("aliases the external-target label by its M2-EXT id suffix", () => {
+    const old = legacy({ id: "M2-EXT-DIRECT-SERVICE-CALL", taxonomy: "M2 \u2014 External-target app-route probe" });
+    const now = legacy({ id: "M2-EXT-DIRECT-SERVICE-CALL", taxonomy: "M2 \u2014 External-target app-route / DIRECT-SERVICE-CALL" });
+    expect(findingIdentity(old)).toBe(findingIdentity(now));
+  });
+
+  it("keeps a different class at the same URL a different finding", () => {
+    expect(findingIdentity(legacy({}))).not.toBe(findingIdentity(current("MISSING-AUTH-SWEEP")));
+  });
+
+  it("does not alias the legacy label when the id carries no class", () => {
+    expect(findingIdentity(legacy({ id: "F-01" }))).not.toBe(findingIdentity(current("NO-RATE-LIMIT")));
+  });
+});
+
+describe("two-engagement diff across the per-class M2 taxonomy (#1464)", () => {
+  // Baseline: the committed pre-#1411 rows. Current: what verifyResultToFinding emits today for the
+  // same classes at the same URLs. The seam is the same-URL class pair.
+  const legacyRows = (JSON.parse(readFileSync(new URL("../reports/vuln-seam-app/M2.pass.json", import.meta.url), "utf8")) as { findings: Finding[] })
+    .findings.filter((f) => f.id.startsWith("M2-APP-") && f.taxonomy === "M2 \u2014 App-route / seam probe");
+  const currentRows = legacyRows.map((f) => verifyResultToFinding({
+    findingId: f.id.slice("M2-APP-".length), verdict: "proven", severity: "High", evidence: f.impact,
+    repro: { request: { method: "POST", url: f.location, headers: {} }, expected: "e", actual: "a" },
+  }));
+
+  it("reads real pre-rename rows", () => {
+    expect(legacyRows.length).toBeGreaterThan(0);
+  });
+
+  // OPERATOR RULING PENDING (awaiting-decision on GitLab #1464): whether `unresolved / possible
+  // carry-over` satisfies the issue's word "persistent". This asserts the MEASURED outcome, not a
+  // ruling; if the ruling is "persistent", change this assertion deliberately.
+  it("same-engine contexts: legacy rows are neither resolved nor new but unresolved carry-over", () => {
+    const r = diffAgainstBaseline(legacyRows, currentRows);
+    expect(r.counts).toEqual({ resolved: 0, persistent: 0, new: 0 });
+    expect(r.unresolved).toHaveLength(legacyRows.length);
+    for (const f of currentRows.map((c) => r.findings.find((x) => x.id === c.id)!)) {
+      expect(f.baselineStatus).toBe("unresolved");
+      expect(f.lowConfidenceMatch).toBe(f.id);
+    }
+  });
+
+  it("across the rename (producer engine changed): tool-change, nothing claimed resolved or new", () => {
+    const r = rawDiff(legacyRows, currentRows, {
+      priorContext: { ...context("prior"), producerVersions: { engine: "pre-1411" } },
+      currentContext: { ...context("current"), producerVersions: { engine: "post-1411" } },
+    });
+    expect(r.comparison.kind).toBe("tool-change");
+    expect(r.counts).toEqual({ resolved: 0, persistent: 0, new: 0 });
   });
 });
 

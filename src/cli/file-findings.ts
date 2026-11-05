@@ -29,7 +29,7 @@ import { JiraTracker } from "../trackers/jira.js";
 import { AzureDevOpsTracker } from "../trackers/azure-devops.js";
 import type { Tracker } from "../trackers/types.js";
 import type { Finding } from "../findings.js";
-import { fileFindings, planTickets, type FileOptions, type Grouping } from "../trackers/findings-to-tickets.js";
+import { fileFindings, planTickets, ticketSummaryLine, type FileOptions, type Grouping } from "../trackers/findings-to-tickets.js";
 import { makePacer } from "../trackers/rate-limit.js";
 import { intakeDoc, TRACKER_INTAKE, type TrackerKind } from "../trackers/scoped-tokens.js";
 
@@ -193,7 +193,7 @@ async function main(): Promise<void> {
     for (const failure of res.failed) console.error(`Ticket ${failure.ref?.id ?? failure.marker}: ${failure.stage} failed — ${failure.error}`);
   }
   console.log(`Ticket result saved to ${out}`);
-  console.log(`filed ${res.created.length}, ${update ? `updated ${res.updated.length}` : `skipped ${res.skipped.length}`} already-present; epics: ${res.epicsCreated} created, ${res.epicsReused} reused.`);
+  console.log(ticketSummaryLine(res, update));
   printExcluded(res.excluded);
 }
 

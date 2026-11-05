@@ -132,6 +132,11 @@ export class GitLabTracker implements Tracker, TicketWriteback {
     });
   }
 
+  async readBody(id: string): Promise<string | undefined> {
+    const issue = await trackerFetchJson<{ description: string | null }>(this.#fetch, this.#issuesUrl(`/${id}`), { method: "GET", headers: this.#headers() });
+    return issue.description ?? undefined;
+  }
+
   async updateStory(id: string, patch: UpdateStoryPatch): Promise<void> {
     const fields: Record<string, unknown> = {};
     if (patch.body !== undefined) fields.description = patch.body;

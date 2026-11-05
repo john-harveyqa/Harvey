@@ -152,6 +152,12 @@ export class JiraTracker implements Tracker, TicketWriteback {
     });
   }
 
+  async readBody(id: string): Promise<string | undefined> {
+    const issue = await trackerFetchJson<{ fields: { description: AdfNode | null } }>(this.#fetch, `${this.#baseUrl}/rest/api/3/issue/${id}?fields=description`, { method: "GET", headers: this.#jsonHeaders() });
+    const flatten = (node: AdfNode): string => (node.text ?? "") + (node.content?.map(flatten).join("\n") ?? "");
+    return issue.fields?.description ? flatten(issue.fields.description) : undefined;
+  }
+
   async updateStory(id: string, patch: UpdateStoryPatch): Promise<void> {
     const fields: Record<string, unknown> = {};
     if (patch.body !== undefined) fields.description = markdownToAdf(patch.body);
