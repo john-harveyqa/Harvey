@@ -19,12 +19,15 @@ async function processGroupCpuMs(pgid: number): Promise<Map<number, number>> {
         throw error;
       });
       if (stat === null) continue;
-      // After the parenthesised command name: state, ppid, pgrp, ... then utime, stime, cutime,
-      // cstime at offsets 11-14, in USER_HZ ticks, which Linux fixes at 100 for userspace. cutime and
-      // cstime carry reaped children (a git run through execFileSync), so a member never goes backwards.
+      // After the parenthesised command name: state, ppid, pgrp, ... then utime and stime at
+      // offsets 11-12, in USER_HZ ticks, which Linux fixes at 100 for userspace. cutime and cstime
+      // are deliberately not read: a reaped child that was sampled as its own member already
+      // counted, and adding it again through its parent double-counts (#1537). Per-pid monotonicity
+      // comes from the Math.max clamp in advance(), not from the field choice. The cost is that a
+      // child that lives and dies entirely between two samples goes unmeasured.
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
       if (Number(fields[2]) !== pgid) continue;
-      members.set(Number(entry), fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) * 10);
+      members.set(Number(entry), fields.slice(11, 13).reduce((sum, ticks) => sum + Number(ticks), 0) * 10);
     }
     return members;
   }
