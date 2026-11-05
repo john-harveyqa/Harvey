@@ -10,7 +10,7 @@ import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.j
 import type { JourneyRunAuthorizationStateV1, JourneyRunAuthorizationV1, JourneyRunOrigin, JourneyRunPlanV1, JourneyRunTaskPlanV1, JourneyTaskAdmission } from "./journey-run-schema.js";
 import { normalizeOrigin } from "./journey-run-schema.js";
 import { executionProfileFor, REPORT_PATH_PLACEHOLDER } from "./journey-run-registry.js";
-import { SecretRegistry } from "./secret-argv.js";
+import { isWatchableSecret, SecretRegistry } from "./secret-argv.js";
 
 export type JourneyAuthorizationInput =
   | { status: "bound"; value: JourneyRunAuthorizationV1; sha256: string }
@@ -220,7 +220,12 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
     const [bin, ...argvRest] = task.argv;
     const args = reportPath ? argvRest.map((token) => token.split(REPORT_PATH_PLACEHOLDER).join(reportPath)) : argvRest;
     // The substituted report path is the one token that did not pass the argv check above.
-    if (Object.values(values).some((value) => args.some((arg) => arg.includes(value)))) {
+    // REASON: The substituted report path is screened only for approved values Harvey watches as secrets everywhere else (isWatchableSecret: eight or more characters, not a placeholder), because the substitution adds only the operator's out-dir and Harvey's hash-named task directory, so a shorter value found there is a coincidental collision that exposes nothing; the target-declared argv above stays screened at every length.
+    // KIND: decisional
+    // PROVENANCE: MEASURED 2026-11-05 — the approved value "1" refused a clean Vitest Browser task whose task directory name held a 1 (src/journey-run-admission.test.ts, "only collides with the substituted report path").
+    // OWNER: Harvey supervisor
+    // DECISION: GitLab #1732 — its acceptance admits a minimum value length, recorded, in place of comparing only task-controlled path components.
+    if (Object.values(values).filter(isWatchableSecret).some((value) => args.some((arg) => arg.includes(value)))) {
       return { task, origins: originDecision.origins, admission: refusal("unsafe-argv", "The report path Harvey substituted into the command line contains an approved environment value; it cannot be spawned without exposing it.", "Keep approved values exclusively in the child environment and retain only clean tokenized argv.", authority), request: null };
     }
     const request: JourneySpawnRequest = { bin: bin!, args: Object.freeze(args), cwd, env: Object.freeze(env), reportPath };

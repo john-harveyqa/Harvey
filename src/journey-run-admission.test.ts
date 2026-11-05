@@ -179,5 +179,34 @@ describe("journey task admission", () => {
       expect(result.tasks[0]!.admission).toMatchObject({ decision: "refused", reasonCode: "unsafe-argv", reason: expect.stringContaining("report path") });
       expect(result.tasks[0]!.request).toBeNull();
     });
+
+    // GitLab #1732: the out-dir and the hash-named task directory are the only bytes the substitution
+    // adds, so a short approved value found there collides by coincidence and exposes nothing.
+    const runLayout = (root: string, outDir = "harvey-out") => ({ taskDirFor: () => join(root, outDir, "tasks", "01-3f9a1c0b2d7e") });
+
+    it.each(["1", "3f9a", "tasks", "harvey"])("admits a clean task whose short approved value %j only collides with the substituted report path", (value) => {
+      const root = vitestTarget();
+      const { admit, grant, bound } = setup(root);
+      const task = admit(bound(grant({ approvedEnvNames: ["FEATURE_FLAG"] })), { FEATURE_FLAG: value }, runLayout(root)).tasks[0]!;
+      expect(task.admission).toMatchObject({ decision: "admitted" });
+      expect(task.request!.reportPath).toContain(value);
+      expect(task.request!.env.FEATURE_FLAG).toBe(value);
+    });
+
+    it("still refuses an approved value of eight or more characters in the substituted path, and the boundary sits at eight", () => {
+      const root = vitestTarget();
+      const { admit, grant, bound } = setup(root);
+      const at = (value: string) => admit(bound(grant({ approvedEnvNames: ["TENANT_SLUG"] })), { TENANT_SLUG: value }, runLayout(root, "audit-acme-corp")).tasks[0]!;
+      expect(at("acme-cor").admission).toMatchObject({ decision: "refused", reasonCode: "unsafe-argv", reason: expect.stringContaining("report path") });
+      expect(at("acme-cor").request).toBeNull();
+      expect(at("acme-co").admission).toMatchObject({ decision: "admitted" });
+    });
+
+    it("keeps screening the target-declared argv at every length, so a short value in the script is still refused", () => {
+      const root = vitestTarget();
+      const { admit, grant, bound } = setup(root);
+      const task = admit(bound(grant({ approvedEnvNames: ["SUITE"] })), { SUITE: "e2e" }, runLayout(root)).tasks[0]!;
+      expect(task.admission).toMatchObject({ decision: "refused", reasonCode: "unsafe-argv", reason: expect.stringContaining("composed command line") });
+    });
   });
 });
