@@ -207,8 +207,6 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
   ],
   "docs/design/postgrest-write-eval-order.md": [
     "default. A public tool pointed at strangers' projects therefore cannot rely on it. Safety must come",
-    "4. **DELETE cannot be made non-destructive** and is therefore NOT probed. DELETE has no payload to",
-    "(RLS filtered the row out), so status alone cannot even confirm a policy exists. The full M2",
     "(a finding); `401|403` → **denied** (good); any `2xx` → **persisted** — impossible with an empty",
   ],
   "docs/design/quick-scan-tier.md": [

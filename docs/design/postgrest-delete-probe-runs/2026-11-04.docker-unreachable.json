@@ -1,0 +1,7 @@
+{
+  "harness": "tools/postgrest-delete-probe.mjs",
+  "run": "harvey-delprobe-ff55338f",
+  "error": "docker network create harvey-delprobe-ff55338f -> 1: failed to connect to the docker API at unix:///nonexistent.sock; check if the path is correct and if the daemon is running: dial unix /nonexistent.sock: connect: no such file or directory",
+  "notChecked": true,
+  "teardown": []
+}

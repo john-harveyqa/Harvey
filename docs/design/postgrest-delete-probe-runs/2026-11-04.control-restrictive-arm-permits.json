@@ -1,0 +1,214 @@
+{
+  "harness": "tools/postgrest-delete-probe.mjs",
+  "run": "harvey-delprobe-93bdeebc",
+  "identity": {
+    "postgresImage": "postgres@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+    "postgrestImage": "public.ecr.aws/supabase/postgrest@sha256:54000f24847d01a2c2302e0041cf0618b875c57fb48507d743cfa9aaa50bf43c",
+    "controls": [
+      "restrictive-arm-permits"
+    ],
+    "postgresVersion": "PostgreSQL 16.15 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+    "postgrestVersion": "14.12"
+  },
+  "schemaSha256": "06e1857c1a8c5d9d75d0380f71e3455ecd2049f81c23fe10fbe514c0ebe6844a",
+  "arms": [
+    {
+      "arm": "1-no-delete-grant",
+      "request": "DELETE /arm_nogrant?id=eq.00000000-0000-4000-8000-00000000dead  Prefer: return=representation",
+      "status": 401,
+      "code": "42501",
+      "body": "{\"code\":\"42501\",\"details\":null,\"hint\":null,\"message\":\"permission denied for table arm_nogrant\"}",
+      "preferenceApplied": null,
+      "before": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 2,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "after": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 2,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "note": "grant-level signal"
+    },
+    {
+      "arm": "2-permissive-zero-match",
+      "request": "DELETE /arm_permissive?id=eq.00000000-0000-4000-8000-00000000dead  Prefer: return=representation",
+      "status": 200,
+      "code": null,
+      "body": "[]",
+      "preferenceApplied": "return=representation",
+      "before": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 2,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "after": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 2,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "note": "RLS would ALLOW; nothing matches"
+    },
+    {
+      "arm": "2-permissive-zero-match-minimal",
+      "request": "DELETE /arm_permissive?id=eq.00000000-0000-4000-8000-00000000dead  Prefer: return=minimal",
+      "status": 204,
+      "code": null,
+      "body": "",
+      "preferenceApplied": "return=minimal",
+      "before": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 2,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "after": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 2,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "note": "same, return=minimal"
+    },
+    {
+      "arm": "3-restrictive-names-victim",
+      "request": "DELETE /arm_restrictive?id=eq.00000000-0000-4000-8000-000000000301  Prefer: return=representation",
+      "status": 200,
+      "code": null,
+      "body": "[{\"id\":\"00000000-0000-4000-8000-000000000301\",\"secret\":\"victim\"}]",
+      "preferenceApplied": "return=representation",
+      "before": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 2,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "after": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 1,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "note": "row exists; RLS USING hides it from DELETE"
+    },
+    {
+      "arm": "3-restrictive-names-victim-minimal",
+      "request": "DELETE /arm_restrictive?id=eq.00000000-0000-4000-8000-000000000302  Prefer: return=minimal",
+      "status": 204,
+      "code": null,
+      "body": "",
+      "preferenceApplied": "return=minimal",
+      "before": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 1,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "after": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 0,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "note": "same, return=minimal"
+    },
+    {
+      "arm": "4-statement-trigger-zero-match",
+      "request": "DELETE /arm_stmt_trigger?id=eq.00000000-0000-4000-8000-00000000dead  Prefer: return=representation",
+      "status": 200,
+      "code": null,
+      "body": "[]",
+      "preferenceApplied": "return=representation",
+      "before": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 0,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 0
+      },
+      "after": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 0,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 1
+      },
+      "note": "zero rows; statement trigger"
+    },
+    {
+      "arm": "5-rollback-default",
+      "request": "DELETE /arm_rollback?id=eq.00000000-0000-4000-8000-000000000501  Prefer: tx=rollback,return=representation",
+      "status": 200,
+      "code": null,
+      "body": "[{\"id\":\"00000000-0000-4000-8000-000000000501\",\"secret\":\"a\"}]",
+      "preferenceApplied": "return=representation",
+      "before": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 0,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 3,
+        "audit_log": 1
+      },
+      "after": {
+        "arm_nogrant": 2,
+        "arm_permissive": 2,
+        "arm_restrictive": 0,
+        "arm_stmt_trigger": 2,
+        "arm_rollback": 2,
+        "audit_log": 1
+      },
+      "note": "default (db-tx-end=commit)"
+    }
+  ],
+  "overrideObservation": null,
+  "limits": {
+    "grantSignal": "42501",
+    "L1_policyIndistinguishable": false,
+    "L2_zeroRowSideEffect": true,
+    "L3_defaultRollbackNotHonored": true
+  },
+  "reasonHolds": true,
+  "digest": "1cf846964b152240458c9c6c7da2c872742b9a921d27361b8ef51235fa7644c7",
+  "teardown": [
+    {
+      "container": "harvey-delprobe-93bdeebc-rest",
+      "status": 0
+    },
+    {
+      "container": "harvey-delprobe-93bdeebc-pg",
+      "status": 0
+    },
+    {
+      "network": "harvey-delprobe-93bdeebc",
+      "status": 0
+    }
+  ]
+}
