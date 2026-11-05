@@ -7,8 +7,8 @@ import "./sync-stdio.js";
 //
 //   tools/harvey-tsx src/cli/corpus-registry-integrity-snapshot.ts [--target <slug>] [--out <dir>]
 //
-// It queries registry.npmjs.org for public package versions only. A target whose pin cannot be
-// cloned or whose lookup fails is reported, skipped and leaves its committed capture untouched;
+// It queries registry.npmjs.org for public package versions only. A target whose pin does not
+// clone or whose lookup fails is reported, skipped and leaves its committed capture untouched;
 // the targets that did capture are still written, and the run exits 1 if any target failed. A
 // failed target never overwrites a payload the committed manifest still references.
 import { createHash } from "node:crypto";
