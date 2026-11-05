@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "./discover-journeys.js";
-import { parseJourneyInventoryV1 } from "../journey-schema.js";
+import { focusedForwardingTokens, parseJourneyInventoryV1 } from "../journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = "src/cli/discover-journeys.ts";
@@ -42,7 +42,7 @@ describe("discover-journeys CLI", () => {
     expect(inventory.tests.map((test) => test.title)).toEqual(["user logs in"]);
     expect(inventory.commands).toEqual(expect.arrayContaining([
       expect.objectContaining({ scope: "full", bin: "pnpm", args: ["run", "verify:e2e"] }),
-      expect.objectContaining({ scope: "focused", bin: "pnpm", args: ["run", "verify:e2e", "--", "e2e/login.spec.ts"] }),
+      expect.objectContaining({ scope: "focused", bin: "pnpm", args: ["run", "verify:e2e", ...focusedForwardingTokens("pnpm"), "e2e/login.spec.ts"] }),
     ]));
     expect(serialized).not.toContain("CLI_SCRIPT_SECRET");
     expect(serialized).not.toContain("CLI_ROUTE_SECRET");

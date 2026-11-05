@@ -1,5 +1,5 @@
 {
-  "name": "@harvey/journey-fixture-healthy",
+  "name": "harvey-journey-fixture-unresponsive-service",
   "version": "1.0.0",
   "private": true,
   "scripts": {

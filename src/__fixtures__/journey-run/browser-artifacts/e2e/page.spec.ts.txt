@@ -1,0 +1,6 @@
+import { expect, test } from 'playwright/test';
+
+test('renders the checkout heading', async ({ page }) => {
+  await page.setContent('<h1>checkout</h1><p>total: 42</p>');
+  await expect(page.locator('h1')).toHaveText('checkout');
+});

@@ -75,6 +75,7 @@ export const OTHER_VENUES: OtherVenue[] = [
   { prefix: "epic-builder-web/", venue: "epic-builder-web/vitest.config.ts — a separate app with its own suite" },
   { prefix: "ci/gitlab/", venue: "`node --test` in the ci:migration-contract job — written for node:test, so collecting them here fails with 'No test suite found'" },
   { prefix: "src/__tests__/site-browser-journeys.browser.test.ts", venue: "tools/site-forms.vitest.config.ts — needs a Chromium install, run by test:site-forms after it" },
+  { prefix: "src/journey-run.browser.test.ts", venue: "tools/journey-browser.vitest.config.ts — launches a real Chromium (Vitest Browser, Playwright), run by test:journey-browser after the site-forms Chromium install (GitLab #1434)" },
   { prefix: "src/scan/supabase-column-drift.pg.test.ts", venue: "tools/pg-controls.vitest.config.ts — an in-process PostgreSQL (PGlite) whose WASM memory the light worker cap does not bound, run by test:pg-controls in light:delivery (GitLab #1346)" },
 ];
 

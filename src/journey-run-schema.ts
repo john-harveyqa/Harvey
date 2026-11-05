@@ -67,7 +67,8 @@ export interface JourneyRunShuffle {
 
 export type JourneyReportExpectation =
   | { kind: "playwright-json"; parser: "implemented"; envName: string }
-  | { kind: "vitest-json" | "none"; parser: "not-implemented"; reason: string; falsifier: string };
+  | { kind: "vitest-json"; parser: "implemented"; envName?: undefined }
+  | { kind: "none"; parser: "not-implemented"; reason: string; falsifier: string };
 
 export interface JourneyRunCommandSelection {
   candidateCommandIds: JourneyCommandId[];
@@ -194,6 +195,8 @@ export interface JourneyTaskExecution {
   report: { status: "parsed" | "absent" | "unreadable" | "not-expected"; path: string | null; bytes: number | null; sha256: string | null; problem?: string };
   artifacts: { outputDirs: string[]; files: JourneyRunArtifactFile[]; truncated: boolean; totalBytes: number };
   classification: { evidence: JourneyClassificationEvidence; matched: string[] };
+  /** The run's own execution order when the framework report lists tests as they ran (needed to read a shuffle). */
+  order?: { source: "verbose-reporter-stdout"; tests: string[] } | { source: "unavailable"; tests: []; reason: string };
 }
 
 export interface JourneyRunTaskV1 extends JourneyRunTaskPlanV1 {

@@ -1,0 +1,5 @@
+import { defineConfig } from 'playwright/test';
+
+// Harvey-owned fixture (GitLab #1434, 6b). The webServer command starts and stays alive but never listens
+// on the declared URL, so Playwright gives up waiting rather than failing to start the process.
+export default defineConfig({ testDir: './e2e', reporter: 'list', workers: 1, use: { baseURL: 'http://127.0.0.1:43124' }, webServer: { command: 'node -e "setTimeout(() => {}, 30000)"', url: 'http://127.0.0.1:43124', timeout: 2000, reuseExistingServer: false } });

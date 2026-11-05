@@ -9,6 +9,7 @@
 // or no tests produce zero suites and a top-level `errors[]` entry; a missing browser is a result
 // error beginning `browserType.launch:`.
 import { relative, resolve } from "node:path";
+import { parseVitestJsonReport } from "./journey-run-report-vitest.js";
 import { executionProfileFor, type JourneyExecutionProfile } from "./journey-run-registry.js";
 import type { JourneyInventoryV1, JourneyProject, JourneyTest } from "./journey-schema.js";
 import {
@@ -309,7 +310,7 @@ export function buildHealthRows(inventory: JourneyInventoryV1, tasks: readonly J
       if (classification.reason?.reasonCode !== "not-observed") suiteClassifications.push(classification);
       for (const projectId of test.projectIds) {
         const name = projectName.get(projectId) ?? "default";
-        const projectSpecs = specs.filter((spec) => (spec.projectName === "" ? "default" : spec.projectName) === name);
+        const projectSpecs = specs.filter((spec) => (spec.projectName === "" ? "default" : spec.projectName) === name || (spec.projectName === "" && suiteProjects.length === 1));
         const projectClassification = classifyResults(projectSpecs.flatMap((spec) => spec.results), profile, report.repeatEach, report.retries, redact);
         const bucket = perProject.get(projectId) ?? [];
         if (projectClassification.reason?.reasonCode !== "not-observed") bucket.push(projectClassification);
@@ -400,6 +401,8 @@ export function classifyTask(input: TaskClassificationInput): TaskClassification
   const report = input.report.value;
   const errors = reportErrorMessages(report);
   if (countSpecs(report) === 0) {
+    const browser = matches(profile.classifiers.missingBrowser, [...errors, ...output]);
+    if (browser.length > 0) return { health: "present-unrun", matched: browser, evidence: "machine-report", reason: { reasonCode: "missing-browser", reason: "The framework could not launch the declared browser and collected no results; this is missing provisioning, not a product failure.", falsifier: "Install the browser the suite declares (for Playwright-backed runners: `npx playwright install <browser>` in the target) so the launch error disappears, then rerun." } };
     const service = matches(profile.classifiers.missingService, [...errors, ...output]);
     if (service.length > 0) return { health: "present-unrun", matched: service, evidence: "machine-report", reason: { reasonCode: "missing-service", reason: `The suite's declared web server did not start (${errors[0]?.slice(0, 200) ?? "webServer failure"}); the tests are present but their service was missing.`, falsifier: "Start the declared web server command successfully (or point webServer.url at a reachable loopback service), then rerun." } };
     const noTests = matches(profile.classifiers.noTests, [...errors, ...output]);
@@ -420,4 +423,35 @@ export function reportRepetitionAndRetries(report: PlaywrightJsonReport): { repe
 
 export function reportOutputDirs(report: PlaywrightJsonReport): string[] {
   return [...new Set(report.config.projects.map((project) => project.outputDir).filter((dir): dir is string => typeof dir === "string" && dir.length > 0))].sort();
+}
+
+/** Dispatch on the report mechanism the task's profile requested; every mechanism yields the one normalized shape. */
+export function parseFrameworkReport(kind: "playwright-json" | "vitest-json", text: string, targetRoot: string): { ok: true; report: PlaywrightJsonReport } | { ok: false; problem: string } {
+  return kind === "playwright-json" ? parsePlaywrightJsonReport(text) : parseVitestJsonReport(text, targetRoot);
+}
+
+/**
+ * Redact the string VALUES of a JSON report rather than its raw text. MEASURED 2026-11-04: the
+ * redactor treats a URL query inside a Vitest failure stack (`...test.ts?import&browserv=17:10:19`
+ * followed by an escaped newline) as secret-bearing and consumes through the JSON `\n` escape, so
+ * redacting the file's bytes left a document that no longer parsed and the whole report was lost as
+ * `unreadable`. Text that is not JSON falls back to whole-text redaction; JSON that no redaction
+ * touched keeps its exact bytes.
+ */
+export function redactJsonReport(text: string, redact: (text: string) => string): string {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return redact(text); }
+  let changed = false;
+  const walk = (node: unknown): unknown => {
+    if (typeof node === "string") {
+      const next = redact(node);
+      if (next !== node) changed = true;
+      return next;
+    }
+    if (Array.isArray(node)) return node.map(walk);
+    if (isObject(node)) return Object.fromEntries(Object.entries(node).map(([key, entry]) => [key, walk(entry)]));
+    return node;
+  };
+  const redacted = walk(value);
+  return changed ? JSON.stringify(redacted) : text;
 }

@@ -11,7 +11,8 @@ import { readEntriesSafe, statSafe } from "./fs-walk.js";
 import { admitJourneyTasks, type JourneyAdmittedTask, type JourneyAuthorizationInput } from "./journey-run-admission.js";
 import { renderCapturedStream, spawnBoundedJourneyTask, type BoundedSpawnObservation } from "./journey-run-exec.js";
 import { planJourneyRun } from "./journey-run-plan.js";
-import { buildHealthRows, classifyTask, flattenPlaywrightReport, parsePlaywrightJsonReport, reportOutputDirs, reportRepetitionAndRetries, type ParsedTaskReport, type PlaywrightJsonReport } from "./journey-run-report.js";
+import { executionProfileFor } from "./journey-run-registry.js";
+import { buildHealthRows, classifyTask, flattenPlaywrightReport, parseFrameworkReport, redactJsonReport, reportOutputDirs, reportRepetitionAndRetries, type ParsedTaskReport, type PlaywrightJsonReport } from "./journey-run-report.js";
 import {
   serializeJourneyRunArtifactV1,
   sha256Text,
@@ -41,6 +42,8 @@ interface JourneyRunOptions {
   shuffleSeed?: number;
   timeoutMs: number;
   killGraceMs?: number;
+  /** Override the retained-artifact budgets; the defaults are the operating limits, the override exists so tests can cross them. */
+  artifactBudgets?: { bytes?: number; files?: number };
 }
 
 interface JourneyRunResult {
@@ -120,6 +123,12 @@ function collectArtifacts(root: string, outputDirs: readonly string[], taskDir: 
   return { outputDirs: [...outputDirs], files, truncated, totalBytes };
 }
 
+function orderEvidence(tests: string[]): NonNullable<JourneyTaskExecution["order"]> {
+  return tests.length > 0
+    ? { source: "verbose-reporter-stdout", tests }
+    : { source: "unavailable", tests: [], reason: "A shuffle was requested but the retained stdout held no test completion lines, so the order the run used is not observed." };
+}
+
 function receiptOutcome(observation: BoundedSpawnObservation): CommandExecutionReceipt["outcome"] {
   switch (observation.state) {
     case "exited": return { state: "exited", exitCode: observation.exitCode ?? 0, signal: null };
@@ -150,8 +159,8 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
     timeoutMs: options.authorization.status === "bound" && options.authorization.value.timeoutMs ? options.authorization.value.timeoutMs : options.timeoutMs,
     killGraceMs: options.killGraceMs ?? DEFAULT_LIMITS.killGraceMs,
     outputRetainBytes: DEFAULT_LIMITS.outputRetainBytes,
-    artifactByteBudget: DEFAULT_LIMITS.artifactByteBudget,
-    artifactFileBudget: DEFAULT_LIMITS.artifactFileBudget,
+    artifactByteBudget: options.artifactBudgets?.bytes ?? DEFAULT_LIMITS.artifactByteBudget,
+    artifactFileBudget: options.artifactBudgets?.files ?? DEFAULT_LIMITS.artifactFileBudget,
     concurrency: 1,
   };
   const redact = (text: string): string => redactSecrets(admission.secrets.redact(text));
@@ -188,14 +197,16 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
             classificationReport = { status: "unreadable", problem: report.problem! };
           } else {
             // The framework wrote the report with raw test stdout/stderr inside; retain it redacted.
-            const redactedReport = redact(bytes.toString("utf8"));
+            const redactedReport = redactJsonReport(bytes.toString("utf8"), redact);
             if (redactedReport !== bytes.toString("utf8")) { bytes = Buffer.from(redactedReport, "utf8"); writeFileSync(path, bytes); }
-            const result = parsePlaywrightJsonReport(bytes.toString("utf8"));
+            const kind = admitted.task.report.kind;
+            const result = kind === "none" ? { ok: false as const, problem: "no report parser is bound for this task" } : parseFrameworkReport(kind, bytes.toString("utf8"), root);
             if (result.ok) { parsed = result.report; report = { status: "parsed", path, bytes: bytes.length, sha256: sha256Bytes(bytes) }; classificationReport = { status: "parsed", value: parsed }; }
             else { report = { status: "unreadable", path, bytes: bytes.length, sha256: sha256Bytes(bytes), problem: result.problem }; classificationReport = { status: "unreadable", problem: result.problem }; }
           }
         }
       }
+      const readOrder = admitted.task.shuffle.mechanism === "sequence-shuffle" ? executionProfileFor(admitted.task.adapterId).executionOrder : undefined;
       const artifacts = collectArtifacts(root, parsed ? reportOutputDirs(parsed) : [], taskDir, limits, redact);
       const receipt = createCommandExecutionReceipt({
         invocationId: `${admitted.task.id}:1`,
@@ -236,6 +247,7 @@ export async function executeJourneyRun(options: JourneyRunOptions): Promise<Jou
         report,
         artifacts,
         classification: { evidence: classification.evidence, matched: classification.matched },
+        ...(readOrder ? { order: orderEvidence(readOrder(stdoutText)) } : {}),
       };
       if (parsed && classification.health !== "crashed" && classification.health !== "timed-out" && classification.health !== "present-unrun") {
         parsedReports.set(admitted.task.id, { taskId: admitted.task.id, specs: flattenPlaywrightReport(parsed, root), ...reportRepetitionAndRetries(parsed) });

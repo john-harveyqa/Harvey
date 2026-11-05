@@ -9,7 +9,7 @@ import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
 import type { JourneyRunAuthorizationStateV1, JourneyRunAuthorizationV1, JourneyRunOrigin, JourneyRunPlanV1, JourneyRunTaskPlanV1, JourneyTaskAdmission } from "./journey-run-schema.js";
 import { normalizeOrigin } from "./journey-run-schema.js";
-import { executionProfileFor } from "./journey-run-registry.js";
+import { executionProfileFor, REPORT_PATH_PLACEHOLDER } from "./journey-run-registry.js";
 import { SecretRegistry } from "./secret-argv.js";
 
 export type JourneyAuthorizationInput =
@@ -217,7 +217,12 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
     });
     for (const name of passthroughNames) env[name] = options.environment[name]!;
     Object.assign(env, values, reportEnv);
-    const [bin, ...args] = task.argv;
+    const [bin, ...argvRest] = task.argv;
+    const args = reportPath ? argvRest.map((token) => token.split(REPORT_PATH_PLACEHOLDER).join(reportPath)) : argvRest;
+    // The substituted report path is the one token that did not pass the argv check above.
+    if (Object.values(values).some((value) => args.some((arg) => arg.includes(value)))) {
+      return { task, origins: originDecision.origins, admission: refusal("unsafe-argv", "The report path Harvey substituted into the command line contains an approved environment value; it cannot be spawned without exposing it.", "Keep approved values exclusively in the child environment and retain only clean tokenized argv.", authority), request: null };
+    }
     const request: JourneySpawnRequest = { bin: bin!, args: Object.freeze(args), cwd, env: Object.freeze(env), reportPath };
     return { task, origins: originDecision.origins, admission: { decision: "admitted", reasonCode: "local-browser-run-authorized", reason: grant.reason, falsifier: grant.falsifier, authority }, request };
   });

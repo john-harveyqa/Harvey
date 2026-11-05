@@ -24,7 +24,7 @@ describe("journey execution profile registry", () => {
     expect(playwright.repetition(1)).toEqual({ mechanism: "not-requested", applied: 1, args: [] });
     expect(playwright.shuffle(7)).toMatchObject({ mechanism: "unsupported", args: [], falsifier: expect.stringContaining("--shuffle") });
     const vitest = executionProfileFor("vitest-browser");
-    expect(vitest.shuffle(7)).toEqual({ mechanism: "sequence-shuffle", args: ["--sequence.shuffle", "--sequence.seed", "7"] });
+    expect(vitest.shuffle(7)).toEqual({ mechanism: "sequence-shuffle", args: ["--reporter=verbose", "--sequence.shuffle", "--sequence.seed", "7"] });
     expect(vitest.repetition(2)).toMatchObject({ mechanism: "unsupported", applied: 1, args: [], falsifier: expect.stringContaining("--repeat") });
     for (const id of ["cypress", "webdriverio"] as const) {
       expect(executionProfileFor(id).repetition(2)).toMatchObject({ mechanism: "unsupported", applied: 1, args: [] });

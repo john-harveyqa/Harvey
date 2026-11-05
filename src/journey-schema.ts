@@ -251,6 +251,21 @@ export function journeyCommandId(command: Omit<JourneyCommand, "id" | "evidence"
   ])}`;
 }
 
+/**
+ * Tokens a package manager needs between `run <script>` and the forwarded focused arguments.
+ * MEASURED 2026-11-04 with a script that prints process.argv.slice(2) (pnpm 11.18.0; pnpm 11.1.3 per
+ * GitLab #1436 on 2026-10-20; npm 11.17.0; yarn 1.22.22): pnpm passes a literal `--` through to the
+ * script (received ["--","--reporter=json"]), so it forwards directly. npm and yarn 1 strip `--`, but
+ * only npm needs it: without it npm parses `--reporter=json` as its own config (script received []),
+ * while yarn 1 forwards direct flags unchanged. Mirrors harveyArgsFor in journey-run-plan.ts.
+ * Falsifier (exits 0 once pnpm no longer forwards the literal `--`, 127 when pnpm is missing):
+ *   command -v pnpm >/dev/null || exit 127; d=$(mktemp -d); cd "$d" && echo 'console.log(process.argv.slice(2).join(" "))' > a.js &&
+ *   echo '{"scripts":{"e":"node a.js"}}' > package.json && [ "$(pnpm run e -- --x 2>/dev/null | tail -1)" = "--x" ]
+ */
+export function focusedForwardingTokens(bin: PackageManager): readonly string[] {
+  return bin === "npm" ? ["--"] : [];
+}
+
 function compareText(a: string, b: string): number {
   return a.localeCompare(b);
 }
@@ -485,7 +500,13 @@ export function validateJourneyInventoryV1(value: unknown): string[] {
       if (!(["full", "focused"] as unknown[]).includes(row.scope) || row.suiteId === undefined) problems.push(`${at}: package-script commands require full/focused scope and a suite`);
       if (!Array.isArray(row.args) || row.args[0] !== "run" || typeof row.args[1] !== "string") problems.push(`${at}.args: package-script command must use the tokenized run wrapper`);
       if (row.scope === "full" && Array.isArray(row.args) && row.args.length !== 2) problems.push(`${at}.args: full command may contain only run and script tokens`);
-      if (row.scope === "focused" && (!Array.isArray(row.args) || !row.args.includes("--") || row.testId === undefined)) problems.push(`${at}.args: focused command requires -- forwarding and a test`);
+      if (row.scope === "focused") {
+        const forwarding = (["npm", "pnpm", "yarn"] as unknown[]).includes(row.bin) ? focusedForwardingTokens(row.bin as PackageManager) : undefined;
+        const tail = Array.isArray(row.args) ? row.args.slice(2) : [];
+        const forwardedOk = forwarding !== undefined && forwarding.every((token, i) => tail[i] === token)
+          && tail.length > forwarding.length && (forwarding.length > 0 || !tail.includes("--"));
+        if (!forwardedOk || row.testId === undefined) problems.push(`${at}.args: focused command requires the ${String(row.bin)} forwarding shape (npm: -- before focused args; pnpm/yarn: no -- token) and a test`);
+      }
     } else if (row.kind === "ci-literal") {
       if (row.scope !== "ci" || row.testId !== undefined) problems.push(`${at}: CI commands require ci scope and no test`);
     } else problems.push(`${at}.kind: unsupported command kind`);
