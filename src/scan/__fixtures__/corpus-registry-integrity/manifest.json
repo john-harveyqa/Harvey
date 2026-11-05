@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "targets": {
+    "boxyhq": {
+      "file": "boxyhq.dc210096d90ec774c880a69cdc19dc10fdf4b3bfbf569ffabaa47f32f9981c3b.registry-integrity.json.gz",
+      "sha256": "dc210096d90ec774c880a69cdc19dc10fdf4b3bfbf569ffabaa47f32f9981c3b",
+      "targetCommit": "abc9b686823cbfb4973c79bc36fea37a3244be6c",
+      "capturedAt": "2026-11-05T07:13:29.897Z"
+    },
+    "carbon": {
+      "file": "carbon.7426f0d4ec46124d21290a065400fc266c3a418852fda46ffedd983539dbd236.registry-integrity.json.gz",
+      "sha256": "7426f0d4ec46124d21290a065400fc266c3a418852fda46ffedd983539dbd236",
+      "targetCommit": "92e19c04417e7023a38264315d7846449fd5c4a1",
+      "capturedAt": "2026-11-05T07:24:34.239Z"
+    },
+    "cravab": {
+      "file": "cravab.51e940c2a9094c94f076c7894e7df53c70f3c7ca3f96efd3b07bbf90aeea4b0a.registry-integrity.json.gz",
+      "sha256": "51e940c2a9094c94f076c7894e7df53c70f3c7ca3f96efd3b07bbf90aeea4b0a",
+      "targetCommit": "f0b355fe5e082b9f67bacf3593393e763f50acea",
+      "capturedAt": "2026-11-05T07:27:01.715Z"
+    },
+    "documenso": {
+      "file": "documenso.867554433f9eaf316c088298fbd05216016f779de5b4f3a5195c6583f5b3d4a0.registry-integrity.json.gz",
+      "sha256": "867554433f9eaf316c088298fbd05216016f779de5b4f3a5195c6583f5b3d4a0",
+      "targetCommit": "c02dfaba1a89f346db785879d39d35a04ec3450b",
+      "capturedAt": "2026-11-05T07:22:53.274Z"
+    },
+    "ghostfolio": {
+      "file": "ghostfolio.cd92eaddfd593203baf5b00196ad29b65a0aebf90eb05a0c98973ebe2af9f6e9.registry-integrity.json.gz",
+      "sha256": "cd92eaddfd593203baf5b00196ad29b65a0aebf90eb05a0c98973ebe2af9f6e9",
+      "targetCommit": "7bd6ca6d48a2b88d454218dc1497536708e38c57",
+      "capturedAt": "2026-11-05T07:15:38.702Z"
+    },
+    "inbox-zero": {
+      "file": "inbox-zero.134d9302a830eeb6ab490e2c3c04d7beb856bda937603ee4c2674fd84b178d9d.registry-integrity.json.gz",
+      "sha256": "134d9302a830eeb6ab490e2c3c04d7beb856bda937603ee4c2674fd84b178d9d",
+      "targetCommit": "2b78f2b38576b7e69c77e5acf76676ff75fac75a",
+      "capturedAt": "2026-11-05T07:20:08.418Z"
+    },
+    "launch-mvp": {
+      "file": "launch-mvp.0ae557e81943e4c22ff1e330a2efe0229a5db3da6cc2a4e346be1cfbf06df28e.registry-integrity.json.gz",
+      "sha256": "0ae557e81943e4c22ff1e330a2efe0229a5db3da6cc2a4e346be1cfbf06df28e",
+      "targetCommit": "513a8f0ca6e405725dcf98eab1fc5cd6468b5f10",
+      "capturedAt": "2026-11-05T07:14:07.416Z"
+    },
+    "multi-tenant-starter": {
+      "file": "multi-tenant-starter.07e8d1f329190f4fe0e75d392ebff88a05cd48b43a44eb3858f44c94546fed63.registry-integrity.json.gz",
+      "sha256": "07e8d1f329190f4fe0e75d392ebff88a05cd48b43a44eb3858f44c94546fed63",
+      "targetCommit": "dcc147c0f945737f69df79e8aa544dc09e84ccbb",
+      "capturedAt": "2026-11-05T07:14:02.401Z"
+    },
+    "mvp-boilerplate": {
+      "file": "mvp-boilerplate.bc1f1f7399f4a894523a3c88b77f8c86198bbef051e2ff5771898992fe50bccf.registry-integrity.json.gz",
+      "sha256": "bc1f1f7399f4a894523a3c88b77f8c86198bbef051e2ff5771898992fe50bccf",
+      "targetCommit": "2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70",
+      "capturedAt": "2026-11-05T07:14:22.363Z"
+    },
+    "proposit": {
+      "file": "proposit.b57910f1affbab10416b30a6519c70a24cfd4c8d20cd6d8737621f8e6cf66fc5.registry-integrity.json.gz",
+      "sha256": "b57910f1affbab10416b30a6519c70a24cfd4c8d20cd6d8737621f8e6cf66fc5",
+      "targetCommit": "82838cef3606a176c4bca0af0587c5ea6b08d3a0",
+      "capturedAt": "2026-11-05T07:12:48.857Z"
+    },
+    "rallly": {
+      "file": "rallly.74b82e3abb34b3576e6cd3f50bfa61118f356e671b6cf5400721196f31db9729.registry-integrity.json.gz",
+      "sha256": "74b82e3abb34b3576e6cd3f50bfa61118f356e671b6cf5400721196f31db9729",
+      "targetCommit": "a680798c542ec9613f68b7a05a639db8419500d9",
+      "capturedAt": "2026-11-05T07:17:41.957Z"
+    },
+    "saas-lite": {
+      "file": "saas-lite.f69216fb8ccdc5d674344cec8f95bc331e92dfda2efa0ef59dde5f3242cdf205.registry-integrity.json.gz",
+      "sha256": "f69216fb8ccdc5d674344cec8f95bc331e92dfda2efa0ef59dde5f3242cdf205",
+      "targetCommit": "63892cee72ffc9885bd5bf366ed6f4be78aab1ea",
+      "capturedAt": "2026-11-05T07:14:38.660Z"
+    },
+    "subscription-payments": {
+      "file": "subscription-payments.2439957c6300fe90dc8defaae127eb8af1cc6627ce9f77f03b22b13469e37b4d.registry-integrity.json.gz",
+      "sha256": "2439957c6300fe90dc8defaae127eb8af1cc6627ce9f77f03b22b13469e37b4d",
+      "targetCommit": "bdd0813206e47e6b218d42f15a7976c8a0d3c3eb",
+      "capturedAt": "2026-11-05T07:13:14.464Z"
+    },
+    "supabase-security-labs": {
+      "file": "supabase-security-labs.f64b65501993c01ed77456402e1a16f6680b9c12190cc1659678bd24baf27a25.registry-integrity.json.gz",
+      "sha256": "f64b65501993c01ed77456402e1a16f6680b9c12190cc1659678bd24baf27a25",
+      "targetCommit": "c8ac29b9c19c1064212bd296c3712909924f9b22",
+      "capturedAt": "2026-11-05T07:26:58.461Z"
+    },
+    "tanstack-com": {
+      "file": "tanstack-com.e2066bb2aa20f1e4dfd7b89a686d7853041050680b65bc5524a4037a8adfb453.registry-integrity.json.gz",
+      "sha256": "e2066bb2aa20f1e4dfd7b89a686d7853041050680b65bc5524a4037a8adfb453",
+      "targetCommit": "6b61f4dcc19a950fe15f8b610925a4b74091313e",
+      "capturedAt": "2026-11-05T07:26:32.507Z"
+    }
+  }
+}

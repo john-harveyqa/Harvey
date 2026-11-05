@@ -162,9 +162,27 @@ exit 64
       deterministicExternalState: {
         advisoryDigest: "advisory-snapshot",
         advisoryVersion: "osv-scanner-test",
+        registryIntegrityDigest: "registry-integrity-capture",
         secretCandidateIdentity: "secret-candidates",
       },
     }).implementation["dependency-advisory"]).toBeTruthy();
+  });
+
+  // GitLab #1556: the registry-integrity capture decides each lockfile OSV row's tier, so a cached
+  // dependency phase computed against one capture must not be served for another. Only that phase's
+  // external identity moves: the secrets phase reads the same candidate input either way.
+  it("binds the dependency-advisory identity to the registry-integrity capture and nothing else", () => {
+    const root = fixture();
+    const withCapture = (registryIntegrityDigest: string) => buildCache(root, {
+      registryPackIdentity: { identity: "resolved-registry-packs-v1" },
+      deterministicExternalState: { advisoryDigest: "advisory-snapshot", advisoryVersion: "osv-scanner-test", registryIntegrityDigest, secretCandidateIdentity: "secret-candidates" },
+    }).externalInputs;
+    const first = withCapture("capture-a");
+    const second = withCapture("capture-b");
+    expect(first["dependency-advisory"]).toMatchObject({ registryIntegritySnapshot: "capture-a" });
+    expect(second["dependency-advisory"]).not.toEqual(first["dependency-advisory"]);
+    expect(second["secrets-history"]).toEqual(first["secrets-history"]);
+    expect(withCapture("capture-a")["dependency-advisory"]).toEqual(first["dependency-advisory"]);
   });
 
   it("keeps empty implementation ownership a loud failure", () => {

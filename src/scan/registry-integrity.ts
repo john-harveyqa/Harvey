@@ -88,7 +88,7 @@ export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch, lim
   };
 }
 
-interface RegistryIntegritySnapshot {
+export interface RegistryIntegritySnapshot {
   schema: 1;
   capturedAt: string;
   registry: string;
@@ -96,12 +96,12 @@ interface RegistryIntegritySnapshot {
   integrity: Record<string, string | null>;
 }
 
-function snapshotRegistryIntegritySource(snapshot: RegistryIntegritySnapshot, label: string): RegistryIntegritySource {
+export function snapshotRegistryIntegritySource(snapshot: RegistryIntegritySnapshot, label: string, recapture = "tools/harvey-tsx src/cli/registry-integrity-snapshot.ts"): RegistryIntegritySource {
   return {
     provenance: `replayed from the committed registry snapshot ${label} (captured ${snapshot.capturedAt} from ${snapshot.registry}); no live request was made`,
     async publishedIntegrity(name, version) {
       const key = `${name}@${version}`;
-      if (!Object.hasOwn(snapshot.integrity, key)) throw new RegistryIntegrityAbort(`registry snapshot ${label} has no entry for ${key}; recapture it with tools/harvey-tsx src/cli/registry-integrity-snapshot.ts`);
+      if (!Object.hasOwn(snapshot.integrity, key)) throw new RegistryIntegrityAbort(`registry snapshot ${label} has no entry for ${key}; recapture it with ${recapture}`);
       return snapshot.integrity[key]!;
     },
   };
@@ -139,11 +139,17 @@ export const CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT = "src/scan/__fixtures__/re
 export function committedRegistryIntegritySource(repoRelativePath: string): RegistryIntegritySource {
   const absolute = fileURLToPath(new URL(`../../${repoRelativePath}`, import.meta.url));
   const value: unknown = JSON.parse(readFileSync(absolute, "utf8"));
+  const snapshot = parseRegistryIntegritySnapshot(value, repoRelativePath);
+  return snapshotRegistryIntegritySource(snapshot, repoRelativePath);
+}
+
+/** Validate a parsed schema-1 snapshot payload from any store; `label` names it in errors. */
+export function parseRegistryIntegritySnapshot(value: unknown, label: string): RegistryIntegritySnapshot {
   if (!record(value) || value.schema !== 1 || typeof value.capturedAt !== "string" || typeof value.registry !== "string" || !record(value.integrity)) {
-    throw new Error(`${repoRelativePath} is not a schema-1 registry integrity snapshot`);
+    throw new Error(`${label} is not a schema-1 registry integrity snapshot`);
   }
   for (const [key, answer] of Object.entries(value.integrity)) {
-    if (answer !== null && (typeof answer !== "string" || !answer)) throw new Error(`${repoRelativePath}: integrity["${key}"] is neither an integrity string nor null`);
+    if (answer !== null && (typeof answer !== "string" || !answer)) throw new Error(`${label}: integrity["${key}"] is neither an integrity string nor null`);
   }
-  return snapshotRegistryIntegritySource(value as unknown as RegistryIntegritySnapshot, repoRelativePath);
+  return value as unknown as RegistryIntegritySnapshot;
 }

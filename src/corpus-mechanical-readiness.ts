@@ -55,6 +55,7 @@ export interface CurrentMechanicalTargetReceipt {
   bundleDigest: string;
   advisorySha256: string;
   advisoryVersion: string;
+  registryIntegritySha256: string;
   secretCandidateIdentity: string;
   findings: Finding[];
   producers: MechanicalProducerRecord[];
@@ -207,6 +208,7 @@ export function buildCurrentMechanicalPhasePlan(options: {
   targetTree: string;
   advisoryDigest: string;
   advisoryVersion: string;
+  registryIntegrityDigest: string;
   secretCandidateIdentity: string;
   registry: { identity: string; files: string[] };
   producerMode?: "read-write" | "verify";
@@ -228,6 +230,7 @@ export function buildCurrentMechanicalPhasePlan(options: {
     deterministicExternalState: {
       advisoryDigest: options.advisoryDigest,
       advisoryVersion: options.advisoryVersion,
+      registryIntegrityDigest: options.registryIntegrityDigest,
       secretCandidateIdentity: options.secretCandidateIdentity,
     },
     registryPackIdentity: options.registry,
@@ -689,7 +692,7 @@ function validateArtifact(artifact: CurrentMechanicalExecutionArtifact, source: 
       || diagnostics.sha256 !== sha256(stable({ errors: diagnostics.errors, skipped: diagnostics.skipped }))) {
       throw new Error(`${source}: ${slug} complete Semgrep diagnostic evidence is missing or corrupt`);
     }
-    for (const [value, label] of [[target.preparedTreeSha256, "prepared tree"], [target.advisorySha256, "advisory"], [target.secretCandidateIdentity, "secret candidates"]] as const) assertSha(value, `${source}: ${slug} ${label}`);
+    for (const [value, label] of [[target.preparedTreeSha256, "prepared tree"], [target.advisorySha256, "advisory"], [target.registryIntegritySha256, "registry integrity"], [target.secretCandidateIdentity, "secret candidates"]] as const) assertSha(value, `${source}: ${slug} ${label}`);
     if (!Array.isArray(target.findings) || !Array.isArray(target.producers) || target.producers.length === 0) throw new Error(`${source}: ${slug} mechanical rows or producer census is missing`);
     const producerIds = target.producers.map((producer) => `${producer.phase}:${producer.order}:${producer.detector}`);
     if (new Set(producerIds).size !== producerIds.length) throw new Error(`${source}: ${slug} producer census contains a duplicate`);
@@ -785,6 +788,7 @@ export function compareCurrentMechanicalExecutions(producer: CurrentMechanicalEx
       bundleDigest: target.bundleDigest,
       advisorySha256: target.advisorySha256,
       advisoryVersion: target.advisoryVersion,
+      registryIntegritySha256: target.registryIntegritySha256,
       secretCandidateIdentity: target.secretCandidateIdentity,
     });
     if (stable(receipt(left)) !== stable(receipt(right))) throw new Error(`${slug}: producer/replay preparation or external-state receipt differs`);
