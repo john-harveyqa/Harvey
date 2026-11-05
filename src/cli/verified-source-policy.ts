@@ -6,12 +6,13 @@ import { observeFilteredSourceSelection, SourceCopyError, type VerifiedSourceCop
 import { productSourceInventoryForTarget } from "../source-inventory.js";
 
 // Only this trusted entry point observes potentially blocking configuration. The parent owns
-// its process group, deadline and output bound; target scripts/configuration are never executed.
+// its process group, CPU-progress bound and output bound; target scripts/configuration are never executed.
+// The git calls carry no wall-clock timeout of their own: it would measure host load, not git (#1497, #1535).
 function trackedFiles(root: string): string[] | undefined {
   const git = (args: string[]): string => execFileSync("git", [
     "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null", "-C", root, ...args,
   ], {
-    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 8_000, maxBuffer: 16 * 1024 * 1024,
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024,
     env: { PATH: process.env.PATH, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
   });
   try {
