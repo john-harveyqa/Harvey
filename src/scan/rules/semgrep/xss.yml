@@ -1196,8 +1196,8 @@ rules:
                   metavariable: $ROLOC
                   regex: ^(?:(?:window\.)?(?:document\.)?location(?:\.href)?|document\.URL|document\.documentURI)$
           # The same receivers through a local binding, bound by WHAT WAS ASSIGNED, never by the
-          # local's name, so a Map or settings object stays out whatever it is called. Found by the
-          # #1595 acceptance verifier: main's bare `.get()` caught these by accident and the first
+          # local's name, so a Map or settings object is not read as the page address whatever it is
+          # called. Found by the #1595 acceptance verifier: main's bare `.get()` caught these by accident and the first
           # cut of this list dropped them. One planted positive per arm, each silent with only its
           # own arm deleted (P-OWASP-REACT-RESOURCE-URL-LOCATION-ALIAS, -HREF-ALIAS,
           # -DESTRUCTURED-SEARCH, -DESTRUCTURED-HREF, -LOCATION-PARAM, -ROUTER-ALIAS,
