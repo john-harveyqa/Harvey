@@ -7,8 +7,10 @@ import "./sync-stdio.js";
 //
 //   tools/harvey-tsx src/cli/corpus-registry-integrity-snapshot.ts [--target <slug>] [--out <dir>]
 //
-// It queries registry.npmjs.org for public package versions only; a failed lookup aborts, and a
-// failed later target never overwrites a payload the committed manifest still references.
+// It queries registry.npmjs.org for public package versions only. A target whose pin cannot be
+// cloned or whose lookup fails is reported, skipped and leaves its committed capture untouched;
+// the targets that did capture are still written, and the run exits 1 if any target failed. A
+// failed target never overwrites a payload the committed manifest still references.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,6 +37,7 @@ const prior: CorpusRegistryIntegrityManifest | undefined = existsSync(priorPath)
   ? parseCorpusRegistryIntegrityManifest(JSON.parse(readFileSync(priorPath, "utf8")))
   : undefined;
 const refreshed: Record<string, CorpusRegistryIntegrityEntry> = {};
+const failed: string[] = [];
 const staging = mkdtempSync(join(outDir, ".registry-integrity-refresh-"));
 
 try {
@@ -52,23 +55,32 @@ try {
       refreshed[target.slug] = { file, sha256: digest, targetCommit: target.commit, capturedAt };
       const unpublished = Object.values(snapshot.integrity).filter((answer) => answer === null).length;
       console.error(`${target.slug}: ${Object.keys(snapshot.integrity).length} registry answer(s) (${unpublished} not published) over ${selectedLockfiles} selected lockfile(s); ${bytes.length} compressed byte(s)`);
+    } catch (error) {
+      failed.push(target.slug);
+      console.error(`${target.slug}: NOT CAPTURED, ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  const manifest: CorpusRegistryIntegrityManifest = { schema: 1, targets: { ...(prior?.targets ?? {}), ...refreshed } };
-  for (const entry of Object.values(refreshed)) {
-    const path = join(outDir, entry.file);
-    if (existsSync(path)) {
-      const existing = createHash("sha256").update(readFileSync(path)).digest("hex");
-      if (existing !== entry.sha256) throw new Error(`existing registry integrity payload ${entry.file} has an unexpected digest`);
-    } else renameSync(join(staging, entry.file), path);
+  if (Object.keys(refreshed).length === 0) {
+    console.error(`corpus-registry-integrity-snapshot: no target captured (${failed.join(", ")}); ${outDir} is unchanged`);
+    process.exitCode = 1;
+  } else {
+    const manifest: CorpusRegistryIntegrityManifest = { schema: 1, targets: { ...(prior?.targets ?? {}), ...refreshed } };
+    for (const entry of Object.values(refreshed)) {
+      const path = join(outDir, entry.file);
+      if (existsSync(path)) {
+        const existing = createHash("sha256").update(readFileSync(path)).digest("hex");
+        if (existing !== entry.sha256) throw new Error(`existing registry integrity payload ${entry.file} has an unexpected digest`);
+      } else renameSync(join(staging, entry.file), path);
+    }
+    const sorted = { schema: 1, targets: Object.fromEntries(Object.entries(manifest.targets).sort(([a], [b]) => a.localeCompare(b))) };
+    const temporary = `${priorPath}.${process.pid}.tmp`;
+    writeFileSync(temporary, `${JSON.stringify(sorted, null, 2)}\n`);
+    renameSync(temporary, priorPath);
+    console.error(`corpus-registry-integrity-snapshot: wrote ${Object.keys(refreshed).length} target(s) to ${outDir}${failed.length > 0 ? `; ${failed.length} not captured (${failed.join(", ")}), their committed captures are unchanged` : ""}`);
+    if (failed.length > 0) process.exitCode = 1;
   }
-  const sorted = { schema: 1, targets: Object.fromEntries(Object.entries(manifest.targets).sort(([a], [b]) => a.localeCompare(b))) };
-  const temporary = `${priorPath}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(sorted, null, 2)}\n`);
-  renameSync(temporary, priorPath);
-  console.error(`corpus-registry-integrity-snapshot: wrote ${Object.keys(refreshed).length} target(s) to ${outDir}`);
 } finally {
   rmSync(staging, { recursive: true, force: true });
 }

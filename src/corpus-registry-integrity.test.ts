@@ -26,9 +26,10 @@ const PIN = "a".repeat(40);
 // jharvieux account (`git fetch` answers "Your account is suspended"), and the GitLab mirror
 // (harvieux-enterprises-group/harvey-corpus-mirror) holds 15 branches that omit both, so no capture
 // is taken for them and a snapshot-mode run of either stops at its clone before any lockfile row.
-// Falsifier: `git fetch --depth 1 https://github.com/<repo> <pin>` into an empty repository. Exit 0
-// once it succeeds (take the capture), 1 while GitHub refuses it, 127 when the answer is neither.
-// Exercised 2026-11-05: 1 for both repositories below, 0 for a reachable pin (JakeLeoDev/proposit).
+// Falsifier: `tools/corpus-pin-fetch-falsifier.sh <owner/repo> <pin>` (a `git fetch --depth 1` into
+// an empty repository). Exit 0 once it succeeds (take the capture), 1 while GitHub refuses it, 127
+// when the answer is neither. Exercised 2026-11-05: 1 for both repositories below, 0 for a
+// reachable pin (JakeLeoDev/proposit), 127 with git off the PATH.
 const UNCAPTURED = new Map([["flori-web", "jharvieux/harvey-corpus-flori-web"], ["effective", "jharvieux/harvey-corpus-effective"]]);
 
 function store(overrides: { payload?: unknown; manifestEntry?: Record<string, unknown>; tamper?: boolean } = {}): string {

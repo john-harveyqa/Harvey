@@ -4,10 +4,14 @@
 // target stays review (GitLab #1544), so the corpus could not show how the high-tier rule behaves
 // on real repositories.
 //
-// Unlike the advisory snapshot it has no expiry: a published npm version's dist.integrity never
-// changes, and a version the registry does not publish stays unpublished. What can
-// go stale is the lockfile, which the pin fixes, so a capture is bound to its pin and replay
-// refuses a payload whose bytes or pin differ from the manifest.
+// Unlike the advisory snapshot it has no expiry: a published npm version's dist.integrity does not
+// change, so the recorded answer for a version that was published stays what the registry served.
+// That is all the capture protects. A `null` (not published) is only true as of capturedAt: a
+// name@version the registry did not publish can be published later (the dependency-confusion
+// shape), and a published version can be removed, so a replay says what the registry answered on
+// that day, not what it answers now. Recapture when that difference matters. What can go stale
+// is the lockfile, which the pin fixes, so a capture is bound to its pin and replay refuses a
+// payload whose bytes or pin differ from the manifest.
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
