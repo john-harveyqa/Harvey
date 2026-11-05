@@ -23,11 +23,12 @@ afterEach(() => {
 const PIN = "a".repeat(40);
 
 // MEASURED 2026-11-05: these two pins live only in private GitHub repositories of the suspended
-// jharvieux account (`git fetch` answers HTTP 403 "Your account is suspended"), and the GitLab
-// mirror (harvieux-enterprises-group/harvey-corpus-mirror) holds 15 branches that omit both, so no
-// capture can be taken for them and a snapshot-mode run of either dies at its clone before any
-// lockfile row. Falsifier, exit 0 when the pin is reachable again (1 while it is refused, 127 when
-// the check does not run): git ls-remote --exit-code https://github.com/<repo> <pin>
+// jharvieux account (`git fetch` answers "Your account is suspended"), and the GitLab mirror
+// (harvieux-enterprises-group/harvey-corpus-mirror) holds 15 branches that omit both, so no capture
+// is taken for them and a snapshot-mode run of either stops at its clone before any lockfile row.
+// Falsifier: `git fetch --depth 1 https://github.com/<repo> <pin>` into an empty repository. Exit 0
+// once it succeeds (take the capture), 1 while GitHub refuses it, 127 when the answer is neither.
+// Exercised 2026-11-05: 1 for both repositories below, 0 for a reachable pin (JakeLeoDev/proposit).
 const UNCAPTURED = new Map([["flori-web", "jharvieux/harvey-corpus-flori-web"], ["effective", "jharvieux/harvey-corpus-effective"]]);
 
 function store(overrides: { payload?: unknown; manifestEntry?: Record<string, unknown>; tamper?: boolean } = {}): string {
