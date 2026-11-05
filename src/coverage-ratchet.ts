@@ -431,8 +431,8 @@ export function baselineJson(baseline: CoverageBaseline): string {
   const row = (f: ReceiptFile) => JSON.stringify({ blob: f.blob, statements: f.statements, branches: f.branches, functions: f.functions, lines: f.lines });
   const consumers = Object.entries(baseline.consumers).sort(([a], [b]) => a.localeCompare(b)).map(([name, c]) => {
     const files = Object.entries(c.files).sort(([a], [b]) => a.localeCompare(b)).map(([p, f]) => `        ${JSON.stringify(p)}: ${row(f)}`).join(",\n");
-    const headText = JSON.stringify({ ...c, files: undefined }, null, 2).slice(1, -2).split("\n").map((l) => `    ${l}`).join("\n");
-    return `    ${JSON.stringify(name)}: {${headText},\n      "files": {\n${files}\n      }\n    }`;
+    const headText = JSON.stringify({ ...c, files: undefined }, null, 2).slice(2, -2).split("\n").map((l) => `    ${l}`).join("\n");
+    return `    ${JSON.stringify(name)}: {\n${headText},\n      "files": {\n${files}\n      }\n    }`;
   });
   const top = { version: baseline.version, generator: baseline.generator, controlPlane: baseline.controlPlane, ...(baseline.lastUpdate ? { lastUpdate: baseline.lastUpdate } : {}) };
   const topText = JSON.stringify(top, null, 2).slice(0, -2);

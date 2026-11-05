@@ -287,6 +287,7 @@ describe("baseline file", () => {
     const text = baselineJson(baseline);
     expect(parseBaseline(text)).toEqual(baseline);
     expect(text.split("\n").filter((l) => l.includes('"blob"'))).toHaveLength(2);
+    expect(text.split("\n").filter((l) => /\s$/.test(l)), "a committed baseline line with trailing whitespace").toEqual([]);
   });
 
   it("reports a control-plane entry with no measured row or no reason", () => {
