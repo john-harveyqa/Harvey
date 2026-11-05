@@ -157,4 +157,33 @@ the worker map by source location is the next slice.
 
 ## The first baseline
 
-BASELINE_PLACEHOLDER
+MEASURED 2026-11-05 with `pnpm coverage:light` at `03e975359` on darwin-arm64, Node v24.19.0, Vitest and
+`@vitest/coverage-istanbul` 3.2.7: 500 test files collected, 493 passed and 7 skipped by their own opt-in
+gates, 0 failed, 855 s at load average 25-45. Raw log:
+`~/.cache/claude-raw-logs/Harvey/2026-11-05-sweep-1121-light-coverage-run4.log`.
+
+| Light consumer, 602 measured files | Covered / total |
+|---|---|
+| statements | 58,123 / 78,018 (74.50%) |
+| branches | 46,875 / 65,312 (71.77%) |
+| functions | 12,110 / 14,690 (82.44%) |
+| lines | 46,934 / 60,759 (77.25%) |
+
+These are a record of that run, not a standing figure; `coverage-ratchet check` and the latest
+`schedule:coverage-light` artifact are the current measurement.
+
+Determinism, which the strict unchanged-blob rules depend on: the same collection under istanbul at
+the parent tree `58f22b767` (load average 38-61) and at `03e975359` agreed exactly on every metric of
+all 599 files whose source was identical at both heads. Two runs is a small sample; a file whose
+coverage depends on timing would show up as an unchanged-blob regression or stale row, and the remedy is
+to make that test deterministic, not to loosen the rule.
+
+109 measured files had no statement executed by the light suite, most of them CLIs that only the
+heavy shards reach through a child process. They are the starting population for GitLab #1737's
+uncovered-branch disposition report.
+
+The row was measured on darwin-arm64 and the scheduled producer runs on linux, so the first
+`schedule:coverage-light` run reports an identity finding and its seeded controls exit 3. Re-baseline
+from that run's `coverage/light/receipt.json` with
+`coverage-ratchet update --consumer light --accept-regressions "re-baseline on the CI platform"`
+(GitLab #1737).

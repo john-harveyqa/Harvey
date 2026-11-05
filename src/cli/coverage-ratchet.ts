@@ -138,7 +138,10 @@ function printTotals(receipt: CoverageReceiptV1): void {
 }
 
 function loadReceipt(consumer: string): CoverageReceiptV1 {
-  return parseReceipt(readFileSync(join(ROOT, "coverage", consumer, "receipt.json"), "utf8"));
+  const receipt = parseReceipt(readFileSync(join(ROOT, "coverage", consumer, "receipt.json"), "utf8"));
+  // The baseline row is keyed by --consumer and the comparison by the receipt's own name; they must agree.
+  if (receipt.consumer !== consumer) throw new Error(`coverage/${consumer}/receipt.json is a ${receipt.consumer} receipt`);
+  return receipt;
 }
 
 function loadBaseline(path: string): CoverageBaseline {
