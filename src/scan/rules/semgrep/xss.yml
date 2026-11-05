@@ -1142,6 +1142,13 @@ rules:
       allow-list applied in another module, in middleware or in a CSP frame-src/form-action directive
       is not read, so a correctly restricted value can still appear here; a URL arriving as a
       component prop from a caller is not treated as untrusted, so that case is not assessed.
+      The page address is recognised as: location.search / location.hash (also through window. or
+      document., a local copy of the location object, or `search`/`hash` destructured from it), a
+      parameter typed `Location`, useSearchParams(), a pages-router `query` on a useRouter() result,
+      destructured from useRouter(), or on a router-named variable, and new URL(...) over the page's
+      href (also through a local copy or a destructured `href`). Two spellings are not followed: a
+      `query` destructured from a router variable in a second step, and a Location received inside a
+      destructured props object (GitLab #1755).
     # GitLab #1595: NOT *dom_source. That block's bare `$SP.get(...)` read ANY `.get()` as the page
     # address, so a `new Map(...).get(name)` or a `settings.get("dashboardUrl")` reaching iframe src
     # fired with a message saying the URL came from the query string. MEASURED 2026-11-05 (semgrep
@@ -1188,6 +1195,121 @@ rules:
               - metavariable-regex:
                   metavariable: $ROLOC
                   regex: ^(?:(?:window\.)?(?:document\.)?location(?:\.href)?|document\.URL|document\.documentURI)$
+          # The same receivers through a local binding, bound by WHAT WAS ASSIGNED, never by the
+          # local's name, so a Map or settings object stays out whatever it is called. Found by the
+          # #1595 acceptance verifier: main's bare `.get()` caught these by accident and the first
+          # cut of this list dropped them. One planted positive per arm, each silent with only its
+          # own arm deleted (P-OWASP-REACT-RESOURCE-URL-LOCATION-ALIAS, -HREF-ALIAS,
+          # -DESTRUCTURED-SEARCH, -DESTRUCTURED-HREF, -LOCATION-PARAM, -ROUTER-ALIAS,
+          # -ROUTER-QUERY-DESTRUCTURED); same-named locals from elsewhere stay silent
+          # (N-OWASP-REACT-RESOURCE-URL-ALIAS-NOT-LOCATION). Destructured names are regex-filtered
+          # by their own binding metavariable, not unified with the use: a metavariable unified with
+          # the use stops at the first field of a multi-key object pattern (the #1544 finding).
+          - patterns:
+              - pattern-either:
+                  - pattern: $ROLA.search
+                  - pattern: $ROLA.hash
+              - pattern-either:
+                  - pattern-inside: |
+                      const $ROLA = $ROLASRC;
+                      ...
+                  - pattern-inside: |
+                      let $ROLA = $ROLASRC;
+                      ...
+                  - pattern-inside: |
+                      $ROLA = $ROLASRC;
+                      ...
+              - metavariable-regex:
+                  metavariable: $ROLASRC
+                  regex: ^(?:window\.)?(?:document\.)?location$
+          - patterns:
+              - pattern-either:
+                  - pattern: new URL($ROH, ...).searchParams
+                  - patterns:
+                      - pattern: $ROHURL.searchParams
+                      - pattern-either:
+                          - pattern-inside: |
+                              const $ROHURL = new URL($ROH, ...);
+                              ...
+                          - pattern-inside: |
+                              let $ROHURL = new URL($ROH, ...);
+                              ...
+              - pattern-either:
+                  - pattern-inside: |
+                      const $ROH = $ROHSRC;
+                      ...
+                  - pattern-inside: |
+                      let $ROH = $ROHSRC;
+                      ...
+                  - pattern-inside: |
+                      $ROH = $ROHSRC;
+                      ...
+              - metavariable-regex:
+                  metavariable: $ROHSRC
+                  regex: ^(?:(?:window\.)?(?:document\.)?location(?:\.href)?|document\.URL|document\.documentURI)$
+          - patterns:
+              - pattern: new URL($ROHD, ...).searchParams
+              - metavariable-regex:
+                  metavariable: $ROHD
+                  regex: ^href$
+              - pattern-inside: |
+                  const { ..., $ROHDB, ... } = $ROHDSRC;
+                  ...
+              - metavariable-regex:
+                  metavariable: $ROHDB
+                  regex: ^href$
+              - metavariable-regex:
+                  metavariable: $ROHDSRC
+                  regex: ^(?:window\.)?(?:document\.)?location$
+          # A parameter TYPED `Location` is the page address handed in by a caller.
+          - patterns:
+              - pattern-either:
+                  - pattern: $ROLP.search
+                  - pattern: $ROLP.hash
+              - pattern-either:
+                  - pattern-inside: |
+                      function $ROLPFN(..., $ROLP: Location, ...) { ... }
+                  - pattern-inside: |
+                      (..., $ROLP: Location, ...) => ...
+                  - pattern-inside: |
+                      (..., $ROLP: Location, ...) => { ... }
+          - patterns:
+              - pattern: $RODS
+              - metavariable-regex:
+                  metavariable: $RODS
+                  regex: ^(?:search|hash)$
+              - pattern-inside: |
+                  const { ..., $RODSB, ... } = $RODSSRC;
+                  ...
+              - metavariable-regex:
+                  metavariable: $RODSB
+                  regex: ^(?:search|hash)$
+              - metavariable-regex:
+                  metavariable: $RODSSRC
+                  regex: ^(?:window\.)?(?:document\.)?location$
+          - patterns:
+              - pattern: $RORA.query.$RORAK
+              - pattern-either:
+                  - pattern-inside: |
+                      const $RORA = useRouter();
+                      ...
+                  - pattern-inside: |
+                      let $RORA = useRouter();
+                      ...
+                  - pattern-inside: |
+                      $RORA = useRouter();
+                      ...
+          - patterns:
+              - pattern: $RORQ.$RORQK
+              - metavariable-regex:
+                  metavariable: $RORQ
+                  regex: ^query$
+              - pattern-inside: |
+                  const { ..., $RORQB, ... } = useRouter();
+                  ...
+              - metavariable-regex:
+                  metavariable: $RORQB
+                  regex: ^query$
     pattern-sanitizers:
       - patterns:
           - pattern-either:
