@@ -187,8 +187,16 @@ to make that test deterministic, not to loosen the rule.
 heavy shards reach through a child process. They are the starting population for GitLab #1737's
 uncovered-branch disposition report.
 
-The row was measured on darwin-arm64 and the scheduled producer runs on linux, so the first
-`schedule:coverage-light` run reports an identity finding and its seeded controls exit 3. Re-baseline
-from that run's `coverage/light/receipt.json` with
-`coverage-ratchet update --consumer light --accept-regressions "re-baseline on the CI platform"`
-(GitLab #1737).
+The first row above was measured on darwin-arm64 and the scheduled producer runs on linux, so the
+committed `light` row was re-baselined from a linux-arm64 receipt of the on-demand `coverage-light` job
+(`coverage-ratchet update --consumer light --accept-regressions "<reason>"`, every accepted loss recorded
+in `lastUpdate`). A re-baseline is needed again whenever the runner platform, Node, Vitest or the
+provider changes (the identity rule).
+
+Disclosed limit: the row holds what the CI runner's platform executes. Platform-specific code paths
+(for example the tmpdir realpath comparators in `src/scan/semgrep-family-cache.ts`,
+`src/scan/mechanical-semgrep-registry.ts` and `src/corpus-scanner-cache.ts`, reached only where
+`realpath(root)` differs from `root` as on macOS, and the darwin `ps` path in
+`src/process-group-cpu.ts`) execute on one platform and not the other, so a developer machine and the
+runner report different counts for the same unchanged source. The identity rule keeps the two from being
+compared.
