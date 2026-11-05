@@ -9,16 +9,38 @@ workflow:
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613). Any
     # other schedule is inert.
+    #
+    # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
+    # project setting auto_cancel_pending_pipelines cancels a pipeline when a newer one is created
+    # on the same ref, and a job that has not started counts as interruptible whatever its
+    # `interruptible:` says, so on a busy day every merge to main cancelled a scheduled pipeline
+    # still waiting for the single owned-linux runner: no job ran and no failure alert fired. The
+    # `auto_cancel` below is read from the OLD pipeline when the newer one arrives. Merge-request
+    # and push pipelines keep the default so a stale run still yields to a newer one. The api rule
+    # sits before the default-branch rule because an API pipeline on main also has CI_COMMIT_BRANCH.
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
+      auto_cancel:
+        on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
+      auto_cancel:
+        on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
+      auto_cancel:
+        on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'
+      auto_cancel:
+        on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
+      auto_cancel:
+        on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+      auto_cancel:
+        on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
     - when: never
 
 stages:
