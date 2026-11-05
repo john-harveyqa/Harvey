@@ -81,17 +81,16 @@ import {
   fpFloorViolations,
   FREE_TIER_EXPECTATIONS,
   isMutationBaseline,
-  isNotRun,
   m10FindingsFromPrismaSchema,
   m10FindingsFromSchema,
   moduleMatches,
   revalidateNotRunReasons,
   scoreExternalBaseline,
   scoreFreeTierExpectation,
-  scoreMutationBaseline,
   type CountedBaselineDiagnostic,
   type ExternalTarget,
 } from "../scan/external-corpus.js";
+import { corpusDriftExitCode, m8DriftRow } from "../scan/m8-drift-row.js";
 import { mutationRunFromArtifact } from "../mutation-scan.js";
 import { assertCorpusScannerCacheVerification, inspectCorpusScannerSeed, type CorpusScannerRecord } from "../corpus-scanner-cache.js";
 import { planCorpusScannerRun, runCorpusScanner } from "../corpus-scanner-runner.js";
@@ -928,25 +927,10 @@ for (const target of targets) {
     // binary. Targets whose M8 is not-run keep their recorded reason; the zero-test targets are
     // scored by the source-tier pass below, where #224's finding IS the count.
     if (m8) {
-      if (target.m8) {
-        const baseline = target.modules.M8;
-        if (!isMutationBaseline(baseline)) {
-          throw new Error(`${target.slug}: has an m8 config but its M8 baseline is not a MutationBaseline — the manifest disagrees with itself about whether this target is scoreable`);
-        }
-        const row = scoreMutationBaseline(target.slug, baseline, await runMutationScan(target.slug, scanDir, target.m8, dependencyPreparation));
-        rows.push({ slug: row.slug, check: "M8 mutation baseline", pass: row.pass, detail: row.detail });
-      } else {
-        // Asked to mutation-score a target the manifest says isn't scoreable. Not a silent no-op:
-        // the reason is recorded, so print it and fail rather than exiting 0 having measured
-        // nothing (the coverage guard — a job that scores nothing must not look green).
-        const baseline = target.modules.M8;
-        rows.push({
-          slug: target.slug,
-          check: "M8 mutation baseline",
-          pass: false,
-          detail: `NOT SCOREABLE: ${isNotRun(baseline) ? baseline.reason : "this target's M8 is scored by the source-tier pass (#224's zero-coverage finding), not by mutation testing — run it without --m8"}`,
-        });
-      }
+      // Asked to mutation-score a target the manifest says isn't scoreable is not a silent no-op:
+      // m8DriftRow records the reason and fails rather than exiting 0 having measured nothing (the
+      // coverage guard — a job that scores nothing must not look green).
+      rows.push(await m8DriftRow(target, (config) => runMutationScan(target.slug, scanDir, config, dependencyPreparation)));
       continue;
     }
 
@@ -1174,7 +1158,7 @@ console.error(
 for (const b of floorBreaches) console.error(`✗ SATURATED FLOOR ${b.slug} / ${b.module} — declared fpFloor, baseline carries ${b.counted} graded row(s)`);
 
 const failed = rows.filter((r) => !r.pass);
-if (failed.length === 0 && unscored.length === 0 && floorBreaches.length === 0) {
+if (corpusDriftExitCode(rows, unscored.length, floorBreaches.length) === 0) {
   if (cacheProducerJobId) {
     const ownership = corpusCacheOwnershipScope(EXTERNAL_CORPUS.map((target) => ({ ...target, installFlags: target.m8?.installFlags })), currentShard.index);
     writeCorpusCacheScoringReceipt(join(phaseCacheDir!, `shard${currentShard.index}`), {

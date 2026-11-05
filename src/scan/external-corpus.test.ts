@@ -660,7 +660,7 @@ describe("counted-baseline population diagnostics (#1742)", () => {
 
 // #300 — M8 is scored as a mutation percentage, not a finding count. These prove the scorer fails
 // on real test-quality movement; whether the two scoreable targets still hit their numbers needs
-// their cloned trees + Stryker, which is `pnpm corpus-drift --m8` (the GitHub-era corpus-m8.yml, removed in #1480; no GitLab job runs it).
+// their cloned trees + Stryker, which is `pnpm corpus-drift --m8` (the GitHub-era corpus-m8.yml, removed in #1480; no GitLab job runs it: ci/gitlab/migration-map.json marks corpus-m8 blocked). The verdict line that command delivers is tested in src/scan/m8-drift-row.test.ts (#1568).
 describe("scoreMutationBaseline (#300)", () => {
   const baseline = (): MutationBaseline => ({ mutationScore: 20, killed: 7, valid: 35, coveredScope: ["lib/server-common.ts"], note: "boxyhq's measured baseline" });
 
@@ -692,7 +692,7 @@ describe("scoreMutationBaseline (#300)", () => {
 
   it("FAILS when killed and valid both change at an identical percentage (7/35 vs 4/20 are both 20%)", () => {
     // Why the scorer compares killed/valid and not just the rounded score: the percentage is the
-    // same but the suite is measuring a different mutant population (denominator-only drift is the next test). A percentage-only check would
+    // same but the suite is measuring a different mutant population (the denominator-only case is the population-growth test below). A percentage-only check would
     // call this green. This is NOT a swap of which mutant survives (counts change here).
     expect(scoreMutationBaseline("boxyhq", baseline(), { mutationScore: 20, killed: 4, valid: 20 }))
       .toMatchObject({ pass: false });
