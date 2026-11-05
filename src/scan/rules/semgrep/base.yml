@@ -87,10 +87,9 @@ x-request-source: &request_source
     # GitLab #1093: the multipart/urlencoded half of the request body, as the Remix / React Router
     # `action` and a Next route handler read it, off `request.formData()`. A Next Server Action never
     # calls that: it receives the form as a FormData PARAMETER, which is GitLab #1594's arm below,
-    # not this one (an earlier version of this comment claimed this arm covered it).
-    # The receiver is BOUND, never free: a
-    # `.get()`/`.getAll()` is a source only on a name assigned from `await <request>.formData()` in
-    # the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
+    # not this one (an earlier version of this comment claimed this arm covered it). The receiver is
+    # BOUND, never free: a `.get()`/`.getAll()` is a source only on a name assigned from
+    # `await <request>.formData()` in the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
     # multipart call is the benign twin a name test would admit, so it stays silent
     # (N-FORMDATA-OUTBOUND), as does a same-named `formData` that no request produced.
     - patterns:
@@ -125,6 +124,12 @@ x-request-source: &request_source
     # (N-FORMDATA-WHOLE-OUTBOUND) and a FormData parameter of an arbitrary helper stay silent. The
     # validator method names are the remix-validated-form / zod / zod-form-data spellings; the
     # validator's schema is NOT read, so a value it has narrowed is still reported (review tier).
+    # Corpus, MEASURED 2026-11-05 (15 reachable pinned targets, 3 repeats per arm, set-identical):
+    # +65 rows, all on carbon, 0 removed, every one read against source. 11 are real (form-field
+    # redirect targets, 5 of them through carbon's own safeRedirect, which GitLab #1588 measured
+    # bypassable); 48 are open redirects to cross-file same-origin `path.to.*` builders (GitLab
+    # #1746); 6 are DB-derived values (3 storage paths over stored document names, 3 logged DB
+    # errors). All review tier.
     - patterns:
         - pattern-either:
             - pattern: Object.fromEntries($FD)
@@ -821,7 +826,12 @@ rules:
               # 1.173.0): a tainted first argument was silent, and a constant URL with a
               # request-supplied status fired (P-REDIRECT-RESPONSE-STATUS,
               # P-REDIRECT-NEXTRESPONSE-STATUS, N-REDIRECT-RESPONSE-CONST-URL). The two exclusions
-              # use `...` so no metavariable is shared with the positive arm.
+              # use `...` so no metavariable is shared with the positive arm. Corpus, MEASURED the
+              # same day (15 reachable pinned targets, the #1093 harness, 3 repeats per arm,
+              # set-identical): +2 rows, 0 removed. inbox-zero handle-slack-callback.ts:197 is a real
+              # flow whose id comes from an HMAC-signed OAuth state the rule does not read; rallly
+              # api/stripe/buy-license/route.ts:18 is a false positive (a Stripe session URL reached
+              # through a call whose only request input is an imported z.enum product).
               - patterns:
                   - pattern: $RES.redirect($CODE, $URL)
                   - pattern-not: redirect($CODE, $URL)

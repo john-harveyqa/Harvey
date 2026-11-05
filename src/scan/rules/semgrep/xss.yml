@@ -63,10 +63,9 @@ x-request-source: &request_source
     # GitLab #1093: the multipart/urlencoded half of the request body, as the Remix / React Router
     # `action` and a Next route handler read it, off `request.formData()`. A Next Server Action never
     # calls that: it receives the form as a FormData PARAMETER, which is GitLab #1594's arm below,
-    # not this one (an earlier version of this comment claimed this arm covered it).
-    # The receiver is BOUND, never free: a
-    # `.get()`/`.getAll()` is a source only on a name assigned from `await <request>.formData()` in
-    # the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
+    # not this one (an earlier version of this comment claimed this arm covered it). The receiver is
+    # BOUND, never free: a `.get()`/`.getAll()` is a source only on a name assigned from
+    # `await <request>.formData()` in the same scope, or read straight off that call. A server-built `new FormData()` for an outbound
     # multipart call is the benign twin a name test would admit, so it stays silent
     # (N-FORMDATA-OUTBOUND), as does a same-named `formData` that no request produced.
     - patterns:
@@ -101,6 +100,12 @@ x-request-source: &request_source
     # (N-FORMDATA-WHOLE-OUTBOUND) and a FormData parameter of an arbitrary helper stay silent. The
     # validator method names are the remix-validated-form / zod / zod-form-data spellings; the
     # validator's schema is NOT read, so a value it has narrowed is still reported (review tier).
+    # Corpus, MEASURED 2026-11-05 (15 reachable pinned targets, 3 repeats per arm, set-identical):
+    # +65 rows, all on carbon, 0 removed, every one read against source. 11 are real (form-field
+    # redirect targets, 5 of them through carbon's own safeRedirect, which GitLab #1588 measured
+    # bypassable); 48 are open redirects to cross-file same-origin `path.to.*` builders (GitLab
+    # #1746); 6 are DB-derived values (3 storage paths over stored document names, 3 logged DB
+    # errors). All review tier.
     - patterns:
         - pattern-either:
             - pattern: Object.fromEntries($FD)
@@ -1142,8 +1147,8 @@ rules:
     # below is the page address or derived from it: a `URLSearchParams` built over
     # location.search/hash is tainted through its constructor argument, so the `.get()` needs no arm
     # of its own; `new URL(...)` is a source only over the page's own location. Metavariables carry a
-    # RO prefix so none unify with the sanitizer's. *dom_source itself is unchanged: its other
-    # consumers have browser-only sinks and their own measured trade-off (xss.yml, x-dom-source).
+    # RO prefix so none unify with the sanitizer's. *dom_source keeps its bare `.get()`: its other
+    # consumers have browser-only sinks and their own measured trade-off (x-dom-source above).
     pattern-sources:
       - pattern-either:
           # `location.search` does not match `window.location.search` (MEASURED the same day; the
