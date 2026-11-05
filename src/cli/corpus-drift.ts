@@ -10,14 +10,14 @@
 // manager that clone's lockfile implies, since #1268 — which is what lets knip resolve the target's
 // config (CLAUDE.md's M5 prereq). --m8 (#300) additionally installs Stryker +
 // the target's runner plugin and scores the mutation baseline of every target carrying an `m8`
-// config. Both are opt-in and both are minutes per target — the scheduled jobs pass them
-// (corpus-drift.yml --install; corpus-m8.yml --install --m8), a local run stays fast by default.
+// config. Both are opt-in and both are minutes per target — the GitHub-era scheduled jobs passed
+// them (corpus-drift.yml --install; corpus-m8.yml --install --m8; both removed in #1480, no GitLab replacement), a local run stays fast by default.
 //
 // NOT part of `pnpm verify`: it clones every pinned repo over the network and shells out to
-// jscpd/knip and the mechanical binaries. It runs on a daily schedule AND on every pull request
-// (.github/workflows/corpus-drift.yml, which short-circuits in-job when the diff touches nothing
-// the scanners read) — `verify` stays deterministic and offline, which is what makes it usable as
-// the required per-PR check.
+// jscpd/knip and the mechanical binaries. It ran on a daily schedule AND on every pull request
+// in the GitHub-era .github/workflows/corpus-drift.yml (removed in #1480; no GitLab job runs this CLI
+// today: ci/gitlab/migration-map.json marks it blocked) — `verify` stays deterministic and offline,
+// which is what makes it usable as the required per-MR check.
 //
 // Exits non-zero naming the module and target that drifted. A drift is EITHER a precision fix
 // (update that target's baseline in the same PR, with the measured note) OR a regression (fix the

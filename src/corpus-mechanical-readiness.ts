@@ -275,14 +275,13 @@ export function currentTargetPinsSha256(targets: readonly CurrentMechanicalTarge
 
 export function currentHarnessReceipt(repoRoot: string): { headCommit: string; harnessSha256: string } {
   const headCommit = execFileSync("git", ["-C", repoRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  const tracked = execFileSync("git", ["-C", repoRoot, "diff", "--name-only", "HEAD", "--", "src", "package.json", "pnpm-lock.yaml", ".github/workflows/corpus-drift.yml"], { encoding: "utf8" }).trim();
-  const untracked = execFileSync("git", ["-C", repoRoot, "ls-files", "--others", "--exclude-standard", "--", "src", "package.json", "pnpm-lock.yaml", ".github/workflows/corpus-drift.yml"], { encoding: "utf8" }).trim();
+  const tracked = execFileSync("git", ["-C", repoRoot, "diff", "--name-only", "HEAD", "--", "src", "package.json", "pnpm-lock.yaml"], { encoding: "utf8" }).trim();
+  const untracked = execFileSync("git", ["-C", repoRoot, "ls-files", "--others", "--exclude-standard", "--", "src", "package.json", "pnpm-lock.yaml"], { encoding: "utf8" }).trim();
   if (tracked || untracked) throw new Error(`current mechanical harness is dirty or untracked: ${[tracked, untracked].filter(Boolean).join(", ")}`);
   const files = [
     ...readRecursiveSafe(join(repoRoot, "src")).map((path) => join(repoRoot, "src", path)),
     join(repoRoot, "package.json"),
     join(repoRoot, "pnpm-lock.yaml"),
-    join(repoRoot, ".github/workflows/corpus-drift.yml"),
   ].filter((path) => statSafe(path)?.isFile());
   return { headCommit, harnessSha256: digestFiles(files, repoRoot) };
 }

@@ -16,7 +16,7 @@
 // 2026-07-26: `pnpm exec vitest run src/cli/validate-conservation.test.ts` on an excluded path
 // prints "No test files found, exiting with code 1"). So instead of excluding the file, the block
 // below gates on HARVEY_CONSERVATION_E2E, unset (and therefore skipped) everywhere except the
-// isolated "vitest wiring test" step in .github/workflows/conservation.yml, which sets it and runs
+// GitLab `heavy:conservation` job in .gitlab-ci.yml, which sets it and runs
 // only this file with the mechanical toolchain already on PATH and no other heavy suite alongside
 // it. Run it locally the same way: HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run
 // src/cli/validate-conservation.test.ts. The clean-pass direction is measured in
@@ -93,7 +93,7 @@ if (!CONSERVATION_E2E_REQUESTED || !MECHANICAL_BINARIES_PRESENT || !VITALS_PRESE
       ? "semgrep/trufflehog/gitleaks/osv-scanner are not all on PATH, so the ten-module run cannot be driven here"
       : "the `vitals` plugin is not installed, so M3 runs in its reduced tier (#807) and cannot produce its planted truck-factor-1 row";
   console.warn(
-    `⚠ conservation gate end-to-end block SKIPPED — ${reason}. The gate itself is \`pnpm exec tsx src/cli/validate-conservation.ts\`; its logic is still covered by src/audit-conservation.test.ts, and .github/workflows/conservation.yml runs it with the full toolchain.`,
+    `⚠ conservation gate end-to-end block SKIPPED — ${reason}. The gate itself is \`pnpm exec tsx src/cli/validate-conservation.ts\`; its logic is still covered by src/audit-conservation.test.ts, and GitLab \`heavy:conservation\` (.gitlab-ci.yml) runs it with the full toolchain.`,
   );
 }
 
