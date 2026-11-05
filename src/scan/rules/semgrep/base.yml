@@ -672,11 +672,21 @@ rules:
               # FIRST argument was silent (N-REDIRECT-REMIX-INIT-ARG / P-REDIRECT-REMIX-URL-ARG). It
               # was 61 of the 71 open-redirect rows the first FormData source cut added on carbon. The
               # receiver-less form takes the URL first.
+              # GitLab #1596: the Fetch-standard `Response.redirect(url, status)` and Next's
+              # `NextResponse.redirect(url, status | init)` also put the URL FIRST, so this
+              # status-first arm bound their STATUS as the URL. MEASURED 2026-11-05 (semgrep
+              # 1.173.0): a tainted first argument was silent, and a constant URL with a
+              # request-supplied status fired (P-REDIRECT-RESPONSE-STATUS,
+              # P-REDIRECT-NEXTRESPONSE-STATUS, N-REDIRECT-RESPONSE-CONST-URL). The two exclusions
+              # use `...` so no metavariable is shared with the positive arm.
               - patterns:
                   - pattern: $RES.redirect($CODE, $URL)
                   - pattern-not: redirect($CODE, $URL)
+                  - pattern-not: Response.redirect(...)
+                  - pattern-not: NextResponse.redirect(...)
               - pattern: redirect($URL, $INIT)
-              - pattern: NextResponse.redirect($URL)
+              - pattern: Response.redirect($URL, ...)
+              - pattern: NextResponse.redirect($URL, ...)
               - pattern: "$RES.writeHead($CODE, { Location: $URL })"
               - pattern: '$RES.setHeader("Location", $URL)'
               # #1273: express `res.location(url)` sets the SAME Location header `res.redirect`
