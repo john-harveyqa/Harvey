@@ -89,5 +89,5 @@ describe("coverage-ratchet update, through the real CLI", () => {
     expect(written.lastUpdate?.acceptedRegressions).toContain("new uncovered production file src/zz-new.ts: 5 statements, none executed by light");
     expect(written.consumers.light?.platform).toBe("linux-arm64");
     expect(written.consumers.light?.files["src/zz-new.ts"]?.statements).toEqual({ covered: 0, total: 5 });
-  }, 50_000);
+  });
 });
