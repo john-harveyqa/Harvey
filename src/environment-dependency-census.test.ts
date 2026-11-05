@@ -181,8 +181,9 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     expect(ids).toHaveLength(2);
     expect(ids[0]).toMatch(/^src\/probe-reason\.ts#REASON@[0-9a-f]{12}:[a-z-]+:[a-z-]+$/);
     expect(ids[1]).toBe("src/scan/semantic-corpus.ts#registry-import-boundary:runtime:node:fs");
-    // Move both: three lines of padding shift the REASON line and the import offset.
-    const pad = "// padding\n// padding\n// padding\n";
+    // Move both. The padding starts with a code line: an import's `node.pos` includes leading
+    // comments, so comment-only padding would leave the first-statement import at offset 0.
+    const pad = "export const PADDING = 1;\n// padding\n// padding\n";
     for (const [path, text] of Object.entries(files(pad))) writeFileSync(join(p.root, path), text);
     const moved = compareEnvironmentInventory(p.current(), before);
     expect(moved.gated).toEqual([]);
