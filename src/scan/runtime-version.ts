@@ -151,7 +151,7 @@ for (const [runtime, table] of Object.entries(RUNTIME_TABLE)) {
 
 // .nvmrc `lts/<codename>` aliases, from the codenames in nodejs/Release schedule.json. `lts/*` and
 // other moving aliases resolve to whatever is newest at install time, so they stay unassessed.
-export const NODE_LTS_CODENAMES: Readonly<Record<string, string>> = { hydrogen: "18", iron: "20", jod: "22", krypton: "24" };
+export const NODE_LTS_CODENAMES: Readonly<Record<string, string>> = { hydrogen: "18", iron: "20", jod: "22", krypton: "24", lithium: "26" };
 
 // Version files for runtimes the table does not cover. They are reported in the not-assessed row,
 // so a Python or Ruby pin reads as "not checked", not as "no runtime to check".

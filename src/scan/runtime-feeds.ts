@@ -160,10 +160,16 @@ function compare(c: Comparison): Drift[] {
 
 function nodeReleases(feed: unknown): Release[] {
   if (!Array.isArray(feed) || feed.length === 0) throw new FeedShapeError(`${NODE_RELEASES} is not a nonempty array`);
-  return feed.map((entry: unknown, index) => {
+  // The index also lists pre-releases (v27.0.0-alpha.0.0.0 led it from 2026-10-29, GitLab #1724); they
+  // are not releases a security row can name, so they are skipped. An index of only pre-releases is
+  // still a shape error.
+  const releases = feed.flatMap((entry: unknown, index): Release[] => {
+    if (record(entry) && typeof entry.version === "string" && entry.version.includes("-")) return [];
     if (!record(entry) || typeof entry.security !== "boolean") throw new FeedShapeError(`${NODE_RELEASES}[${index}] has no boolean security flag`);
-    return { version: exactVersion(entry.version, `${NODE_RELEASES}[${index}].version`), date: isoDate(entry.date, `${NODE_RELEASES}[${index}].date`), security: entry.security };
+    return [{ version: exactVersion(entry.version, `${NODE_RELEASES}[${index}].version`), date: isoDate(entry.date, `${NODE_RELEASES}[${index}].date`), security: entry.security }];
   });
+  if (releases.length === 0) throw new FeedShapeError(`${NODE_RELEASES} lists no release, only pre-releases`);
+  return releases;
 }
 
 function nodeLines(feed: unknown, today: string): FeedLine[] {

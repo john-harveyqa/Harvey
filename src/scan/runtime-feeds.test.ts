@@ -17,7 +17,16 @@ const FEEDS: Record<string, string> = {
 };
 
 type Feeds = Record<string, unknown>;
-const snapshot = (): Feeds => Object.fromEntries(Object.entries(FEEDS).map(([url, file]) => [url, load(file)]));
+const SCHEDULE = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json";
+const rawSnapshot = (): Feeds => Object.fromEntries(Object.entries(FEEDS).map(([url, file]) => [url, load(file)]));
+// The recorded schedule has `v26.codename: ""` (the codename was unpublished on 2026-10-22). Node 26
+// is now "Lithium" (live schedule.json read 2026-11-05) and NODE_LTS_CODENAMES carries it (#1512),
+// so every case but the two below starts from the schedule as it reads now.
+const snapshot = (): Feeds => {
+  const feeds = rawSnapshot();
+  (feeds[SCHEDULE] as Record<string, Record<string, string>>).v26!.codename = "Lithium";
+  return feeds;
+};
 const fetchFrom = (feeds: Feeds) => async (url: string): Promise<unknown> => {
   if (!(url in feeds)) throw new Error(`unexpected feed ${url}`);
   const answer = feeds[url];
@@ -140,8 +149,19 @@ describe("runtime table vs release feeds (#1503 part 3)", () => {
 
   it("an LTS codename the .nvmrc reader does not resolve fails", async () => {
     const feeds = snapshot();
-    (feeds["https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"] as Record<string, Record<string, string>>).v26!.codename = "Lithium";
-    expect(lines(await check(feeds))).toEqual(["Node.js v26: an LTS codename `.nvmrc lts/<codename>` would not resolve | no entry | v26 codename Lithium"]);
+    (feeds[SCHEDULE] as Record<string, Record<string, string>>).v26!.codename = "Zirconium";
+    expect(lines(await check(feeds))).toEqual([
+      "Node.js v26: an LTS codename `.nvmrc lts/<codename>` would not resolve | no entry | v26 codename Zirconium",
+      "Node.js v26: an LTS codename the schedule no longer gives this line | lts/lithium -> 26 | codename Zirconium",
+    ]);
+  });
+
+  // GitLab #1512: the first real-world drift this check caught. Before the map gained lithium the
+  // live v26 codename had no entry; the recorded 2026-10-22 schedule shows the reverse direction
+  // (an entry the schedule does not give), so both halves of the comparison stay exercised.
+  it("a map entry the schedule does not give fails; the live v26 codename is mapped", async () => {
+    expect(lines(await check(rawSnapshot()))).toEqual(["Node.js v26: an LTS codename the schedule no longer gives this line | lts/lithium -> 26 | codename (none)"]);
+    expect(lines(await check(snapshot()))).toEqual([]);
   });
 
   it("an unreachable feed is unverifiable (127), never clean and never stale; the other runtime is still compared", async () => {
@@ -154,6 +174,24 @@ describe("runtime table vs release feeds (#1503 part 3)", () => {
     // Drift found in the runtime that WAS readable still fails: 1 outranks 127.
     (feeds["https://nodejs.org/dist/index.json"] as unknown[]).unshift({ version: "v22.24.0", date: "2027-01-13", security: true });
     expect(feedExitCode(undefined, await check(feeds))).toBe(1);
+  });
+
+  it("a pre-release entry leading the Node.js index is skipped (GitLab #1724, 2026-11-04 shape)", async () => {
+    const feeds = snapshot();
+    (feeds["https://nodejs.org/dist/index.json"] as unknown[]).unshift({ version: "v27.0.0-alpha.0.0.0", date: "2026-10-29", lts: false, security: false });
+    const report = await check(feeds);
+    expect(report.unverifiable).toEqual([]);
+    expect(feedExitCode(undefined, report)).toBe(0);
+  });
+
+  it("a Node.js index with only pre-releases, or none, is still unverifiable", async () => {
+    for (const index of [[{ version: "v27.0.0-alpha.0.0.0", date: "2026-10-29", security: false }], []]) {
+      const feeds = snapshot();
+      feeds["https://nodejs.org/dist/index.json"] = index;
+      const report = await check(feeds);
+      expect(report.unverifiable).toHaveLength(1);
+      expect(feedExitCode(undefined, report)).toBe(127);
+    }
   });
 
   it("a feed that answers in an unexpected shape is unverifiable, not clean", async () => {
