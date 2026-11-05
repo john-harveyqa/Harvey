@@ -411,6 +411,7 @@ export interface DynamicValidationResult {
   limitations: string[];
   notes: string[]; // operator-facing, non-limitation disclosures (e.g. the bonus client-suite outcome)
   artifactPath: string | null; // null whenever we produced no evidence — a no-go never writes a pass
+  notAssessedPath?: string; // GitLab #1583 — the M2.not-assessed.json carrying the measured reason, when no pass was written
   findings: Finding[];
   producerExecutionReceipts?: ProducerExecutionReceipt[];
 }

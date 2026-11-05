@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
-import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
+import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
 import type { Coverage, DynamicValidationResult, StandUpResult } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
@@ -205,7 +205,28 @@ function prismaMigrateFinding(targetDir: string, output: string): Finding {
 // app-route probes → emit M2.pass.json. A step that can't complete returns a reasoned failure and
 // writes NO artifact (a target we couldn't probe must never read as a clean `ran`) — EXCEPT a
 // schema-apply failure, which IS an M2 finding and so DOES emit an artifact carrying it.
-export function runPrismaDynamicValidation(opts: {
+//
+// GitLab #1583 — "writes NO artifact" used to mean the reason reached only the console. MEASURED
+// 2026-10-27: a copy of prisma-xtenant-app whose members route did not compile applied its schema,
+// seeded both teams, failed `npm run build`, and run-audit then printed M2's generic not-run wording,
+// so the deliverable could not say BOLA went untested because the app did not build. Every outcome
+// that writes no pass now writes M2.not-assessed.json instead, and run-audit's M2 row carries it.
+// M2 `ran` derivation is UNCHANGED: the record is never a pass, so M2 stays Not assessed.
+export function runPrismaDynamicValidation(opts: Parameters<typeof prismaOutcome>[0]): DynamicValidationResult {
+  const result = prismaOutcome(opts);
+  if (result.artifactPath) return result;
+  const notAssessedPath = writeNotAssessedRecord(opts.artifactsDir, {
+    module: "M2",
+    target: opts.targetDir,
+    generatedAt: opts.now(),
+    reason: `M2 dynamic validation (Prisma path) stood up nothing it could probe on this target: ${result.reason}. No app route was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA) — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    provenance: "MEASURED",
+    falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out ${opts.artifactsDir}\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
+  });
+  return { ...result, notAssessedPath };
+}
+
+function prismaOutcome(opts: {
   targetDir: string;
   layout: PrismaLayout;
   artifactsDir: string;

@@ -171,6 +171,7 @@ if (detectOrm(targetDir) === "prisma") {
     process.exit(0);
   }
   console.error("no M2 artifact written — the target could not be validated dynamically (see reason above)");
+  if (prismaResult.notAssessedPath) console.error(`M2 not-assessed record → ${prismaResult.notAssessedPath} (run-audit --artifacts-dir ${resolve(prismaOut)} carries this reason on the M2 row; M2 stays Not assessed)`);
   process.exit(1);
 }
 

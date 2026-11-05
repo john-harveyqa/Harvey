@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
 import { discoverSchemaFiles } from "./dynamic-validate.js";
+import { runPrismaDynamicValidation } from "./prisma-dynamic.js";
 import { type Finding, type ReportMeta, validateFindings } from "./findings.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
@@ -1821,6 +1822,62 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const m1 = await status(AUDIT_RUNNERS, stale, "M1");
     expect(m1?.status).toBe("partial");
     expect(m1?.reason).toMatch(/rejected: pass artifact for M1 is stale/);
+  });
+
+  // GitLab #1583 — the MEASURED 2026-10-27 shape: schema applied, both teams seeded, `npm run build`
+  // failed on one route. The reason used to stop at the console; it must reach the rendered M2 row,
+  // with BOLA stated NOT ASSESSED, and M2 must stay Not assessed rather than read as a pass.
+  it("carries a Prisma no-boot reason from runPrismaDynamicValidation to the rendered M2 row (#1583)", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-1583-target-"));
+    const artifacts = join(target, "artifacts");
+    try {
+      const build = "npm run build failed: ./app/api/teams/[slug]/members/route.js:1:1 Module parse failed: Unexpected token";
+      const result = runPrismaDynamicValidation({
+        targetDir: target,
+        layout: { schemaPath: join(target, "prisma", "schema.prisma"), migrationsDir: null, scripts: { build: "next build", start: "next start" } },
+        artifactsDir: artifacts,
+        now: () => new Date().toISOString(),
+        runner: {
+          standUpDb: () => ({ ok: true, output: "schema applied (prisma db push); two teams seeded" }),
+          runApp: () => ({ ok: false, output: build }),
+          pentest: (coverage) => ({ ok: true, findings: [], output: `app-route probes not run (coverage=${coverage}, app not booted)` }),
+        },
+      });
+      expect(result.artifactPath).toBeNull();
+      expect(existsSync(join(artifacts, "M2.pass.json"))).toBe(false);
+      const context = ctx({
+        targetDir: target,
+        artifactsDir: artifacts,
+        now: Date.now(),
+        exists: (p) => (p.startsWith(artifacts) ? existsSync(p) : true),
+        readArtifact: (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : undefined),
+      });
+      const audit = await runAudit(AUDIT_RUNNERS, context);
+      const m2 = audit.recorded.find((r) => r.module === "M2");
+      expect(m2?.status).toBe("requires-live-run");
+      expect(m2?.reason).toContain(build);
+      expect(m2?.reason).toMatch(/authenticated cross-tenant BOLA probe \(M2-APP-XTENANT-BOLA\) — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED/);
+      const htmlPath = join(target, "report.html");
+      await renderReport(assembleEngagementDocument(audit.recorded, context.env, audit.findings, m5137Meta), { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("members/route.js:1:1 Module parse failed");
+      expect(html).toContain("cross-tenant isolation through the app");
+      expect(html).toContain("NOT ASSESSED on this engagement, not clean");
+    } finally { rmSync(target, { recursive: true, force: true }); }
+  });
+
+  it("lets a fresh M2 pass outrank a not-assessed record, and ignores a stale or foreign record (#1583)", async () => {
+    const record = (fields: Record<string, unknown>) => ({ module: "M2", target: "/target", generatedAt: iso(DAY), reason: "RECORDED-1583 app did not build", provenance: "MEASURED", falsifier: "re-run", ...fields });
+    const withRecord = (fields: Record<string, unknown>, pass = false) => ctx({
+      artifactsDir: "/artifacts",
+      now: NOW,
+      readArtifact: (p: string) =>
+        p.endsWith("M2.not-assessed.json") ? record(fields) : pass && p.endsWith("M2.pass.json") ? { module: "M2", target: "/target", pass: "dynamic", generatedAt: iso(DAY) } : undefined,
+    });
+    expect((await status(AUDIT_RUNNERS, withRecord({}), "M2"))?.reason).toContain("RECORDED-1583");
+    expect((await status(AUDIT_RUNNERS, withRecord({}, true), "M2"))?.reason).not.toContain("RECORDED-1583");
+    expect((await status(AUDIT_RUNNERS, withRecord({ generatedAt: iso(400 * DAY) }), "M2"))?.reason).not.toContain("RECORDED-1583");
+    expect((await status(AUDIT_RUNNERS, withRecord({ target: "/elsewhere" }), "M2"))?.reason).not.toContain("RECORDED-1583");
   });
 
   it("a WRONG-TARGET artifact does not yield ran — M2 stays requires-live-run and flags the mismatch", async () => {
