@@ -216,23 +216,35 @@ describe("the light suite has one measured timeout, not a literal per incident (
     expect(Number((declared ?? "0").replaceAll("_", ""))).toBeLessThan(60_000);
   });
 
-  // GitLab #1533: the one heavy file whose seed hooks carry a deliberate, measured budget. Heavy files
-  // are outside the ratchet above, so this pins the shape: every seed hook names the budget constant,
-  // and the constant stays above the 30s default (else it is pointless) and under the 60s RPC ack.
-  it("the corpus-cache-preflight seed hooks all carry the bounded #1533 budget", () => {
+  // GitLab #1533 / #1599: the one heavy file whose hooks and CLI-running tests carry a deliberate, measured
+  // wall-clock backstop, with the real bound on each invocation's CPU. Heavy files are outside the ratchet
+  // above, so this pins the shape: every seed hook and every test that calls invoke() names the backstop
+  // constant, and the constants stay inside the measured window (see the measurement beside them).
+  it("the corpus-cache-preflight hooks and CLI tests all carry the measured backstop and a CPU bound (#1533, #1599)", () => {
     const source = readFileSync(join(REPO_ROOT, "src/corpus-cache-preflight.test.ts"), "utf8");
     const file = ts.createSourceFile("preflight.test.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     const hooks: Array<string | undefined> = [];
+    const cliTests: Array<string | undefined> = [];
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "beforeAll") hooks.push(node.arguments[1]?.getText(file));
+      // `it(...)` and the table form `it.each(rows)(...)`, which an identifier-only match skipped.
+      const callee = ts.isCallExpression(node) && ts.isCallExpression(node.expression) ? node.expression.expression : ts.isCallExpression(node) ? node.expression : undefined;
+      if (ts.isCallExpression(node) && callee && ["it", "it.each"].includes(callee.getText(file)) && node.arguments[1]?.getText(file).includes("invoke(")) cliTests.push(node.arguments[2]?.getText(file));
       ts.forEachChild(node, visit);
     };
     visit(file);
     expect(hooks.length, "the preflight file no longer has its three seed hooks - update this guard with it").toBe(3);
-    expect(hooks.filter((budget) => budget !== "HOOK_BUDGET_MS"), "a seed hook lost its explicit budget and is back on the 30s default").toEqual([]);
-    const budget = Number(/const HOOK_BUDGET_MS = ([\d_]+);/.exec(source)?.[1]?.replaceAll("_", ""));
-    expect(budget).toBeGreaterThan(30_000);
-    expect(budget).toBeLessThan(60_000);
+    expect(hooks.filter((budget) => budget !== "WALL_BACKSTOP_MS"), "a seed hook lost its explicit backstop and is back on the 30s default").toEqual([]);
+    expect(cliTests.length, "the guard found too few CLI-running tests - its discovery is broken, not the file").toBeGreaterThan(15);
+    expect(cliTests.filter((budget) => budget !== "WALL_BACKSTOP_MS"), "a CLI-running test lost its explicit backstop and is back on the 30s default").toEqual([]);
+    const constant = (name: string): number => Number(new RegExp(`const ${name} = ([\\d_]+);`).exec(source)?.[1]?.replaceAll("_", ""));
+    // 124_044 ms is the worst seed wall measured (load 107); 27_270 ms the worst CPU of one invocation.
+    expect(constant("WALL_BACKSTOP_MS")).toBeGreaterThan(124_044);
+    expect(constant("WALL_BACKSTOP_MS")).toBeLessThanOrEqual(300_000);
+    expect(constant("CPU_BUDGET_MS")).toBeGreaterThanOrEqual(3 * 27_270);
+    expect(constant("CPU_BUDGET_MS")).toBeLessThan(constant("WALL_BACKSTOP_MS"));
+    expect(constant("CPU_STALL_MS")).toBeGreaterThan(0);
+    expect(constant("CPU_STALL_MS")).toBeLessThan(constant("WALL_BACKSTOP_MS"));
   });
 
   it("NEGATIVE CONTROL: a timeout passed by name is resolved, and one that cannot be resolved is reported (#1437)", () => {
