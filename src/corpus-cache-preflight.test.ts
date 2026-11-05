@@ -10,27 +10,40 @@ import { signalOwnedInvocation, terminateAndReap } from "./cli/corpus-preflight-
 import { assertPreparedTargetUnchanged, prepareCurrentMechanicalTarget, semgrepPackReceipt } from "./corpus-mechanical-readiness.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { mechanicalPhasePayloadDigest } from "./scan/mechanical-phase-cache.js";
+import { GroupCpuMeter } from "./process-group-cpu.js";
 import { runOsvScanner } from "./scan/dependencies.js";
 import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
 
 const root = process.cwd();
 const fixtures = join(root, "src", "__fixtures__", "corpus-cache-preflight");
-// GitLab #1533: a budget for the three seed hooks only, deliberately not a change to the suite-wide
-// 30 s hookTimeout (src/vitest-timeout-budget.test.ts holds that to one measured number).
-// MEASURED 2026-10-28 (darwin arm64, 10 cores; each figure is in ~/.cache/claude-raw-logs/Harvey/
-// 2026-10-28-sweep-1323-baseline.log, except the CPU row, which is in ...-cpu.log):
-//   hook wall time   main seed 27.5 s at load ~6 (the run then passed its hooks); snapshot seed 11.0 s;
-//                    no-install seed 21.5 s
-//   CPU              18.2 s user + 5.6 s sys had been spent when the main seed was cut off at the
-//                    30 s timeout at load ~32, so the seed needs at least that much CPU
-// The seed runs the shipping corpus CLI over both targets with real scanner children; cutting that work
-// would drop targets or scanners from the 45-comparison contract. THE REAL LIMIT: 50 s only rescues a
-// run whose seed lands between 30 s and 50 s. It gives no headroom under heavy contention: an acceptance
-// verifier measured 168 s for the seed at load 35-41, far past any budget under the 60 s worker RPC-ack
-// window (#1120). Ordinary load stays inside it; load several times the core count does not, and GitLab
-// #1533 stays open for that case. The budget stays under 60 s so an overrun is a hook failure, not a
-// wedged worker.
-const HOOK_BUDGET_MS = 50_000;
+// GitLab #1533 / #1599: every test and hook that runs the shipping corpus CLI carries a wall-clock
+// BACKSTOP, and each invocation is bounded by the CPU it consumes, not by the clock. Neither is a
+// change to the suite-wide 30 s timeouts (src/vitest-timeout-budget.test.ts holds those to one number).
+//
+// MEASURED 2026-11-05 (darwin arm64, 10 cores; raw logs ~/.cache/claude-raw-logs/Harvey/
+// 2026-11-05-sweep-1533-baseline-contended.log and ...-idle.log), per CLI invocation, group CPU from
+// GroupCpuMeter against wall time; the idle run started at load 4 and rose to 38 as other sessions ran:
+//                                 CPU      wall, run 2 (load 13-38)   wall, load 29-107
+//   main seed (hook)              27.3 s   39.1 s            124.0 s (load 107)
+//   snapshot seed (hook)          15.9 s   40.4 s            38.4 s
+//   no-install seed (hook)        19.1 s   21.9 s            26.7 s
+//   fixture-later comparison      26.1 s   68.0 s            64.8 s
+//   fixture-first snapshot cmp    22.9 s   84.5 s            46.5 s
+// CPU is steady across runs (the cheap rejection controls are 4.7-9.6 s of it) while wall moves 1.4x to
+// 4.5x with host load, so a wall limit measures the machine and the CPU bound below measures the CLI.
+//
+// WHY THE BACKSTOP IS ABOVE 60 s: the 60 s limit is vitest's worker RPC acknowledgement (#1120), and it
+// binds a worker whose event loop is blocked. These hooks and tests await asynchronous children, so the
+// loop stays free. MEASURED: the 124.0 s hook and the 84.5 s test above completed with 0 occurrences of
+// `Timeout calling "onTaskUpdate"` in either log. The previous 50 s hook budget therefore protected
+// nothing and failed the seed at load 24-41. The backstop only has to outlast the worst measured wall.
+// FALSIFIER (exit 0 once the 60 s ack is shown to bind here): a run of this file with this backstop
+// whose log contains `Timeout calling "onTaskUpdate"`.
+const WALL_BACKSTOP_MS = 300_000;
+// A run that burns this much CPU in one invocation is broken, not slow: 4.4x the 27.3 s measured maximum.
+const CPU_BUDGET_MS = 120_000;
+// An invocation whose whole process group gains no CPU for this long is hung, not starved.
+const CPU_STALL_MS = 90_000;
 const directories: string[] = [];
 const activeInvocations = new Set<TrackedInvocation>();
 
@@ -128,7 +141,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
   let seedOutput: string;
   let targetRepository: string;
 
-  async function invoke(cache: string, flags: string[] = [], extraEnvironment: NodeJS.ProcessEnv = {}, install = true) {
+  async function invoke(cache: string, flags: string[] = [], extraEnvironment: NodeJS.ProcessEnv = {}, install = true, cpuBudgetMs = CPU_BUDGET_MS) {
     const observation = temporary("harvey-preflight-observation-");
     const trace = join(observation, "children.jsonl");
     const cliRoot = extraEnvironment.HARVEY_PREFLIGHT_CLI_ROOT ?? root;
@@ -185,7 +198,25 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     child.once("error", (error) => finish(null, `\n${error.message}\n`));
     child.once("close", (code) => finish(code));
     activeInvocations.add(invocation);
-    const completed = await result;
+    const meter = new GroupCpuMeter(child.pid ?? 0);
+    let progressAt = Date.now();
+    let sampling = false;
+    const sampler = setInterval(() => {
+      if (invocation.finished) return;
+      const bound = (cause: string) => {
+        void signalOwnedInvocation(invocation, "SIGKILL").catch(() => undefined);
+        finish(null, `\npreflight CLI ${cause}\n`);
+      };
+      // Judged on every tick so a sampler that keeps failing observes no progress and fails closed.
+      if (Date.now() - progressAt >= CPU_STALL_MS) return bound(`made no CPU progress for ${CPU_STALL_MS} ms`);
+      if (sampling) return;
+      sampling = true;
+      meter.advance().then((gained) => {
+        if (gained > 0) progressAt = Date.now();
+        if (!invocation.finished && meter.total >= cpuBudgetMs) bound(`used its ${cpuBudgetMs} ms CPU budget`);
+      }, () => undefined).finally(() => { sampling = false; });
+    }, 1_000);
+    const completed = await result.finally(() => clearInterval(sampler));
     await terminateAndReap(invocation);
     activeInvocations.delete(invocation);
     return {
@@ -300,7 +331,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(targetScans(seeded.children).some((child) => child.binary === "semgrep")).toBe(true);
     expect(seeded.output).toContain("CACHE MISS semgrep family");
     expect(seeded.output).toContain("CACHE MISS quality-scan");
-  }, HOOK_BUDGET_MS);
+  }, WALL_BACKSTOP_MS);
 
   afterEach(async ({ task }) => {
     if (task.result?.state === "fail") reportInterruptedInvocations();
@@ -336,7 +367,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(failed.output).toContain("DRIFT");
     expect(existsSync(receiptPath)).toBe(false);
     expect(existsSync(staleManifest)).toBe(false);
-  });
+  }, WALL_BACKSTOP_MS);
 
   it.each([
     ["fixture-first", 22],
@@ -367,7 +398,13 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(seedOutput).not.toContain("CACHE VERIFY");
     expect(result.output).toContain("Live provider phases and dependency installation are not cache-equivalence proof");
     expect(result.children.some((child) => child.binary === "trufflehog")).toBe(true);
-  });
+  }, WALL_BACKSTOP_MS);
+
+  it("kills an invocation that spends more CPU than its budget and names the budget (#1599)", async () => {
+    const bounded = await invoke(copyCache(), ["--force-cold-cache"], {}, true, 1_000);
+    expect(bounded.status, bounded.output).toBeNull();
+    expect(bounded.output).toContain("used its 1000 ms CPU budget");
+  }, WALL_BACKSTOP_MS);
 
   it("rejects absent seeds before any family or provider scan", async () => {
     const result = await invoke(temporary("harvey-preflight-empty-"), ["--force-cold-cache"]);
@@ -378,7 +415,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.output).toContain("without --force-cold-cache");
     expect(result.children.some(isRegistryValidation), JSON.stringify(result.children, null, 2)).toBe(true);
     expect(targetScans(result.children)).toEqual([]);
-  });
+  }, WALL_BACKSTOP_MS);
 
   describe("snapshot phase consumers", () => {
     let snapshotSeed: string;
@@ -389,7 +426,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       snapshotSeed = temporary("harvey-preflight-snapshot-cache-");
       const seeded = await invoke(snapshotSeed, flags, snapshot);
       expect(seeded.status, seeded.output).toBe(0);
-    }, HOOK_BUDGET_MS);
+    }, WALL_BACKSTOP_MS);
 
     it("compares the additional reproducible phase consumers in snapshot mode", async () => {
       const result = await invoke(copyCache(snapshotSeed), [...flags, "--force-cold-cache"], snapshot);
@@ -397,7 +434,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       expect(result.output).toContain("CACHE VERIFY secrets-history");
       expect(result.output).toContain("CACHE VERIFY dependency-advisory");
       expect(result.children.some((child) => child.binary === "trufflehog")).toBe(false);
-    });
+    }, WALL_BACKSTOP_MS);
 
     it("rejects a missing snapshot advisory seed before any scan", async () => {
       const cache = copyCache(snapshotSeed);
@@ -406,7 +443,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       expect(missing.status, missing.output).not.toBe(0);
       expect(missing.output).toContain("mechanical-phase:dependency-advisory: missing:");
       expect(targetScans(missing.children)).toEqual([]);
-    });
+    }, WALL_BACKSTOP_MS);
   });
 
   it("checks a later target before scanning any earlier target", async () => {
@@ -416,7 +453,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain("fixture-later: forced-cold cache preflight rejected");
     expect(targetScans(result.children)).toEqual([]);
-  });
+  }, WALL_BACKSTOP_MS);
 
   it("rejects physically changed Harvey source through the production implementation builder", async () => {
     const changedRoot = temporary("harvey-preflight-changed-source-");
@@ -428,7 +465,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain("identity.implementation");
     expect(targetScans(result.children)).toEqual([]);
-  });
+  }, WALL_BACKSTOP_MS);
 
   it("rejects a changed observed tool version before execution", async () => {
     const changedBin = temporary("harvey-preflight-changed-tool-");
@@ -448,7 +485,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain("identity.externalInputs.semgrep");
     expect(targetScans(result.children)).toEqual([]);
-  });
+  }, WALL_BACKSTOP_MS);
 
   it("rejects changed materialized configuration and planned ownership identities", async () => {
     const registry = registryFixture(temporary("harvey-preflight-changed-config-"), "changed configuration input");
@@ -458,7 +495,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.output).toContain("identity.rules");
     expect(result.output).toContain("identity.plannedExecution");
     expect(targetScans(result.children)).toEqual([]);
-  });
+  }, WALL_BACKSTOP_MS);
 
   it("rejects a changed later target pin/tree before scanning the earlier pin", async () => {
     writeFileSync(join(targetRepository, "new-source.ts"), 'console.log("changed target input");\n');
@@ -475,14 +512,14 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.output).toContain("identity.targetRevision");
     expect(result.output).toContain("identity.targetTree");
     expect(targetScans(result.children)).toEqual([]);
-  });
+  }, WALL_BACKSTOP_MS);
 
   it.each(["snapshot", "live-verify"])("rejects a changed %s mode with the exact mismatching option component", async (mode) => {
     const result = await invoke(copyCache(), ["--force-cold-cache"], { HARVEY_CORPUS_EXTERNAL_STATE_MODE: mode });
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain("identity.externalInputs.options");
     expect(targetScans(result.children)).toEqual([]);
-  });
+  }, WALL_BACKSTOP_MS);
 
   it("rejects a malformed exact-address family artifact before expensive execution", async () => {
     const cache = copyCache();
@@ -493,7 +530,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.output).toContain(`semgrep-family:${String(family.value.family)}: invalid:`);
     expect(targetScans(result.children)).toEqual([]);
     expect(readFileSync(family.path, "utf8")).toBe("{corrupt");
-  });
+  }, WALL_BACKSTOP_MS);
 
   it("rejects a missing eligible quality seed after real preparation and before mechanical scanning", async () => {
     const cache = copyCache();
@@ -503,7 +540,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.output).toContain('corpus-scanner:quality-scan {"root":".","install":true}: missing:');
     expect(targetScans(result.children)).toEqual([]);
     expect(result.output).not.toContain("SCANNER quality-scan —");
-  });
+  }, WALL_BACKSTOP_MS);
 
   it("checks the scoped quality consumer at its own real preparation boundary", async () => {
     const cache = copyCache();
@@ -520,7 +557,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.output).toContain("identity.externalInputs.targetConfig");
     expect(result.output).toContain("CACHE VERIFY quality-scan");
     expect(result.output).not.toContain(`CACHE MISS quality-scan ${qualityKeys[1]}`);
-  });
+  }, WALL_BACKSTOP_MS);
 
   describe("source scanner population without dependency installation", () => {
     let sourceSeed: string;
@@ -529,7 +566,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       sourceSeed = temporary("harvey-preflight-without-install-");
       const seeded = await invoke(sourceSeed, [], {}, false);
       expect(seeded.status, seeded.output).toBe(0);
-    }, HOOK_BUDGET_MS);
+    }, WALL_BACKSTOP_MS);
 
     it("plans eligible source scanners across the population without installing dependencies", async () => {
       const verified = await invoke(copyCache(sourceSeed), ["--force-cold-cache"], {}, false);
@@ -537,7 +574,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       expect(verified.output).toContain("CACHE PREFLIGHT EXCLUDED quality-scan");
       expect(verified.output).toContain("CACHE VERIFY detect-static");
       expect(verified.output).toContain("CACHE VERIFY mutation-detect-only");
-    });
+    }, WALL_BACKSTOP_MS);
 
     it("rejects a missing later source scanner seed across the uninstalled population", async () => {
       const cache = copyCache(sourceSeed);
@@ -547,7 +584,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       expect(missing.output).toContain("fixture-later: forced-cold cache preflight rejected");
       expect(missing.output).toContain("corpus-scanner:mutation-detect-only");
       expect(targetScans(missing.children)).toEqual([]);
-    });
+    }, WALL_BACKSTOP_MS);
   });
 
   it("keeps physically changed fresh family output red after a valid preflight", async () => {
@@ -555,7 +592,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain("forced-cold output differs from cached artifact");
     expect(targetScans(result.children).some((child) => child.binary === "semgrep")).toBe(true);
-  });
+  }, WALL_BACKSTOP_MS);
 
   // Bounded census of the cancellation fixture (src/__fixtures__/corpus-cache-preflight/binary.mjs,
   // HARVEY_PREFLIGHT_HANG branch) and this test, GitLab #1392. Each path, and the control that owns it:
@@ -625,7 +662,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(() => process.kill(descendantPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
     await wait(75);
     expect(readFileSync(record, "utf8")).toBe(first);
-  });
+  }, WALL_BACKSTOP_MS);
 
   it.each(["phase", "scanner"])("compares %s semantic output rather than accepting a validated artifact alone", async (kind) => {
     const cache = copyCache();
@@ -639,7 +676,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     expect(result.status, result.output).not.toBe(0);
     expect(result.output).toContain(`${kind === "phase" ? "configuration" : "detect-static"}: forced-cold result differs`);
     expect(targetScans(result.children).some((child) => child.binary === "semgrep")).toBe(true);
-  });
+  }, WALL_BACKSTOP_MS);
 });
 
 it("does not turn an empty preflight or a missing comparison into success", () => {
