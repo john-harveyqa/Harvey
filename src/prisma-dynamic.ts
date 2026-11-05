@@ -10,8 +10,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
-import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
-import type { Coverage, DynamicValidationResult, StandUpResult } from "./dynamic-validate.js";
+import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
+import { recordM2NotAssessed, type Coverage, type DynamicValidationResult, type StandUpResult } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { buildScopeLedger } from "./pentest/scope-ledger.js";
@@ -215,15 +215,7 @@ function prismaMigrateFinding(targetDir: string, output: string): Finding {
 export function runPrismaDynamicValidation(opts: Parameters<typeof prismaOutcome>[0]): DynamicValidationResult {
   const result = prismaOutcome(opts);
   if (result.artifactPath) return result;
-  const notAssessedPath = writeNotAssessedRecord(opts.artifactsDir, {
-    module: "M2",
-    target: opts.targetDir,
-    generatedAt: opts.now(),
-    reason: `M2 dynamic validation (Prisma path) stood up nothing it could probe on this target: ${result.reason}. No app route was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA) — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
-    provenance: "MEASURED",
-    falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out ${opts.artifactsDir}\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
-  });
-  return { ...result, notAssessedPath };
+  return { ...result, notAssessedPath: recordM2NotAssessed({ artifactsDir: opts.artifactsDir, targetDir: opts.targetDir, now: opts.now, path: "Prisma", reason: result.reason }) };
 }
 
 function prismaOutcome(opts: {
