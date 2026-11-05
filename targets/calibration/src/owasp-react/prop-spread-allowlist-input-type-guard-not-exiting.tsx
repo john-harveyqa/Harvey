@@ -14,7 +14,12 @@
 // round-5 shapes: the list is mutated through a TypeScript non-null assertion (`LIST!.add(t)`,
 // `LIST![2] = t`, `(LIST!).push(t)`), which is the same mutation as the bare name, or the switch
 // on the type has a case label read off the request (`case search.get("t"):`), so the caller
-// chooses the value the switch admits. One finding per component, counted in
+// chooses the value the switch admits. The three after those are the GitLab #1552 shapes that keep
+// the fixed-label exemption (enum and const members) from admitting what the caller chooses: a
+// parameter label after a literal one (a switch whose only label is a parameter is reported for
+// another reason as well, so it would not catch an over-broad exemption), a member of a const
+// object that is not `as const` or frozen, and a parameter's member beside an enum member in the
+// same switch. One finding per component, counted in
 // src/cli/quick-scan.test.ts.
 
 const ALLOWED_PROPS = new Set(["placeholder", "disabled", "type", "aria-label"]);
@@ -192,6 +197,49 @@ export function SwitchCaseLabelFromRequest({ search }: { search: URLSearchParams
   const safeProps = Object.fromEntries(Object.entries(userInput).filter(([key]) => ALLOWED_PROPS.has(key)));
   switch (safeProps.type) {
     case search.get("t"):
+      break;
+    default:
+      return null;
+  }
+  return <input {...safeProps} />;
+}
+
+const MUTABLE_TYPES = { text: "text", email: "email" };
+enum DeclaredType { Text = "text" }
+
+export function SwitchCaseLabelFromParameter({ search, wanted }: { search: URLSearchParams; wanted: string }) {
+  const userInput = JSON.parse(search.get("fieldProps") ?? "{}");
+  const safeProps = Object.fromEntries(Object.entries(userInput).filter(([key]) => ALLOWED_PROPS.has(key)));
+  switch (safeProps.type) {
+    case "text":
+      break;
+    case wanted:
+      break;
+    default:
+      return null;
+  }
+  return <input {...safeProps} />;
+}
+
+export function SwitchCaseLabelFromMutableConstMember({ search }: { search: URLSearchParams }) {
+  const userInput = JSON.parse(search.get("fieldProps") ?? "{}");
+  const safeProps = Object.fromEntries(Object.entries(userInput).filter(([key]) => ALLOWED_PROPS.has(key)));
+  switch (safeProps.type) {
+    case MUTABLE_TYPES.text:
+      break;
+    default:
+      return null;
+  }
+  return <input {...safeProps} />;
+}
+
+export function SwitchCaseLabelFromParameterMemberBesideEnum({ search, config }: { search: URLSearchParams; config: { type: string } }) {
+  const userInput = JSON.parse(search.get("fieldProps") ?? "{}");
+  const safeProps = Object.fromEntries(Object.entries(userInput).filter(([key]) => ALLOWED_PROPS.has(key)));
+  switch (safeProps.type) {
+    case DeclaredType.Text:
+      break;
+    case config.type:
       break;
     default:
       return null;
