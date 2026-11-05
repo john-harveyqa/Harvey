@@ -198,7 +198,7 @@ else console.log(formatConservation(report));
 
 // #1509's second-order defect. Emitted after the plants are scored and BEFORE the verdict, because
 // the claim is "this job reached its measuring phase", which is true of a failing gate too — the
-// negative-control runs below in GitLab `heavy:conservation` (ci/gitlab/expect-failure.sh) are supposed to end non-zero.
+// seeded negative-control runs (--seed-loss, --seed-unaccounted, --seed-probe-drop) in GitLab `heavy:conservation` (via ci/gitlab/expect-failure.sh) are supposed to end non-zero.
 // A run that died in setup writes nothing here and the workflow's assert step names it.
 recordMeasured("conservation-plants", report.rows.length, `module plants asserted probe → deliverable over ${targetDir}`);
 

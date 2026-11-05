@@ -33,7 +33,7 @@ export function cloneAtPin(repo: string, commit: string, into: string): void {
 }
 
 // A pin never changes without an edit to src/scan/external-corpus.ts, so its clone is safe to
-// reuse across runs (#1571's corpus-clone-cache). `cacheDir`, when set (CI:
+// reuse across runs (GitHub #1571's corpus-clone-cache). `cacheDir`, when set (CI:
 // $HARVEY_CORPUS_CACHE_DIR, restored by the GitHub-era corpus-clone-cache action, removed in #1480; no GitLab job restores it), holds one pristine
 // checkout per repo; corpus-drift's own working copies are still disposable mkdtemp dirs that COPY
 // from here rather than fetch over the network, so --install/scanning can mutate or delete them

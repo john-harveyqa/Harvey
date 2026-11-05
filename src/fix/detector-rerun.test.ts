@@ -105,7 +105,7 @@ describe("rerunDetector — §2.3 against targets/calibration", async () => {
 
 // #1012 — the semgrep resolver. Proven against the REAL planted calibration sources for two §8
 // in-scope M1 classes (open redirect, verbose error), same fixture discipline as the M5 block above.
-// The `semgrep` binary is external (the CI `verify` job deliberately does not install it, as
+// The `semgrep` binary is external (the CI `verify` job deliberately does not install it, as in
 // GitLab `light:verify` in .gitlab-ci.yml), so the firing tests skip with a NAMED reason when it is absent —
 // matching src/cli/quick-scan.test.ts's convention. The honesty tests below (semgrep-absent ⇒
 // notRun) run unconditionally, because those are the ones that must never regress silently.

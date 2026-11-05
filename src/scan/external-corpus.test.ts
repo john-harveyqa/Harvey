@@ -7,7 +7,7 @@
 //     Finding[] correctly, since Layer 2 is the only place it runs against real migrations.
 // Layer 2 (clone each pinned commit, re-run detect-static/quality-scan/mutation-scan and classify
 // each target's own migrations, score against the baselines) needs network + binaries, so it is
-// NOT here: it is `pnpm corpus-drift`, scheduled in .github/workflows/corpus-drift.yml (#263).
+// NOT here: it is `pnpm corpus-drift`, scheduled in the GitHub-era corpus-drift.yml (#263; removed in #1480, no GitLab job runs it).
 // These two layers are complementary — Layer 1 proves the scorers fail on movement without
 // cloning anything, Layer 2 supplies the real movement.
 
@@ -660,7 +660,7 @@ describe("counted-baseline population diagnostics (#1742)", () => {
 
 // #300 — M8 is scored as a mutation percentage, not a finding count. These prove the scorer fails
 // on real test-quality movement; whether the two scoreable targets still hit their numbers needs
-// their cloned trees + Stryker, which is `pnpm corpus-drift --m8` (.github/workflows/corpus-m8.yml).
+// their cloned trees + Stryker, which is `pnpm corpus-drift --m8` (the GitHub-era corpus-m8.yml, removed in #1480; no GitLab job runs it).
 describe("scoreMutationBaseline (#300)", () => {
   const baseline = (): MutationBaseline => ({ mutationScore: 20, killed: 7, valid: 35, coveredScope: ["lib/server-common.ts"], note: "boxyhq's measured baseline" });
 
