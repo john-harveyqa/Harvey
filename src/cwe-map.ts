@@ -124,11 +124,12 @@ const SECURITY: Record<string, [string, string | null]> = {
   // #135/#1366 — Host / X-Forwarded-Host used to build an absolute link. CWE-807 (Reliance on
   // Untrusted Inputs in a Security Decision) rather than CWE-601 (open redirect): nothing here
   // redirects the CALLER anywhere, the header decides where a password-reset token gets DELIVERED,
-  // to a third party who never made the request. A01 rather than A07 for the same reason — the
-  // failure is that an attacker-set input governs a security-relevant destination, not that the
-  // recovery mechanism itself is weak (CWE-640 would say the latter, and the fixed-origin twin
-  // N-HOST-HEADER-FIXED-ORIGIN uses the identical recovery flow and is correct).
-  "Host header trusted in URL construction": ["807", "A01"],
+  // to a third party who never made the request. OWASP follows MITRE, not the earlier A01 reading:
+  // cwe.mitre.org/data/definitions/807.html (re-measured 2026-11-04) lists only A04:2021 Insecure
+  // Design, and the M2 twin "password-reset host-header poisoning" is A04 too (GitLab #1465).
+  // Not A07: the recovery mechanism itself is not weak (CWE-640 would say that, and the fixed-origin
+  // twin N-HOST-HEADER-FIXED-ORIGIN uses the identical recovery flow and is correct).
+  "Host header trusted in URL construction": ["807", "A04"],
   // Missing authorization on a resource/route/channel.
   "Migration table without RLS (static)": ["862", "A01"],
   // #1425 — same outcome as the line above (no authorization on the table), reached by a later
@@ -137,9 +138,11 @@ const SECURITY: Record<string, [string, string | null]> = {
   "Migration disables RLS on a public table (static)": ["862", "A01"],
   // #1190: the two privileged-role bypasses of an otherwise-correct policy set. CWE-269 (Improper
   // Privilege Management) rather than 862 — the authorization check EXISTS and is right; the defect
-  // is that the role it runs as is exempt from it.
-  "Role with BYPASSRLS defeats row-level security (static)": ["269", "A01"],
-  "RLS enabled without FORCE — owner bypasses policies (static)": ["269", "A01"],
+  // is that the role it runs as is exempt from it. OWASP follows MITRE for every CWE-269 row
+  // (cwe.mitre.org/data/definitions/269.html, re-measured 2026-11-04: A04:2021 Insecure Design only),
+  // so these two moved from A01 and the SECURITY DEFINER rows below from null (GitLab #1465).
+  "Role with BYPASSRLS defeats row-level security (static)": ["269", "A04"],
+  "RLS enabled without FORCE — owner bypasses policies (static)": ["269", "A04"],
   // #1370: a command with no policy is DENIED, so this is not a missing check (862) — the finding is
   // that the read must therefore reach the table through a path the policies do not govern (service
   // role, SECURITY DEFINER, the owner), i.e. an enforcement mechanism that is not the documented one.
@@ -223,8 +226,9 @@ const SECURITY: Record<string, [string, string | null]> = {
   // default; OWASP does not place CWE-732 under a Top-10-2021 category.
   "GitHub Actions workflow grants write-all token permissions": ["732", null],
   "GitHub Actions workflow declares no token permissions": ["732", null],
-  "SECURITY DEFINER granted to anon (static)": ["269", null],
-  "pg_cron job calls a SECURITY DEFINER function": ["269", null],
+  // CWE-269 follows MITRE's A04:2021 like the BYPASSRLS rows above (cwe.mitre.org, 2026-11-04; #1465).
+  "SECURITY DEFINER granted to anon (static)": ["269", "A04"],
+  "pg_cron job calls a SECURITY DEFINER function": ["269", "A04"],
   "pg_cron job runs as a superuser role": ["250", null],
   "Over-broad WebExtension permissions": ["250", null],
   // Race condition — CWE clean, not in a Top-10-2021 category.
@@ -324,9 +328,9 @@ const SECURITY: Record<string, [string, string | null]> = {
   "M2 — Auth attack / JWT signature bypass": ["347", "A02"],
   "M2 — Auth attack / account enumeration": ["203", null],
   "M2 — Auth attack / missing auth rate limit": ["307", "A07"],
-  // MEASURED 2026-10-21 against cwe.mitre.org/data/definitions/807.html: Memberships list only
-  // A04:2021. The static "Host header trusted in URL construction" row keeps its recorded A01
-  // rationale; reconciling the static 807/269 pairs moves the dry-run family (GitLab #1465).
+  // MEASURED 2026-10-21 and again 2026-11-04 against cwe.mitre.org/data/definitions/807.html:
+  // Memberships list only A04:2021. The static "Host header trusted in URL construction" row now
+  // agrees (GitLab #1465).
   "M2 — Auth attack / password-reset host-header poisoning": ["807", "A04"],
   "M2 — Auth attack / password-reset token exposure": ["640", "A07"],
   "M2 — Auth attack / session fixation": ["384", "A07"],
@@ -486,9 +490,9 @@ const APP_ROUTE_REPLAY_CWE: Record<string, [string, string | null]> = {
   // A per-user response stored under a shared-cache directive with no credential Vary.
   "CACHE-CROSS-USER": ["524", null],
   // Same class as the static "SECURITY DEFINER granted to anon (static)" row, and kept identical to it.
-  // MITRE lists CWE-269 under A04:2021 (measured 2026-10-21), but the static 269 rows are split
-  // between A01 and null and appear in the committed dry-run, so they are reconciled together (GitLab #1465).
-  "ANON-PRIVILEGED-RPC": ["269", null],
+  // MITRE lists CWE-269 under A04:2021 (measured 2026-10-21, 2026-11-04); every static 269 row is
+  // A04 now, so this twin follows (GitLab #1465).
+  "ANON-PRIVILEGED-RPC": ["269", "A04"],
   // The internal service is reachable directly, bypassing the gateway that authenticates callers.
   "DIRECT-SERVICE-CALL": ["288", "A07"],
   // The service JWT is decoded with no signature check: same class as the M2 JWT-signature-bypass row.
