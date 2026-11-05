@@ -65,7 +65,7 @@ What still conflicts, by design or by measurement:
 - **Two branches change the same census input.** That file's single receipt holds one digest, so the inventory conflicts even when the source merges cleanly. This is intended: the regenerated rows for that file depend on both edits. Over the last 120 merges to `main`, 301 of the 791 pairs merged within 24 hours of each other shared a modified input. `src/secret-spawn-policy.json` accounted for 229 of those pairs.
 - **Two branches add files that sort next to each other**, with no existing path between them. Both insert at the same line, which Git reports as a conflict. Among the 490 disjoint pairs in the same window, 2 hit this case.
 
-Resolve either case by regenerating, never by picking a side. In every measured case, a merge that completed without conflict equaled the regeneration and needed no new census commit. A row field derived from two files at once could in principle merge cleanly to a stale value; `--check` in the `main` pipeline is the backstop for that case and names the row.
+Resolve either case by regenerating, never by picking a side. In every measured case, a merge that completed without conflict equaled the regeneration and needed no new census commit. That describes schema 2, which committed the inventory. Nothing is committed now (below): a row derived from two files cannot merge to a stale value, because no copy is merged. The inventory is regenerated from the tree under test, and a row that changed against the base fails `--check` until a `Census-Ack` trailer acknowledges it.
 
 ## Nothing committed (GitLab #1688)
 
