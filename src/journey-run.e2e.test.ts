@@ -195,15 +195,16 @@ describe("journey run — real Playwright directions (#1159)", () => {
     expect(result.stderr).toContain(`Inventory sha256 for the grant: ${result.artifact.inventory.sha256}`);
     noProcessWasStarted(result);
   });
-  it('sibling isolation: a task whose report is replaced by a directory crashes as runner-error while its sibling still gets its own verdict', async () => {
+  it('sibling isolation: a crash in the FIRST task does not cancel the later task, which still gets its own verdict', async () => {
     const result = await run('sibling-isolation');
     expect(result.inventory.suites).toHaveLength(2);
+    expect(result.artifact.tasks.map((task) => task.cwd), 'the crashing task runs first: a break after its catch would drop the sibling').toEqual(['apps/broken-report', 'apps/zz-healthy']);
     expect(result.artifact.tasks).toHaveLength(2);
     expect(result.artifact.summary.tasks).toMatchObject({ planned: 2, admitted: 2, refused: 0 });
     const crashed = result.artifact.tasks.find((task) => task.health === 'crashed')!;
     const healthy = result.artifact.tasks.find((task) => task.health === 'passing')!;
     expect(crashed).toMatchObject({ cwd: 'apps/broken-report', execution: null, healthReason: { reasonCode: 'runner-error', reason: expect.stringContaining('EISDIR') } });
-    expect(healthy).toMatchObject({ cwd: 'apps/healthy', execution: { state: 'exited', exitCode: 0, report: { status: 'parsed' } } });
+    expect(healthy).toMatchObject({ cwd: 'apps/zz-healthy', execution: { state: 'exited', exitCode: 0, report: { status: 'parsed' } } });
     expect(result.artifact.summary.suites).toMatchObject({ passing: 1, crashed: 1 });
     expect(result.artifact.summary.tests).toMatchObject({ passing: 1, crashed: 1 });
     expect(result.artifact.conservation).toMatchObject({ ok: true, suites: { inventory: 2, rows: 2 }, tests: { inventory: 2, rows: 2, bound: 1 } });
