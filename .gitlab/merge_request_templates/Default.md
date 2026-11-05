@@ -1,0 +1,36 @@
+<!--
+Merge request template. Delete comment blocks you do not need.
+
+CLOSING: never write a closing keyword (Closes/Fixes/Resolves #N) in this description, a commit or
+a comment. Issue autoclose is disabled project-wide, and pre-migration `#N` numbers are GitHub
+numbers, so a keyword can close an unrelated GitLab issue. Refer to issues as `refs #N`, using the
+GitLab iid. The supervisor closes issues explicitly after an independent acceptance check.
+
+ACCEPTANCE CHECK: none runs on GitLab yet. `ci/gitlab/migration-map.json` marks `acceptance.yml`
+as blocked (the GitLab adapter is tracked in #1385), and `pnpm validate-acceptance` still reads
+GitHub APIs: do NOT run it. The grammar below is a convention read by the independent acceptance
+verifier, not by CI.
+
+DISPOSITIONS: one line per criterion the issue states, numbered positionally by the bullets of its
+`## Acceptance` section, starting at 1. One line each, a colon (not an em-dash) after the verdict,
+and nothing in parentheses before it.
+
+  ACCEPTANCE #<issue>.<n> met: <evidence>
+  ACCEPTANCE #<issue>.<n> split: <remainder issue #, which must exist, be open and be linked from #<issue>>
+  ACCEPTANCE #<issue>.<n> relayed: <the question, which must ALSO be a comment on #<issue>>
+  ACCEPTANCE #<issue> no-stated-criteria: <what the bar was>   (only if the issue states none)
+
+Evidence must contain a backticked command, path, identifier or test name; a bare "done" is not
+evidence. Do not name a criterion the issue does not state, and do not skip one.
+
+ONE VENUE PER CRITERION: a criterion takes exactly one disposition across this description and
+every comment on the issue. Put the lines here only; do not repeat them as an issue comment.
+-->
+
+## What changed
+
+## Verification
+
+## Acceptance
+
+refs #
