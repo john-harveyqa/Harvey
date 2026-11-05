@@ -23,10 +23,10 @@ function target(config = "import { defineConfig } from 'playwright/test';\nexpor
   return root;
 }
 
-function setup(root: string) {
+function setup(root: string, repeatEach = 1) {
   const inventory = discoverJourneyInventory(root);
   const inventoryText = JSON.stringify(inventory);
-  const plan = planJourneyRun(inventory, { root, repeatEach: 1 });
+  const plan = planJourneyRun(inventory, { root, repeatEach });
   const inventorySha256 = sha256Text(inventoryText);
   const grant = (overrides: Partial<JourneyRunAuthorizationV1> = {}): JourneyRunAuthorizationV1 => ({
     schemaVersion: 1, inventorySha256,
@@ -143,6 +143,21 @@ describe("journey task admission", () => {
     expect(toolchain.tasks[0]!.request).toBeNull();
   });
 
+  // GitLab #1732: Harvey's own flags carry constants and the operator's repeat count, never environment data.
+  it.each(["3", "json", "repeat"])("admits a clean task whose short approved value %j only collides with a flag Harvey composed", (value) => {
+    const { admit, grant, bound } = setup(target(), 3);
+    const task = admit(bound(grant({ approvedEnvNames: ["FEATURE_FLAG"] })), { FEATURE_FLAG: value }).tasks[0]!;
+    expect(task.admission).toMatchObject({ decision: "admitted" });
+    expect(task.request!.args.some((arg) => arg.includes(value))).toBe(true);
+  });
+
+  it("still refuses an approved value of eight or more characters inside a flag Harvey composed", () => {
+    const { admit, grant, bound } = setup(target(), 3);
+    const task = admit(bound(grant({ approvedEnvNames: ["FEATURE_FLAG"] })), { FEATURE_FLAG: "--repeat-each" }).tasks[0]!;
+    expect(task.admission).toMatchObject({ decision: "refused", reasonCode: "unsafe-argv", reason: expect.stringContaining("Harvey composed") });
+    expect(task.request).toBeNull();
+  });
+
   it("passes a planner rejection through as a rejected admission rather than refusing or admitting it", () => {
     const { admit, grant, bound } = setup(target(undefined, { check: "playwright test" }));
     const result = admit(bound(grant()));
@@ -206,7 +221,7 @@ describe("journey task admission", () => {
       const root = vitestTarget();
       const { admit, grant, bound } = setup(root);
       const task = admit(bound(grant({ approvedEnvNames: ["SUITE"] })), { SUITE: "e2e" }, runLayout(root)).tasks[0]!;
-      expect(task.admission).toMatchObject({ decision: "refused", reasonCode: "unsafe-argv", reason: expect.stringContaining("composed command line") });
+      expect(task.admission).toMatchObject({ decision: "refused", reasonCode: "unsafe-argv", reason: expect.stringContaining("declared command line") });
     });
   });
 });

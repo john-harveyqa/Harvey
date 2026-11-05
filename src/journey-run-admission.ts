@@ -186,11 +186,13 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
     if (!toolchainValid) {
       return { task, origins: originDecision.origins, admission: refusal("toolchain-path-invalid", "The toolchain PATH contains a relative, missing or unsafe directory; no process is started with an unverified PATH.", "Provide absolute existing toolchain directories in authorization.toolchainPath (or omit it for the controller's Node bin directory plus /usr/local/bin:/usr/bin:/bin), then rerun.", authority), request: null };
     }
+    // The declared command carries the target's own script name, so it is screened at every length.
+    const declaredArgv = [task.declared.bin, ...task.declared.args];
     try {
-      secrets.assertArgvClean("journey admission", task.argv);
-      if (Object.values(values).some((value) => task.argv.some((arg) => arg.includes(value)))) throw new Error("approved value appears in argv");
+      secrets.assertArgvClean("journey admission", declaredArgv);
+      if (Object.values(values).some((value) => declaredArgv.some((arg) => arg.includes(value)))) throw new Error("approved value appears in argv");
     } catch {
-      return { task, origins: originDecision.origins, admission: refusal("unsafe-argv", "The composed command line contains an approved environment value; it cannot be spawned without exposing it.", "Keep approved values exclusively in the child environment and retain only clean tokenized argv.", authority), request: null };
+      return { task, origins: originDecision.origins, admission: refusal("unsafe-argv", "The declared command line contains an approved environment value; it cannot be spawned without exposing it.", "Keep approved values exclusively in the child environment and retain only clean tokenized argv.", authority), request: null };
     }
     const cwdAbsolute = join(options.root, ...task.cwd.split("/"));
     let cwd: string;
@@ -219,14 +221,14 @@ export function admitJourneyTasks(options: JourneyAdmissionOptions): JourneyAdmi
     Object.assign(env, values, reportEnv);
     const [bin, ...argvRest] = task.argv;
     const args = reportPath ? argvRest.map((token) => token.split(REPORT_PATH_PLACEHOLDER).join(reportPath)) : argvRest;
-    // The substituted report path is the one token that did not pass the argv check above.
-    // REASON: The substituted report path is screened only for approved values Harvey watches as secrets everywhere else (isWatchableSecret: eight or more characters, not a placeholder), because the substitution adds only the operator's out-dir and Harvey's hash-named task directory, so a shorter value found there is a coincidental collision that exposes nothing; the target-declared argv above stays screened at every length.
+    // Beside the declared tokens (already clean at every length), args holds Harvey's flags and the substituted report path.
+    // REASON: The tokens Harvey composes (its safety, observation, repetition and shuffle flags and the substituted report path) are screened only for approved values Harvey watches as secrets everywhere else (isWatchableSecret: eight or more characters, not a placeholder), because they hold only Harvey's constants, the operator's repeat count and seed, the operator's out-dir and a hash-named task directory, so a shorter value found there is a coincidental collision that exposes nothing; the declared command above stays screened at every length.
     // KIND: decisional
-    // PROVENANCE: MEASURED 2026-11-05 — the approved value "1" refused a clean Vitest Browser task whose task directory name held a 1 (src/journey-run-admission.test.ts, "only collides with the substituted report path").
+    // PROVENANCE: MEASURED 2026-11-05 — the approved value "1" refused a clean Vitest Browser task whose task directory name held a 1, and "3" refused a Playwright task planned with --repeat-each 3 (src/journey-run-admission.test.ts, "only collides with" cases).
     // OWNER: Harvey supervisor
     // DECISION: GitLab #1732 — its acceptance admits a minimum value length, recorded, in place of comparing only task-controlled path components.
     if (Object.values(values).filter(isWatchableSecret).some((value) => args.some((arg) => arg.includes(value)))) {
-      return { task, origins: originDecision.origins, admission: refusal("unsafe-argv", "The report path Harvey substituted into the command line contains an approved environment value; it cannot be spawned without exposing it.", "Keep approved values exclusively in the child environment and retain only clean tokenized argv.", authority), request: null };
+      return { task, origins: originDecision.origins, admission: refusal("unsafe-argv", "An argument Harvey composed (one of its flags or the substituted report path) contains an approved environment value; it cannot be spawned without exposing it.", "Keep approved values exclusively in the child environment and retain only clean tokenized argv.", authority), request: null };
     }
     const request: JourneySpawnRequest = { bin: bin!, args: Object.freeze(args), cwd, env: Object.freeze(env), reportPath };
     return { task, origins: originDecision.origins, admission: { decision: "admitted", reasonCode: "local-browser-run-authorized", reason: grant.reason, falsifier: grant.falsifier, authority }, request };
