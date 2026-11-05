@@ -214,13 +214,34 @@ describe("compareToBaseline: the measured ratchet", () => {
     expect(failing(compareToBaseline(worse, base, tracked))).not.toContain("regression: control-plane regression light src/a.ts statements: uncovered 1 -> 2 (covered 2/3 -> 2/4)");
   });
 
-  it("test-file set shrink: fewer executed test files than the baseline fails, the same or more passes", () => {
+  it("test-file set: a lost file fails, a swapped file fails though the count held, an added file passes", () => {
+    const lostMessage = "regression: test-file set lost 1 test file(s) the baseline ran: src/a.test.ts (light ran 0 test files, the baseline 1)";
     const fewer = structuredClone(receiptOf(goodMap()));
     fewer.tests.files = [];
-    expect(failing(compareToBaseline(fewer, base, tracked))).toEqual(["regression: test-file set shrank: light ran 0 test files, the baseline 1"]);
+    expect(failing(compareToBaseline(fewer, base, tracked))).toEqual([lostMessage]);
+    const swapped = structuredClone(receiptOf(goodMap()));
+    swapped.tests.files = ["src/other.test.ts"];
+    expect(failing(compareToBaseline(swapped, base, tracked))).toEqual(["regression: test-file set lost 1 test file(s) the baseline ran: src/a.test.ts (light ran 1 test files, the baseline 1)"]);
     const more = structuredClone(receiptOf(goodMap()));
     more.tests.files = ["src/a.test.ts", "src/b.test.ts"];
     expect(failing(compareToBaseline(more, base, tracked))).toEqual([]);
+  });
+
+  it("a baseline row written before the test-file list existed is compared by count", () => {
+    const legacy = structuredClone(base);
+    delete legacy.consumers.light!.testFiles;
+    const swapped = structuredClone(receiptOf(goodMap()));
+    swapped.tests.files = ["src/other.test.ts"];
+    expect(failing(compareToBaseline(swapped, legacy, tracked))).toEqual([]);
+    swapped.tests.files = [];
+    expect(failing(compareToBaseline(swapped, legacy, tracked))).toEqual(["regression: test-file set shrank: light ran 0 test files, the baseline 1"]);
+  });
+
+  it("rejects a baseline row whose test-file list and count disagree", () => {
+    const bad = structuredClone(base);
+    bad.consumers.light!.testFileCount = 7;
+    expect(baselineProblems(bad)).toEqual(["baseline row light lists 1 test files but records testFileCount 7"]);
+    expect(baselineProblems(base)).toEqual([]);
   });
 
   // The real light baseline is 58,123/78,018 statements. At that size one statement is 0.0013
@@ -290,10 +311,10 @@ describe("planUpdate: a baseline update never blesses a loss silently", () => {
     expect("refused" in plan && plan.refused).toEqual(["threshold regression light src/b.ts statements: covered 100 -> 99 of 200", "aggregate light statements fell from 1111/1350 (82.30%) to 1110/1350 (82.22%)"]);
   });
 
-  it("lists a smaller test-file set", () => {
-    const fewer = structuredClone(before);
-    fewer.tests.files = [];
-    expect(planUpdate(fewer, base, tracked, undefined, "test")).toMatchObject({ refused: ["test-file set shrank: light ran 0 test files, the baseline 1"] });
+  it("lists a lost or swapped test file", () => {
+    const swapped = structuredClone(before);
+    swapped.tests.files = ["src/other.test.ts"];
+    expect(planUpdate(swapped, base, tracked, undefined, "test")).toMatchObject({ refused: ["test-file set lost 1 test file(s) the baseline ran: src/a.test.ts (light ran 1 test files, the baseline 1)"] });
   });
 
   it("lists every loss behind an identity change, which check never compares row by row", () => {
@@ -302,9 +323,39 @@ describe("planUpdate: a baseline update never blesses a loss silently", () => {
     const plan = planUpdate(moved, base, tracked, undefined, "test");
     expect("refused" in plan && plan.refused).toEqual([
       "the baseline was measured on linux-x64 and this receipt on linux-arm64; platform-specific branches make the two incomparable, so re-baseline from this platform's receipt",
-      "test-file set shrank: light ran 0 test files, the baseline 1",
+      "test-file set lost 1 test file(s) the baseline ran: src/a.test.ts (light ran 0 test files, the baseline 1)",
       decrease,
     ]);
+  });
+
+  // The verifier's reproduction on MR !151: behind a platform change `check` stops at the identity
+  // finding, so a new production file that nothing executes was never named, and the offsetting gain on
+  // an unchanged file kept the aggregate whole.
+  const newUncovered = "new uncovered production file src/zz-new.ts: 5 statements, none executed by light";
+  const withNewFile = (platform: string) => {
+    const r = { ...structuredClone(before), platform };
+    r.files["src/b.ts"]!.statements.covered = 110;
+    r.files["src/zz-new.ts"] = { blob: "n", statements: { covered: 0, total: 5 }, branches: { covered: 0, total: 0 }, functions: { covered: 0, total: 1 }, lines: { covered: 0, total: 5 } };
+    r.totals.statements = { covered: 1121, total: 1355 };
+    return r;
+  };
+
+  it("names a new zero-covered file behind an identity change, and records it with the reason", () => {
+    const moved = withNewFile("linux-arm64");
+    const refused = planUpdate(moved, base, tracked, undefined, "test");
+    expect("refused" in refused && refused.refused).toEqual([expect.stringMatching(/^the baseline was measured on linux-x64/), newUncovered]);
+    const plan = planUpdate(moved, base, tracked, "re-baseline on the CI platform", "test");
+    if (!("baseline" in plan)) throw new Error(plan.refused.join("\n"));
+    expect(plan.baseline.lastUpdate?.acceptedRegressions).toContain(newUncovered);
+    expect(plan.baseline.consumers.light?.files["src/zz-new.ts"]?.statements).toEqual({ covered: 0, total: 5 });
+  });
+
+  it("lists the same new file once on the same platform, and a covered new file blocks nothing", () => {
+    const sameplatform = withNewFile("linux-x64");
+    const refused = planUpdate(sameplatform, base, tracked, undefined, "test");
+    expect("refused" in refused && refused.refused).toEqual([newUncovered]);
+    sameplatform.files["src/zz-new.ts"]!.statements.covered = 1;
+    expect(planUpdate(sameplatform, base, tracked, undefined, "test")).toHaveProperty("baseline");
   });
 });
 

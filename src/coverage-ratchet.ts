@@ -315,6 +315,8 @@ export interface BaselineConsumer {
   configDigest: string;
   censusDigest: string;
   testFileCount: number;
+  /** The executed test files, sorted. Absent only in a row written before the list existed, which is compared by count. */
+  testFiles?: string[];
   totals: Counts;
   files: Record<string, ReceiptFile>;
 }
@@ -343,6 +345,10 @@ export interface Finding {
 
 const uncovered = (c: Count) => c.total - c.covered;
 
+/** A file with executable statements and none executed. */
+const isNewUncovered = (row: ReceiptFile) => row.statements.total > 0 && row.statements.covered === 0;
+const newUncoveredMessage = (consumer: string, path: string, row: ReceiptFile) => `new uncovered production file ${path}: ${row.statements.total} statements, none executed by ${consumer}`;
+
 /** covered/total of `a` is strictly below `b`, compared without division. */
 const ratioBelow = (a: Count, b: Count) => a.covered * b.total < b.covered * a.total;
 
@@ -369,7 +375,8 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
 
   // Fewer executed test files is a shrunken measurement even when every counter held: the lost files
   // were reaching code nothing else checks the same way.
-  if (receipt.tests.files.length < base.testFileCount) fail("regression", testShrinkMessage(consumer, base.testFileCount, receipt.tests.files.length));
+  const testLoss = testSetLoss(receipt, base);
+  if (testLoss) fail("regression", testLoss);
 
   for (const [path, old] of Object.entries(base.files)) {
     const now = receipt.files[path];
@@ -382,7 +389,7 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
     const old = base.files[path];
     const strict = path in baseline.controlPlane;
     if (!old) {
-      if (now.statements.total > 0 && now.statements.covered === 0) fail("regression", `new uncovered production file ${path}: ${now.statements.total} statements, none executed by ${consumer}`, path);
+      if (isNewUncovered(now)) fail("regression", newUncoveredMessage(consumer, path, now), path);
       else findings.push({ kind: "edited", failing: false, consumer, file: path, message: `new file ${path} is not in the baseline yet (${display(now.statements)} statements)` });
       continue;
     }
@@ -413,7 +420,23 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
   return findings;
 }
 
-const testShrinkMessage = (consumer: string, before: number, after: number) => `test-file set shrank: ${consumer} ran ${after} test files, the baseline ${before}`;
+/**
+ * What the executed test files lost against the baseline. Compared as a set, so swapping one test file
+ * for another is a loss even though the count held; a file added is not. A row with no list (written
+ * before it existed) is compared by count until its next update records the list.
+ */
+function testSetLoss(receipt: CoverageReceiptV1, base: BaselineConsumer): string | null {
+  const consumer = receipt.consumer;
+  if (!base.testFiles) {
+    const n = receipt.tests.files.length;
+    return n < base.testFileCount ? `test-file set shrank: ${consumer} ran ${n} test files, the baseline ${base.testFileCount}` : null;
+  }
+  const ran = new Set(receipt.tests.files);
+  const missing = base.testFiles.filter((f) => !ran.has(f));
+  if (missing.length === 0) return null;
+  const shown = missing.slice(0, 10).join(", ");
+  return `test-file set lost ${missing.length} test file(s) the baseline ran: ${shown}${missing.length > 10 ? `, and ${missing.length - 10} more` : ""} (${consumer} ran ${receipt.tests.files.length} test files, the baseline ${base.testFiles.length})`;
+}
 
 interface Loss {
   file?: string;
@@ -424,7 +447,7 @@ interface Loss {
 /**
  * Everything a measurement lost against a baseline row, independent of the check rules: every per-file
  * and aggregate covered count that fell or uncovered count that rose (edited sources included), every
- * still-tracked row that left the measured set, and a smaller test-file set. `check` reports an edited
+ * still-tracked row that left the measured set, and a baseline test file the receipt did not run. `check` reports an edited
  * file rather than failing it, so this is what keeps `update` from writing such a loss into the
  * baseline unseen.
  */
@@ -433,7 +456,8 @@ function losses(receipt: CoverageReceiptV1, base: BaselineConsumer, isTracked: (
   const out: Loss[] = [];
   const lost = (o: Count, n: Count) => n.covered < o.covered || uncovered(n) > uncovered(o);
   const counts = (o: Count, n: Count) => `covered ${o.covered}/${o.total} -> ${n.covered}/${n.total}, uncovered ${uncovered(o)} -> ${uncovered(n)}`;
-  if (receipt.tests.files.length < base.testFileCount) out.push({ message: testShrinkMessage(consumer, base.testFileCount, receipt.tests.files.length) });
+  const testLoss = testSetLoss(receipt, base);
+  if (testLoss) out.push({ message: testLoss });
   for (const [path, old] of Object.entries(base.files)) {
     const now = receipt.files[path];
     if (!now) {
@@ -444,6 +468,12 @@ function losses(receipt: CoverageReceiptV1, base: BaselineConsumer, isTracked: (
     for (const metric of METRICS) {
       if (lost(old[metric], now[metric])) out.push({ file: path, metric, message: `decrease ${consumer} ${path} ${metric}${edited}: ${counts(old[metric], now[metric])}` });
     }
+  }
+  // The same rule `check` applies to a file the baseline has no row for. It is repeated here because
+  // `check` returns at an identity change before any row is compared, and an offsetting gain elsewhere
+  // would otherwise let `update` write a never-executed file into the baseline unnamed.
+  for (const [path, now] of Object.entries(receipt.files)) {
+    if (!(path in base.files) && isNewUncovered(now)) out.push({ file: path, message: newUncoveredMessage(consumer, path, now) });
   }
   for (const metric of METRICS) {
     if (lost(base.totals[metric], receipt.totals[metric])) out.push({ metric, message: `decrease ${consumer} aggregate ${metric}: ${counts(base.totals[metric], receipt.totals[metric])}` });
@@ -489,6 +519,7 @@ function baselineRow(receipt: CoverageReceiptV1): BaselineConsumer {
     configDigest: receipt.configDigest,
     censusDigest: receipt.censusDigest,
     testFileCount: receipt.tests.files.length,
+    testFiles: receipt.tests.files,
     totals: receipt.totals,
     files: receipt.files,
   };
@@ -544,10 +575,13 @@ export function seedReceipt(receipt: CoverageReceiptV1, baseline: CoverageBaseli
 /** A baseline whose control-plane list names a file no consumer row holds is itself stale. */
 export function baselineProblems(baseline: CoverageBaseline): string[] {
   const rows = new Set(Object.values(baseline.consumers).flatMap((c) => Object.keys(c.files)));
-  return Object.entries(baseline.controlPlane).flatMap(([path, reason]) => [
-    ...(rows.has(path) ? [] : [`control-plane entry ${path} has no measured row in any consumer`]),
-    ...(reason.trim() === "" ? [`control-plane entry ${path} carries no reason`] : []),
-  ]);
+  return [
+    ...Object.entries(baseline.controlPlane).flatMap(([path, reason]) => [
+      ...(rows.has(path) ? [] : [`control-plane entry ${path} has no measured row in any consumer`]),
+      ...(reason.trim() === "" ? [`control-plane entry ${path} carries no reason`] : []),
+    ]),
+    ...Object.entries(baseline.consumers).flatMap(([name, c]) => (c.testFiles && c.testFiles.length !== c.testFileCount ? [`baseline row ${name} lists ${c.testFiles.length} test files but records testFileCount ${c.testFileCount}`] : [])),
+  ];
 }
 
 export function parseBaseline(text: string): CoverageBaseline {

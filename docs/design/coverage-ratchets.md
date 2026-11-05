@@ -90,7 +90,7 @@ each raw input.
 | denominator change | yes | a file whose blob is unchanged reports a different total for any metric |
 | stale (improvement) | yes | a file whose blob is unchanged gained coverage the baseline does not record |
 | new uncovered file | yes | a measured file absent from the baseline has statements and none executed |
-| test-file set shrink | yes | the receipt ran fewer test files than the baseline's `testFileCount` |
+| test-file set loss | yes | a test file the baseline's `testFiles` list ran is missing from the receipt, so a swapped file fails though the count held; an added file does not fail. A row written before the list existed is compared by count (`testFileCount`) until its next update records the list |
 | denominator shrink, stale row | yes | a baseline row whose file left the measured set while still tracked (reclassified), or whose file is gone |
 | control-plane regression or stale | yes | for a `controlPlane` file, uncovered count up (regression) or down (stale), even when the file was edited |
 | aggregate regression | yes | consumer-wide covered/total fell below the baseline's, per metric, compared by cross-multiplication |
@@ -106,7 +106,8 @@ touched that lost coverage lost it because a test stopped reaching it.
 identity finding, and also every loss `check` does not fail on: each per-file and aggregate covered
 count that fell or uncovered count that rose (edited files included, and every row behind an identity
 change, which `check` never compares row by row), each still-tracked row that left the measured set,
-and a smaller test-file set. It refuses a non-empty list unless `--accept-regressions "<reason>"` is
+each new file with statements and none executed (named on the identity-change path too, where `check`
+returns before it reaches any row), and each baseline test file the receipt did not run. It refuses a non-empty list unless `--accept-regressions "<reason>"` is
 given, and then records each listed item and the reason in the baseline's `lastUpdate`, so the
 blessing is visible in the diff that made it. A first measurement for a consumer needs no reason.
 

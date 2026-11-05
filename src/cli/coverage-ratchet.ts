@@ -3,11 +3,11 @@ import "./sync-stdio.js";
 //
 //   coverage-ratchet census                      classify every tracked code file; exit 1 on an unclassified or stale rule
 //   coverage-ratchet receipt --consumer <name>   turn coverage/<name>/ plus coverage/<name>.vitest.json into receipt.json + map.json
-//   coverage-ratchet check   --consumer <name> [--seed regression|denominator-deletion]
+//   coverage-ratchet check   --consumer <name> [--receipt <file>] [--seed regression|denominator-deletion]
 //                                                compare that receipt with coverage.baseline.json; exit 1 on any failing finding.
 //                                                --seed perturbs the receipt in memory (a CI negative control: it must exit 1;
 //                                                exit 3 means nothing was seedable)
-//   coverage-ratchet update  --consumer <name> [--accept-regressions <reason>]
+//   coverage-ratchet update  --consumer <name> [--receipt <file>] [--accept-regressions <reason>]
 //                                                rewrite that consumer's baseline row; every regression and every per-file or
 //                                                aggregate decrease (edited files included) is listed and refused without a reason
 //   coverage-ratchet union   --consumer <name> --expect a,b --input <dir> ...
@@ -37,6 +37,8 @@ interface Options {
   command: string;
   consumer?: string;
   baseline: string;
+  /** Read the receipt from here instead of coverage/<consumer>/receipt.json (the CLI test's synthetic receipts). */
+  receipt?: string;
   accept?: string;
   expect: string[];
   inputs: string[];
@@ -54,6 +56,7 @@ function parseArgs(argv: string[]): Options {
     i++;
     if (flag === "--consumer") options.consumer = value;
     else if (flag === "--baseline") options.baseline = resolve(value);
+    else if (flag === "--receipt") options.receipt = resolve(value);
     else if (flag === "--accept-regressions") options.accept = value;
     else if (flag === "--expect") options.expect = value.split(",").filter(Boolean);
     else if (flag === "--input") options.inputs.push(resolve(value));
@@ -138,10 +141,10 @@ function printTotals(receipt: CoverageReceiptV1): void {
   for (const metric of METRICS) console.log(`  ${metric.padEnd(10)} ${display(receipt.totals[metric])}`);
 }
 
-function loadReceipt(consumer: string): CoverageReceiptV1 {
-  const receipt = parseReceipt(readFileSync(join(ROOT, "coverage", consumer, "receipt.json"), "utf8"));
+function loadReceipt(consumer: string, path = join(ROOT, "coverage", consumer, "receipt.json")): CoverageReceiptV1 {
+  const receipt = parseReceipt(readFileSync(path, "utf8"));
   // The baseline row is keyed by --consumer and the comparison by the receipt's own name; they must agree.
-  if (receipt.consumer !== consumer) throw new Error(`coverage/${consumer}/receipt.json is a ${receipt.consumer} receipt`);
+  if (receipt.consumer !== consumer) throw new Error(`${path} is a ${receipt.consumer} receipt, not ${consumer}`);
   return receipt;
 }
 
@@ -161,8 +164,8 @@ function printFindings(findings: Finding[]): void {
   console.log(`coverage ratchet: ${failing.length} failing finding(s); ${edited.length} file(s) edited or added since the baseline (reported, held by the aggregate floor)`);
 }
 
-function runCheck(consumer: string, baselinePath: string, seed: SeedKind | undefined): number {
-  let receipt = loadReceipt(consumer);
+function runCheck(consumer: string, baselinePath: string, receiptPath: string | undefined, seed: SeedKind | undefined): number {
+  let receipt = loadReceipt(consumer, receiptPath);
   const baseline = loadBaseline(baselinePath);
   let seededFile: string | undefined;
   if (seed) {
@@ -177,7 +180,7 @@ function runCheck(consumer: string, baselinePath: string, seed: SeedKind | undef
   }
   const findings = compareToBaseline(receipt, baseline, isTracked());
   const problems = [...census().problems, ...baselineProblems(baseline)];
-  if (!seed) writeFileSync(join(ROOT, "coverage", consumer, "ratchet.json"), `${JSON.stringify({ consumer, head: receipt.head, problems, findings }, null, 2)}\n`);
+  if (!seed) writeFileSync(join(receiptPath ? dirname(receiptPath) : join(ROOT, "coverage", consumer), "ratchet.json"), `${JSON.stringify({ consumer, head: receipt.head, problems, findings }, null, 2)}\n`);
   printTotals(receipt);
   for (const p of problems) console.error(`coverage ratchet: ${p}`);
   printFindings(findings);
@@ -190,8 +193,8 @@ function runCheck(consumer: string, baselinePath: string, seed: SeedKind | undef
   return problems.length === 0 && findings.every((f) => !f.failing) ? 0 : 1;
 }
 
-function runUpdate(consumer: string, baselinePath: string, accept: string | undefined): number {
-  const receipt = loadReceipt(consumer);
+function runUpdate(consumer: string, baselinePath: string, receiptPath: string | undefined, accept: string | undefined): number {
+  const receipt = loadReceipt(consumer, receiptPath);
   const baseline = loadBaseline(baselinePath);
   const old = baseline.consumers[consumer];
   const plan = planUpdate(receipt, baseline, isTracked(), accept, GENERATOR);
@@ -212,7 +215,11 @@ function runUpdate(consumer: string, baselinePath: string, accept: string | unde
   console.log(`coverage ratchet: wrote ${baselinePath} for ${consumer} at ${receipt.head}`);
   for (const metric of METRICS) console.log(`  ${metric.padEnd(10)} ${old ? display(old.totals[metric]) : "(none)"} -> ${display(receipt.totals[metric])}`);
   console.log(`  test files: ${old ? old.testFileCount : "(none)"} -> ${receipt.tests.files.length}`);
-  console.log(`  files: +${[...after].filter((p) => !before.has(p)).length} -${[...before].filter((p) => !after.has(p)).length}; tightened ${plan.findings.filter((f) => f.kind === "stale").length} row metric(s); accepted ${plan.accepted.length} regression(s) or decrease(s)`);
+  const added = [...after].filter((p) => !before.has(p));
+  const removed = [...before].filter((p) => !after.has(p));
+  console.log(`  files: +${added.length} -${removed.length}; tightened ${plan.findings.filter((f) => f.kind === "stale").length} row metric(s); accepted ${plan.accepted.length} regression(s) or decrease(s)`);
+  for (const p of added) console.log(`  added: ${p}`);
+  for (const p of removed) console.log(`  removed: ${p}`);
   for (const item of plan.accepted) console.log(`  accepted: ${item}`);
   return 0;
 }
@@ -238,8 +245,8 @@ function main(argv: string[]): number {
   const consumer = options.consumer;
   if (!consumer || !/^[a-z0-9-]+$/.test(consumer)) throw new Error(`${options.command} needs --consumer <name> (lowercase letters, digits, dashes)`);
   if (options.command === "receipt") return runReceipt(consumer);
-  if (options.command === "check") return runCheck(consumer, options.baseline, options.seed);
-  if (options.command === "update") return runUpdate(consumer, options.baseline, options.accept);
+  if (options.command === "check") return runCheck(consumer, options.baseline, options.receipt, options.seed);
+  if (options.command === "update") return runUpdate(consumer, options.baseline, options.receipt, options.accept);
   if (options.command === "union") {
     if (options.expect.length === 0 || options.inputs.length === 0) throw new Error("union needs --expect a,b,... and one --input <dir> per producer");
     return runUnion(consumer, options.expect, options.inputs);

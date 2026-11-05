@@ -52,7 +52,7 @@ const OTHER_LANGUAGE = /\.(?:sh|bash|py)$/;
 // The issues that own the consumers these rows are missing: #1737 (child-process capture, #1121's
 // remainder) and #1736 (consumers outside root Vitest). The census test checks only that every
 // not-assessed row names a `GitLab #N` reference; it does not check the issue is still open, because
-// the light suite makes no network call. Whether these two are open is a review question.
+// the light suite does not query GitLab. Whether these two are open is a review question.
 const CHILD_CAPTURE_FOLLOW_UP = "GitLab #1737";
 const OTHER_CONSUMERS_FOLLOW_UP = "GitLab #1736";
 
