@@ -34,9 +34,14 @@ describe("process-group CPU meter (#1497)", () => {
     it("does not re-credit a child sampled at its final value", async () => {
       expect(await run([new Map([[1, member(10, 0)], [2, member(800, 1)]]), new Map([[1, member(12, 0, 800)]])])).toBe(812);
     });
-    it.each([[2, 3], [3, 2]])("credits child pid %i and grandchild pid %i once when both are reaped inside one interval", async (child, grandchild) => {
+    // advance() walks members in Map insertion order, and /proc is read in ascending pid order, so after
+    // pid wraparound a grandchild can precede its parent. Swapping pid values alone never changes the
+    // insertion order, so the order is stated explicitly: both orders must credit the same total.
+    it.each([["child before grandchild", false], ["grandchild before child", true]])("credits child and grandchild once when both are reaped inside one interval: %s", async (_label, grandchildFirst) => {
       // child 100 + grandchild 50 sampled; the child's final 200 includes the grandchild's final 200.
-      const first = new Map([[1, member(10, 0)], [child, member(100, 1)], [grandchild, member(50, child)]]);
+      const childEntry: [number, MemberCpu] = [2, member(100, 1)];
+      const grandchildEntry: [number, MemberCpu] = [3, member(50, 2)];
+      const first = new Map<number, MemberCpu>([[1, member(10, 0)], ...(grandchildFirst ? [grandchildEntry, childEntry] : [childEntry, grandchildEntry])]);
       expect(await run([first, new Map([[1, member(12, 0, 400)]])])).toBe(412);
     });
     it("rolls a reaped grandchild into its still-live parent, then the parent into the leader", async () => {
@@ -97,7 +102,8 @@ describe("process-group CPU meter (#1497)", () => {
       console.log(`#1537 meter=${result.meter.toFixed(0)}ms reported=${result.reported.toFixed(0)}ms time=${result.time?.toFixed(0) ?? "n/a"}ms`);
       expect(result.reported).toBeGreaterThan(minimumMs);
       expect(within(result.meter, result.reported)).toBeLessThan(0.1);
-      // Only meaningful where GNU time is installed; its absence does not weaken the cpuUsage comparison above.
+      // Only meaningful where GNU time is installed. The CI image node:24.19.0-bookworm has no /usr/bin/time,
+      // so on CI this comparison is skipped and only the cpuUsage comparison above runs.
       if (result.time !== undefined) expect(within(result.meter, result.time)).toBeLessThan(0.1);
     });
   });

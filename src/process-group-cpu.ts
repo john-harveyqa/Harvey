@@ -58,7 +58,9 @@ async function processGroupCpuMs(pgid: number): Promise<Map<number, MemberCpu>> 
  * counts, so a member that exits never makes the total go backwards. When a parent's reaped-children
  * CPU rises, only the rise beyond what the reaped children were already credited for (as sampled
  * members, with their own reaped subtrees rolled up) is added, so a child counts once whether it was
- * sampled, partly sampled, or started and exited between two samples.
+ * sampled, partly sampled, or started and exited between two samples. Not read, so never counted: CPU
+ * in the final interval before the whole group exits, and CPU of children re-parented outside the group;
+ * callers consult the total only while the group is live (guard-mutation-process.ts).
  */
 export class GroupCpuMeter {
   private readonly last = new Map<number, number>();
