@@ -227,6 +227,28 @@ describe("compareToBaseline: the measured ratchet", () => {
     expect(failing(compareToBaseline(more, base, tracked))).toEqual([]);
   });
 
+  it("test-file set: the loss message names ten files and counts the rest from eleven up, and names all of exactly ten", () => {
+    const names = (n: number) => Array.from({ length: n }, (_, i) => `src/t${String(i).padStart(2, "0")}.test.ts`);
+    const wide = structuredClone(base);
+    const ranNone = structuredClone(receiptOf(goodMap()));
+    ranNone.tests.files = [];
+    wide.consumers.light!.testFiles = names(12);
+    wide.consumers.light!.testFileCount = 12;
+    expect(failing(compareToBaseline(ranNone, wide, tracked))).toEqual([
+      `regression: test-file set lost 12 test file(s) the baseline ran: ${names(12).slice(0, 10).join(", ")}, and 2 more (light ran 0 test files, the baseline 12)`,
+    ]);
+    wide.consumers.light!.testFiles = names(11);
+    wide.consumers.light!.testFileCount = 11;
+    expect(failing(compareToBaseline(ranNone, wide, tracked))).toEqual([
+      `regression: test-file set lost 11 test file(s) the baseline ran: ${names(11).slice(0, 10).join(", ")}, and 1 more (light ran 0 test files, the baseline 11)`,
+    ]);
+    wide.consumers.light!.testFiles = names(10);
+    wide.consumers.light!.testFileCount = 10;
+    expect(failing(compareToBaseline(ranNone, wide, tracked))).toEqual([
+      `regression: test-file set lost 10 test file(s) the baseline ran: ${names(10).join(", ")} (light ran 0 test files, the baseline 10)`,
+    ]);
+  });
+
   it("a baseline row written before the test-file list existed is compared by count", () => {
     const legacy = structuredClone(base);
     delete legacy.consumers.light!.testFiles;
