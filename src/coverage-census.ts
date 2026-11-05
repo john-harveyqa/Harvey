@@ -1,0 +1,293 @@
+// The independent denominator for Harvey's own code coverage (GitLab #1121).
+//
+// A coverage tool reports the files it happened to load. Its percentage can rise because a file
+// fell out of its map, and nothing in its own output says so. This census is the yardstick the
+// coverage map is reconciled against instead: it enumerates every Git-tracked first-party code
+// candidate and gives each one exactly one disposition.
+//
+//   measured      in the coverage include of the root Vitest consumers (light, heavy)
+//   excluded      not product code a Vitest worker could execute, for a named category and reason
+//   not-assessed  product code no instrumented consumer executes yet, with the follow-up that owns it
+//
+// The coverage config's include/exclude is DERIVED from these rules (`coverageGlobs`), and the
+// receipt builder (src/coverage-ratchet.ts) then requires the coverage map's file set to equal the
+// census's measured set exactly. A config that drops a file, or a map that loses one, fails as a
+// denominator deletion; a map row the census does not measure fails as a scope leak.
+//
+// Classification is in three stages, and every stage is total:
+//   1. language — a candidate outside the JS/TS family is not-assessed by language (V8 coverage
+//      measures neither shell nor Python);
+//   2. kind     — tests, declarations and test support are excluded wherever they live;
+//   3. root     — the longest matching path rule decides the rest. A candidate no rule matches is
+//      `unclassified`, which is the failure this module exists to raise: a new first-party root
+//      joins the tree only once someone decides whether it is measured.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { matchesGlob } from "node:path";
+
+export type CoverageConsumer = "light" | "heavy";
+
+type Disposition =
+  | { kind: "measured"; consumers: readonly CoverageConsumer[] }
+  | { kind: "excluded"; category: string; reason: string }
+  | { kind: "not-assessed"; reason: string; followUp: string };
+
+interface RootRule {
+  /** A directory prefix ending in `/`, or one exact path. */
+  path: string;
+  disposition: Disposition;
+}
+
+interface KindRule {
+  id: string;
+  globs: readonly string[];
+  disposition: Disposition & { kind: "excluded" };
+}
+
+const JS_FAMILY = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
+const OTHER_LANGUAGE = /\.(?:sh|bash|py)$/;
+
+// GitLab #1121's remainder owns the consumers these rows are missing. Kept in one place so the
+// census test can require every not-assessed row to name a live follow-up.
+const CHILD_CAPTURE_FOLLOW_UP = "GitLab #1121 (child-process V8 capture)";
+const OTHER_CONSUMERS_FOLLOW_UP = "GitLab #1121 (non-Vitest consumers)";
+
+const ROOT_SUITE: Disposition = { kind: "measured", consumers: ["light", "heavy"] };
+const LIGHT_ONLY: Disposition = { kind: "measured", consumers: ["light"] };
+const VITEST_MAIN_PROCESS: Disposition = {
+  kind: "excluded",
+  category: "test-runner-config",
+  reason: "a Vitest config is evaluated in Vitest's main process; worker V8 coverage never observes it, and it is not product code",
+};
+const VITEST_SETUP_FILE: Disposition = {
+  kind: "excluded",
+  category: "test-runner-setup",
+  reason: "a Vitest setupFile: it runs in every worker as test harness, and Vitest removes setup files from the coverage map",
+};
+
+const KIND_RULES: readonly KindRule[] = [
+  {
+    id: "test",
+    globs: ["**/*.test.{ts,tsx,mts,cts,js,mjs,cjs,jsx}", "**/*.spec.{ts,tsx,mts,cts,js,mjs,cjs,jsx}"],
+    disposition: { kind: "excluded", category: "test", reason: "a test file is a coverage consumer, not the code it measures" },
+  },
+  {
+    id: "declaration",
+    globs: ["**/*.d.{ts,mts,cts}"],
+    disposition: { kind: "excluded", category: "type-declaration", reason: "declarations are erased at compile time and hold no executable location" },
+  },
+  {
+    id: "test-support",
+    globs: ["**/*-test-support.ts", "src/cli/testing/**", "src/__tests__/**"],
+    disposition: { kind: "excluded", category: "test-support", reason: "harness code that only tests execute; its coverage would measure the tests, not the product" },
+  },
+];
+
+const ROOT_RULES: readonly RootRule[] = [
+  { path: "src/", disposition: ROOT_SUITE },
+  { path: "src/__fixtures__/", disposition: { kind: "excluded", category: "fixture", reason: "fixture programs a test spawns or reads as data; their behaviour is the input, not the product" } },
+  { path: "src/scan/__fixtures__/", disposition: { kind: "excluded", category: "fixture", reason: "scanner corpus builders that write fixture files; they are inputs to scanner tests" } },
+  { path: "tools/", disposition: LIGHT_ONLY },
+  { path: "tools/pg-controls.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
+  { path: "tools/site-forms.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
+  { path: "tools/test-deps.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
+  { path: "report-template/", disposition: LIGHT_ONLY },
+  { path: "dry-run/", disposition: LIGHT_ONLY },
+  { path: "vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
+  { path: "vitest.guards.config.ts", disposition: VITEST_MAIN_PROCESS },
+  // The reporter is imported directly by src/vitest-infrastructure-errors.test.ts, so worker coverage sees it.
+  { path: "vitest.infrastructure-errors.ts", disposition: LIGHT_ONLY },
+  // MEASURED 2026-11-05: with these three in the include, the v8 map still had no row for them —
+  // Vitest drops its own `setupFiles` from coverage — so measuring them would be a promise the
+  // provider never keeps. Their unit tests (src/vitest-*.test.ts) still run in the light suite.
+  { path: "vitest.sync-child-bound.ts", disposition: VITEST_SETUP_FILE },
+  { path: "vitest.test-boundary-yield.ts", disposition: VITEST_SETUP_FILE },
+  { path: "src/vitest-event-loop-probe.ts", disposition: VITEST_SETUP_FILE },
+  { path: "eslint.config.mjs", disposition: { kind: "excluded", category: "tool-config", reason: "ESLint configuration evaluated by the linter, not product code" } },
+  { path: ".pnpmfile.mjs", disposition: { kind: "not-assessed", reason: "runs inside pnpm's own Node process, which only a spawned child reaches; worker coverage cannot observe it", followUp: CHILD_CAPTURE_FOLLOW_UP } },
+  { path: "targets/", disposition: { kind: "excluded", category: "fixture", reason: "calibration targets and answer keys: code Harvey scans, never code Harvey runs" } },
+  { path: "test-fixtures/", disposition: { kind: "excluded", category: "fixture", reason: "a physical comparison fixture the readiness tests spawn" } },
+  { path: "epic-builder-web/", disposition: { kind: "excluded", category: "separate-package-suite", reason: "a separate app with its own vitest.config.ts and suite; the root consumers never load it" } },
+  { path: "docs/", disposition: { kind: "excluded", category: "evidence", reason: "evidence reproduction scripts retained as provenance; nothing in the product or its suite executes them" } },
+  { path: "site/", disposition: { kind: "not-assessed", reason: "separately deployed Next.js app; root Vitest reads its sources as text and its browser journeys run in test:site-forms, which is not instrumented", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
+  { path: "ci/", disposition: { kind: "not-assessed", reason: "CI contract scripts tested by `node --test` in ci:migration-contract, which is not instrumented", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
+  { path: "intake-site/", disposition: { kind: "not-assessed", reason: "a separately deployed Vercel function with no suite of its own", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
+];
+
+const OTHER_LANGUAGE_DISPOSITION: Disposition = {
+  kind: "not-assessed",
+  reason: "shell and Python sources: V8 coverage measures only JavaScript, and no coverage tool for these languages is wired",
+  followUp: OTHER_CONSUMERS_FOLLOW_UP,
+};
+
+export interface CensusRow {
+  path: string;
+  blob?: string;
+  /** `language`, a kind rule id, or the root rule path that decided the row. */
+  rule: string;
+  disposition: Disposition;
+}
+
+export interface Census {
+  rows: CensusRow[];
+  /** Candidates no rule classifies. Non-empty is a failure. */
+  unclassified: string[];
+  /** Rules that classify nothing: a stale rule is a claim about a tree that no longer exists. */
+  staleRules: string[];
+  /** Root rules declared more than once. */
+  duplicateRules: string[];
+}
+
+interface TrackedFile {
+  path: string;
+  executable: boolean;
+  /** Blob id from the index, so a ratchet can tell an edited file from an untouched one. */
+  blob?: string;
+}
+
+function isCandidate(file: TrackedFile): boolean {
+  return JS_FAMILY.test(file.path) || OTHER_LANGUAGE.test(file.path) || file.executable;
+}
+
+function rootRuleFor(path: string, rules: readonly RootRule[]): RootRule | undefined {
+  let best: RootRule | undefined;
+  for (const rule of rules) {
+    const hit = rule.path.endsWith("/") ? path.startsWith(rule.path) : path === rule.path;
+    if (hit && (!best || rule.path.length > best.path.length)) best = rule;
+  }
+  return best;
+}
+
+/** Classify every tracked file. Pure, so negative controls can feed it a synthetic tree. */
+export function classifyCandidates(files: readonly TrackedFile[], rules: readonly RootRule[] = ROOT_RULES): Census {
+  const rows: CensusRow[] = [];
+  const unclassified: string[] = [];
+  const used = new Set<string>();
+  const seen = new Set<string>();
+  const duplicateRules = rules.map((r) => r.path).filter((p, i, all) => all.indexOf(p) !== i);
+  for (const file of files) {
+    if (!isCandidate(file)) continue;
+    if (seen.has(file.path)) throw new Error(`coverage census: duplicate path ${file.path}`);
+    seen.add(file.path);
+    // An excluded root (a fixture tree, an evidence directory) excludes its shell and Python files
+    // too; the language stage only speaks for code that would otherwise be product code.
+    const excludingRoot = rootRuleFor(file.path, rules);
+    if (!JS_FAMILY.test(file.path) && excludingRoot?.disposition.kind === "excluded") {
+      used.add(excludingRoot.path);
+      rows.push({ path: file.path, blob: file.blob, rule: excludingRoot.path, disposition: excludingRoot.disposition });
+      continue;
+    }
+    if (!JS_FAMILY.test(file.path)) {
+      used.add("language");
+      rows.push({ path: file.path, blob: file.blob, rule: "language", disposition: OTHER_LANGUAGE_DISPOSITION });
+      continue;
+    }
+    const kind = KIND_RULES.find((rule) => rule.globs.some((glob) => matchesGlob(file.path, glob)));
+    if (kind) {
+      used.add(kind.id);
+      rows.push({ path: file.path, blob: file.blob, rule: kind.id, disposition: kind.disposition });
+      continue;
+    }
+    const root = rootRuleFor(file.path, rules);
+    if (!root) {
+      unclassified.push(file.path);
+      continue;
+    }
+    used.add(root.path);
+    rows.push({ path: file.path, blob: file.blob, rule: root.path, disposition: root.disposition });
+  }
+  const staleRules = [...KIND_RULES.map((r) => r.id), ...rules.map((r) => r.path)].filter((id) => !used.has(id));
+  rows.sort((a, b) => a.path.localeCompare(b.path));
+  return { rows, unclassified, staleRules, duplicateRules };
+}
+
+/** Read-only git introspection of the Harvey checkout at `root`, with a fixed argv. */
+function git(root: string, args: readonly string[]): string {
+  return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+/** Every tracked file with its executable bit, from the index (`git ls-files -s`). */
+export function trackedFiles(root: string): TrackedFile[] {
+  return git(root, ["ls-files", "-s", "-z"]).split("\0").filter(Boolean).map((entry) => {
+    const tab = entry.indexOf("\t");
+    const [mode, blob] = entry.slice(0, tab).split(" ");
+    return { path: entry.slice(tab + 1), executable: mode === "100755", blob };
+  });
+}
+
+/** Failures that make the census unusable as a denominator. Empty means it can be trusted. */
+export function censusProblems(census: Census): string[] {
+  return [
+    ...census.unclassified.map((p) => `unclassified first-party code path ${p}: add a measured, excluded or not-assessed rule in src/coverage-census.ts`),
+    ...census.staleRules.map((r) => `stale census rule ${r}: it classifies no tracked file`),
+    ...census.duplicateRules.map((r) => `duplicate census rule ${r}`),
+  ];
+}
+
+export function measuredPaths(census: Census, consumer: CoverageConsumer): string[] {
+  return census.rows.filter((r) => r.disposition.kind === "measured" && r.disposition.consumers.includes(consumer)).map((r) => r.path);
+}
+
+/** Digest of every row's path and disposition: two receipts may merge only over the same census. */
+export function censusDigest(census: Census): string {
+  const hash = createHash("sha256");
+  for (const row of census.rows) hash.update(`${row.path}\0${row.disposition.kind}\0${row.disposition.kind === "measured" ? row.disposition.consumers.join(",") : row.disposition.kind === "excluded" ? row.disposition.category : row.disposition.followUp}\n`);
+  return `sha256:${hash.digest("hex")}`;
+}
+
+/**
+ * The include/exclude globs handed to the coverage provider, derived from the rules above so the
+ * config stays in step with the census. A drift the derivation gets wrong is still caught: the
+ * receipt builder compares the resulting map with `measuredPaths` row by row.
+ */
+function coverageGlobs(rules: readonly RootRule[]): { include: string[]; exclude: string[] } {
+  const measured = rules.filter((r) => r.disposition.kind === "measured");
+  const include = measured.map((r) => (r.path.endsWith("/") ? `${r.path}**/*.{ts,tsx,mts,cts,js,mjs,cjs,jsx}` : r.path));
+  const insideMeasured = rules.filter((r) => r.disposition.kind !== "measured" && measured.some((m) => m.path.endsWith("/") && r.path.startsWith(m.path)));
+  const exclude = [...KIND_RULES.flatMap((k) => k.globs), ...insideMeasured.map((r) => (r.path.endsWith("/") ? `${r.path}**` : r.path))];
+  return { include, exclude };
+}
+
+/**
+ * Every coverage option `vitest.config.ts` uses, so the receipt can digest exactly what measured
+ * it. Inert unless a run passes `--coverage`.
+ *
+ * AST-aware remapping, not the default line remapper. MEASURED 2026-11-05 on a one-test-file run:
+ * the default gives every unloaded file one fake "(empty-report)" function and one branch, both
+ * COUNTED AS COVERED, and makes every line a statement (functions 462/604 covered with one file
+ * under test). With AST remapping the same run reports 5/14,484. A ratchet over the default's counts
+ * would ratchet an artefact. A file the AST remapper fails to parse is dropped from the map, which the
+ * receipt's census reconciliation reports as a denominator deletion.
+ *
+ * `all` puts every measured file in the map, loaded or not, so an unloaded file is a zero row rather
+ * than a missing one. The V8 provider remaps through Vite's source maps, so rows name the original
+ * sources.
+ */
+export function coverageOptions(reportsDirectory: string, rules: readonly RootRule[] = ROOT_RULES) {
+  return {
+    provider: "v8" as const,
+    experimentalAstAwareRemapping: true,
+    all: true,
+    ...coverageGlobs(rules),
+    reporter: ["json", "json-summary", "lcov", "html"] as ("json" | "json-summary" | "lcov" | "html")[],
+    reportsDirectory,
+    reportOnFailure: true,
+    clean: true,
+  };
+}
+
+/** Digest of the options that decide what is counted; the output directory is not one of them. */
+export function coverageConfigDigest(rules: readonly RootRule[] = ROOT_RULES): string {
+  // A fixed empty directory: where reports land does not change what is counted.
+  const counted = coverageOptions("", rules);
+  return `sha256:${createHash("sha256").update(JSON.stringify(counted)).digest("hex")}`;
+}
+
+export function gitHead(root: string): string {
+  return git(root, ["rev-parse", "--verify", "HEAD^{commit}"]).trim();
+}
+
+/** Tracked paths whose working-tree bytes differ from HEAD: a receipt over them would not describe HEAD. */
+export function modifiedTrackedPaths(root: string): string[] {
+  return git(root, ["diff", "--name-only", "-z", "HEAD"]).split("\0").filter(Boolean);
+}

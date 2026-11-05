@@ -1,0 +1,249 @@
+import "./sync-stdio.js";
+// Coverage receipts and the measured coverage ratchet for Harvey's own suites (GitLab #1121).
+//
+//   coverage-ratchet census                      classify every tracked code file; exit 1 on an unclassified or stale rule
+//   coverage-ratchet receipt --consumer <name>   turn coverage/<name>/ plus coverage/<name>.vitest.json into receipt.json + map.json
+//   coverage-ratchet check   --consumer <name> [--seed regression|denominator-deletion]
+//                                                compare that receipt with coverage.baseline.json; exit 1 on any failing finding.
+//                                                --seed perturbs the receipt in memory (a CI negative control: it must exit 1;
+//                                                exit 3 means nothing was seedable)
+//   coverage-ratchet update  --consumer <name> [--accept-regressions <reason>]
+//                                                rewrite that consumer's baseline row, refusing a regression without a reason
+//   coverage-ratchet union   --consumer <name> --expect a,b --input <dir> ...
+//                                                merge producer receipts of one head into a union receipt
+//
+// The light consumer is produced by the same root Vitest selection `pnpm test` runs, with coverage on:
+//
+//   pnpm exec vitest run --passWithNoTests --coverage --reporter=default --reporter=json --outputFile.json=coverage/light.vitest.json
+//
+// Why the gate rules are what they are, and where it runs: docs/design/coverage-ratchets.md.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  censusProblems, classifyCandidates, coverageConfigDigest, coverageOptions, gitHead, measuredPaths, modifiedTrackedPaths, trackedFiles, type CoverageConsumer,
+} from "../coverage-census.js";
+import {
+  assembleUnion, baselineJson, baselineProblems, baselineRow, buildReceipt, compareToBaseline, display, METRICS, parseBaseline, parseReceipt, sha256,
+  seedReceipt, type CoverageBaseline, type CoverageReceiptV1, type Finding, type IstanbulMap, type SeedKind, type VitestReport,
+} from "../coverage-ratchet.js";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const BASELINE = "coverage.baseline.json";
+const GENERATOR = "tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer <name>";
+
+interface Options {
+  command: string;
+  consumer?: string;
+  baseline: string;
+  accept?: string;
+  expect: string[];
+  inputs: string[];
+  seed?: SeedKind;
+}
+
+function parseArgs(argv: string[]): Options {
+  const [command, ...rest] = argv;
+  if (!command || command.startsWith("--")) throw new Error("usage: coverage-ratchet <census|receipt|check|update|union> [options]");
+  const options: Options = { command, baseline: join(ROOT, BASELINE), expect: [], inputs: [] };
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    const value = rest[i + 1];
+    if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
+    i++;
+    if (flag === "--consumer") options.consumer = value;
+    else if (flag === "--baseline") options.baseline = resolve(value);
+    else if (flag === "--accept-regressions") options.accept = value;
+    else if (flag === "--expect") options.expect = value.split(",").filter(Boolean);
+    else if (flag === "--input") options.inputs.push(resolve(value));
+    else if (flag === "--seed") {
+      if (value !== "regression" && value !== "denominator-deletion") throw new Error(`--seed takes regression or denominator-deletion, not ${value}`);
+      options.seed = value;
+    }
+    else throw new Error(`unknown argument ${flag}`);
+  }
+  return options;
+}
+
+const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
+
+function census() {
+  const result = classifyCandidates(trackedFiles(ROOT));
+  return { result, problems: censusProblems(result) };
+}
+
+function runCensus(): number {
+  const { result, problems } = census();
+  const tally = new Map<string, number>();
+  for (const row of result.rows) {
+    const d = row.disposition;
+    const key = d.kind === "measured" ? `measured (${d.consumers.join(", ")})` : d.kind === "excluded" ? `excluded: ${d.category}` : `not-assessed: ${d.reason} [${d.followUp}]`;
+    tally.set(key, (tally.get(key) ?? 0) + 1);
+  }
+  console.log(`coverage census: ${result.rows.length} tracked code candidates`);
+  for (const [key, n] of [...tally].sort()) console.log(`  ${String(n).padStart(5)}  ${key}`);
+  const { include, exclude } = coverageOptions("");
+  console.log(`coverage include: ${include.join(" ")}\ncoverage exclude: ${exclude.join(" ")}`);
+  for (const p of problems) console.error(`coverage census: ${p}`);
+  return problems.length === 0 ? 0 : 1;
+}
+
+function packageVersion(name: string): string {
+  return readJson<{ version: string }>(join(ROOT, "node_modules", name, "package.json")).version;
+}
+
+const consumerBase = (consumer: string): CoverageConsumer => (consumer === "light" ? "light" : "heavy");
+
+function runReceipt(consumer: string): number {
+  if (consumer !== "light" && !/^heavy-shard-\d+$/.test(consumer)) throw new Error(`receipt builds a producer (light or heavy-shard-<n>), not ${consumer}`);
+  const { result, problems: censusIssues } = census();
+  const dir = join(ROOT, "coverage", consumer);
+  const inputs = { final: join(dir, "coverage-final.json"), summary: join(dir, "coverage-summary.json"), tests: join(ROOT, "coverage", `${consumer}.vitest.json`) };
+  const missing = Object.values(inputs).filter((p) => !existsSync(p));
+  if (missing.length > 0) {
+    console.error(`coverage receipt: missing raw input(s): ${missing.join(", ")}`);
+    return 1;
+  }
+  const measured = measuredPaths(result, consumerBase(consumer));
+  const modified = new Set(modifiedTrackedPaths(ROOT));
+  const dirty = measured.filter((p) => modified.has(p));
+  const built = buildReceipt({
+    consumer,
+    root: ROOT,
+    map: readJson<IstanbulMap>(inputs.final),
+    summary: readJson(inputs.summary),
+    report: readJson<VitestReport>(inputs.tests),
+    census: result,
+    measured,
+    head: gitHead(ROOT),
+    platform: `${process.platform}-${process.arch}`,
+    tools: { node: process.version, vitest: packageVersion("vitest"), provider: packageVersion("@vitest/coverage-v8") },
+    configDigest: coverageConfigDigest(),
+    rawInputs: Object.entries(inputs).map(([name, path]) => ({ name, sha256: sha256(readFileSync(path)) })),
+  });
+  const problems = [...censusIssues, ...dirty.map((p) => `working tree differs from HEAD for measured file ${p}; the receipt would not describe HEAD`), ...("problems" in built ? built.problems : [])];
+  if (problems.length > 0 || !("receipt" in built)) {
+    for (const p of problems) console.error(`coverage receipt: ${p}`);
+    return 1;
+  }
+  writeFileSync(join(dir, "receipt.json"), `${JSON.stringify(built.receipt, null, 2)}\n`);
+  writeFileSync(join(dir, "map.json"), JSON.stringify(built.map));
+  printTotals(built.receipt);
+  return 0;
+}
+
+function printTotals(receipt: CoverageReceiptV1): void {
+  console.log(`coverage receipt ${receipt.consumer} at ${receipt.head} on ${receipt.platform}: ${Object.keys(receipt.files).length} files, ${receipt.tests.files.length} test files, ${receipt.tests.total} tests`);
+  for (const metric of METRICS) console.log(`  ${metric.padEnd(10)} ${display(receipt.totals[metric])}`);
+}
+
+function loadReceipt(consumer: string): CoverageReceiptV1 {
+  return parseReceipt(readFileSync(join(ROOT, "coverage", consumer, "receipt.json"), "utf8"));
+}
+
+function loadBaseline(path: string): CoverageBaseline {
+  return existsSync(path) ? parseBaseline(readFileSync(path, "utf8")) : { version: 1, generator: GENERATOR, controlPlane: {}, consumers: {} };
+}
+
+function compare(receipt: CoverageReceiptV1, baseline: CoverageBaseline): Finding[] {
+  const tracked = new Set(trackedFiles(ROOT).map((f) => f.path));
+  return compareToBaseline(receipt, baseline, (p) => tracked.has(p));
+}
+
+function printFindings(findings: Finding[]): void {
+  const failing = findings.filter((f) => f.failing);
+  const edited = findings.filter((f) => !f.failing);
+  for (const f of failing) console.error(`coverage ratchet: ${f.kind.toUpperCase()}: ${f.message}`);
+  console.log(`coverage ratchet: ${failing.length} failing finding(s); ${edited.length} file(s) edited or added since the baseline (reported, held by the aggregate floor)`);
+}
+
+function runCheck(consumer: string, baselinePath: string, seed: SeedKind | undefined): number {
+  let receipt = loadReceipt(consumer);
+  const baseline = loadBaseline(baselinePath);
+  if (seed) {
+    const seeded = seedReceipt(receipt, baseline, seed);
+    if (!seeded) {
+      console.error(`coverage ratchet: cannot seed ${seed}: no ${consumer} row is unchanged since the baseline, so the control would observe nothing`);
+      return 3;
+    }
+    console.log(`coverage ratchet: SEEDED ${seed} on ${seeded.file}; this run must fail`);
+    receipt = seeded.receipt;
+  }
+  const findings = compare(receipt, baseline);
+  const problems = [...census().problems, ...baselineProblems(baseline)];
+  if (!seed) writeFileSync(join(ROOT, "coverage", consumer, "ratchet.json"), `${JSON.stringify({ consumer, head: receipt.head, problems, findings }, null, 2)}\n`);
+  printTotals(receipt);
+  for (const p of problems) console.error(`coverage ratchet: ${p}`);
+  printFindings(findings);
+  return problems.length === 0 && findings.every((f) => !f.failing) ? 0 : 1;
+}
+
+function runUpdate(consumer: string, baselinePath: string, accept: string | undefined): number {
+  const receipt = loadReceipt(consumer);
+  const baseline = loadBaseline(baselinePath);
+  const old = baseline.consumers[consumer];
+  const findings = compare(receipt, baseline);
+  // A first measurement has nothing to regress from. Every other blocking finding is either a
+  // regression or an identity change that hides one, and neither is blessed without a reason.
+  const blocking = findings.filter((f) => f.failing && f.kind !== "stale" && !(f.kind === "identity" && !old));
+  printFindings(findings);
+  if (blocking.length > 0 && !accept) {
+    console.error(`coverage ratchet: refusing to update: ${blocking.length} regression/identity finding(s) above. Fix them, or pass --accept-regressions "<reason>" to record them as accepted in the baseline.`);
+    return 1;
+  }
+  const next: CoverageBaseline = {
+    ...baseline,
+    generator: GENERATOR,
+    consumers: { ...baseline.consumers, [consumer]: baselineRow(receipt) },
+    lastUpdate: { head: receipt.head, acceptedRegressions: blocking.map((f) => f.message), reason: accept ?? (old ? "no regressions" : `first ${consumer} measurement`) },
+  };
+  const problems = baselineProblems(next);
+  if (problems.length > 0) {
+    for (const p of problems) console.error(`coverage ratchet: ${p}`);
+    return 1;
+  }
+  writeFileSync(baselinePath, baselineJson(next));
+  const before = new Set(Object.keys(old?.files ?? {}));
+  const after = new Set(Object.keys(receipt.files));
+  console.log(`coverage ratchet: wrote ${baselinePath} for ${consumer} at ${receipt.head}`);
+  for (const metric of METRICS) console.log(`  ${metric.padEnd(10)} ${old ? display(old.totals[metric]) : "(none)"} -> ${display(receipt.totals[metric])}`);
+  console.log(`  files: +${[...after].filter((p) => !before.has(p)).length} -${[...before].filter((p) => !after.has(p)).length}; tightened ${findings.filter((f) => f.kind === "stale").length} row metric(s); accepted ${blocking.length} regression(s)`);
+  return 0;
+}
+
+function runUnion(consumer: string, expected: string[], inputDirs: string[]): number {
+  const inputs = inputDirs.map((dir) => ({ receipt: parseReceipt(readFileSync(join(dir, "receipt.json"), "utf8")), map: readJson<IstanbulMap>(join(dir, "map.json")) }));
+  const result = assembleUnion(consumer, expected, inputs);
+  if ("problems" in result) {
+    for (const p of result.problems) console.error(`coverage union: ${p}`);
+    return 1;
+  }
+  const out = join(ROOT, "coverage", consumer);
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, "receipt.json"), `${JSON.stringify(result.receipt, null, 2)}\n`);
+  writeFileSync(join(out, "map.json"), JSON.stringify(result.map));
+  printTotals(result.receipt);
+  return 0;
+}
+
+function main(argv: string[]): number {
+  const options = parseArgs(argv);
+  if (options.command === "census") return runCensus();
+  const consumer = options.consumer;
+  if (!consumer || !/^[a-z0-9-]+$/.test(consumer)) throw new Error(`${options.command} needs --consumer <name> (lowercase letters, digits, dashes)`);
+  if (options.command === "receipt") return runReceipt(consumer);
+  if (options.command === "check") return runCheck(consumer, options.baseline, options.seed);
+  if (options.command === "update") return runUpdate(consumer, options.baseline, options.accept);
+  if (options.command === "union") {
+    if (options.expect.length === 0 || options.inputs.length === 0) throw new Error("union needs --expect a,b,... and one --input <dir> per producer");
+    return runUnion(consumer, options.expect, options.inputs);
+  }
+  throw new Error(`unknown command ${options.command}`);
+}
+
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 2;
+}

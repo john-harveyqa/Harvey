@@ -1,0 +1,290 @@
+import { describe, expect, it } from "vitest";
+import type { Census } from "./coverage-census.js";
+import {
+  assembleUnion, baselineJson, baselineProblems, baselineRow, buildReceipt, compareToBaseline, fileCounts, parseBaseline, parseReceipt, seedReceipt,
+  type CoverageBaseline, type CoverageReceiptV1, type IstanbulFile, type IstanbulMap, type ReceiptInput,
+} from "./coverage-ratchet.js";
+
+// GitLab #1121. Every control here drives the production comparison with the smallest mutation it
+// must notice, and the paired "passes" case proves the same fixture is green when nothing moved, so
+// no control passes merely because its fixture was red all along.
+
+const ROOT = "/repo";
+const at = (line: number) => ({ start: { line, column: 0 }, end: { line, column: 9 } });
+
+/** Two statements on line 1 and one on line 2, one function, one two-way branch. */
+function istanbul(path: string, hits: { s: number[]; f: number; b: [number, number] }): IstanbulFile {
+  return {
+    path,
+    statementMap: { 0: at(1), 1: at(1), 2: at(2) },
+    s: { 0: hits.s[0]!, 1: hits.s[1]!, 2: hits.s[2]! },
+    fnMap: { 0: { name: "f" } },
+    f: { 0: hits.f },
+    branchMap: { 0: { type: "if" } },
+    b: { 0: [...hits.b] },
+  };
+}
+
+const census: Census = {
+  rows: ["src/a.ts", "src/b.ts"].map((path) => ({ path, blob: `blob-${path}`, rule: "src/", disposition: { kind: "measured", consumers: ["light", "heavy"] } })),
+  unclassified: [],
+  staleRules: [],
+  duplicateRules: [],
+};
+
+function summaryOf(map: IstanbulMap) {
+  const total = { statements: { covered: 0, total: 0 }, branches: { covered: 0, total: 0 }, functions: { covered: 0, total: 0 }, lines: { covered: 0, total: 0 } };
+  for (const file of Object.values(map)) {
+    const c = fileCounts(file);
+    for (const m of ["statements", "branches", "functions", "lines"] as const) {
+      total[m].covered += c[m].covered;
+      total[m].total += c[m].total;
+    }
+  }
+  return { total };
+}
+
+function input(map: IstanbulMap, overrides: Partial<ReceiptInput> = {}): ReceiptInput {
+  return {
+    consumer: "light",
+    root: ROOT,
+    map,
+    summary: summaryOf(map),
+    report: { numTotalTests: 3, numPassedTests: 3, numFailedTests: 0, success: true, testResults: [{ name: `${ROOT}/src/a.test.ts`, status: "passed" }] },
+    census,
+    measured: ["src/a.ts", "src/b.ts"],
+    head: "h1",
+    platform: "linux-x64",
+    tools: { node: "v24", vitest: "3.2.7", provider: "3.2.7" },
+    configDigest: "sha256:cfg",
+    rawInputs: [{ name: "final", sha256: "sha256:x" }],
+    ...overrides,
+  };
+}
+
+const goodMap = (): IstanbulMap => ({
+  [`${ROOT}/src/a.ts`]: istanbul(`${ROOT}/src/a.ts`, { s: [1, 1, 0], f: 1, b: [1, 0] }),
+  [`${ROOT}/src/b.ts`]: istanbul(`${ROOT}/src/b.ts`, { s: [0, 0, 0], f: 0, b: [0, 0] }),
+});
+
+function receiptOf(map: IstanbulMap, overrides: Partial<ReceiptInput> = {}): CoverageReceiptV1 {
+  const built = buildReceipt(input(map, overrides));
+  if (!("receipt" in built)) throw new Error(built.problems.join("\n"));
+  return built.receipt;
+}
+
+function baselineFrom(receipt: CoverageReceiptV1, controlPlane: Record<string, string> = {}): CoverageBaseline {
+  return { version: 1, generator: "test", controlPlane, consumers: { [receipt.consumer]: baselineRow(receipt) } };
+}
+
+const failing = (findings: ReturnType<typeof compareToBaseline>) => findings.filter((f) => f.failing).map((f) => `${f.kind}: ${f.message}`);
+const tracked = () => true;
+
+describe("fileCounts", () => {
+  it("counts the way Istanbul's summary does: lines by statement start line, branches per arm", () => {
+    expect(fileCounts(istanbul("x", { s: [1, 0, 0], f: 0, b: [3, 0] }))).toEqual({
+      statements: { covered: 1, total: 3 },
+      branches: { covered: 1, total: 2 },
+      functions: { covered: 0, total: 1 },
+      lines: { covered: 1, total: 2 },
+    });
+  });
+});
+
+describe("buildReceipt", () => {
+  it("passes on a map that matches the census and the provider's own summary", () => {
+    const receipt = receiptOf(goodMap());
+    expect(receipt.totals.statements).toEqual({ covered: 2, total: 6 });
+    expect(receipt.files["src/a.ts"]?.blob).toBe("blob-src/a.ts");
+    expect(parseReceipt(JSON.stringify(receipt))).toEqual(receipt);
+  });
+
+  it("fails a census-measured file with no coverage row (denominator deletion)", () => {
+    const map = goodMap();
+    delete map[`${ROOT}/src/b.ts`];
+    expect(buildReceipt(input(map))).toEqual({ problems: ["denominator deletion: src/b.ts is census-measured for light but has no coverage row"] });
+  });
+
+  it("fails a coverage row the census does not measure (scope leak)", () => {
+    const map = { ...goodMap(), [`${ROOT}/src/c.ts`]: istanbul(`${ROOT}/src/c.ts`, { s: [1, 1, 1], f: 1, b: [1, 1] }) };
+    expect(buildReceipt(input(map, { summary: summaryOf(goodMap()) }))).toEqual({ problems: ["scope leak: coverage row src/c.ts is not a census-measured file for light"] });
+  });
+
+  it("fails when the provider's summary disagrees with the recomputed counts", () => {
+    const summary = summaryOf(goodMap());
+    summary.total.branches.covered++;
+    expect(buildReceipt(input(goodMap(), { summary }))).toEqual({ problems: ["raw input disagreement: recomputed branches 1/4 but coverage-summary.json says 2/4"] });
+  });
+
+  it("refuses a run with a failing test or no tests", () => {
+    const failed = input(goodMap(), { report: { numTotalTests: 3, numPassedTests: 2, numFailedTests: 1, success: false, testResults: [{ name: `${ROOT}/src/a.test.ts`, status: "failed" }] } });
+    expect(buildReceipt(failed)).toEqual({ problems: ["liveness: 1 test(s) failed in the light run, so its coverage map is partial"] });
+    const empty = input(goodMap(), { report: { numTotalTests: 0, numPassedTests: 0, numFailedTests: 0, success: true, testResults: [] } });
+    expect(buildReceipt(empty)).toEqual({ problems: ["liveness: the light run reported no executed tests"] });
+    // The shape of a worker RPC timeout: every test passed, and the run still did not succeed.
+    const unhandled = input(goodMap(), { report: { numTotalTests: 3, numPassedTests: 3, numFailedTests: 0, success: false, testResults: [{ name: `${ROOT}/src/a.test.ts`, status: "passed" }] } });
+    expect(buildReceipt(unhandled)).toEqual({ problems: ["liveness: the light run did not succeed (a failed suite or an unhandled error with no failed test), so its coverage map may be partial"] });
+  });
+
+  it("refuses an unknown receipt version", () => {
+    expect(() => parseReceipt(JSON.stringify({ ...receiptOf(goodMap()), version: 2 }))).toThrow(/not a CoverageReceiptV1/);
+  });
+});
+
+describe("compareToBaseline: the measured ratchet", () => {
+  const base = baselineFrom(receiptOf(goodMap()));
+
+  it("passes an identical measurement", () => {
+    expect(failing(compareToBaseline(receiptOf(goodMap()), base, tracked))).toEqual([]);
+  });
+
+  it("threshold regression: one covered statement lost on an unchanged source names consumer, file, metric and counts", () => {
+    const map = goodMap();
+    map[`${ROOT}/src/a.ts`]!.s[1] = 0;
+    const findings = failing(compareToBaseline(receiptOf(map), base, tracked));
+    expect(findings).toContain("regression: threshold regression light src/a.ts statements: covered 2 -> 1 of 3");
+    expect(findings).toContain("regression: aggregate light statements fell from 2/6 (33.33%) to 1/6 (16.67%)");
+  });
+
+  it("threshold regression on a branch alone", () => {
+    const map = goodMap();
+    map[`${ROOT}/src/a.ts`]!.b[0] = [0, 0];
+    expect(failing(compareToBaseline(receiptOf(map), base, tracked))).toContain("regression: threshold regression light src/a.ts branches: covered 1 -> 0 of 2");
+  });
+
+  it("stale baseline: an improvement on an unchanged source must be recorded", () => {
+    const map = goodMap();
+    map[`${ROOT}/src/b.ts`]!.f[0] = 1;
+    expect(failing(compareToBaseline(receiptOf(map), base, tracked))).toEqual(["stale: src/b.ts functions improved 0 -> 1 of 1; tighten the baseline row"]);
+  });
+
+  it("denominator deletion: a still-tracked file that left the measured set fails, and a deleted one is a stale row", () => {
+    const shrunk = structuredClone(receiptOf(goodMap()));
+    delete shrunk.files["src/a.ts"];
+    expect(failing(compareToBaseline(shrunk, base, () => true))).toEqual([
+      "stale: baseline row src/a.ts is still tracked but no longer measured (reclassified); review the census change and update the baseline",
+      "regression: denominator shrink: src/a.ts carried 3 statements and left the measured set while still tracked",
+    ]);
+    expect(failing(compareToBaseline(shrunk, base, () => false))).toEqual(["stale: baseline row src/a.ts names a source that no longer exists (deleted or renamed); update the baseline"]);
+  });
+
+  it("denominator change on an unchanged source fails even when coverage looks better", () => {
+    const shrunk = structuredClone(receiptOf(goodMap()));
+    shrunk.files["src/b.ts"]!.statements = { covered: 0, total: 1 };
+    expect(failing(compareToBaseline(shrunk, base, tracked))).toContain("regression: denominator changed for unchanged source src/b.ts statements: total 3 -> 1");
+  });
+
+  it("new uncovered production file fails; a new covered file is reported, not failed", () => {
+    const grown = structuredClone(receiptOf(goodMap()));
+    grown.files["src/new.ts"] = { blob: "n", statements: { covered: 0, total: 4 }, branches: { covered: 0, total: 0 }, functions: { covered: 0, total: 1 }, lines: { covered: 0, total: 4 } };
+    expect(failing(compareToBaseline(grown, base, tracked))).toEqual(["regression: new uncovered production file src/new.ts: 4 statements, none executed by light"]);
+    grown.files["src/new.ts"]!.statements.covered = 1;
+    expect(failing(compareToBaseline(grown, base, tracked))).toEqual([]);
+  });
+
+  it("an edited ordinary file is reported, and only the aggregate floor holds it", () => {
+    const edited = structuredClone(receiptOf(goodMap()));
+    edited.files["src/b.ts"]!.blob = "blob-2";
+    edited.files["src/b.ts"]!.statements = { covered: 0, total: 5 };
+    edited.totals.statements = { covered: 2, total: 8 };
+    const findings = compareToBaseline(edited, base, tracked);
+    expect(findings.filter((f) => !f.failing).map((f) => f.file)).toEqual(["src/b.ts"]);
+    expect(failing(findings)).toEqual(["regression: aggregate light statements fell from 2/6 (33.33%) to 2/8 (25.00%)"]);
+  });
+
+  it("a control-plane file answers for its uncovered count even when edited, in both directions", () => {
+    const strict = baselineFrom(receiptOf(goodMap()), { "src/a.ts": "ratchet gate" });
+    const worse = structuredClone(receiptOf(goodMap()));
+    worse.files["src/a.ts"]!.blob = "blob-2";
+    worse.files["src/a.ts"]!.statements = { covered: 2, total: 4 };
+    expect(failing(compareToBaseline(worse, strict, tracked))).toContain("regression: control-plane regression light src/a.ts statements: uncovered 1 -> 2 (covered 2/3 -> 2/4)");
+    const better = structuredClone(worse);
+    better.files["src/a.ts"]!.statements = { covered: 3, total: 3 };
+    expect(failing(compareToBaseline(better, strict, tracked))).toContain("stale: control-plane src/a.ts statements improved: uncovered 1 -> 0; tighten the baseline row");
+    expect(failing(compareToBaseline(worse, base, tracked))).not.toContain("regression: control-plane regression light src/a.ts statements: uncovered 1 -> 2 (covered 2/3 -> 2/4)");
+  });
+
+  it("refuses to compare across a platform, tool or option change", () => {
+    const other = { ...receiptOf(goodMap()), platform: "darwin-arm64" };
+    expect(failing(compareToBaseline(other, base, tracked))[0]).toMatch(/^identity: the baseline was measured on linux-x64 and this receipt on darwin-arm64/);
+    expect(failing(compareToBaseline({ ...receiptOf(goodMap()), tools: { node: "v24", vitest: "3.2.8", provider: "3.2.7" } }, base, tracked))[0]).toMatch(/^identity: vitest changed/);
+    expect(failing(compareToBaseline({ ...receiptOf(goodMap()), configDigest: "sha256:other" }, base, tracked))[0]).toMatch(/^identity: coverage options changed/);
+    expect(failing(compareToBaseline({ ...receiptOf(goodMap()), consumer: "heavy-shard-1" }, base, tracked))[0]).toMatch(/^identity: no baseline row for consumer heavy-shard-1/);
+  });
+});
+
+describe("seedReceipt: the CI negative controls", () => {
+  const base = baselineFrom(receiptOf(goodMap()));
+
+  it("seeds a regression and a denominator deletion the ratchet then fails on", () => {
+    const regression = seedReceipt(receiptOf(goodMap()), base, "regression");
+    expect(regression?.file).toBe("src/a.ts");
+    expect(failing(compareToBaseline(regression!.receipt, base, tracked))).toContain("regression: threshold regression light src/a.ts statements: covered 2 -> 1 of 3");
+    const deletion = seedReceipt(receiptOf(goodMap()), base, "denominator-deletion");
+    expect(failing(compareToBaseline(deletion!.receipt, base, tracked))).toContain("regression: denominator shrink: src/a.ts carried 3 statements and left the measured set while still tracked");
+  });
+
+  it("refuses to seed when every row was edited, rather than passing vacuously", () => {
+    const edited = structuredClone(receiptOf(goodMap()));
+    for (const row of Object.values(edited.files)) row.blob = "changed";
+    expect(seedReceipt(edited, base, "regression")).toBeNull();
+  });
+});
+
+describe("assembleUnion", () => {
+  const light = () => {
+    const built = buildReceipt(input(goodMap()));
+    if (!("receipt" in built)) throw new Error("fixture");
+    return built;
+  };
+  /** A heavy shard whose only new coverage is src/b.ts's second branch arm, as a spawned CLI would add. */
+  const shard = (name: string, overrides: Partial<ReceiptInput> = {}) => {
+    const map = goodMap();
+    map[`${ROOT}/src/b.ts`]!.b[0] = [0, 2];
+    const built = buildReceipt(input(map, { consumer: name, ...overrides }));
+    if (!("receipt" in built)) throw new Error("fixture");
+    return built;
+  };
+
+  it("merges counters so a branch covered by one producer is covered in the union and not in the other", () => {
+    const union = assembleUnion("union", ["light", "heavy-shard-1"], [light(), shard("heavy-shard-1")]);
+    if (!("receipt" in union)) throw new Error(union.problems.join("\n"));
+    expect(union.receipt.files["src/b.ts"]?.branches).toEqual({ covered: 1, total: 2 });
+    expect(light().receipt.files["src/b.ts"]?.branches).toEqual({ covered: 0, total: 2 });
+    expect(union.receipt.totals.branches).toEqual({ covered: 2, total: 4 });
+    expect(union.receipt.components).toEqual(["heavy-shard-1", "light"]);
+  });
+
+  it("refuses a missing, duplicated or unexpected producer", () => {
+    expect(assembleUnion("union", ["light", "heavy-shard-1"], [light()])).toEqual({ problems: ["missing producer: union expects heavy-shard-1 and no input carries it"] });
+    expect(assembleUnion("heavy-union", ["heavy-shard-1"], [shard("heavy-shard-1"), shard("heavy-shard-1")])).toEqual({ problems: ["double count: heavy-shard-1 appears in 2 inputs to heavy-union"] });
+    expect(assembleUnion("union", ["light"], [light(), shard("heavy-shard-1")])).toEqual({ problems: ["unexpected producer heavy-shard-1 in union"] });
+  });
+
+  it("refuses producers of different heads or coverage options", () => {
+    const mixed = assembleUnion("union", ["light", "heavy-shard-1"], [light(), shard("heavy-shard-1", { head: "h2" })]);
+    expect(mixed).toEqual({ problems: ["identity mismatch: heavy-shard-1 has head h2 but light has head h1"] });
+    const config = assembleUnion("union", ["light", "heavy-shard-1"], [light(), shard("heavy-shard-1", { configDigest: "sha256:other" })]);
+    expect(config).toEqual({ problems: ["identity mismatch: heavy-shard-1 has configDigest sha256:other but light has configDigest sha256:cfg"] });
+  });
+
+  it("refuses to sum counters over different instrumented locations", () => {
+    const other = shard("heavy-shard-1");
+    other.map["src/b.ts"]!.statementMap[2] = at(9);
+    expect(assembleUnion("union", ["light", "heavy-shard-1"], [light(), other])).toEqual({ problems: ["cannot merge src/b.ts: the producers instrumented different locations (source or transform differs)"] });
+  });
+});
+
+describe("baseline file", () => {
+  it("round-trips through its one-row-per-file serialisation", () => {
+    const baseline: CoverageBaseline = { ...baselineFrom(receiptOf(goodMap()), { "src/a.ts": "gate" }), lastUpdate: { head: "h1", acceptedRegressions: [], reason: "first light measurement" } };
+    const text = baselineJson(baseline);
+    expect(parseBaseline(text)).toEqual(baseline);
+    expect(text.split("\n").filter((l) => l.includes('"blob"'))).toHaveLength(2);
+  });
+
+  it("reports a control-plane entry with no measured row or no reason", () => {
+    const baseline = baselineFrom(receiptOf(goodMap()), { "src/gone.ts": "gate", "src/a.ts": " " });
+    expect(baselineProblems(baseline)).toEqual(["control-plane entry src/gone.ts has no measured row in any consumer", "control-plane entry src/a.ts carries no reason"]);
+  });
+});
