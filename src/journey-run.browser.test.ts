@@ -7,13 +7,13 @@
 // not in the heavy:cli shard registry because that registry demands a hosted weight observation per
 // workload. A missing browser fails these cases loudly; it is never a skip, because a skipped
 // browser test would make the directions unobserved.
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { readEntriesSafe } from "./fs-walk.js";
+import { readEntriesSafe, readNamesSafe } from "./fs-walk.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { executeJourneyRun } from "./journey-run.js";
 import { parseJourneyRunAuthorizationV1, sha256Text, validateJourneyRunArtifactV1 } from "./journey-run-schema.js";
@@ -84,7 +84,7 @@ describe("journey run — Vitest Browser against a real Chromium (#1434 5a, 5b)"
     expect(result.artifact.tests.some((row) => row.reason?.reasonCode === "report-parser-unavailable")).toBe(false);
     expect(result.artifact.projects.map((row) => row.health)).toEqual(["failing"]);
     expect(result.artifact.conservation).toMatchObject({ ok: true, tests: { inventory: 4, rows: 4, bound: 4 } });
-    const taskDir = join(result.out, "tasks", readdirSync(join(result.out, "tasks"))[0]!);
+    const taskDir = join(result.out, "tasks", readNamesSafe(join(result.out, "tasks"))[0]!);
     expect(readFileSync(join(taskDir, "stdout.log"), "utf8"), "the retained stdout keeps Vitest's human-readable summary beside the JSON report").toMatch(/Test Files\s+1 failed/);
   });
 
