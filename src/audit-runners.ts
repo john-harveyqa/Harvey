@@ -155,7 +155,7 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   artifactBinding({
     id: "m2:rest-explore", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
     implementations: [impl("src/pentest/engine.ts", "runExplore", "probe"), impl("src/pentest/engine.ts", "readFinding"), impl("src/pentest/engine.ts", "writeFinding")],
-    findingFamilies: [family("M2", "M2-EXPLORE-*", "Tenant isolation / RLS"), family("M2", "M2-EXPLORE-*", "Tenant isolation / RLS (write)")],
+    findingFamilies: [family("M2", "M2-EXPLORE-*", "Tenant isolation / RLS"), family("M2", "M2-EXPLORE-*", "Tenant isolation / RLS (write)"), family("M2", "M2-EXPLORE-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
   }),
   artifactBinding({
     id: "m2:graphql", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
