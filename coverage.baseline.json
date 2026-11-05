@@ -14,44 +14,20 @@
     "src/cli/args.ts": "CLI refusal of unknown flags and stray positionals, which otherwise retarget a run to the wrong tree with exit 0"
   },
   "lastUpdate": {
-    "head": "85f3a76a14d8f7cca6422aa95c045665fe0f3e8e",
+    "head": "38aef598480c4ee793ff0dc0c7f3470f360aa737",
     "acceptedRegressions": [
-      "the baseline was measured on darwin-arm64 and this receipt on linux-arm64; platform-specific branches make the two incomparable, so re-baseline from this platform's receipt",
-      "decrease light src/audit-diff.ts statements: covered 288/304 -> 287/304, uncovered 16 -> 17",
-      "decrease light src/audit-diff.ts branches: covered 390/424 -> 388/424, uncovered 34 -> 36",
-      "decrease light src/audit-diff.ts lines: covered 224/230 -> 223/230, uncovered 6 -> 7",
-      "decrease light src/audit-replay.ts statements: covered 537/601 -> 533/601, uncovered 64 -> 68",
-      "decrease light src/audit-replay.ts branches: covered 509/592 -> 504/592, uncovered 83 -> 88",
-      "decrease light src/audit-replay.ts lines: covered 411/419 -> 408/419, uncovered 8 -> 11",
-      "decrease light src/cli/coverage-ratchet.ts statements (edited source): covered 0/179 -> 0/183, uncovered 179 -> 183",
-      "decrease light src/cli/coverage-ratchet.ts lines (edited source): covered 0/136 -> 0/138, uncovered 136 -> 138",
-      "decrease light src/cli/dry-run.ts branches: covered 66/122 -> 63/122, uncovered 56 -> 59",
-      "decrease light src/corpus-scanner-cache.ts statements: covered 108/118 -> 107/118, uncovered 10 -> 11",
-      "decrease light src/corpus-scanner-cache.ts functions: covered 30/31 -> 29/31, uncovered 1 -> 2",
-      "decrease light src/coverage-ratchet.ts statements (edited source): covered 240/249 -> 278/290, uncovered 9 -> 12",
-      "decrease light src/coverage-ratchet.ts branches (edited source): covered 147/169 -> 181/206, uncovered 22 -> 25",
-      "decrease light src/coverage-ratchet.ts lines (edited source): covered 181/183 -> 205/209, uncovered 2 -> 4",
-      "decrease light src/disposable-target.ts branches: covered 406/507 -> 398/507, uncovered 101 -> 109",
-      "decrease light src/fix/execute.ts branches: covered 24/26 -> 23/26, uncovered 2 -> 3",
-      "decrease light src/guard-mutation-process.ts statements: covered 128/152 -> 127/152, uncovered 24 -> 25",
-      "decrease light src/guard-mutation-process.ts branches: covered 65/73 -> 64/73, uncovered 8 -> 9",
-      "decrease light src/process-group-cpu.ts functions: covered 6/9 -> 5/9, uncovered 3 -> 4",
-      "decrease light src/scan/mechanical-semgrep-registry.ts statements: covered 105/120 -> 104/120, uncovered 15 -> 16",
-      "decrease light src/scan/mechanical-semgrep-registry.ts functions: covered 34/38 -> 33/38, uncovered 4 -> 5",
-      "decrease light src/scan/semgrep-family-cache.ts statements: covered 474/518 -> 473/518, uncovered 44 -> 45",
-      "decrease light src/scan/semgrep-family-cache.ts functions: covered 150/150 -> 149/150, uncovered 0 -> 1",
-      "decrease light src/source-copy.ts statements: covered 510/553 -> 509/553, uncovered 43 -> 44",
-      "decrease light src/source-copy.ts branches: covered 340/390 -> 339/390, uncovered 50 -> 51",
-      "decrease light aggregate statements: covered 58123/78018 -> 58156/78063, uncovered 19895 -> 19907",
-      "decrease light aggregate branches: covered 46875/65312 -> 46895/65342, uncovered 18437 -> 18447",
-      "decrease light aggregate functions: covered 12110/14690 -> 12117/14699, uncovered 2580 -> 2582",
-      "decrease light aggregate lines: covered 46934/60759 -> 46958/60787, uncovered 13825 -> 13829"
+      "aggregate light statements fell from 58156/78063 (74.50%) to 58176/78090 (74.50%)",
+      "aggregate light lines fell from 46958/60787 (77.25%) to 46974/60808 (77.25%)",
+      "decrease light src/cli/coverage-ratchet.ts statements (edited source): covered 0/183 -> 0/191, uncovered 183 -> 191",
+      "decrease light src/cli/coverage-ratchet.ts branches (edited source): covered 0/99 -> 0/104, uncovered 99 -> 104",
+      "decrease light src/cli/coverage-ratchet.ts lines (edited source): covered 0/138 -> 0/143, uncovered 138 -> 143",
+      "decrease light aggregate branches: covered 46895/65342 -> 46912/65363, uncovered 18447 -> 18451"
     ],
-    "reason": "re-baseline on the CI platform (linux-arm64); receipt from job 17765328059 at 85f3a76a1"
+    "reason": "re-baseline at 38aef5984 from the CI platform receipt (job 17768351342, linux-arm64)"
   },
   "consumers": {
     "light": {
-      "head": "85f3a76a14d8f7cca6422aa95c045665fe0f3e8e",
+      "head": "38aef598480c4ee793ff0dc0c7f3470f360aa737",
       "platform": "linux-arm64",
       "tools": {
         "node": "v24.19.0",
@@ -59,8 +35,8 @@
         "provider": "3.2.7"
       },
       "configDigest": "sha256:3269804fab87df1e62382952746219d32ca397a4691b88503293e7d181672862",
-      "censusDigest": "sha256:d65a1fecb8cb21190d5c28b1d9d16877403f5a70da7a3b71d042ec7203850618",
-      "testFileCount": 500,
+      "censusDigest": "sha256:3b46cdd04c65ab852bd3756a29edac8a2b5cca9221e4a0b7c78c01b9e5e4a534",
+      "testFileCount": 501,
       "testFiles": [
         "site/app/data-handling/prerequisites.test.ts",
         "site/app/site-contract.test.ts",
@@ -117,6 +93,7 @@
         "src/cli/corpus-drift-relevance.test.ts",
         "src/cli/corpus-drift.test.ts",
         "src/cli/corpus-m8.test.ts",
+        "src/cli/coverage-ratchet.test.ts",
         "src/cli/detect-deeper.test.ts",
         "src/cli/discover-journeys.test.ts",
         "src/cli/dry-run-observe-cli.test.ts",
@@ -565,20 +542,20 @@
       ],
       "totals": {
         "statements": {
-          "covered": 58156,
-          "total": 78063
+          "covered": 58176,
+          "total": 78090
         },
         "branches": {
-          "covered": 46895,
-          "total": 65342
+          "covered": 46912,
+          "total": 65363
         },
         "functions": {
-          "covered": 12117,
-          "total": 14699
+          "covered": 12121,
+          "total": 14703
         },
         "lines": {
-          "covered": 46958,
-          "total": 60787
+          "covered": 46974,
+          "total": 60808
         }
       },
       "files": {
@@ -643,7 +620,7 @@
         "src/cli/corpus-drift.ts": {"blob":"cc37d47842ce438304c46c6dd9c27518ee14ccb4","statements":{"covered":0,"total":439},"branches":{"covered":0,"total":341},"functions":{"covered":0,"total":74},"lines":{"covered":0,"total":384}},
         "src/cli/corpus-m8.ts": {"blob":"62082ad59e4aad5b59c32401c74b06421817cfaa","statements":{"covered":0,"total":123},"branches":{"covered":0,"total":56},"functions":{"covered":0,"total":23},"lines":{"covered":0,"total":109}},
         "src/cli/corpus-pins.ts": {"blob":"c6c06a5d1fecc3be5ba5f359e72ebd1344a80b4b","statements":{"covered":0,"total":18},"branches":{"covered":0,"total":10},"functions":{"covered":0,"total":2},"lines":{"covered":0,"total":15}},
-        "src/cli/coverage-ratchet.ts": {"blob":"b33ec90cb6bc9b6118040087cdc12147622bc1a5","statements":{"covered":0,"total":183},"branches":{"covered":0,"total":99},"functions":{"covered":0,"total":30},"lines":{"covered":0,"total":138}},
+        "src/cli/coverage-ratchet.ts": {"blob":"4b33be1c927134d97f6721a5141cdfe1c6384e03","statements":{"covered":0,"total":191},"branches":{"covered":0,"total":104},"functions":{"covered":0,"total":30},"lines":{"covered":0,"total":143}},
         "src/cli/detect-deeper.ts": {"blob":"a589765adb1eb7e1822333190dadc38bbe3e702f","statements":{"covered":5,"total":63},"branches":{"covered":3,"total":25},"functions":{"covered":0,"total":18},"lines":{"covered":5,"total":53}},
         "src/cli/detector-census.ts": {"blob":"4d835f374a9ba8b7ea3c205081b3cd2007d98ff2","statements":{"covered":0,"total":110},"branches":{"covered":0,"total":66},"functions":{"covered":0,"total":12},"lines":{"covered":0,"total":92}},
         "src/cli/discover-journeys.ts": {"blob":"b8d5b4773a30943f153d8cf85f2c7aed98cceddc","statements":{"covered":20,"total":25},"branches":{"covered":22,"total":29},"functions":{"covered":2,"total":2},"lines":{"covered":15,"total":18}},
@@ -751,8 +728,8 @@
         "src/corpus-scanner-identity.ts": {"blob":"1aea2bbc27c1b28767b81f8b90251f16cdd732ee","statements":{"covered":27,"total":30},"branches":{"covered":24,"total":35},"functions":{"covered":6,"total":7},"lines":{"covered":24,"total":26}},
         "src/corpus-scanner-runner.ts": {"blob":"88a982813761e38c9ed1dbb974d9ccac1ccf7f48","statements":{"covered":53,"total":79},"branches":{"covered":44,"total":81},"functions":{"covered":8,"total":10},"lines":{"covered":52,"total":71}},
         "src/corpus-scanner-scope.ts": {"blob":"7f3129b4b93dfabf00f6b63de07dfb80fdb4ea82","statements":{"covered":56,"total":59},"branches":{"covered":126,"total":130},"functions":{"covered":17,"total":17},"lines":{"covered":51,"total":51}},
-        "src/coverage-census.ts": {"blob":"0944e1fcda67632a8022478d35956fdaa8c05824","statements":{"covered":101,"total":103},"branches":{"covered":45,"total":48},"functions":{"covered":34,"total":36},"lines":{"covered":80,"total":82}},
-        "src/coverage-ratchet.ts": {"blob":"14fe7d05d5113a97087f0423503cc9c6072fea05","statements":{"covered":278,"total":290},"branches":{"covered":181,"total":206},"functions":{"covered":55,"total":56},"lines":{"covered":205,"total":209}},
+        "src/coverage-census.ts": {"blob":"8b376f507385a38a8b2575d0361975523eba6edf","statements":{"covered":101,"total":103},"branches":{"covered":45,"total":48},"functions":{"covered":34,"total":36},"lines":{"covered":80,"total":82}},
+        "src/coverage-ratchet.ts": {"blob":"8abdd85c226ad2d9b7b13c6fad4caf6d75ebe535","statements":{"covered":297,"total":309},"branches":{"covered":197,"total":222},"functions":{"covered":59,"total":60},"lines":{"covered":221,"total":225}},
         "src/coverage-scorecard.ts": {"blob":"e3f02a2342c305577070d7da6b8a862c5bf954a8","statements":{"covered":16,"total":16},"branches":{"covered":11,"total":11},"functions":{"covered":8,"total":8},"lines":{"covered":16,"total":16}},
         "src/cwe-map.ts": {"blob":"498e406071f8c9ded41f88b6f7593f87f2b04117","statements":{"covered":65,"total":65},"branches":{"covered":36,"total":36},"functions":{"covered":42,"total":42},"lines":{"covered":60,"total":60}},
         "src/data-class-escalation.ts": {"blob":"3d934fbe05ba79e4d2ae5e6f34d299af695c9c8c","statements":{"covered":29,"total":30},"branches":{"covered":24,"total":25},"functions":{"covered":10,"total":10},"lines":{"covered":22,"total":22}},
@@ -1140,7 +1117,7 @@
         "src/semgrep-registry-input.ts": {"blob":"d595922ca2fa093a0ec9e0ef9fcd829560af1ebe","statements":{"covered":75,"total":86},"branches":{"covered":37,"total":44},"functions":{"covered":18,"total":18},"lines":{"covered":63,"total":71}},
         "src/simplify-scan.ts": {"blob":"31b17fd89441493ef51a1e7cb4c2899bea699078","statements":{"covered":39,"total":39},"branches":{"covered":27,"total":29},"functions":{"covered":15,"total":15},"lines":{"covered":28,"total":28}},
         "src/site-smoke.ts": {"blob":"b9fbcd3d9fc1edba6f42061936fba4c3bfe805e6","statements":{"covered":62,"total":64},"branches":{"covered":67,"total":70},"functions":{"covered":14,"total":14},"lines":{"covered":46,"total":47}},
-        "src/source-copy.ts": {"blob":"8ed856d9eeaf733a52de652aa23796a0cf4e63ec","statements":{"covered":509,"total":553},"branches":{"covered":339,"total":390},"functions":{"covered":69,"total":72},"lines":{"covered":404,"total":417}},
+        "src/source-copy.ts": {"blob":"8ed856d9eeaf733a52de652aa23796a0cf4e63ec","statements":{"covered":510,"total":553},"branches":{"covered":340,"total":390},"functions":{"covered":69,"total":72},"lines":{"covered":404,"total":417}},
         "src/source-inventory.ts": {"blob":"4daf30256aa7b3e91c8f8c0ddf5ddca815c67a56","statements":{"covered":638,"total":690},"branches":{"covered":535,"total":624},"functions":{"covered":96,"total":99},"lines":{"covered":535,"total":556}},
         "src/stub-check.ts": {"blob":"6640db41e853badf078d11fe9598a8203c2a45ac","statements":{"covered":92,"total":94},"branches":{"covered":68,"total":75},"functions":{"covered":23,"total":23},"lines":{"covered":70,"total":71}},
         "src/stub-worktree.ts": {"blob":"4e7dc1d32709b4e7eafd92df7fbafe4a54555501","statements":{"covered":39,"total":44},"branches":{"covered":21,"total":24},"functions":{"covered":3,"total":3},"lines":{"covered":36,"total":41}},
