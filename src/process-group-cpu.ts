@@ -8,9 +8,16 @@ import { readNamesBounded } from "./fs-walk.js";
 // Linux's own ceiling on pid values (PID_MAX_LIMIT), so the /proc listing is bounded by a real limit.
 const PID_MAX_LIMIT = 4_194_304;
 
-/** Each live member of process group `pgid` mapped to its cumulative user+system CPU in ms. */
-async function processGroupCpuMs(pgid: number): Promise<Map<number, number>> {
-  const members = new Map<number, number>();
+/**
+ * What one sample reports for a member. macOS `ps` reports only `cpuMs` and has no reaped-children
+ * counter, so there a child that starts and exits between two samples goes unmeasured; Linux adds
+ * the reaping accounting.
+ */
+type MemberCpu = number | { cpuMs: number; ppid: number; reapedMs: number };
+
+/** Each live member of process group `pgid` mapped to its cumulative CPU in ms. */
+async function processGroupCpuMs(pgid: number): Promise<Map<number, MemberCpu>> {
+  const members = new Map<number, MemberCpu>();
   if (process.platform === "linux") {
     for (const entry of readNamesBounded("/proc", PID_MAX_LIMIT, () => new Error("/proc lists more entries than Linux allows pids"))) {
       if (!/^\d+$/.test(entry)) continue;
@@ -19,15 +26,16 @@ async function processGroupCpuMs(pgid: number): Promise<Map<number, number>> {
         throw error;
       });
       if (stat === null) continue;
-      // After the parenthesised command name: state, ppid, pgrp, ... then utime and stime at
-      // offsets 11-12, in USER_HZ ticks, which Linux fixes at 100 for userspace. cutime and cstime
-      // are deliberately not read: a reaped child that was sampled as its own member already
-      // counted, and adding it again through its parent double-counts (#1537). Per-pid monotonicity
-      // comes from the Math.max clamp in advance(), not from the field choice. The cost is that a
-      // child that lives and dies entirely between two samples goes unmeasured.
+      // After the parenthesised command name: state, ppid, pgrp, ... then utime, stime, cutime and
+      // cstime at offsets 11-14, in USER_HZ ticks, which Linux fixes at 100 for userspace. A reaped
+      // child's CPU moves into its parent's cutime/cstime and leaves the sample, so the sampler hands
+      // up both halves (own CPU, and reaped-children CPU with the ppid) and GroupCpuMeter credits each
+      // unit of CPU exactly once: summing all four fields here double-counts a child that was sampled
+      // before it was reaped (#1537), summing two loses whatever a child used after its last sample.
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
       if (Number(fields[2]) !== pgid) continue;
-      members.set(Number(entry), fields.slice(11, 13).reduce((sum, ticks) => sum + Number(ticks), 0) * 10);
+      const ms = (first: number) => (Number(fields[first]) + Number(fields[first + 1])) * 10;
+      members.set(Number(entry), { cpuMs: ms(11), ppid: Number(fields[1]), reapedMs: ms(13) });
     }
     return members;
   }
@@ -46,23 +54,57 @@ async function processGroupCpuMs(pgid: number): Promise<Map<number, number>> {
 }
 
 /**
- * Accumulates a group's CPU across samples. Only forward movement per pid is counted, so a member
- * that exits (and drops out of the sample) never makes the total go backwards.
+ * Accumulates a group's CPU across samples, crediting every unit once. Per pid only forward movement
+ * counts, so a member that exits never makes the total go backwards. When a parent's reaped-children
+ * CPU rises, only the rise beyond what the reaped children were already credited for (as sampled
+ * members, with their own reaped subtrees rolled up) is added, so a child counts once whether it was
+ * sampled, partly sampled, or started and exited between two samples.
  */
 export class GroupCpuMeter {
   private readonly last = new Map<number, number>();
+  private readonly reaped = new Map<number, number>();
+  private readonly parent = new Map<number, number>();
+  // Credit already given to a pid's departed subtree that its own reaped-children CPU has not yet absorbed.
+  private readonly unclaimed = new Map<number, number>();
+  private readonly gone = new Set<number>();
   total = 0;
 
-  constructor(private readonly pgid: number, private readonly sample: (pgid: number) => Promise<Map<number, number>> = processGroupCpuMs) {}
+  constructor(private readonly pgid: number, private readonly sample: (pgid: number) => Promise<Map<number, MemberCpu>> = processGroupCpuMs) {}
 
   /** Returns how much CPU the group used since the previous call. */
   async advance(): Promise<number> {
+    const members = await this.sample(this.pgid);
     let gained = 0;
-    for (const [pid, cpuMs] of await this.sample(this.pgid)) {
+    for (const pid of this.parent.keys()) {
+      if (members.has(pid) || this.gone.has(pid)) continue;
+      this.gone.add(pid);
+      this.passUp(this.parent.get(pid)!, (this.last.get(pid) ?? 0) + (this.reaped.get(pid) ?? 0) + (this.unclaimed.get(pid) ?? 0));
+    }
+    for (const [pid, member] of members) {
+      const { cpuMs, ppid, reapedMs } = typeof member === "number" ? { cpuMs: member, ppid: 0, reapedMs: 0 } : member;
       gained += Math.max(0, cpuMs - (this.last.get(pid) ?? 0));
       this.last.set(pid, cpuMs);
+      const rise = reapedMs - (this.reaped.get(pid) ?? 0);
+      if (rise > 0) {
+        const credited = this.unclaimed.get(pid) ?? 0;
+        gained += Math.max(0, rise - credited);
+        this.unclaimed.set(pid, Math.max(0, credited - rise));
+        this.reaped.set(pid, reapedMs);
+      }
+      this.parent.set(pid, ppid);
+      this.gone.delete(pid);
     }
     this.total += gained;
     return gained;
+  }
+
+  // A departed pid's credit belongs to its parent's reaped total; if the parent has departed too
+  // (child and parent both gone inside one interval), it belongs to the grandparent's, and so on.
+  private passUp(start: number, credit: number): void {
+    const seen = new Set<number>();
+    for (let pid: number | undefined = start; pid !== undefined && !seen.has(pid); pid = this.gone.has(pid) ? this.parent.get(pid) : undefined) {
+      seen.add(pid);
+      this.unclaimed.set(pid, (this.unclaimed.get(pid) ?? 0) + credit);
+    }
   }
 }
