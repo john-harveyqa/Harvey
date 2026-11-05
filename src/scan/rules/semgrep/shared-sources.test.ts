@@ -59,6 +59,7 @@ const NARROW_BY_DESIGN: Record<string, string> = {
   "harvey-mass-assignment": "body-only by design: the bug is spreading the whole body, so a header or query source is not this weakness",
   "harvey-idor-param": "an IDOR source is an IDENTIFIER (query/route param/searchParams), so cookies and headers are out of class — #1221's two missing shapes were added to its own list instead",
   "harvey-prototype-pollution": "a recursive merge pollutes via KEYS, so an attacker-controlled STRING is inert — route params and searchParams.get are out of class, and URLSearchParams/cookies()/headers() keep their entries in internal slots a deep merge never walks (#1224)",
+  "harvey-unvalidated-resource-origin": "page-address sources only (location search/hash, useSearchParams, a router's query, new URL(<location>).searchParams): its finding text tells the client the URL came from the page's own address, which a bare `.get()` (*dom_source) made false for Map and settings reads (GitLab #1595)",
   "harvey-lib-path-traversal": "library entry points (exported function parameters), not request accessors",
   "harvey-lib-command-injection": "library entry points",
   "harvey-lib-code-injection": "library entry points",
