@@ -515,7 +515,8 @@ manual:osv-staleness:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "osv-staleness"'
 
 # #1503: the daily advisory-freshness run on main. Every check runs even when an earlier one fails, so
-# one red job shows all the drift; the job exits non-zero if any check did, and GitLab's
+# one red job shows all the drift; the job exits non-zero if any check did (a stale verdict, 1, outranks
+# could-not-check, 127, whichever check said it, #1524), and GitLab's
 # pipeline-failure email to the schedule owner is the alert (operator ruling 2026-10-22, option A).
 # runtime-feed-staleness also fails once the runtime table is past its 60-day window.
 # Both CLIs are called directly, not through pnpm: pnpm 11 rewrites a script exit 127 to 1, and 127 is
@@ -528,9 +529,11 @@ schedule:freshness:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      status=0
-      tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || status=$?
-      tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || status=$?
+      osv=0
+      runtime=0
+      tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || osv=$?
+      tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || runtime=$?
+      if [ "$osv" -eq 1 ] || [ "$runtime" -eq 1 ]; then status=1; elif [ "$osv" -ne 0 ]; then status=$osv; else status=$runtime; fi
       exit "$status"
       HARVEY_CI_SCRIPT
   artifacts:

@@ -156,6 +156,24 @@ describe("runtime table vs release feeds (#1503 part 3)", () => {
     expect(feedExitCode(undefined, await check(feeds))).toBe(1);
   });
 
+  it("a pre-release entry leading the Node.js index is skipped (GitLab #1724, 2026-11-04 shape)", async () => {
+    const feeds = snapshot();
+    (feeds["https://nodejs.org/dist/index.json"] as unknown[]).unshift({ version: "v27.0.0-alpha.0.0.0", date: "2026-10-29", lts: false, security: false });
+    const report = await check(feeds);
+    expect(report.unverifiable).toEqual([]);
+    expect(feedExitCode(undefined, report)).toBe(0);
+  });
+
+  it("a Node.js index with only pre-releases, or none, is still unverifiable", async () => {
+    for (const index of [[{ version: "v27.0.0-alpha.0.0.0", date: "2026-10-29", security: false }], []]) {
+      const feeds = snapshot();
+      feeds["https://nodejs.org/dist/index.json"] = index;
+      const report = await check(feeds);
+      expect(report.unverifiable).toHaveLength(1);
+      expect(feedExitCode(undefined, report)).toBe(127);
+    }
+  });
+
   it("a feed that answers in an unexpected shape is unverifiable, not clean", async () => {
     const feeds = snapshot();
     feeds["https://nodejs.org/dist/index.json"] = [{ version: "v26.12.1", date: "2026-10-21" }];

@@ -77,11 +77,13 @@ const exactScripts = new Map([
   ]],
   ["manual:osv-staleness", ["set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log"]],
   ["light:runtime-freshness", ["tools/harvey-tsx src/cli/runtime-feed-staleness.ts"]],
-  // Every check runs even after an earlier one fails; the job exits with the last failing status.
+  // Every check runs even after an earlier one fails; a stale verdict (1) outranks could-not-check (127) (#1524).
   ["schedule:freshness", [
-    "status=0",
-    "tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || status=$?",
-    "tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || status=$?",
+    "osv=0",
+    "runtime=0",
+    "tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || osv=$?",
+    "tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || runtime=$?",
+    'if [ "$osv" -eq 1 ] || [ "$runtime" -eq 1 ]; then status=1; elif [ "$osv" -ne 0 ]; then status=$osv; else status=$runtime; fi',
     'exit "$status"',
   ]],
   // GitLab #1036: live osv-scanner against the dry-run's pinned snapshot; the receipt is the measurement.
@@ -330,7 +332,7 @@ esac
       return project;
     };
     const runFreshness = (body, project, osv, runtime) => spawnSync("bash", ["-euo", "pipefail", "-c", body], { cwd: project, env: { ...process.env, ...baseEnv, FAKE_OSV_EXIT: osv, FAKE_RUNTIME_EXIT: runtime }, encoding: "utf8" });
-    for (const [osv, runtime, expected] of [["0", "0", 0], ["1", "0", 1], ["0", "127", 127], ["127", "0", 127]]) {
+    for (const [osv, runtime, expected] of [["0", "0", 0], ["1", "0", 1], ["0", "127", 127], ["127", "0", 127], ["1", "127", 1], ["127", "1", 1]]) {
       const project = freshnessProject(`freshness-${osv}-${runtime}`);
       const result = runFreshness(freshness, project, osv, runtime);
       if (result.status !== expected || !existsSync(join(project, "osv-staleness.log")) || !existsSync(join(project, "runtime-feed-staleness.log"))) fail(`freshness job body exited ${result.status} (expected ${expected}) for osv=${osv} runtime=${runtime}, or dropped a log`);
@@ -382,7 +384,8 @@ expectRejected("scheduled Renovate leaves the protected default branch", config,
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
 // #1503: the daily freshness schedule and the merge-request-only runtime table gate.
 expectRejected("freshness job runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
-expectRejected("freshness job stops at its first failing check", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replaceAll(" || status=$?", "")]; });
+expectRejected("freshness job stops at its first failing check", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replaceAll(" || osv=$?", "").replaceAll(" || runtime=$?", "")]; });
+expectRejected("freshness job lets the last failing status win over a stale verdict", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace(/if \[ "\$osv" -eq 1 \].*\n/, 'status=$runtime; [ "$status" -ne 0 ] || status=$osv\n')]; });
 expectRejected("runtime table gate calls its 127-signalling CLI through pnpm", config, map, sourceWorkflows, (c) => { c["light:runtime-freshness"].script = [c["light:runtime-freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; });
 expectRejected("freshness job calls osv-staleness through pnpm", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm osv-staleness")]; });
 expectRejected("runtime table gate blocks every merge request", config, map, sourceWorkflows, (c) => { delete c["light:runtime-freshness"].rules[0].changes; });
