@@ -101,4 +101,11 @@ describe("dynamic-validate admits seed files before any clone or stand-up", () =
     expect(r.status).toBe(2);
     expect(r.stderr).toMatch(/refusing --webhook-contracts: expects a file path/);
   });
+
+  // GitLab #1582 — a bare --retain-probe-outputs must not silently drop the retention it asked for.
+  it("refuses --retain-probe-outputs given without a directory", () => {
+    const r = run([supabaseTarget, "--retain-probe-outputs", "--execute"]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/refusing --retain-probe-outputs: expects a directory path/);
+  });
 });

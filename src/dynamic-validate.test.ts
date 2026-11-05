@@ -304,6 +304,14 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(r.standUp).toBe(false);
     expect(r.artifactPath).toBeNull();
     expect(r.reason).toMatch(/stand-up failed.*port in use/);
+    // GitLab #1583 — no pass, but the measured reason is recorded for run-audit's M2 row, with the
+    // child's terminal escapes stripped before it can reach client HTML.
+    const ansi = run({ runner: runner({ standUpDb: () => ({ ok: false, output: "\u001b[31msupabase start: port in use\u001b[0m\nretry later" }) }) });
+    const record = JSON.parse(readFileSync(ansi.notAssessedPath!, "utf8")) as { module: string; target: string; reason: string };
+    expect(record).toMatchObject({ module: "M2", target: "/repo" });
+    expect(record.reason).toContain("supabase start: port in use | retry later");
+    expect(record.reason).toContain("— and the PostgREST cross-tenant matrix — did NOT run");
+    expect(record.reason).not.toContain("\u001b");
   });
 
   // #514: migrations that won't apply to a fresh stack are an M2 FINDING with evidence, not an
@@ -636,6 +644,8 @@ describe("runMultiProjectDynamicValidation (#610 — stand up + probe EVERY proj
     expect(r.standUp).toBe(false);
     expect(r.coverage).toBe("none");
     expect(r.artifactPath).toBeNull();
+    // GitLab #1583 — the per-DB reasons are recorded for run-audit's M2 row, not only printed.
+    expect(JSON.parse(readFileSync(r.notAssessedPath!, "utf8")).reason).toMatch(/docker not running.*docker not running/);
   });
 
   it("a single-project target keeps its findings verbatim (no DB-label id suffix)", () => {

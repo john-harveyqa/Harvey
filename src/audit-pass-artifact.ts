@@ -111,19 +111,62 @@ export function findFreshPass(ctx: PassArtifactSource, module: AuditModule): Pas
   if (module === "M3" && raw.rankedCount === 0) {
     return { fresh: false, reason: `pass artifact at ${path} ranked 0 files — an empty capture cannot prove M3 ran` };
   }
-  const ts = raw.generatedAt ? Date.parse(raw.generatedAt) : NaN;
-  if (Number.isNaN(ts)) {
-    return { fresh: false, reason: `pass artifact at ${path} has no valid generatedAt timestamp — cannot judge freshness` };
-  }
-  const now = ctx.now ?? Date.now();
+  const rejected = timestampRejection("pass artifact", path, module, raw.generatedAt, ctx.now ?? Date.now());
+  return rejected ? { fresh: false, reason: rejected } : { fresh: true, artifact: raw as PassArtifact };
+}
+
+function timestampRejection(kind: string, path: string, module: AuditModule, generatedAt: string | undefined, now: number): string | undefined {
+  const ts = generatedAt ? Date.parse(generatedAt) : NaN;
+  if (Number.isNaN(ts)) return `${kind} at ${path} has no valid generatedAt timestamp — cannot judge freshness`;
   const ageDays = Math.round((now - ts) / (24 * 60 * 60 * 1000));
   if (ts - now > MAX_PASS_FUTURE_SKEW_MS) {
-    return { fresh: false, reason: `pass artifact for ${module} is future-dated (generated ${raw.generatedAt}, more than the ${MAX_PASS_FUTURE_SKEW_MS / 60_000}-minute clock-skew tolerance); correct the producer clock and re-run the pass` };
+    return `${kind} for ${module} is future-dated (generated ${generatedAt}, more than the ${MAX_PASS_FUTURE_SKEW_MS / 60_000}-minute clock-skew tolerance); correct the producer clock and re-run the pass`;
   }
   if (now - ts > MAX_PASS_AGE_MS) {
-    return { fresh: false, reason: `pass artifact for ${module} is stale (generated ${raw.generatedAt}, ${ageDays} days ago — past the ${Math.round(MAX_PASS_AGE_MS / (24 * 60 * 60 * 1000))}-day freshness window); re-run the pass` };
+    return `${kind} for ${module} is stale (generated ${generatedAt}, ${ageDays} days ago — past the ${Math.round(MAX_PASS_AGE_MS / (24 * 60 * 60 * 1000))}-day freshness window); re-run the pass`;
   }
-  return { fresh: true, artifact: raw as PassArtifact };
+  return undefined;
+}
+
+// GitLab #1583 — a pass that ran far enough to MEASURE why it could not assess its module, but probed
+// nothing. It must not be a pass artifact: findFreshPass would turn it into an Examined `ran`, and a
+// module that probed nothing must never read as assessed. Before this record existed the measured
+// reason (e.g. "the app failed to build at route X, so cross-tenant BOLA did not run") reached only
+// the console, and run-audit printed its generic not-run wording. It lives beside the pass slot, is
+// read only when no fresh pass exists, and is held to the same target and freshness rules.
+interface NotAssessedRecord {
+  module: AuditModule;
+  target: string;
+  generatedAt: string;
+  reason: string;
+  provenance: "MEASURED";
+  falsifier: string;
+}
+
+const notAssessedName = (module: AuditModule): string => `${module}.not-assessed.json`;
+
+export function writeNotAssessedRecord(dir: string, record: NotAssessedRecord): string {
+  if (!record.target.trim() || !record.reason.trim()) throw new Error("a not-assessed record needs a target and a reason");
+  if (Number.isNaN(Date.parse(record.generatedAt))) throw new Error(`not-assessed record generatedAt is not a valid ISO-8601 timestamp: ${record.generatedAt}`);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, notAssessedName(record.module));
+  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
+  return path;
+}
+
+export function findFreshNotAssessed(ctx: PassArtifactSource, module: AuditModule): { fresh: true; record: NotAssessedRecord } | { fresh: false; reason?: string } {
+  if (!ctx.artifactsDir || !ctx.readArtifact) return { fresh: false };
+  const path = join(ctx.artifactsDir, notAssessedName(module));
+  if (!ctx.exists(path)) return { fresh: false };
+  const raw = ctx.readArtifact(path) as Partial<NotAssessedRecord> | undefined;
+  if (!raw || raw.module !== module || typeof raw.reason !== "string" || !raw.reason.trim()) {
+    return { fresh: false, reason: `not-assessed record at ${path} is malformed or names a different module` };
+  }
+  if (raw.target !== ctx.targetDir) {
+    return { fresh: false, reason: `not-assessed record at ${path} covers target ${raw.target ?? "<none>"}, not the audited target ${ctx.targetDir}` };
+  }
+  const rejected = timestampRejection("not-assessed record", path, module, raw.generatedAt, ctx.now ?? Date.now());
+  return rejected ? { fresh: false, reason: rejected } : { fresh: true, record: raw as NotAssessedRecord };
 }
 
 // Every pass the slot holds, split by its OWN freshness (#1522). A superseded tier is evidence in

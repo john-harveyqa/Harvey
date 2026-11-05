@@ -12,7 +12,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
-import { findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
+import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
@@ -155,7 +155,7 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   artifactBinding({
     id: "m2:rest-explore", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
     implementations: [impl("src/pentest/engine.ts", "runExplore", "probe"), impl("src/pentest/engine.ts", "readFinding"), impl("src/pentest/engine.ts", "writeFinding")],
-    findingFamilies: [family("M2", "M2-EXPLORE-*", "Tenant isolation / RLS"), family("M2", "M2-EXPLORE-*", "Tenant isolation / RLS (write)")],
+    findingFamilies: [family("M2", "M2-EXPLORE-*", "Tenant isolation / RLS"), family("M2", "M2-EXPLORE-*", "Tenant isolation / RLS (write)"), family("M2", "M2-EXPLORE-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
   }),
   artifactBinding({
     id: "m2:graphql", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
@@ -916,6 +916,12 @@ const m2: ModuleRunner = {
     if (pass.fresh) {
       const ran = ranFromPass(pass.artifact, "pnpm exec tsx src/cli/pentest.ts (dynamic)", ctx.now ?? Date.now());
       return { kind: "examined", detail: ran.detail, findings: ran.findings ?? [], unitsExamined: 1, scope: "recorded M2 dynamic pass artifact", reason: "This legacy pass does not enumerate assessed workspaces and surfaces. PostgREST or database results do not establish application-route isolation or complete tenant-boundary coverage [MEASURED from the pass schema; falsifier: retain separately bound PostgREST, application-route and tenant-isolation scope receipts]." };
+    }
+    // GitLab #1583 — a dynamic-validate run that stood the stack up but could not probe (e.g. the
+    // app did not build) records WHY; that measured reason, not the generic wording, is the row.
+    const recorded = findFreshNotAssessed(ctx, "M2");
+    if (recorded.fresh) {
+      return { kind: "not-assessed", reason: withRejectedPass(recorded.record.reason, pass.reason), provenance: recorded.record.provenance, falsifier: recorded.record.falsifier };
     }
     const base = ctx.env.dynamic
       ? "no local supabase stack confirmed — --dynamic asserts a stack exists but the orchestrator cannot reach or verify one; run `tools/harvey-tsx src/cli/pentest.ts` directly against a stood-up two-tenant stack (docs/runbooks/m2-pentest-ops.md). A flag is not a reachable stack (#356; artifact path #416). No M2 findings are collected into this deliverable — they come from that live pen-test run, so absence here is not-collected, not clean (#420)"

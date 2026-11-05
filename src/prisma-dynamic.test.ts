@@ -246,6 +246,11 @@ describe("runPrismaDynamicValidation", () => {
     expect(r.coverage).toBe("none");
     expect(r.artifactPath).toBeNull();
     expect(r.limitations.some((l) => /failed to boot/.test(l) && /no PostgREST/.test(l))).toBe(true);
+    // GitLab #1583 — no pass, but the measured reason is recorded for run-audit's M2 row.
+    const record = JSON.parse(readFileSync(r.notAssessedPath!, "utf8")) as { module: string; target: string; reason: string; provenance: string };
+    expect(record).toMatchObject({ module: "M2", target: dir, provenance: "MEASURED" });
+    expect(record.reason).toContain("the app failed to boot (next build failed: missing env)");
+    expect(record.reason).toContain("authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA) — did NOT run");
   });
 
   it("schema-apply failure ⇒ M2-PRISMA-MIGRATE finding AND an artifact (a real M2 finding, not a skip)", () => {

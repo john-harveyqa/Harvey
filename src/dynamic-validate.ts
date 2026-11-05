@@ -20,11 +20,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe, type SafeDirEntry } from "./fs-walk.js";
-import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
+import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
 import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
+import { childOutputExcerpt } from "./terminal-text.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence, type DriftPassEvidence } from "./scan/supabase-drift.js";
 import { buildTwoTenantSeed, type SeedSkip, type TwoTenantSeed } from "./pentest/two-tenant-seed.js";
@@ -411,6 +412,7 @@ export interface DynamicValidationResult {
   limitations: string[];
   notes: string[]; // operator-facing, non-limitation disclosures (e.g. the bonus client-suite outcome)
   artifactPath: string | null; // null whenever we produced no evidence — a no-go never writes a pass
+  notAssessedPath?: string; // GitLab #1583 — the M2.not-assessed.json carrying the measured reason, when no pass was written
   findings: Finding[];
   producerExecutionReceipts?: ProducerExecutionReceipt[];
 }
@@ -585,6 +587,19 @@ export function runDynamicValidation(opts: {
   return emitDynamicPass(probed!, targetDir, artifactsDir, now, writeArtifact);
 }
 
+// GitLab #1583 — the run wrote no M2 pass, so it says why in a record run-audit's M2 row reads,
+// instead of only on the console. Never a pass: M2 stays Not assessed (audit-pass-artifact.ts).
+export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: string; now: () => string; path: "Supabase" | "Prisma"; reason: string }): string {
+  return writeNotAssessedRecord(opts.artifactsDir, {
+    module: "M2",
+    target: opts.targetDir,
+    generatedAt: opts.now(),
+    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${childOutputExcerpt(opts.reason, 1500)}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    provenance: "MEASURED",
+    falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out ${opts.artifactsDir}\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
+  });
+}
+
 function emitDynamicPass(
   r: ProbeResult,
   targetDir: string,
@@ -592,6 +607,10 @@ function emitDynamicPass(
   now: () => string,
   writeArtifact: typeof writePassArtifact,
 ): DynamicValidationResult {
+  if (!r.producedEvidence) {
+    const notAssessedPath = recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: r.reason });
+    return { target: targetDir, standUp: r.standUp, coverage: r.coverage, reason: r.reason, limitations: r.limitations, notes: r.notes, artifactPath: null, notAssessedPath, findings: r.findings, producerExecutionReceipts: r.producerExecutionReceipts ?? [] };
+  }
   let artifactPath: string | null = null;
   if (r.producedEvidence) {
     const artifact = buildPassArtifact({
@@ -766,5 +785,6 @@ export function runMultiProjectDynamicValidation(opts: {
   const reason = projects.length > 1
     ? `dynamic validation across ${projects.length} Supabase project(s): ${projects.map((p, i) => `${p.label} (${results[i]!.coverage})`).join(", ")}`
     : results[0]!.reason;
-  return { target: targetDir, standUp, coverage, reason, limitations, notes, artifactPath, findings, producerExecutionReceipts };
+  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: projects.map((p, i) => `${p.label}: ${results[i]!.reason}`).join("; ") });
+  return { target: targetDir, standUp, coverage, reason, limitations, notes, artifactPath, ...(notAssessedPath ? { notAssessedPath } : {}), findings, producerExecutionReceipts };
 }

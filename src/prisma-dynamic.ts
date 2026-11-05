@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
-import type { Coverage, DynamicValidationResult, StandUpResult } from "./dynamic-validate.js";
+import { recordM2NotAssessed, type Coverage, type DynamicValidationResult, type StandUpResult } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { buildScopeLedger } from "./pentest/scope-ledger.js";
@@ -205,7 +205,20 @@ function prismaMigrateFinding(targetDir: string, output: string): Finding {
 // app-route probes → emit M2.pass.json. A step that can't complete returns a reasoned failure and
 // writes NO artifact (a target we couldn't probe must never read as a clean `ran`) — EXCEPT a
 // schema-apply failure, which IS an M2 finding and so DOES emit an artifact carrying it.
-export function runPrismaDynamicValidation(opts: {
+//
+// GitLab #1583 — "writes NO artifact" used to mean the reason reached only the console. MEASURED
+// 2026-10-27: a copy of prisma-xtenant-app whose members route did not compile applied its schema,
+// seeded both teams, failed `npm run build`, and run-audit then printed M2's generic not-run wording,
+// so the deliverable could not say BOLA went untested because the app did not build. Every outcome
+// that writes no pass now writes M2.not-assessed.json instead, and run-audit's M2 row carries it.
+// M2 `ran` derivation is UNCHANGED: the record is never a pass, so M2 stays Not assessed.
+export function runPrismaDynamicValidation(opts: Parameters<typeof prismaOutcome>[0]): DynamicValidationResult {
+  const result = prismaOutcome(opts);
+  if (result.artifactPath) return result;
+  return { ...result, notAssessedPath: recordM2NotAssessed({ artifactsDir: opts.artifactsDir, targetDir: opts.targetDir, now: opts.now, path: "Prisma", reason: result.reason }) };
+}
+
+function prismaOutcome(opts: {
   targetDir: string;
   layout: PrismaLayout;
   artifactsDir: string;
