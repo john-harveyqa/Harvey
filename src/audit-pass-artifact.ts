@@ -134,7 +134,7 @@ function timestampRejection(kind: string, path: string, module: AuditModule, gen
 // reason (e.g. "the app failed to build at route X, so cross-tenant BOLA did not run") reached only
 // the console, and run-audit printed its generic not-run wording. It lives beside the pass slot, is
 // read only when no fresh pass exists, and is held to the same target and freshness rules.
-export interface NotAssessedRecord {
+interface NotAssessedRecord {
   module: AuditModule;
   target: string;
   generatedAt: string;
