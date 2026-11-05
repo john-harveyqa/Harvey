@@ -270,6 +270,11 @@ for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure
   mutation(`${job} stops at its first failing gate (#1042)`, (c) => { c[job].script = [c[job].script[0].replace(/^gate [a-z0-9-]+ /gm, "")]; }, new RegExp(`${job}.script`));
   mutation(`${job} drops the verdict that claims its gates (#1042)`, (c) => { c[job].script = [c[job].script[0].replace(/^gates_verdict .*\n/m, "")]; }, new RegExp(`${job}.script`));
 }
+// GitLab #1434: the journey browser lane is a blocking gate of light:delivery. Each mutation removes one of
+// its two halves (the `gate` line, the claim in the verdict) and the reviewed contract must reject it.
+mutation("light:delivery drops the journey-browser gate line (#1434)", (c) => { c["light:delivery"].script = [c["light:delivery"].script[0].replace(/^gate journey-browser .*\n/m, "")]; }, /light:delivery.script/);
+mutation("light:delivery stops claiming journey-browser in its verdict (#1434)", (c) => { c["light:delivery"].script = [c["light:delivery"].script[0].replace(" journey-browser", "")]; }, /light:delivery.script/);
+mutation("light:delivery runs journey-browser unguarded so its failure ends the body (#1434)", (c) => { c["light:delivery"].script = [c["light:delivery"].script[0].replace("gate journey-browser ", "")]; }, /light:delivery.script/);
 
 test("actual shell proves a failing gate no longer skips its siblings (#1042)", () => {
   const temporary = mkdtempSync(join(tmpdir(), "harvey-gitlab-gates-test-"));

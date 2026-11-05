@@ -166,10 +166,10 @@ describe("journey task admission", () => {
     it("plans a placeholder and admits the real per-task path, so the argv Harvey records names no machine-specific directory", () => {
       const root = vitestTarget();
       const { admit, grant, bound, plan } = setup(root);
-      expect(plan.tasks[0]!.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json", "--outputFile.json=<task-report-path>"]);
+      expect(plan.tasks[0]!.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=default", "--reporter=json", "--outputFile.json=<task-report-path>"]);
       const task = admit(bound(grant())).tasks[0]!;
       expect(task.admission.decision).toBe("admitted");
-      expect(task.request!.args).toEqual(["run", "test:e2e", "--", "--reporter=json", `--outputFile.json=${join(root, "harvey-out", "task", "report.json")}`]);
+      expect(task.request!.args).toEqual(["run", "test:e2e", "--", "--reporter=default", "--reporter=json", `--outputFile.json=${join(root, "harvey-out", "task", "report.json")}`]);
       expect(task.request!.reportPath).toBe(join(root, "harvey-out", "task", "report.json"));
     });
 

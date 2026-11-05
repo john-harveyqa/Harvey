@@ -2,5 +2,5 @@ import { defineConfig } from 'playwright/test';
 
 // Harvey-owned fixture (GitLab #1434, 6a). Unlike every other fixture this one launches a real
 // Chromium (it never touches the network: the page is built with setContent), so its trace, screenshot
-// and video are real binary artifacts. It runs in the heavy suite only.
+// and video are real binary artifacts. It runs in `pnpm test:journey-browser` (the light:delivery journey-browser gate), not in the light suite.
 export default defineConfig({ testDir: './e2e', reporter: 'list', workers: 1, use: { trace: 'on', screenshot: 'on', video: 'on' } });

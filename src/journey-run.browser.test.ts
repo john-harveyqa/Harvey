@@ -7,7 +7,7 @@
 // not in the heavy:cli shard registry because that registry demands a hosted weight observation per
 // workload. A missing browser fails these cases loudly; it is never a skip, because a skipped
 // browser test would make the directions unobserved.
-import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -84,19 +84,22 @@ describe("journey run — Vitest Browser against a real Chromium (#1434 5a, 5b)"
     expect(result.artifact.tests.some((row) => row.reason?.reasonCode === "report-parser-unavailable")).toBe(false);
     expect(result.artifact.projects.map((row) => row.health)).toEqual(["failing"]);
     expect(result.artifact.conservation).toMatchObject({ ok: true, tests: { inventory: 4, rows: 4, bound: 4 } });
+    const taskDir = join(result.out, "tasks", readdirSync(join(result.out, "tasks"))[0]!);
+    expect(readFileSync(join(taskDir, "stdout.log"), "utf8"), "the retained stdout keeps Vitest's human-readable summary beside the JSON report").toMatch(/Test Files\s+1 failed/);
   });
 
   it("5b: a --shuffle-seed run records sequence-shuffle with its seed and the order the run actually used, and the order follows the seed", async () => {
     const first = await runFixture("vitest-browser", { shuffleSeed: 7 });
     expect(first.task.shuffle).toEqual({ requested: true, mechanism: "sequence-shuffle", seed: 7 });
     expect(first.task.argv.slice(-4)).toEqual(["--reporter=verbose", "--sequence.shuffle", "--sequence.seed", "7"]);
-    const order = first.task.execution!.order!;
-    expect(order.source).toBe("verbose-reporter-stdout");
-    expect([...order.tests].sort()).toEqual(first.inventory.tests.map((test) => `${test.location.path}::${test.titlePath.join(" > ")}`).sort());
+    const order = first.task.execution!.order;
+    expect(order, "the shuffled run must record the order it used").toBeDefined();
+    expect(order!.source).toBe("verbose-reporter-stdout");
+    expect([...order!.tests].sort()).toEqual(first.inventory.tests.map((test) => `${test.location.path}::${test.titlePath.join(" > ")}`).sort());
     const again = await runFixture("vitest-browser", { shuffleSeed: 7 });
-    expect(again.task.execution!.order!.tests, "the same seed reproduces the same order").toEqual(order.tests);
+    expect(again.task.execution!.order!.tests, "the same seed reproduces the same order").toEqual(order!.tests);
     const other = await runFixture("vitest-browser", { shuffleSeed: 11 });
-    expect(other.task.execution!.order!.tests, "a different seed changes the order").not.toEqual(order.tests);
+    expect(other.task.execution!.order!.tests, "a different seed changes the order").not.toEqual(order!.tests);
     const unshuffled = await runFixture("vitest-browser");
     expect(unshuffled.task.shuffle).toEqual({ requested: false, mechanism: "not-requested" });
     expect(unshuffled.task.execution!.order, "no shuffle was requested, so no order claim is made").toBeUndefined();

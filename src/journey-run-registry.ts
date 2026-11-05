@@ -92,7 +92,7 @@ const vitestBrowser: JourneyExecutionProfile = {
   measured: { tool: "vitest", version: "3.2.7", method: "vitest --help --sequence; browser-mode fixture runs with --reporter=json --outputFile and --sequence.shuffle/--sequence.seed", date: "2026-11-04" },
   report: (reportPath) => ({
     expectation: { kind: "vitest-json", parser: "implemented" },
-    args: ["--reporter=json", `--outputFile.json=${reportPath}`],
+    args: ["--reporter=default", "--reporter=json", `--outputFile.json=${reportPath}`],
     env: {},
   }),
   repetition: (count) => unsupportedRepetition(count, VITEST_REPEAT_FALSIFIER),
