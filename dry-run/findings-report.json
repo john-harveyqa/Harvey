@@ -41838,7 +41838,7 @@
         "CWE-269: Improper Privilege Management"
       ],
       "owasp": [
-        "A01:2021 - Broken Access Control"
+        "A04:2021 - Insecure Design"
       ]
     },
     {
@@ -41864,7 +41864,7 @@
         "CWE-269: Improper Privilege Management"
       ],
       "owasp": [
-        "A01:2021 - Broken Access Control"
+        "A04:2021 - Insecure Design"
       ]
     },
     {
@@ -42212,6 +42212,9 @@
       "precisionTier": "review",
       "cwe": [
         "CWE-269: Improper Privilege Management"
+      ],
+      "owasp": [
+        "A04:2021 - Insecure Design"
       ]
     },
     {
@@ -42233,6 +42236,9 @@
       "precisionTier": "review",
       "cwe": [
         "CWE-269: Improper Privilege Management"
+      ],
+      "owasp": [
+        "A04:2021 - Insecure Design"
       ]
     },
     {
@@ -70707,7 +70713,7 @@
         "CWE-807: Reliance on Untrusted Inputs in a Security Decision"
       ],
       "owasp": [
-        "A01:2021 - Broken Access Control"
+        "A04:2021 - Insecure Design"
       ]
     },
     {
@@ -89467,7 +89473,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "d877d4910c84072eac9d0ca0d73614247ffd89015410a66c5acfb3a51baea9f1",
+    "rawSha256": "c0feba98aff4ece63db82204db6265ebca23f66eb3d1c1301e0c71343dc5a3d7",
     "targetTree": "23c7ebde38470dd252b59c46f44f11764b239d88",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
