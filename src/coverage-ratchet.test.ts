@@ -162,10 +162,25 @@ describe("compareToBaseline: the measured ratchet", () => {
     expect(failing(compareToBaseline(receiptOf(map), base, tracked))).toContain("regression: threshold regression light src/a.ts branches: covered 1 -> 0 of 2");
   });
 
-  it("stale baseline: an improvement on an unchanged source must be recorded", () => {
+  // Operator ruling on MR !151 decision 4, "Report and auto tighten": an improvement is reported, never failed.
+  const improvedMessages = (findings: ReturnType<typeof compareToBaseline>) => findings.filter((f) => f.kind === "improved").map((f) => `${f.failing}: ${f.message}`);
+
+  it("improvement on an unchanged source is reported and does not fail the check", () => {
     const map = goodMap();
     map[`${ROOT}/src/b.ts`]!.f[0] = 1;
-    expect(failing(compareToBaseline(receiptOf(map), base, tracked))).toEqual(["stale: src/b.ts functions improved 0 -> 1 of 1; tighten the baseline row"]);
+    const findings = compareToBaseline(receiptOf(map), base, tracked);
+    expect(failing(findings)).toEqual([]);
+    expect(improvedMessages(findings)).toContain("false: src/b.ts functions improved 0 -> 1 of 1; update tightens the baseline row");
+  });
+
+  it("update tightens an improved row with no reason and records it under tightened, not acceptedRegressions", () => {
+    const map = goodMap();
+    map[`${ROOT}/src/b.ts`]!.f[0] = 1;
+    const plan = planUpdate(receiptOf(map), base, tracked, undefined, "test");
+    if (!("baseline" in plan)) throw new Error(plan.refused.join("\n"));
+    expect(plan.baseline.consumers.light?.files["src/b.ts"]?.functions).toEqual({ covered: 1, total: 1 });
+    expect(plan.baseline.lastUpdate?.acceptedRegressions).toEqual([]);
+    expect(plan.baseline.lastUpdate?.tightened).toContain("src/b.ts functions improved 0 -> 1 of 1; update tightens the baseline row");
   });
 
   it("denominator deletion: a still-tracked file that left the measured set fails, and a deleted one is a stale row", () => {
@@ -210,7 +225,9 @@ describe("compareToBaseline: the measured ratchet", () => {
     expect(failing(compareToBaseline(worse, strict, tracked))).toContain("regression: control-plane regression light src/a.ts statements: uncovered 1 -> 2 (covered 2/3 -> 2/4)");
     const better = structuredClone(worse);
     better.files["src/a.ts"]!.statements = { covered: 3, total: 3 };
-    expect(failing(compareToBaseline(better, strict, tracked))).toContain("stale: control-plane src/a.ts statements improved: uncovered 1 -> 0; tighten the baseline row");
+    const improvedStrict = compareToBaseline(better, strict, tracked);
+    expect(failing(improvedStrict)).toEqual([]);
+    expect(improvedStrict.map((f) => `${f.kind}: ${f.message}`)).toContain("improved: control-plane src/a.ts statements improved: uncovered 1 -> 0; update tightens the baseline row");
     expect(failing(compareToBaseline(worse, base, tracked))).not.toContain("regression: control-plane regression light src/a.ts statements: uncovered 1 -> 2 (covered 2/3 -> 2/4)");
   });
 
@@ -311,7 +328,8 @@ describe("planUpdate: a baseline update never blesses a loss silently", () => {
   const decrease = "decrease light src/a.ts statements (edited source): covered 1011/1150 -> 1001/1150, uncovered 139 -> 149";
 
   it("lists an edited file's decrease that check only reports, and refuses it without a reason", () => {
-    expect(failing(compareToBaseline(after, base, tracked))).toEqual(["stale: src/b.ts statements improved 100 -> 110 of 200; tighten the baseline row"]);
+    expect(failing(compareToBaseline(after, base, tracked))).toEqual([]);
+    expect(compareToBaseline(after, base, tracked).filter((f) => f.kind === "improved").map((f) => f.message)).toContain("src/b.ts statements improved 100 -> 110 of 200; update tightens the baseline row");
     const plan = planUpdate(after, base, tracked, undefined, "test");
     expect("refused" in plan && plan.refused).toEqual([decrease]);
   });
@@ -319,7 +337,7 @@ describe("planUpdate: a baseline update never blesses a loss silently", () => {
   it("records each accepted decrease and the reason when one is given", () => {
     const plan = planUpdate(after, base, tracked, "split the parser", "test");
     if (!("baseline" in plan)) throw new Error(plan.refused.join("\n"));
-    expect(plan.baseline.lastUpdate).toEqual({ head: "h1", acceptedRegressions: [decrease], reason: "split the parser" });
+    expect(plan.baseline.lastUpdate).toEqual({ head: "h1", acceptedRegressions: [decrease], reason: "split the parser", tightened: ["src/b.ts statements improved 100 -> 110 of 200; update tightens the baseline row"] });
     expect(plan.baseline.consumers.light?.files["src/a.ts"]?.statements).toEqual({ covered: 1001, total: 1150 });
   });
 

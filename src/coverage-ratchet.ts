@@ -328,14 +328,14 @@ export interface CoverageBaseline {
   controlPlane: Record<string, string>;
   consumers: Record<string, BaselineConsumer>;
   /** What the last update accepted, so a blessed regression is visible in the diff that blessed it. */
-  lastUpdate?: { head: string; acceptedRegressions: string[]; reason: string };
+  lastUpdate?: { head: string; acceptedRegressions: string[]; reason: string; tightened?: string[] };
 }
 
-export type FindingKind = "regression" | "stale" | "identity" | "edited";
+export type FindingKind = "regression" | "stale" | "identity" | "edited" | "improved";
 
 export interface Finding {
   kind: FindingKind;
-  /** `regression`, `stale` and `identity` fail the gate; `edited` is reported only. */
+  /** `regression`, `stale` and `identity` fail the gate; `edited` and `improved` are reported only. */
   failing: boolean;
   consumer: string;
   file?: string;
@@ -361,7 +361,8 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
   const consumer = receipt.consumer;
   const base = baseline.consumers[consumer];
   const findings: Finding[] = [];
-  const fail = (kind: Exclude<FindingKind, "edited">, message: string, file?: string, metric?: Metric) => findings.push({ kind, failing: true, consumer, file, metric, message });
+  const improved = (message: string, file?: string, metric?: Metric) => findings.push({ kind: "improved", failing: false, consumer, file, metric, message });
+  const fail = (kind: Exclude<FindingKind, "edited" | "improved">, message: string, file?: string, metric?: Metric) => findings.push({ kind, failing: true, consumer, file, metric, message });
   if (!base) {
     fail("identity", `no baseline row for consumer ${consumer}; run the update command to record its first measurement`);
     return findings;
@@ -403,10 +404,10 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
       if (unchanged) {
         if (n.total !== o.total) fail("regression", `denominator changed for unchanged source ${path} ${metric}: total ${o.total} -> ${n.total}`, path, metric);
         else if (n.covered < o.covered) fail("regression", `threshold regression ${consumer} ${path} ${metric}: covered ${o.covered} -> ${n.covered} of ${n.total}`, path, metric);
-        else if (n.covered > o.covered) fail("stale", `${path} ${metric} improved ${o.covered} -> ${n.covered} of ${n.total}; tighten the baseline row`, path, metric);
+        else if (n.covered > o.covered) improved(`${path} ${metric} improved ${o.covered} -> ${n.covered} of ${n.total}; update tightens the baseline row`, path, metric);
       } else if (strict) {
         if (uncovered(n) > uncovered(o)) fail("regression", `control-plane regression ${consumer} ${path} ${metric}: uncovered ${uncovered(o)} -> ${uncovered(n)} (covered ${o.covered}/${o.total} -> ${n.covered}/${n.total})`, path, metric);
-        else if (uncovered(n) < uncovered(o)) fail("stale", `control-plane ${path} ${metric} improved: uncovered ${uncovered(o)} -> ${uncovered(n)}; tighten the baseline row`, path, metric);
+        else if (uncovered(n) < uncovered(o)) improved(`control-plane ${path} ${metric} improved: uncovered ${uncovered(o)} -> ${uncovered(n)}; update tightens the baseline row`, path, metric);
       }
     }
     if (!unchanged) findings.push({ kind: "edited", failing: false, consumer, file: path, message: `${path} was edited since the baseline (${display(old.statements)} -> ${display(now.statements)} statements)` });
@@ -415,6 +416,8 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
   for (const metric of METRICS) {
     if (ratioBelow(receipt.totals[metric], base.totals[metric])) {
       fail("regression", `aggregate ${consumer} ${metric} fell from ${display(base.totals[metric])} to ${display(receipt.totals[metric])}`, undefined, metric);
+    } else if (ratioBelow(base.totals[metric], receipt.totals[metric])) {
+      improved(`aggregate ${consumer} ${metric} improved from ${display(base.totals[metric])} to ${display(receipt.totals[metric])}; update tightens the baseline row`, undefined, metric);
     }
   }
   return findings;
@@ -486,7 +489,9 @@ type UpdatePlan = { findings: Finding[]; refused: string[] } | { findings: Findi
 /**
  * Decide a baseline update. Every blocking finding and every loss is listed, and a non-empty list is
  * refused unless a reason is given; with one, each item is recorded in `lastUpdate.acceptedRegressions`
- * so the blessing is visible in the diff that made it. A loss already named by a failing regression
+ * so the blessing is visible in the diff that made it. An improvement needs no reason: it is written
+ * into the row and listed in `lastUpdate.tightened`, so the history of what tightened is kept apart from
+ * what was accepted. A loss already named by a failing regression
  * finding for the same file and metric is listed once.
  */
 export function planUpdate(receipt: CoverageReceiptV1, baseline: CoverageBaseline, isTracked: (path: string) => boolean, accept: string | undefined, generator: string): UpdatePlan {
@@ -498,6 +503,7 @@ export function planUpdate(receipt: CoverageReceiptV1, baseline: CoverageBaselin
   const named = (l: Loss) => findings.some((f) => f.failing && f.kind === "regression" && f.file === l.file && f.metric === l.metric);
   const items = [...blocking.map((f) => f.message), ...(old ? losses(receipt, old, isTracked).filter((l) => !named(l)).map((l) => l.message) : [])];
   if (items.length > 0 && !accept) return { findings, refused: items };
+  const tightened = findings.filter((f) => f.kind === "improved").map((f) => f.message);
   return {
     findings,
     accepted: items,
@@ -505,7 +511,7 @@ export function planUpdate(receipt: CoverageReceiptV1, baseline: CoverageBaselin
       ...baseline,
       generator,
       consumers: { ...baseline.consumers, [consumer]: baselineRow(receipt) },
-      lastUpdate: { head: receipt.head, acceptedRegressions: items, reason: accept ?? (old ? "no regressions" : `first ${consumer} measurement`) },
+      lastUpdate: { head: receipt.head, acceptedRegressions: items, reason: accept ?? (old ? "no regressions" : `first ${consumer} measurement`), ...(tightened.length > 0 ? { tightened } : {}) },
     },
   };
 }

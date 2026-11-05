@@ -102,6 +102,8 @@ const exactScripts = new Map([
     "gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light",
     'gate coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression',
     'gate coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion',
+    "cp coverage.baseline.json coverage/light/baseline.next.json",
+    "tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json",
     "gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion",
   ]],
   ["manual:site-smoke", ["pnpm site-smoke"]],

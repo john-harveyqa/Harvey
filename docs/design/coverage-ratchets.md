@@ -88,11 +88,11 @@ each raw input.
 | identity | yes | platform, Vitest, provider or coverage options differ from the baseline's: platform-specific branches and tool changes move denominators, so the run is re-baselined, not compared |
 | threshold regression | yes | a file whose blob is unchanged lost a covered statement, branch, function or line |
 | denominator change | yes | a file whose blob is unchanged reports a different total for any metric |
-| stale (improvement) | yes | a file whose blob is unchanged gained coverage the baseline does not record |
+| improved | no | a file whose blob is unchanged gained coverage the baseline does not record, or the aggregate rose: reported as `IMPROVED`, and `update` tightens the row with no reason, listing it under `lastUpdate.tightened` (not `acceptedRegressions`). Operator ruling on MR !151 decision 4: "Report and auto tighten" |
 | new uncovered file | yes | a measured file absent from the baseline has statements and none executed |
 | test-file set loss | yes | a test file the baseline's `testFiles` list ran is missing from the receipt, so a swapped file fails though the count held; an added file does not fail. A row written before the list existed is compared by count (`testFileCount`) until its next update records the list |
 | denominator shrink, stale row | yes | a baseline row whose file left the measured set while still tracked (reclassified), or whose file is gone |
-| control-plane regression or stale | yes | for a `controlPlane` file, uncovered count up (regression) or down (stale), even when the file was edited |
+| control-plane regression | yes | for a `controlPlane` file, uncovered count up, even when the file was edited; uncovered count down is `improved` (reported, auto-tightened) |
 | aggregate regression | yes | consumer-wide covered/total fell below the baseline's, per metric, compared by cross-multiplication |
 | edited | no | a file whose blob changed: reported, and held by the aggregate floor and, if listed, the control-plane rule |
 
@@ -110,6 +110,11 @@ each new file with statements and none executed (named on the identity-change pa
 returns before it reaches any row), and each baseline test file the receipt did not run. It refuses a non-empty list unless `--accept-regressions "<reason>"` is
 given, and then records each listed item and the reason in the baseline's `lastUpdate`, so the
 blessing is visible in the diff that made it. A first measurement for a consumer needs no reason.
+
+Improvements are not losses: `update` tightens every improved row (per-file and aggregate) with no
+reason and lists each under `lastUpdate.tightened`, apart from `acceptedRegressions`. The weekly
+`schedule:coverage-light` job runs `update` into `coverage/light/baseline.next.json` after its checks,
+so a tightened baseline is one file copy away; the job removes that file when `update` refuses.
 
 ## The control-plane set
 

@@ -159,9 +159,11 @@ function isTracked(): (path: string) => boolean {
 
 function printFindings(findings: Finding[]): void {
   const failing = findings.filter((f) => f.failing);
-  const edited = findings.filter((f) => !f.failing);
+  const improved = findings.filter((f) => f.kind === "improved");
+  const edited = findings.filter((f) => !f.failing && f.kind !== "improved");
   for (const f of failing) console.error(`coverage ratchet: ${f.kind.toUpperCase()}: ${f.message}`);
-  console.log(`coverage ratchet: ${failing.length} failing finding(s); ${edited.length} file(s) edited or added since the baseline (reported, held by the aggregate floor)`);
+  for (const f of improved) console.log(`coverage ratchet: IMPROVED: ${f.message}`);
+  console.log(`coverage ratchet: ${failing.length} failing finding(s); ${improved.length} improvement(s) reported (non-failing); ${edited.length} file(s) edited or added since the baseline (reported, held by the aggregate floor)`);
 }
 
 function runCheck(consumer: string, baselinePath: string, receiptPath: string | undefined, seed: SeedKind | undefined): number {
@@ -217,7 +219,7 @@ function runUpdate(consumer: string, baselinePath: string, receiptPath: string |
   console.log(`  test files: ${old ? old.testFileCount : "(none)"} -> ${receipt.tests.files.length}`);
   const added = [...after].filter((p) => !before.has(p));
   const removed = [...before].filter((p) => !after.has(p));
-  console.log(`  files: +${added.length} -${removed.length}; tightened ${plan.findings.filter((f) => f.kind === "stale").length} row metric(s); accepted ${plan.accepted.length} regression(s) or decrease(s)`);
+  console.log(`  files: +${added.length} -${removed.length}; tightened ${plan.findings.filter((f) => f.kind === "improved").length} row metric(s); accepted ${plan.accepted.length} regression(s) or decrease(s)`);
   for (const p of added) console.log(`  added: ${p}`);
   for (const p of removed) console.log(`  removed: ${p}`);
   for (const item of plan.accepted) console.log(`  accepted: ${item}`);
