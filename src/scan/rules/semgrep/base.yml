@@ -179,7 +179,10 @@ x-request-source: &request_source
     # `formData`. KNOWN OVER-MATCH, MEASURED the same day: the statement pattern also matches the
     # exact literal deep inside another statement (`const label = "use server";` opens the region
     # after it). Population on the 15 reachable pinned corpus clones: 67 exact `"use server"`
-    # literals, every one on a directive line, so the over-match costs 0 rows today.
+    # literals, every one on a directive line, so the over-match costs 0 rows today. Corpus effect,
+    # MEASURED the same day (3 repeats per arm, set-identical): 0 rows moved. The arm engages, on 13
+    # new source sites in the corpus's two Server Action files that read a FormData parameter
+    # (saas-lite, subscription-payments), and none of them reaches a sink.
     - patterns:
         - pattern-either:
             - pattern: $SAFD.get(...)
@@ -777,7 +780,9 @@ rules:
       # `${v}?from=...` 5 times. The head must be the literal's first characters, so `/${next}`
       # (P-REDIRECT-TPL-TAINTED-HEAD), `"/" + next` (P-REDIRECT-CONCAT-TAINTED-HEAD), `//${next}` and
       # a literal `/\t/` head stay reported. Each metavariable here is this sanitizer's own, so
-      # nothing unifies with the projection guards above.
+      # nothing unifies with the projection guards above. Corpus (15 reachable pinned targets, 3
+      # repeats per arm, set-identical): 10 rows leave, every one a fixed-head template read against
+      # source (documenso 6, inbox-zero 1, subscription-payments 2, tanstack-com 1); none on carbon.
       #
       # (2) A PATH BUILDER CALLED BY NAME (carbon's `path.to.stockTransfer(id)`) IS NOT. Its body
       # lives in another file and semgrep OSS taint is intra-file, so a name-bound clearing would also

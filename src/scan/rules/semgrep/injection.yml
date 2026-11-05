@@ -136,7 +136,10 @@ x-request-source: &request_source
     # `formData`. KNOWN OVER-MATCH, MEASURED the same day: the statement pattern also matches the
     # exact literal deep inside another statement (`const label = "use server";` opens the region
     # after it). Population on the 15 reachable pinned corpus clones: 67 exact `"use server"`
-    # literals, every one on a directive line, so the over-match costs 0 rows today.
+    # literals, every one on a directive line, so the over-match costs 0 rows today. Corpus effect,
+    # MEASURED the same day (3 repeats per arm, set-identical): 0 rows moved. The arm engages, on 13
+    # new source sites in the corpus's two Server Action files that read a FormData parameter
+    # (saas-lite, subscription-payments), and none of them reaches a sink.
     - patterns:
         - pattern-either:
             - pattern: $SAFD.get(...)
