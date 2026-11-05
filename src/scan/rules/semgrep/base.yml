@@ -765,15 +765,24 @@ rules:
       # unreserved path character (`/x/stock-transfer/${id}`, `"/x/shipment/" + id`). Under the
       # WHATWG URL parser a browser applies to Location, `/` followed by anything other than `/`, `\`
       # or a stripped tab/newline is a path-absolute reference, so the host is the page's whatever
-      # follows; a tainted suffix can only move within the origin. The head must be the literal's
-      # first characters, so `/${next}` (tainted first segment, P-REDIRECT-TPL-TAINTED-HEAD),
-      # `//${next}` and a literal `/\t/` head stay reported. Each metavariable here is this
-      # sanitizer's own, so nothing unifies with the projection guards above.
+      # follows; a tainted suffix can only move within the origin. MEASURED 2026-11-05 through Fetch
+      # Headers and Node's WHATWG URL with 15 adversarial suffixes (`//evil`, `/\evil`, `\t/evil`,
+      # `../../`, `@evil`, `%2F%2F`, `https://evil`, ...): `/x/stock-transfer/${v}`, `"/x/shipment/" + v`
+      # and `/x${v}` left the origin 0 times of 15 each; `/${v}` left it 5 times and an argument-first
+      # `${v}?from=...` 5 times. The head must be the literal's first characters, so `/${next}`
+      # (P-REDIRECT-TPL-TAINTED-HEAD), `"/" + next` (P-REDIRECT-CONCAT-TAINTED-HEAD), `//${next}` and
+      # a literal `/\t/` head stay reported. Each metavariable here is this sanitizer's own, so
+      # nothing unifies with the projection guards above.
       #
       # (2) A PATH BUILDER CALLED BY NAME (carbon's `path.to.stockTransfer(id)`) IS NOT. Its body
       # lives in another file and semgrep OSS taint is intra-file, so a name-bound clearing would also
-      # clear a builder whose first segment IS the argument (P-REDIRECT-PATH-BUILDER-TAINTED-HEAD).
-      # Those rows stay reported and the message says why.
+      # clear a builder whose first segment IS the argument (P-REDIRECT-PATH-BUILDER-TAINTED-HEAD,
+      # the argument-first shape measured above). Carbon's own builders are same-origin by
+      # construction (apps/erp/app/utils/path.ts: 701 of its 758 entries open with
+      # `generatePath(` over a module constant such as `const x = "/x"` or a literal `/`; the
+      # other 57 were not classified), which is what makes their rows false positives. A sound
+      # clearing needs the builder module read, which is not intra-file work. Those rows stay
+      # reported and the message says why.
       #
       # (3) `safeRedirect(...)` IS NOT A SANITIZER, from any import, including `remix-utils`. MEASURED
       # 2026-11-05 against remix-utils 10.0.1's own body (`build/server/safe-redirect.js`, which

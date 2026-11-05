@@ -321,6 +321,14 @@ x-dom-source: &dom_source
   pattern-either:
     - pattern: location.hash
     - pattern: location.search
+    # Found while working GitLab #1595: semgrep's `location.hash` does NOT match
+    # `window.location.hash` or `document.location.hash`. MEASURED 2026-11-05 (semgrep 1.173.0):
+    # of five innerHTML/document.write probes, only the bare `location.hash` one fired. The
+    # qualified spellings are listed explicitly (P-DOM-WINDOW-LOCATION-HASH).
+    - pattern: window.location.hash
+    - pattern: window.location.search
+    - pattern: document.location.hash
+    - pattern: document.location.search
     - pattern: router.query.$K
     - pattern: $RT.query.$K
     - pattern: $SP.get(...)

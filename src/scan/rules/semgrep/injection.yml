@@ -456,6 +456,13 @@ x-client-url-source: &client_url_source
   pattern-either:
     - pattern: location.hash
     - pattern: location.search
+    # `location.hash` does not match `window.location.hash` / `document.location.hash` (MEASURED
+    # 2026-11-05, found while working GitLab #1595; see xss.yml x-dom-source), so the qualified
+    # spellings are listed (P-CLIENT-URL-WINDOW-LOCATION-SEARCH).
+    - pattern: window.location.hash
+    - pattern: window.location.search
+    - pattern: document.location.hash
+    - pattern: document.location.search
     # The pages-router `router.query.x`, with the receiver bound: a bare `$RT.query.$K` reads
     # Drizzle's relational builder (`db.query.invoices`) as a URL parameter, measured above.
     - patterns:
