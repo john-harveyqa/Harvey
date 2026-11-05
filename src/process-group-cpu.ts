@@ -13,6 +13,23 @@ const PID_MAX_LIMIT = 4_194_304;
  * counter, so there a child that starts and exits between two samples goes unmeasured; Linux adds
  * the reaping accounting.
  */
+// #1734: on macOS the meter is a lower bound. A member is counted only up to its last sample, so a
+// budget under-counts a group whose work runs in short-lived children (the wall ceiling in
+// guard-mutation-process.ts still ends it), and a stall is misread only when a whole stall window's
+// progress happened in members that started and exited between reads while the leader used no CPU.
+// The kernel does keep the figure: proc_pid_rusage(RUSAGE_INFO_V2).ri_child_user_time read 1.03 s, via
+// python3 ctypes, for a parent that had reaped a 1 s CPU child (MEASURED 2026-11-05); Node has no
+// binding for it, and choosing a transport (native addon, helper process) was not attempted this
+// round: GitLab #1744. The control in process-group-cpu.test.ts ("credits CPU of a child that started
+// and exited between two reads") pins this on macOS and the #1537 accounting on Linux. The falsifier
+// runs this meter across a leader that reaps a 600 ms child between two reads and exits 0 once the
+// meter credits it.
+//
+// REASON: on macOS the meter credits none of a group member's CPU after its last sample, because `ps` (including under -S, "sum exited children") reports only a live member's own CPU
+// KIND: empirical
+// PROVENANCE: MEASURED 2026-11-05
+// FALSIFIER: test -f src/process-group-cpu.ts && test -d node_modules/tsx || exit 127; [ "$(uname)" = Darwin ] || exit 127; node --import tsx --input-type=module -e 'try { const {GroupCpuMeter}=await import("./src/process-group-cpu.ts"); const {spawn}=await import("node:child_process"); const leader=`console.log("ready");process.stdin.once("data",()=>{require("node:child_process").spawnSync(process.execPath,["-e","const t=process.cpuUsage();while(process.cpuUsage(t).user<6e5);"]);console.log("done")})`; const p=spawn(process.execPath,["-e",leader],{detached:true,stdio:["pipe","pipe","ignore"]}); const end=(code)=>{try{process.kill(-p.pid,"SIGKILL")}catch{} process.exit(code)}; setTimeout(()=>end(127),60e3).unref(); let out=""; p.stdout.on("data",(d)=>{out+=d}); const until=async(s)=>{while(!out.includes(s)) await new Promise((r)=>setTimeout(r,20))}; await until("ready"); const meter=new GroupCpuMeter(p.pid); await meter.advance(); p.stdin.write("go\n"); await until("done"); end((await meter.advance())>=400?0:1) } catch { process.exit(127) }'
+// TOUCHES: src/process-group-cpu.ts, src/guard-mutation-process.ts
 type MemberCpu = number | { cpuMs: number; ppid: number; reapedMs: number };
 
 /** Each live member of process group `pgid` mapped to its cumulative CPU in ms. */
@@ -44,12 +61,19 @@ async function processGroupCpuMs(pgid: number): Promise<Map<number, MemberCpu>> 
   const stdout = await new Promise<string>((done, fail) => {
     execFile("ps", ["-Ao", "pid=,pgid=,time="], { encoding: "utf8", timeout: 5_000 }, (error, output) => { if (error) fail(error); else done(output); });
   });
+  // #1734: output this parser does not recognise is a failed sample, never an empty group. Read as
+  // an empty group it would show no CPU progress, and a stall bound would kill a child it never saw.
+  let rows = 0;
   for (const line of stdout.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+([\d:.]+)\s*$/.exec(line);
-    if (match === null || Number(match[2]) !== pgid) continue;
+    if (line.trim() === "") continue;
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+(?::\d+)*(?:\.\d+)?)\s*$/.exec(line);
+    if (match === null) throw new Error(`ps printed a line that is not pid, pgid and time: ${JSON.stringify(line.slice(0, 80))}`);
+    rows++;
+    if (Number(match[2]) !== pgid) continue;
     // [[hh:]mm:]ss.cc
     members.set(Number(match[1]), Math.round(match[3]!.split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000));
   }
+  if (rows === 0) throw new Error("ps listed no processes");
   return members;
 }
 
@@ -70,12 +94,15 @@ export class GroupCpuMeter {
   private readonly unclaimed = new Map<number, number>();
   private readonly gone = new Set<number>();
   total = 0;
+  /** How many members the latest successful sample found; 0 means the sample did not see the group. */
+  members = 0;
 
   constructor(private readonly pgid: number, private readonly sample: (pgid: number) => Promise<Map<number, MemberCpu>> = processGroupCpuMs) {}
 
   /** Returns how much CPU the group used since the previous call. */
   async advance(): Promise<number> {
     const members = await this.sample(this.pgid);
+    this.members = members.size;
     let gained = 0;
     for (const pid of this.parent.keys()) {
       if (members.has(pid) || this.gone.has(pid)) continue;

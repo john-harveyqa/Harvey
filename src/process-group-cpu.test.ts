@@ -108,6 +108,34 @@ describe("process-group CPU meter (#1497)", () => {
     });
   });
 
+  // #1734: the platform control for a member that starts and exits between two reads. Linux credits it
+  // through the leader's reaped-children CPU (#1537). macOS `ps` has no such figure, so there the meter
+  // reads only the leader's own CPU: the REASON beside MemberCpu in process-group-cpu.ts. When the
+  // macOS half fails, that REASON is stale; retire it with GitLab #1744.
+  it("credits CPU of a child that started and exited between two reads on Linux, and not on macOS", async () => {
+    const child = "const t=process.cpuUsage();while(process.cpuUsage(t).user+process.cpuUsage(t).system<600000){}const u=process.cpuUsage();process.stdout.write(String((u.user+u.system)/1000))";
+    const leader = `process.stdout.write('ready\\n');process.stdin.once('data',()=>{const ms=require('child_process').execFileSync(process.execPath,['-e',${JSON.stringify(child)}],{encoding:'utf8'});process.stdout.write('child '+ms+'\\n')})`;
+    const proc = spawn(process.execPath, ["-e", leader], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
+    try {
+      let output = "";
+      proc.stdout!.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+      while (!output.includes("ready\n")) await new Promise((done) => setTimeout(done, 20));
+      const meter = new GroupCpuMeter(proc.pid!);
+      await meter.advance();
+      proc.stdin!.write("go\n");
+      // No read while the child runs: it starts and exits between these two.
+      while (!output.includes("child ")) await new Promise((done) => setTimeout(done, 20));
+      const gained = await meter.advance();
+      const childMs = Number(/child ([\d.]+)/.exec(output)![1]);
+      console.log(`#1734 ${process.platform}: child used ${childMs.toFixed(0)}ms, meter credited ${gained}ms between the two reads`);
+      expect(childMs).toBeGreaterThanOrEqual(600);
+      if (process.platform === "linux") expect(gained).toBeGreaterThanOrEqual(childMs * 0.9);
+      else expect(gained).toBeLessThan(childMs * 0.5);
+    } finally {
+      await signalOwnedGroup(proc.pid!, "SIGKILL").catch(() => undefined);
+    }
+  });
+
   it("reads real CPU from a busy owned group and none from an idle one", async () => {
     const busy = spawn(process.execPath, ["-e", "process.stdout.write('ready\\n'); for(;;){}"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
     const idle = spawn(process.execPath, ["-e", "process.stdout.write('ready\\n'); setInterval(()=>{},1000)"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
