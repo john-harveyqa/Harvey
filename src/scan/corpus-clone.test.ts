@@ -164,6 +164,40 @@ describe("cache slot replacement is atomic (#1739)", () => {
     expect(readNamesSafe(cache)).toEqual([slotName(repo)]);
   });
 
+  it("restores the aside copy a crashed swap left when no slot exists", () => {
+    const { repo, source, pin, cache, slot } = seedDirtySlot();
+    const swap = `${slot}.swap-crashed`;
+    mkdirSync(swap);
+    renameSync(slot, join(swap, "old"));
+    rmSync(source, { recursive: true, force: true });
+    expect(() => ensureCorpusCloneCache(repo, pin, cache)).toThrow();
+    expect(readFileSync(join(slot, "only-local-copy.txt"), "utf8")).toBe("irreplaceable\n");
+    expect(readNamesSafe(cache)).toEqual([slotName(repo)]);
+  });
+
+  it("keeps the only copy and names it when the swap and the restore both fail", () => {
+    const { repo, pin, cache, slot } = seedDirtySlot();
+    const rename = vi.mocked(renameSync);
+    const real = rename.getMockImplementation()!;
+    rename.mockImplementation((from, to) => {
+      if (to === slot) throw new Error("injected rename failure");
+      real(from, to);
+    });
+    let message = "";
+    try {
+      ensureCorpusCloneCache(repo, pin, cache);
+    } catch (error) {
+      message = (error as Error).message;
+    } finally {
+      rename.mockImplementation(real);
+    }
+    const swapName = readNamesSafe(cache).find((n) => n.includes(".swap-"));
+    expect(swapName).toBeDefined();
+    const old = join(cache, swapName!, "old");
+    expect(readFileSync(join(old, "only-local-copy.txt"), "utf8")).toBe("irreplaceable\n");
+    expect(message).toContain(old);
+  });
+
   it("populates a missing slot in a cache directory that does not exist yet", () => {
     const { repo, pin } = offlineOrigin();
     const cache = join(tmp("slot-fresh-"), "not-yet");

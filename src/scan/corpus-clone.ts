@@ -8,7 +8,8 @@
 
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { readNamesSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
 
 // Copying and scanning read the fetched object store immediately. Suppress automatic
@@ -65,6 +66,7 @@ export function cloneAtPinCached(repo: string, commit: string, into: string, cac
 export function ensureCorpusCloneCache(repo: string, commit: string, cacheDir: string): string {
   assertCorpusRepoSlug(repo);
   const cached = join(cacheDir, repo.replace(/\//g, "__"));
+  restoreOrphanedSlot(cached);
   if (!isFreshClone(cached, commit)) {
     console.error(`  corpus-clone-cache: ${repo}@${commit.slice(0, 8)} not cached (or stale) — cloning fresh`);
     // The slot may be the only local copy of a pin whose upstream is gone (private, suspended
@@ -83,14 +85,36 @@ export function ensureCorpusCloneCache(repo: string, commit: string, cacheDir: s
       try {
         renameSync(fresh, cached);
       } catch (error) {
-        if (hadSlot) renameSync(old, cached);
+        if (hadSlot) {
+          try {
+            renameSync(old, cached);
+          } catch (restoreError) {
+            throw new Error(`corpus-clone-cache: swap and restore both failed; the only copy of ${repo} is at ${old}`, { cause: restoreError });
+          }
+        }
         throw error;
       }
     } finally {
-      rmSync(swap, { recursive: true, force: true });
+      // Never delete the aside copy while no slot exists: it may be the only local copy.
+      if (existsSync(cached) || !existsSync(join(swap, "old"))) rmSync(swap, { recursive: true, force: true });
     }
   }
   return cached;
+}
+
+// A crash between moving the slot aside and moving its replacement in leaves no slot and the only
+// copy in a sibling `<slot>.swap-*/old`. Put it back before anything decides whether to clone.
+function restoreOrphanedSlot(cached: string): void {
+  if (existsSync(cached) || !existsSync(dirname(cached))) return;
+  const prefix = `${basename(cached)}.swap-`;
+  for (const name of readNamesSafe(dirname(cached))) {
+    const swap = join(dirname(cached), name);
+    if (!name.startsWith(prefix) || !existsSync(join(swap, "old"))) continue;
+    renameSync(join(swap, "old"), cached);
+    rmSync(swap, { recursive: true, force: true });
+    console.error(`  corpus-clone-cache: restored ${cached} from interrupted swap ${swap}`);
+    return;
+  }
 }
 
 // Exported so the validity check itself is directly testable without a network clone (see
