@@ -2,13 +2,13 @@ import { readFileSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { censusProblems, classifyCandidates, coverageConfigDigest, coverageOptions, measuredPaths, trackedFiles } from "./coverage-census.js";
+import { censusProblems, classifyCandidates, coverageConfigDigest, coverageOptions, measuredPaths, trackedFiles, typeOnlyDetector } from "./coverage-census.js";
 
 // GitLab #1121: the census is the denominator the coverage map is reconciled against, so it must
 // be total over the real tree and must refuse a tree it does not account for.
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const tree = trackedFiles(ROOT);
-const census = classifyCandidates(tree);
+const census = classifyCandidates(tree, undefined, typeOnlyDetector(ROOT));
 const file = (path: string, executable = false) => ({ path, executable, blob: "b" });
 
 describe("coverage census over the real tree", () => {
@@ -26,17 +26,26 @@ describe("coverage census over the real tree", () => {
     }
   });
 
-  it("derives provider globs that select exactly the measured set", () => {
+  it("derives provider globs that select exactly the measured set, plus the type-only modules the provider omits itself", () => {
     const { include, exclude } = coverageOptions("");
     const selected = (path: string) => include.some((g) => matchesGlob(path, g)) && !exclude.some((g) => matchesGlob(path, g));
     const measured = new Set(measuredPaths(census, "light"));
-    const wrong = census.rows.filter((row) => selected(row.path) !== measured.has(row.path)).map((row) => row.path);
+    const typeOnly = new Set(census.rows.filter((row) => row.rule === "type-only").map((row) => row.path));
+    const wrong = census.rows.filter((row) => selected(row.path) !== (measured.has(row.path) || typeOnly.has(row.path))).map((row) => row.path);
     expect(wrong).toEqual([]);
+  });
+
+  it("classifies a declarations-only module as type-only and leaves an executable one measured", () => {
+    const rule = (path: string) => census.rows.find((row) => row.path === path)?.rule;
+    expect(rule("src/pentest/types.ts")).toBe("type-only");
+    expect(rule("src/coverage-census.ts")).toBe("src/");
+    const synthetic = classifyCandidates([file("src/only-types.ts"), file("src/code.ts")], rulesOf(census), (p) => p === "src/only-types.ts");
+    expect(synthetic.rows.map((r) => [r.path, r.disposition.kind])).toEqual([["src/code.ts", "measured"], ["src/only-types.ts", "excluded"]]);
   });
 
   it("runs a provider of the same release as vitest, which receipts record and the ratchet compares", () => {
     const version = (name: string) => (JSON.parse(readFileSync(join(ROOT, "node_modules", name, "package.json"), "utf8")) as { version: string }).version;
-    expect(version("@vitest/coverage-v8")).toBe(version("vitest"));
+    expect(version("@vitest/coverage-istanbul")).toBe(version("vitest"));
   });
 
   it("is what vitest.config.ts hands the provider", async () => {

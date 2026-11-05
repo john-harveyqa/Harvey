@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  censusProblems, classifyCandidates, coverageConfigDigest, coverageOptions, gitHead, measuredPaths, modifiedTrackedPaths, trackedFiles, type CoverageConsumer,
+  censusProblems, classifyCandidates, coverageConfigDigest, coverageOptions, gitHead, measuredPaths, modifiedTrackedPaths, trackedFiles, typeOnlyDetector, type CoverageConsumer,
 } from "../coverage-census.js";
 import {
   assembleUnion, baselineJson, baselineProblems, baselineRow, buildReceipt, compareToBaseline, display, METRICS, parseBaseline, parseReceipt, sha256,
@@ -68,7 +68,7 @@ function parseArgs(argv: string[]): Options {
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
 
 function census() {
-  const result = classifyCandidates(trackedFiles(ROOT));
+  const result = classifyCandidates(trackedFiles(ROOT), undefined, typeOnlyDetector(ROOT));
   return { result, problems: censusProblems(result) };
 }
 
@@ -117,7 +117,7 @@ function runReceipt(consumer: string): number {
     measured,
     head: gitHead(ROOT),
     platform: `${process.platform}-${process.arch}`,
-    tools: { node: process.version, vitest: packageVersion("vitest"), provider: packageVersion("@vitest/coverage-v8") },
+    tools: { node: process.version, vitest: packageVersion("vitest"), provider: packageVersion("@vitest/coverage-istanbul") },
     configDigest: coverageConfigDigest(),
     rawInputs: Object.entries(inputs).map(([name, path]) => ({ name, sha256: sha256(readFileSync(path)) })),
   });
@@ -160,14 +160,16 @@ function printFindings(findings: Finding[]): void {
 function runCheck(consumer: string, baselinePath: string, seed: SeedKind | undefined): number {
   let receipt = loadReceipt(consumer);
   const baseline = loadBaseline(baselinePath);
+  let seededFile: string | undefined;
   if (seed) {
     const seeded = seedReceipt(receipt, baseline, seed);
     if (!seeded) {
-      console.error(`coverage ratchet: cannot seed ${seed}: no ${consumer} row is unchanged since the baseline, so the control would observe nothing`);
+      console.error(`coverage ratchet: no ${seed} seedable: no ${consumer} row is unchanged since the baseline, so the control would observe nothing`);
       return 3;
     }
     console.log(`coverage ratchet: SEEDED ${seed} on ${seeded.file}; this run must fail`);
     receipt = seeded.receipt;
+    seededFile = seeded.file;
   }
   const findings = compare(receipt, baseline);
   const problems = [...census().problems, ...baselineProblems(baseline)];
@@ -175,6 +177,12 @@ function runCheck(consumer: string, baselinePath: string, seed: SeedKind | undef
   printTotals(receipt);
   for (const p of problems) console.error(`coverage ratchet: ${p}`);
   printFindings(findings);
+  // A seeded run that fails for some other reason (an identity change returns before any row is
+  // compared) proves nothing about the rule it seeded, so it must not satisfy the negative control.
+  if (seededFile && !findings.some((f) => f.failing && f.kind === "regression" && f.file === seededFile)) {
+    console.error(`coverage ratchet: the seeded ${seed} on ${seededFile} produced no regression finding for that file; the control is not live`);
+    return 3;
+  }
   return problems.length === 0 && findings.every((f) => !f.failing) ? 0 : 1;
 }
 

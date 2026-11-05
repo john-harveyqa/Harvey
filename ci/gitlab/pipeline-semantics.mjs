@@ -26,6 +26,7 @@ const selectors = {
   "manual:semantic-freshness": "semantic-freshness",
   "manual:osv-staleness": "osv-staleness",
   "manual:site-smoke": "site-smoke",
+  "schedule:coverage-light": "coverage-light",
   "manual:supervised-declines-selftest": "supervised-declines-selftest",
   "security:semgrep-ast": "semgrep-ast",
   "dependency:renovate": "renovate",
@@ -35,7 +36,8 @@ const automatic = new Set(["ci:migration-contract", "light:verify", "light:deliv
 // Jobs routed to the 1 CPU / 1200m owned-light runner (GitLab #1481); everything else keeps default.tags.
 const lightRunnerJobs = new Set(["ci:migration-contract", "policy:disclosure-and-conditional-scans", "light:site-build", "light:runtime-freshness", "schedule:freshness"]);
 // Test-stage jobs start with the pipeline, not behind the validate stage (GitLab #1492); none consumes a validate artifact.
-const noStageWait = new Set(["light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build"]);
+// schedule:coverage-light (GitLab #1121) also starts at once: it measures beside light:verify, not after it.
+const noStageWait = new Set(["light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build", "schedule:coverage-light"]);
 const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
 const setup = ["ci/gitlab/bootstrap-runtime.sh", "export COREPACK_HOME=/opt/harvey-corepack", "corepack enable pnpm", "corepack prepare pnpm@11.1.3 --activate", 'test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn', 'test "$(yarn --version)" = 1.22.22', "ci/gitlab/prepare-unprivileged.sh", 'ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"', 'ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"', "MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile"];
 // A stable key, not the lockfile hash: a lockfile change must restore the previous store, not start empty (GitLab #1523).
@@ -78,6 +80,8 @@ const extras = {
   "schedule:freshness": { artifacts: artifact("30 days", ["osv-staleness.log", "runtime-feed-staleness.log"]) },
   // GitLab #1036: the daily live-OSV observation keeps its receipt and the live-built family for the refresh-rate series.
   "schedule:dry-run-advisory": { timeout: "20m", artifacts: artifact("30 days", [".dry-run-advisory/"]) },
+  // GitLab #1121: every coverage artifact (raw map, summary, LCOV, HTML, receipt, ratchet report) under a head-named archive.
+  "schedule:coverage-light": { timeout: "60m", artifacts: { name: "coverage-light-$CI_COMMIT_SHORT_SHA", ...artifact("30 days", ["coverage/"]) } },
   "dependency:renovate": { image: "renovate/renovate:44.88.0", before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
   "deploy:production": {
@@ -302,6 +306,8 @@ export function validateEffectivePipeline(config, scripts) {
         if (name === "schedule:freshness" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
         // GitLab #1036: the live-OSV measurement against the dry-run's pinned snapshot rides the same daily schedule.
         if (name === "schedule:dry-run-advisory" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
+        // GitLab #1121: the coverage ratchet rides the weekly light schedule beside light:verify, on main only.
+        if (name === "schedule:coverage-light" && scheduled && scheduleKind === "light" && defaultRef) expected = "on_success";
         if (name === "heavy:cli" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
         // GitLab #1041: the render-seam check over a real deliverable rides the same nightly schedule.
         if (name === "heavy:render-fidelity" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";

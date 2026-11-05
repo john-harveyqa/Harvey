@@ -110,6 +110,12 @@ describe("buildReceipt", () => {
     expect(buildReceipt(input(map, { summary: summaryOf(goodMap()) }))).toEqual({ problems: ["scope leak: coverage row src/c.ts is not a census-measured file for light"] });
   });
 
+  it("ignores an unmeasured row with no executable location, which adds nothing to either side", () => {
+    const empty: IstanbulFile = { path: `${ROOT}/src/types.ts`, statementMap: {}, s: {}, fnMap: {}, f: {}, branchMap: {}, b: {} };
+    const built = buildReceipt(input({ ...goodMap(), [`${ROOT}/src/types.ts`]: empty }));
+    expect("receipt" in built && Object.keys(built.receipt.files)).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
   it("fails when the provider's summary disagrees with the recomputed counts", () => {
     const summary = summaryOf(goodMap());
     summary.total.branches.covered++;

@@ -23,7 +23,9 @@
 //      joins the tree only once someone decides whether it is measured.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { matchesGlob } from "node:path";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, matchesGlob } from "node:path";
 
 export type CoverageConsumer = "light" | "heavy";
 
@@ -47,10 +49,11 @@ interface KindRule {
 const JS_FAMILY = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
 const OTHER_LANGUAGE = /\.(?:sh|bash|py)$/;
 
-// GitLab #1121's remainder owns the consumers these rows are missing. Kept in one place so the
+// The issues that own the consumers these rows are missing: #1737 (child-process capture, #1121's
+// remainder) and #1736 (consumers outside root Vitest). Kept in one place so the
 // census test can require every not-assessed row to name a live follow-up.
-const CHILD_CAPTURE_FOLLOW_UP = "GitLab #1121 (child-process V8 capture)";
-const OTHER_CONSUMERS_FOLLOW_UP = "GitLab #1121 (non-Vitest consumers)";
+const CHILD_CAPTURE_FOLLOW_UP = "GitLab #1737";
+const OTHER_CONSUMERS_FOLLOW_UP = "GitLab #1736";
 
 const ROOT_SUITE: Disposition = { kind: "measured", consumers: ["light", "heavy"] };
 const LIGHT_ONLY: Disposition = { kind: "measured", consumers: ["light"] };
@@ -59,6 +62,7 @@ const VITEST_MAIN_PROCESS: Disposition = {
   category: "test-runner-config",
   reason: "a Vitest config is evaluated in Vitest's main process; worker V8 coverage never observes it, and it is not product code",
 };
+const TYPE_ONLY: Disposition = { kind: "excluded", category: "type-only", reason: "declares types only; TypeScript erases it to an empty module, so it holds no executable location" };
 const VITEST_SETUP_FILE: Disposition = {
   kind: "excluded",
   category: "test-runner-setup",
@@ -97,9 +101,10 @@ const ROOT_RULES: readonly RootRule[] = [
   { path: "vitest.guards.config.ts", disposition: VITEST_MAIN_PROCESS },
   // The reporter is imported directly by src/vitest-infrastructure-errors.test.ts, so worker coverage sees it.
   { path: "vitest.infrastructure-errors.ts", disposition: LIGHT_ONLY },
-  // MEASURED 2026-11-05: with these three in the include, the v8 map still had no row for them —
-  // Vitest drops its own `setupFiles` from coverage — so measuring them would be a promise the
-  // provider never keeps. Their unit tests (src/vitest-*.test.ts) still run in the light suite.
+  // MEASURED 2026-11-05: with these three in the include, the map still had no row for them. Vitest's
+  // own config resolution appends every `setupFiles` entry to `coverage.exclude` for any provider
+  // (vitest 3.2.7, dist/chunks/coverage.*.js), so measuring them would be a promise the provider never
+  // keeps. Their unit tests (src/vitest-*.test.ts) still run in the light suite.
   { path: "vitest.sync-child-bound.ts", disposition: VITEST_SETUP_FILE },
   { path: "vitest.test-boundary-yield.ts", disposition: VITEST_SETUP_FILE },
   { path: "src/vitest-event-loop-probe.ts", disposition: VITEST_SETUP_FILE },
@@ -158,8 +163,11 @@ function rootRuleFor(path: string, rules: readonly RootRule[]): RootRule | undef
   return best;
 }
 
-/** Classify every tracked file. Pure, so negative controls can feed it a synthetic tree. */
-export function classifyCandidates(files: readonly TrackedFile[], rules: readonly RootRule[] = ROOT_RULES): Census {
+/**
+ * Classify every tracked file. Pure, so negative controls can feed it a synthetic tree;
+ * `isTypeOnly` is the one fact that needs file contents, and `typeOnlyDetector` supplies it for a real tree.
+ */
+export function classifyCandidates(files: readonly TrackedFile[], rules: readonly RootRule[] = ROOT_RULES, isTypeOnly: (path: string) => boolean = () => false): Census {
   const rows: CensusRow[] = [];
   const unclassified: string[] = [];
   const used = new Set<string>();
@@ -194,11 +202,32 @@ export function classifyCandidates(files: readonly TrackedFile[], rules: readonl
       continue;
     }
     used.add(root.path);
+    if (root.disposition.kind === "measured" && isTypeOnly(file.path)) {
+      rows.push({ path: file.path, blob: file.blob, rule: "type-only", disposition: TYPE_ONLY });
+      continue;
+    }
     rows.push({ path: file.path, blob: file.blob, rule: root.path, disposition: root.disposition });
   }
   const staleRules = [...KIND_RULES.map((r) => r.id), ...rules.map((r) => r.path)].filter((id) => !used.has(id));
   rows.sort((a, b) => a.path.localeCompare(b.path));
   return { rows, unclassified, staleRules, duplicateRules };
+}
+
+/**
+ * Whether TypeScript erases a source to nothing. MEASURED 2026-11-05: the istanbul provider omits such
+ * a module from its map (src/pentest/types.ts, src/scan/calibration/types.ts, src/trackers/types.ts),
+ * so measuring it would read as a denominator deletion on every run. The compiler, not the coverage
+ * tool, decides what erases. TypeScript loads on first use: vitest.config.ts imports this module on
+ * every run and never classifies.
+ */
+export function typeOnlyDetector(root: string): (path: string) => boolean {
+  const ts = createRequire(import.meta.url)("typescript") as typeof import("typescript");
+  return (path) => {
+    if (!/\.(?:ts|tsx|mts|cts)$/.test(path)) return false;
+    const compilerOptions = { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ESNext };
+    const { outputText } = ts.transpileModule(readFileSync(join(root, path), "utf8"), { fileName: path, compilerOptions });
+    return outputText.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "").replace(/export\s*\{\s*\};?/g, "").trim() === "";
+  };
 }
 
 /** Read-only git introspection of the Harvey checkout at `root`, with a fixed argv. */
@@ -252,21 +281,29 @@ function coverageGlobs(rules: readonly RootRule[]): { include: string[]; exclude
  * Every coverage option `vitest.config.ts` uses, so the receipt can digest exactly what measured
  * it. Inert unless a run passes `--coverage`.
  *
- * AST-aware remapping, not the default line remapper. MEASURED 2026-11-05 on a one-test-file run:
- * the default gives every unloaded file one fake "(empty-report)" function and one branch, both
- * COUNTED AS COVERED, and makes every line a statement (functions 462/604 covered with one file
- * under test). With AST remapping the same run reports 5/14,484. A ratchet over the default's counts
- * would ratchet an artefact. A file the AST remapper fails to parse is dropped from the map, which the
- * receipt's census reconciliation reports as a denominator deletion.
+ * ISTANBUL, NOT V8. Istanbul instruments only the included sources, at transform time; V8 precise
+ * coverage instruments everything the worker executes, the TypeScript compiler in node_modules
+ * included. MEASURED 2026-11-05, the whole light suite under each:
+ *   v8 (AST-aware remapping)  3 files failed: src/secret-spawn-guard.test.ts held its worker's event
+ *                             loop 99.8 s in one synchronous call (9-16 s uncovered), two worker RPC
+ *                             timeouts, src/source-inventory.test.ts over its 15 s loop budget (47 s)
+ *   istanbul                  493 files passed, 0 failed, success true, 643 s at load average 38-61
+ * The same three files alone at comparable load: istanbul 21/30/13 s, v8 28/85/33 s, uncovered 16/27/18 s.
+ * A V8 light run therefore blows the 60 s worker RPC window #1120 holds every blocking call under,
+ * and its receipt refuses the map as partial.
+ *
+ * The V8 provider's default remapper also counts an unloaded file's fake "(empty-report)" function
+ * and branch as covered (functions 462/604 with one test file under coverage), so a V8 consumer would
+ * need `experimentalAstAwareRemapping`. Istanbul counts real statements, branches and functions.
  *
  * `all` puts every measured file in the map, loaded or not, so an unloaded file is a zero row rather
- * than a missing one. The V8 provider remaps through Vite's source maps, so rows name the original
- * sources.
+ * than a missing one. Istanbul instruments Vite's transform output and remaps through its source map,
+ * so rows name the original sources. It omits a module with no executable location, which the census
+ * classifies as type-only instead.
  */
 export function coverageOptions(reportsDirectory: string, rules: readonly RootRule[] = ROOT_RULES) {
   return {
-    provider: "v8" as const,
-    experimentalAstAwareRemapping: true,
+    provider: "istanbul" as const,
     all: true,
     ...coverageGlobs(rules),
     reporter: ["json", "json-summary", "lcov", "html"] as ("json" | "json-summary" | "lcov" | "html")[],

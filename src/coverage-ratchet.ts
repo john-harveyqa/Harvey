@@ -22,7 +22,7 @@ import { type Census, censusDigest } from "./coverage-census.js";
 export const METRICS = ["statements", "branches", "functions", "lines"] as const;
 type Metric = (typeof METRICS)[number];
 
-export interface Count {
+interface Count {
   covered: number;
   total: number;
 }
@@ -119,7 +119,8 @@ export interface CoverageReceiptV1 {
   censusDigest: string;
   tests: { files: string[]; digest: string; total: number; passed: number; failed: number };
   rawInputs: { name: string; sha256: string }[];
-  sourceMaps: "ast-remapped";
+  /** Rows name original sources: the provider instruments Vite's output and remaps through its source map. */
+  sourceMaps: "provider-remapped";
   totals: Counts;
   files: Record<string, ReceiptFile>;
 }
@@ -162,11 +163,13 @@ export function buildReceipt(input: ReceiptInput): { receipt: CoverageReceiptV1;
       problems.push(`scope leak: coverage row ${key} is outside the repository`);
       continue;
     }
+    const counts = fileCounts(file);
     if (!measured.has(path)) {
-      problems.push(`scope leak: coverage row ${path} is not a census-measured file for ${input.consumer}`);
+      // A row with no executable location adds nothing to either side of the ratio; a type-only
+      // module the census excluded can appear this way. A row that counts anything is a leak.
+      if (METRICS.some((m) => counts[m].total > 0)) problems.push(`scope leak: coverage row ${path} is not a census-measured file for ${input.consumer}`);
       continue;
     }
-    const counts = fileCounts(file);
     files[path] = { blob: blobs.get(path) ?? "", ...counts };
     relativeMap[path] = { ...file, path };
     addCounts(totals, counts);
@@ -201,7 +204,7 @@ export function buildReceipt(input: ReceiptInput): { receipt: CoverageReceiptV1;
       censusDigest: censusDigest(input.census),
       tests: { files: testFiles, digest: sha256(testFiles.join("\n")), total: input.report.numTotalTests, passed: input.report.numPassedTests, failed: input.report.numFailedTests },
       rawInputs: input.rawInputs,
-      sourceMaps: "ast-remapped",
+      sourceMaps: "provider-remapped",
       totals,
       files: sortedFiles,
     },
@@ -225,7 +228,7 @@ export function parseReceipt(text: string): CoverageReceiptV1 {
  * different statement/branch/function map means a different transform or source, and summing their
  * counters would be arithmetic over unrelated indices.
  */
-export function mergeMaps(a: IstanbulMap, b: IstanbulMap): IstanbulMap {
+function mergeMaps(a: IstanbulMap, b: IstanbulMap): IstanbulMap {
   const out: IstanbulMap = structuredClone(a);
   for (const [key, file] of Object.entries(b)) {
     const mine = out[key];

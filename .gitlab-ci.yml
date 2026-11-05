@@ -7,7 +7,8 @@ workflow:
     # measurement against the dry-run's pinned snapshot (#1036), HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
     # shards (#1323) and heavy:render-fidelity (#1041) on main, and HARVEY_SCHEDULE_KIND=connected
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
-    # runs light:verify, the full light suite with no test selection, weekly on main (#1613). Any
+    # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
+    # schedule:coverage-light, the same collection under coverage with its ratchet (#1121). Any
     # other schedule is inert.
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
@@ -567,6 +568,40 @@ schedule:freshness:
       - runtime-feed-staleness.log
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
+
+# GitLab #1121: Harvey's own light-suite code coverage and its measured ratchet
+# (docs/design/coverage-ratchets.md). A merge-request pipeline selects light tests (#1603), so a map
+# from one would measure the selection; this runs the full light collection under coverage on main
+# from the weekly HARVEY_SCHEDULE_KIND=light schedule, beside light:verify, and on demand
+# (HARVEY_RUN_JOB=coverage-light). It is never in a merge-request pipeline, so it blocks no merge and
+# adds no required check; a red run fails the scheduled pipeline and GitLab's pipeline-failure email to
+# the schedule owner is the alert, as for heavy:cli. Each gate runs even after an earlier one fails, and
+# the two seeded controls must fail on the file they seeded (exit 1), never for an unrelated reason (3).
+schedule:coverage-light:
+  extends: .manual-controlled-compute
+  stage: campaign
+  needs: []
+  timeout: 60m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/independent-gates.sh
+      gate coverage-run pnpm coverage:light
+      gate coverage-receipt tools/harvey-tsx src/cli/coverage-ratchet.ts receipt --consumer light
+      gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light
+      gate coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression
+      gate coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion
+      gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion
+      HARVEY_CI_SCRIPT
+  artifacts:
+    name: "coverage-light-$CI_COMMIT_SHORT_SHA"
+    when: always
+    expire_in: 30 days
+    paths:
+      - coverage/
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "coverage-light"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
 
 manual:site-smoke:
   extends: .manual-controlled-compute
