@@ -650,7 +650,11 @@ rules:
       rule reads, so confirm no such guard runs before treating this as unmitigated. A host
       allowlist that rejects by THROWING is recognised (GitLab #710) only when no `try` follows the
       `new URL(...)` projection in the same scope, so a correct guard whose URL parse is itself
-      wrapped in try/catch is reported here rather than cleared.
+      wrapped in try/catch is reported here rather than cleared. A destination written in this file
+      as a fixed leading path segment (`/orders/${id}`) is cleared; a path built by a helper defined
+      in another file is not read, so it is reported even when that helper adds such a prefix. A
+      `safeRedirect`-style check (starts with `/`, not `//`) is not treated as a guard: an interior
+      tab (`/<TAB>/evil.example`) passes it and still resolves to another site (GitLab #1588).
     pattern-sources:
       - *request_source
     pattern-sanitizers:
@@ -754,6 +758,43 @@ rules:
               try { ... }
               ...
           - focus-metavariable: $X
+      # GitLab #1588: SANITIZER CLASSIFICATION, decided 2026-11-05 on measurement.
+      #
+      # (1) A FIXED LEADING PATH SEGMENT IS A SANITIZER, but only where the rule can SEE it: an
+      # inline template literal or string concatenation whose literal head is `/` followed by an
+      # unreserved path character (`/x/stock-transfer/${id}`, `"/x/shipment/" + id`). Under the
+      # WHATWG URL parser a browser applies to Location, `/` followed by anything other than `/`, `\`
+      # or a stripped tab/newline is a path-absolute reference, so the host is the page's whatever
+      # follows; a tainted suffix can only move within the origin. The head must be the literal's
+      # first characters, so `/${next}` (tainted first segment, P-REDIRECT-TPL-TAINTED-HEAD),
+      # `//${next}` and a literal `/\t/` head stay reported. Each metavariable here is this
+      # sanitizer's own, so nothing unifies with the projection guards above.
+      #
+      # (2) A PATH BUILDER CALLED BY NAME (carbon's `path.to.stockTransfer(id)`) IS NOT. Its body
+      # lives in another file and semgrep OSS taint is intra-file, so a name-bound clearing would also
+      # clear a builder whose first segment IS the argument (P-REDIRECT-PATH-BUILDER-TAINTED-HEAD).
+      # Those rows stay reported and the message says why.
+      #
+      # (3) `safeRedirect(...)` IS NOT A SANITIZER, from any import, including `remix-utils`. MEASURED
+      # 2026-11-05 against remix-utils 10.0.1's own body (`build/server/safe-redirect.js`, which
+      # rejects `//`, `/\` and `..` after trim()) through Fetch `Headers` and Node's WHATWG `URL`:
+      # `"/\t/evil.example"` passes it unchanged and resolves to host `evil.example`, because trim()
+      # removes only the ends and the URL parser strips the interior tab, leaving `//evil.example`.
+      # remix-utils 6.x and carbon's own copy (`@carbon/auth`, packages/auth/src/utils/http.ts) do
+      # not reject `/\` either, which resolves off-site the same way. Population on the 15 reachable
+      # pinned corpus clones: 0 remix-utils importers, 2 `@carbon/auth` importers. Clearing it would
+      # hide a reachable open redirect, so P-REDIRECT-REMIX-UTILS-SAFE-REDIRECT and
+      # P-REDIRECT-LOCAL-SAFE-REDIRECT both fire.
+      - patterns:
+          - pattern: $SAMEORIGIN
+          - metavariable-regex:
+              metavariable: $SAMEORIGIN
+              regex: ^`/[A-Za-z0-9_.~-]
+      - patterns:
+          - pattern: '"$SAMEORIGINHEAD" + $SAMEORIGINREST'
+          - metavariable-regex:
+              metavariable: $SAMEORIGINHEAD
+              regex: ^/[A-Za-z0-9_.~-]
     pattern-sinks:
       - patterns:
           - pattern-either:
