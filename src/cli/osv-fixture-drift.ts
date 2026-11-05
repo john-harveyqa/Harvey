@@ -11,7 +11,7 @@
 // This needs the osv-scanner binary, so — like dry-run-drift / corpus-drift / validate-conservation
 // — it is NOT part of `pnpm verify`; the contract logic and its negative controls are, via
 // src/scan/osv-fixture-contract.test.ts. Intended to run on the dry-run-drift / conservation
-// cadence (CI wiring is issue-tracked separately — .github/workflows is operator-owned).
+// cadence (no GitLab job runs this CLI; the GitHub-era .github/workflows tree was removed in #1480).
 //
 //   tools/harvey-tsx src/cli/osv-fixture-drift.ts
 

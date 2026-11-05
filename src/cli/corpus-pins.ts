@@ -1,6 +1,6 @@
 // Writes EXTERNAL_CORPUS's pin set, one `<slug> <repo>@<commit>` line per target, sorted by slug
-// for a deterministic byte stream. This is the single source .github/actions/corpus-clone-cache
-// (#1571) reads to (a) derive its cache key via hashFiles(), so editing a pin is a cache miss by
+// for a deterministic byte stream. This is the single source the GitHub-era corpus-clone-cache action
+// (.github/actions/, removed in #1480; no GitLab job runs it) (GitHub #1571) reads to (a) derive its cache key via hashFiles(), so editing a pin is a cache miss by
 // construction, and (b) verify a restored cache reproduces every pinned clone exactly — never a
 // second, hand-maintained pin list in the workflow YAML that could drift from the manifest.
 //

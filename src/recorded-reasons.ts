@@ -691,7 +691,7 @@ function declaredTouches(r: ParsedReason): string[] {
 // #1246 — TOUCHES: was optional, so subsystemDrift — the half that catches the #1035 shape without
 // re-running anything — watched only reasons whose author happened to declare it. Making it
 // MANDATORY was the other option and is rejected: the seeded
-// negative controls in .github/workflows/reasons-drift.yml plant reasons carrying no TOUCHES, so a
+// negative controls in the GitHub-era .github/workflows/reasons-drift.yml (removed in #1480; no GitLab job runs it) plant reasons carrying no TOUCHES, so a
 // structural failure would make all three exit non-zero for the WRONG reason — a green job whose own
 // controls no longer prove anything is the false-green this whole family exists to kill.
 //

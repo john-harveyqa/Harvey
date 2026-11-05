@@ -11,7 +11,7 @@
 // gitleaks, osv-scanner) on PATH and a full git history for the target — PLUS the `vitals` plugin,
 // because M3's plant is a truck-factor-1 row and knowledge-risk analysis exists only in vitals' full
 // tier: without it hotspot-scan drops to the reduced churn×complexity tier (#807) and M3 correctly
-// reports GONE. `.github/workflows/conservation.yml` installs it from source at a pinned commit.
+// reports GONE. GitLab `heavy:conservation` installs it from source at a pinned commit (ci/gitlab/install-vitals.sh).
 // Deliberately NOT part of `pnpm verify` for exactly the reason dry-run-drift and corpus-drift are
 // not — `pnpm verify` runs in a CI job with none of those. What IS in `pnpm verify` is
 // src/audit-conservation.test.ts, which seeds each violation into the gate's logic and proves it
@@ -198,7 +198,7 @@ else console.log(formatConservation(report));
 
 // #1509's second-order defect. Emitted after the plants are scored and BEFORE the verdict, because
 // the claim is "this job reached its measuring phase", which is true of a failing gate too — the
-// negative-control runs below in .github/workflows/conservation.yml are supposed to end non-zero.
+// negative-control runs below in GitLab `heavy:conservation` (ci/gitlab/expect-failure.sh) are supposed to end non-zero.
 // A run that died in setup writes nothing here and the workflow's assert step names it.
 recordMeasured("conservation-plants", report.rows.length, `module plants asserted probe → deliverable over ${targetDir}`);
 
