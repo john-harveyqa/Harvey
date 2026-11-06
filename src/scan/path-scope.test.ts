@@ -12,6 +12,7 @@ import ts from "typescript";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
+import { runPathScopeCensus, type PathScopeCensusOptions } from "../cli/path-scope-census.js";
 import { conservationLedger } from "../conservation-ledger.js";
 import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import type { ReportMeta } from "../findings.js";
@@ -23,6 +24,7 @@ import { detectBolaOwnerFindings } from "./bola-owner.js";
 import { detectJobTenantScopeFindings } from "./job-tenant-scope.js";
 import { detectM5TypeEscapeFindings } from "../detectors/m5-type-escape.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
+import { EXTERNAL_CORPUS } from "./external-corpus.js";
 import {
   ENTRY_POINT_PATH_SCOPE_CLASSES,
   PATH_SCOPE_CLASS_GROUPS,
@@ -286,6 +288,36 @@ describe("#1689 entry-point path-scoped detector disclosure", () => {
 
   it("stays silent when the target has no source files — M1-EXT-00 owns that case", () => {
     expect(pathScopeNotAssessedRows([])).toEqual([]);
+  });
+
+  // GitLab #1009 criterion 3, operator ruling 2026-11-05: no corpus target will be added for these
+  // two detectors, so their row IS the permanent answer and the client must read that, not a ledger.
+  it("delivers the GitLab #1009 permanence ruling in both entry-point rows, through the rendered document, and in no other class", () => {
+    const ruling = "operator ruling 2026-11-05, GitLab #1009";
+    for (const entry of ENTRY_POINT_PATH_SCOPE_CLASSES) {
+      const control = controls[keyFor(entry)]!;
+      withProductionContext(control.zero, control.context?.framework, (context) => {
+        const produced = runRegisteredMechanicalDetectors(context).findings;
+        const row = produced.find((finding) => finding.id === entry.rowId);
+        expect(row?.evidence, entry.rowId).toContain("permanent form of this disclosure");
+        expect(row?.evidence, entry.rowId).toContain(ruling);
+        const document = assembleEngagementDocument(
+          [{ module: "M1", status: "ran" }],
+          { connected: false, dynamic: false, llm: false },
+          produced, reportMeta, undefined, {},
+        );
+        expect(document.findings.find((finding) => finding.id === entry.rowId)?.assessment?.reason, entry.rowId).toContain(ruling);
+        expect(buildHtml(document), `${entry.rowId} rendered ruling`).toContain(esc(ruling));
+      });
+    }
+    const others = PATH_SCOPED_DETECTORS.filter((row) => !ENTRY_POINT_PATH_SCOPE_CLASSES.includes(row));
+    expect(others.length).toBeGreaterThan(0);
+    for (const other of others) {
+      const control = controls[keyFor(other)]!;
+      const rows = pathScopeNotAssessedRows(control.zero, control.context ?? {}, [other]);
+      expect(rows.map((row) => row.id), other.rowId).toEqual([other.rowId]);
+      expect(rows[0]!.evidence, other.rowId).not.toContain("GitLab #1009");
+    }
   });
 
   it("counts the files each entry detector actually reads", () => {
@@ -622,6 +654,35 @@ describe("#1800 discovery-backed path-scoped class registry", () => {
       context.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // GitLab #1009 / #1399: two pins sit on a suspended host. A census that aborts at the first one
+  // publishes nothing for the pins it already read; it must count the gap and keep the rest.
+  it("publishes an unreachable pin as a counted disclosure and still covers every reachable one", () => {
+    const base = EXTERNAL_CORPUS[0]!;
+    const reachable = { ...base, slug: "pathscope-reachable", repo: "example/reachable", commit: "a".repeat(40) };
+    const gone = { ...base, slug: "pathscope-gone", repo: "example/gone", commit: "b".repeat(40) };
+    const clone: NonNullable<PathScopeCensusOptions["clone"]> = (repo, _commit, into) => {
+      if (repo === gone.repo) {
+        throw new Error("remote: Your account is suspended.\nfatal: unable to access 'https://github.com/example/gone/': The requested URL returned error: 403");
+      }
+      mkdirSync(join(into, "src", "lib"), { recursive: true });
+      writeFileSync(join(into, "src", "lib", "plain.ts"), plain.text);
+    };
+    const report = runPathScopeCensus(undefined, { targets: [reachable, gone], clone });
+    expect(report.unreachable).toEqual([{ target: "pathscope-gone", repo: "example/gone", pin: gone.commit, reason: "remote: Your account is suspended." }]);
+    expect(report.corpus.targetCount).toBe(2);
+    expect(report.completeness).toEqual({
+      reachableTargets: 1,
+      expectedTargetClassRows: PATH_SCOPED_DETECTORS.length,
+      observedTargetClassRows: PATH_SCOPED_DETECTORS.length,
+    });
+    expect(new Set(report.rows.map((row) => row.target))).toEqual(new Set(["pathscope-reachable"]));
+    expect(report.rows.find((row) => row.rowId === "M1-PATHSCOPE-BOLA-00")?.filesRead).toBe(0);
+
+    const complete = runPathScopeCensus(undefined, { targets: [reachable], clone });
+    expect(complete.unreachable).toEqual([]);
+    expect(complete.completeness.reachableTargets).toBe(1);
   });
 
   it("keeps the census CLI fail-loud flag exit at 2 before any clone is attempted", () => {

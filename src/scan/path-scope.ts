@@ -80,7 +80,19 @@ export interface PathScopedClass {
   applicable?: (files: readonly SourceInput[], context: Readonly<PathScopeContext>) => boolean;
   /** The class that goes unassessed when the population is empty. */
   classes: string;
+  /**
+   * A recorded operator ruling that this row is the permanent form of the disclosure, delivered
+   * with the reason so a reader never mistakes the row for a gap still awaiting a fixture.
+   */
+  ruling?: string;
 }
+
+// GitLab #1009, criterion 3, ruled at the 2026-11-05 sweep plan gate: Harvey's pinned corpus will
+// NOT gain a target to exercise these two detectors, so their counted zero-population rows are the
+// permanent answer and must say so where the client reads them.
+const ENTRY_POINT_PERMANENCE_RULING =
+  "This row is the permanent form of this disclosure: Harvey's pinned calibration corpus will not gain a target that exercises the class " +
+  "(operator ruling 2026-11-05, GitLab #1009), so a zero population here is always reported as not assessed, never as clean.";
 
 export const ENTRY_POINT_PATH_SCOPE_CLASSES: readonly PathScopedClass[] = [
   {
@@ -93,6 +105,7 @@ export const ENTRY_POINT_PATH_SCOPE_CLASSES: readonly PathScopedClass[] = [
     convention: "Next.js Pages Router API routes (`pages/api/**`, excluding test/example trees)",
     select: bolaOwnerScannedFiles,
     classes: "a request-supplied owner id trusted by an authenticated Pages Router handler (BOLA)",
+    ruling: ENTRY_POINT_PERMANENCE_RULING,
   },
   {
     rowId: "M1-PATHSCOPE-JOB-00",
@@ -104,6 +117,7 @@ export const ENTRY_POINT_PATH_SCOPE_CLASSES: readonly PathScopedClass[] = [
     convention: "conventional background-job directories (`inngest/`, `jobs/`, `queues/`, `workers/`, `app/api/cron/`)",
     select: jobTenantScopeScannedFiles,
     classes: "a service-role query with no tenant predicate running outside a request context",
+    ruling: ENTRY_POINT_PERMANENCE_RULING,
   },
 ];
 
@@ -277,7 +291,7 @@ export function pathScopeNotAssessedRows(
       taxonomy: `Coverage — ${row.detector}/${row.classId} read zero files (its path convention matched nothing)`,
       location: "(repo-wide)",
       status: "Open" as const,
-      evidence: `The ${row.detector} class \`${row.classId}\` invokes its exported production selector \`${row.selectorSymbol}\`, which admits only ${row.convention}. This target supplied ${selected.get(row)!.inputFiles} file(s) in its ${row.inventory ?? "loaded-sources"} inventory and NONE were admitted, so the class ran over an empty population. Its zero findings are a statement about scope, not about the code.`,
+      evidence: `The ${row.detector} class \`${row.classId}\` invokes its exported production selector \`${row.selectorSymbol}\`, which admits only ${row.convention}. This target supplied ${selected.get(row)!.inputFiles} file(s) in its ${row.inventory ?? "loaded-sources"} inventory and NONE were admitted, so the class ran over an empty population. Its zero findings are a statement about scope, not about the code.${row.ruling ? ` ${row.ruling}` : ""}`,
       impact: `This check would not have detected ${row.classes} here, wherever such code actually lives in this repo. Recorded so the absence of its findings reads as 'not assessed', not 'assessed and clean'.`,
       fix: "If this repo does hold code of that kind under a different layout, review those files by hand or move them under the convention so the check reaches them. If it holds none, this row records that the class had nothing to examine.",
       value: 1,
