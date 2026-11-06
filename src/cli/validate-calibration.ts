@@ -41,7 +41,7 @@ import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, committedManifestAdvisorySource } fr
 import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource } from "../scan/registry-integrity.js";
 import { scanDidNotRun } from "../scan/semgrep.js";
 import { requirePinnedSemgrep } from "../scan/semgrep-pin.js";
-import { committedScanFindings, freeCountCoverage, freeCountOutsideUnits, harveySemgrepRules, pairUnits, ruleCorpusPairings, TWIN_BACKLOG, UNSCORED_OUTSIDE_UNITS } from "../scan/rule-corpus-pairing.js";
+import { committedScanFindings, freeCountCoverage, freeCountOutsideUnits, harveySemgrepRules, pairUnits, ruleCorpusPairings, TWIN_BACKLOG, TWIN_BACKLOG_REASONS, UNSCORED_OUTSIDE_UNITS } from "../scan/rule-corpus-pairing.js";
 import { observeDependencyCorpusPairs } from "../scan/calibration/dependency-pairings.js";
 import { observeRuntimeCorpusPairs } from "../scan/calibration/runtime-pairings.js";
 import { checkKnownIoc, checkLockfilePresence } from "../scan/supply-chain.js";
@@ -594,6 +594,9 @@ for (const p of unpaired) console.log(`  UNPAIRED  [${p.engine}] ${p.rule} — $
 for (const p of newTwinless) console.log(`  NEW TWINLESS  [${p.engine}] ${p.rule} — ${p.twinless}`);
 for (const id of staleTwinBacklog) console.log(`  STALE TWIN_BACKLOG  ${id} — it now HAS a benign twin; delete the row so the list keeps shrinking`);
 for (const u of UNSCORED_OUTSIDE_UNITS) console.log(`  DISCLOSED, NO SCORING POSITIVE  [${u.engine}] ${u.unit} — ${u.reason.slice(0, 140)}…`);
+// GitLab #1090: a TWIN_BACKLOG row is legitimate only with a reason, so the reason is printed beside
+// the count rather than left to the source; the falsifier is the command that retires the row.
+for (const r of TWIN_BACKLOG_REASONS) console.log(`  TWINLESS, REASON RECORDED  [${r.engine}] ${r.unit} — ${r.reason.slice(0, 140)}… (falsifier: ${r.falsifier})`);
 
 // #1414 — the BOUND of the line above, printed beside it rather than left to be inferred. The gate
 // enumerates `harvey-*` semgrep rules and nothing else, while `precisionTier: "high"` is also set by
