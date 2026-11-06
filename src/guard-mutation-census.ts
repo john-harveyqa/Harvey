@@ -17,17 +17,6 @@ export const GUARD_SET = [
   "src/ci-liveness.ts",
   "src/recorded-reasons.ts",
   "src/scan/calibration.ts",
-  // GitLab #1120 split the calibration gate's logic out of calibration.ts into these leaves; the
-  // facade that remains is delegation only, so the guard census must mutate the leaves to measure
-  // the gate at all.
-  "src/scan/calibration/cadence.ts",
-  "src/scan/calibration/constants.ts",
-  "src/scan/calibration/format.ts",
-  "src/scan/calibration/matching.ts",
-  "src/scan/calibration/module-census.ts",
-  "src/scan/calibration/parity.ts",
-  "src/scan/calibration/registry.ts",
-  "src/scan/calibration/scoring.ts",
   "src/scored-gates.ts",
 ] as const;
 

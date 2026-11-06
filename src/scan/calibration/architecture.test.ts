@@ -7,11 +7,12 @@
 // the domain outside the matrix, and a leaf that quietly imports the facade (or a scorer that
 // imports the registry) is a red test, not a review comment.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { readNamesSafe } from "../../fs-walk.js";
 
 const DOMAIN = dirname(fileURLToPath(import.meta.url));
 const FACADE = resolve(DOMAIN, "..", "calibration.ts");
@@ -112,7 +113,7 @@ function relativeImports(file: string): string[] {
 
 /** The facade plus every non-test module in the directory, as discovered on disk. */
 function domainModules(): ModuleNode[] {
-  const files = [FACADE, ...readdirSync(DOMAIN).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts")).sort().map((name) => resolve(DOMAIN, name))];
+  const files = [FACADE, ...readNamesSafe(DOMAIN).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts")).sort().map((name) => resolve(DOMAIN, name))];
   return files.map((file) => ({ file, layer: layerOf(file), imports: relativeImports(file) }));
 }
 
