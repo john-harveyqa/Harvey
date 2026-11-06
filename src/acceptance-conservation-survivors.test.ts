@@ -90,6 +90,9 @@ describe("the self-test corpus the CI negative control scores is discriminating 
     "a `met` hollowed out to a bare assertion": ["`met` carries a bare assertion (\"done\")"],
     "a remainder pointing at a CLOSED issue": ["open: #9003 is CLOSED", "cross-linked: none of #9001 references #9003"],
     "a remainder pointing at an issue that does not exist": ["exists: #9999 does not exist — the deferral points at nothing"],
+    "a follow-up pointing at a live issue": [],
+    "a follow-up pointing at a CLOSED issue": ["open: #9003 is CLOSED"],
+    "a follow-up pointing at an issue that does not exist": ["exists: #9999 does not exist — the deferral points at nothing"],
     "a `met` whose only sha-shaped evidence is English words spelt in hex letters": ["`met` evidence names none of"],
     "an acceptance section whose bullets sit below a standalone bold line": ["UNMAPPED — no disposition. Add `ACCEPTANCE #9004.2 <met|split|relayed|ruled-unmet>: <detail>`", "UNMAPPED — no disposition. Add `ACCEPTANCE #9004.3 <met|split|relayed|ruled-unmet>: <detail>`"],
     "a `met` citing a repo path that does not exist": ["`met` cites `src/definitely-not-here.ts`, which does not exist in this checkout"],
@@ -238,7 +241,7 @@ describe("the rendered gate report — the text a contributor reads when the gat
     ].join("\n");
     expectRendered(formatAcceptance(checkAcceptance(body, lookup)), [
       "● Gate 1 (acceptance criteria, #1315): 3 closing reference(s) — #10, #20, #99.",
-      "● Gate 2 (remainder liveness, #1316): 3 remainder reference(s) — #12, #404, #11.",
+      "● Gate 2 (remainder liveness, #1316): 3 deferral reference(s) — remainder #12, remainder #404, remainder #11.",
       "",
       "ℹ 2 venues supplied disposition lines and are read CUMULATIVELY — the PR body, #10 comment 1. A criterion may be dispositioned exactly once ACROSS ALL of them.",
       "ℹ NOT ASSESSED  no checkout supplied, so `met` evidence was checked for SHAPE only — a cited path, `pnpm` script or test title was not confirmed to exist.",
@@ -276,7 +279,7 @@ describe("the rendered gate report — the text a contributor reads when the gat
   it("states a green no-op's reason for each gate", () => {
     expectRendered(formatAcceptance(checkAcceptance("Fixes https://github.com/o/r/pull/3\n", lookup)), [
       "○ Gate 1 (acceptance criteria, #1315): NO-OP — this PR body carries no closing keyword, so no issue closes on merge and there are no criteria to conserve.",
-      "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line and no `split` disposition, so nothing is deferred to another issue.",
+      "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.",
       "✓ nothing for either gate to assert on this PR.",
     ]);
   });
@@ -284,7 +287,7 @@ describe("the rendered gate report — the text a contributor reads when the gat
   it("reports a near-miss line by line number and quoted text, and an unmapped criterion with the line to add", () => {
     expectRendered(formatAcceptance(checkAcceptance("Closes #10\nACCEPTANCE #10.1 split\nACCEPTANCE #10.2 met —  bad", lookup)), [
       "● Gate 1 (acceptance criteria, #1315): 1 closing reference(s) — #10.",
-      "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line and no `split` disposition, so nothing is deferred to another issue.",
+      "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.",
       "",
       "✗ the PR body, line 2: malformed ACCEPTANCE line — `ACCEPTANCE #10.1 split` carries no detail after the colon, and an empty detail is an unmapped bullet with a label on it. Got: ACCEPTANCE #10.1 split",
       "✗ the PR body, line 3: malformed ACCEPTANCE line — the verdict is separated from its evidence by a dash (`—`); the grammar needs a COLON and nothing else. Write `ACCEPTANCE #10.2 met: bad`. Got: ACCEPTANCE #10.2 met —  bad",

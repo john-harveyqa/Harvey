@@ -90,9 +90,11 @@ describe("which dispositions belong to which issue (#1237)", () => {
     expect(rendered(["ACCEPTANCE #10.1 split: moved elsewhere"])).toBe("○ Gate 2 (remainder liveness, #1316): NO-OP — 1 `split` disposition(s) name no issue number, so there is no remainder whose liveness could be checked. Gate 1 fails them.");
     expect(rendered(["ACCEPTANCE #10.1 split: moved elsewhere", "ACCEPTANCE #10.2 split: moved too"])).toContain("— 2 `split` disposition(s) name no issue number");
     // A numbered split is not counted as numberless, and a bare remainder line is not a split.
-    expect(rendered(["ACCEPTANCE #10.1 split: #11", "ACCEPTANCE #10.2 split: moved elsewhere"])).toBe("● Gate 2 (remainder liveness, #1316): 1 remainder reference(s) — #11.");
-    expect(rendered(["remainder: #11", "ACCEPTANCE #10.2 split: moved elsewhere"])).toBe("● Gate 2 (remainder liveness, #1316): 1 remainder reference(s) — #11.");
-    expect(rendered(["ACCEPTANCE #10.1 met: src/a.ts:1 now throws"])).toContain("no `remainder:` line and no `split` disposition");
+    expect(rendered(["ACCEPTANCE #10.1 split: #11", "ACCEPTANCE #10.2 split: moved elsewhere"])).toBe("● Gate 2 (remainder liveness, #1316): 1 deferral reference(s) — remainder #11.");
+    expect(rendered(["remainder: #11", "ACCEPTANCE #10.2 split: moved elsewhere"])).toBe("● Gate 2 (remainder liveness, #1316): 1 deferral reference(s) — remainder #11.");
+    // A declared follow-up (#1048) is a deferral reference too, named by its kind.
+    expect(rendered(["follow-up: #11", "ACCEPTANCE #10.2 split: moved elsewhere"])).toBe("● Gate 2 (remainder liveness, #1316): 1 deferral reference(s) — follow-up #11.");
+    expect(rendered(["ACCEPTANCE #10.1 met: src/a.ts:1 now throws"])).toContain("no `remainder:` line, no `follow-up:` line and no `split` disposition");
   });
 });
 
@@ -580,7 +582,8 @@ describe("the neighbours of each grammar expression — one input a loosened exp
   });
 
   it("a remainder keeps the line number of the line that named it", () => {
-    expect(parseBody("a\nb\nremainder: #12").remainders).toEqual([{ remainder: 12, line: 3, venue: "the PR body" }]);
+    expect(parseBody("a\nb\nremainder: #12").remainders).toEqual([{ kind: "remainder", remainder: 12, line: 3, venue: "the PR body" }]);
+    expect(parseBody("a\nb\nfollow-up: #12").remainders).toEqual([{ kind: "follow-up", remainder: 12, line: 3, venue: "the PR body" }]);
     expect(parseBody("a\nACCEPTANCE #1.1 split: #5").remainders[0]).toMatchObject({ remainder: 5, original: 1, line: 2 });
   });
 

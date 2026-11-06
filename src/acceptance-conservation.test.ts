@@ -869,7 +869,7 @@ describe("the hermetic self-test CI runs", () => {
     const cases = selftestCases();
     // Four passing cases: the healthy body, #1753's completed relay, #1791's terminally ruled
     // relay, and #1048's live follow-up — states pinned as deliberate because the gate once had no
-    // honest way to pass them, or (the follow-up) no way to read them at all.
+    // honest way to pass them, or (the follow-up) did not read the line at all.
     expect(cases.filter((c) => c.expect === "pass")).toHaveLength(4);
     expect(cases.filter((c) => c.expect === "fail").length).toBeGreaterThanOrEqual(3);
   });
