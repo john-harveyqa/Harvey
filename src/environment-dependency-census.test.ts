@@ -220,7 +220,7 @@ describe("environment census discovery and typed completeness (#1906)", () => {
 
   it("reconciles only consumed registry members, including constants, factories and inline spreads", () => {
     const p = repository({
-      "src/scan/calibration.ts": "import { entries as used } from './inputs.js'; export const CORPUS = [...used, { id: 'INLINE', kind: 'negative', location: 'inline' }];",
+      "src/scan/calibration/registry.ts": "import { entries as used } from '../inputs.js'; export const CORPUS = [...used, { id: 'INLINE', kind: 'negative', location: 'inline' }];",
       "src/scan/inputs.ts": [
         "const ROOT = 'fixture';",
         "const DATA = [{ key: 'one' }, { key: 'two' }];",

@@ -26,7 +26,8 @@
 // This does not replace `scoreEntry`'s `none` branch; it is the wider second guard beside it. The
 // live gate (src/cli/validate-calibration.ts) scores both and fails on either.
 
-import { darkenEntry, type CorpusEntry } from "../calibration.js";
+import { darkenEntry } from "./scoring.js";
+import type { CorpusEntry } from "./types.js";
 import type { Finding } from "../../findings.js";
 
 // The entry's relevant findings under the SHIPPED predicate, obtained by difference from

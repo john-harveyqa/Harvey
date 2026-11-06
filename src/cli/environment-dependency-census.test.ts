@@ -47,11 +47,13 @@ const run = (args: string[], extra: Record<string, string> = {}) => runNode(["--
 
 function registryControl(source: string, siblings: Record<string, string | Uint8Array> = {}) {
   const p = prepare();
-  mkdirSync(join(p.root, "src/scan"), { recursive: true });
+  // GitLab #1120: the registry the census interprets is src/scan/calibration/registry.ts; sibling
+  // paths are relative to that directory.
+  mkdirSync(join(p.root, "src/scan/calibration"), { recursive: true });
   writeFileSync(join(p.root, "package.json"), '{"type":"module"}\n');
-  writeFileSync(join(p.root, "src/scan/calibration.ts"), source);
+  writeFileSync(join(p.root, "src/scan/calibration/registry.ts"), source);
   for (const [path, text] of Object.entries(siblings)) {
-    const file = join(p.root, "src/scan", path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text);
+    const file = join(p.root, "src/scan/calibration", path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text);
   }
   p.git(["add", "."]);
   p.git(["-c", "user.name=Census control", "-c", "user.email=census@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Add registry evaluation control"]);
@@ -72,10 +74,12 @@ describe("environment dependency shipping CLI (#1906)", () => {
     ["some callback positions", "function make() { const rows = []; ['local', 'review'].some(function(this: void, tier, index) { rows.push({ ...BASE, id: index === 0 ? 'OWNED' : 'OTHER', expectedTier: tier }); return true; }); return rows; } export const CORPUS = make();"],
   ])("preserves runtime argument positions after this erasure for %s", async (_, source) => {
     const p = registryControl(`const BASE = { id: 'OWNED', kind: 'positive', location: 'fixture' };
-export const LIVE_TIERS = ['local', 'connected', 'hosted'];
 export function mechanicalCorpus(corpus) { return corpus.filter((e) => e.module === undefined); }
-${source}\n`, { "../cli/validate-calibration.ts": "import { CORPUS, mechanicalCorpus } from '../scan/calibration.ts'; const scoredCorpus = mechanicalCorpus(CORPUS);\n" });
-    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration.ts")).href)}); const { mechanicalCorpus, buildCoverageMatrix } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "src/scan/calibration.ts")).href)}); console.log(JSON.stringify({ members: CORPUS.map(row => row.id), scored: buildCoverageMatrix([], mechanicalCorpus(CORPUS)).rows.filter(row => !row.notScored).map(row => row.id) }));`]);
+${source}\n`, {
+      "constants.ts": "export const LIVE_TIERS = ['local', 'connected', 'hosted'];\n",
+      "../../cli/validate-calibration.ts": "import { CORPUS, mechanicalCorpus } from '../scan/calibration.ts'; const scoredCorpus = mechanicalCorpus(CORPUS);\n",
+    });
+    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration/registry.ts")).href)}); const { mechanicalCorpus, buildCoverageMatrix } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "src/scan/calibration.ts")).href)}); console.log(JSON.stringify({ members: CORPUS.map(row => row.id), scored: buildCoverageMatrix([], mechanicalCorpus(CORPUS)).rows.filter(row => !row.notScored).map(row => row.id) }));`]);
     expect(oracle.status, oracle.output).toBe(0);
     const actual = JSON.parse(oracle.output) as { members: string[]; scored: string[] };
     expect(actual.members).toEqual(["OWNED"]);
@@ -96,7 +100,7 @@ ${source}\n`, { "../cli/validate-calibration.ts": "import { CORPUS, mechanicalCo
     ["defaulted erased parameter", "function make(this: void = undefined, tier: string) { return [BASE]; } export const CORPUS = make('local');", 1, "registry source has unresolved parser diagnostics"],
   ])("keeps this erasure within the supported grammar for %s", async (_, source, nativeExit, error) => {
     const p = registryControl(`const BASE = { id: 'OWNED', kind: 'positive', location: 'fixture' }; ${source}\n`);
-    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration.ts")).href)});`]);
+    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration/registry.ts")).href)});`]);
     expect(oracle.status, oracle.output).toBe(nativeExit);
     const result = await run(["--root", p.root, "--out", p.inventory]);
     expect(result.status, result.output).toBe(1);
@@ -116,7 +120,7 @@ ${source}\n`, { "../cli/validate-calibration.ts": "import { CORPUS, mechanicalCo
     ["parameter and local", "function make(tier) { const \\u0074ier = 'review'; return [BASE]; } export const CORPUS = make('local');", 1],
   ])("rejects canonical binding collisions between %s", async (_, source, nativeExit) => {
     const p = registryControl(`const BASE = { id: 'OWNED', kind: 'positive', location: 'fixture' }; ${source}\n`, { "dep.ts": "export const tier = 'local';\n" });
-    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration.ts")).href)}); console.log(JSON.stringify(CORPUS));`]);
+    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration/registry.ts")).href)}); console.log(JSON.stringify(CORPUS));`]);
     expect(oracle.status, oracle.output).toBe(nativeExit);
     if (nativeExit) expect(oracle.output).toMatch(/already been declared|cannot be bound multiple times/);
     else expect(JSON.parse(oracle.output)[0]).toMatchObject({ expectedTier: "review" });
@@ -135,7 +139,7 @@ ${source}\n`, { "../cli/validate-calibration.ts": "import { CORPUS, mechanicalCo
     ["erased function overloads", "function make(value: string): unknown[]; function make(value: number): unknown[]; function make(value: unknown) { return [BASE]; } export const CORPUS = make(1);"],
   ])("preserves valid canonical binding scopes for %s", async (_, source) => {
     const p = registryControl(`const BASE = { id: 'OWNED', kind: 'positive', location: 'fixture' }; ${source}\n`, { "types.ts": "export interface id { value: string }\n" });
-    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration.ts")).href)}); console.log(JSON.stringify(CORPUS.map(row => row.id)));`]);
+    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration/registry.ts")).href)}); console.log(JSON.stringify(CORPUS.map(row => row.id)));`]);
     expect(oracle.status, oracle.output).toBe(0);
     expect(JSON.parse(oracle.output)).toEqual(["OWNED"]);
     const result = await run(["--root", p.root, "--out", p.inventory]);
@@ -160,13 +164,13 @@ ${source}\n`, { "../cli/validate-calibration.ts": "import { CORPUS, mechanicalCo
     ["escaped numeric-looking string key", "", "module: { '\\x31e2': 'M6' }['1e2']"],
     ["allowed prototype-like key", "", "module: { '\\u0063onstructorValue': 'M6' }.constructorValue"],
   ])("decodes record keys for %s before assigning scorer ownership", async (_, declarations, properties) => {
-    const p = registryControl(`export const LIVE_TIERS = ['local', 'connected', 'hosted'];
-export function mechanicalCorpus(corpus) { return corpus.filter((e) => e.module === undefined); }
+    const p = registryControl(`export function mechanicalCorpus(corpus) { return corpus.filter((e) => e.module === undefined); }
 ${declarations}
 export const CORPUS = [{ id: 'OWNED', kind: 'positive', location: 'fixture', ${properties} }];\n`, {
-      "../cli/validate-calibration.ts": "import { CORPUS, mechanicalCorpus } from '../scan/calibration.ts'; const scoredCorpus = mechanicalCorpus(CORPUS);\n",
+      "constants.ts": "export const LIVE_TIERS = ['local', 'connected', 'hosted'];\n",
+      "../../cli/validate-calibration.ts": "import { CORPUS, mechanicalCorpus } from '../scan/calibration.ts'; const scoredCorpus = mechanicalCorpus(CORPUS);\n",
     });
-    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration.ts")).href)}); const { mechanicalCorpus, buildCoverageMatrix } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "src/scan/calibration.ts")).href)}); console.log(JSON.stringify({ members: CORPUS.map(entry => entry.id), scored: buildCoverageMatrix([], mechanicalCorpus(CORPUS)).rows.filter(row => !row.notScored).map(row => row.id) }));`]);
+    const oracle = await runNode(["--import", "tsx", "--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration/registry.ts")).href)}); const { mechanicalCorpus, buildCoverageMatrix } = await import(${JSON.stringify(pathToFileURL(join(ROOT, "src/scan/calibration.ts")).href)}); console.log(JSON.stringify({ members: CORPUS.map(entry => entry.id), scored: buildCoverageMatrix([], mechanicalCorpus(CORPUS)).rows.filter(row => !row.notScored).map(row => row.id) }));`]);
     expect(oracle.status, oracle.output).toBe(0);
     expect(JSON.parse(oracle.output)).toEqual({ members: ["OWNED"], scored: [] });
     const result = await run(["--root", p.root, "--out", p.inventory]);
@@ -204,10 +208,10 @@ export const CORPUS = [{ id: 'OWNED', kind: 'positive', location: 'fixture', ${p
     ["local closure called before shadow initialization", "const rows = [BASE]; function make() { const read = () => rows; const early = read(); const rows = [SIDE]; return early; } export const CORPUS = make();", {}],
     ["for-of input shadow", "const rows = [[BASE]]; function make() { for (const rows of rows) { return rows; } } export const CORPUS = make();", {}],
     ["imported forward initializer", "import { make } from './dep.ts'; export const CORPUS = make();", { "dep.ts": "const rows = later; const later = [{ id: 'BASE', kind: 'positive', location: 'fixture' }]; export function make() { return rows; }" }],
-    ["eager cyclic import", "import { make } from './dep.ts'; export const rows = [BASE]; export const CORPUS = make();", { "dep.ts": "import { rows } from './calibration.ts'; const early = rows; export function make() { return early; }" }],
+    ["eager cyclic import", "import { make } from './dep.ts'; export const rows = [BASE]; export const CORPUS = make();", { "dep.ts": "import { rows } from './registry.ts'; const early = rows; export function make() { return early; }" }],
   ])("enforces lexical readiness for %s", async (_, source, siblings) => {
     const p = registryControl(`const BASE = { id: 'BASE', kind: 'positive', location: 'fixture' }; const SIDE = { ...BASE, id: 'SIDE' }; ${source}\n`, siblings);
-    const oracle = await runNode(["--input-type=module", "--eval", `await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration.ts")).href)});`]);
+    const oracle = await runNode(["--input-type=module", "--eval", `await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration/registry.ts")).href)});`]);
     expect(oracle.status, oracle.output).toBe(1);
     expect(oracle.output).toContain("ReferenceError");
     const result = await run(["--root", p.root, "--out", p.inventory]);
@@ -221,10 +225,10 @@ export const CORPUS = [{ id: 'OWNED', kind: 'positive', location: 'fixture', ${p
     ["deferred local closure", "function make() { const read = () => rows; const rows = [BASE]; return read(); } export const CORPUS = make();", {}],
     ["for-of body shadow", "function make() { for (const rows of [[SIDE]]) { const rows = [BASE]; return rows; } } export const CORPUS = make();", {}],
     ["initialized dependency factory", "import { make } from './dep.ts'; export const CORPUS = make();", { "dep.ts": "export function make() { return rows; } const rows = [{ id: 'BASE', kind: 'positive', location: 'fixture' }];" }],
-    ["deferred cyclic import", "import { make } from './dep.ts'; export const rows = [BASE]; export const CORPUS = make();", { "dep.ts": "import { rows } from './calibration.ts'; export function make() { return rows; }" }],
+    ["deferred cyclic import", "import { make } from './dep.ts'; export const rows = [BASE]; export const CORPUS = make();", { "dep.ts": "import { rows } from './registry.ts'; export function make() { return rows; }" }],
   ])("preserves lexical readiness for %s", async (_, source, siblings) => {
     const p = registryControl(`const BASE = { id: 'BASE', kind: 'positive', location: 'fixture' }; const SIDE = { ...BASE, id: 'SIDE' }; ${source}\n`, siblings);
-    const oracle = await runNode(["--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration.ts")).href)}); console.log(JSON.stringify(CORPUS.map(entry => entry.id).sort()));`]);
+    const oracle = await runNode(["--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration/registry.ts")).href)}); console.log(JSON.stringify(CORPUS.map(entry => entry.id).sort()));`]);
     expect(oracle.status, oracle.output).toBe(0);
     const result = await run(["--root", p.root, "--out", p.inventory]);
     expect(result.status, result.output).toBe(0);
@@ -247,7 +251,7 @@ const ONE = { ...BASE, id: 'ONE' }; const TWO = { ...BASE, id: 'TWO' }; const se
 function make() { ${body} }
 export const CORPUS = make();\n`);
     // Only this test's newly authored fixture is executed; census input remains unevaluated by the CLI.
-    const oracle = await runNode(["--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration.ts")).href)}); console.log(JSON.stringify(CORPUS.map(entry => entry.id).sort()));`]);
+    const oracle = await runNode(["--input-type=module", "--eval", `const { CORPUS } = await import(${JSON.stringify(pathToFileURL(join(p.root, "src/scan/calibration/registry.ts")).href)}); console.log(JSON.stringify(CORPUS.map(entry => entry.id).sort()));`]);
     expect(oracle.status, oracle.output).toBe(0);
     const result = await run(["--root", p.root, "--out", p.inventory]);
     expect(result.status, result.output).toBe(0);
@@ -378,9 +382,9 @@ export const CORPUS = [{ id: 'BASE', kind: 'positive', location: 'fixture', meta
       const inventory = JSON.parse(readFileSync(p.inventory, "utf8")) as { rows: { dependency: string; observedIdentity: unknown; declaredIdentity: unknown; state: string; assertionVenue: unknown }[] };
       expect(inventory.rows.find(row => row.dependency === "node:fs")).toMatchObject({ observedIdentity: null, declaredIdentity: "node:fs", state: "wholly-unbound", assertionVenue: null });
       // This control retains a host-only file while requiring the missing committed input to reject.
-      p.git(["rm", "src/scan/input.json"]);
+      p.git(["rm", "src/scan/calibration/input.json"]);
       p.git(["-c", "user.name=Census control", "-c", "user.email=census@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Remove snapshot input"]);
-      writeFileSync(join(p.root, "src/scan/input.json"), '{"version":1}');
+      writeFileSync(join(p.root, "src/scan/calibration/input.json"), '{"version":1}');
       const absent = await run(["--root", p.root, "--out", p.inventory]);
       expect(absent.status, absent.output).toBe(1);
       expect(absent.output).toContain("must resolve to retained text bytes");

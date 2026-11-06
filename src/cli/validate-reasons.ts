@@ -367,7 +367,7 @@ console.log(`Recorded reasons (#1033): ${reasons.length} — ${empirical.length}
 console.log(
   roots.length > 0
     ? "  parity exemptions (#1454) not folded in — --root narrowed this run to a caller-chosen surface. Run without --root to hold them."
-    : `  including ${exemptionReasons.length} parity exemption(s) held as data in src/scan/calibration.ts, outside the file walk's reach (#1454)`,
+    : `  including ${exemptionReasons.length} parity exemption(s) held as data in src/scan/calibration/parity.ts, outside the file walk's reach (#1454)`,
 );
 if (process.argv.includes("--issues"))
   console.log(`  including ${issueReasons.length} recorded in ${issues.length} open-issue bodies/comments (closed issues out of scope by decision, #1246)`);

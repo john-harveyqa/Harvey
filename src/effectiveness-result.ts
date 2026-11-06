@@ -507,7 +507,7 @@ function m1Observations(root: string, corpus: readonly CorpusEntry[], committed:
     rows: matrix.rows,
     pairing: { pairs: [{ findings: tiered, entries: offline }] },
     provenance: {
-      producer: "src/scan/calibration.ts#buildCoverageMatrix over src/scan/rule-corpus-pairing.ts#committedScanFindings",
+      producer: "src/scan/calibration/scoring.ts#buildCoverageMatrix over src/scan/rule-corpus-pairing.ts#committedScanFindings",
       tool: "committed offline mechanical scan (src/cli/dry-run.ts; scanner identities in dry-run/artifact-family.json), kept honest by heavy:dry-run-drift",
       inputs,
       command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json",
@@ -648,7 +648,7 @@ function parityExemptionObservation(exemption: ParityExemption, producerIds: rea
     id: `${exemption.module}/${tier}/parity-exemption`,
     module: exemption.module as AuditModule,
     tier,
-    observation: `${exemption.module} has no answer-key rows an offline scan can score; its parity exemption (src/scan/calibration.ts PARITY_EXEMPTIONS) names the substitute gates that stand in`,
+    observation: `${exemption.module} has no answer-key rows an offline scan can score; its parity exemption (src/scan/calibration/parity.ts PARITY_EXEMPTIONS) names the substitute gates that stand in`,
     population: { producers: producerIds.length, positives: 0, negatives: 0 },
     producerIds,
     rowIds: [],

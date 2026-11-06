@@ -74,10 +74,10 @@ export function allSelfMatchingKeys(corpora: MatchKeyedCorpus[] = matchKeyedCorp
 
 // The files whose `match: string[]` declaration IS accounted for by the registry above. A path that
 // appears in the tree scan and not here is a corpus nobody is sweeping.
-//   calibration.ts        — declares MatchKeyedRow, the shape itself (the checker's own input type)
-//   calibration/types.ts  — CorpusEntry,   registered as CORPUS
-//   semantic-corpus.ts    — SemanticEntry, registered as SEMANTIC_CORPUS and, re-used, FREE_RECALL_CORPUS
-const DECLARING_SOURCES = ["scan/calibration.ts", "scan/calibration/types.ts", "scan/semantic-corpus.ts"];
+//   calibration/matching.ts — declares MatchKeyedRow, the shape itself (the checker's own input type)
+//   calibration/types.ts    — CorpusEntry,   registered as CORPUS
+//   semantic-corpus.ts      — SemanticEntry, registered as SEMANTIC_CORPUS and, re-used, FREE_RECALL_CORPUS
+const DECLARING_SOURCES = ["scan/calibration/matching.ts", "scan/calibration/types.ts", "scan/semantic-corpus.ts"];
 
 const MATCH_FIELD = /^\s+match(?:All)?\??: (readonly )?string\[\](?:\[\])?/m;
 
