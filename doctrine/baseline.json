@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "6d026e684a69ed57bc102872d12efa1db239bcdafab1bda4b249640836e56130",
-    "entryId": "DD-0080",
-    "at": "2026-11-02"
+    "sha": "d22bc80b6ec2375a718eebec863ba1a5924cb795ce72f92752bead2fe71958c8",
+    "entryId": "DD-0091",
+    "at": "2026-11-06"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "d883d65505a75aaaad0efe2c4b731a436b56bede4126e94076ef6dbf56ecf762",
@@ -25,9 +25,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/corpus-advisory-refresh.md": {
-    "sha": "b7e031f983bfa890340742964f6883ebd6e5da34f7cf2b98cb3a481ef05293ef",
-    "entryId": "DD-0081",
-    "at": "2026-11-02"
+    "sha": "372bb088b103b2652dea9d08598195660629c316f2b20743e4bddfd9767c8632",
+    "entryId": "DD-0093",
+    "at": "2026-11-06"
   },
   "docs/runbooks/dry-run-calibration.md": {
     "sha": "a3bba3709430c50d2ebadf55e22cb2c814c54157d10e2eefddc77c2c907798a7",
@@ -50,9 +50,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "7ffc762547f504e61eabb90fac5b8ce2e6940ede9a5fa4925d61282d6daed7a9",
-    "entryId": "DD-0077",
-    "at": "2026-10-31"
+    "sha": "9256634479c4e594d81d7906bcc0ab4e11811c3dfc6429111bb91fbb5dfb82d8",
+    "entryId": "DD-0095",
+    "at": "2026-11-06"
   },
   "docs/runbooks/full-engagement-run.md": {
     "sha": "4e212f2b549e5e2908198d4f21cd292d03ecf3439cf8eb60f67c1e06fc304728",
@@ -70,9 +70,9 @@
     "at": "2026-10-21"
   },
   "docs/runbooks/m2-pentest-ops.md": {
-    "sha": "aaa5724f0e6d4cbe106b6d886c570059686124fffcff636cae0946e0cd78cb18",
-    "entryId": "DD-0063",
-    "at": "2026-10-27"
+    "sha": "cc180ec5170b1dec57afbf3e5f256d2ab98ea499c8eeb1151f6a67204e09cafc",
+    "entryId": "DD-0099",
+    "at": "2026-11-06"
   },
   "docs/runbooks/pr-self-review.md": {
     "sha": "0990e6b64d3d3ae692577520e40a6e64375395821e0a91b09082664b71704ad6",

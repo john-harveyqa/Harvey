@@ -153,13 +153,15 @@ Anchoring a timing window to the child's first byte (not `spawn()`) is necessary
 enough. When the child is CPU-bound and its own event loop is blocked, a wall-clock window after
 readiness still measures host load, not the child. Bound such children by CPU progress instead of
 wall time (see `cpuProgress` in `src/cli/dry-run-registry-input-cli.test.ts`, GitLab #1395).
-Production children started through `runGuardCommand` take `cpuBound: { budgetMs, stallMs }` in place of a wall deadline (`src/process-group-cpu.ts`, GitLab #1497). When selecting processes to stop under SIGSTOP starvation, select by ancestry, never by title: vitest workers retitle themselves `node (vitest N)` and look identical across sessions.
+Production children started through `runGuardCommand` (`src/guard-mutation-process.ts`) take `cpuBound: { budgetMs, stallMs, wallCeilingMs? }` in place of a wall deadline (`src/process-group-cpu.ts`, GitLab #1497). A stall is called only at a successful CPU read that finds no CPU advance for `stallMs` (since the last advance, or since spawn). A sample that fails, or that lists no member of the group, is recorded as `sampler-unavailable` and never counts toward a stall. A wall ceiling (default 10x `budgetMs`) ends a group that trickles CPU or whose every sample fails, with `boundReached: "wall-ceiling"` (GitLab #1734). On macOS the meter is a lower bound: it misses CPU used by members that start and exit between two samples (GitLab #1744). When selecting processes to stop under SIGSTOP starvation, select by ancestry, never by title: vitest workers retitle themselves `node (vitest N)` and look identical across sessions.
 
 On macOS, `kill(-pgid)` answers EPERM (not ESRCH) while a process group's only members are
 zombies. Signal groups the test owns through `src/process-group-signal.ts` rather than calling
 `process.kill(-pgid, …)` directly (GitLab #1389).
 
 Light-suite tests that start a synchronous child (`spawnSync`, `execFileSync`, `execSync`) without a `timeout` get a 120 s default from `vitest.sync-child-bound.ts` (GitLab #1564), because vitest's own timeout never fires while the worker is blocked. Give a slower synchronous child its own `timeout`, or make it asynchronous and bound it by CPU progress (`GroupCpuMeter`, `runCpuBounded`). `HARVEY_SYNC_CHILD_DEFAULT_TIMEOUT_MS` overrides the default.
+
+`src/corpus-cache-preflight.test.ts` bounds each corpus CLI invocation by CPU with `GroupCpuMeter` (120 s of CPU, 90 s stall) plus a 300 s wall backstop (GitLab #1533, #1599; operator ruling 2026-11-05). MEASURED 2026-11-05: vitest's 60 s worker RPC acknowledgement did not end an async hook that ran 124 s or async tests that ran 84.5 s, because their event loops stayed free. The 60 s limit still stands for synchronous blocking: keep any window that blocks the worker's event loop well under it.
 
 ## What this policy is NOT
 
