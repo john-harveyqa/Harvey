@@ -98,8 +98,8 @@ export const stem = (p: string): string => p.replace(/(?<=[^/])\.[a-z]+$/i, "");
 // basename anyway: an App Router handler is `app/api/<name>/route.ts` (so its benign twin is a
 // sibling `<name>-safe/route.ts`, never a `route-safe.ts`, which Next.js would not serve); a
 // Supabase Edge Function is `supabase/functions/<name>/index.ts`; and a migration is
-// `supabase/migrations/<version>_<name>.sql`, where the version is an ordering key that a twin
-// cannot share (`supabase start` refuses a duplicate version). MEASURED 2026-11-06 over
+// `supabase/migrations/<version>_<name>.sql`, where the version is an ordering key a twin must
+// not share (`supabase start` refuses a duplicate version). MEASURED 2026-11-06 over
 // dry-run/findings.json: six benign twins that already existed under those conventions —
 // ar-cors-reflected-safe, ar-debug-env-safe, ar-mass-bare-safe, admin/revenue-guarded,
 // admin/users-jwt-guarded, send-email-safe — were invisible to `stem` alone, and their rules sat
@@ -272,7 +272,7 @@ export const TWIN_BACKLOG: readonly string[] = ["Copyleft license conflict", "Se
  * GitLab #1090 — why each TWIN_BACKLOG row has no twin. A row here is a MEASURED claim about the
  * derivation and the detector, not a judgement that the class has no safe form: both classes have
  * one, and in both cases the corpus already scores it. Each `falsifier` is a shell command that
- * exits 0 once the stated blocker is gone (127 when it cannot be checked), so the reason can be
+ * exits 0 once the stated blocker is gone (127 when the check is unavailable), so the reason can be
  * re-tested rather than believed.
  */
 export const TWIN_BACKLOG_REASONS: readonly { unit: string; engine: string; reason: string; falsifier: string }[] = [

@@ -6,7 +6,7 @@
 // #1676 found that half satisfied by the empty string for 82 of 114 rules and left 75 units on
 // TWIN_BACKLOG. Every row here is a negative whose FILE NAME derives from the positive it twins,
 // so the gate can pair it; most of them are the same benign shape an existing negative already
-// models under a name the derivation cannot reach (recorded in each note). Each fixture keeps the
+// models under a name the derivation does not reach (recorded in each note). Each fixture keeps the
 // rule's sink or configuration surface and removes only the defect, so the rule's silence is its
 // own stated boundary — a sanitizer it declares, a pattern-not it carves out, a literal it
 // excludes — never an off-language or empty file.
