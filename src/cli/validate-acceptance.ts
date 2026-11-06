@@ -25,7 +25,7 @@
 //
 // Exit codes are three-valued ON PURPOSE, because the negative controls have to tell a gate that
 // FAILED from a gate that could not RUN:
-//   0  passed, or a green no-op (no closing keyword and no `remainder:` line)
+//   0  passed, or a green no-op (no closing keyword, no `remainder:` and no `follow-up:` line)
 //   1  the gate failed — a criterion is unaccounted for, or a remainder is dead
 //   2  the gate could not run (no input, `gh` unavailable, a seed that could not be planted)
 // A CI negative control that accepted "non-zero" would go green on exit 2, which is the shape
@@ -42,8 +42,9 @@
 // live issue state, so CI can prove the gate can still fail on a PR that closes nothing.
 // --selftest-close does the same for the close path, one case per close path in both directions.
 //
-// --seed-drop-disposition / --seed-bare-evidence / --seed-remainder <n> plant the same violations
-// into a REAL body (--pr / --body-file), mirroring validate-conservation.ts's --seed-* flags.
+// --seed-drop-disposition / --seed-bare-evidence / --seed-remainder <n> / --seed-follow-up <n> plant
+// the same violations into a REAL body (--pr / --body-file), mirroring validate-conservation.ts's
+// --seed-* flags. A `follow-up: #N` line (#1048) is held to the same liveness as `remainder: #N`.
 
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
@@ -67,6 +68,7 @@ import {
   SELFTEST_WORLD,
   seedBareEvidence,
   seedDropDisposition,
+  seedFollowUp,
   seedRemainder,
   selftestCases,
   type ClosingRef,
@@ -401,6 +403,12 @@ try {
     body = seedRemainder(body, Number(seedRemainderTarget));
     seeded.push(`appended \`remainder: #${seedRemainderTarget}\` — the liveness check must now fail naming which condition`);
   }
+  const seedFollowUpTarget = flag("--seed-follow-up");
+  if (args.includes("--seed-follow-up")) {
+    if (!seedFollowUpTarget || !/^\d+$/.test(seedFollowUpTarget)) die("--seed-follow-up needs an issue number that is CLOSED or nonexistent");
+    body = seedFollowUp(body, Number(seedFollowUpTarget));
+    seeded.push(`appended \`follow-up: #${seedFollowUpTarget}\` — a reported follow-up that was never filed (#1048) must fail naming which condition`);
+  }
 } catch (e) {
   die(`${(e as Error).message}. The negative control planted nothing, so a pass below would prove nothing.`);
 }
@@ -423,6 +431,6 @@ if (initialPr) {
 console.log(args.includes("--json") ? JSON.stringify(report, null, 2) : formatAcceptance(report));
 // #1568. A PR that closes nothing is a legitimate green no-op, so it is DECLARED rather than left
 // as an empty receipt — which is what a run that died before reading the PR would also leave.
-if (report.noop) recordDeclaredNoOp("acceptance-pr", "this PR body carries no closing keyword, GitHub records no closing reference and there is no `remainder:` line, so there were no criteria to conserve");
+if (report.noop) recordDeclaredNoOp("acceptance-pr", "this PR body carries no closing keyword, GitHub records no closing reference and there is no `remainder:` or `follow-up:` line, so there were no criteria to conserve");
 else recordMeasured("acceptance-pr", report.issues.length + report.remainders.length, `issue(s) and remainder(s) held to their stated criteria from ${source}`);
 process.exit(report.ok ? 0 : 1);

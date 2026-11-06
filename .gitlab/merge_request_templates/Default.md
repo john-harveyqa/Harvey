@@ -19,6 +19,11 @@ and nothing in parentheses before it.
   ACCEPTANCE #<issue>.<n> split: <remainder issue #, which must exist, be open and be linked from #<issue>>
   ACCEPTANCE #<issue>.<n> relayed: <the question, which must ALSO be a comment on #<issue>>
   ACCEPTANCE #<issue> no-stated-criteria: <what the bar was>   (only if the issue states none)
+  follow-up: #<issue filed for work found en route>              (one line per filed follow-up)
+
+FOLLOW-UPS: file the issue first, then write its number here. A `follow-up: #N` line is held to an
+issue that exists and is open (Gate 2, `src/acceptance-conservation.ts`); a follow-up described in
+prose with no number is the unfiled claim GitLab #1048 measured.
 
 Evidence must contain a backticked command, path, identifier or test name; a bare "done" is not
 evidence. Do not name a criterion the issue does not state, and do not skip one.

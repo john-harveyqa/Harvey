@@ -60,8 +60,10 @@ Record one line per **stated** criterion, using this grammar so the verifier and
 ```
 ACCEPTANCE #<issue>.<n> <met|split|relayed>: <detail>
 ACCEPTANCE #<issue> no-stated-criteria: <what the bar was>
+follow-up: #<issue you filed for work found en route>
 ```
 
+- One `follow-up: #N` line per follow-up you filed, each on its own line. Gate 2 of the acceptance gate (`src/acceptance-conservation.ts`) holds the number to an issue that exists and is open, the same check a `split` remainder gets; a follow-up with no line is a follow-up nothing checks.
 - Number criteria **positionally** by the bullets in the issue's `## Acceptance` section. Naming a criterion the issue does not state, or skipping one, is wrong.
 - Evidence must contain a backticked command, path, identifier, or test name. A bare assertion is not evidence.
 - Keep each disposition on **one line**, with a colon (not an em-dash) after the verdict and no parenthetical before it.
@@ -86,6 +88,8 @@ Fix it in this batch when ALL hold: (a) same subsystem or code you are already t
 
 Reserve `follow_ups` for items failing one of those four, and name **which one** in the entry's `blocker` field. "Non-blocking" and "out of scope" are not reasons.
 
+**File before you report.** A follow-up exists once it has an issue number and not before. For each surviving follow-up, search for a duplicate, create the issue (`glab issue create`), put its number in the `follow_ups` entry, and add a `follow-up: #N` line to the MR description. A title-only entry is a reported follow-up, not a filed one, and nothing reads the report: one sweep reported eight and filed zero of them, including the finding that became GitLab #1024 (GitLab #1048).
+
 ## Return value
 
 ```json
@@ -94,8 +98,8 @@ Reserve `follow_ups` for items failing one of those four, and name **which one**
  "split": [{"original": N, "remainder": N}],
  "closed_stale": [{"number": N, "evidence": "..."}],
  "skipped": [{"number": N, "reason": "..."}],
- "follow_ups": [{"title": "...", "detail": "...", "files": [], "blocker": "..."}],
+ "follow_ups": [{"number": N, "title": "...", "blocker": "..."}],
  "instruction_updates": []}
 ```
 
-Every completed issue carries its acceptance evidence criterion by criterion — an independent verifier re-checks it and the supervisor reopens anything you cannot back up.
+Every completed issue carries its acceptance evidence criterion by criterion — an independent verifier re-checks it and the supervisor reopens anything you cannot back up. Every `follow_ups` entry carries the number of the issue you filed; an entry without one is the miss #1048 measured.
