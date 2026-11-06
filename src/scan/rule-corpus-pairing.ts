@@ -21,6 +21,13 @@
 // half was never affected and stays fatal — and the remaining 67 are twinless, enumerated in
 // TWIN_BACKLOG below rather than summarised.
 //
+// RE-MEASURED 2026-11-06 (GitLab #1090), same predicate over the regenerated artifact: 114 of 114
+// `harvey-*` rules pair on both halves, and the outside-engine units all pair except the two
+// enumerated in TWIN_BACKLOG. What changed is `twinKey` (three framework conventions the name
+// derivation now reads through), 58 name-derived twin fixtures (b31-benign-twins.entries.ts), one
+// renamed twin (pages/api/report-safe.js) and one executed dependency pair ("Unpinned dependency").
+// The live `validate-calibration` run reports its own, larger, twinless count beside this one.
+//
 // Where a twin IS resolved it proves (a) a benign twin of this rule's own fixture exists in the
 // corpus and (b) the rule produced nothing on it. It does NOT prove the twin exercises the specific
 // sanitizer the rule implements — a declared rule↔entry link would, and is tracked as follow-up
@@ -86,6 +93,23 @@ export function committedScanFindings(): Finding[] {
 // by accident). It now imports THIS binding, so the same reversion reddens the test that claims to
 // catch it.
 export const stem = (p: string): string => p.replace(/(?<=[^/])\.[a-z]+$/i, "");
+// GitLab #1090 — the identity the twin derivation compares. Three framework conventions put a
+// fixture's identity somewhere other than its basename, and the derivation used to read the
+// basename anyway: an App Router handler is `app/api/<name>/route.ts` (so its benign twin is a
+// sibling `<name>-safe/route.ts`, never a `route-safe.ts`, which Next.js would not serve); a
+// Supabase Edge Function is `supabase/functions/<name>/index.ts`; and a migration is
+// `supabase/migrations/<version>_<name>.sql`, where the version is an ordering key that a twin
+// cannot share (`supabase start` refuses a duplicate version). MEASURED 2026-11-06 over
+// dry-run/findings.json: six benign twins that already existed under those conventions —
+// ar-cors-reflected-safe, ar-debug-env-safe, ar-mass-bare-safe, admin/revenue-guarded,
+// admin/users-jwt-guarded, send-email-safe — were invisible to `stem` alone, and their rules sat
+// on TWIN_BACKLOG as "no benign twin fixture". Scoped to those three path shapes on purpose: a
+// bare `index` collapse would make `dead/index.ts` read as "dead" and prefix-match unrelated files.
+export const twinKey = (p: string): string =>
+  stem(p)
+    .replace(/^(app\/.+)\/route$/, "$1")
+    .replace(/^(supabase\/functions\/[^/]+)\/index$/, "$1")
+    .replace(/^(supabase\/migrations\/)\d+_/, "$1");
 const filePart = (location: string): string => location.replace(/^\[source\] /, "").split(":")[0] ?? location;
 const BENIGN_SUFFIX = /-(safe|fixed|guarded|scoped|allowlist)$/;
 
@@ -128,9 +152,18 @@ export function pairUnits(
 ): UnitPairing[] {
   const tracked = execFileSync("git", ["ls-files", "targets/calibration"], { cwd: repoRoot, encoding: "utf8" })
     .trim().split("\n").map((p) => p.replace(/^targets\/calibration\//, ""));
-  const negativeFixtures = corpus
-    .filter((e) => e.kind === "negative")
-    .flatMap((e) => tracked.filter((p) => p.toLowerCase().includes(e.location.toLowerCase())).map((p) => ({ entry: e.id, fixture: p })));
+  // One row per tracked benign fixture, labelled with the MOST SPECIFIC negative entry covering
+  // it. Entry locations are substrings, and a dependency negative located at "next" covers every
+  // path containing those four letters, so without this the twin for next.config-safe.js was
+  // reported under a Next.js advisory row (MEASURED 2026-11-06). Which fixtures are candidates is
+  // unchanged; only the label is.
+  const coveredBy = new Map<string, { entry: string; fixture: string; specificity: number }>();
+  for (const e of corpus.filter((c) => c.kind === "negative")) {
+    for (const p of tracked.filter((path) => path.toLowerCase().includes(e.location.toLowerCase()))) {
+      if ((coveredBy.get(p)?.specificity ?? -1) < e.location.length) coveredBy.set(p, { entry: e.id, fixture: p, specificity: e.location.length });
+    }
+  }
+  const negativeFixtures = [...coveredBy.values()].map(({ entry, fixture }) => ({ entry, fixture }));
 
   return units.map(({ id, engine, taxonomy }) => {
     const own = findings.filter((f) => f.taxonomy === taxonomy);
@@ -168,16 +201,25 @@ export function pairUnits(
       }
       return { rule: id, engine, positives, twin: { entry: pair.negative.entry.id, fixture: pair.negative.fixture } };
     }
-    const firedStems = new Set(own.map((f) => stem(filePart(f.location))));
+    const firedStems = new Set(own.map((f) => twinKey(filePart(f.location))));
+    // Two name relations make a candidate: the candidate extends a fired name (`lib/jwt-safe` for
+    // `lib/jwt`), or the fired name extends the candidate's base (`lib/jwt-decode` for
+    // `lib/jwt-safe`). The second is read at a `-` boundary: without one, MEASURED 2026-11-06,
+    // `supabase/migrations/<v>_rls.sql` answered as the twin of every `rls_disable_*` migration
+    // because `rls` is a bare prefix of `rls_disable_hotfix` — a twin by coincidence of spelling.
+    const extendsFired = (s: string): boolean => [...firedStems].some((p) => s.startsWith(`${p}-`));
     const candidates = negativeFixtures.filter(({ fixture }) => {
-      const s = stem(fixture);
-      return [...firedStems].some((p) => s.startsWith(`${p}-`) || (s !== p && p.startsWith(s.replace(BENIGN_SUFFIX, ""))));
+      const s = twinKey(fixture);
+      return extendsFired(s) || [...firedStems].some((p) => s !== p && p.startsWith(`${s.replace(BENIGN_SUFFIX, "")}-`));
     });
     if (candidates.length === 0) return { rule: id, engine, positives, twinless: "no benign twin fixture — nothing proves it stays silent on the safe form of what it flags" };
     // A candidate the rule ALSO fired on proves nothing about silence. Several corpus fixtures are
     // shared files carrying both a planted defect and its benign sibling, so this is the normal
     // case, not an error — the rule is unpaired only when EVERY candidate carries one of its hits.
-    const twin = candidates.find(({ fixture }) => !firedStems.has(stem(fixture)));
+    // A sibling that names its positive (`ar-mass-bare-safe` for `ar-mass-bare`) is preferred over
+    // a looser base match (`ar-mass-safe`): the twin should be the one authored for this positive.
+    const silent = candidates.filter(({ fixture }) => !firedStems.has(twinKey(fixture)));
+    const twin = silent.find(({ fixture }) => extendsFired(twinKey(fixture))) ?? silent[0];
     if (!twin) return { rule: id, engine, positives, twinless: `every benign twin candidate (${candidates.map((c) => c.fixture).join(", ")}) also carries a hit from this rule — nothing shows it staying silent` };
     return { rule: id, engine, positives, twin };
   });
@@ -207,29 +249,47 @@ export function ruleCorpusPairings(
 //
 // This list is what remains, enumerated rather than summarised, and it is a RATCHET: a unit not on
 // it that becomes twinless FAILS, and a unit on it that gains a real twin fails as STALE. It can
-// only shrink. Writing a benign twin fixture for 75 units is the actual remediation and is tracked
-// separately — what is NOT acceptable, and what this replaces, is a green gate asserting a silence
+// only shrink. What is NOT acceptable, and what this replaces, is a green gate asserting a silence
 // nobody has observed.
-export const TWIN_BACKLOG: readonly string[] = [
-  "Browser-only sanitizer in a server-rendered component", "GitHub Actions workflow grants write-all token permissions",
-  "Migration disables RLS on a public table (static)", "Migration table without RLS (static)", "Role with BYPASSRLS defeats row-level security (static)",
-  "Sensitive file in public/ directory", "Unpinned dependency", "harvey-aead-decipher-no-final", "harvey-auth-admin-in-client",
-  "harvey-authed-no-role-check", "harvey-body-parser-no-limit", "harvey-code-injection-eval", "harvey-cors-reflected-origin",
-  "harvey-cors-reflected-origin-object", "harvey-crypto-createcipher", "harvey-crypto-pseudorandombytes", "harvey-csp-unsafe-inline",
-  "harvey-dangerously-allow-browser", "harvey-dangerously-set-inner-html", "harvey-dangerously-set-inner-html-prop",
-  "harvey-dangerously-set-inner-html-stored", "harvey-document-write", "harvey-dom-innerhtml", "harvey-dynamic-require",
-  "harvey-edgefn-secret-fallback", "harvey-fail-open", "harvey-gcm-no-authtaglength", "harvey-hpp-query-cast", "harvey-href-js-url",
-  "harvey-idor-param", "harvey-img-remotepatterns-wild", "harvey-incomplete-sanitize", "harvey-insecure-random-token",
-  "harvey-insecure-ws-url", "harvey-internal-state-response", "harvey-jwt-decode-noverify", "harvey-jwt-decode-render",
-  "harvey-lib-code-injection", "harvey-lib-command-injection", "harvey-lib-path-traversal", "harvey-log-injection",
-  "harvey-mass-assignment-bare", "harvey-missing-frame-options", "harvey-missing-hsts", "harvey-missing-nosniff",
-  "harvey-missing-sri", "harvey-nextconfig-env-secret", "harvey-open-url-sink", "harvey-path-traversal", "harvey-pg-ssl-disabled",
-  "harvey-plaintext-password", "harvey-postgrest-filter-injection", "harvey-postmessage-no-origin", "harvey-postmessage-wildcard",
-  "harvey-prod-sourcemaps", "harvey-prototype-pollution", "harvey-public-bucket", "harvey-redos", "harvey-secret-in-url-param",
-  "harvey-sensitive-response-cached", "harvey-server-action-noauth", "harvey-serveractions-origin-wild", "harvey-service-role-in-client",
-  "harvey-set-attribute-xss", "harvey-static-iv", "harvey-template-injection", "harvey-token-in-webstorage", "harvey-unsafe-deserialization",
-  "harvey-verbose-error", "harvey-vite-service-role-in-client", "harvey-vm-unsafe-sandbox", "harvey-weak-cipher",
-  "harvey-weak-hash-security", "harvey-zip-slip", "javascript.node-crypto.security.create-de-cipher-no-iv.create-de-cipher-no-iv",
+//
+// GitLab #1090 — RE-MEASURED 2026-11-06 over dry-run/findings.json after the twins landed:
+//
+//   75 rows on this list before: 73 of them now resolve a twin. 6 pair through fixtures that
+//   already existed under a framework convention `stem` could not read (`twinKey` above), 1 pairs
+//   through an executed dependency root (dependency-pairings.ts, "Unpinned dependency"), and the
+//   rest through the name-derived twins in b31-benign-twins.entries.ts — one tracked file per
+//   positive, each keeping the rule's sink and removing only the defect.
+//   2 rows remain, each with a structured reason in TWIN_BACKLOG_REASONS below. One of them,
+//   "Copyleft license conflict", is NEW here: until this sweep it read as paired because `package`
+//   was a bare prefix of its manifest coordinate, the #1676 class of defect at a different letter
+//   count, and the `-` boundary in the derivation above ended that.
+//
+// Every row on this list has a reason on TWIN_BACKLOG_REASONS, and the test holds the two in
+// lockstep: a row with no reason, or a reason for a row that gained a twin, fails.
+export const TWIN_BACKLOG: readonly string[] = ["Copyleft license conflict", "Sensitive file in public/ directory"];
+
+/**
+ * GitLab #1090 — why each TWIN_BACKLOG row has no twin. A row here is a MEASURED claim about the
+ * derivation and the detector, not a judgement that the class has no safe form: both classes have
+ * one, and in both cases the corpus already scores it. Each `falsifier` is a shell command that
+ * exits 0 once the stated blocker is gone (127 when it cannot be checked), so the reason can be
+ * re-tested rather than believed.
+ */
+export const TWIN_BACKLOG_REASONS: readonly { unit: string; engine: string; reason: string; falsifier: string }[] = [
+  {
+    unit: "Sensitive file in public/ directory",
+    engine: "Harvey TS/AST detectors",
+    reason:
+      "MEASURED 2026-11-06: the safe form exists and is examined — public/robots.txt and public/favicon.ico are walked by checkPublicDirSensitive (src/scan/semgrep.ts) and draw nothing — but no name-derived twin can exist for either positive. The derivation needs a tracked file whose name extends the positive's (public/backup-* for backup.sql, public/.env-* for .env.production) and the detector keys on that same basename: its `^(backup|dump|database|db[-_]?dump)\\b` reads `-` as a word boundary, so every public/backup-* name re-fires it, and no conventional benign file carries a public/.env- prefix. The executed-pair route is closed too: this check runs inside the semgrep phase, whose producer receipts need the semgrep binary `pnpm verify` runs without.",
+    falsifier: "test -f src/scan/semgrep.ts || exit 127; ! grep -qF '(backup|dump|database|db[-_]?dump)\\\\b' src/scan/semgrep.ts",
+  },
+  {
+    unit: "Copyleft license conflict",
+    engine: "dependency / supply-chain / licence checks",
+    reason:
+      "MEASURED 2026-11-06: its one artifact finding is located at a manifest coordinate, `package.json (@img/sharp-libvips-linux-riscv64@1.2.4)`, not at a fixture path, so no tracked file can extend its name; the permissive twin the corpus scores (N-LICENSE-PERMISSIVE-TRANSITIVE, sharp@0.34.5) resolves from the same root lockfile. An executed pair, the route its sibling dependency units take, needs a second lockfile root carrying a copyleft resolution, and the pairing test's provider substitute admits the osv-scanner call for the test-quality lockfile only (src/scan/rule-corpus-pairing.test.ts).",
+    falsifier: "test -f src/scan/calibration/dependency-pairings.ts || exit 127; grep -q 'detector: \"dependency-license\"' src/scan/calibration/dependency-pairings.ts",
+  },
 ];
 
 /**
