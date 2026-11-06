@@ -11,10 +11,22 @@ the six-hour run budget. Runtime consumers still check freshness when they read 
 payload. A start-of-run receipt covers only the preflight instant; consumers
 validate freshness again at each read.
 
+**State on GitLab, MEASURED 2026-11-05: the early-warning channel above is not running.** The
+daily `corpus-drift` schedule was a GitHub workflow. `ci/gitlab/migration-map.json` records
+`.github/workflows/corpus-drift.yml` as `blocked` with no replacement job, no GitLab pipeline
+schedule runs it, and no merge-request job runs the snapshot freshness preflight. Every committed
+snapshot in `src/scan/__fixtures__/corpus-advisories/manifest.json` expired at
+2026-10-03T12:11:27Z. Until the snapshots are recaptured and a GitLab job runs the preflight,
+nothing warns before an expiry; an expired snapshot is the current state, not an alarm that fired.
+
 When the warning fires, the owner prepares a reviewed refresh before the earliest
 expiry. Confirm that each target's pinned commit is unchanged, obtain authorization for
 the live OSV submission, and run `tools/harvey-tsx src/cli/corpus-advisory-snapshot.ts`
-from a fresh worktree. The scanner is the only writer of compressed payloads and manifest
+from a fresh worktree, then `tools/harvey-tsx src/cli/corpus-registry-integrity-snapshot.ts`
+(GitLab #1556): a pin bump needs both recaptured. The second captures every pin by default
+(`--target <slug>` for one). A pin that does not clone is reported and skipped, keeps its
+committed capture, and makes the run exit 1. The flori-web and effective pins do not clone until
+GitLab #1399 is resolved, so they have no registry-integrity capture. The scanner is the only writer of compressed payloads and manifest
 epochs. Run `pnpm validate:env-census` after committing changed source or inputs and review the
 changed rows in `.harvey-verify/environment-dependency-census-diff.txt`; the inventory is generated,
 not committed, and an added or changed dependency row needs a `Census-Ack:` trailer on the branch

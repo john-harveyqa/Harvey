@@ -61,6 +61,10 @@ Strict JSON only:
 - **relayed** — legitimate ONLY for the unselected arm of an explicit `or`, or where a real answerable question with proposed wording is recorded on the issue. A manufactured relay is not.
 - **unmet** — drop it from the close-set; it stays open.
 
+## Workspace
+
+In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.
+
 ## Efficiency
 
 Prefer targeted `git grep`, reading specific files, and running one test file over broad exploration. Do NOT run the repo's full verify suite — CI already did. Do not clone external corpora or run multi-minute scans unless a number is load-bearing and there is no cheaper way; say so if you skip it, rather than implying you checked.
