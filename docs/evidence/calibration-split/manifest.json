@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "package": "GitLab #1120 calibration split: characterization before, after, and parity",
+  "files": {
+    "characterize.ts": "generator; run from the repository root with tools/harvey-tsx, writes one JSON to stdout",
+    "before.json": "characterize.ts on origin/main 9dfbedeac8b9487789c95fcb39597ab0b20cb099 (the unsplit tree), committed before any production logic moved",
+    "after.json": "characterize.ts on 3f01354b6741723eb9f7a9b8984fa48fa96ce0b8 (the split commit); a re-run on a later head of this branch reproduces it except for the `head` field",
+    "compare.ts": "before.json against after.json; writes parity.json",
+    "parity.json": "every differing behavioural path with both values, and the structural summary side by side"
+  },
+  "method": {
+    "inputs": "the committed dry-run/findings.json and dry-run/pii-data-map.json (digests inside each file); scoring uses the tiered subset exactly as src/effectiveness-result.ts does and names the untiered coverage disclosures excluded",
+    "behaviourSections": ["inputs", "surface.runtimeExports", "constants", "isLiveTier", "corpus", "matrix", "matching", "parity", "errors"],
+    "structureSections": ["surface.declared", "consumers", "centrality", "modules"],
+    "orderPreserved": "CORPUS rows are recorded in spread order and never sorted; corpus.orderSha256 is the sha256 of the ordered id list",
+    "normalization": "none inside the JSON; the only field expected to differ by construction is `head`"
+  },
+  "intentionalDifferences": [
+    {
+      "path": "parity.exemptionReasons[0].file",
+      "before": "src/scan/calibration.ts (PARITY_EXEMPTIONS M2)",
+      "after": "src/scan/calibration/parity.ts (PARITY_EXEMPTIONS M2)",
+      "cause": "the exemption data moved to parity.ts; the recorded-reason provenance names the file a reader opens to find it, so it follows the data (src/cli/validate-reasons.ts prints it as SUBSYSTEM MOVED and re-tests it the same way)",
+      "structuralOnly": true,
+      "alsoUpdated": ["src/scan/calibration-survivors.test.ts (expectation)", "src/effectiveness-result.ts (two output strings naming the owner of PARITY_EXEMPTIONS and buildCoverageMatrix)", "src/cli/validate-reasons.ts (summary line naming where the exemptions are held)"]
+    }
+  ],
+  "parityOutsideThisFile": {
+    "validateCalibrationCli": {
+      "command": "tools/harvey-tsx src/cli/validate-calibration.ts",
+      "before": "exit 0, GATE PASS, 2377 lines, 1:08.87 wall on 9dfbedeac",
+      "after": "exit 0, GATE PASS, 2377 lines, 1:05.48 wall on 3f01354b6",
+      "diff": "with timings, timestamps, temp paths and semgrep's random temp-dir names normalized, the two logs differ in one line: a semgrep elapsed stamp ([00.05] vs [00.04])",
+      "rawLogs": "~/.cache/claude-raw-logs/Harvey/2026-11-05-validate-calibration-{before,after}.log and -before-after.diff (executor machine)"
+    },
+    "processExits": {
+      "command": "HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run src/cli/validate-calibration.test.ts",
+      "after": "5 passed: exit 0 on the committed corpus; exit 1 darkened review-tier row; exit 1 darkened M1-tagged row; exit 1 --seed-dark-knip; exit 2 semgrep crash with no recall table (362.5 s)"
+    },
+    "dryRunFamily": {
+      "command": "tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out dry-run",
+      "after": "exit 0; git reports no change under dry-run/ (scorecard.json is built with the facade's CORPUS and scoreEntry)"
+    },
+    "effectivenessInventory": {
+      "command": "tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json",
+      "before": "sha256 eb303afa… on a detached checkout of 9dfbedeac with its own pnpm install, equal to the committed pin",
+      "after": "sha256 313c180c…; 39 differing paths, all the one move of adapter:calibration-negative-control's darkenEntry implementation from src/scan/calibration.ts to src/scan/calibration/scoring.ts and the ids derived from it; re-pinned with --write-effectiveness-pin and recorded in the pin's movedBy"
+    }
+  },
+  "testCohort": {
+    "files": "the 17 light-suite files that import src/scan/calibration.js",
+    "command": "pnpm exec vitest run <17 files>",
+    "before": { "runs": 3, "tests": "456 passed each run", "vitestDurationSeconds": [8.12, 8.12, 8.51], "wallSeconds": [9, 8, 9], "loadAverage1m": "1.9-4.0" },
+    "after": { "runs": 3, "tests": "456 passed each run", "vitestDurationSeconds": [8.14, 8.22, 9.15], "wallSeconds": [8, 9, 9], "loadAverage1m": "2.9-3.4" },
+    "reading": "same machine, same command, three same-session samples each; the ranges overlap and the box was shared with other sessions, so no runtime claim is made beyond 'unchanged within noise'"
+  },
+  "architectureGate": {
+    "file": "src/scan/calibration/architecture.test.ts",
+    "unmutated": "11 passed",
+    "plantedOnTheRealTree": [
+      { "mutation": "scoring.ts imports CORPUS from registry.ts", "result": "2 failed, 9 passed; names scan/calibration/scoring.ts (scoring) -> scan/calibration/registry.ts (registry)" },
+      { "mutation": "matching.ts imports the facade", "result": "4 failed, 7 passed; names the leaf and the cycle scan/calibration.ts -> scan/calibration/matching.ts -> scan/calibration.ts" },
+      { "mutation": "unclassified src/scan/calibration/stray.ts", "result": "1 failed, 10 passed; names scan/calibration/stray.ts" },
+      { "mutation": "second LIVE_TIERS declaration in scoring.ts", "result": "1 failed, 10 passed; LIVE_TIERS declared in 2 files" },
+      { "mutation": "a branching function added to the facade", "result": "1 failed, 10 passed; names plantedThick" }
+    ],
+    "restored": "11 passed after each revert; git status clean"
+  }
+}

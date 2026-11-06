@@ -1,0 +1,344 @@
+{
+  "schemaVersion": 1,
+  "before": {
+    "head": "9dfbedeac8b9487789c95fcb39597ab0b20cb099",
+    "script": "1c33683b36e2284b434d4b516e77a9efd1bbbca91cd42d0de596c9977a757fe7"
+  },
+  "after": {
+    "head": "3f01354b6741723eb9f7a9b8984fa48fa96ce0b8",
+    "script": "1c33683b36e2284b434d4b516e77a9efd1bbbca91cd42d0de596c9977a757fe7"
+  },
+  "sameInputs": true,
+  "behaviour": {
+    "sections": [
+      "inputs",
+      "surface.runtimeExports",
+      "constants",
+      "isLiveTier",
+      "corpus",
+      "matrix",
+      "matching",
+      "parity",
+      "errors"
+    ],
+    "differences": [
+      {
+        "path": "parity.exemptionReasons[0].file",
+        "before": "\"src/scan/calibration.ts (PARITY_EXEMPTIONS M2)\"",
+        "after": "\"src/scan/calibration/parity.ts (PARITY_EXEMPTIONS M2)\""
+      }
+    ]
+  },
+  "structure": {
+    "sections": [
+      "surface.declared",
+      "consumers",
+      "centrality",
+      "modules"
+    ],
+    "before": {
+      "modules": [
+        {
+          "path": "src/scan/calibration.ts",
+          "role": "facade",
+          "lines": 850,
+          "bytes": 51443,
+          "exports": 30,
+          "functions": 23,
+          "totalComplexity": 116,
+          "maxComplexity": 22
+        },
+        {
+          "path": "src/scan/calibration/dependency-pairings.ts",
+          "role": "code",
+          "lines": 74,
+          "bytes": 6012,
+          "exports": 1,
+          "functions": 3,
+          "totalComplexity": 12,
+          "maxComplexity": 7
+        },
+        {
+          "path": "src/scan/calibration/graduation.ts",
+          "role": "code",
+          "lines": 76,
+          "bytes": 4736,
+          "exports": 2,
+          "functions": 3,
+          "totalComplexity": 12,
+          "maxComplexity": 8
+        },
+        {
+          "path": "src/scan/calibration/runtime-pairings.ts",
+          "role": "code",
+          "lines": 49,
+          "bytes": 3423,
+          "exports": 1,
+          "functions": 1,
+          "totalComplexity": 2,
+          "maxComplexity": 2
+        },
+        {
+          "path": "src/scan/calibration/types.ts",
+          "role": "code",
+          "lines": 176,
+          "bytes": 12653,
+          "exports": 3,
+          "functions": 0,
+          "totalComplexity": 0,
+          "maxComplexity": 0
+        }
+      ],
+      "centrality": [
+        {
+          "module": "src/scan/calibration.ts",
+          "importers": 32,
+          "production": 17,
+          "test": 15
+        },
+        {
+          "module": "src/scan/calibration/dependency-pairings.ts",
+          "importers": 2,
+          "production": 1,
+          "test": 1
+        },
+        {
+          "module": "src/scan/calibration/graduation.ts",
+          "importers": 2,
+          "production": 1,
+          "test": 1
+        },
+        {
+          "module": "src/scan/calibration/runtime-pairings.ts",
+          "importers": 2,
+          "production": 1,
+          "test": 1
+        },
+        {
+          "module": "src/scan/calibration/types.ts",
+          "importers": 60,
+          "production": 59,
+          "test": 1
+        }
+      ],
+      "declaredExports": 30,
+      "consumerEdges": 101
+    },
+    "after": {
+      "modules": [
+        {
+          "path": "src/scan/calibration.ts",
+          "role": "facade",
+          "lines": 68,
+          "bytes": 4588,
+          "exports": 30,
+          "functions": 5,
+          "totalComplexity": 5,
+          "maxComplexity": 1
+        },
+        {
+          "path": "src/scan/calibration/cadence.ts",
+          "role": "code",
+          "lines": 94,
+          "bytes": 6325,
+          "exports": 3,
+          "functions": 2,
+          "totalComplexity": 19,
+          "maxComplexity": 14
+        },
+        {
+          "path": "src/scan/calibration/constants.ts",
+          "role": "code",
+          "lines": 35,
+          "bytes": 2345,
+          "exports": 5,
+          "functions": 1,
+          "totalComplexity": 3,
+          "maxComplexity": 3
+        },
+        {
+          "path": "src/scan/calibration/dependency-pairings.ts",
+          "role": "code",
+          "lines": 74,
+          "bytes": 6012,
+          "exports": 1,
+          "functions": 3,
+          "totalComplexity": 12,
+          "maxComplexity": 7
+        },
+        {
+          "path": "src/scan/calibration/format.ts",
+          "role": "code",
+          "lines": 24,
+          "bytes": 1687,
+          "exports": 1,
+          "functions": 1,
+          "totalComplexity": 2,
+          "maxComplexity": 2
+        },
+        {
+          "path": "src/scan/calibration/graduation.ts",
+          "role": "code",
+          "lines": 77,
+          "bytes": 4760,
+          "exports": 2,
+          "functions": 3,
+          "totalComplexity": 12,
+          "maxComplexity": 8
+        },
+        {
+          "path": "src/scan/calibration/matching.ts",
+          "role": "code",
+          "lines": 138,
+          "bytes": 7833,
+          "exports": 6,
+          "functions": 7,
+          "totalComplexity": 28,
+          "maxComplexity": 12
+        },
+        {
+          "path": "src/scan/calibration/module-census.ts",
+          "role": "code",
+          "lines": 38,
+          "bytes": 1920,
+          "exports": 2,
+          "functions": 2,
+          "totalComplexity": 8,
+          "maxComplexity": 6
+        },
+        {
+          "path": "src/scan/calibration/parity.ts",
+          "role": "code",
+          "lines": 197,
+          "bytes": 11764,
+          "exports": 5,
+          "functions": 3,
+          "totalComplexity": 12,
+          "maxComplexity": 7
+        },
+        {
+          "path": "src/scan/calibration/registry.ts",
+          "role": "code",
+          "lines": 137,
+          "bytes": 7117,
+          "exports": 3,
+          "functions": 2,
+          "totalComplexity": 2,
+          "maxComplexity": 1
+        },
+        {
+          "path": "src/scan/calibration/runtime-pairings.ts",
+          "role": "code",
+          "lines": 49,
+          "bytes": 3423,
+          "exports": 1,
+          "functions": 1,
+          "totalComplexity": 2,
+          "maxComplexity": 2
+        },
+        {
+          "path": "src/scan/calibration/scoring.ts",
+          "role": "code",
+          "lines": 239,
+          "bytes": 15471,
+          "exports": 6,
+          "functions": 6,
+          "totalComplexity": 43,
+          "maxComplexity": 22
+        },
+        {
+          "path": "src/scan/calibration/types.ts",
+          "role": "code",
+          "lines": 176,
+          "bytes": 12653,
+          "exports": 3,
+          "functions": 0,
+          "totalComplexity": 0,
+          "maxComplexity": 0
+        }
+      ],
+      "centrality": [
+        {
+          "module": "src/scan/calibration.ts",
+          "importers": 31,
+          "production": 16,
+          "test": 15
+        },
+        {
+          "module": "src/scan/calibration/cadence.ts",
+          "importers": 2,
+          "production": 2,
+          "test": 0
+        },
+        {
+          "module": "src/scan/calibration/constants.ts",
+          "importers": 4,
+          "production": 4,
+          "test": 0
+        },
+        {
+          "module": "src/scan/calibration/dependency-pairings.ts",
+          "importers": 2,
+          "production": 1,
+          "test": 1
+        },
+        {
+          "module": "src/scan/calibration/format.ts",
+          "importers": 1,
+          "production": 1,
+          "test": 0
+        },
+        {
+          "module": "src/scan/calibration/graduation.ts",
+          "importers": 2,
+          "production": 1,
+          "test": 1
+        },
+        {
+          "module": "src/scan/calibration/matching.ts",
+          "importers": 3,
+          "production": 3,
+          "test": 0
+        },
+        {
+          "module": "src/scan/calibration/module-census.ts",
+          "importers": 2,
+          "production": 2,
+          "test": 0
+        },
+        {
+          "module": "src/scan/calibration/parity.ts",
+          "importers": 1,
+          "production": 1,
+          "test": 0
+        },
+        {
+          "module": "src/scan/calibration/registry.ts",
+          "importers": 1,
+          "production": 1,
+          "test": 0
+        },
+        {
+          "module": "src/scan/calibration/runtime-pairings.ts",
+          "importers": 2,
+          "production": 1,
+          "test": 1
+        },
+        {
+          "module": "src/scan/calibration/scoring.ts",
+          "importers": 2,
+          "production": 2,
+          "test": 0
+        },
+        {
+          "module": "src/scan/calibration/types.ts",
+          "importers": 67,
+          "production": 66,
+          "test": 1
+        }
+      ],
+      "declaredExports": 30,
+      "consumerEdges": 127
+    }
+  }
+}
