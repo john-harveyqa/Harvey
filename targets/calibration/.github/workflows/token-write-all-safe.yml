@@ -1,0 +1,22 @@
+# N-GHA-WRITE-ALL-NARROWED-TWIN (NEGATIVE, GitLab #1090): the benign twin of token-write-all.yml
+# for "GitHub Actions workflow grants write-all token permissions". The same build job, with the
+# workflow-level block narrowed to the one scope it needs, and triggered on pull_request (not
+# pull_request_target with a PR-head checkout, which is the registry pack's separate finding).
+# checkWorkflowPermissions reads every workflow file: it must see this one and stay silent on both
+# the write-all rule and the no-permissions-block rule. Same shape as token-least-privilege.yml,
+# whose name the twin derivation cannot pair with token-write-all.yml.
+name: token-write-all-safe
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # pinned by commit SHA so the registry pack's mutable-tag rule has nothing to flag either
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: npm ci && npm run build

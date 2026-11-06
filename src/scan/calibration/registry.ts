@@ -35,6 +35,7 @@ import { b27HeaderTrustEntries } from "./b27-header-trust.entries.js";
 import { b28RuntimeVersionEntries } from "./b28-runtime-version.entries.js";
 import { b29DeclaredRangeOsvEntries } from "./b29-declared-range-osv.entries.js";
 import { b30CrispOsvTierEntries } from "./b30-crisp-osv-tier.entries.js";
+import { b31BenignTwinEntries } from "./b31-benign-twins.entries.js";
 import { knownPublicCredsEntries } from "./known-public-creds.entries.js";
 import { owaspMultiTenantEntries } from "./owasp-multitenant.entries.js";
 import { owaspNodejsEntries } from "./owasp-nodejs.entries.js";
@@ -96,6 +97,7 @@ export const CORPUS: CorpusEntry[] = [
   ...b28RuntimeVersionEntries,
   ...b29DeclaredRangeOsvEntries,
   ...b30CrispOsvTierEntries,
+  ...b31BenignTwinEntries,
   ...knownPublicCredsEntries,
   ...owaspMultiTenantEntries,
   ...owaspNodejsEntries,
