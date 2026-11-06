@@ -857,13 +857,13 @@ describe("effectiveness producer inventory (#1910)", () => {
     });
     expect(new Set(control.modules)).toEqual(new Set(AUDIT_MODULES));
     expect(control.implementations).toEqual([{
-      file: "src/scan/calibration.ts",
+      file: "src/scan/calibration/scoring.ts",
       symbol: "darkenEntry",
       kind: "adapter",
     }]);
     expect(control.routeIds).toEqual([
-      "route:adapter:calibration-negative-control:call:src/cli/validate-calibration.ts->src/scan/calibration.ts#darkenEntry",
-      "route:adapter:calibration-negative-control:call:src/scan/calibration/graduation.ts->src/scan/calibration.ts#darkenEntry",
+      "route:adapter:calibration-negative-control:call:src/cli/validate-calibration.ts->src/scan/calibration/scoring.ts#darkenEntry",
+      "route:adapter:calibration-negative-control:call:src/scan/calibration/graduation.ts->src/scan/calibration/scoring.ts#darkenEntry",
     ]);
     expect(inventory.exemptions.find((row) => row.id === "exemption:not-a-producer:adapter")?.applicableProducerIds)
       .toContain(control.id);

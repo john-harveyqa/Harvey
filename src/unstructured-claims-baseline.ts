@@ -1203,10 +1203,6 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "// answer key can't drift from what the scanner emits. The plants are the SAME migration the",
     "// detector against the REAL committed fixture, so the answer key can't drift from what the",
   ],
-  "src/scan/calibration.ts": [
-    "// enters the keyword-matching haystack, so a corpus `match` keyword can't spuriously match the",
-    "// package name can't cross-match another fixture's manifest (#253).",
-  ],
   "src/scan/calibration/b10-deps.entries.ts": [
     "// b10-nextauth-csrf isolates the OAuth-CSRF next-auth version (which can't share the vuln manifest's",
   ],

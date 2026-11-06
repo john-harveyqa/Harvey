@@ -389,7 +389,7 @@ describe("validateParityExemptions — an exemption is a recorded reason plus a 
   it("renders an exemption as the registry's own block, under the registry's uppercase keys, dropping unset fields", () => {
     const [reason] = parityExemptionReasons([exemption([gate()], "M2")]);
     expect(reason).toEqual({
-      file: "src/scan/calibration.ts (PARITY_EXEMPTIONS M2)",
+      file: "src/scan/calibration/parity.ts (PARITY_EXEMPTIONS M2)",
       line: 0,
       endLine: 0,
       fields: { REASON: "No fixture can plant this.", KIND: "empirical", PROVENANCE: "MEASURED 2026-07-28 — a probe", FALSIFIER: "test -f x || exit 127; grep -q y x" },

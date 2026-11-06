@@ -466,12 +466,16 @@ function corpusRows(ctx: AdapterContext): void {
     authoritative(ctx, semantic, "semantic recall answer keys");
     ctx.reconciliations.push({ registry: "SEMANTIC_CORPUS", owner: "src/scan/semantic-corpus.ts", state: "present", members, reason: "Separate semantic target/ref/date population; not merged with external-corpus's pinned module baselines." });
   }
-  const calibration = ctx.files.get("src/scan/calibration.ts");
+  // GitLab #1120: the answer key is assembled in registry.ts and the live-tier vocabulary is
+  // declared once in constants.ts; src/scan/calibration.ts is a re-exporting facade, which this
+  // interpreter's grammar rejects on purpose (a value `export … from` is a top-level effect).
+  const calibration = ctx.files.get("src/scan/calibration/registry.ts");
   if (calibration?.source) {
     const members: CensusReconciliation["members"] = [];
     const cli = ctx.files.get("src/cli/validate-calibration.ts");
     const mechanicalSelection = /return corpus\.filter\(\(e\) => e\.module === undefined\)/.test(calibration.text ?? "") && cli?.text?.includes("mechanicalCorpus(CORPUS)");
-    const liveTiers = variableValue(calibration, "LIVE_TIERS");
+    const constants = ctx.files.get("src/scan/calibration/constants.ts");
+    const liveTiers = constants ? variableValue(constants, "LIVE_TIERS") : undefined;
     const m6Source = ctx.files.get("src/scan/calibration/m6-handrolled.entries.ts");
     const m6Consumer = ctx.files.get("src/scan/m6-indicator-corpus.ts");
     const m6Members = m6Source && m6Consumer?.text?.includes("corpus: CorpusEntry[] = m6HandrolledEntries") ? new Set(sourceRecords(ctx, m6Source, "m6HandrolledEntries").map((r) => r.value.id)) : new Set();
@@ -484,14 +488,14 @@ function corpusRows(ctx: AdapterContext): void {
       const r = row(ctx, file, evidence.anchor, "unresolved", "calibration-execution-environment", { evidence,
         consumer: consumer(reference(ctx, calibration.path, "CORPUS"), "Resolved from the actual CORPUS initializer through named imports, constants, inline entries, spreads and finite data factories. Unconsumed sibling objects do not become registry members."),
         assertionVenue,
-        owner: "src/scan/calibration.ts scored answer keys", schemaOwner: "#1901 only for overlapping captured parser inputs", links: ["targets/calibration", "src/scan/calibration.test.ts", "src/cli/validate-calibration.ts", "#1909"],
+        owner: "src/scan/calibration/registry.ts scored answer keys", schemaOwner: "#1901 only for overlapping captured parser inputs", links: ["targets/calibration", "src/scan/calibration.test.ts", "src/cli/validate-calibration.ts", "#1909"],
         freshness: { requirement: "Re-measure each affected planted finding and declared tier through its live consumer when producer behavior changes.", observedAt: dateIn(String(value.note ?? "")), expiresAt: null, enforcedBy: null },
         reason: `The scored entry names expectation and scope, but does not uniformly bind measured tool, runtime, database or live-stack identities. ${assertionVenue ? "The named assertion consumes this specific scored subset." : "The shared CLI only counts other module/live-tier populations here; an individual behavior assertion remains unresolved in this row, with the entry's module suite and declared tier as the follow-up owner."} A source-file digest is not a runtime measurement.`,
       });
       members.push({ key: value.id, evidence, rowIds: [r.id], reason: "Resolved actual CORPUS membership with a bounded static data interpreter; unsupported construction fails generation instead of dropping a member." });
       authoritative(ctx, file, "calibration answer-key registry");
     }
-    ctx.reconciliations.push({ registry: "CORPUS imported/spread entries", owner: "src/scan/calibration.ts", state: "present", members, reason: "The actual CORPUS initializer and its data dependencies determine membership, including finite factory-built entries. Unsupported syntax and duplicate/malformed entries fail generation. Unconsumed sibling objects remain outside the registry and retain whole-file residual coverage." });
+    ctx.reconciliations.push({ registry: "CORPUS imported/spread entries", owner: "src/scan/calibration/registry.ts", state: "present", members, reason: "The actual CORPUS initializer and its data dependencies determine membership, including finite factory-built entries. Unsupported syntax and duplicate/malformed entries fail generation. Unconsumed sibling objects remain outside the registry and retain whole-file residual coverage." });
   }
 }
 
