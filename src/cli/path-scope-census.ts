@@ -6,6 +6,10 @@ import "./sync-stdio.js";
 //
 // Network + minutes per run, like corpus-drift: not part of `pnpm verify`. A zero is a measured
 // fact, not a failing exit; the delivered NotAssessed row is owned by pathScopeNotAssessedRows.
+// A pin whose fetch fails is neither: it is published as an unreachable target with the fetch
+// error, the census covers the remaining pins, and the exit is 1 (GitLab #1009: two pins
+// sit on the suspended GitHub account, #1399, and a run that aborted at the first of them
+// published nothing for the fifteen it had already read).
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -14,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloneAtPinCached } from "../scan/corpus-clone.js";
-import { EXTERNAL_CORPUS } from "../scan/external-corpus.js";
+import { EXTERNAL_CORPUS, type ExternalTarget } from "../scan/external-corpus.js";
 import type { TargetFramework } from "../scan/framework-detect.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import {
@@ -69,6 +73,19 @@ export interface PathScopeTargetClassRow extends PathScopeCensusRow {
   loadedFiles: number;
 }
 
+export interface UnreachableCorpusTarget {
+  target: string;
+  repo: string;
+  pin: string;
+  /** First line of the fetch failure, so the report says why rather than only that. */
+  reason: string;
+}
+
+export interface PathScopeCensusOptions {
+  targets?: readonly ExternalTarget[];
+  clone?: typeof cloneAtPinCached;
+}
+
 export interface PathScopeCensusReport {
   schemaVersion: 1;
   generatedAt: string;
@@ -95,21 +112,34 @@ export interface PathScopeCensusReport {
     groups: typeof registryReceipt;
   };
   completeness: {
+    /** Pins the census read; `unreachable` names the rest, so the two always sum to the corpus. */
+    reachableTargets: number;
     expectedTargetClassRows: number;
     observedTargetClassRows: number;
   };
+  unreachable: UnreachableCorpusTarget[];
   rows: PathScopeTargetClassRow[];
 }
 
-export function runPathScopeCensus(cache?: string): PathScopeCensusReport {
+export function runPathScopeCensus(cache?: string, options: PathScopeCensusOptions = {}): PathScopeCensusReport {
+  const targets = options.targets ?? EXTERNAL_CORPUS;
+  const clone = options.clone ?? cloneAtPinCached;
   const generatedAt = new Date().toISOString();
   const rows: PathScopeTargetClassRow[] = [];
+  const unreachable: UnreachableCorpusTarget[] = [];
 
-  for (const target of EXTERNAL_CORPUS) {
+  for (const target of targets) {
     const dir = mkdtempSync(join(tmpdir(), `harvey-pathscope-${target.slug}-`));
     let context: MechanicalScanContext | undefined;
     try {
-      cloneAtPinCached(target.repo, target.commit, dir, cache);
+      try {
+        clone(target.repo, target.commit, dir, cache);
+      } catch (error) {
+        const reason = (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? String(error);
+        unreachable.push({ target: target.slug, repo: target.repo, pin: target.commit, reason });
+        console.error(`  ${target.slug}: UNREACHABLE at ${target.repo}@${target.commit.slice(0, 8)} — ${reason}`);
+        continue;
+      }
       // The production context owns the distinct legacy, environment, loaded, and polyglot views.
       context = new MechanicalScanContext(dir);
       for (const row of pathScopeCensus(context.loadedSources, context)) {
@@ -128,7 +158,8 @@ export function runPathScopeCensus(cache?: string): PathScopeCensusReport {
     }
   }
 
-  const expectedTargetClassRows = EXTERNAL_CORPUS.length * PATH_SCOPED_DETECTORS.length;
+  const reachableTargets = targets.length - unreachable.length;
+  const expectedTargetClassRows = reachableTargets * PATH_SCOPED_DETECTORS.length;
   if (rows.length !== expectedTargetClassRows) {
     throw new Error(`Path-scope census incomplete: expected ${expectedTargetClassRows} target×class rows, observed ${rows.length}`);
   }
@@ -148,7 +179,7 @@ export function runPathScopeCensus(cache?: string): PathScopeCensusReport {
       workingTreeClean: git(["status", "--porcelain", "--untracked-files=no"]) === "",
     },
     corpus: {
-      targetCount: EXTERNAL_CORPUS.length,
+      targetCount: targets.length,
       pinDigestSha256: sha256(JSON.stringify(corpusPins)),
       pins: corpusPins,
     },
@@ -159,9 +190,11 @@ export function runPathScopeCensus(cache?: string): PathScopeCensusReport {
       groups: registryReceipt,
     },
     completeness: {
+      reachableTargets,
       expectedTargetClassRows,
       observedTargetClassRows: rows.length,
     },
+    unreachable,
     rows,
   };
 }
@@ -180,8 +213,13 @@ function printHuman(report: PathScopeCensusReport): void {
       `SHA-256 ${report.registry.receiptDigestSha256}`,
   );
   console.log(
-    `Completeness: ${report.completeness.observedTargetClassRows}/${report.completeness.expectedTargetClassRows} target×class rows\n`,
+    `Completeness: ${report.completeness.observedTargetClassRows}/${report.completeness.expectedTargetClassRows} target×class rows ` +
+      `over ${report.completeness.reachableTargets}/${report.corpus.targetCount} reachable pins`,
   );
+  for (const row of report.unreachable) {
+    console.log(`UNREACHABLE: ${row.target} (${row.repo}@${row.pin.slice(0, 8)}) — ${markdownCell(row.reason)}`);
+  }
+  console.log("");
   console.log("| Target | Pin | Framework | Loaded files | Row ID | Applicable | Files read | Class |");
   console.log("| --- | --- | --- | ---: | --- | --- | ---: | --- |");
   for (const row of report.rows) {
@@ -197,6 +235,13 @@ export function main(argv: string[] = process.argv): void {
   const report = runPathScopeCensus(arg("--cache", argv));
   if (argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
   else printHuman(report);
+  if (report.unreachable.length > 0) {
+    console.error(
+      `Path-scope census INCOMPLETE: ${report.unreachable.length} of ${report.corpus.targetCount} pinned targets unreachable ` +
+        `(${report.unreachable.map((row) => row.target).join(", ")}); the rows above cover the other ${report.completeness.reachableTargets}.`,
+    );
+    process.exitCode = 1;
+  }
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) main();
