@@ -835,7 +835,7 @@ describe("the stand-up's app-behaviour states reach M2's scope statement (#1686)
   };
 
   it("flips the three rows to [probed] in the WRITTEN artifact when the stand-up probed them", () => {
-    const scope = runWithStates({ concurrency: "probed", businessLogic: "probed", upload: "probed", webhook: "probed" });
+    const scope = runWithStates({ concurrency: "probed", businessLogic: "probed", upload: "probed", webhook: "probed", activeExploit: "probed" });
     expect(scope.evidence).toMatch(/\[probed] concurrency \/ TOCTOU/);
     expect(scope.evidence).toMatch(/\[probed] business-logic abuse/);
     expect(scope.evidence).toMatch(/\[probed] file-upload validation/);
@@ -844,7 +844,7 @@ describe("the stand-up's app-behaviour states reach M2's scope statement (#1686)
   });
 
   it("carries a CRASHED suite through to the artifact rather than as an absent target", () => {
-    const scope = runWithStates({ concurrency: "crashed", businessLogic: "derived-none", upload: "not-reached", webhook: "derived-none" });
+    const scope = runWithStates({ concurrency: "crashed", businessLogic: "derived-none", upload: "not-reached", webhook: "derived-none", activeExploit: "not-reached" });
     const line = (prefix: string): string => scope.evidence.split("\n").find((l) => l.includes(prefix))!;
     expect(line("race-toctou.ts")).toMatch(/subprocess FAILED before producing a verdict/);
     expect(line("business-logic.ts")).toMatch(/derived NO case/);
@@ -894,7 +894,7 @@ describe("a suite's non-proven verdicts and cleared controls reach the written a
     const r = runMultiProjectDynamicValidation({
       targetDir: repo, layout: layout({ migrationDirs: [mig] }), artifactsDir: artifacts, now,
       makeProject: () => ({
-        runner: runner({ pentest: () => ({ ok: true, findings: suite.findings, output: "", appBehaviorProbed: { concurrency: "derived-none", businessLogic: "derived-none", upload: suite.state, webhook: "derived-none" } }) }),
+        runner: runner({ pentest: () => ({ ok: true, findings: suite.findings, output: "", appBehaviorProbed: { concurrency: "derived-none", businessLogic: "derived-none", upload: suite.state, webhook: "derived-none", activeExploit: "derived-none" } }) }),
         stop: () => undefined,
       }),
     });
