@@ -29,7 +29,7 @@ vi.mock("node:child_process", async (importOriginal) => {
     return JSON.stringify({ results: [{ ...(provider.mode === "missing-source" ? {} : { source: { path: selected } }), packages: supplied }] });
   }) };
 });
-import { committedScanFindings, freeCountCoverage, freeCountOutsideUnits, harveySemgrepRules, pairUnits, ruleCorpusPairings, stem, TWIN_BACKLOG, UNSCORED_OUTSIDE_UNITS, type SemgrepRule } from "./rule-corpus-pairing.js";
+import { committedScanFindings, freeCountCoverage, freeCountOutsideUnits, harveySemgrepRules, pairUnits, ruleCorpusPairings, stem, twinKey, TWIN_BACKLOG, TWIN_BACKLOG_REASONS, UNSCORED_OUTSIDE_UNITS, type SemgrepRule } from "./rule-corpus-pairing.js";
 import { CORPUS } from "./calibration.js";
 import type { Finding } from "../findings.js";
 
@@ -157,8 +157,8 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
 
   it("proves dependency disclosure and missing-lockfile presence against executed existing roots", () => {
     const rows = outside();
-    expect(executedPairs.map((pair) => pair.detector).sort()).toEqual(["lockfile-presence", "manifest-osv-advisories", "osv-advisories"]);
-    for (const pair of executedPairs.filter((candidate) => candidate.detector !== "manifest-osv-advisories")) {
+    expect(executedPairs.map((pair) => pair.detector).sort()).toEqual(["dependency-pinning", "lockfile-presence", "manifest-osv-advisories", "osv-advisories"]);
+    for (const pair of executedPairs.filter((candidate) => candidate.detector === "lockfile-presence" || candidate.detector === "osv-advisories")) {
       expect(freeCountOutsideUnits().some((unit) => unit.id === pair.unit), pair.unit).toBe(true);
       expect(rows.find((row) => row.rule === pair.unit)?.twin?.fixture).toBe("test-quality");
       expect(pair.negative.receipt.status).toBe("ran");
@@ -189,6 +189,21 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
     expect(pair.positive.findings.find((finding) => finding.id === "DEP-OSVQ-00")?.evidence).toContain("package.json#next: \"latest\" is not a semver range");
     expect(pair.negative.receipt).toMatchObject({ detector: "manifest-osv-advisories", status: "ran" });
     expect(pair.negative.receipt.examinedUnitIdentities.map((unit) => unit.identity)).toEqual(["package.json#next"]);
+    expect(pair.negative.findings.some((finding) => finding.taxonomy === pair.unit)).toBe(false);
+  });
+
+  // GitLab #1090: "Unpinned dependency" findings sit at manifest coordinates, so it twins through
+  // an executed exact-pin root; the caret-ranged test-quality root is the executed positive.
+  it("proves the unpinned-range unit against an executed caret-ranged root and an executed exact-pin root", () => {
+    const pair = executedPairs.find((candidate) => candidate.detector === "dependency-pinning")!;
+    expect(pair.unit).toBe("Unpinned dependency");
+    expect(freeCountOutsideUnits().some((unit) => unit.id === pair.unit)).toBe(true);
+    expect(outside().find((row) => row.rule === pair.unit)?.twin?.fixture).toBe("fixtures/b29-next-patched-transitive");
+    expect(pair.positive.fixture).toBe("test-quality");
+    expect(pair.positive.receipt).toMatchObject({ detector: "dependency-pinning", status: "ran" });
+    expect(pair.positive.findings.some((finding) => finding.taxonomy === pair.unit && finding.precisionTier === "high")).toBe(true);
+    expect(pair.negative.receipt).toMatchObject({ detector: "dependency-pinning", status: "ran", findings: 0 });
+    expect(pair.negative.receipt.unitsExamined).toBe(1);
     expect(pair.negative.findings.some((finding) => finding.taxonomy === pair.unit)).toBe(false);
   });
 
@@ -272,6 +287,47 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
     expect(TWIN_BACKLOG.filter((id) => !twinless.has(id)).sort()).toEqual([]);
     // The population, stated beside the list so its size is part of the assertion.
     expect(TWIN_BACKLOG.length).toBe(twinless.size);
+  });
+
+  // GitLab #1090: a backlog row is legitimate only with a structured reason, and a reason is
+  // legitimate only while its row is still twinless. Held in lockstep, both directions.
+  it("every TWIN_BACKLOG row carries a MEASURED reason with a falsifier, and no reason outlives its row", () => {
+    expect(TWIN_BACKLOG_REASONS.map((r) => r.unit).sort()).toEqual([...TWIN_BACKLOG].sort());
+    for (const r of TWIN_BACKLOG_REASONS) {
+      expect(r.reason, r.unit).toMatch(/MEASURED \d{4}-\d{2}-\d{2}/);
+      expect(r.falsifier, r.unit).toMatch(/exit 127/);
+    }
+  });
+
+  // GitLab #1090: the identity the derivation compares reads through three framework conventions
+  // and nothing else. The first three assertions are the benign twins that existed and were
+  // invisible; the last two are the shapes a broader collapse would wrongly merge.
+  it("twinKey reads through App Router handlers, edge-function index files and migration versions only", () => {
+    expect(twinKey("app/api/ar-debug-env/route.ts")).toBe("app/api/ar-debug-env");
+    expect(twinKey("supabase/functions/send-email-safe/index.ts")).toBe("supabase/functions/send-email-safe");
+    expect(twinKey("supabase/migrations/20260726000003_owasp_mt_isolation-safe.sql")).toBe("supabase/migrations/owasp_mt_isolation-safe");
+    expect(twinKey("dead/index.ts")).toBe("dead/index");
+    expect(twinKey("pages/api/order/get-scoped.js")).toBe("pages/api/order/get-scoped");
+    // The derivation itself: a sibling directory's route.ts pairs; a route-safe.ts in the same
+    // directory, which Next.js would not serve, does not.
+    const real = harveySemgrepRules().find((r) => r.id === "harvey-internal-state-response")!;
+    const findings = committedScanFindings();
+    expect(ruleCorpusPairings([real], findings)[0]?.twin?.fixture).toBe("app/api/ar-debug-env-safe/route.ts");
+    const corpusWithFlatTwin = CORPUS.map((e) => (e.id === "N-VERBOSE-ERROR-LOGGED-NOT-RETURNED" ? { ...e, location: "app/api/ar-debug-env/route-safe.ts" } : e));
+    expect(ruleCorpusPairings([real], findings, corpusWithFlatTwin)[0]?.twinless).toMatch(/no benign twin fixture/);
+  });
+
+  // GitLab #1090: the `-` boundary. Before it, `supabase/migrations/<v>_rls.sql` answered as the
+  // twin of every rls_disable_* migration because `rls` is a bare prefix of `rls_disable_hotfix`.
+  it("a bare prefix is not a twin — the fired name must extend the candidate's base at a `-`", () => {
+    const findings = committedScanFindings();
+    const unit = [{ id: "Migration disables RLS on a public table (static)", engine: "static-RLS migration checks", taxonomy: "Migration disables RLS on a public table (static)" }];
+    const twin = pairUnits(unit, findings, CORPUS)[0]?.twin;
+    expect(twin?.fixture).toBe("supabase/migrations/20260728000005_rls_disable_hotfix-safe.sql");
+    // The control: with no negative entry covering that path, the unit is twinless again — it does
+    // NOT fall back to `<v>_rls.sql`, which is what the bare-prefix derivation used to answer.
+    const uncovered = CORPUS.filter((e) => e.kind === "positive" || !twin!.fixture.toLowerCase().includes(e.location.toLowerCase()));
+    expect(pairUnits(unit, findings, uncovered)[0]?.twinless).toMatch(/no benign twin fixture/);
   });
 
   // #1676's core finding, re-derived rather than asserted from a comment: the OLD `stem` mapped a

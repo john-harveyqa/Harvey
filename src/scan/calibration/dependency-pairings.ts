@@ -70,5 +70,10 @@ export async function observeDependencyCorpusPairs(targetDir: string): Promise<D
     pair({ unit: "Known-vulnerable dependency — coverage not assessed", detector: "osv-advisories", positive: "P-DEP-OSV-COVERAGE-NOT-ASSESSED", negative: "N-DEP-OSV-ASSESSMENT-COMPLETE", location: "(repo-wide)", note: testQualityNote }, positive, negative),
     pair({ unit: "Missing lockfile", detector: "lockfile-presence", positive: "P-MISSING-LOCKFILE", negative: "N-LOCKFILE-RESOLVED", location: "test-quality", note: testQualityNote }, positive, negative),
     pair({ unit: "Known-vulnerable dependency — declared range not assessed", detector: "manifest-osv-advisories", positive: "P-DEP-OSVQ-COVERAGE", negative: "N-DEP-OSVQ-ASSESSMENT-COMPLETE", location: "(repo-wide)", note: "Scored only against the independently executed b29-next-patched-transitive root: a lockfile-less manifest whose every declared range, and next@16.4.1's own dependency specs, were checked against the committed OSV snapshot. Absence of the disclosure requires that completed, nonzero producer receipt." }, unassessed, assessed),
+    // GitLab #1090: "Unpinned dependency" is a whole-manifest unit whose findings carry manifest
+    // coordinates, not fixture paths, so the filename-stem derivation can never twin it. The
+    // test-quality root's caret-ranged devDependencies draw the finding; the b29 patched root's
+    // single exact pin (next@16.4.1) is the benign twin, observed with its own producer receipt.
+    pair({ unit: "Unpinned dependency", detector: "dependency-pinning", positive: "P-UNPINNED-DEP", negative: "N-DEP-PINNED-ROOT", location: "fixtures/b29-next-patched-transitive", note: "Scored only against the independently executed b29-next-patched-transitive root, whose one declaration is an exact pin. Absence of this taxonomy requires a completed producer receipt with a nonzero examination; it is not inferred from the root target's aggregate output." }, negative, assessed),
   ];
 }
