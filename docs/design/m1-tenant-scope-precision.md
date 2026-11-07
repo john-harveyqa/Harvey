@@ -115,6 +115,13 @@ None of these three libraries is a Next.js app or ships a background-job directo
 an empty population is a guess. The acceptance criterion asked for this exact scan; the table above
 is its whole answer, and for two of the three detectors that answer is "this corpus is silent".
 
+That zero is a fact about the three ad-hoc precision clones only. Against the pinned EXTERNAL_CORPUS the
+same filters admit a population (MEASURED 2026-11-06 at c994410b6 over 15/17 reachable pins:
+`bola-owner` 44 files on 2 pins, `job-tenant-scope` 155 files on 4 pins); re-run
+`tools/harvey-tsx src/cli/path-scope-census.ts` rather than quoting either number. Per the operator
+ruling of 2026-11-05 (GitLab #1009) no corpus target is added for these detectors; their per-target
+`M1-PATHSCOPE-BOLA-00` / `M1-PATHSCOPE-JOB-00` rows are the permanent disclosure.
+
 ## What the corpus could not answer, answered by planting the shape
 
 Each detector's own positive fixture, moved into a non-shipping path and re-run

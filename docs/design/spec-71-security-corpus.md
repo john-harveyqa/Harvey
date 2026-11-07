@@ -234,7 +234,7 @@ Each new positive rule needs a lookalike that models the FP a competing tool thr
 | N-PROTO-SAFE | `Object.assign({}, defaults, validated)` | `lib/opts.js` guarded merge (no proto keys) | P-PROTO-POLLUTION | [CWE-1321](https://cwe.mitre.org/data/definitions/1321.html) |
 | N-XXE-SAFE | XML parse with entities disabled | `lib/xml.js` `noent:false` | P-XXE | [OWASP XXE](https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html) |
 | N-PATH-BASENAME | `path.basename` sanitized file access | `api/dl.js` `path.basename(req.query.f)` | P-PATH-TRAVERSAL | [CWE-22](https://cwe.mitre.org/data/definitions/22.html) |
-| N-RPC-PARAM | `supabase.rpc('fn',{arg})` parameterized | `api/rep.js` `.rpc('total',{uid})` | P-SQLI-RPC | [Supabase RPC](https://supabase.com/docs/guides/database/functions) |
+| N-RPC-PARAM | `supabase.rpc('fn',{arg})` parameterized | `api/report-safe.js` `.rpc('total',{uid})` | P-SQLI-RPC | [Supabase RPC](https://supabase.com/docs/guides/database/functions) |
 | N-INNERHTML-STATIC | `innerHTML = constant` | `Widget.jsx` `el.innerHTML='<b>hi</b>'` | P-DOM-XSS-INNERHTML | [no-unsanitized](https://github.com/mozilla/eslint-plugin-no-unsanitized) |
 | N-HREF-INTERNAL | `href` from constant/internal route | `Nav.jsx` `<Link href="/dashboard">` | P-XSS-HREF-JS / open redirect | [CWE-601](https://cwe.mitre.org/data/definitions/601.html) |
 | N-SEARCHPARAMS-TEXT | `searchParams` rendered as text | `page.tsx` `<p>{q}</p>` | P-XSS-* | [React escaping](https://react.dev/reference/react-dom/components/common) |

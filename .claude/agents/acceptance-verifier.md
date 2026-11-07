@@ -61,6 +61,8 @@ Strict JSON only:
 - **relayed** — legitimate ONLY for the unselected arm of an explicit `or`, or where a real answerable question with proposed wording is recorded on the issue. A manufactured relay is not.
 - **unmet** — drop it from the close-set; it stays open.
 
+Every `follow_ups` entry in the executor report carries an issue number, and the MR description carries a matching `follow-up: #N` line that resolves to an OPEN issue; a title-only entry is an unfiled follow-up and fails the report (GitLab #1048).
+
 ## Workspace
 
 In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.
