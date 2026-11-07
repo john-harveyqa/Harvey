@@ -110,6 +110,7 @@ Report concrete defects with file and line references, prioritizing correctness,
 - Commit messages: imperative mood, summary of at most 72 characters, issue reference when one exists (a GitLab number, not an old GitHub one).
 - Never force-push `main`, bypass branch protection, or disable checks. Preserve unrelated user changes in dirty worktrees; use an isolated `git worktree` for parallel or unrelated work.
 - Open MRs with `glab mr create`; merge with `glab mr merge <iid> --remove-source-branch --auto-merge=false --yes --sha <full 40-character head sha>` only when required pipeline checks are green. Delegated executors open MRs but do not merge.
+- An MR that files follow-up issues lists each as `follow-up: #N`; the acceptance gate holds the number to an open issue.
 
 ## Verification
 
@@ -156,7 +157,7 @@ Require explicit user authorization (the current request naming the file, or app
 - `supabase/migrations/**`
 - `docs/**/*.md`, `README.md`, `CLAUDE.md`, `AGENTS.md`
 - `report-template/findings.*.json` (client engagement data)
-- baseline files such as `test-only-exports.baseline.json`
+- baseline files such as `test-only-exports.baseline.json`: an increase, a hand edit or a format change needs authorization; a decrease written by the file's own generator and explained row by row in the MR does not
 
 `briefs/` is functional scanner input, deliberately not protected. Dependency manifests and lockfiles (`package.json`, `pnpm-lock.yaml`) are deliberately not protected either (operator rulings 2026-07-27 and 2026-10-27): adding, removing or bumping a dependency is an ordinary change, reviewed in its MR like any other. A sensitive path stops the edit, never the acceptance criterion: relay the operator question on the issue and in the MR body. Never infer authorization for a materially broader change. Generated artifacts are not hand-edited; regenerate them through their owning command.
 
