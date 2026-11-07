@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,4 +157,54 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(cli(["generate", "--base", "HEAD"])).toMatchObject({ code: 1, stderr: "--base is only valid with select or run\n" });
     expect(cli(["--bogus"])).toMatchObject({ code: 1, stderr: "unknown argument --bogus\n" });
   });
+
+  // GitLab #1530: a signalled `test-deps run` left its vitest workers running (PPID 1) for close to an
+  // hour, because the blocking spawn it ran vitest under dies on the signal with the child still alive.
+  // Only processes THIS test started are ever signalled: the fixture's test records its own pids.
+  it.each(["SIGTERM", "SIGINT"] as const)("a %s to a running `run` stops the vitest workers and the test's own children before it exits", async (signal) => {
+    const fixture = fixtureRepo();
+    // vitest resolves its root through the /var -> /private/var symlink, so a file filter spelled with the unresolved path matches nothing.
+    const root = realpathSync(fixture.root);
+    const manifest = fixture.manifest;
+    const pidFile = join(root, "pids.json");
+    writeFileSync(join(root, "a.test.ts"), [
+      'import { spawn } from "node:child_process";',
+      'import { writeFileSync } from "node:fs";',
+      'import { it } from "vitest";',
+      'it("holds a worker and a child open", async () => {',
+      '  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
+      `  writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([process.pid, process.ppid, child.pid]));`,
+      "  await new Promise((resolve) => setTimeout(resolve, 120000));",
+      "});",
+      "",
+    ].join("\n"));
+    const clean = { ...process.env };
+    for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
+    // Its own process group, so the signal below reaches only the launcher, the way a supervisor signals the verify entry point.
+    const entry = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), "run", "--base", "HEAD", "--root", root, "--manifest", manifest], { cwd: root, env: clean, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    let output = "";
+    entry.stdout!.on("data", (chunk: Buffer) => { output += chunk; });
+    entry.stderr!.on("data", (chunk: Buffer) => { output += chunk; });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => entry.on("exit", (code, sig) => done({ code, signal: sig })));
+    const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    let pids: number[] = [];
+    try {
+      const deadline = Date.now() + 40000;
+      while (!existsSync(pidFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      expect(existsSync(pidFile), `the fixture test never started; the run printed: ${output}`).toBe(true);
+      pids = JSON.parse(readFileSync(pidFile, "utf8")) as number[];
+      expect(pids.every(alive)).toBe(true);
+      process.kill(entry.pid!, signal);
+      const result = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 20000))]);
+      expect(result, "the entry point did not exit after the signal").not.toBeNull();
+      // 128 + signal number is what a shell reports; a bare re-kill reports `signal` instead. Either is "died of the signal".
+      expect(result!.code === (signal === "SIGTERM" ? 143 : 130) || result!.signal === signal).toBe(true);
+      const settle = Date.now() + 5000;
+      while (pids.some(alive) && Date.now() < settle) await new Promise((r) => setTimeout(r, 100));
+      expect(pids.filter(alive), "processes from the run that survived its exit").toEqual([]);
+    } finally {
+      for (const pid of pids) if (alive(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+      if (entry.exitCode === null && entry.signalCode === null) try { process.kill(entry.pid!, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }, 90000);
 });

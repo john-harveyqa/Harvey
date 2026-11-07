@@ -23,7 +23,7 @@ import "./sync-stdio.js";
 // The base is `--base`, else the manifest's own commit when that commit is an ancestor of HEAD (the
 // tree the receipts describe, so the diff is exactly what changed since the trace), else
 // HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -33,6 +33,7 @@ import {
   buildManifest, checkManifest, classifyTrace, formatSelection, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
   PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
 } from "../test-deps.js";
+import { runInOwnGroup } from "../grouped-spawn.js";
 import { VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
@@ -164,8 +165,8 @@ async function publishManifest(manifestPath: string): Promise<{ published: true 
 }
 
 /** One traced vitest run over `files`; returns the test files vitest reported as not passed. */
-function traceRun(root: string, files: readonly string[], out: string, results: string): { status: number | null; failed: string[] } {
-  const result = spawnSync(vitestBin(root), ["run", "--config", TRACE_CONFIG, "--reporter=default", "--reporter=json", `--outputFile.json=${results}`, ...files.map((f) => join(root, f))], {
+async function traceRun(root: string, files: readonly string[], out: string, results: string): Promise<{ status: number; failed: string[] }> {
+  const status = await runInOwnGroup(vitestBin(root), ["run", "--config", TRACE_CONFIG, "--reporter=default", "--reporter=json", `--outputFile.json=${results}`, ...files.map((f) => join(root, f))], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out },
@@ -175,16 +176,16 @@ function traceRun(root: string, files: readonly string[], out: string, results: 
     const report = JSON.parse(readFileSync(results, "utf8")) as { testResults?: Array<{ name: string; status: string }> };
     failed = (report.testResults ?? []).filter((t) => t.status !== "passed" && t.status !== "skipped").map((t) => relative(root, t.name));
   } catch { /* no report: the status alone decides */ }
-  return { status: result.status, failed };
+  return { status, failed };
 }
 
-function trace(root: string, files: readonly string[]): TraceRecord[] {
+async function trace(root: string, files: readonly string[]): Promise<TraceRecord[]> {
   const dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-"));
   const out = join(dir, "trace.jsonl");
   try {
     writeFileSync(out, "");
     console.log(`test-deps: tracing ${files.length} test file(s) under ${TRACE_CONFIG}`);
-    const first = traceRun(root, files, out, join(dir, "results-1.json"));
+    const first = await traceRun(root, files, out, join(dir, "results-1.json"));
     if (first.status !== 0) {
       // A file that fails only under the load of the whole suite is a load artifact, not a defect
       // (CLAUDE.md: re-run the failed file isolated before reading a timeout as a failure). Its
@@ -195,10 +196,10 @@ function trace(root: string, files: readonly string[]): TraceRecord[] {
       // contention (MEASURED 2026-10-29: a first-byte timing test failed in a four-file re-run at
       // load ~8 and passed alone under the same trace config).
       const stillFailing: string[] = [];
-      first.failed.forEach((file, index) => {
-        const again = traceRun(root, [file], out, join(dir, `results-${index + 2}.json`));
+      for (const [index, file] of first.failed.entries()) {
+        const again = await traceRun(root, [file], out, join(dir, `results-${index + 2}.json`));
         if (again.status !== 0) stillFailing.push(file);
-      });
+      }
       if (stillFailing.length > 0) throw new Error(`test-deps: ${stillFailing.join(", ")} failed alone too; a failing test's edge set is partial, so nothing was written`);
     }
     const records: TraceRecord[] = [];
@@ -212,7 +213,7 @@ function trace(root: string, files: readonly string[]): TraceRecord[] {
   }
 }
 
-function generate(root: string, manifestPath: string, full: boolean): void {
+async function generate(root: string, manifestPath: string, full: boolean): Promise<void> {
   const universe = gitUniverse(root);
   const suite = lightSuite(root);
   const read = full ? null : readManifestOrReason(manifestPath);
@@ -227,7 +228,7 @@ function generate(root: string, manifestPath: string, full: boolean): void {
     console.log(`test-deps: ${check.stale.size} stale row(s), ${check.removed.size} removed, ${Object.keys(rows).length} kept`);
   }
   if (toTrace.length > 0) {
-    const records = trace(root, toTrace);
+    const records = await trace(root, toTrace);
     Object.assign(rows, classifyTrace(records, universe, toTrace));
   } else console.log("test-deps: every row is current; nothing to trace");
   const manifest = buildManifest(rows, root, universe, GENERATOR, head(root));
@@ -316,7 +317,7 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
       // publish that fails on a run meant to publish fails the run: every selecting run would
       // otherwise silently fall back to FULL until someone noticed.
       console.log(`test selection: full run traces the suite and writes ${manifestPath} (${publish})`);
-      generate(root, manifestPath, true);
+      await generate(root, manifestPath, true);
       const published = await publishManifest(manifestPath);
       if ("reason" in published) {
         if (process.env.CI) { console.error(`test-deps: NOT published: ${published.reason}`); return 1; }
@@ -326,8 +327,7 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
     }
   }
   const args = files === null ? ["run", "--passWithNoTests"] : ["run", ...files.map((f) => join(root, f))];
-  const result = spawnSync(vitestBin(root), args, { cwd: root, stdio: "inherit", env: process.env });
-  return result.status ?? 1;
+  return runInOwnGroup(vitestBin(root), args, { cwd: root, stdio: "inherit", env: process.env });
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -367,7 +367,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === "run") return run(root, manifestPath, options["--base"]);
   if (command === undefined || command === "generate") {
     if (options["--base"]) throw new Error("--base is only valid with select or run");
-    generate(root, manifestPath, flags.has("--full"));
+    await generate(root, manifestPath, flags.has("--full"));
     return 0;
   }
   throw new Error(`unknown command ${command}`);
