@@ -119,8 +119,8 @@ if (urlSecrets.length > 0) {
 // so the --lhr-dir retry/manifest seam and the redaction path can be tested through this real CLI
 // (a real nested Chrome launch is unreliable under the heavy-suite sandbox; see
 // lighthouse-scan.test.ts). Each Lighthouse call takes the next file from the JSON array the
-// variable names; `__HARVEY_FAKE_URL__` and `__HARVEY_FAKE_ORIGIN__` in it become the audited URL
-// and its scheme://authority, as a real run embeds them. It fabricates measurements, so it refuses
+// variable names; `__HARVEY_FAKE_URL__` and `__HARVEY_FAKE_ORIGIN__` in it become the audited URL as
+// Chrome reports it (WHATWG's href) and its scheme://authority, as a real run embeds them. It fabricates measurements, so it refuses
 // to run outside vitest.
 if (process.env.HARVEY_LIGHTHOUSE_FAKE_LHRS && !process.env.VITEST) {
   console.error("HARVEY_LIGHTHOUSE_FAKE_LHRS is a test seam that fabricates Lighthouse results; refusing to run outside vitest.");
@@ -361,9 +361,12 @@ function fakeLighthouse(url: string): { lhr: unknown } {
   // Stands in for Lighthouse's own stderr logging, which the CLI never formats, so a test can show
   // that output still passes through the redaction.
   if (process.env.HARVEY_LIGHTHOUSE_FAKE_ECHO_URL) process.stderr.write(`fake lighthouse: navigating to ${url}\n`);
-  const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i.exec(url)?.[0] ?? url;
+  // Chrome reports WHATWG's href of the URL it was given, not the text typed: a tab or LF is gone,
+  // \ is /, dot segments are removed, and a password read as path is serialized as path.
+  const reported = URL.canParse(url) ? new URL(url).href : url;
+  const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i.exec(reported)?.[0] ?? reported;
   const json = (s: string): string => JSON.stringify(s).slice(1, -1);
-  return { lhr: JSON.parse(readFileSync(template, "utf8").replaceAll("__HARVEY_FAKE_URL__", json(url)).replaceAll("__HARVEY_FAKE_ORIGIN__", json(origin))) };
+  return { lhr: JSON.parse(readFileSync(template, "utf8").replaceAll("__HARVEY_FAKE_URL__", json(reported)).replaceAll("__HARVEY_FAKE_ORIGIN__", json(origin))) };
 }
 
 async function auditRoute(base: string, route: string, chromePort: number): Promise<LighthousePageResult> {

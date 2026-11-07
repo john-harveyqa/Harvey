@@ -253,6 +253,32 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
     expect(everyOutput(out)).not.toContain("TOKSPILLEDPW");
   });
 
+  // GitLab #1643/#1629: forms WHATWG (and Chrome) accept that no layer read as a credentialed URL:
+  // no `//` after a special scheme, C0 controls or a tab where WHATWG deletes them, and a password
+  // whose dot segments Chrome removes. /slow NO_FCPs and is retried, then /blank NO_FCPs, so the
+  // retry, the failure reason, the manifest and the M7L-00 disclosure all quote the URL.
+  it.each([
+    ["slashless special scheme", "http:u:/TOKSHAPEPW#@localhost:1"],
+    ["one slash, backslashes", "http:\\\\u:/TOKSHAPEPW?@localhost:1"],
+    ["leading C0 control", "\u0001http://u:TOKSHAPEPW@localhost:1"],
+    // The seam gives the LHR Chrome's href, not the typed text, so these two are guards only for a
+    // password whose href form differs from the typed one: a plain userinfo password under a scheme
+    // with a tab (main finds no credential there), and a \-prefixed password with dot segments, a `/?`
+    // and a `#` before the @ (main leaves `TOKSHAPEPW` in the href).
+    ["tab inside the scheme", "ht\ttp://u:TOKSHAPEPW@localhost:1"],
+    ["dot segments in a \\-prefixed password", "http://u:\\.\\TOKSHAPEPW/?#@localhost:1"],
+  ])("a --url WHATWG accepts in a non-canonical form reaches no output: %s", async (_name, url) => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", url, "--route", "/slow", "--route", "/blank", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_NOFCP, FAKE_SLOW, FAKE_NOFCP], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+    );
+    expect(out.stderr.match(/fake lighthouse: navigating to/g)).toHaveLength(3);
+    expect(out.stderr).toMatch(/Lighthouse tier could not run .*NO_FCP/);
+    expect(JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8"))[0].id).toBe("M7L-00");
+    expect(everyOutput(out)).not.toContain("TOKSHAPEPW");
+  });
+
   it("findings printed to stdout (no --out) carry no credential", async () => {
     const out = await run([CLI, "--url", CANARY_URL, "--route", "/slow"], fakeEnv([FAKE_SLOW]));
     expect(JSON.stringify(JSON.parse(out.stdout))).toContain("[REDACTED]@localhost:1/slow");
