@@ -215,8 +215,8 @@ describe("lighthouse provenance (#274)", () => {
   //     (`http://u:12/S@h`, from the shape, not only the "12/" lead): there, without the base,
   //     nothing tells it apart from `http://localhost:3000/users/@alice`, which (c) keeps whole. As
   //     a base it is checked.
-  //   - (a) in free text for a password holding LF or CR: free text cannot tell a URL WHATWG joins
-  //     across a line break from one that ends there with an address on the next line, so the
+  //   - (a) in free text for a password holding LF or CR: there a URL WHATWG joins across a line
+  //     break reads the same as one that ends at it with an address on the next line, so the
   //     tokenizer stays on its line. Every lighthouse-scan output also passes the value layer, so
   //     for these inputs that layer alone (what lighthouse-scan derives from a --url) is asserted
   //     instead, and their count is pinned below.
