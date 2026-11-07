@@ -533,11 +533,16 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
       const guard = anchor(entry.guard, `${at}.guard`);
       if (!record(entry.guard) || typeof entry.guard.symbol !== "string" || !guard || !guard.path.startsWith("src/") || TEST_FILE.test(guard.path) || !definitions(guard.text, guard.path).has(entry.guard.symbol)) errors.push(`${at}.guard: expected an existing production guard definition`);
       if (!Array.isArray(entry.runtimeTests) || entry.runtimeTests.length === 0) errors.push(`${at}.runtimeTests: expected owning runtime-test anchors`);
-      else for (const [testIndex, test] of entry.runtimeTests.entries()) {
-        const found = anchor(test, `${at}.runtimeTests[${testIndex}]`);
-        if (!record(test) || typeof test.name !== "string" || !found || !TEST_FILE.test(found.path) || runtimeTestNames(found.text, found.path).filter((name) => name === test.name).length !== 1) errors.push(`${at}.runtimeTests[${testIndex}]: expected one existing runtime test by name`);
-      }
     }
+    // Every anchor on every row is checked, whatever its disposition: a row that quotes a test
+    // claims that test's bytes were reviewed (GitLab #1636). Only a guarded row must have one.
+    if (Array.isArray(entry.runtimeTests)) {
+      for (const [testIndex, test] of entry.runtimeTests.entries()) {
+        const label = `${at}.runtimeTests[${testIndex}] (${entry.callKey})`;
+        const found = anchor(test, label);
+        if (!record(test) || typeof test.name !== "string" || !found || !TEST_FILE.test(found.path) || runtimeTestNames(found.text, found.path).filter((name) => name === test.name).length !== 1) errors.push(`${label}: expected one existing runtime test by name`);
+      }
+    } else if (entry.runtimeTests !== undefined) errors.push(`${at}.runtimeTests (${entry.callKey}): expected an array of runtime-test anchors`);
   }
   for (const call of census.calls) if (!seen.has(call.callKey)) errors.push(`Missing policy for ${call.callKey}`);
   // Embedded launcher templates (GitLab #1360): each binds its exact digest, embedded calls,
@@ -861,6 +866,26 @@ describe("spawn policy conservation (#1778)", () => {
     row.runtimeTests[0]!.name = "refuses watched argv";
     const skipped = test.replace('it("refuses', 'it.skip("refuses'); row.runtimeTests[0]!.sourceSha256 = sha256(skipped);
     expect(validatePolicy(census, policy, (path) => path === testPath ? skipped : read(path)).join("\n")).toContain("existing runtime test");
+  });
+  it("checks runtimeTests anchors on a no-target-secret row exactly as on a guarded row (#1636)", () => {
+    const testPath = "src/owner.test.ts";
+    const test = 'import {it,expect} from "vitest"; it("builds a fixed argv",()=>expect(1).toBe(1));';
+    const read = (path: string): string => path === testPath ? test : readSource(path);
+    const policy = fixturePolicy(census); const row = policy.entries[0]!;
+    expect(row.disposition).toBe("no-target-secret");
+    row.runtimeTests = [{ path: testPath, name: "builds a fixed argv", sourceSha256: sha256(test) }];
+    expect(validatePolicy(census, policy, read)).toEqual([]);
+    const changed = `${test}// edited after review`;
+    const stale = validatePolicy(census, policy, (path) => path === testPath ? changed : read(path)).join("\n");
+    expect(stale).toContain(`stale source fingerprint for ${testPath}`);
+    expect(stale).toContain(`(${row.callKey})`);
+    row.runtimeTests[0]!.name = "does not exist";
+    expect(validatePolicy(census, policy, read).join("\n")).toContain("existing runtime test");
+    row.runtimeTests[0]!.name = "builds a fixed argv";
+    row.runtimeTests[0]!.path = "src/missing.test.ts";
+    expect(validatePolicy(census, policy, read).join("\n")).toContain("source does not exist: src/missing.test.ts");
+    (row as unknown as Record<string, unknown>).runtimeTests = "src/owner.test.ts";
+    expect(validatePolicy(census, policy, read).join("\n")).toContain("expected an array of runtime-test anchors");
   });
   it.each(["skip", "skipIf(true)", "runIf(false)", "todo"])("does not accept an anchor hidden in describe.%s", (modifier) => {
     const source = `import {describe as suite,it as check} from "vitest"; suite.${modifier}("inactive",()=>{check("hidden",()=>{});}); check("ordinary",()=>{});`;
