@@ -781,3 +781,47 @@ describe("acceptance PR mode — concurrent events score current PR inputs (#220
     expect(missing.out).toContain("event cannot be read");
   });
 });
+
+// #1048. The negative control for a DECLARED follow-up, through the shipping CLI and its real
+// `lookup()` against the stub forge: a `follow-up: #N` that resolves to nothing fails (exit 1), one
+// that resolves to an OPEN issue passes (exit 0), and `--seed-follow-up` plants the dangling case
+// into a healthy body so CI can prove the gate still fails on it.
+describe("validate-acceptance CLI — a declared follow-up must be a filed follow-up (#1048)", () => {
+  function bodyFile(body: string): string {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-body-"));
+    dirs.push(dir);
+    const file = join(dir, "mr-body.md");
+    writeFileSync(file, body);
+    return file;
+  }
+
+  it("passes a `follow-up:` line that resolves to an OPEN issue", async () => {
+    const r = await cli(["--body-file", bodyFile("Refactors the seeder. refs #700\n\nfollow-up: #700\n"), "--repo", REPO], { "issue-700": ISSUE_700 });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("✓ follow-up #700");
+    expect(r.out).toContain("#700 is OPEN");
+  });
+
+  it("NEGATIVE CONTROL: fails a `follow-up:` line that resolves to no issue — reported, never filed", async () => {
+    const r = await cli(["--body-file", bodyFile("Refactors the seeder. refs #700\n\nfollow-up: #701\n"), "--repo", REPO], { "issue-700": ISSUE_700 });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("✗ follow-up #701");
+    expect(r.out).toContain("#701 does not exist");
+  });
+
+  it("NEGATIVE CONTROL: fails a `follow-up:` line that resolves to a CLOSED issue", async () => {
+    const r = await cli(["--body-file", bodyFile("refs #700\n\nfollow-up: #702\n"), "--repo", REPO], { "issue-700": ISSUE_700, "issue-702": { ...ISSUE_700, number: 702, state: "CLOSED" } });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain("#702 is CLOSED");
+  });
+
+  it("--seed-follow-up plants a dangling follow-up into a healthy body and the gate exits 1", async () => {
+    const healthy = bodyFile(`Closes #700\n\n${disposition(700, 2)}\n`);
+    const unseeded = await cli(["--body-file", healthy, "--repo", REPO], { "issue-700": ISSUE_700 });
+    expect(unseeded.code, unseeded.out).toBe(0);
+    const seeded = await cli(["--body-file", healthy, "--repo", REPO, "--seed-follow-up", "701"], { "issue-700": ISSUE_700 });
+    expect(seeded.code, seeded.out).toBe(1);
+    expect(seeded.out).toContain("SEEDED VIOLATION: appended `follow-up: #701`");
+    expect(seeded.out).toContain("#701 does not exist");
+  });
+});

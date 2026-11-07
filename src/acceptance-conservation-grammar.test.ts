@@ -177,7 +177,7 @@ describe("disposition lines — the one grammar that maps a criterion (#1237)", 
 
   it("derives a split's remainder from the first prose reference, ignoring quoted code, and flags a split naming none", () => {
     const remainders = (detail: string) => parseBody(`ACCEPTANCE #1.1 split: ${detail}`).remainders;
-    expect(remainders("#5")).toEqual([{ remainder: 5, original: 1, line: 1, venue: "the PR body" }]);
+    expect(remainders("#5")).toEqual([{ kind: "remainder", remainder: 5, original: 1, line: 1, venue: "the PR body" }]);
     expect(remainders("`RELAY COMPLETED (#1753)` the rest went to #9")).toMatchObject([{ remainder: 9 }]);
     expect(remainders("``double (#1)`` then #2")).toMatchObject([{ remainder: 2 }]);
     expect(remainders("`unterminated (#3) and #4")).toMatchObject([{ remainder: 3 }]);

@@ -144,7 +144,16 @@ interface NoCriteriaLine {
   venue: string;
 }
 
+/**
+ * A `remainder` is work the PR deferred OUT OF an issue it closes; a `follow-up` is work the PR
+ * found en route and filed as new (#1048: eight follow-ups were REPORTED to a supervisor and never
+ * filed, and nothing read the report). Both are deferrals, both have to point at a live issue, and
+ * the kind decides only whether an original exists to cross-link from.
+ */
+type DeferralKind = "remainder" | "follow-up";
+
 interface RemainderRef {
+  kind: DeferralKind;
   remainder: number;
   /** The issue the work was split OUT OF, when the reference is a `split` disposition. */
   original?: number;
@@ -180,6 +189,9 @@ const DISPOSITION_WORDS = "met|split|relayed|ruled-unmet";
 const DISPOSITION_LINE = new RegExp(`^ACCEPTANCE\\s+#(\\d+)\\.(\\d+)\\s+(${DISPOSITION_WORDS})\\s*:\\s*(\\S.*)$`, "i");
 const NO_CRITERIA_LINE = /^ACCEPTANCE\s+#(\d+)\s+no-stated-criteria\s*:\s*(\S.*)$/i;
 const REMAINDER_LINE = /^remainder\s*:\s*#(\d+)\b/i;
+// One issue per line, the same shape as `remainder:`. A follow-up reported in prose ("will file a
+// follow-up for X") is exactly the unfiled claim #1048 measured, so prose is deliberately not read.
+const FOLLOW_UP_LINE = /^follow-up\s*:\s*#(\d+)\b/i;
 const RULED_UNMET_DETAIL = /^operator\s+@[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\s+[—–-]\s+(\S.*)$/i;
 
 const lines = (text: string): string[] => text.replace(/\r\n/g, "\n").split("\n");
@@ -238,6 +250,7 @@ function wrapContinuation(next: string | undefined): string | undefined {
   const text = next.trim();
   const structure = /^ACCEPTANCE\s+#/i.test(text)
     || REMAINDER_LINE.test(text)
+    || FOLLOW_UP_LINE.test(text)
     || /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s+(?:[\w.-]+\/[\w.-]+)?#\d/i.test(text);
   return structure ? undefined : text;
 }
@@ -495,12 +508,17 @@ export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY
       return;
     }
     const r = REMAINDER_LINE.exec(line);
-    if (r) remainders.push({ remainder: Number(r[1]), line: i + 1, venue });
+    if (r) {
+      remainders.push({ kind: "remainder", remainder: Number(r[1]), line: i + 1, venue });
+      return;
+    }
+    const f = FOLLOW_UP_LINE.exec(line);
+    if (f) remainders.push({ kind: "follow-up", remainder: Number(f[1]), line: i + 1, venue });
   });
 
   for (const d of dispositions.filter((x) => x.disposition === "split")) {
     const target = splitRemainderNumber(d.detail);
-    if (target !== undefined) remainders.push({ remainder: target, original: d.issue, line: d.line, venue });
+    if (target !== undefined) remainders.push({ kind: "remainder", remainder: target, original: d.issue, line: d.line, venue });
   }
 
   const byRef = new Map(closes.map((c) => [`${c.repo?.toLowerCase() ?? ""}#${c.number}`, c]));
@@ -790,6 +808,7 @@ interface Condition {
 }
 
 interface RemainderVerdict {
+  kind: DeferralKind;
   remainder: number;
   original?: number;
   conditions: Condition[];
@@ -807,7 +826,7 @@ interface AcceptanceReport {
   issues: IssueVerdict[];
   remainders: RemainderVerdict[];
   parseErrors: string[];
-  /** True when the PR carries neither a closing keyword nor a remainder — the gate's green no-op. */
+  /** True when the PR carries no closing keyword, no remainder and no follow-up — the gate's green no-op. */
   noop: boolean;
   ok: boolean;
 }
@@ -823,7 +842,7 @@ function checkRemainder(ref: RemainderRef, lookup: IssueLookup, closes: ClosingR
   if (!record) {
     conditions.push({ name: "open", status: "not-assessed", detail: "cannot read the state of an issue that does not exist" });
     conditions.push({ name: "cross-linked", status: "not-assessed", detail: "cannot cross-link to an issue that does not exist" });
-    return { remainder: ref.remainder, original: ref.original, conditions, ok: false };
+    return { kind: ref.kind, remainder: ref.remainder, original: ref.original, conditions, ok: false };
   }
 
   conditions.push(record.state === "OPEN"
@@ -832,9 +851,13 @@ function checkRemainder(ref: RemainderRef, lookup: IssueLookup, closes: ClosingR
 
   // For a `split` the original is known. A bare `remainder: #X` line names none, so every issue this
   // PR closes is a candidate — and a PR that closes nothing has no original to check against, which
-  // is reported as not-assessed rather than passed.
+  // is reported as not-assessed rather than passed. A follow-up is NEW work found en route, not work
+  // split out of an issue, so there is no original it has to be discoverable from; what #1048
+  // measured was follow-ups that were never FILED, and exists + open is the whole of that check.
   const originals: ClosingRef[] = ref.original !== undefined ? [{ number: ref.original, ref: `#${ref.original}` }] : closes;
-  if (originals.length === 0) {
+  if (ref.kind === "follow-up") {
+    conditions.push({ name: "cross-linked", status: "not-assessed", detail: "a follow-up is new work found en route, not split out of an issue this PR closes, so there is no original it must be discoverable from" });
+  } else if (originals.length === 0) {
     conditions.push({ name: "cross-linked", status: "not-assessed", detail: "this PR closes no issue, so there is no original to cross-link from" });
   } else {
     // ANY mention of the remainder number anywhere in the original's body or comments satisfies
@@ -855,7 +878,7 @@ function checkRemainder(ref: RemainderRef, lookup: IssueLookup, closes: ClosingR
       : { name: "cross-linked", status: "fail", detail: `none of ${originals.map((o) => o.ref).join(", ")} references #${ref.remainder} in its body or comments — comment the cross-link on the original so the deferral is discoverable from the issue, not only from this PR` });
   }
 
-  return { remainder: ref.remainder, original: ref.original, conditions, ok: conditions.every((c) => c.status !== "fail") };
+  return { kind: ref.kind, remainder: ref.remainder, original: ref.original, conditions, ok: conditions.every((c) => c.status !== "fail") };
 }
 
 function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup, world?: EvidenceWorld): IssueVerdict {
@@ -1024,7 +1047,7 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
   // fails, and a second identical remainder row underneath it just says the same thing twice.
   const seen = new Set<string>();
   parsed.remainders = parsed.remainders.filter((r) => {
-    const key = `${r.original ?? ""}#${r.remainder}`;
+    const key = `${r.kind}:${r.original ?? ""}#${r.remainder}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -1051,7 +1074,7 @@ export function formatAcceptance(report: AcceptanceReport): string {
   const numberlessSplits = report.issues.flatMap((i) => i.criteria).filter((c) => c.disposition === "split").length - report.remainders.filter((r) => r.original !== undefined).length;
   const gate2Noop = numberlessSplits > 0
     ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${numberlessSplits} \`split\` disposition(s) name no issue number, so there is no remainder whose liveness could be checked. Gate 1 fails them.`
-    : "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line and no `split` disposition, so nothing is deferred to another issue.";
+    : "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.";
   // "no closing keyword" would be FALSE when one was found and could not be read. A green with the
   // wrong reason attached is the unexplained green wearing a sentence.
   const gate1Head = gate1Refs.length > 0
@@ -1063,7 +1086,7 @@ export function formatAcceptance(report: AcceptanceReport): string {
     gate1Head,
     report.remainders.length === 0
       ? gate2Noop
-      : `● Gate 2 (remainder liveness, #1316): ${report.remainders.length} remainder reference(s) — ${report.remainders.map((r) => `#${r.remainder}`).join(", ")}.`,
+      : `● Gate 2 (remainder liveness, #1316): ${report.remainders.length} deferral reference(s) — ${report.remainders.map((r) => `${r.kind} #${r.remainder}`).join(", ")}.`,
     "",
   ];
   if (report.noop) return `${out.join("\n")}✓ nothing for either gate to assert on this PR.`;
@@ -1120,7 +1143,7 @@ export function formatAcceptance(report: AcceptanceReport): string {
 
   for (const r of report.remainders) {
     const origin = r.original !== undefined ? ` (split out of #${r.original})` : "";
-    out.push(`${r.ok ? "✓" : "✗"} remainder #${r.remainder}${origin}`);
+    out.push(`${r.ok ? "✓" : "✗"} ${r.kind} #${r.remainder}${origin}`);
     for (const c of r.conditions) {
       const mark = c.status === "pass" ? "✓" : c.status === "fail" ? "✗" : "ℹ";
       out.push(`    ${mark} ${c.name}: ${c.detail}`);
@@ -1271,6 +1294,10 @@ export function seedBareEvidence(body: string): { body: string; replaced: string
 
 export function seedRemainder(body: string, issue: number): string {
   return `${body}\n\nremainder: #${issue}\n`;
+}
+
+export function seedFollowUp(body: string, issue: number): string {
+  return `${body}\n\nfollow-up: #${issue}\n`;
 }
 
 /**
@@ -1571,6 +1598,10 @@ export function selftestCases(): SelftestCase[] {
     { name: "a `met` hollowed out to a bare assertion", body: seedBareEvidence(SELFTEST_BODY).body, expect: "fail" },
     { name: "a remainder pointing at a CLOSED issue", body: seedRemainder(SELFTEST_BODY, 9003), expect: "fail" },
     { name: "a remainder pointing at an issue that does not exist", body: seedRemainder(SELFTEST_BODY, 9999), expect: "fail" },
+    // #1048: a declared follow-up is held to the same liveness as a remainder, in both directions.
+    { name: "a follow-up pointing at a live issue", body: seedFollowUp(SELFTEST_BODY, 9002), expect: "pass" },
+    { name: "a follow-up pointing at a CLOSED issue", body: seedFollowUp(SELFTEST_BODY, 9003), expect: "fail" },
+    { name: "a follow-up pointing at an issue that does not exist", body: seedFollowUp(SELFTEST_BODY, 9999), expect: "fail" },
     { name: "a `met` whose only sha-shaped evidence is English words spelt in hex letters", body: SELFTEST_HEX_PROSE_BODY, expect: "fail" },
     { name: "an acceptance section whose bullets sit below a standalone bold line", body: SELFTEST_TRUNCATED_SECTION_BODY, expect: "fail" },
     { name: "a `met` citing a repo path that does not exist", body: SELFTEST_INVENTED_PATH_BODY, expect: "fail" },

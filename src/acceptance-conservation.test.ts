@@ -16,6 +16,7 @@ import {
   SELFTEST_WORLD,
   seedBareEvidence,
   seedDropDisposition,
+  seedFollowUp,
   seedRemainder,
   selftestCases,
   checkClosedIssue,
@@ -762,7 +763,7 @@ describe("Gate 2 — remainder liveness", () => {
   it("does not report a numberless split as `no split disposition` — that reads as nothing deferred", () => {
     const out = formatAcceptance(checkAcceptance("Closes #40\n\nACCEPTANCE #40.1 split: deferred for now\n", lookupOf(original)));
     expect(out).toContain("1 `split` disposition(s) name no issue number");
-    expect(out).not.toContain("no `remainder:` line and no `split` disposition");
+    expect(out).not.toContain("no `remainder:` line, no `follow-up:` line and no `split` disposition");
   });
 
   it("names the DEFERRAL as the failure when the only fault is a dead remainder", () => {
@@ -782,6 +783,60 @@ describe("Gate 2 — remainder liveness", () => {
     const r = checkAcceptance("remainder: #41\n", lookupOf(issue({ number: 41, state: "CLOSED" })));
     expect(r.noop).toBe(false);
     expect(r.remainders[0]!.conditions.map((c) => c.status)).toEqual(["pass", "fail", "not-assessed"]);
+  });
+});
+
+// #1048. Over one sweep, eight follow-ups were REPORTED to a supervisor and never filed, and the only
+// thing that caught any of them was a human reading the report against the tracker. `remainder:` was
+// already gated; a declared `follow-up: #N` line now is, so a follow-up that exists only as prose has
+// a gateable form it is expected to take, and a number that points at nothing fails the PR.
+describe("Gate 2 — a declared follow-up must be a filed follow-up (#1048)", () => {
+  const original = issue({ number: 40, body: "## Acceptance\n- one\n" });
+  const closing = "Closes #40\n\nACCEPTANCE #40.1 met: src/foo.ts:1\n";
+
+  it("passes a `follow-up:` line pointing at a live issue, and does not demand a cross-link from the original", () => {
+    const r = checkAcceptance(seedFollowUp(closing, 42), lookupOf(original, issue({ number: 42 })));
+    expect(r.ok).toBe(true);
+    expect(r.remainders).toHaveLength(1);
+    expect(r.remainders[0]!.kind).toBe("follow-up");
+    expect(r.remainders[0]!.conditions.map((c) => [c.name, c.status])).toEqual([["exists", "pass"], ["open", "pass"], ["cross-linked", "not-assessed"]]);
+  });
+
+  it("NEGATIVE CONTROL: a `follow-up:` line pointing at an issue that does not exist fails — the reported-but-never-filed shape", () => {
+    expect(problems(seedFollowUp(closing, 9999), lookupOf(original))).toEqual([expect.stringContaining("#9999 does not exist")]);
+  });
+
+  it("NEGATIVE CONTROL: a `follow-up:` line pointing at a CLOSED issue fails", () => {
+    expect(problems(seedFollowUp(closing, 42), lookupOf(original, issue({ number: 42, state: "CLOSED" })))).toEqual([expect.stringContaining("#42 is CLOSED")]);
+  });
+
+  it("is checked on a PR that closes nothing — a follow-up alone is not the green no-op", () => {
+    const r = checkAcceptance("Refactors the seeder. refs #40\n\nfollow-up: #9999\n", lookupOf(original));
+    expect(r.noop).toBe(false);
+    expect(r.ok).toBe(false);
+  });
+
+  it("reads one issue per line, case-insensitively, and not a follow-up mentioned in prose", () => {
+    const r = checkAcceptance("Follow-Up: #42\nWill file a follow-up for the flaky seeder (#43) later.\n", lookupOf(issue({ number: 42 })));
+    expect(r.remainders.map((x) => [x.kind, x.remainder])).toEqual([["follow-up", 42]]);
+    expect(r.ok).toBe(true);
+  });
+
+  it("treats a `follow-up:` line inside a code fence as quotation", () => {
+    const r = checkAcceptance("```\nfollow-up: #9999\n```\n", lookupOf());
+    expect(r.noop).toBe(true);
+  });
+
+  it("keeps a remainder and a follow-up naming the same issue as two rows — they are different claims", () => {
+    const r = checkAcceptance("remainder: #42\nfollow-up: #42\n", lookupOf(issue({ number: 42 })));
+    expect(r.remainders.map((x) => x.kind)).toEqual(["remainder", "follow-up"]);
+  });
+
+  it("names the follow-up row and counts it in the Gate 2 header", () => {
+    const out = formatAcceptance(checkAcceptance(seedFollowUp(closing, 9999), lookupOf(original)));
+    expect(out).toContain("Gate 2 (remainder liveness, #1316): 1 deferral reference(s) — follow-up #9999.");
+    expect(out).toContain("✗ follow-up #9999");
+    expect(out).toContain("a deferral points at an issue that is closed or does not exist");
   });
 });
 
@@ -812,9 +867,10 @@ describe("the hermetic self-test CI runs", () => {
 
   it("covers the healthy cases and at least three distinct seeded violations", () => {
     const cases = selftestCases();
-    // Three passing cases: the healthy body, #1753's completed relay, and #1791's terminally ruled
-    // relay — states pinned as deliberate because the gate once had no honest way to pass them.
-    expect(cases.filter((c) => c.expect === "pass")).toHaveLength(3);
+    // Four passing cases: the healthy body, #1753's completed relay, #1791's terminally ruled
+    // relay, and #1048's live follow-up — states pinned as deliberate because the gate once had no
+    // honest way to pass them, or (the follow-up) did not read the line at all.
+    expect(cases.filter((c) => c.expect === "pass")).toHaveLength(4);
     expect(cases.filter((c) => c.expect === "fail").length).toBeGreaterThanOrEqual(3);
   });
 });
