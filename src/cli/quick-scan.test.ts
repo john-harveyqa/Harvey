@@ -125,6 +125,13 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     // hoisted function, or whose exit renders the value through a helper or a component (six that
     // cleared before), plus two exits that return an <input> held in a variable (reported before).
     expect(hit.get("prop-spread-allowlist-input-type-list-leaks.tsx")).toBe(8);
+    // GitLab #1686 (MR !128 verifier probes p07 and p09): twelve components, one finding each. The exit
+    // hands a helper a copy of the object ({...x}, Object.assign({}, x), [x], each as a bare `if` return
+    // and as a block with a statement first), or the list is held under a property, an index, a cast
+    // property, an object literal, its shorthand or an array. Each of the ten new arms is the only
+    // reader of at least one component; a shortfall names the arm that was dropped. Known limits stay
+    // silent on purpose (a structuredClone copy, a let or var holder) and are tracked in GitLab #1777.
+    expect(hit.get("prop-spread-allowlist-input-type-guard-copy-and-property-alias.tsx")).toBe(12);
     // GitLab #1548: twenty-five look-alikes of the new constraint arms, twenty-seven findings (the
     // if-else and ternary that render the input in both branches count two each).
     expect(hit.get("prop-spread-allowlist-input-type-constraint-shapes-reported.tsx")).toBe(27);

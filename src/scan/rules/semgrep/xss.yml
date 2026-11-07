@@ -1877,13 +1877,16 @@ rules:
       three string literals (if (x.type !== "text" && x.type !== "email") return null;).
       A check whose own exit renders the value into an <input> (the switch default of a
       polymorphic field, an if whose failing branch returns the input, or one that passes the input
-      to a call before it exits) or hands the value to a function or spreads it onto another element
-      (return renderInput(x), return <Fallback {...x} />) is not a constraint, and neither is a list
-      that is pushed to, added to, spliced, filled, index-assigned or Object.assign-ed anywhere after
-      its declaration, directly, through optional chaining or through a non-null assertion
-      (LIST!.add(x)), assigned to another name, passed to a function other than a read-only one
+      to a call before it exits) or hands the value to a function, bare or inside a copy written
+      {...x}, Object.assign({}, x) or [x], or spreads it onto another element (return
+      renderInput(x), return renderInput({ ...x }), return <Fallback {...x} />) is not a constraint,
+      and neither is a list that is pushed to, added to, spliced, filled, index-assigned or
+      Object.assign-ed anywhere after its declaration, directly, through optional chaining or through
+      a non-null assertion (LIST!.add(x)), assigned to another name, stored on a property or an index
+      (registry.types = LIST, (window as any).types = LIST, registry[k] = LIST) or as a value in an
+      object literal or array declared with const, passed to a function other than a read-only one
       (Array.from, Object.freeze, Object.keys, Object.values, Object.entries, JSON.stringify,
-      String, console.*), or pushed to by a function declared above it (GitLab #1550).
+      String, console.*), or pushed to by a function declared above it (GitLab #1550 and GitLab #1686).
       Nor is a switch on x.type whose case label is anything other than a string or number literal
       or a member of a fixed object this file declares (case search.get("t"):, case wanted:, case
       cfg.type:), since the caller then chooses the value the switch admits. A fixed object is
@@ -1914,7 +1917,10 @@ rules:
       chain joined by || or ANDed with a test that is not a type test, one that compares to
       something other than a string literal or uses !=), a positive guard with an else branch or
       the input in both ternary arms, a guard placed inside a try block, and an object literal that
-      also holds a nested object or function body. A list that another module mutates is not seen
+      also holds a nested object or function body. A copy made by any other call (structuredClone(x))
+      handed to a helper, and a list stored in an object literal or array declared with let or var,
+      are NOT read either: the exit or list is taken as a constraint (GitLab #1777). A list that
+      another module mutates is not seen
       as mutated: Semgrep reads one file
       at a time, so a guard list that this file exports and a file that imports it mutates
       (LIST.add("image") there) is still read as fixed here. A constant spread after the caller's
@@ -2134,6 +2140,13 @@ rules:
                 - pattern: if ($C) { $LOG(..., <... <input {...$X}>...</input> ...>, ...); ... }
                 - pattern: if ($C) return $F(..., $X, ...);
                 - pattern: if ($C) { ... return $F(..., $X, ...); }
+                # GitLab #1686: a COPY of the value handed to the helper is the same hand-over.
+                - pattern: if ($C) return $F(..., {..., ...$X, ...}, ...);
+                - pattern: if ($C) { ... return $F(..., {..., ...$X, ...}, ...); }
+                - pattern: if ($C) return $F(..., Object.assign(..., $X, ...), ...);
+                - pattern: if ($C) { ... return $F(..., Object.assign(..., $X, ...), ...); }
+                - pattern: if ($C) return $F(..., [..., $X, ...], ...);
+                - pattern: if ($C) { ... return $F(..., [..., $X, ...], ...); }
                 - pattern: if ($C) return <... <$EL {...$X} /> ...>;
                 - pattern: if ($C) return <... <$EL {...$X}>...</$EL> ...>;
                 - pattern: if ($C) { ... return <... <$EL {...$X} /> ...>; }
@@ -2222,6 +2235,30 @@ rules:
                     const $SET = $D;
                     ...
                     var $ALIAS = $SET;
+                    ...
+                # GitLab #1686: a second name held on a property or an index is the same alias. Semgrep
+                # matches `$O.$P` through a cast too, so `(window as any).types = LIST` needs no arm.
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    $O.$P = $SET;
+                    ...
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    $O[$K] = $SET;
+                    ...
+                # A list stored as a value in an object literal (the `{ LIST }` shorthand matches the first
+                # arm too) or an array; const only, let and var are not read.
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    const $H = {..., $K: $SET, ...};
+                    ...
+                - pattern: |
+                    const $SET = $D;
+                    ...
+                    const $H = [..., $SET, ...];
                     ...
                 # GitLab #1550: so does handing the list to a function (`registerAll(LIST, extras)`),
                 # which may add to it. The callees below only read their argument, so they do not.
