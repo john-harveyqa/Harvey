@@ -10,10 +10,52 @@ describe("spilledBaseSecrets", () => {
     ["numeric port, then the password as path", "http://u:12/TOKSPILLED@host.example", "http://u:12/TOKSPILLED@host.example/"],
     ["empty username (WHATWG rejects it)", "http://:TOKSPILLED/@host.example", "http://:TOKSPILLED/@host.example"],
     ["numeric port, password holding a space", "http://u:12/TOK SPILLED@host.example", "http://u:12/TOK%20SPILLED@host.example/"],
+    // Chrome removes the dot segments from the href, so only its own serialization shows the token
+    // without the typed `a/../` (GitLab #1629): the typed forms do not match it.
+    ["numeric port, dot segments before the password", "http://u:12/a/../TOKSPILLED@host.example/x", "http://u:12/TOKSPILLED@host.example/x"],
+    ["numeric port, encoded dot segments", "http://u:80/a/%2e%2e/./TOKSPILLED@host.example/x", "http://u:80/TOKSPILLED@host.example/x"],
+    ["numeric port, quoted password", 'http://u:12/a/../"TOKSPILLED"@host.example/x', "http://u:12/%22TOKSPILLED%22@host.example/x"],
+    ["numeric port, apostrophe and dot segments", "http://u:12/q'/../TOKSPILLED@host.example/x", "http://u:12/TOKSPILLED@host.example/x"],
   ])("removes the spilled password as typed and as Chrome serializes it: %s", (_name, base, href) => {
     const secrets = spilledBaseSecrets(base);
     for (const text of [base, href, `lighthouse: auditing ${href}slow`]) expect(redactConfiguredSecrets(text, secrets)).not.toMatch(/TOK.?(%20)?SPILLED/);
     expect(credentialSecretsFromUrl(base).some((s) => s.includes("SPILLED"))).toBe(false);
+  });
+
+  // Chrome's href for a numeric-port spill is rewritten (dot segments removed, quotes and spaces
+  // encoded, \ becomes /), so the typed text alone does not cover it. Over a seeded population the
+  // token must be gone from the typed base, the href Chrome reports, and a resource beneath it.
+  it("property: a numeric-port spilled password does not survive in Chrome's href", () => {
+    let seed = 0x1629a;
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!;
+    const pieces = ["a/", "b", "../", "./", "..\\", "%2e%2e/", "%2E/", "/", "\\", "'", '"', " ", "<", ">", "`", "{", "}", "?", "#", "7"];
+    const TOKEN = "ZQTOKENSECRET";
+    let dotSegments = 0;
+    let quoted = 0;
+    let rewritten = 0;
+    for (let i = 0; i < 2000; i++) {
+      const lead = Array.from({ length: Math.floor(rand() * 5) }, () => pick(pieces)).join("");
+      const base = `${pick(["http", "https", "ws"])}://${pick(["u", "canaryuser"])}:${pick(["1", "12", "80", "3000", "65535"])}/${lead}${TOKEN}@host.example${pick(["", "/x", "/x/y"])}`;
+      if (!URL.canParse(base)) continue;
+      const href = new URL(base).href;
+      if (/\.\.|%2e/i.test(lead)) dotSegments++;
+      if (/['"]/.test(lead)) quoted++;
+      if (!href.includes(`/${lead}${TOKEN}`)) rewritten++;
+      const secrets = [...credentialSecretsFromUrl(base), ...spilledBaseSecrets(base)];
+      for (const copy of [base, href, href.replace(/#.*$/s, ""), new URL("a.js", href).href]) {
+        expect(redactConfiguredSecrets(copy, secrets), `${JSON.stringify(base)}: ${JSON.stringify(copy)}`).not.toContain(TOKEN);
+      }
+    }
+    // The population holds the shapes the rows above name; a generator change that empties one shows here.
+    expect(dotSegments).toBeGreaterThan(200);
+    expect(quoted).toBeGreaterThan(200);
+    expect(rewritten).toBeGreaterThan(200);
   });
 
   it("finds nothing in a credential-free base, ported or not", () => {

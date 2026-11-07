@@ -261,8 +261,12 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
     ["slashless special scheme", "http:u:/TOKSHAPEPW#@localhost:1"],
     ["one slash, backslashes", "http:\\\\u:/TOKSHAPEPW?@localhost:1"],
     ["leading C0 control", "\u0001http://u:TOKSHAPEPW@localhost:1"],
-    ["tab inside the scheme", "ht\ttp://u:/TOKSHAPEPW@localhost:1"],
-    ["dot segments in a \\-prefixed password", "http://u:\\.\\TOKSHAPEPW@localhost:1"],
+    // The seam gives the LHR Chrome's href, not the typed text, so these two are guards only for a
+    // password whose href form differs from the typed one: a plain userinfo password under a scheme
+    // with a tab (main finds no credential there), and a \-prefixed password with dot segments, a `/?`
+    // and a `#` before the @ (main leaves `TOKSHAPEPW` in the href).
+    ["tab inside the scheme", "ht\ttp://u:TOKSHAPEPW@localhost:1"],
+    ["dot segments in a \\-prefixed password", "http://u:\\.\\TOKSHAPEPW/?#@localhost:1"],
   ])("a --url WHATWG accepts in a non-canonical form reaches no output: %s", async (_name, url) => {
     const lhrDir = join(workDir, "lhr");
     const out = await run(

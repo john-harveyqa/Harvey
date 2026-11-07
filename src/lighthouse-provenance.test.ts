@@ -215,11 +215,14 @@ describe("lighthouse provenance (#274)", () => {
   //     (`http://u:12/S@h`, from the shape, not only the "12/" lead): there, without the base,
   //     nothing tells it apart from `http://localhost:3000/users/@alice`, which (c) keeps whole. As
   //     a base it is checked.
-  //   - (a) in free text for a password holding LF or CR: there a URL WHATWG joins across a line
-  //     break reads the same as one that ends at it with an address on the next line, so the
-  //     tokenizer stays on its line. Every lighthouse-scan output also passes the value layer, so
-  //     for these inputs that layer alone (what lighthouse-scan derives from a --url) is asserted
-  //     instead, and their count is pinned below.
+  //   - (a) in free text for the one shape GitLab #1778 records: a password whose first line is
+  //     only digits and which then holds LF or CR (`foo://canaryuser:1\n ZQXTOKEN@host.example/x`).
+  //     The first line reads as a complete `host:port` URL, and a URL followed by a line break and
+  //     an address on the next line has the same shape, so the tokenizer stays on its line. Every
+  //     lighthouse-scan output also passes the value layer, so for that shape that layer alone
+  //     (what lighthouse-scan derives from a --url) is asserted instead. Every OTHER password
+  //     holding LF or CR is asserted through both layers. The dedicated block after the main loop
+  //     draws that shape from a stream of its own, and pins its count and that it really leaks.
   //   - (a) where WHATWG itself resolves text from the typed password as the HOST
   //     (`http://u:a@TOKEN/=@h` navigates to host `token`): (a) and (b) contradict there, and (b)
   //     is kept, so the provenance names the host Chrome contacted. Open decision: GitLab #1637.
@@ -261,9 +264,17 @@ describe("lighthouse provenance (#274)", () => {
     const routes = ["", "/slow", "/users/@alice", "/@scope/pkg", "/x?mail=a@b.c"];
     let parsed = 0;
     let inText = 0;
+    // GitLab #1778: a password whose first line (tabs deleted, as WHATWG does) is only digits and
+    // which holds a later LF or CR.
+    const digitPortThenBreak = (password: string): boolean => /[\n\r]/.test(password) && /^\d+$/.test(password.split(/[\n\r]/)[0]!.replace(/\t/g, ""));
     let lineBroken = 0;
+    let brokenBothLayers = 0;
     let hostIsToken = 0;
     const CASES = 4000;
+    // The main stream draws no digit-port + line break password (its first lines hold no bare run of digits
+    // then a break), so every line-broken case in it goes through both layers.
+    const LINE_BROKEN_DIGIT_PORT = 0;
+    const BROKEN_BOTH_LAYERS = 940;
     for (let i = 0; i < CASES; i++) {
       const lead = pick(["", "/", "\\", "12/", "\t/", "\r\\", "a@"]);
       const password = `${lead}${piece()}${TOKEN}${piece()}`;
@@ -285,12 +296,14 @@ describe("lighthouse provenance (#274)", () => {
         if (!numericPort) {
           expect(alone.toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
           const sentence = `Lighthouse could not measure ${url}: NO_FCP (see ${url})`;
-          if (/[\n\r]/.test(password)) {
+          if (digitPortThenBreak(password)) {
             lineBroken++;
             expect(redactConfiguredSecrets(sentence, [...credentialSecretsFromUrl(url), ...spilledBaseSecrets(url)]), JSON.stringify(url)).not.toContain(TOKEN);
           } else {
+            if (/[\n\r]/.test(password)) brokenBothLayers++;
             inText++;
             expect(redactUrlsInText(sentence).toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
+            expect(redactConfiguredSecrets(sentence, [...credentialSecretsFromUrl(url), ...spilledBaseSecrets(url)]), JSON.stringify(url)).not.toContain(TOKEN);
           }
         }
       }
@@ -300,6 +313,33 @@ describe("lighthouse provenance (#274)", () => {
         expect(new URL(alone).host, `${JSON.stringify(url)} -> ${JSON.stringify(alone)}`).toBe(whatwg);
         expect(new URL(asBase).host, `${JSON.stringify(url)} + ${route} -> ${JSON.stringify(asBase)}`).toBe(whatwg);
       }
+    }
+    // GitLab #1778: the digit-port + line break shape, from a stream of its own so the population
+    // above (and its pinned counts) is unchanged. The first line is a complete `scheme://user:12`,
+    // the password continues after the break, and WHATWG joins it into userinfo.
+    let gapSeed = 0x1778;
+    const gapRand = (): number => {
+      gapSeed = (gapSeed + 0x6d2b79f5) | 0;
+      let t = Math.imul(gapSeed ^ (gapSeed >>> 15), 1 | gapSeed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const gapPick = <T>(xs: readonly T[]): T => xs[Math.floor(gapRand() * xs.length)]!;
+    const gapAlphabet = ["a", "7", " ", ";", ")", "'", '"', ".", "~", "&", "=", "%2F", "é", "\t"];
+    const gapPiece = (): string => Array.from({ length: Math.floor(gapRand() * 3) }, () => gapPick(gapAlphabet)).join("");
+    const GAP_CASES = 200;
+    let gapShape = 0;
+    let gapTextLeaks = 0;
+    for (let i = 0; i < GAP_CASES; i++) {
+      const password = `${gapPick(["1", "12", "80", "3000", "65535"])}${gapPick(["\n", "\r", "\r\n", "\n\n", "\t\n"])}${gapPiece()}${TOKEN}${gapPiece()}`;
+      const url = `${gapPick(["foo", "http", "https", "ws", "git+ssh"])}://${gapPick(["u", "canaryuser", "a.b"])}:${password}@${gapPick(["host.example", "host.example:8080", "127.0.0.1"])}${gapPick(["", "/x", "/x?q=1"])}`;
+      if (!digitPortThenBreak(password)) continue;
+      gapShape++;
+      const sentence = `Lighthouse could not measure ${url}: NO_FCP (see ${url})`;
+      // Whichever way the text layer goes, every lighthouse-scan output still passes the value layer.
+      expect(redactConfiguredSecrets(sentence, [...credentialSecretsFromUrl(url), ...spilledBaseSecrets(url)]), JSON.stringify(url)).not.toContain(TOKEN);
+      expect(redactUrl(url, "/slow").toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
+      if (redactUrlsInText(sentence).toUpperCase().includes(TOKEN)) gapTextLeaks++;
     }
     // (c): credential-free ported bases with @-bearing routes, through every layer.
     // No ".": a "/./" segment is path normalization, which the route is appended without.
@@ -315,13 +355,18 @@ describe("lighthouse provenance (#274)", () => {
       expect(redactUrl(`${base}${route}`), `${base}${route}`).toBe(expected);
       expect(redactUrlsInText(`Lighthouse could not measure ${base}${route}: NO_FCP`)).toBe(`Lighthouse could not measure ${expected}: NO_FCP`);
     }
-    // The population is not degenerate, and the #1637 and line-break exclusions are pinned: a seed,
+    // The population is not degenerate, and the #1637 and #1778 exclusions are pinned: a seed,
     // generator or parser change that moves either shows here (Node is pinned by .nvmrc).
     expect(parsed).toBeGreaterThan(CASES / 2);
     expect(inText).toBeGreaterThan(CASES / 10);
     expect(credentialFree).toBe(1000);
     expect(hostIsToken).toBe(40);
-    expect(lineBroken).toBe(940);
+    expect(lineBroken).toBe(LINE_BROKEN_DIGIT_PORT);
+    expect(brokenBothLayers).toBe(BROKEN_BOTH_LAYERS);
+    expect(gapShape).toBe(GAP_CASES);
+    // The exemption is not vacuous: the text layer really does leak this shape. When GitLab #1778 is
+    // decided yes and fixed, this reads 0: delete the exemption and `digitPortThenBreak` then.
+    expect(gapTextLeaks).toBe(GAP_CASES);
   });
 
   it("redactUrlsInText leaves prose with no URL credential untouched", () => {
