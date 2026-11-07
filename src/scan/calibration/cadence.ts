@@ -3,7 +3,7 @@
 // checkout, and the venue it declares actually runs it. The exemption that carries the gate lives
 // in parity.ts; this module knows nothing about modules, minima or the corpus.
 
-import { jobExecutedLines, jobStartProblem, lineRunsPath, type Cadence } from "../../scored-gates.js";
+import { jobExecutedLines, jobStartProblem, lineRunsPath, unresolvedJobText, type Cadence } from "../../scored-gates.js";
 
 /**
  * #1483 — one gate standing in for a module's missing fixtures. Naming it is not enough: a path that
@@ -60,6 +60,7 @@ function cadenceErrors(gate: SubstituteGate, venues: CadenceVenues): string[] {
     if (lines === "absent") return [`substituteGates: declares a cadence in ${cadence.file}, which does not exist — the venue was renamed or deleted and this module now stands on nothing`];
     if (lines === "unparseable") return [`substituteGates: ${cadence.file} does not parse as YAML, so whether it invokes \`${gate.invokes}\` cannot be read — an unreadable venue is not a passing one`];
     if (lines === "no-job") return [`substituteGates: declares a cadence in ${cadence.file} job ${cadence.job}, which that file does not define — this module now stands on nothing`];
+    if (typeof lines === "string") return [`substituteGates: ${unresolvedJobText(lines, cadence)}`];
     if (!lines.some((line) => lineRunsPath(line, gate.invokes))) {
       return [`substituteGates: declares a cadence in ${cadence.file} (${cadence.job}) but no top-level command that job executes runs \`${gate.invokes}\` — the cadence was removed, or never landed. A comment, a job name or a \`rules: changes:\` filter naming it does not count (#1702)`];
     }

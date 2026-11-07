@@ -15,6 +15,7 @@ import {
   checkScoredGates,
   describeCadence,
   loadGateInputs,
+  seedDeadVenue,
   startsOnDemand,
   type ScoredGate,
 } from "../scored-gates.js";
@@ -38,7 +39,10 @@ if (process.argv.includes("--seed-missing-script")) {
 if (process.argv.includes("--seed-broken-cadence")) {
   const workflows = { ...inputs.workflows };
   const helper = "ci/gitlab/run-scored-source-gates.sh";
-  workflows[helper] = (workflows[helper] ?? "").replace(/^gate calibration-gate pnpm validate:calibration$/m, "");
+  const before = workflows[helper] ?? "";
+  workflows[helper] = before.replace(/^gate calibration-gate pnpm validate:calibration$/m, "");
+  // A seed that matches nothing leaves the run green for the wrong reason (#1510 item 4).
+  if (workflows[helper] === before) seedDidNotApply("--seed-broken-cadence", `${helper} has no \`gate calibration-gate pnpm validate:calibration\` line to remove`);
   inputs = { ...inputs, workflows };
 }
 
@@ -48,12 +52,20 @@ if (process.argv.includes("--seed-unclassified")) {
 }
 
 // Negative control 4 (#1420): the job still names the gate, but nothing starts it — the state three
-// venues sat in for three weeks after the GitHub suspension while this printed PASS. The job's one
-// admitting rule becomes `when: never`.
+// venues sat in for three weeks after the GitHub suspension while this printed PASS. The job's rules
+// become a single `when: never`, set on the parsed job (#1510 item 4) so rewording a rule does not
+// turn the seed into a silent no-op.
 if (process.argv.includes("--seed-dead-venue")) {
   const pipeline = ".gitlab-ci.yml";
-  const rule = `- if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "calibration-recall"'`;
-  inputs = { ...inputs, workflows: { ...inputs.workflows, [pipeline]: (inputs.workflows[pipeline] ?? "").replace(rule, "- when: never") } };
+  const job = "heavy:calibration-and-recall";
+  const seeded = seedDeadVenue(inputs.workflows[pipeline] ?? "", job);
+  if (seeded === undefined) seedDidNotApply("--seed-dead-venue", `${pipeline} does not parse or does not define ${job}`);
+  inputs = { ...inputs, workflows: { ...inputs.workflows, [pipeline]: seeded } };
+}
+
+function seedDidNotApply(seed: string, why: string): never {
+  console.error(`${seed} did not apply: ${why}. A negative control that changes nothing proves nothing.`);
+  process.exit(2);
 }
 
 const violations = checkScoredGates(inputs, gates);

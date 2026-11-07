@@ -2,8 +2,10 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { beforeEach, describe, expect, it } from "vitest";
-import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, loadGateInputs, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
+import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, jobExecutedLines, loadGateInputs, seedDeadVenue, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
+import { topLevelCommands } from "./shell-top-level.js";
 
 // Read in a hook, not at module load: a change that makes the real repo unreadable must fail the
 // tests that use it, not abort collection of the whole file — a collection crash reports no failed
@@ -295,6 +297,29 @@ exit 0
     expect(checkScoredGates(inputs(), gate(), NOT_SCORED, outside).join("\n")).toContain("some-census: declares cadence in gone.gitlab-ci.yml, which does not exist");
   });
 
+  // #1569: the structure reader refuses a whole script it does not follow to the end, which is the fail-closed
+  // direction for a gate but would silently stop reading a live venue. Every real one must read.
+  it("reads the shell structure of every real .gitlab-ci.yml job script and ci/gitlab helper to its end", () => {
+    const unreadable: string[] = [];
+    for (const [path, text] of Object.entries(REAL.workflows)) {
+      if (path.endsWith(".sh") && topLevelCommands(text) === undefined) unreadable.push(path);
+    }
+    const config = parse(REAL.workflows[VENUE]!) as Record<string, { script?: unknown }>;
+    const jobs = Object.entries(config).filter(([, job]) => Array.isArray(job?.script));
+    for (const [name, job] of jobs) {
+      const entries = (job.script as unknown[]).filter((entry): entry is string => typeof entry === "string");
+      if (topLevelCommands(entries.join("\n")) === undefined) unreadable.push(`${VENUE} ${name}`);
+      for (const entry of entries) {
+        const fed = /<<-?'(\w+)'\n([\s\S]*?)\n\1\s*$/.exec(entry)?.[2];
+        if (fed !== undefined && topLevelCommands(fed) === undefined) unreadable.push(`${VENUE} ${name} (bash heredoc body)`);
+      }
+    }
+    expect(jobs.length).toBeGreaterThan(10);
+    expect(unreadable).toEqual([]);
+    // And the real gates are found through those readings, not around them.
+    expect(jobExecutedLines(REAL.workflows, VENUE, "heavy:calibration-and-recall")).toContain("gate calibration-gate pnpm validate:calibration");
+  });
+
   it("discovers validate-* CLIs and excludes their test files", () => {
     const ids = discoverValidateClis(new URL("./cli/", import.meta.url).pathname);
     expect(ids).toContain("validate-reasons");
@@ -362,7 +387,9 @@ describe("#1420 — a declared venue must start the way its row says", () => {
 // as "on demand" whether or not `workflow:rules` admitted its schedule, so a dead nightly venue
 // passed as a manual one and #1503's admitted schedule:freshness was mislabelled the same way.
 describe("#1510 — a schedule-only job is dead unless the workflow admits its schedule", () => {
-  const WORKFLOW = `workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'\n    - if: '$CI_PIPELINE_SOURCE == "schedule"'\n      when: never\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n`;
+  // The real workflow's shape: one admitted schedule kind, every other schedule refused, then
+  // merge-request, web and API pipelines admitted.
+  const WORKFLOW = `workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'\n    - if: '$CI_PIPELINE_SOURCE == "schedule"'\n      when: never\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"'\n`;
   const scheduledOn = (kind: string) => `  rules:\n    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "${kind}"'\n`;
   const venue = (rules: string, workflow = WORKFLOW): GateInputs => inputs({ workflows: { [VENUE]: workflow + pipeline(["pnpm validate:x"], rules) } });
   const daily = { ...cadence, when: "daily pipeline schedule, HARVEY_SCHEDULE_KIND=freshness" } as const;
@@ -389,9 +416,9 @@ describe("#1510 — a schedule-only job is dead unless the workflow admits its s
     expect(checkScoredGates(venue(scheduledOn("freshness"), refusedFirst), gate({ cadence: daily }), [], []).join("\n")).toContain("has rules that admit no pipeline");
   });
 
-  it("reads a workflow rule it cannot parse as refusing the schedule, never as skipping to an admitting one", () => {
+  it("reports a workflow rule it cannot parse as an unreadable start, never as skipping to an admitting one", () => {
     const unreadable = `workflow:\n  rules:\n    - if: '$CI_COMMIT_TAG =~ /^v/'\n      when: never\n    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'\n`;
-    expect(checkScoredGates(venue(scheduledOn("freshness"), unreadable), gate({ cadence: daily }), [], []).join("\n")).toContain("has rules that admit no pipeline");
+    expect(checkScoredGates(venue(scheduledOn("freshness"), unreadable), gate({ cadence: daily }), [], []).join("\n")).toContain("start cannot be read: deciding it reaches the rule `if: $CI_COMMIT_TAG =~ /^v/`");
   });
 
   it("keeps a job with both a selector and a schedule on demand (dependency:renovate's shape)", () => {
@@ -410,6 +437,75 @@ describe("#1510 — a schedule-only job is dead unless the workflow admits its s
     expect(checkScoredGates(REAL, [
       { id: "validate-x", script: "validate:x", measures: "x", cadence: { kind: "none", issue: 1, alarmedBy: { ...real, when: "on demand only" } } },
     ], [], []).join("\n")).toContain("its staleness alarm .gitlab-ci.yml job schedule:freshness runs only on a pipeline schedule (HARVEY_SCHEDULE_KIND=freshness)");
+  });
+});
+
+// #1510 items 1, 2 and 4, and two shapes of the same class found on the way. MEASURED 2026-11-07 on
+// main 876430c0a: a rule-less job with a job-level `when: manual`, a `when: manual` rule that shadows a
+// later automatic one, and a job whose merge-request rule the workflow refuses each passed a row that
+// says the job runs on every pipeline. The start was read from regexes over each rule in isolation;
+// it is now GitLab's first-match evaluation of workflow:rules then the job's rules, per pipeline.
+describe("#1510 — a job's start is GitLab's first-match evaluation, not a per-rule pattern", () => {
+  const automaticRow = { ...cadence, when: "every merge-request pipeline" } as const;
+  const manualRow = { ...cadence, when: "on demand only — a person presses play" } as const;
+  const venue = (keys: string, workflow = ""): GateInputs => inputs({ workflows: { [VENUE]: workflow + pipeline(["pnpm validate:x"], keys) } });
+  const verdict = (keys: string, row: ScoredGate["cadence"], workflow = ""): string => checkScoredGates(venue(keys, workflow), gate({ cadence: row }), [], []).join("\n");
+  const ON_DEMAND = "runs only on demand";
+
+  it("item 1: reads an `if: MR` + `when: manual` rule as on demand, not automatic", () => {
+    const manualOnMr = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      when: manual\n`;
+    expect(startsOnDemand(venue(manualOnMr).workflows, cadence)).toBe(true);
+    expect(verdict(manualOnMr, automaticRow)).toContain(ON_DEMAND);
+    expect(verdict(manualOnMr, manualRow)).toBe("");
+  });
+
+  it("item 2: reads a rule-less job with a job-level `when: manual` as on demand, and applies that `when` to rules that set none", () => {
+    expect(startsOnDemand(venue("  when: manual\n").workflows, cadence)).toBe(true);
+    expect(verdict("  when: manual\n", automaticRow)).toContain(ON_DEMAND);
+    const ruleWithoutWhen = `  when: manual\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n`;
+    expect(verdict(ruleWithoutWhen, automaticRow)).toContain(ON_DEMAND);
+    // The failing direction is not always-on: the same job without the job-level `when` is automatic.
+    expect(verdict("", automaticRow)).toBe("");
+    expect(verdict("  when: on_success\n", automaticRow)).toBe("");
+  });
+
+  it("evaluates job rules first-match: a manual rule ahead of an automatic one for the same pipeline wins", () => {
+    const shadowed = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      when: manual\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n`;
+    expect(verdict(shadowed, automaticRow)).toContain(ON_DEMAND);
+    const reversed = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      when: manual\n`;
+    expect(verdict(reversed, automaticRow)).toBe("");
+  });
+
+  it("reads a job admitted only by pipelines the workflow refuses as dead, whatever kind of pipeline that is", () => {
+    const refusesMr = `workflow:\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      when: never\n    - if: '$CI_PIPELINE_SOURCE == "web"'\n`;
+    const onMr = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n`;
+    expect(verdict(onMr, automaticRow, refusesMr)).toContain("has rules that admit no pipeline");
+    expect(verdict(onMr, automaticRow)).toBe("");
+    const onWeb = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "web" && $HARVEY_RUN_JOB == "x"'\n`;
+    expect(verdict(onWeb, { ...manualRow, when: "on demand only — HARVEY_RUN_JOB=x" }, refusesMr)).toBe("");
+    expect(verdict(onWeb, { ...manualRow, when: "on demand only — HARVEY_RUN_JOB=x" }, refusesMr.replace(`"web"'`, `"api"'`))).toContain("has rules that admit no pipeline");
+  });
+
+  it("reads a rule shape it does not know (an unknown key, a non-mapping entry, an unknown `when`) as unreadable", () => {
+    for (const keys of [
+      "  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\"'\n      wen: manual\n",
+      "  rules:\n    - just-a-string\n",
+      "  rules:\n    - when: sometimes\n",
+      "  when: never\n",
+      "  rules: {}\n",
+    ]) expect(verdict(keys, automaticRow), keys).toContain("start cannot be read");
+  });
+
+  it("item 4: --seed-dead-venue's seed applies to the parsed job, so a reworded rule cannot make it a no-op", () => {
+    const reworded = pipeline(["pnpm validate:x"], `  rules:\n    - if: '$HARVEY_RUN_JOB == "x" && ($CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web")'\n`);
+    const seeded = seedDeadVenue(reworded, "x");
+    expect(seeded).toBeDefined();
+    const row = { ...cadence, when: "on demand only — HARVEY_RUN_JOB=x" };
+    expect(checkScoredGates(inputs({ workflows: { [VENUE]: reworded } }), gate({ cadence: row }), [], [])).toEqual([]);
+    expect(checkScoredGates(inputs({ workflows: { [VENUE]: seeded! } }), gate({ cadence: row }), [], []).join("\n")).toContain("has rules that admit no pipeline");
+    // A seed that does not land says so instead of passing silently.
+    expect(seedDeadVenue(reworded, "heavy:gone")).toBeUndefined();
+    expect(seedDeadVenue("x: [unclosed", "x")).toBeUndefined();
   });
 });
 

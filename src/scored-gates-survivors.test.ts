@@ -21,6 +21,7 @@ import {
   describeCadence,
   discoverValidateClis,
   jobExecutedLines,
+  lineRunsPath,
   loadGateInputs,
   verifyChain,
   type GateInputs,
@@ -74,11 +75,11 @@ describe("jobExecutedLines — only what can run, in a stable order, one command
   const venues = { ".gitlab-ci.yml": yml, [helper]: "#!/usr/bin/env bash\nset -euo pipefail\necho H1\nif true; then\n  echo H-inside\nfi\necho H2\n" };
 
   it("returns the top-level command lines of each script entry in order, a called helper's top level in place, and nothing else", () => {
-    // A backslash-newline joins to one line (with a space), so the continued command is one entry.
+    // A backslash-newline is removed, as Bash removes it (#1569), so the continued command is one entry.
     expect(jobExecutedLines(venues, ".gitlab-ci.yml", "x")).toEqual([
       "echo A",
       "echo B",
-      "pnpm validate:x    --json",
+      "pnpm validate:x   --json",
       "ci/gitlab/h.sh",
       "set -euo pipefail",
       "echo H1",
@@ -103,9 +104,83 @@ describe("jobExecutedLines — only what can run, in a stable order, one command
     expect(jobExecutedLines({ ".gitlab-ci.yml": "x: [unclosed" }, ".gitlab-ci.yml", "x")).toBe("unparseable");
   });
 
+  // GitLab runs a job's `script` entries as one shell script, so a compound may span entries. Read
+  // entry by entry, the middle entry below was top-level, and Bash never runs it.
+  it("reads the script entries as one script, so a compound spanning entries excludes what it holds (#1569)", () => {
+    const spanning = "x:\n  script:\n    - if false; then\n    - pnpm validate:x\n    - fi\n    - echo after\n";
+    expect(jobExecutedLines({ ".gitlab-ci.yml": spanning }, ".gitlab-ci.yml", "x")).toEqual(["echo after"]);
+  });
+
+  it("reads nothing from a script whose structure cannot be followed to its end (#1569)", () => {
+    expect(jobExecutedLines({ ".gitlab-ci.yml": "x:\n  script:\n    - echo before\n    - fi\n" }, ".gitlab-ci.yml", "x")).toEqual([]);
+    expect(jobExecutedLines({ ".gitlab-ci.yml": "x:\n  script:\n    - ci/gitlab/h.sh\n", [helper]: "echo H\ndone\n" }, ".gitlab-ci.yml", "x")).toEqual(["ci/gitlab/h.sh"]);
+  });
+
   it("follows each helper once, so a helper cycle cannot loop", () => {
     const loop = { ".gitlab-ci.yml": "x:\n  script:\n    - ci/gitlab/a.sh\n", "ci/gitlab/a.sh": "echo A\nci/gitlab/b.sh\n", "ci/gitlab/b.sh": "echo B\nci/gitlab/a.sh\n" };
     expect(jobExecutedLines(loop, ".gitlab-ci.yml", "x")).toEqual(["ci/gitlab/a.sh", "echo A", "ci/gitlab/b.sh", "echo B", "ci/gitlab/a.sh"]);
+  });
+});
+
+// GitLab #1569 M7: the substitute-gate check (src/scan/calibration/cadence.ts) asks whether a job
+// line RUNS a path. Until #1569 any whole-token mention counted, `echo src/cli/x.ts` included, and no
+// test referenced lineRunsPath, so replacing it with `line.includes(path)` survived.
+describe("lineRunsPath — a path runs only as the command or a launcher's script operand (#1569)", () => {
+  const path = "src/cli/x.ts";
+  it.each([
+    ["src/cli/x.ts --flag", true],
+    ["tools/harvey-tsx src/cli/x.ts", true],
+    ["pnpm exec tsx src/cli/x.ts --mode=coverage", true],
+    ["env A=1 tsx src/cli/x.ts", true],
+    ["gate id node src/cli/x.ts", true],
+    ["CI=1 bash src/cli/x.ts", true],
+    ["echo src/cli/x.ts", false],
+    ["pnpm exec vitest run src/cli/x.ts", false],
+    ["tools/harvey-tsx src/cli/x.tsx", false],
+    ["tools/harvey-tsx src/cli/y.ts src/cli/x.ts", false],
+    ["ci/gitlab/expect-failure.sh 'seeded' tools/harvey-tsx src/cli/x.ts", false],
+    ["gate id ci/gitlab/expect-failure.sh 'seeded' tools/harvey-tsx src/cli/x.ts", false],
+    ["tools/harvey-tsx $(echo src/cli/x.ts)", false],
+    ["echo 'tools/harvey-tsx src/cli/x.ts'", false],
+  ])("%j runs it: %s", (line, runs) => {
+    expect(lineRunsPath(line, path)).toBe(runs);
+  });
+});
+
+describe("the CI-job reader resolves a job the way GitLab does (#1510)", () => {
+  const gates: ScoredGate[] = [{ id: "validate-x", script: "validate:x", measures: "x", cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "x", when: "every pipeline" } }];
+  const violations = (pipeline: string) => checkScoredGates({ discovered: ["validate-x"], scripts: { "validate:x": "tsx src/cli/validate-x.ts" }, workflows: { ".gitlab-ci.yml": pipeline }, lightTests: [] }, gates, [], []);
+
+  // MEASURED 2026-11-07 on main 876430c0a: yaml's default schema reads `<<` as an ordinary key, so a
+  // dead job whose rules came in through a merge key read as rule-less, which is automatic.
+  it("applies a YAML merge key, so rules merged in from an anchor decide the start", () => {
+    const merged = ".dead: &dead\n  rules:\n    - when: never\nx:\n  <<: *dead\n  script: [pnpm validate:x]\n";
+    expect(violations(merged).join("\n")).toContain("has rules that admit no pipeline");
+    expect(violations(merged.replace("when: never", "when: on_success"))).toEqual([]);
+  });
+
+  it("merges `extends` parents in order with the last winning, and replaces rather than concatenates their rules", () => {
+    const parents = ".auto:\n  rules:\n    - when: on_success\n.dead:\n  rules:\n    - when: never\n";
+    expect(violations(`${parents}x:\n  extends: [.auto, .dead]\n  script: [pnpm validate:x]\n`).join("\n")).toContain("has rules that admit no pipeline");
+    expect(violations(`${parents}x:\n  extends: [.dead, .auto]\n  script: [pnpm validate:x]\n`)).toEqual([]);
+  });
+
+  it("reads a script inherited through `extends`", () => {
+    expect(violations(".base:\n  script: [pnpm validate:x]\nx:\n  extends: .base\n")).toEqual([]);
+  });
+
+  it("refuses an `extends` naming a missing job or itself: GitLab rejects that pipeline", () => {
+    expect(violations("x:\n  extends: .gone\n  script: [pnpm validate:x]\n").join("\n")).toContain("extends a job that is not defined or extends itself");
+    expect(violations("x:\n  extends: x\n  script: [pnpm validate:x]\n").join("\n")).toContain("extends a job that is not defined or extends itself");
+  });
+
+  it("refuses a venue that pulls config in through include:, which is not resolved here", () => {
+    expect(violations("include: ci/other.yml\nx:\n  script: [pnpm validate:x]\n").join("\n")).toContain("pulls configuration in through include:");
+  });
+
+  it("reads a rule built from a `!reference` tag as unreadable, never as a rule that matches everything", () => {
+    const referenced = ".base:\n  rules:\n    - when: never\nx:\n  rules:\n    - !reference [.base, rules]\n  script: [pnpm validate:x]\n";
+    expect(violations(referenced).join("\n")).toContain("start cannot be read");
   });
 });
 

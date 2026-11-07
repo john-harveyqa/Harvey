@@ -19,14 +19,18 @@
 //
 // SCOPE OF THIS GATE, stated so its own silence is not read as coverage. It checks that the venue
 // INVOKES the gate — a top-level command in the named .gitlab-ci.yml job (or a ci/gitlab/*.sh helper
-// that job calls) runs the CLI, or the `verify` chain runs its script. It does not check that a
-// command inside the job is reached once the job starts. What it removes is the state #1288 found —
-// a gate wired to nothing at all — not every way a wired gate can fail to run.
+// that job calls) runs the CLI, or the `verify` chain runs its script. "Top-level" is read from the
+// script's shell structure as Bash reads it (src/shell-top-level.ts, #1569), never from the words on
+// a line. It does not check that a command inside the job is reached once the job starts, nor that
+// the gate's failure fails the job. What it removes is the state #1288 found — a gate wired to
+// nothing at all — not every way a wired gate can fail to run.
 //
-// How the job STARTS is derived from its `rules`, not taken from the row (#1420, #1416): a job whose
-// rules admit no pipeline is a dead venue and fails, and a row whose `when` says automatic over an
-// on-demand job (or the reverse) fails. A manual job is a venue, not a cadence, so the CLI lists
-// every gate that runs only when a Maintainer starts it.
+// How the job STARTS is derived from its `rules`, not taken from the row (#1420, #1416, #1510): every
+// kind of pipeline is evaluated the way GitLab evaluates it, workflow:rules then the job's rules,
+// first match. A job whose rules admit no pipeline is a dead venue and fails, a row whose `when` says
+// automatic over an on-demand job (or the reverse) fails, and a rule outside what this reader evaluates
+// fails rather than being guessed. A manual job is a venue, not a cadence, so the CLI lists every
+// gate that runs only when a Maintainer starts it.
 //
 // #1480 moved every venue here from `.github/workflows/` to `.gitlab-ci.yml`. The GitHub tree no
 // longer exists; while it did, it executed nothing after the account was suspended (#1420).
@@ -104,9 +108,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
+import { parse, parseDocument } from "yaml";
 import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
 import { readNamesSafe, readRecursiveSafe, statSafe } from "./fs-walk.js";
+import { topLevelCommands } from "./shell-top-level.js";
 
 /** Where a gate runs, and the evidence that proves it still does. */
 export type Cadence =
@@ -312,49 +317,26 @@ export interface GateInputs {
   readonly lightTests: readonly string[];
 }
 
-/** A first word that opens, continues or closes a shell compound; a command under one may never run. */
-const OPENS = new Set(["if", "for", "while", "until", "case", "select", "{"]);
-const CLOSES = new Set(["fi", "done", "esac", "}"]);
-const CONTINUES = new Set(["then", "else", "elif", "do"]);
-
-/**
- * The simple commands a shell script runs at its top level, one per line: comments dropped,
- * backslash continuations joined, and every line that opens, sits inside or closes a compound (an
- * `if`/`for`/`while`/`until`/`case`/`select`, a `{ … }` group or function body) or a heredoc body
- * excluded. A command inside a compound may never run, so it is not evidence that the script runs
- * it. Quoted text is blanked before the words are read, so a message mentioning "if" does not open
- * anything; a compound word this misreads only ever EXCLUDES lines, which fails closed.
- */
-function topLevelLines(script: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let heredoc: string | undefined;
-  for (const raw of script.replace(/\\\n/g, " ").split("\n")) {
-    const line = raw.trim();
-    if (heredoc !== undefined) {
-      if (line === heredoc) heredoc = undefined;
-      continue;
-    }
-    if (!line || line.startsWith("#")) continue;
-    const words = line.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").split(/[\s;&|()]+/).filter(Boolean);
-    const opens = words.filter((w) => OPENS.has(w)).length;
-    const closes = words.filter((w) => CLOSES.has(w)).length;
-    if (depth === 0 && opens + closes === 0 && !words.some((w) => CONTINUES.has(w))) out.push(line);
-    depth = Math.max(0, depth + opens - closes);
-    const here = /<<-?\s*['"]?(\w+)['"]?/.exec(line);
-    if (here) heredoc = here[1];
-  }
-  return out;
-}
-
 /** `script` entry shape every Node job uses: one body piped into a non-root `bash` as a heredoc. */
 const BASH_HEREDOC = /^[^\n]*\bbash\b[^\n]*<<-?'(\w+)'\n([\s\S]*?)\n\1\s*$/;
-/** A top-level line that runs (or sources) a ci/gitlab helper, whose own top level runs too. */
+/** A top-level command that runs (or sources) a ci/gitlab helper, whose own top level runs too. */
 const HELPER_CALL = /^(?:(?:source|\.)\s+)?(ci\/gitlab\/[\w.-]+\.sh)(?:\s|$)/;
+/** Stands in for a `script` entry that feeds a heredoc body to `bash`, so the body is read where the entry sits. */
+const FED_ENTRY = "harvey_scored_gates_fed_bash_entry_";
 
-function executedLines(script: string, venues: Readonly<Record<string, string>>, seen: Set<string>): string[] {
+/**
+ * The top-level commands a script runs (src/shell-top-level.ts, #1569), with each ci/gitlab helper
+ * one of them calls expanded in place. A script whose shell structure the reader does not follow to its end runs
+ * nothing as far as this check is concerned: the fail-closed direction.
+ */
+function executedLines(script: string, venues: Readonly<Record<string, string>>, seen: Set<string>, fed: readonly string[] = []): string[] {
   const out: string[] = [];
-  for (const line of topLevelLines(BASH_HEREDOC.exec(script)?.[2] ?? script)) {
+  for (const line of topLevelCommands(BASH_HEREDOC.exec(script)?.[2] ?? script) ?? []) {
+    const body = line.startsWith(FED_ENTRY) ? fed[Number(line.slice(FED_ENTRY.length))] : undefined;
+    if (body !== undefined) {
+      out.push(...executedLines(body, venues, seen));
+      continue;
+    }
     out.push(line);
     const helper = HELPER_CALL.exec(line)?.[1];
     if (helper && !seen.has(helper) && venues[helper] !== undefined) {
@@ -365,18 +347,25 @@ function executedLines(script: string, venues: Readonly<Record<string, string>>,
   return out;
 }
 
-/** Why a job's commands are unavailable to the check, in the words a violation prints. */
-type JobProblem = "absent" | "unparseable" | "no-job";
+/**
+ * Why a job's commands are unavailable to the check, in the words a violation prints: no venue, a
+ * venue that is not YAML, no such job, a venue that pulls config in through `include:` (not
+ * resolved here), or an `extends` chain naming a missing job or itself (GitLab rejects the pipeline).
+ */
+type JobProblem = "absent" | "unparseable" | "no-job" | "include" | "extends";
 
 /**
- * Every top-level command line a CI job executes: its `script` entries (a `bash` heredoc read as
- * the body it feeds), plus the top level of each ci/gitlab/*.sh helper those lines call. A problem
- * string when the venue is missing, unreadable, or does not define the job — an unreadable venue
- * must fail loud at the caller, never fall back to a text match.
+ * Every top-level command a CI job executes: its `script` entries read as the one shell script
+ * GitLab runs them as (so a compound opened in one entry and closed in a later one still excludes
+ * what sits between), a `bash` heredoc entry read as the body it feeds, plus the top level of each
+ * ci/gitlab/*.sh helper those commands call. The job is resolved the way GitLab resolves it: YAML
+ * anchors and `<<` merge keys, then `extends` (#1510). A problem string when the venue is missing,
+ * unreadable, or does not define the job — an unreadable venue must fail loud at the caller, never
+ * fall back to a text match.
  *
  * What it does NOT read, stated because an unstated bound reads as coverage: `before_script`,
- * `after_script`, `extends`/anchor inheritance of `script`, and whether the job's `rules` ever admit
- * a pipeline. A gate invoked only there reads as absent — the fail-closed direction.
+ * `after_script`, and `!reference` tags. A gate invoked only there reads as absent — the
+ * fail-closed direction. Whether the job's `rules` ever admit a pipeline is jobStartProblem's.
  *
  * Two false passes the GitHub-era reader removed stay removed: a path named only in a trigger
  * filter (`rules: changes:` here, `paths:` there — #1691) and a bare `#` comment above a removed
@@ -387,48 +376,81 @@ export function jobExecutedLines(venues: Readonly<Record<string, string>>, file:
   if (typeof found === "string") return found;
   const script = found.definition.script;
   const entries = Array.isArray(script) ? script.filter((entry): entry is string => typeof entry === "string") : [];
-  return entries.flatMap((entry) => executedLines(entry, venues, new Set()));
+  const fed: string[] = [];
+  const joined = entries.map((entry) => {
+    const body = BASH_HEREDOC.exec(entry)?.[2];
+    if (body === undefined) return entry;
+    fed.push(body);
+    return `${FED_ENTRY}${fed.length - 1}`;
+  });
+  return executedLines(joined.join("\n"), venues, new Set(), fed);
 }
 
-interface CiRule {
-  readonly if?: string;
-  readonly when?: string;
+type Mapping = Record<string, unknown>;
+const isMapping = (value: unknown): value is Mapping => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * GitLab's `!reference [job, key]` becomes this marker rather than a list of names: references are
+ * not resolved here, so a rule built from one is unreadable and a script entry built from one is
+ * not read, where the plain list would have read as a rule with no `if` that matches everything.
+ */
+const REFERENCE_TAG = { tag: "!reference", collection: "seq" as const, resolve: () => ({ "!reference": "not resolved" }) };
+const YAML_OPTIONS = { merge: true, customTags: [REFERENCE_TAG] };
+
+/** GitLab's `extends`: hashes merge key by key, and anything else (rules, script, when) is replaced. */
+function deepMerge(base: Mapping, over: Mapping): Mapping {
+  const out: Mapping = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    const current = out[key];
+    out[key] = isMapping(value) && isMapping(current) ? deepMerge(current, value) : value;
+  }
+  return out;
 }
 
-interface CiJob {
-  readonly script?: unknown;
-  readonly extends?: string | readonly string[];
-  readonly rules?: readonly CiRule[];
+/** A job with its `extends` parents merged in order under it, the last parent winning; undefined for a missing or cyclic parent. */
+function resolveJob(config: Mapping, name: string, seen: ReadonlySet<string>): Mapping | undefined {
+  const own = config[name];
+  if (!isMapping(own) || seen.has(name)) return undefined;
+  const parents = own.extends === undefined ? [] : Array.isArray(own.extends) ? own.extends : [own.extends];
+  let merged: Mapping = {};
+  for (const parent of parents) {
+    const inherited = typeof parent === "string" ? resolveJob(config, parent, new Set([...seen, name])) : undefined;
+    if (!inherited) return undefined;
+    merged = deepMerge(merged, inherited);
+  }
+  return deepMerge(merged, own);
 }
 
-function jobDefinition(venues: Readonly<Record<string, string>>, file: string, job: string): { config: Record<string, CiJob>; definition: CiJob } | JobProblem {
+function jobDefinition(venues: Readonly<Record<string, string>>, file: string, job: string): { config: Mapping; definition: Mapping } | JobProblem {
   const text = venues[file];
   if (text === undefined) return "absent";
   let doc: unknown;
   try {
-    doc = parse(text);
+    doc = parse(text, YAML_OPTIONS);
   } catch {
     return "unparseable";
   }
-  if (doc === null || typeof doc !== "object") return "no-job";
-  const config = doc as Record<string, CiJob>;
-  const definition = config[job];
-  if (definition === null || typeof definition !== "object" || Array.isArray(definition)) return "no-job";
-  return { config, definition };
+  if (!isMapping(doc)) return "no-job";
+  if (doc.include !== undefined) return "include";
+  if (!isMapping(doc[job])) return "no-job";
+  const definition = resolveJob(doc, job, new Set());
+  return definition ? { config: doc, definition } : "extends";
 }
 
-/** How a `.gitlab-ci.yml` job starts, read from the `rules` it declares or inherits through `extends`. */
+/** How a `.gitlab-ci.yml` job starts, evaluated against every kind of pipeline that can exist. */
 interface JobStart {
-  /** A rule admits merge-request or default-branch pipelines with no manual step and no selector. */
+  /** A merge-request or push pipeline runs it with no person pressing anything. */
   readonly automatic: boolean;
-  /** The `HARVEY_RUN_JOB` value a web/API pipeline must carry to start it, when it has one. */
-  readonly selector?: string;
-  /** A rule that is not schedule-gated admits a pipeline: a person can start it (or it is automatic). */
+  /** The `HARVEY_RUN_JOB` values a web/API pipeline can carry to start it. */
+  readonly selectors: readonly string[];
+  /** A person starts it: a web/API pipeline runs it, or some pipeline offers it as a manual job. */
   readonly startsWithoutSchedule: boolean;
   /** HARVEY_SCHEDULE_KIND values ("" for none) of the pipeline schedules that both workflow:rules and the job admit. */
   readonly schedules: readonly string[];
-  /** Some pipeline starts it. False for all-`never` rules, or schedule-gated rules no admitted schedule reaches: a dead venue. */
+  /** Some pipeline starts it. False for all-`never` rules, or rules no pipeline the workflow admits reaches: a dead venue. */
   readonly admitted: boolean;
+  /** Deciding the start reached a rule outside what this reader evaluates; nothing above is then trustworthy. */
+  readonly unreadable?: string;
 }
 
 type CiVars = Readonly<Record<string, string>>;
@@ -436,7 +458,7 @@ type CiVars = Readonly<Record<string, string>>;
 /**
  * The `rules:if` subset .gitlab-ci.yml uses: `$A == "literal"`, `$A == $B`, `&&`, `||` and
  * parentheses. An unset variable equals nothing. Undefined for any other shape, which firstMatch
- * reads as "never": an unreadable start is reported dead, the fail-closed direction.
+ * reports as unreadable and jobStartProblem as a violation: never guessed, never skipped.
  */
 function ruleIf(expression: string, vars: CiVars): boolean | undefined {
   const tokens = expression.match(/\$\w+|"[^"]*"|==|&&|\|\||[()]|\S+/g) ?? [];
@@ -474,58 +496,131 @@ function ruleIf(expression: string, vars: CiVars): boolean | undefined {
   return supported && index === tokens.length ? result : undefined;
 }
 
-/** First-match `when` of a rule list for one pipeline; "never" when no rule matches or one is unreadable. */
-function firstMatch(rules: readonly CiRule[], vars: CiVars): string {
+/** Keys GitLab accepts in a job's `rules` entry or in `workflow:rules`; any other key is a shape this reader does not know. */
+const RULE_KEYS = new Set(["if", "changes", "exists", "when", "allow_failure", "variables", "needs", "interruptible", "start_in", "auto_cancel"]);
+/** A `when` under which the job runs with nobody pressing anything. */
+const RUNS = new Set(["on_success", "always", "delayed"]);
+/** Job-level `when` values; `on_failure` runs only after an earlier job fails, so it is no start. */
+const JOB_WHENS = new Set([...RUNS, "manual", "on_failure"]);
+const JOB_RULE_WHENS = new Set([...JOB_WHENS, "never"]);
+const WORKFLOW_WHENS = new Set(["always", "never"]);
+
+/**
+ * First-match `when` of a rule list for one pipeline, or why a rule the evaluation reached is
+ * unreadable. A matching rule with no `when` takes `fallback`: the job-level `when`, which GitLab applies
+ * to such rules (#1510), or `always` for `workflow:rules`. `changes:` and `exists:` are read as
+ * matching, so a path-filtered rule counts as a start (GitLab evaluates them as true in pipelines
+ * with no push event).
+ */
+function firstMatch(rules: readonly unknown[], vars: CiVars, fallback: unknown, whens: ReadonlySet<string>): string | { unreadable: string } {
   for (const rule of rules) {
-    const matches = rule.if === undefined ? true : ruleIf(rule.if, vars);
-    if (matches === undefined) return "never";
-    if (matches) return rule.when ?? "on_success";
+    if (!isMapping(rule)) return { unreadable: `a rule that is not a mapping (${JSON.stringify(rule)})` };
+    const key = Object.keys(rule).find((name) => !RULE_KEYS.has(name));
+    if (key !== undefined) return { unreadable: `a rule with the key \`${key}\`` };
+    const matches = rule.if === undefined ? true : typeof rule.if === "string" ? ruleIf(rule.if, vars) : undefined;
+    if (matches === undefined) return { unreadable: `the rule \`if: ${String(rule.if)}\`` };
+    if (!matches) continue;
+    const when = rule.when ?? fallback;
+    return typeof when === "string" && whens.has(when) ? when : { unreadable: `\`when: ${String(when)}\`` };
   }
   return "never";
 }
 
-/** A rule that only a pipeline schedule can satisfy: a conjunction that includes `$CI_PIPELINE_SOURCE == "schedule"`. */
-const scheduleOnly = (rule: CiRule): boolean => /\$CI_PIPELINE_SOURCE == "schedule"/.test(rule.if ?? "") && !/\|\|/.test(rule.if ?? "");
+const DEFAULT_BRANCH = "main";
+const OTHER_BRANCH = "harvey-scored-gates-feature-branch";
+
+/** A pipeline that can exist, by who or what starts it. */
+interface Pipeline {
+  readonly start: "automatic" | "person" | "schedule";
+  readonly vars: CiVars;
+}
 
 /**
- * #1420/#1416 — how the job a cadence names actually starts, derived from its rules rather than
- * taken from the row's hand-written `when`. A job with no rules at all runs in every pipeline the
- * workflow admits, which is automatic.
+ * Every kind of pipeline the job could be evaluated in: merge-request and push pipelines (default and
+ * other branch) start with no person; web and API pipelines on either branch are a Maintainer's (who
+ * may set pipeline variables since #1456's ruling); schedules run on the protected default branch,
+ * as this project's do. Web, API and schedule pipelines are tried under every combination of the
+ * variables a person or a schedule sets: each non-predefined variable a rule compares to a literal,
+ * unset or set to one of those literals. Undefined past 4096 combinations, which reads as unreadable.
+ */
+function pipelines(ruleLists: readonly (readonly unknown[])[]): Pipeline[] | undefined {
+  const literals = new Map<string, Set<string>>();
+  for (const rule of ruleLists.flat()) {
+    const condition = isMapping(rule) && typeof rule.if === "string" ? rule.if : "";
+    for (const match of condition.matchAll(/\$(\w+)\s*==\s*"([^"]*)"|"([^"]*)"\s*==\s*\$(\w+)/g)) {
+      const name = (match[1] ?? match[4])!;
+      if (/^(?:CI|GITLAB)_/.test(name)) continue;
+      const values = literals.get(name) ?? new Set<string>();
+      literals.set(name, values.add((match[2] ?? match[3])!));
+    }
+  }
+  let assignments: Record<string, string>[] = [{}];
+  for (const [name, values] of literals) {
+    assignments = assignments.flatMap((set) => [set, ...[...values].map((value) => ({ ...set, [name]: value }))]);
+    if (assignments.length > 4096) return undefined;
+  }
+  const on = (branch: string): CiVars => ({ CI_COMMIT_BRANCH: branch, CI_COMMIT_REF_NAME: branch, CI_DEFAULT_BRANCH: DEFAULT_BRANCH, CI_COMMIT_REF_PROTECTED: String(branch === DEFAULT_BRANCH) });
+  const out: Pipeline[] = [
+    { start: "automatic", vars: { CI_PIPELINE_SOURCE: "merge_request_event", CI_DEFAULT_BRANCH: DEFAULT_BRANCH, CI_MERGE_REQUEST_TARGET_BRANCH_NAME: DEFAULT_BRANCH } },
+    { start: "automatic", vars: { CI_PIPELINE_SOURCE: "push", ...on(DEFAULT_BRANCH) } },
+    { start: "automatic", vars: { CI_PIPELINE_SOURCE: "push", ...on(OTHER_BRANCH) } },
+  ];
+  for (const set of assignments) {
+    for (const source of ["web", "api"]) {
+      for (const branch of [DEFAULT_BRANCH, OTHER_BRANCH]) out.push({ start: "person", vars: { ...set, CI_PIPELINE_SOURCE: source, ...on(branch) } });
+    }
+    out.push({ start: "schedule", vars: { ...set, CI_PIPELINE_SOURCE: "schedule", ...on(DEFAULT_BRANCH) } });
+  }
+  return out;
+}
+
+/**
+ * #1420/#1416/#1510 — how the job a cadence names actually starts, derived from its rules rather
+ * than taken from the row's hand-written `when`. Each pipeline that can exist is evaluated the way
+ * GitLab evaluates it: `workflow:rules` first-match decide whether the pipeline is created at all,
+ * then the job's `rules` first-match (or, with none, its job-level `when`) decide whether and how
+ * the job runs in it. So a `when: manual` rule shadowing an automatic one, a rule-less manual job,
+ * and a job admitted only by pipelines the workflow refuses all read as what they are.
  *
- * #1510 — a schedule-gated rule starts the job only if `workflow:rules` admit that schedule too, so
- * each one is evaluated as a schedule pipeline on the protected default branch (where this project's
- * schedules run) against both rule lists. One the workflow refuses is dead, not on demand; one it
- * admits is a scheduled start, reported apart from on-demand ones.
+ * Not modelled, each in the direction that under-claims a start: variables set in YAML (global,
+ * job or `workflow:rules:variables`) are unset here, and comparisons outside ruleIf's subset are
+ * unreadable rather than guessed.
  */
 function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
   const found = jobDefinition(venues, file, job);
   if (typeof found === "string") return found;
-  const { config } = found;
-  const rulesOf = (definition: CiJob, seen: ReadonlySet<CiJob>): readonly CiRule[] => {
-    if (definition.rules) return definition.rules;
-    const parents = definition.extends === undefined ? [] : typeof definition.extends === "string" ? [definition.extends] : definition.extends;
-    return parents.flatMap((parent) => {
-      const inherited = config[parent];
-      return inherited && typeof inherited === "object" && !seen.has(inherited) ? rulesOf(inherited, new Set([...seen, inherited])) : [];
-    });
-  };
-  const rules = rulesOf(found.definition, new Set([found.definition]));
-  if (rules.length === 0) return { automatic: true, startsWithoutSchedule: true, schedules: [], admitted: true };
-  const selector = rules.map((rule) => /\$HARVEY_RUN_JOB == "([^"]+)"/.exec(rule.if ?? "")?.[1]).find((value) => value !== undefined);
-  // A rule with no `if` (a bare `changes:` or `when: always`) applies to every pipeline the
-  // workflow admits, merge-request and default-branch ones included.
-  const automatic = rules.some((rule) => rule.when !== "never" && rule.when !== "manual"
-    && (rule.if === undefined || /merge_request_event|\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH/.test(rule.if))
-    && !/HARVEY_RUN_JOB|HARVEY_DEPLOY|HARVEY_SCHEDULE_KIND/.test(rule.if ?? ""));
-  const startsWithoutSchedule = rules.some((rule) => rule.when !== "never" && !scheduleOnly(rule));
-  const workflow = (config as Record<string, unknown>).workflow as { rules?: readonly CiRule[] } | undefined;
-  const kinds = new Set(rules.filter((rule) => rule.when !== "never" && scheduleOnly(rule)).map((rule) => /\$HARVEY_SCHEDULE_KIND == "([^"]+)"/.exec(rule.if ?? "")?.[1] ?? ""));
-  const schedules = [...kinds].filter((kind) => {
-    const vars: CiVars = { CI_PIPELINE_SOURCE: "schedule", CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main", CI_COMMIT_REF_PROTECTED: "true", ...(kind ? { HARVEY_SCHEDULE_KIND: kind } : {}) };
-    return (!workflow?.rules || firstMatch(workflow.rules, vars) !== "never") && firstMatch(rules, vars) !== "never";
-  }).sort();
-  const admitted = startsWithoutSchedule || schedules.length > 0;
-  return { automatic, ...(selector === undefined ? {} : { selector }), startsWithoutSchedule, schedules, admitted };
+  const { config, definition } = found;
+  const dead = { automatic: false, selectors: [], startsWithoutSchedule: false, schedules: [], admitted: false };
+  const workflow = isMapping(config.workflow) ? config.workflow.rules : undefined;
+  if (workflow !== undefined && !Array.isArray(workflow)) return { ...dead, unreadable: "`workflow:rules` that is not a list" };
+  if (definition.rules !== undefined && !Array.isArray(definition.rules)) return { ...dead, unreadable: "`rules` that is not a list" };
+  const rules = definition.rules as readonly unknown[] | undefined;
+  const jobWhen = definition.when ?? "on_success";
+  if (typeof jobWhen !== "string" || !JOB_WHENS.has(jobWhen)) return { ...dead, unreadable: `the job-level \`when: ${String(jobWhen)}\`` };
+  const candidates = pipelines([workflow ?? [], rules ?? []]);
+  if (!candidates) return { ...dead, unreadable: "more than 4096 combinations of the variables its rules compare" };
+
+  let automatic = false;
+  let byPerson = false;
+  const selectors = new Set<string>();
+  const schedules = new Set<string>();
+  for (const pipeline of candidates) {
+    const created = workflow ? firstMatch(workflow, pipeline.vars, "always", WORKFLOW_WHENS) : "always";
+    if (typeof created !== "string") return { ...dead, unreadable: created.unreadable };
+    if (created === "never") continue;
+    const when = rules ? firstMatch(rules, pipeline.vars, jobWhen, JOB_RULE_WHENS) : jobWhen;
+    if (typeof when !== "string") return { ...dead, unreadable: when.unreadable };
+    if (when === "manual") byPerson = true;
+    if (!RUNS.has(when)) continue;
+    if (pipeline.start === "automatic") automatic = true;
+    if (pipeline.start === "schedule") schedules.add(pipeline.vars.HARVEY_SCHEDULE_KIND ?? "");
+    if (pipeline.start === "person") {
+      byPerson = true;
+      if (pipeline.vars.HARVEY_RUN_JOB) selectors.add(pipeline.vars.HARVEY_RUN_JOB);
+    }
+  }
+  const startsWithoutSchedule = automatic || byPerson;
+  return { automatic, selectors: [...selectors].sort(), startsWithoutSchedule, schedules: [...schedules].sort(), admitted: startsWithoutSchedule || schedules.size > 0 };
 }
 
 /** A CI venue as a cadence row names it: the job, and the start the row claims for it. */
@@ -543,6 +638,9 @@ interface JobVenue {
 export function jobStartProblem(venues: Readonly<Record<string, string>>, venue: JobVenue): string | undefined {
   const start = jobStart(venues, venue.file, venue.job);
   if (typeof start === "string") return undefined;
+  if (start.unreadable !== undefined) {
+    return `${venue.file} job ${venue.job}'s start cannot be read: deciding it reaches ${start.unreadable}, outside what this reader evaluates. An unreadable start is not a passing one (#1510).`;
+  }
   if (!start.admitted) {
     return `${venue.file} job ${venue.job} has rules that admit no pipeline, so it never runs. A dead venue is no cadence; declare kind "none" with a recorded REASON, or restore the job's rules (#1420).`;
   }
@@ -559,14 +657,38 @@ export function jobStartProblem(venues: Readonly<Record<string, string>>, venue:
     }
     return undefined;
   }
+  const selectors = start.selectors.map((selector) => `HARVEY_RUN_JOB=${selector}`).join(" or ");
   if (!start.automatic && !saysOnDemand) {
-    return `${venue.file} job ${venue.job} runs only on demand${start.selector ? ` (HARVEY_RUN_JOB=${start.selector})` : ""}, but its row says "${venue.when}". A manual job is a venue, not a cadence (#1416): the row must say "on demand".`;
+    return `${venue.file} job ${venue.job} runs only on demand${selectors ? ` (${selectors})` : ""}, but its row says "${venue.when}". A manual job is a venue, not a cadence (#1416): the row must say "on demand".`;
   }
   const named = /HARVEY_RUN_JOB=([\w-]+)/.exec(venue.when)?.[1];
-  if (named !== undefined && named !== start.selector) {
-    return `${venue.file} job ${venue.job} is selected by HARVEY_RUN_JOB=${start.selector ?? "(none)"}, but its row tells a Maintainer HARVEY_RUN_JOB=${named}.`;
+  if (named !== undefined && !start.selectors.includes(named)) {
+    return `${venue.file} job ${venue.job} is selected by ${selectors || "HARVEY_RUN_JOB=(none)"}, but its row tells a Maintainer HARVEY_RUN_JOB=${named}.`;
   }
   return undefined;
+}
+
+/** The violation text for a venue whose job does not resolve the way GitLab resolves it. */
+export function unresolvedJobText(problem: "include" | "extends", venue: { readonly file: string; readonly job: string }): string {
+  return problem === "include"
+    ? `${venue.file} pulls configuration in through include:, which this reader does not resolve, so what job ${venue.job} runs and when it starts cannot be read. An unreadable venue is not a passing one.`
+    : `${venue.file} job ${venue.job} extends a job that is not defined or extends itself, so GitLab rejects the pipeline and the job never runs.`;
+}
+
+/**
+ * --seed-dead-venue (#1510 item 4): `job`'s rules replaced by a single `when: never` in the parsed
+ * document, so the seed lands on the job however its rules are worded. Undefined when the venue does
+ * not parse or does not define the job: a seed that does not apply must say so, not pass silently.
+ */
+export function seedDeadVenue(text: string, job: string): string | undefined {
+  try {
+    const doc = parseDocument(text, YAML_OPTIONS);
+    if (doc.errors.length > 0 || !isMapping(doc.toJS()?.[job])) return undefined;
+    doc.setIn([job, "rules"], doc.createNode([{ when: "never" }]));
+    return doc.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether a CI venue's job is live but starts only when a person selects it (#1416). */
@@ -714,7 +836,20 @@ const SHELL_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
  * closed because they are outside this parser's supported execution subset.
  */
 function commandInvokesGate(command: ShellCommand, gate: ScoredGate): boolean {
-  if (command.ambiguous) return false;
+  const words = unwrapped(command);
+  if (words?.[0] !== "pnpm") return false;
+  if (words[1] === gate.script) return true;
+  if (words[1] === "run" && words[2] === gate.script) return true;
+  return words[1] === "exec" && words[2] === "tsx" && words[3] === `src/cli/${gate.id}.ts`;
+}
+
+/**
+ * The words of an unambiguous command once the prefixes that only wrap it are removed: leading
+ * assignments, ci/gitlab/independent-gates.sh's `gate <id>`, and bare `env`/`command`/`exec`.
+ * Undefined for an ambiguous command.
+ */
+function unwrapped(command: ShellCommand): string[] | undefined {
+  if (command.ambiguous) return undefined;
   const tokens = [...command.tokens];
   while (tokens[0]?.assignment) tokens.shift();
   // ci/gitlab/independent-gates.sh (GitLab #1042): `gate <id> <command…>` runs its command exactly
@@ -732,24 +867,24 @@ function commandInvokesGate(command: ShellCommand, gate: ScoredGate): boolean {
     // `command` and `exec` are therefore wrappers only while Bash itself still owns dispatch.
     if (wrapper === "env" || wrapper === "exec") shellBuiltinsAvailable = false;
   }
-  if (tokens[0]?.value !== "pnpm") return false;
-  if (tokens[1]?.value === gate.script) return true;
-  if (tokens[1]?.value === "run" && tokens[2]?.value === gate.script) return true;
-  return tokens[1]?.value === "exec"
-    && tokens[2]?.value === "tsx"
-    && tokens[3]?.value === `src/cli/${gate.id}.ts`;
+  return tokens.map((token) => token.value);
 }
 
+/** How a command runs a script file: directly, or as the script operand of one of these. */
+const SCRIPT_LAUNCHERS: readonly (readonly string[])[] = [[], ["tools/harvey-tsx"], ["tsx"], ["pnpm", "exec", "tsx"], ["node"], ["bash"], ["sh"]];
+
 /**
- * Whether one executed line runs `path` — as an unambiguous command naming it as a whole token. A
- * command under ci/gitlab/expect-failure.sh is a negative control that MUST fail, so it is not the
- * gate running; counting it would let a job that only runs the control read as a cadence.
+ * Whether one executed line runs `path`: an unambiguous command that executes it, or hands it to a
+ * launcher as the script to run. A path that is merely an argument (`echo src/cli/x.ts`, a test file
+ * handed to vitest) does not run it (#1569, the #1691/#1702 shape: until then any whole-token
+ * mention counted). A command under ci/gitlab/expect-failure.sh is a negative control that MUST
+ * fail, so it is not the gate running; it matches no launcher, so a job that only runs the control
+ * does not read as a cadence.
  */
 export function lineRunsPath(line: string, path: string): boolean {
   return shellCommands(line)?.some((command) => {
-    const words = command.tokens.filter((token) => !token.assignment).map((token) => token.value);
-    if (words[0] === "gate" && words.length > 2) words.splice(0, 2);
-    return !command.ambiguous && words[0] !== "ci/gitlab/expect-failure.sh" && words.includes(path);
+    const words = unwrapped(command);
+    return words !== undefined && SCRIPT_LAUNCHERS.some((launcher) => launcher.every((word, i) => words[i] === word) && words[launcher.length] === path);
   }) === true;
 }
 
@@ -846,9 +981,11 @@ export function checkScoredGates(
         violations.push(`${gate.id}: ${gate.cadence.file} does not parse as YAML, so whether it invokes src/cli/${gate.id}.ts cannot be read. An unreadable venue is not a passing one.`);
       } else if (lines === "no-job") {
         violations.push(`${gate.id}: declares cadence in ${gate.cadence.file} job ${gate.cadence.job}, which that file does not define.`);
+      } else if (typeof lines === "string") {
+        violations.push(`${gate.id}: ${unresolvedJobText(lines, gate.cadence)}`);
       } else if (!invokes(lines, gate)) {
         violations.push(
-          `${gate.id}: declares cadence in ${gate.cadence.file} (${gate.cadence.job}) but no supported top-level shell command that job executes invokes src/cli/${gate.id}.ts — the cadence was removed, or never landed. Comments, echoes, longer command tokens, commands inside a compound and pipeline metadata do not prove execution (#1691/#1702/#2085).`,
+          `${gate.id}: declares cadence in ${gate.cadence.file} (${gate.cadence.job}) but no supported top-level shell command that job executes invokes src/cli/${gate.id}.ts — the cadence was removed, or never landed. Comments, echoes, longer command tokens, commands inside a compound, pipeline metadata, and any script whose shell structure the reader cannot follow to its end do not prove execution (#1691/#1702/#2085/#1569).`,
         );
       } else {
         // #1420: a job that names the gate but never starts, or starts other than its row says, is
