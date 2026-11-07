@@ -20,8 +20,24 @@ export const MECHANICAL_BINARIES_PRESENT = ["semgrep", "trufflehog", "gitleaks"]
   }),
 );
 
+// #1691: a fixed 110 s spawn-to-close deadline measured host load, not quick-scan. The scan is CPU-bound:
+// MEASURED 2026-11-07 on darwin arm64 (semgrep 1.173.0, load 1.7-3), `quick-scan --dir targets/calibration`
+// took 75.0 / 75.4 / 81.7 s wall at 54-57 s user + 8.4-8.8 s system CPU, and a one-file target still
+// takes ~25 s (semgrep). Cold tsx transform cache made no difference (25 s cold vs 25 s warm). Started
+// at load 18 right after `pnpm verify:changed` the same tests took 77-79 s each, 70% of the old
+// deadline, so the first run after a verify has little margin and any extra contention crosses it.
+// The child is therefore bounded by its own CPU (`cpuBound`, GitLab #1497): a loaded host only slows
+// it, while a child blocked on something that never answers makes no CPU progress and is ended. The
+// numbers are ASSUMED multiples of that measurement (budget ~4x CPU, ceiling ~6x wall), not measured
+// limits; the ceiling is the only wall bound and the vitest per-test timeout sits just above it.
+const CPU_BUDGET_MS = 250_000;
+const CPU_STALL_MS = 90_000;
+const WALL_CEILING_MS = 450_000;
+/** Per-test timeout for a test that drives the real quick-scan CLI: above the child's wall ceiling so the child's bound fires first. */
+export const QUICK_SCAN_TEST_TIMEOUT_MS = WALL_CEILING_MS + 30_000;
+
 /** One owner per test file. Cleanup cancels and reaps children before touching fixtures. */
-export function createQuickScanTestHarness(options: { timeoutMs?: number; afterFirstByteMs?: number; killGraceMs?: number } = {}) {
+export function createQuickScanTestHarness(options: { timeoutMs?: number; afterFirstByteMs?: number; killGraceMs?: number; cpuBound?: { budgetMs: number; stallMs: number; wallCeilingMs?: number } } = {}) {
   const dirs: string[] = [];
   const invocations = new Map<AbortController, Promise<unknown>>();
   let cleanupFailure: Error | undefined;
@@ -42,12 +58,12 @@ export function createQuickScanTestHarness(options: { timeoutMs?: number; afterF
       onFirstByte?.();
     };
     const invocation = (async () => {
-      // Spawn-to-close bounds include silent startup; first-byte callbacks let tests measure
-      // responsiveness without conflating it with startup. Group teardown has 10s headroom
-      // inside the unchanged 120s Vitest deadline, including the guard's acknowledgment bound.
+      // Bounded by the group's CPU progress unless a test names its own wall `timeoutMs`; first-byte
+      // callbacks let tests measure responsiveness without conflating it with startup.
       const result = await runGuardCommand({
         command: [process.execPath, "--import", "tsx", ...args], cwd: REPO_ROOT,
-        bundleDir: outputDir, outputPrefix: "scan", timeoutMs: options.timeoutMs ?? 110_000,
+        bundleDir: outputDir, outputPrefix: "scan",
+        ...(options.timeoutMs === undefined ? { cpuBound: options.cpuBound ?? { budgetMs: CPU_BUDGET_MS, stallMs: CPU_STALL_MS, wallCeilingMs: WALL_CEILING_MS } } : { timeoutMs: options.timeoutMs }),
         killGraceMs: options.killGraceMs ?? 500, signal: controller.signal, onFirstByte: firstByte,
       }).finally(() => clearTimeout(afterFirstByteTimer));
       if (!result.terminationAcknowledged) {

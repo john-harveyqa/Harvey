@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CALIBRATION, CLI, MECHANICAL_BINARIES_PRESENT, createQuickScanTestHarness } from "./quick-scan-test-support.js";
+import { CALIBRATION, CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
 afterEach(cleanup);
@@ -56,7 +56,7 @@ describe("quick-scan SBOM shipping export (#2059)", () => {
     expect(bom.components.some((component) => component.name === "alias" || component.purl?.startsWith("pkg:npm/alias@"))).toBe(false);
     expect(bom.compositions[0]?.aggregate).toBe("incomplete");
     expect(bom.metadata.properties.find((property) => property.name === "harvey:unresolved-alias")?.value).toContain("@actual/pkg");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
 
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — no scratch-scope path leaks into client-facing output (#933)", () => {
@@ -66,20 +66,21 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — no scratch-sco
   // executors on unrelated branches. #1120 moved the file into the serialized heavy-CLI run
   // (vitest.config.ts), where MEASURED 2026-07-26 both tests take ~11s each on a load-25 10-core
   // machine — but that measurement is this hardware, and this describe block has never once
-  // executed on a CI runner (the `verify` job installs none of these binaries). 120s so the budget
-  // is not the thing that discovers unfamiliar hardware; the assertion is about path leakage, and
-  // nothing about it gets weaker with more headroom.
+  // executed on a CI runner (the `verify` job installs none of these binaries). The child is bounded by
+  // its own CPU progress (quick-scan-test-support.ts, #1691) and the test timeout sits above that
+  // bound's wall ceiling; the assertion is about path leakage, and nothing about it gets weaker with
+  // more headroom.
   it("does not leak the harvey-scan-scope-* mkdtemp prefix into the rendered report", async () => {
     const { stdout } = await run([CLI, "--dir", CALIBRATION]);
     expect(stdout).toMatch(/verified hygiene issue/); // sanity: the calibration fixture DOES produce findings
     expect(stdout).not.toMatch(SCRATCH_PREFIX);
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("does not leak the scratch prefix into --findings-out (the raw mechanical Finding[])", async () => {
     const findings = JSON.parse(await calibrationFindings()) as { location: string }[];
     expect(findings.length).toBeGreaterThan(0);
     expect(findings.some((f) => SCRATCH_PREFIX.test(f.location))).toBe(false);
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
 // #1517 — harvey-jsx-prop-allowlist-admits-type, driven through the REAL semgrep run for the same
 // reason as the block below: what has to be proven is which fixtures a labelled-taint rule spares
@@ -145,7 +146,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     // The corpus row P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-EXPORTED-LIST carries the falsifier; when
     // a cross-file mechanism reports it (GitLab #1678), this expectation flips to 1.
     expect(hit.get("prop-spread-allowlist-input-type-exported-list.tsx")).toBeUndefined();
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   // GitLab #1547: object-rest destructuring carries the source's taint, except where the
   // destructure takes `type` out of the rest object or the rest's type is constrained first.
@@ -153,7 +154,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     expect((await byFile("prop-spread-injection")).get("prop-spread-rest-unfiltered.tsx")).toBe(2);
     expect((await byFile("allowlist-admits-type")).get("prop-spread-allowlist-input-type-rest-bound.tsx")).toBeUndefined();
     expect((await byFile("prop-spread-injection")).get("prop-spread-allowlist-input-type-rest-bound.tsx")).toBeUndefined();
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("stays silent where the type is fixed, where the list omits type, and on a custom component", async () => {
     const hit = await byFile("allowlist-admits-type");
@@ -175,7 +176,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     expect(hit.get("prop-spread-allowlist-input-type-constraint-shapes.tsx")).toBeUndefined();
     // GitLab #1546: inline-literal loops (a type-fixing attribute after one, a list without `type`).
     expect(hit.get("prop-spread-loop-inline-list.tsx")).toBeUndefined();
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   // One spread, one finding. Overlap is read off the Finding's own location (file:line), the unit a
   // client reads. The fold itself keys on the reported span (identical, or back-to-back spreads), so
@@ -204,7 +205,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     expect(merged.filter((f) => !(f as Row & { absorbed?: { disposition: string }[] }).absorbed?.every((a) => a.disposition === "deduped"))).toEqual([]);
     // The trailing-spread literal the first rule missed until its spread propagator.
     expect((await byFile("prop-spread-injection")).get("prop-spread-literal-trailing-spread.tsx")).toBe(1);
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   // The acceptance verifier's own shapes, verbatim in substance, scanned on their own so the
   // property is not only a fact about the calibration tree.
@@ -273,7 +274,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
       findings.find((f) => f.taxonomy.includes("prop-spread-injection") && f.location.endsWith(`:${line}`));
     expect(injectionAt(33)?.evidence).not.toContain("harvey-jsx-prop-allowlist-admits-type also matched");
     expect(injectionAt(41)?.evidence).toContain("On this same <input> element (its spread at line 40) harvey-jsx-prop-allowlist-admits-type also matched");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   // The round-3 verifier's r01.tsx and f02.tsx: a regex literal between the unfiltered spread and a
   // filtered spread on a DIFFERENT element. A fold that walked the source misread `\/\//` as a line
@@ -328,7 +329,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     // spreads have an attribute between them: not provably one element, so both findings stay.
     expect(lines("allowlist-admits-type")).toEqual([9, 20, 27, 32]);
     expect(findings.filter((f) => f.evidence.includes("harvey-jsx-prop-allowlist-admits-type also matched"))).toEqual([]);
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
 // #1237(a) — the loop-copy allowlist sanitizer, driven through the REAL semgrep run rather than a
 // recorded fixture, because what it has to prove is the sanitizer's behaviour and a recording
@@ -364,7 +365,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-spread-injection:
     // hypothetical: dropping the `$ALLOW` identifier constraint makes both of these go dark.
     expect(hit.some((l) => l.startsWith("prop-spread-loop-own-keys.tsx"))).toBe(true);
     expect(hit.some((l) => l.startsWith("prop-spread-loop-tainted-list.tsx"))).toBe(true);
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   // GitLab #1546: the same remedy over an INLINE array literal is cleared, but only when every member
   // is a string literal. Counts per file, because "fires somewhere" does not tell five unsafe
@@ -375,5 +376,5 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-spread-injection:
     expect(hit.filter((l) => l.startsWith("prop-spread-loop-inline-list-unsafe.tsx"))).toHaveLength(5);
     // The type-naming inline list moved to the type rule; the first rule no longer reports it.
     expect(hit.filter((l) => l.startsWith("prop-spread-allowlist-input-type-loop-inline.tsx"))).toEqual([]);
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

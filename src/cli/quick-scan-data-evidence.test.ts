@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HealthScorecard } from "../health-scorecard.js";
-import { CLI, MECHANICAL_BINARIES_PRESENT, createQuickScanTestHarness } from "./quick-scan-test-support.js";
+import { CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
 afterEach(cleanup);
@@ -46,7 +46,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M10 evidence delivery 
       for (const table of ["patients", "cards", "secrets", "members", "accounts"]) expect(rendered).toMatch(new RegExp(`— ${table}  \\(\\d+ classified columns?\\)`));
       expect(rendered).not.toContain("— contacts  (");
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("shows zero table evidence for a parsed schema with no classified columns", async () => {
     const target = mkdtempSync(join(tmpdir(), "harvey-pii-zero-"));
@@ -59,7 +59,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M10 evidence delivery 
     expect(m10).toMatchObject({ status: "risk-band", band: "Low", count: 0, measure: "0 table(s) holding 0 classified PII/PHI/PCI column(s)" });
     expect(m10.evidence).toMatchObject({ examples: [], totalShapes: 0, totalFindings: 0, hiddenShapes: 0, hiddenFindings: 0, capped: false });
     expect(m10.bandDerivation).toContain("0 classified column(s)");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("counts classified Prisma columns rather than every declared column", async () => {
     const target = mkdtempSync(join(tmpdir(), "harvey-pii-prisma-"));
@@ -72,5 +72,5 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M10 evidence delivery 
     expect(m10).toMatchObject({ count: 1, measure: "1 table(s) holding 2 classified PII/PHI/PCI column(s)" });
     expect(m10.evidence).toMatchObject({ totalShapes: 1, totalFindings: 2, hiddenShapes: 0 });
     expect(m10.evidence?.examples[0]).toMatchObject({ location: "Profile", occurrences: 2 });
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
