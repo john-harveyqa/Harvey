@@ -32,6 +32,10 @@ describe("validateFindings", () => {
   it("admits the marketing sample-report source", () => {
     const sample = JSON.parse(readFileSync(new URL("../report-template/sample-findings.json", import.meta.url), "utf8"));
     expect(validateFindings(sample)).toEqual({ ok: true, errors: [] });
+    const withoutAuthModel = { ...sample, meta: { ...sample.meta, authModel: undefined } };
+    expect(validateFindings(withoutAuthModel).errors).toContain("meta.authModel: expected string");
+    const withoutCoverage = { ...sample, testQuality: { ...sample.testQuality, lineCoverage: undefined } };
+    expect(validateFindings(withoutCoverage).errors.join("\n")).toContain("testQuality.lineCoverage");
   });
 
   it("validates an atomic bundle member and detects complete removal against an independent original", () => {

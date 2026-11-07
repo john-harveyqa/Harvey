@@ -1,5 +1,5 @@
 // Browser/PDF acceptance runs in CI's bounded build step; fast HTML controls stay in Vitest.
-/* global document, getComputedStyle */
+/* global document, getComputedStyle, location, window */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -29,6 +29,43 @@ function run(command, args, extraEnv = {}) {
   });
 }
 
+// A browser wait bounded by page progress, not wall time (#1662, docs/runbooks/flaky-test-policy.md):
+// the page counts its own event-loop turns, so a loaded host slows the count but never exhausts the
+// budget. A page that stops turning (hung renderer) is caught by the stall watchdog instead.
+async function waitForPageProgress(page, label, predicate, { arg = null, turnBudget = 600, stallMs = 30_000 } = {}) {
+  const stopped = { done: false };
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const watchdog = (async () => {
+    let last = -1;
+    while (!stopped.done) {
+      await sleep(stallMs);
+      if (stopped.done) return;
+      const turns = await Promise.race([page.evaluate(() => window.__progressTurns ?? 0).catch(() => -2), sleep(stallMs).then(() => -3)]);
+      if (turns < 0 || turns === last) throw new Error(`${label}: page stalled, no event-loop progress for ${stallMs} ms`);
+      last = turns;
+    }
+  })();
+  const waiting = page.evaluate(([source, budget, input]) => new Promise((resolveWait) => {
+    const test = () => new Function("input", `return (${source})(input);`)(input);
+    let turns = 0;
+    const tick = () => {
+      window.__progressTurns = ++turns;
+      if (test()) return resolveWait({ ok: true, turns });
+      if (turns >= budget) return resolveWait({ ok: false, turns });
+      setTimeout(tick, 10);
+    };
+    tick();
+  }), [predicate.toString(), turnBudget, arg]);
+  try {
+    const outcome = await Promise.race([waiting, watchdog]);
+    if (!outcome.ok) {
+      const state = await page.evaluate(() => ({ hash: location.hash, active: document.activeElement?.outerHTML.slice(0, 120) }));
+      throw new Error(`${label}: not reached after ${outcome.turns} page turns; ${JSON.stringify(state)}`);
+    }
+    return outcome.turns;
+  } finally { stopped.done = true; }
+}
+
 const rendered = await run(process.execPath, [join(root, "report-template/render.mjs"), fixture, output]);
 assert.equal(rendered.status, 0, rendered.stderr);
 const pdfPath = join(output, "report.pdf");
@@ -55,6 +92,17 @@ writeFileSync(join(output, "pdf-receipt.json"), inspected.stdout);
 
 const browser = await chromium.launch();
 try {
+  // The wait must still fail when the page never reaches the state, and when the page stops turning.
+  const probe = await browser.newPage();
+  await probe.setContent("<body>idle</body>");
+  const never = await waitForPageProgress(probe, "never", () => false, { turnBudget: 40 }).then(() => null, (error) => error);
+  assert.match(String(never?.message), /never: not reached after 40 page turns/, "A render that never reaches the state must fail");
+  await probe.evaluate(() => { setTimeout(() => { window.slowFlag = true; }, 600); });
+  assert.ok(await waitForPageProgress(probe, "slow", () => window.slowFlag, { turnBudget: 5000 }) > 1, "A slow but progressing page must pass");
+  await probe.evaluate(() => { setTimeout(() => { for (;;); }, 50); });
+  const hung = await waitForPageProgress(probe, "hung", () => false, { turnBudget: 1e9, stallMs: 1500 }).then(() => null, (error) => error);
+  assert.match(String(hung?.message), /hung: page stalled/, "A page that stops turning must fail");
+  await probe.close({ runBeforeUnload: false }).catch(() => {});
   const page = await browser.newPage();
   await page.goto(pathToFileURL(join(output, "report.html")).href);
   const links = page.locator("a.finding-link");
@@ -67,17 +115,26 @@ try {
     assert.equal(await target.count(), 1);
     assert.equal(await target.getAttribute("data-finding-id"), intended);
     await link.click();
+    // The page moves focus to the card on a later turn (revealFinding); a focus() issued before that
+    // turn is stolen back, which left the keyboard step below pressing Enter on the wrong element (#1662).
+    await waitForPageProgress(page, `focus lands on ${intended}`, (id) => document.activeElement?.id === id, { arg: href.slice(1) });
     await target.waitFor({ state: "visible" });
     const f = doc.findings.find((candidate) => candidate.id === intended);
     assert.ok((await target.innerText()).includes(f.evidence));
     if (f.confidence !== "N/A") assert.ok((await target.innerText()).includes(f.fix));
   }
+  const firstHref = await links.first().getAttribute("href");
   await links.first().focus();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
+  // Tab/Shift+Tab put the page in keyboard modality, but where Shift+Tab lands follows Chrome's
+  // sequential-focus starting point (the last fragment target, sometimes the page body), so the first
+  // link is focused explicitly and asserted before Enter is pressed on it (#1662).
+  await links.first().focus();
+  await waitForPageProgress(page, "first link focused", (href) => document.activeElement?.getAttribute("href") === href, { arg: firstHref });
   assert.equal(await links.first().evaluate((el) => getComputedStyle(el).outlineWidth), "3px");
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => document.activeElement?.hasAttribute("data-finding-id"));
+  await waitForPageProgress(page, "Enter on a finding link", (href) => location.hash === href && document.activeElement?.id === href.slice(1), { arg: firstHref });
 
   // Dropping an actual target card must break both HTML navigation and the exported PDF.
   const brokenHtml = await page.evaluate(() => {
