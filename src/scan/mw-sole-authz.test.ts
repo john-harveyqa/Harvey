@@ -499,11 +499,13 @@ describe("routes behind a confirmed gate", () => {
     expect(r.census).toMatchObject({ gatingMiddlewares: 1, routes: 0, serviceRoleRoutes: 0, emitted: 0 });
   });
 
-  it("counts judged routes only, and counts the ones cleared by a presence match (#1701)", () => {
-    const page = `import { admin } from "../../lib/admin";\nimport { getServerSession } from "next-auth";\nexport default async function Page() { const { data } = await admin.from("t").select("a"); return <p>{data?.length}</p>; }`;
-    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": page }));
+  it("counts judged routes only, and tells the client how many were cleared by a check of their own (#1701)", () => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": GUARDED_PAGE }));
     expect(r.census).toMatchObject({ covered: 1, selfAuthenticated: 1, emitted: 0 });
-    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 was judged, of which 1 was cleared because a session/auth call, signature check or secret comparison appears in the route or a helper it calls (a presence match");
+    const scope = r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence ?? "";
+    expect(scope).toContain("1 was judged, of which 1 was cleared because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input");
+    expect(scope).toContain("not that it admits only the right callers: GitLab #1701");
+    expect(scope).not.toContain("presence match");
   });
 
   it("discloses the scope (Supabase service-role reads only) even when nothing fires", () => {
@@ -514,6 +516,57 @@ describe("routes behind a confirmed gate", () => {
     expect(r.findings[0]?.evidence).toContain("0 were judged; no other service-role route went unjudged; the other 1 were not judged for middleware-only authorization");
     expect(r.findings[0]?.evidence).not.toContain("M1-MWSOLE-00");
     expect(detectMiddlewareSoleAuthzFindings(files({ "app/api/users/route.ts": prisma }, null))).toEqual([]);
+  });
+});
+
+// GitLab #1701: a route clears only on a check that runs and whose outcome is used: a session read
+// whose result the route uses, a throwing verifier, or a shared secret compared against request
+// input, inline or in a helper that can deny or whose result it uses. A name that merely appears
+// clears nothing.
+describe("route-local authentication is a check that runs and is used (#1701)", () => {
+  const READ = `const { data } = await admin.from("admin_metrics").select("metric");`;
+  const page = (body: string, pre = "") => `import { admin } from "../../lib/admin";\n${pre}\nexport default async function Page() {\n  ${body}\n  ${READ}\n  return <pre>{JSON.stringify(data)}</pre>;\n}`;
+  const handler = (body: string, pre = "") => `import { admin } from "../../../lib/admin";\n${pre}\nexport async function POST(req) {\n  ${body}\n  ${READ}\n  return Response.json(data);\n}`;
+  const rows = (extra: Record<string, string>) => soleRows(analyzeMiddlewareSoleAuthz(files(extra)).findings);
+  const PAGE = "app/admin/page.tsx";
+  const ROUTE = "app/admin/hook/route.ts";
+
+  it("reports a route whose only 'check' does not run or is not used (FN5b, FN5c, FN5e, FN5g, R1, R2)", () => {
+    const shapes: Record<string, string> = {
+      "FN5b an import, never called": page("", `import { getServerSession } from "next-auth";`),
+      "FN5c a local function nothing calls": `${page("")}\nasync function neverCalled() { return getServerSession(); }`,
+      "FN5e a secret read, compared with nothing": page("const k = process.env.SUPABASE_JWT_SECRET;"),
+      "FN5g a session read whose result is discarded": page("await getServerSession();", `import { getServerSession } from "next-auth";`),
+      "R1 an outbound API key": page("const key = process.env.OPENAI_API_KEY;"),
+      "R2 an outbound token in a fetch header": page(`await fetch("https://api.github.com", { headers: { authorization: process.env.GITHUB_TOKEN } });`),
+      "a discarded comparison": page(`const auth = headers().get("authorization");\n  auth === process.env.ADMIN_TOKEN;`, `import { headers } from "next/headers";`),
+      "an env value compared with a nested callback's data, not request input": page(`const mine = [{ owner: "a" }].filter((r) => r.owner === process.env.ADMIN_ID);`),
+      "a dead local function that calls a gating helper": `${page("", `import { ensureAdmin } from "../../lib/guard";`)}\nasync function unused() { await ensureAdmin(); }`,
+      "a local function named like an assertion that denies nothing, its result discarded": page("await requireUser();", "async function requireUser() { console.log(\"checked\"); }"),
+      "a helper that only reads an outbound key, its result used": page("const ai = openai();\n  console.log(ai.key);", "function openai() { return { key: process.env.OPENAI_API_KEY }; }"),
+      "a local logger that reads the session, its result discarded (#1439's logger)": page("await logUser();", `import { getServerSession } from "next-auth";\nasync function logUser() { const s = await getServerSession(); console.log(s); }`),
+    };
+    for (const [name, text] of Object.entries(shapes)) expect(rows({ [PAGE]: text, "lib/guard.ts": `import { redirect } from "next/navigation";\nexport async function ensureAdmin() { const s = await getServerSession(); if (!s) redirect("/"); }` }), name).toEqual([`${PAGE}:${text.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
+  });
+
+  it("clears a route that checks its caller: a used session read, a throwing verifier, a shared-secret comparison, inline or in a helper", () => {
+    const shapes: Record<string, [string, string, Record<string, string>?]> = {
+      "the guarded twin (N-MW-SOLE-AUTHZ-GUARDED's shape)": [PAGE, GUARDED_PAGE],
+      "a library assertion whose contract is to throw, result discarded": [PAGE, page("await requireUser();", `import { requireUser } from "@acme/auth";`)],
+      "a Stripe webhook verifying its signature": [ROUTE, handler(`const event = stripe.webhooks.constructEvent(await req.text(), req.headers.get("stripe-signature"), process.env.STRIPE_WEBHOOK_SECRET);`, `import Stripe from "stripe";\nconst stripe = new Stripe(process.env.STRIPE_KEY);`)],
+      "a webhook HMAC compared with timingSafeEqual": [ROUTE, handler(`const expected = createHmac("sha256", process.env.WEBHOOK_SECRET).update(await req.text()).digest();\n  const given = Buffer.from(req.headers.get("x-signature") ?? "", "hex");\n  if (!timingSafeEqual(given, expected)) return new Response("no", { status: 401 });`, `import { createHmac, timingSafeEqual } from "node:crypto";`)],
+      "a server component comparing next/headers input with a secret": [PAGE, page(`if (headers().get("x-admin-key") !== process.env.ADMIN_KEY) notFound();`, `import { headers } from "next/headers";\nimport { notFound } from "next/navigation";`)],
+      "a cron bearer secret compared against the Authorization header": [ROUTE, handler("if (req.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 });")],
+      "jsonwebtoken's jwt.verify": [ROUTE, handler(`jwt.verify(req.headers.get("authorization"), process.env.JWT_SECRET);`, `import jwt from "jsonwebtoken";`)],
+      "a local helper comparing the secret, its result used": [ROUTE, handler("if (!isCron(req)) return new Response(\"no\", { status: 401 });", "function isCron(r) { return r.headers.get(\"authorization\") === `Bearer ${process.env.CRON_SECRET}`; }")],
+      "a handler passed to a wrapper as a value, its check inside": [ROUTE, `import { admin } from "../../../lib/admin";\nimport { getServerSession } from "next-auth";\nimport { withLogging } from "@acme/log";\nasync function handler(req) {\n  const s = await getServerSession();\n  if (!s) return new Response("no", { status: 401 });\n  ${READ}\n  return Response.json(data);\n}\nexport const POST = withLogging(handler);`],
+      "a known wrapper (`withAuth`)": [ROUTE, `import { admin } from "../../../lib/admin";\nimport { withAuth } from "@acme/auth";\nexport const POST = withAuth(async (req) => {\n  ${READ}\n  return Response.json(data);\n});`],
+    };
+    for (const [name, [path, text]] of Object.entries(shapes)) {
+      const r = analyzeMiddlewareSoleAuthz(files({ [path]: text }, MIDDLEWARE.replace("api|", "")));
+      expect(soleRows(r.findings), name).toEqual([]);
+      expect(r.census.selfAuthenticated, name).toBe(1);
+    }
   });
 });
 
@@ -693,8 +746,22 @@ describe("every verifier probe so far (src/scan/__fixtures__/mw-sole-authz-probe
   it("has no false gate and no silent zero", () => {
     expect(verdicts.filter((v) => v.verdict === "FALSE GATE" || v.verdict === "SILENT ZERO")).toEqual([]);
   });
-  it("still confirms the 97 probes that are allowlisted gates (a shape dropped from the allowlist shows here)", () => {
-    expect(verdicts.filter((v) => v.verdict === "row")).toHaveLength(97);
+  // 97 until GitLab #1701; its six route-local probes (FN5b, FN5c, FN5e, FN5g, R1, R2) moved from
+  // "disclosed" (cleared by a presence match) to "row", and no other probe moved
+  // (2026-11-07-sweep-1701-probe-verdicts-{before,after}.log).
+  it("still confirms the 103 probes that are allowlisted gates (a shape dropped from the allowlist shows here)", () => {
+    expect(verdicts.filter((v) => v.verdict === "row")).toHaveLength(103);
+  });
+  it("reports each route whose only 'check' is an import, dead code, a discarded read or an outbound key (#1701)", () => {
+    const fn5 = verdicts.filter((v) => /\| (?:FN5[bceg]|R[12] route) /.test(v.probe));
+    expect(fn5.map((v) => `${v.probe.replace(/ \| (\w+) .*/, " | $1")} ${v.verdict}`)).toEqual([
+      "round-2 verifier (probe.ts) | FN5b row",
+      "round-2 verifier (probe.ts) | FN5c row",
+      "round-2 verifier (probe.ts) | FN5e row",
+      "round-2 verifier (probe.ts) | FN5g row",
+      "round-2 verifier (probe2.ts) | R1 row",
+      "round-2 verifier (probe2.ts) | R2 row",
+    ]);
   });
   // Operator ruling 2026-11-03: a gate library no package.json at or above the app lists is disclosed.
   // Round-8 V3, V7 and V10 bring a package.json listing next but not next-auth, so they moved from

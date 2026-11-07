@@ -25,9 +25,11 @@
 //      whole subtree (`<prefix>/:path*`, or `(.*)` when it also admits an optional catch-all's bare
 //      prefix), and an intercepting route is never resolved;
 //   3. the shape's deny does not redirect the caller to this very route (also M1-MWSOLE-00);
-//   4. the route itself runs a service-role (RLS-bypassing) query and makes no session/auth call,
-//      signature or shared-secret check in its body or a helper GateResolver resolves (a presence
-//      match, counted in M1-MWSOLE-SCOPE-00: GitLab #1701).
+//   4. the route itself runs a service-role (RLS-bypassing) query, and the code a request runs makes
+//      no session/auth check whose outcome is used, throwing verifier call, or shared-secret
+//      comparison against request input, itself or in a helper GateResolver resolves that can deny
+//      or whose result it uses (routeAuthenticates; cleared routes are counted in
+//      M1-MWSOLE-SCOPE-00, GitLab #1701).
 //
 // GATE SHAPES (the whole allowlist; each has its own unit test and mutant). Every library name is
 // the import itself, never shadowed or redeclared in the module:
@@ -80,7 +82,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { callChainNames, loc, parse, type SourceInput } from "../detectors/common.js";
-import { collectPathAliases, GateResolver, stripLiteralsAndComments, type PathAlias } from "../detectors/app-router.js";
+import { collectPathAliases, collectValueImports, GateResolver, resultIsConsumed, stripLiteralsAndComments, type PathAlias } from "../detectors/app-router.js";
 import { collectServiceClientNames, isServiceRooted } from "../detectors/owner-id.js";
 import { mechanicalFinding } from "./common.js";
 import type { ResolvedTree } from "./dependencies.js";
@@ -108,11 +110,23 @@ const NON_PRODUCT_SEGMENT = /(?:^|\/)(?:node_modules|__tests__|__mocks__|test|te
 // marker package whose only effect is to fail a client bundle.
 const GATE_LIBRARIES = new Set(["next/server", "next-auth/jwt", "jose", "jsonwebtoken", "@supabase/ssr", "server-only"]);
 
-// A route authenticating its caller by any means: a session/user read, or proof of a shared secret
-// (a webhook signature, a cron/bearer secret compared against an env var). A PRESENCE match: it is
-// counted and disclosed in M1-MWSOLE-SCOPE-00, and GitLab #1701 tracks making it a consumed check.
-const ROUTE_AUTH =
-  /\bauth\s*\.\s*(?:uid|getUser|getSession|getClaims)\b|\bgetServerSession\b|\bgetSession\b|\bgetUser\b|\bgetClaims\b|\bgetCurrentUser\b|\bgetAuthUser\b|\bgetAuthenticatedUser\b|\bauth\s*\(\s*\)|\brequireAuth\b|\brequireUser\b|\brequireSession\b|\brequireAdmin\b|\bwithAuth\b|\bassertAuth\w*|\bassertPermission\b|\bcheckAuth\b|\bverifySession\b|\bverifyToken\b|\bverifyJwt\b|\bjwt\s*\.\s*verify\b|\bjwtVerify\b|\bcurrentUser\s*\(|\bgetAuth\s*\(|\bcreateHmac\b|\bconstructEvent\b|\btimingSafeEqual\b|\bverif\w*Signature\b|\bprocess\s*\.\s*env\s*\.\s*\w*(?:SECRET|TOKEN|API_KEY)\b/;
+// GitLab #1701: a route authenticates its caller only through a check that RUNS and whose outcome
+// is USED. A name that merely appears (an import, dead code, a discarded read, an outbound API key)
+// clears nothing. Three forms count, read from the code a request runs (routeRoots):
+//  - a call that READS the caller's identity or verifies a credential, whose result the route uses
+//    (SESSION_READ; app-router's resultIsConsumed, the test #1439 set for helpers);
+//  - a library call whose contract is to THROW for a caller who fails it (SESSION_ASSERT, or
+//    jsonwebtoken's `jwt.verify`), called from that code and not declared in the scanned tree; a
+//    same-named function the tree declares is judged as a helper instead;
+//  - a shared secret from the environment COMPARED against request input (`===`/`!==`/`==`/`!=` or
+//    `timingSafeEqual`), as a cron bearer check or a webhook HMAC does.
+// A helper the route calls clears it when its body holds a session/verifier name or such a
+// comparison, AND it can deny or the route uses its result (GateResolver.gateWhere).
+const SESSION_READ = /^(?:getServerSession|getSession|getUser|getClaims|getCurrentUser|getAuthUser|getAuthenticatedUser|auth|currentUser|getAuth|withAuth|checkAuth|verifySession|verifyToken|verifyJwt|verif\w*Signature)$/;
+const SESSION_ASSERT = /^(?:requireAuth|requireUser|requireSession|requireAdmin|assertAuth\w*|assertPermission|jwtVerify|constructEvent)$/;
+// The same names, as text in a helper's body (helpers keep the #1439 presence-plus-deny test).
+const HELPER_AUTH =
+  /\bauth\s*\.\s*(?:uid|getUser|getSession|getClaims)\b|\bgetServerSession\b|\bgetSession\b|\bgetUser\b|\bgetClaims\b|\bgetCurrentUser\b|\bgetAuthUser\b|\bgetAuthenticatedUser\b|\bauth\s*\(\s*\)|\brequireAuth\b|\brequireUser\b|\brequireSession\b|\brequireAdmin\b|\bwithAuth\b|\bassertAuth\w*|\bassertPermission\b|\bcheckAuth\b|\bverifySession\b|\bverifyToken\b|\bverifyJwt\b|\bjwt\s*\.\s*verify\b|\bjwtVerify\b|\bcurrentUser\s*\(|\bgetAuth\s*\(|\bconstructEvent\b|\bverif\w*Signature\b/;
 
 type MiddlewareCoverage = "covered" | "excluded" | "unresolved";
 interface Matcher {
@@ -1463,6 +1477,161 @@ function isClientModule(sf: ts.SourceFile): boolean {
   return first !== undefined && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use client";
 }
 
+const isFunctionLike = (n: ts.Node): n is ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n);
+
+function topLevelDeclarations(sf: ts.SourceFile): Map<string, ts.Node> {
+  const declared = new Map<string, ts.Node>();
+  for (const s of sf.statements) {
+    if ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name) declared.set(s.name.text, s);
+    if (ts.isVariableStatement(s)) for (const d of s.declarationList.declarations) if (ts.isIdentifier(d.name)) declared.set(d.name.text, d);
+  }
+  return declared;
+}
+
+// GitLab #1701: the code a request runs. Each exported value of the route module (a page's default
+// export, a route handler, getServerSideProps, a CommonJS `module.exports`), an exported local name
+// read through to its declaration, and every top-level function those pass along as a VALUE
+// (`export default withSession(handler)`). A local function they CALL is a helper, judged by
+// GateResolver. Code nothing exports (FN5c's `neverCalled`) is not here. A module with no export
+// this pass reads is read whole.
+function routeRoots(sf: ts.SourceFile): ts.Node[] {
+  const declared = topLevelDeclarations(sf);
+  const byName = (e: ts.Expression): ts.Node => (ts.isIdentifier(e) ? (declared.get(e.text) ?? e) : e);
+  const roots = new Set<ts.Node>();
+  for (const s of sf.statements) {
+    if ((ts.isFunctionDeclaration(s) || ts.isVariableStatement(s) || ts.isClassDeclaration(s)) && isExported(s)) roots.add(s);
+    else if (ts.isExportAssignment(s)) roots.add(byName(s.expression));
+    else if (ts.isExportDeclaration(s) && !s.moduleSpecifier && s.exportClause && ts.isNamedExports(s.exportClause)) {
+      for (const el of s.exportClause.elements) {
+        const d = declared.get((el.propertyName ?? el.name).text);
+        if (d) roots.add(d);
+      }
+    } else if (ts.isExpressionStatement(s) && ts.isBinaryExpression(s.expression) && s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && /^(?:module\.exports|exports)\b/.test(s.expression.left.getText(sf))) roots.add(byName(s.expression.right));
+  }
+  if (roots.size === 0) return [sf];
+  const queue = [...roots];
+  while (queue.length) {
+    const visit = (n: ts.Node) => {
+      if (ts.isIdentifier(n) && !(ts.isCallExpression(n.parent) && n.parent.expression === n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
+        const d = declared.get(n.text);
+        if (d && !roots.has(d)) {
+          roots.add(d);
+          queue.push(d);
+        }
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(queue.pop() as ts.Node);
+  }
+  return [...roots];
+}
+
+// The parameters of the function a request enters: the root itself, its initializer, or a function
+// handed to the wrapper it calls (`withAuth(async (req) => …)`). A nested callback's parameter is
+// data, not request input (`rows.filter((r) => r.owner === process.env.ADMIN_ID)`).
+function entryParams(root: ts.Node): Set<string> {
+  const out = new Set<string>();
+  const add = (fn: ts.Node) => {
+    if (isFunctionLike(fn)) for (const p of fn.parameters) for (const n of boundNames(p.name)) out.add(n);
+  };
+  const fromExpr = (e: ts.Node | undefined) => {
+    if (!e) return;
+    const x = ts.isExpression(e) ? unwrap(e) : e;
+    add(x);
+    if (ts.isCallExpression(x)) for (const a of x.arguments) add(unwrap(a));
+  };
+  if (ts.isVariableDeclaration(root)) fromExpr(root.initializer);
+  else if (ts.isVariableStatement(root)) for (const d of root.declarationList.declarations) fromExpr(d.initializer);
+  else fromExpr(root);
+  return out;
+}
+
+// Whether `e` carries a value of the given origin: an environment read, or request input (an entry
+// parameter, or next/headers' `headers()`/`cookies()`), following a variable to its initializer.
+function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params: ReadonlySet<string>, depth = 0): boolean {
+  if (depth > 4) return false;
+  let hit = false;
+  const visit = (n: ts.Node) => {
+    if (hit) return;
+    if (origin === "env" && ts.isExpression(n) && envReadName(n) !== undefined) hit = true;
+    else if (origin === "input" && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(?:headers|cookies)$/.test(n.expression.text)) hit = true;
+    else if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
+      if (origin === "input" && params.has(n.text)) hit = true;
+      else {
+        const init = variableInitializer(sf, n.text);
+        if (init && derives(sf, init, origin, params, depth + 1)) hit = true;
+      }
+    }
+    if (!hit) ts.forEachChild(n, visit);
+  };
+  visit(e);
+  return hit;
+}
+
+// The initializer of the one variable `name` declares in the module (any scope), else undefined.
+function variableInitializer(sf: ts.SourceFile, name: string): ts.Expression | undefined {
+  const found: ts.VariableDeclaration[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && boundNames(n.name).includes(name)) found.push(n);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return found.length === 1 ? found[0]?.initializer : undefined;
+}
+
+const EQUALITY = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
+// A shared secret from the environment compared against request input, with the outcome used: a
+// cron bearer check (`auth !== \`Bearer ${process.env.CRON_SECRET}\``) or a webhook HMAC passed to
+// `timingSafeEqual`. Reading the secret (FN5e), or sending a key outbound (R1, R2), is not one.
+function comparesSecret(sf: ts.SourceFile, root: ts.Node): boolean {
+  const params = entryParams(root);
+  const pair = (a: ts.Node, b: ts.Node) => (derives(sf, a, "env", params) && derives(sf, b, "input", params)) || (derives(sf, b, "env", params) && derives(sf, a, "input", params));
+  let hit = false;
+  const visit = (n: ts.Node) => {
+    if (hit) return;
+    if (ts.isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind) && !ts.isExpressionStatement(n.parent) && pair(n.left, n.right)) hit = true;
+    else if (ts.isCallExpression(n) && n.arguments.length === 2 && /(?:^|\.)timingSafeEqual$/.test(n.expression.getText(sf)) && pair(n.arguments[0] as ts.Expression, n.arguments[1] as ts.Expression)) hit = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(root);
+  return hit;
+}
+
+// `export const GET = withAuth(…)`: the module exports the result, which resultIsConsumed (reads within
+// the action) does not count.
+function isExportedInitializer(call: ts.CallExpression): boolean {
+  const value = ts.isAwaitExpression(call.parent) ? call.parent : call;
+  const decl = value.parent;
+  return ts.isVariableDeclaration(decl) && decl.initializer === value && ts.isVariableDeclarationList(decl.parent) && ts.isVariableStatement(decl.parent.parent) && isExported(decl.parent.parent);
+}
+
+// A check in the request's own code: a session read whose result is used, a throwing verifier this
+// tree does not declare, or a shared-secret comparison.
+function checksInline(sf: ts.SourceFile, root: ts.Node, declaredInTree: (name: string) => boolean): boolean {
+  let hit = false;
+  const visit = (n: ts.Node) => {
+    if (hit) return;
+    if (ts.isCallExpression(n)) {
+      const callee = n.expression;
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      const qualifier = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? callee.expression.text : undefined;
+      if (name !== undefined && SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) hit = true;
+      else if (name !== undefined && (SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt")) && !(ts.isIdentifier(callee) && declaredInTree(name))) hit = true;
+    }
+    if (!hit) ts.forEachChild(n, visit);
+  };
+  visit(root);
+  return hit || comparesSecret(sf, root);
+}
+
+function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, sourcePaths: Set<string>, aliases: readonly PathAlias[]): boolean {
+  const declared = topLevelDeclarations(sf);
+  const imported = collectValueImports(sf, path, sourcePaths, [...aliases]);
+  const declaredInTree = (name: string) => declared.has(name) || imported.has(name);
+  const helperAuth = (hsf: ts.SourceFile, node: ts.Node) => HELPER_AUTH.test(stripLiteralsAndComments(hsf, node)) || comparesSecret(hsf, node);
+  return routeRoots(sf).some((root) => checksInline(sf, root, declaredInTree) || gates.gateWhere(helperAuth, path, root) !== undefined);
+}
+
 /** Staged population counts, so a zero is legible as WHICH stage emptied. */
 interface MwSoleAuthzCensus {
   middlewares: number;
@@ -1517,6 +1686,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
   const allPaths = [...new Set([...(targetPaths ?? []), ...files.map((f) => f.path)])];
   const hasRoutes = (dir: string) => allPaths.some((p) => p.startsWith(`${dir}app/`) || p.startsWith(`${dir}pages/`));
   const gates = new GateResolver(sources, [...aliases]);
+  const sourcePaths = new Set(sources.keys());
 
   const middlewares: (Middleware & { gate: Gate })[] = [];
   const unrecognized: Middleware[] = [];
@@ -1570,7 +1740,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
         continue;
       }
       census.covered++;
-      if (ROUTE_AUTH.test(stripLiteralsAndComments(sf, sf)) || gates.gateIn(ROUTE_AUTH, path, sf) !== undefined) {
+      if (routeAuthenticates(path, sf, gates, sourcePaths, aliases)) {
         census.selfAuthenticated++;
         continue;
       }
@@ -1583,7 +1753,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
           category: "Broken access control",
           taxonomy: "Middleware is the sole authorization layer for a privileged route",
           location: loc(path, sf, query),
-          evidence: `Heuristic "mw-sole-authz": ${mw.path} matches the confirmed gate shape "${mw.gate.shape}" (${SHAPE_TEXT[mw.gate.shape]}), with the deny \`${mw.gate.deny}\`, and its matcher admits \`${url}\`, the URL this file serves. Scope of this claim: from the source as committed, this pass verified the gate's shape (read literally, not executed), the matcher, that next.config sets only keys it confirms leave routing and module resolution alone, that each verification library is a listed registry package with no override, and that the app's Next version is at or above the CVE-2025-29927 fix. It does not evaluate these build-time inputs: a Babel config, instrumentation.* files, committed .env* files, tsconfig path aliases in any file other than a tsconfig*.json or jsconfig*.json, and package.json browser, imports and exports aliases. Where it found one that could change the gate, it disclosed the middleware instead of making this claim. This file runs a service-role (RLS-bypassing) query and makes no session/auth call, signature check or shared-secret comparison in its own body or in any helper this pass resolved, so that middleware is the only authorization check this pass found between a caller and this data. Not examined: a check in a parent layout, a framework plugin, or a gateway outside the scanned tree.`,
+          evidence: `Heuristic "mw-sole-authz": ${mw.path} matches the confirmed gate shape "${mw.gate.shape}" (${SHAPE_TEXT[mw.gate.shape]}), with the deny \`${mw.gate.deny}\`, and its matcher admits \`${url}\`, the URL this file serves. Scope of this claim: from the source as committed, this pass verified the gate's shape (read literally, not executed), the matcher, that next.config sets only keys it confirms leave routing and module resolution alone, that each verification library is a listed registry package with no override, and that the app's Next version is at or above the CVE-2025-29927 fix. It does not evaluate these build-time inputs: a Babel config, instrumentation.* files, committed .env* files, tsconfig path aliases in any file other than a tsconfig*.json or jsconfig*.json, and package.json browser, imports and exports aliases. Where it found one that could change the gate, it disclosed the middleware instead of making this claim. This file runs a service-role (RLS-bypassing) query, and the code a request runs here makes no session/auth check whose outcome it uses, no throwing verifier call and no shared-secret comparison against request input, in its own body or in any helper this pass resolved, so that middleware is the only authorization check this pass found between a caller and this data. Not examined: a check in a parent layout, a framework plugin, or a gateway outside the scanned tree.`,
           impact: `If the middleware stops running for this URL — a matcher edit, a framework middleware-bypass bug such as CVE-2025-29927 (one request header skipped Next.js middleware entirely), or a rewrite that lands here — no check this pass can see stands between the caller and the service-role read, and the database does not re-check either, because the service-role client bypasses RLS.`,
           fix: "Re-check the caller in the route (or in a data-access function every caller goes through): read the session server-side and verify the role before the service-role query runs. Keep the middleware as the first layer, not the only one.",
           precisionTier: "review",
@@ -1678,7 +1848,7 @@ function scopeDisclosure(census: MwSoleAuthzCensus): Finding[] {
   const notJudged = census.routes - census.covered;
   const otherData = census.routes - census.serviceRoleRoutes;
   const cleared = census.selfAuthenticated
-    ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared because a session/auth call, signature check or secret comparison appears in the route or a helper it calls (a presence match: this pass did not confirm that the check runs or is enforced, GitLab #1701)`
+    ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input, itself or in a helper that can deny or whose result it uses (this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701)`
     : "";
   return [
     {

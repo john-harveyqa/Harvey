@@ -1483,7 +1483,7 @@ function canDeny(fn: ts.Node): boolean {
 }
 
 /** Whether the action does anything with the call's result. `await f(x);` alone does not. */
-function resultIsConsumed(call: ts.CallExpression, action: ts.Node): boolean {
+export function resultIsConsumed(call: ts.CallExpression, action: ts.Node): boolean {
   const value = ts.isAwaitExpression(call.parent) ? call.parent : call;
   const parent = value.parent;
   if (parent === undefined || ts.isExpressionStatement(parent)) return false;
@@ -1611,16 +1611,16 @@ export class GateResolver {
   }
 
   gateIn(pattern: RegExp, path: string, fn: ts.Node, depth = GATE_DEPTH, seen = new Set<string>()): string | undefined {
-    // #1439: matching the pattern is not enough — the helper must be able to deny, or the caller
+    return this.gateWhere((sf, node) => pattern.test(stripLiteralsAndComments(sf, node)), path, fn, depth, seen);
+  }
+
+  // gateIn with the helper's own test in place of a text pattern (GitLab #1701: mw-sole-authz
+  // recognizes a shared-secret COMPARISON structurally, which no pattern over the text can).
+  gateWhere(test: (sf: ts.SourceFile, node: ts.Node) => boolean, path: string, fn: ts.Node, depth = GATE_DEPTH, seen = new Set<string>()): string | undefined {
+    // #1439: matching the test is not enough — the helper must be able to deny, or the caller
     // must consume what it returns. A logger that reads the session, and a boolean nobody looks
     // at, are not gates.
-    return this.firstCallee(
-      path,
-      fn,
-      (sf, node, site, caller) => pattern.test(stripLiteralsAndComments(sf, node)) && (canDeny(node) || resultIsConsumed(site.node, caller)),
-      depth,
-      seen,
-    );
+    return this.firstCallee(path, fn, (sf, node, site, caller) => test(sf, node) && (canDeny(node) || resultIsConsumed(site.node, caller)), depth, seen);
   }
 
   // #1461: the first resolvable callee that can stop its caller. `canDeny` (#1439) already means
