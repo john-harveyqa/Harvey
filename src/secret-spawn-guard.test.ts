@@ -1039,8 +1039,8 @@ describe("embedded launcher templates (GitLab #1360)", () => {
 });
 
 describe("production spawn policy (#1778)", () => {
-  // Discovery parses and type-checks every production file, which is seconds of synchronous CPU that
-  // vitest's RPC channel cannot interleave. Scanning contiguous slices of the sorted file list, one
+  // Discovery parses and type-checks every production file, which is seconds of synchronous CPU during
+  // which vitest's RPC channel is not serviced. Scanning contiguous slices of the sorted file list, one
   // test each, bounds each blocking window to a slice and gives each its own budget (GitLab #1672).
   // A slice is memoized, so the conservation test below reuses the slice tests' work and does the
   // whole scan itself only when run alone (`-t`), never vacuously.
