@@ -13,10 +13,10 @@ const FETCH = join(ROOT, "src/__fixtures__/osv-staleness/fetch.mjs");
 // that stands in while the curated table has none.
 const CURATED_CLAIMS = [...CURATED, ...syntheticPendingClaims(CURATED)];
 
-async function runCli(scenario: string): Promise<{ code: number | null; output: string }> {
+async function runCli(scenario: string, extraEnv: Record<string, string> = {}): Promise<{ code: number | null; output: string }> {
   const child = spawn(process.execPath, ["--import", "tsx", "--import", FETCH, CLI], {
     cwd: ROOT,
-    env: { ...process.env, HARVEY_OSV_STALENESS_SCENARIO: scenario },
+    env: { ...process.env, HARVEY_GITHUB_ADVISORY_TOKEN: "", HARVEY_OSV_STALENESS_SCENARIO: scenario, ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 15_000,
   });
@@ -51,6 +51,34 @@ describe("shipping OSV staleness checker (#2054)", () => {
     expect(result.output).toContain(`${represented + ADVISORY_WAIVERS.length} high/critical advisories discovered: ${represented} represented by a curated claim, ${ADVISORY_WAIVERS.length} waived, 0 unrepresented.`);
     expect(result.output).toContain(`${FREE_TIER_PROMISES.length} of ${FREE_TIER_PROMISES.length} free-tier promises hold at any severity.`);
     expect(result.code).toBe(0);
+  });
+
+  // GitLab #1511: the token reaches every api.github.com request and the run says which mode it ran in;
+  // without one no request carries credentials and the run states the unauthenticated fallback.
+  it("sends the GitHub token on every api.github.com request when one is set, and says so", async () => {
+    const result = await runCli("valid", { HARVEY_GITHUB_ADVISORY_TOKEN: "ghp_offline-fixture-token" });
+    const github = pendingClaims + packages;
+    expect(github).toBeGreaterThan(0);
+    expect(result.output).toContain(`OFFLINE_GITHUB_REQUESTS=${github} OFFLINE_GITHUB_AUTHENTICATED=${github}`);
+    expect(result.output).toContain("GitHub API mode: authenticated (HARVEY_GITHUB_ADVISORY_TOKEN)");
+    expect(result.output).toContain(`${github} api.github.com requests made, all authenticated.`);
+    expect(result.output).not.toContain("ghp_offline-fixture-token");
+    expect(result.code).toBe(0);
+  });
+
+  it("omits the authorization header and discloses the unauthenticated fallback when no token is set", async () => {
+    const result = await runCli("valid", { HARVEY_GITHUB_ADVISORY_TOKEN: "   " });
+    const github = pendingClaims + packages;
+    expect(result.output).toContain(`OFFLINE_GITHUB_REQUESTS=${github} OFFLINE_GITHUB_AUTHENTICATED=0`);
+    expect(result.output).toContain("GitHub API mode: UNAUTHENTICATED fallback");
+    expect(result.output).toContain(`${github} api.github.com requests made, all unauthenticated.`);
+    expect(result.code).toBe(0);
+  });
+
+  it("names the missing token when an unauthenticated run is rate limited", async () => {
+    const result = await runCli("discovery_failure");
+    expect(result.output).toContain("returned HTTP 403 (unauthenticated run: set HARVEY_GITHUB_ADVISORY_TOKEN");
+    expect(result.code).toBe(1);
   });
 
   // #1499 / GitLab #1503: a claim kept because OSV lacks the advisory is verified against the

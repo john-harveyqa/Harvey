@@ -450,3 +450,11 @@ export function brokenFreeTierPromises(promises: readonly FreeTierPromise[], sig
     return reason ? [{ promise, reason }] : [];
   });
 }
+
+/** GitLab #1511: the request options for one api.github.com call. A token, when the run has one, is
+ *  sent as a bearer credential (5000 requests/hour instead of 60 per source IP); with none the call
+ *  stays unauthenticated, which is the disclosed fallback. A blank token counts as none. */
+export function githubRequestInit(token: string | undefined): { headers: Record<string, string> } {
+  const bearer = token?.trim();
+  return { headers: { accept: "application/vnd.github+json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) } };
+}

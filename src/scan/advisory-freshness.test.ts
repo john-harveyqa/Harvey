@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { brokenFreeTierPromises, discoverHighAdvisories, idConventionDrift, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, unmirroredOsvRanges, type AdvisorySighting } from "./advisory-freshness.js";
+import { brokenFreeTierPromises, discoverHighAdvisories, githubRequestInit, idConventionDrift, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, unmirroredOsvRanges, type AdvisorySighting } from "./advisory-freshness.js";
 import { ADVISORY_WAIVERS, type AdvisoryWaiver, type FreeTierPromise } from "./advisory-waivers.js";
 import { CURATED_CLAIMS, type CuratedClaim } from "./dependencies.js";
 
@@ -284,5 +284,15 @@ describe("brokenFreeTierPromises", () => {
 
   it("matches the promise through an alias", () => {
     expect(brokenFreeTierPromises([{ ...promise, advisory: "CVE-2024-47764" }], [sighting({ aliases: ["CVE-2024-47764"] })])).toEqual([]);
+  });
+});
+
+// GitLab #1511: the header is sent only when the variable carries a token.
+describe("githubRequestInit", () => {
+  it("adds a bearer credential for a token, trimmed", () => {
+    expect(githubRequestInit("  tok123\n").headers.authorization).toBe("Bearer tok123");
+  });
+  it.each([undefined, "", "  "])("sends no credential for %j", (token) => {
+    expect(githubRequestInit(token).headers).not.toHaveProperty("authorization");
   });
 });

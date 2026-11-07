@@ -6,10 +6,19 @@
 import "./sync-stdio.js";
 import { CURATED_CLAIMS, type CuratedClaim } from "../scan/dependencies.js";
 import { ADVISORY_WAIVERS, FREE_TIER_PROMISES, VENDOR_ADVISORY_REPOS, watchedPackages } from "../scan/advisory-waivers.js";
-import { brokenFreeTierPromises, discoverHighAdvisories, idConventionDrift, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, unmirroredOsvRanges, type AdvisorySighting } from "../scan/advisory-freshness.js";
+import { brokenFreeTierPromises, discoverHighAdvisories, githubRequestInit, idConventionDrift, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, unmirroredOsvRanges, type AdvisorySighting } from "../scan/advisory-freshness.js";
 
 const OSV = "https://api.osv.dev/v1";
 const GITHUB_API = "https://api.github.com";
+// GitLab #1511: unauthenticated api.github.com allows 60 requests/hour per source IP and one run spends
+// about 22, so a shared runner IP can exhaust it. A token from the environment lifts that; without
+// one the run falls back to unauthenticated, says so, and fails closed on a rate limit as before.
+const GITHUB_TOKEN = process.env.HARVEY_GITHUB_ADVISORY_TOKEN?.trim() || undefined;
+let githubRequests = 0;
+const githubFetch = (url: string): Promise<Response> => {
+  githubRequests++;
+  return fetch(url, githubRequestInit(GITHUB_TOKEN));
+};
 const REPO_ADVISORY = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/security\/advisories\/(GHSA-[\w-]+)$/;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -27,7 +36,7 @@ async function checkClaim(claim: CuratedClaim): Promise<string | undefined> {
     if (!claim.repoAdvisory) return `${claim.advisory} 404s at OSV — withdrawn, rejected, or never existed`;
     const match = REPO_ADVISORY.exec(claim.repoAdvisory);
     if (!match || match[2] !== claim.advisory) return `${claim.advisory} 404s at OSV and its repoAdvisory ${claim.repoAdvisory} is not that advisory's GitHub repository URL`;
-    const repo = await fetch(`${GITHUB_API}/repos/${match[1]}/security-advisories/${match[2]}`);
+    const repo = await githubFetch(`${GITHUB_API}/repos/${match[1]}/security-advisories/${match[2]}`);
     if (!repo.ok) return `${claim.advisory} 404s at OSV and its repository advisory returned HTTP ${repo.status}`;
     const drift = [repoAdvisoryDrift(claim, await repo.json()), kept].filter(Boolean).join("; ");
     if (!drift) viaRepoAdvisory.add(claim);
@@ -71,8 +80,8 @@ async function vendorSightings(pkg: string, repo: string): Promise<AdvisorySight
   const found: AdvisorySighting[] = [];
   let url: string | undefined = `${GITHUB_API}/repos/${repo}/security-advisories?state=published&per_page=100`;
   for (let page = 0; url && page < 20; page++) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`the ${repo} repository advisory list returned HTTP ${res.status}`);
+    const res = await githubFetch(url);
+    if (!res.ok) throw new Error(`the ${repo} repository advisory list returned HTTP ${res.status}${GITHUB_TOKEN || ![403, 429].includes(res.status) ? "" : " (unauthenticated run: set HARVEY_GITHUB_ADVISORY_TOKEN to lift the 60 requests/hour limit)"}`);
     found.push(...sightingsFromVendor(pkg, await res.json()));
     url = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get("link") ?? "")?.[1];
   }
@@ -81,6 +90,7 @@ async function vendorSightings(pkg: string, repo: string): Promise<AdvisorySight
 }
 
 async function main(): Promise<void> {
+  console.log(`GitHub API mode: ${GITHUB_TOKEN ? "authenticated (HARVEY_GITHUB_ADVISORY_TOKEN)" : "UNAUTHENTICATED fallback (HARVEY_GITHUB_ADVISORY_TOKEN not set; 60 requests/hour per source IP)"}`);
   console.log(`Verifying ${CURATED_CLAIMS.length} curated advisory claims against api.osv.dev\n`);
   const results = await Promise.all(
     CURATED_CLAIMS.map(async (claim) => {
@@ -132,6 +142,8 @@ async function main(): Promise<void> {
   const broken = brokenFreeTierPromises(FREE_TIER_PROMISES, sightings);
   for (const { promise, reason } of broken) console.log(`  BROKEN FREE-TIER PROMISE  ${promise.pkg} ${promise.advisory} (${promise.madeBy}): ${reason}`);
   console.log(`  ${FREE_TIER_PROMISES.length - broken.length} of ${FREE_TIER_PROMISES.length} free-tier promises hold at any severity.`);
+
+  console.log(`  ${githubRequests} api.github.com requests made, ${GITHUB_TOKEN ? "all authenticated" : "all unauthenticated"}.`);
 
   const failed = drifted.length > 0 || verdict.unrepresented.length > 0 || verdict.invalidWaivers.length > 0 || broken.length > 0 || discoveryFailures.length > 0;
   if (drifted.length > 0) {
