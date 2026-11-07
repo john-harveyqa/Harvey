@@ -1470,7 +1470,9 @@ function calledSites(fn: ts.Node): CallSite[] {
 // still suppresses.
 const DENIAL_CALL = /^(redirect|permanentRedirect|notFound|forbidden|unauthorized)$/;
 
-function canDeny(fn: ts.Node): boolean {
+// Exported for mw-sole-authz, which judges a helper GateResolver does not resolve (a `cache(fn)`
+// binding) by the same #1439 test.
+export function canDeny(fn: ts.Node): boolean {
   let found = false;
   const visit = (node: ts.Node) => {
     if (found) return;

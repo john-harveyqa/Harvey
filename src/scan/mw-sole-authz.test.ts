@@ -590,6 +590,63 @@ describe("route-local authentication is a check that runs and is used (#1701)", 
       expect(r.census.selfAuthenticated, name).toBe(1);
     }
   });
+
+  // MR !179 verifier, fix round 1: a session function the APP declares through a binding that is not
+  // a plain function (a destructured NextAuth() export, React's cache(), a re-export, a bound
+  // method) is followed to what it is. Each of these shapes reads the session and uses the result.
+  it("follows a declared session binding to the library call or function body it is (C1, C2, C6, C8, C9, C10)", () => {
+    const NEXT_AUTH = `import NextAuth from "next-auth";\nexport const { auth, handlers, signIn, signOut } = NextAuth({ providers: [] });`;
+    const REDIRECT = `import { redirect } from "next/navigation";`;
+    const authPage = (from: string) => page("const session = await auth();\n  if (!session) redirect(\"/login\");", `import { auth } from "${from}";\n${REDIRECT}`);
+    const userPage = (name: string, from: string) => page(`const user = await ${name}();\n  if (!user) redirect("/login");`, `import { ${name} } from "${from}";\n${REDIRECT}`);
+    const shapes: Record<string, Record<string, string>> = {
+      "C1 next-auth v5's destructured `auth` from the app's auth.ts": { "auth.ts": NEXT_AUTH, [PAGE]: authPage("../../auth") },
+      "C2 T3's `cache(uncachedAuth)` exported through `export { auth }`": {
+        "server/auth.ts": `import NextAuth from "next-auth";\nimport { cache } from "react";\nconst { auth: uncachedAuth, handlers } = NextAuth({ providers: [] });\nconst auth = cache(uncachedAuth);\nexport { auth, handlers };`,
+        [PAGE]: page("const session = await auth();\n  if (!session?.user) redirect(\"/login\");", `import { auth } from "../../server/auth";\n${REDIRECT}`),
+      },
+      "C6 next-auth v5's `auth(handler)` wrapper on a route handler": {
+        "auth.ts": NEXT_AUTH,
+        [ROUTE]: `import { admin } from "../../../lib/admin";\nimport { auth } from "../../../auth";\nexport const GET = auth(async (req) => {\n  if (!req.auth) return new Response("no", { status: 401 });\n  ${READ}\n  return Response.json(data);\n});`,
+      },
+      "C8 `export { auth } from` a barrel": { "auth/index.ts": NEXT_AUTH, "lib/auth.ts": `export { auth } from "../auth";`, [PAGE]: authPage("../../lib/auth") },
+      "C9 React `cache(async () => getServerSession())`": { "lib/session.ts": `import { cache } from "react";\nimport { getServerSession } from "next-auth";\nexport const getCurrentUser = cache(async () => getServerSession());`, [PAGE]: userPage("getCurrentUser", "../../lib/session") },
+      "C9 the same through `React.cache`": { "lib/session.ts": `import React from "react";\nimport { getServerSession } from "next-auth";\nexport const getCurrentUser = React.cache(async () => { const s = await getServerSession(); return s?.user; });`, [PAGE]: userPage("getCurrentUser", "../../lib/session") },
+      "C10 a bound supabase `getUser`": {
+        "lib/supabase/user.ts": `import { createServerClient } from "@supabase/ssr";\nconst supabase = createServerClient("u", "k", { cookies: {} });\nexport const getUser = supabase.auth.getUser.bind(supabase.auth);`,
+        [PAGE]: page("const { data: { user } } = await getUser();\n  if (!user) redirect(\"/login\");", `import { getUser } from "../../lib/supabase/user";\n${REDIRECT}`),
+      },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = analyzeMiddlewareSoleAuthz(files(extra, MIDDLEWARE.replace("api|", "")));
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census.selfAuthenticated, name).toBe(1);
+      // Each binding was READ to a library call or a function body, so none is disclosed as a name match.
+      expect.soft(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence, name).not.toContain("matched by its name");
+    }
+  });
+
+  it("judges a cached or re-exported getUser by its body: one that only reads a row clears nothing", () => {
+    const REDIRECT = `import { redirect } from "next/navigation";`;
+    const usersPage = page("const u = await getUser(1);\n  if (!u) redirect(\"/\");", `import { getUser } from "../../lib/users";\n${REDIRECT}`);
+    const shapes: Record<string, Record<string, string>> = {
+      "cache() around a row read": { "lib/users.ts": `import { cache } from "react";\nexport const getUser = cache(async (id) => ({ id }));`, [PAGE]: usersPage },
+      "a barrel re-export of a row read": { "lib/repo.ts": `export async function getUser(id) { return { id }; }`, "lib/users.ts": `export { getUser } from "./repo";`, [PAGE]: usersPage },
+      "a local alias exported by name": { "lib/users.ts": `async function findUser(id) { return { id }; }\nconst getUser = findUser;\nexport { getUser };`, [PAGE]: usersPage },
+    };
+    for (const [name, extra] of Object.entries(shapes)) expect.soft(rows(extra), name).toEqual([`${PAGE}:${usersPage.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
+  });
+
+  it("falls back to the session name for a declared binding it cannot read to a body, and says so in the scope disclosure", () => {
+    const text = page("const s = await getSession();\n  if (!s) redirect(\"/login\");", `import { getSession } from "../../lib/session";\nimport { redirect } from "next/navigation";`);
+    const r = analyzeMiddlewareSoleAuthz(files({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: text }));
+    expect(soleRows(r.findings)).toEqual([]);
+    expect(r.census).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain(`1 of them only by a call matched by its name, because this pass did not read the binding it calls to a function body or a library call: \`getSession\` in ${PAGE}`);
+    // The same binding, its result discarded, is still no check.
+    const discarded = page("await getSession();", `import { getSession } from "../../lib/session";`);
+    expect(rows({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: discarded })).toEqual([`${PAGE}:${discarded.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
+  });
 });
 
 // GitLab #1658: a privileged read is a Supabase service-role chain, or a Prisma, Drizzle, pg or
@@ -975,7 +1032,7 @@ describe("mw-sole-authz over targets/calibration", () => {
     expect(ids(result.findings)).toEqual(["AUTH-mw-sole-authz-apps-console-app-admin-metrics-page-tsx", "M1-MWSOLE-00", "M1-MWSOLE-01", "M1-MWSOLE-SCOPE-00"]);
   });
   it("keeps the staged population legible", () => {
-    expect(result.census).toMatchObject({ middlewares: 18, gatingMiddlewares: 6, unrecognizedMiddlewares: 12, routes: 7, privilegedRoutes: 7, covered: 2, selfAuthenticated: 1, emitted: 1, unresolved: 5, excluded: 1 });
+    expect(result.census).toMatchObject({ middlewares: 18, gatingMiddlewares: 6, unrecognizedMiddlewares: 12, routes: 7, privilegedRoutes: 7, covered: 2, selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 1, unresolved: 5, excluded: 1 });
   });
   it("names every unconfirmed middleware, uncapped: root, portal, kiosk, ledger, the round-7 forge, patched, relay, legacy and rewired controls, the round-8 beacon and remapped ones, and the round-10 unlisted one", () => {
     const row = result.findings.find((f) => f.id === "M1-MWSOLE-01");

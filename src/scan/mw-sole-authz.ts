@@ -84,7 +84,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { callChainNames, loc, parse, type SourceInput } from "../detectors/common.js";
-import { collectPathAliases, collectValueImports, GateResolver, resultIsConsumed, stripLiteralsAndComments, type PathAlias } from "../detectors/app-router.js";
+import { canDeny, collectPathAliases, collectValueImports, GateResolver, resolveImport, resultIsConsumed, stripLiteralsAndComments, type PathAlias } from "../detectors/app-router.js";
 import { collectServiceClientNames, isServiceRooted } from "../detectors/owner-id.js";
 import { mechanicalFinding } from "./common.js";
 import type { ResolvedTree } from "./dependencies.js";
@@ -118,12 +118,15 @@ const GATE_LIBRARIES = new Set(["next/server", "next-auth/jwt", "jose", "jsonweb
 //  - a call that READS the caller's identity or verifies a credential, whose result the route uses
 //    (SESSION_READ; app-router's resultIsConsumed, the test #1439 set for helpers);
 //  - a library call whose contract is to THROW for a caller who fails it (SESSION_ASSERT, or
-//    jsonwebtoken's `jwt.verify`), called from that code and not declared in the scanned tree; a
-//    same-named function the tree declares is judged as a helper instead;
+//    jsonwebtoken's `jwt.verify`), called from that code;
 //  - a shared secret from the environment COMPARED against request input (`===`/`!==`/`==`/`!=` or
 //    `timingSafeEqual`), as a cron bearer check or a webhook HMAC does.
 // A helper the route calls clears it when its body holds a session/verifier name or such a
-// comparison, AND it can deny or the route uses its result (GateResolver.gateWhere).
+// comparison, AND it can deny or the route uses its result (GateResolver.gateWhere). A name the
+// scanned tree declares is read to what it is (BindingReader): a function body is judged as a helper,
+// never by its name (a data-access `getUser(id)` is not a session read); a library export reached
+// through a binding that is not a plain function is judged by the library's name; a binding this
+// pass does not read is judged by the name the route calls, and disclosed as matched by name.
 const SESSION_READ = /^(?:getServerSession|getSession|getUser|getClaims|getCurrentUser|getAuthUser|getAuthenticatedUser|auth|currentUser|getAuth|withAuth|checkAuth|verifySession|verifyToken|verifyJwt|verif\w*Signature)$/;
 const SESSION_ASSERT = /^(?:requireAuth|requireUser|requireSession|requireAdmin|assertAuth\w*|assertPermission|jwtVerify|constructEvent)$/;
 // The same names, as text in a helper's body (helpers keep the #1439 presence-plus-deny test).
@@ -1748,35 +1751,176 @@ function isExportedInitializer(call: ts.CallExpression): boolean {
   return ts.isVariableDeclaration(decl) && decl.initializer === value && ts.isVariableDeclarationList(decl.parent) && ts.isVariableStatement(decl.parent.parent) && isExported(decl.parent.parent);
 }
 
+// MR !179 fix round 1: what a name the scanned tree declares IS, read through the bindings an app
+// puts between a route and its session library. A plain function (`function getUser`, `const f = () =>`)
+// is a BODY. So is React's `cache(fn)`, which memoizes fn per request. next-auth v5's
+// `export const { auth } = NextAuth(…)` is the LIBRARY's `auth`, as is a bound method
+// (`supabase.auth.getUser.bind(supabase.auth)`), an alias of a package import, and a re-export of
+// either (`export { auth } from`, `const auth = cache(uncachedAuth); export { auth }`). Anything else
+// (a factory's return value, `export *`, a class, a chain past BINDING_HOPS) is UNREAD.
+type Binding = { kind: "body"; path: string; node: ts.Node } | { kind: "library"; name: string } | { kind: "unread" };
+const UNREAD: Binding = { kind: "unread" };
+const BINDING_HOPS = 6;
+
+function packageImport(sf: ts.SourceFile, local: string): { module: string; name: string } | undefined {
+  for (const s of sf.statements) {
+    if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !s.importClause || s.importClause.isTypeOnly) continue;
+    const module = s.moduleSpecifier.text;
+    const clause = s.importClause;
+    if (clause.name?.text === local) return { module, name: "default" };
+    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings) && clause.namedBindings.name.text === local) return { module, name: "*" };
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      for (const el of clause.namedBindings.elements) if (!el.isTypeOnly && el.name.text === local) return { module, name: (el.propertyName ?? el.name).text };
+    }
+  }
+  return undefined;
+}
+
+const unwrapValue = (e: ts.Expression): ts.Expression =>
+  ts.isAwaitExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) ? unwrapValue(e.expression) : e;
+
+// `cache(fn)` or `React.cache(fn)`, with `cache`/`React` imported from react.
+function isReactCache(sf: ts.SourceFile, callee: ts.Expression): boolean {
+  if (ts.isIdentifier(callee)) {
+    const from = packageImport(sf, callee.text);
+    return from?.module === "react" && from.name === "cache";
+  }
+  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "cache" || !ts.isIdentifier(callee.expression)) return false;
+  const from = packageImport(sf, callee.expression.text);
+  return from?.module === "react" && (from.name === "default" || from.name === "*");
+}
+
+class BindingReader {
+  private readonly memo = new Map<string, Binding>();
+  constructor(
+    private readonly sources: Map<string, ts.SourceFile>,
+    private readonly sourcePaths: Set<string>,
+    private readonly aliases: PathAlias[],
+  ) {}
+
+  read(path: string, name: string): Binding {
+    const key = `${path}#${name}`;
+    let hit = this.memo.get(key);
+    if (!hit) {
+      hit = this.bindingIn(path, name, BINDING_HOPS);
+      this.memo.set(key, hit);
+    }
+    return hit;
+  }
+
+  private bindingIn(path: string, name: string, hops: number): Binding {
+    const sf = this.sources.get(path);
+    if (!sf || hops <= 0) return UNREAD;
+    for (const s of sf.statements) {
+      if (ts.isFunctionDeclaration(s) && s.name?.text === name && s.body) return { kind: "body", path, node: s };
+      if (!ts.isVariableStatement(s)) continue;
+      for (const d of s.declarationList.declarations) {
+        if (ts.isIdentifier(d.name) && d.name.text === name) return d.initializer ? this.valueIn(path, sf, d.initializer, hops - 1) : UNREAD;
+        if (!ts.isObjectBindingPattern(d.name)) continue;
+        for (const el of d.name.elements) {
+          if (el.dotDotDotToken || !ts.isIdentifier(el.name) || el.name.text !== name) continue;
+          const prop = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : name;
+          const init = d.initializer && unwrapValue(d.initializer);
+          const nextAuth = init && ts.isCallExpression(init) && ts.isIdentifier(init.expression) && /^next-auth(?:\/|$)/.test(packageImport(sf, init.expression.text)?.module ?? "");
+          return nextAuth ? { kind: "library", name: prop } : UNREAD;
+        }
+      }
+    }
+    const imported = collectValueImports(sf, path, this.sourcePaths, this.aliases).get(name);
+    if (imported) return imported.name === "*" ? UNREAD : this.exportIn(imported.path, imported.name, hops - 1);
+    // A package import; a relative one the scan did not load is not a library.
+    const pkg = packageImport(sf, name);
+    return pkg && pkg.name !== "*" && !pkg.module.startsWith(".") ? { kind: "library", name: pkg.name === "default" ? name : pkg.name } : UNREAD;
+  }
+
+  private exportIn(path: string, exported: string, hops: number): Binding {
+    const sf = this.sources.get(path);
+    if (!sf || hops <= 0) return UNREAD;
+    for (const s of sf.statements) {
+      if (exported === "default" && ts.isExportAssignment(s) && !s.isExportEquals) return this.valueIn(path, sf, s.expression, hops - 1);
+      if (exported === "default" && ts.isFunctionDeclaration(s) && s.body && (ts.getModifiers(s) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)) return { kind: "body", path, node: s };
+      if (!ts.isExportDeclaration(s) || s.isTypeOnly || !s.exportClause || !ts.isNamedExports(s.exportClause)) continue;
+      const el = s.exportClause.elements.find((e) => !e.isTypeOnly && e.name.text === exported);
+      if (!el) continue;
+      const local = (el.propertyName ?? el.name).text;
+      if (!s.moduleSpecifier) return this.bindingIn(path, local, hops - 1);
+      if (!ts.isStringLiteral(s.moduleSpecifier)) return UNREAD;
+      const target = resolveImport(path, s.moduleSpecifier.text, this.sourcePaths, this.aliases);
+      if (target) return this.exportIn(target, local, hops - 1);
+      return s.moduleSpecifier.text.startsWith(".") ? UNREAD : { kind: "library", name: local };
+    }
+    return exported === "default" ? UNREAD : this.bindingIn(path, exported, hops - 1);
+  }
+
+  private valueIn(path: string, sf: ts.SourceFile, expr: ts.Expression, hops: number): Binding {
+    if (hops <= 0) return UNREAD;
+    const e = unwrapValue(expr);
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { kind: "body", path, node: e };
+    if (ts.isIdentifier(e)) return this.bindingIn(path, e.text, hops);
+    // A method of a runtime object, as an inline `supabase.auth.getUser()` is read.
+    if (ts.isPropertyAccessExpression(e)) return { kind: "library", name: e.name.text };
+    if (!ts.isCallExpression(e)) return UNREAD;
+    if (ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "bind") return this.valueIn(path, sf, e.expression.expression, hops - 1);
+    const [only] = e.arguments;
+    if (e.arguments.length === 1 && only && isReactCache(sf, e.expression)) return this.valueIn(path, sf, only, hops - 1);
+    return UNREAD;
+  }
+}
+
+interface InlineCheck {
+  hit: boolean;
+  /** A session/verifier call the route clears on only by its name: its binding was not read. */
+  byName?: string;
+}
+
 // A check in the request's own code: a session read whose result is used, a throwing verifier, or a
-// shared-secret comparison. A session or verifier NAME the scanned tree declares itself is judged
-// by its body as a helper (routeAuthenticates), never by its name: a data-access `getUser(id)` that
-// reads a row is not a session read.
-function checksInline(sf: ts.SourceFile, root: ts.Node, declaredInTree: (name: string) => boolean): boolean {
+// shared-secret comparison. A name the scanned tree declares is first read to what it is
+// (BindingReader): a body is judged as a helper (`helperGates`), a library export by the library's
+// name, and an unread binding by the name the route calls (recorded in `byName`, disclosed).
+function checksInline(sf: ts.SourceFile, root: ts.Node, declaredInTree: (name: string) => boolean, bindingOf: (name: string) => Binding, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => boolean): InlineCheck {
   let hit = false;
+  let byName: string | undefined;
   const visit = (n: ts.Node) => {
     if (hit) return;
     if (ts.isCallExpression(n)) {
       const callee = n.expression;
-      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      let name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
       const qualifier = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? callee.expression.text : undefined;
-      const library = !(ts.isIdentifier(callee) && declaredInTree(callee.text));
-      if (name !== undefined && library && SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) hit = true;
-      else if (name !== undefined && library && (SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt"))) hit = true;
+      const binding = ts.isIdentifier(callee) && declaredInTree(callee.text) ? bindingOf(callee.text) : undefined;
+      if (binding?.kind === "body") {
+        name = undefined;
+        if (helperGates(binding, n)) hit = true;
+      } else if (binding?.kind === "library") name = binding.name;
+      const session = name !== undefined && ((SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) || SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt"));
+      if (session && binding?.kind === "unread") byName ??= name;
+      else if (session) hit = true;
     }
     if (!hit) ts.forEachChild(n, visit);
   };
   visit(root);
-  return hit || comparesSecret(sf, root);
+  return hit || comparesSecret(sf, root) ? { hit: true } : { hit: false, byName };
 }
 
-function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, sourcePaths: Set<string>, aliases: readonly PathAlias[]): boolean {
+// undefined when the route makes no check this pass credits; `byName` names the call it was
+// cleared on when that call was matched only by its name.
+function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, bindings: BindingReader, sources: Map<string, ts.SourceFile>, sourcePaths: Set<string>, aliases: readonly PathAlias[]): { byName?: string } | undefined {
   const declared = topLevelDeclarations(sf);
   const imported = collectValueImports(sf, path, sourcePaths, [...aliases]);
   const declaredInTree = (name: string) => declared.has(name) || imported.has(name);
   // The helper's BODY must hold the check: its own name (`export async function getUser`) is not one.
   const helperAuth = (hsf: ts.SourceFile, node: ts.Node) => HELPER_AUTH.test(stripLiteralsAndComments(hsf, ts.isFunctionDeclaration(node) ? (node.body ?? node) : node)) || comparesSecret(hsf, node);
-  return routeRoots(sf).some((root) => checksInline(sf, root, declaredInTree) || gates.gateWhere(helperAuth, path, root) !== undefined);
+  let byName: string | undefined;
+  for (const root of routeRoots(sf)) {
+    // A body GateResolver may not reach (`cache(fn)`, a re-export chain), judged by gateWhere's own test.
+    const helperGates = (body: Binding & { kind: "body" }, call: ts.CallExpression) => {
+      const hsf = sources.get(body.path);
+      return hsf !== undefined && ((helperAuth(hsf, body.node) && (canDeny(body.node) || resultIsConsumed(call, root))) || gates.gateWhere(helperAuth, body.path, body.node) !== undefined);
+    };
+    const inline = checksInline(sf, root, declaredInTree, (name) => bindings.read(path, name), helperGates);
+    if (inline.hit || gates.gateWhere(helperAuth, path, root) !== undefined) return {};
+    byName ??= inline.byName;
+  }
+  return byName === undefined ? undefined : { byName };
 }
 
 /** Staged population counts, so a zero is legible as WHICH stage emptied. */
@@ -1797,6 +1941,8 @@ interface MwSoleAuthzCensus {
   /** Privileged-read routes not judged: matcher not evaluable, or the deny sends the caller to the route itself. */
   unresolved: number;
   selfAuthenticated: number;
+  /** Of those, routes cleared only by a session/verifier call matched by its name (a binding not read). */
+  selfAuthenticatedByName: number;
   emitted: number;
 }
 
@@ -1823,7 +1969,7 @@ function placementProblem(path: string, dir: string, projectRoot: string, served
 }
 
 export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliases: readonly PathAlias[] = collectPathAliases([...files]), targetPaths?: readonly string[], locked?: LockedVersions): { findings: Finding[]; census: MwSoleAuthzCensus } {
-  const census: MwSoleAuthzCensus = { middlewares: 0, gatingMiddlewares: 0, unrecognizedMiddlewares: 0, routes: 0, privilegedRoutes: 0, covered: 0, excluded: 0, unresolved: 0, selfAuthenticated: 0, emitted: 0 };
+  const census: MwSoleAuthzCensus = { middlewares: 0, gatingMiddlewares: 0, unrecognizedMiddlewares: 0, routes: 0, privilegedRoutes: 0, covered: 0, excluded: 0, unresolved: 0, selfAuthenticated: 0, selfAuthenticatedByName: 0, emitted: 0 };
   const findings: Finding[] = [];
   const product = files.filter((f) => SOURCE_EXT.test(f.path) && !NON_PRODUCT_SEGMENT.test(f.path));
   const sources = new Map(product.map((f) => [f.path, parse(f.path, f.text)]));
@@ -1835,6 +1981,8 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
   const hasRoutes = (dir: string) => allPaths.some((p) => p.startsWith(`${dir}app/`) || p.startsWith(`${dir}pages/`));
   const gates = new GateResolver(sources, [...aliases]);
   const sourcePaths = new Set(sources.keys());
+  const bindings = new BindingReader(sources, sourcePaths, [...aliases]);
+  const matchedByName: string[] = [];
   const readContext: ReadContext = { sources, sourcePaths, aliases };
 
   const middlewares: (Middleware & { gate: Gate })[] = [];
@@ -1889,8 +2037,13 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
         continue;
       }
       census.covered++;
-      if (routeAuthenticates(path, sf, gates, sourcePaths, aliases)) {
+      const cleared = routeAuthenticates(path, sf, gates, bindings, sources, sourcePaths, aliases);
+      if (cleared) {
         census.selfAuthenticated++;
+        if (cleared.byName !== undefined) {
+          census.selfAuthenticatedByName++;
+          matchedByName.push(`\`${cleared.byName}\` in ${path}`);
+        }
         continue;
       }
       census.emitted++;
@@ -1916,7 +2069,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
       );
     }
   }
-  findings.push(...coverageDisclosure(census), ...unrecognizedDisclosure(unrecognized), ...scopeDisclosure(census));
+  findings.push(...coverageDisclosure(census), ...unrecognizedDisclosure(unrecognized), ...scopeDisclosure(census, matchedByName));
   return { findings, census };
 }
 
@@ -1995,13 +2148,17 @@ function routes(n: number): string {
 // GitLab #1001 item 5: the scope limit reaches the client whenever there IS a confirmed gate, emitted
 // or not. Only routes actually judged are called judged (a cravab report once called 20 routes judged
 // while all 20 were disclosed as not judged: 2026-11-02 verifier).
-function scopeDisclosure(census: MwSoleAuthzCensus): Finding[] {
+function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly string[]): Finding[] {
   if (census.gatingMiddlewares === 0) return [];
   const g = census.gatingMiddlewares;
   const notJudged = census.routes - census.covered;
   const otherData = census.routes - census.privilegedRoutes;
+  // Every route cleared on a name alone is named: the client sees which checks were not read.
+  const byName = matchedByName.length
+    ? `; ${matchedByName.length} of them only by a call matched by its name, because this pass did not read the binding it calls to a function body or a library call: ${matchedByName.join(", ")}`
+    : "";
   const cleared = census.selfAuthenticated
-    ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input, itself or in a helper that can deny or whose result it uses (this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701)`
+    ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input, itself or in a helper that can deny or whose result it uses (this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701)${byName}`
     : "";
   return [
     {
