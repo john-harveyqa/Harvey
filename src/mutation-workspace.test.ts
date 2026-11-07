@@ -138,4 +138,28 @@ describe("mutation workspace execution plan", () => {
     writeFileSync(path, `${content}\n// changed`);
     expect(planMutationWorkspaces(root).sourceSha256).not.toBe(before.sourceSha256);
   });
+  // GitLab #1681: a workspace manifest that is not a JSON object left planMutationWorkspaces throwing a bare
+  // SyntaxError, which aborted mutation-scan (exit 1) and lost every other workspace's row and M8-00.
+  it.each([["a syntax error", '{ "name": "main", '], ["null", "null"], ["an array", "[]"], ["a string", '"main"']])("plans past a workspace manifest holding %s and delivers the reason in that workspace's finding (#1681)", (_shape, manifest) => {
+    // The root and the healthy sibling hold no production source, so execute() stops on them before spawning anything.
+    const root = fixture({
+      "package.json": { private: true, workspaces: ["apps/*"] },
+      "apps/main/package.json": manifest, "apps/main/src/main.ts": "export const main = 1", "apps/rag/package.json": { name: "rag" },
+    });
+    const plan = planMutationWorkspaces(root);
+    expect(plan.workspaces.map(row => row.id)).toEqual(["workspace:root", "workspace:apps/main", "workspace:apps/rag"]);
+    expect(plan.workspaces.find(row => row.directory === "apps/main")!.gaps.join(" ")).toContain("apps/main/package.json: manifest is not a JSON object");
+    expect(plan.workspaces.find(row => row.directory === "apps/rag")!.gaps.join(" ")).not.toContain("not a JSON object");
+    const output = runMutationWorkspaces(plan, { storage: "/unused", cliPath: "/unused" });
+    const findings = output.findings as ReturnType<typeof mutationWorkspaceFinding>[];
+    expect(findings.find(row => row.location === "apps/main/package.json")?.evidence).toContain("manifest is not a JSON object");
+    expect((output.moduleRecord as { note: string }).note).toContain("apps/main/package.json");
+    expect(findings.filter(row => row.location === "apps/rag/package.json")).toEqual([]);
+  });
+  it("plans a target whose root manifest is a syntax error without throwing", () => {
+    const root = fixture({ "package.json": '{ "name": "r", ', "src/a.ts": "export const a = 1", "src/a.test.ts": "test('a',()=>expect(1).toBe(1))" });
+    const plan = planMutationWorkspaces(root);
+    expect(plan.workspaces).toHaveLength(1);
+    expect(plan.workspaces[0]!.gaps.join(" ")).toContain("package.json: manifest is not a JSON object");
+  });
 });

@@ -16,6 +16,8 @@ import {
   dryRunFailureFinding,
   dryRunFailureModuleRecord,
   isIncompatibleTypeScript7,
+  invalidManifestFinding,
+  invalidManifestModuleRecord,
   isPlaceholderSpec,
   mutationNotRunModuleRecord,
   mutationCommandFailureReason,
@@ -711,6 +713,38 @@ describe("detectNoTestSuite", () => {
   it("is not missing when a Stryker config already exists, even with no test script/dep detected", () => {
     const result = detectNoTestSuite(undefined, true);
     expect(result.missing).toBe(false);
+  });
+});
+
+// GitLab #1681: an unreadable package.json hides the test script and runner dependencies. M8-00 stays
+// source-derivable only when the tree holds no test files; with test files the runner is unknown and the
+// verdict is a disclosed gap naming the manifest, never a false "no automated test suite".
+describe("detectNoTestSuite — unreadable package.json (#1681)", () => {
+  const unreadable = "is not a JSON object (invalid JSON or the wrong shape)";
+
+  it("says the manifest was unreadable, not that no package.json was found", () => {
+    const result = detectNoTestSuite(undefined, false, undefined, unreadable);
+    expect(result.missing).toBe(true);
+    expect(result.reason).toContain(`package.json ${unreadable}`);
+    expect(result.reason).not.toContain("no package.json found");
+  });
+
+  it("keeps the zero-test-files verdict because it does not depend on the manifest", () => {
+    const result = detectNoTestSuite(undefined, false, [], unreadable);
+    expect(result).toMatchObject({ missing: true, reason: expect.stringContaining("ZERO test source files") });
+  });
+
+  it("builds a partial, not-suite-absent record and a coverage-disclosure finding that name the manifest", () => {
+    const finding = invalidManifestFinding(unreadable, 3);
+    expect(finding).toMatchObject({ id: "M8-MANIFEST-00", taxonomy: "M8 — Manifest unreadable, test suite not assessed", location: "package.json" });
+    expect(finding.id).not.toBe("M8-00");
+    expect(finding.evidence).toContain(`package.json ${unreadable}`);
+    expect(finding.evidence).toContain("3 test source file(s)");
+    expect(finding.evidence).toContain("NOT an absent suite");
+    const record = invalidManifestModuleRecord(unreadable, 3);
+    expect(record.status).toBe("partial");
+    expect(record).not.toHaveProperty("noSuite");
+    expect(record.note).toContain("package.json");
   });
 });
 

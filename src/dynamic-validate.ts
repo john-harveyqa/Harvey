@@ -20,6 +20,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe, type SafeDirEntry } from "./fs-walk.js";
+import { parseJsonObject } from "./workspaces.js";
 import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
 import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
@@ -36,6 +37,7 @@ export interface RepoLayout {
   schemaFiles: string[]; // #574 — standalone schema .sql files (root schema.sql / conventional) used when there is NO migrations dir (Vite/no-code exports ship one committed schema)
   scripts: Record<string, string>; // package.json scripts (dev/build/start let us run the app)
   externalSeamDeps: string[]; // deps naming a separate backend we can't stand up locally
+  manifestNote?: string; // GitLab #1681: package.json exists but could not be read, so scripts/deps above are empty by default, not by observation
 }
 
 // Deps that imply a SEPARATE backend service the app calls — cross-service seam probes need it, and
@@ -139,16 +141,16 @@ export function assessStandUpAbility(layout: RepoLayout): StandUpVerdict {
       canStandUp: false,
       coverage: "none",
       reason: `no schema to apply to a local stack (no supabase/migrations top-level or nested apps/*, and no standalone schema .sql) — nothing to provision, so there is no RLS surface to probe. Probed: supabase/migrations, ${SCHEMA_FILE_CANDIDATES.join(", ")}, and a shallow *.sql scan`,
-      limitations: [],
+      limitations: layout.manifestNote ? [layout.manifestNote] : [],
     };
   }
-  const limitations: string[] = [];
+  const limitations: string[] = layout.manifestNote ? [layout.manifestNote] : [];
   if (layout.migrationDirs.length === 0 && layout.schemaFiles.length > 0) {
     limitations.push(`no supabase/migrations dir — applying the standalone schema file(s) directly to the local stack: ${layout.schemaFiles.join(", ")} (#574)`);
   }
   const canRunApp = Boolean(layout.scripts.dev || layout.scripts.build || layout.scripts.start);
   if (!canRunApp) {
-    limitations.push("no dev/build/start script — the app can't be run, so custom API-route and seam probes are skipped; the PostgREST RLS matrix still runs against the local DB");
+    limitations.push(`${layout.manifestNote ? "no dev/build/start script could be read from the unreadable package.json" : "no dev/build/start script"} — the app can't be run, so custom API-route and seam probes are skipped; the PostgREST RLS matrix still runs against the local DB`);
   }
   if (layout.externalSeamDeps.length) {
     limitations.push(`depends on external backend(s) we can't stand up locally (${layout.externalSeamDeps.join(", ")}) — cross-service seam probes are skipped`);
@@ -168,17 +170,25 @@ export function assessStandUpAbility(layout: RepoLayout): StandUpVerdict {
 export function readRepoLayout(targetDir: string): RepoLayout {
   let scripts: Record<string, string> = {};
   let deps: string[] = [];
+  let manifestNote: string | undefined;
   const pkgPath = join(targetDir, "package.json");
   if (existsSync(pkgPath)) {
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { scripts?: Record<string, string>; dependencies?: Record<string, string> };
-    scripts = pkg.scripts ?? {};
-    deps = Object.keys(pkg.dependencies ?? {});
+    const pkg = parseJsonObject(readFileSync(pkgPath, "utf8"));
+    if (!pkg) manifestNote = "package.json is not a JSON object (invalid JSON or the wrong shape), so its dev/build/start scripts and dependencies were not read";
+    else {
+      const section = (value: unknown): Record<string, unknown> | undefined => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined);
+      const declaredScripts = section(pkg.scripts);
+      const declaredDeps = section(pkg.dependencies);
+      if ((pkg.scripts !== undefined && !declaredScripts) || (pkg.dependencies !== undefined && !declaredDeps)) manifestNote = "package.json has a scripts or dependencies section that is not an object, so that section was not read";
+      scripts = Object.fromEntries(Object.entries(declaredScripts ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+      deps = Object.keys(declaredDeps ?? {});
+    }
   }
   // Migrations take precedence; only a target with NO migrations dir falls back to a standalone
   // schema file (#574), so the two are never both applied.
   const migrationDirs = discoverMigrationDirs(targetDir);
   const schemaFiles = migrationDirs.length === 0 ? discoverSchemaFiles(targetDir).files : [];
-  return { migrationDirs, schemaFiles, scripts, externalSeamDeps: deps.filter((d) => EXTERNAL_SEAM_DEP.test(d)) };
+  return { migrationDirs, schemaFiles, scripts, externalSeamDeps: deps.filter((d) => EXTERNAL_SEAM_DEP.test(d)), ...(manifestNote ? { manifestNote } : {}) };
 }
 
 // Concatenate every discovered migration dir's SQL, in dir + filename order, so the seed derivation
@@ -654,7 +664,7 @@ export function splitLayoutByProject(targetDir: string, layout: RepoLayout): Pro
     return {
       label: relative(targetDir, appDir) || basename(appDir),
       appDir,
-      layout: { migrationDirs: [dir], schemaFiles: [], scripts: layout.scripts, externalSeamDeps: layout.externalSeamDeps },
+      layout: { migrationDirs: [dir], schemaFiles: [], scripts: layout.scripts, externalSeamDeps: layout.externalSeamDeps, ...(layout.manifestNote ? { manifestNote: layout.manifestNote } : {}) },
     };
   });
 }

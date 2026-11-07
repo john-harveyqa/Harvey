@@ -15,6 +15,14 @@ import { CLI, MECHANICAL_BINARIES_PRESENT, createQuickScanTestHarness } from "./
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
 afterEach(cleanup);
+// GitLab #1681: the invalid-manifest scan passed at 100.2 s against the harness's 110 s default under host load,
+// ~9% margin, so it names its own wall budget instead of inheriting one. ASSUMED multiple, not a measured limit:
+// ~3x that observation, with the vitest per-test timeout (the `it` below) sitting just above so the child's bound
+// fires first. Replace with the CPU-progress bound of MR !176 (GitLab #1395, `cpuBound` in
+// quick-scan-test-support.ts) once it merges; until then that is the dependency on this explicit number.
+const INVALID_MANIFEST_SCAN_MS = 300_000;
+const budgeted = createQuickScanTestHarness({ timeoutMs: INVALID_MANIFEST_SCAN_MS });
+afterEach(budgeted.cleanup);
 
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved product inventory (#2132)", () => {
   it("inherits root stores and output directories for a direct workspace target", async () => {
@@ -617,11 +625,11 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     writeFileSync(join(repo, "src", "main.ts"), "export const main = 1;\n");
     const jsonOut = join(repo, "quick.json");
     const sarifOut = join(repo, "quick.sarif");
-    await run([CLI, "--dir", repo, "--json", "--out", jsonOut, "--sarif-out", sarifOut]);
+    await budgeted.run([CLI, "--dir", repo, "--json", "--out", jsonOut, "--sarif-out", sarifOut]);
     const disclosure = "manifest is not valid JSON, dependencies not read";
     const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { informational?: Finding[] };
     expect(report.informational?.find((finding) => finding.id === "DEP-OSV-00")?.title).toContain(disclosure);
     expect(readFileSync(sarifOut, "utf8")).toContain(disclosure);
     expect(readFileSync(sarifOut, "utf8")).toContain("DEP-OSV-00");
-  }, 240000);
+  }, INVALID_MANIFEST_SCAN_MS + 30_000);
 });

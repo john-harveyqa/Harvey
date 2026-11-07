@@ -141,6 +141,8 @@ import {
   declaredTsconfigInputs,
   dryRunFailureFinding,
   dryRunFailureModuleRecord,
+  invalidManifestFinding,
+  invalidManifestModuleRecord,
   isIncompatibleTypeScript7,
   mutationNotRunModuleRecord,
   mutationRunnerValidityReason,
@@ -178,6 +180,7 @@ import {
   type PackageJsonForTestDetection,
   type StrykerReport,
 } from "../mutation-scan.js";
+import { parseJsonObject } from "../workspaces.js";
 
 const args = process.argv.slice(2);
 
@@ -372,9 +375,21 @@ function readPackageJsonAt(dir: string): PackageJsonForTestDetection | undefined
   const pkgPath = join(dir, "package.json");
   if (!existsSync(pkgPath)) return undefined;
   try {
-    return JSON.parse(readFileSync(pkgPath, "utf8")) as PackageJsonForTestDetection;
+    return parseJsonObject(readFileSync(pkgPath, "utf8")) as PackageJsonForTestDetection | undefined;
   } catch {
     return undefined;
+  }
+}
+
+// GitLab #1681: why a package.json that exists could not be read as a manifest, for the M8 output.
+// Absent is not unreadable: detectNoTestSuite already words "no package.json found".
+function unreadableManifestReason(dir: string): string | undefined {
+  const pkgPath = join(dir, "package.json");
+  if (!existsSync(pkgPath)) return undefined;
+  try {
+    return parseJsonObject(readFileSync(pkgPath, "utf8")) ? undefined : "is not a JSON object (invalid JSON or the wrong shape)";
+  } catch {
+    return "could not be read";
   }
 }
 
@@ -894,7 +909,23 @@ if (!reportPath) {
       ...(detectOnlyTestFiles.length === 0 ? { zeroTestDisposition } : {}),
     },
   });
-  const { missing, reason } = detectNoTestSuite(targetPackageManifest, hasStrykerConfig, detectOnlyTestFiles);
+  const manifestUnreadable = unreadableManifestReason(targetDir);
+  if (manifestUnreadable && !hasStrykerConfig && detectOnlyTestFiles.length > 0) {
+    // M8-00 is derivable from the tree only when it holds no test files; with test files and no
+    // readable manifest the runner is unknown, so say that instead of claiming the suite is absent.
+    console.error(`✗ ${targetDir}: package.json ${manifestUnreadable} — M8 could not determine how the ${detectOnlyTestFiles.length} test file(s) run (#1681); measurement gap, not 'no test suite'.`);
+    const output = { finding: invalidManifestFinding(manifestUnreadable, detectOnlyTestFiles.length), moduleRecord: invalidManifestModuleRecord(manifestUnreadable, detectOnlyTestFiles.length) };
+    const json = JSON.stringify(output, null, 2);
+    if (outPath) {
+      writeResultFile(outPath, json + "\n");
+      console.error(`wrote M8 finding to ${outPath}`);
+    } else {
+      console.log(json);
+    }
+    if (detectOnly) emitDetectOnlyScope();
+    process.exit(0);
+  }
+  const { missing, reason } = detectNoTestSuite(targetPackageManifest, hasStrykerConfig, detectOnlyTestFiles, manifestUnreadable);
   if (missing) {
     // #623: before declaring suite-absent, check whether the target is an app whose tests live at
     // a monorepo root — a false "no test suite" on a well-tested app reads as zero coverage.
@@ -1253,7 +1284,8 @@ function runStryker(cfgPath: string | undefined, cwd: string = targetDir): Stryk
   }
   const startedAt = new Date().toISOString();
   const configuration = { path: cfgPath ?? null, contents: cfgPath && existsSync(cfgPath) ? readFileSync(cfgPath, "utf8") : null };
-  const selectionConfig = cfgPath?.endsWith(".json") && configuration.contents ? JSON.parse(configuration.contents) as Record<string, unknown> : { contents: configuration.contents };
+  // A Stryker config that is not a JSON object keeps its raw text in the comparison identity instead of aborting the run.
+  const selectionConfig = (cfgPath?.endsWith(".json") && configuration.contents ? parseJsonObject(configuration.contents) : undefined) ?? { contents: configuration.contents };
   // Output destinations are allocated outside the client tree by withOffTreeScratch; every execution option,
   // including test selection, concurrency and timeout policy, stays in the comparison identity.
   for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];

@@ -5,45 +5,82 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-// GitLab #1681: a JSON.parse of a target repository's file that sits outside any try block turns a
-// malformed manifest into a thrown SyntaxError that aborts the whole scan, where the doctrine is
-// that an unreadable input is disclosed. A site is keyed by file and call text, never by line,
-// so unrelated edits above it do not churn the list. This ratchet discovers every un-guarded JSON.parse in the
-// scan-reachable source and fails on any that is not audited below. An entry names why the parsed
-// text is NOT target-repository input (or where its failure is disclosed).
+// GitLab #1681: a JSON.parse of a target repository's file that sits outside a try block with a catch
+// turns a malformed manifest into a thrown SyntaxError that aborts the whole scan, where the doctrine is
+// that an unreadable input is disclosed. This ratchet discovers every such parse in the scan-reachable
+// source and fails on any that is not audited below. A site is keyed by file, enclosing function and
+// occurrence index, never by line or call text (see unguardedJsonParses), and an entry names why the parsed
+// text is NOT target-repository input, or where its failure is disclosed.
 const SRC = dirname(fileURLToPath(import.meta.url));
 
+// Files outside the directory roots that read a target's package.json or Stryker config. src/pentest/live-standup.ts
+// is deliberately absent: its manifest parse waits for MR !175's edits to that file (GitLab #1784).
+const EXTRA_SCOPE = ["src/mutation-workspace.ts", "src/dynamic-validate.ts", "src/cli/mutation-scan.ts", "src/cli/dynamic-validate.ts"];
+
 const AUDITED: Record<string, string> = {
-  "src/sbom.ts|JSON.parse(text)": "parsePackageLock; every caller (collectDependencies, inventoryOsvInputs, observeOsvInputs) calls it inside try and discloses the parse failure",
-  "src/sbom.ts|JSON.parse(readFileSync( new URL(\"./__fixtures__/schemas/cyc": "Harvey's own vendored CycloneDX SPDX id list, read at module load",
-  "src/scan/built-bundle-secrets.ts|JSON.parse(canonicalBuiltBundleManifest(expected.manifest))": "Harvey's own canonical manifest string, round-tripped",
-  "src/scan/built-bundle-secrets.ts|JSON.parse(JSON.stringify(input.binding))": "deep clone of Harvey's own binding",
-  "src/scan/dep-review-queue.ts|JSON.parse(text)": "devOnlyIdentities; its only caller wraps it in try and degrades to no proof",
-  "src/scan/fixture-drift-contracts.ts|JSON.parse(raw)": "Harvey's committed vitals capture, not target input",
-  "src/scan/lockfile-artifact-source.ts|JSON.parse(text)": "packageLockSources; reached only through lockfileArtifactSources, which catches and returns undefined",
-  "src/scan/manifest-osv.ts|JSON.parse(readFileSync(absolute, \"utf8\"))": "Harvey's committed advisory snapshot, not target input",
-  "src/scan/mechanical-phase-cache.ts|JSON.parse(text)": "Harvey's own phase cache artifact, validated by its caller",
-  "src/scan/mechanical-semgrep-registry.ts|JSON.parse(scanRoots.reduce((text, root) => text.replaceAll(": "clone of Harvey's own finding rows",
-  "src/scan/module-corpora.ts|JSON.parse(readFileSync(join(REPO_ROOT, VITALS_CAPTURE), \"ut": "Harvey's committed vitals capture, not target input",
-  "src/scan/module-corpora.ts|JSON.parse(readFileSync(join(REPO_ROOT, rel), \"utf8\"))": "Harvey's own corpus registry",
-  "src/scan/registry-integrity.ts|JSON.parse(readFileSync(absolute, \"utf8\"))": "Harvey's own committed registry-integrity file",
-  "src/scan/rule-corpus-pairing.ts|JSON.parse(readFileSync(join(repoRoot, \"dry-run\", \"findings.": "Harvey's committed dry-run findings, not target input",
-  "src/scan/semgrep-family-cache.ts|JSON.parse(text)": "Harvey's own semgrep family cache artifact, validated by parseArtifact",
-  "src/scan/semgrep-family-cache.ts|JSON.parse(readFileSync(path, \"utf8\"))": "re-read of the artifact Harvey just wrote",
-  "src/scan/supabase.ts|JSON.parse(body)": "KNOWN GAP, GitLab #1780: the live connected-tier PostgREST probe response body (not a repository file) throws on HTML; delete this entry when #1780 lands",
-  "src/scan/supabase-drift.ts|JSON.parse(k)": "a key Harvey itself serialized with JSON.stringify",
-  "src/scan/supabase-drift.ts|JSON.parse(readFileSync(p, \"utf8\"))": "Harvey's own pass-evidence artifact directory, not target input",
+  "src/cli/mutation-scan.ts|<module>#1": "--mutation-selection, an operator-supplied file naming production paths, not a target file",
+  "src/cli/mutation-scan.ts|<module>#2": "the Stryker JSON report Harvey's own run just wrote (or the operator's --report); a parse failure exits non-zero and the M8 probe records the mutation tier as blocked",
+  "src/cli/mutation-scan.ts|attemptRootScopedRun#1": "the Stryker JSON report of the root-scoped run Harvey just launched; a parse failure exits non-zero and the M8 probe records the mutation tier as blocked",
+  "src/sbom.ts|<module>#1": "Harvey's own vendored CycloneDX SPDX id list, read at module load",
+  "src/sbom.ts|parsePackageLock#1": "every caller (collectDependencies, inventoryOsvInputs, observeOsvInputs) calls it inside try and discloses the parse failure",
+  "src/scan/built-bundle-secrets.ts|snapshotInput#1": "deep clone of Harvey's own binding",
+  "src/scan/built-bundle-secrets.ts|validateExpectation#1": "Harvey's own canonical manifest string, round-tripped",
+  "src/scan/calibration/dependency-pairings.ts|scanRoot#1": "Harvey's committed targets/calibration fixture manifest, not a client repository (try/finally only disposes the scan context)",
+  "src/scan/dep-review-queue.ts|devOnlyIdentities#1": "its only caller wraps it in try and degrades to no proof",
+  "src/scan/duplication.ts|runJscpd#1": "the report jscpd just wrote into Harvey's own temp directory; both callers (quick-scan measureDuplication, quality-scan) catch and fold the failure into a stated duplication gap",
+  "src/scan/fixture-drift-contracts.ts|<module>#1": "Harvey's committed vitals capture, not target input",
+  "src/scan/knip-calibration.ts|scoreKnipCalibration#1": "the quality-scan output Harvey just wrote for its own calibration fixture, not a client repository",
+  "src/scan/lockfile-artifact-source.ts|packageLockSources#1": "reached only through lockfileArtifactSources, which catches and returns undefined",
+  "src/scan/manifest-osv.ts|committedManifestAdvisorySource#1": "Harvey's committed advisory snapshot, not target input",
+  "src/scan/mechanical-phase-cache.ts|parseArtifact#1": "Harvey's own phase cache artifact, validated by its caller",
+  "src/scan/mechanical-semgrep-registry.ts|canonicalFindingRows#1": "clone of Harvey's own finding rows",
+  "src/scan/module-corpora.ts|read#1": "Harvey's own corpus registry",
+  "src/scan/module-corpora.ts|scoreM3FactCorpus#1": "Harvey's committed vitals capture, not target input",
+  "src/scan/registry-integrity.ts|committedRegistryIntegritySource#1": "Harvey's own committed registry-integrity file",
+  "src/scan/rule-corpus-pairing.ts|committedScanFindings#1": "Harvey's committed dry-run findings, not target input",
+  "src/scan/semgrep-family-cache.ts|executeSemgrepFamily#1": "re-read of the artifact Harvey just wrote",
+  "src/scan/semgrep-family-cache.ts|inspectSemgrepFamilySeed#1": "Harvey's own semgrep family cache artifact, validated by parseArtifact",
+  "src/scan/supabase-drift.ts|checkMigrationDrift#1": "a key Harvey itself serialized with JSON.stringify",
+  "src/scan/supabase-drift.ts|checkMigrationDrift#2": "a key Harvey itself serialized with JSON.stringify",
+  "src/scan/supabase-drift.ts|readDriftPassEvidence#1": "Harvey's own pass-evidence artifact directory, not target input",
+  "src/scan/supabase.ts|probeExposedSchemas#1": "KNOWN GAP, GitLab #1780: the live connected-tier PostgREST probe response body (not a repository file) throws on HTML; delete this entry when #1780 lands",
 };
 
+const ENCLOSING_FALLBACK = "<module>";
+
+/** Nearest named function, method or function-valued variable around a node; anonymous callbacks defer outward. */
+function enclosingName(node: ts.Node, sf: ts.SourceFile): string {
+  for (let cur: ts.Node | undefined = node.parent; cur; cur = cur.parent) {
+    if ((ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur)) && cur.name) {
+      const owner = ts.isMethodDeclaration(cur) && ts.isClassLike(cur.parent) && cur.parent.name ? `${cur.parent.name.getText(sf)}.` : "";
+      return `${owner}${cur.name.getText(sf)}`;
+    }
+    if (ts.isVariableDeclaration(cur) && cur.initializer && (ts.isArrowFunction(cur.initializer) || ts.isFunctionExpression(cur.initializer))) return cur.name.getText(sf);
+  }
+  return ENCLOSING_FALLBACK;
+}
+
+/**
+ * Sites are keyed `file|enclosing function#n` (n counts the un-guarded JSON.parse calls in that function, in
+ * source order). A text key such as `JSON.parse(text)` is reusable by any later site in the same file; this
+ * one changes when a parse is added to an audited function, so the new site must be audited itself.
+ * A try is a guard only when it has a catch: try/finally lets the exception escape.
+ */
 export function unguardedJsonParses(path: string, text: string): string[] {
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const counts = new Map<string, number>();
   const found: string[] = [];
   const visit = (node: ts.Node, guarded: boolean): void => {
-    if (ts.isCallExpression(node) && node.expression.getText(sf) === "JSON.parse" && !guarded) {
-      found.push(`${path}|${node.getText(sf).replace(/\s+/g, " ").slice(0, 60)}`);
+    if (ts.isCallExpression(node) && node.expression.getText(sf) === "JSON.parse") {
+      if (!guarded) {
+        const fn = enclosingName(node, sf);
+        const index = (counts.get(fn) ?? 0) + 1;
+        counts.set(fn, index);
+        found.push(`${path}|${fn}#${index}`);
+      }
     }
     if (ts.isTryStatement(node)) {
-      visit(node.tryBlock, true);
+      visit(node.tryBlock, guarded || node.catchClause !== undefined);
       if (node.catchClause) visit(node.catchClause, guarded);
       if (node.finallyBlock) visit(node.finallyBlock, guarded);
       return;
@@ -55,16 +92,38 @@ export function unguardedJsonParses(path: string, text: string): string[] {
 }
 
 function scanReachableSources(): string[] {
-  const tracked = execFileSync("git", ["ls-files", "--", "src/scan", "src/detectors", "src/sbom.ts", "src/workspaces.ts"], { cwd: join(SRC, ".."), encoding: "utf8" })
+  const tracked = execFileSync("git", ["ls-files", "--", "src/scan", "src/detectors", "src/sbom.ts", "src/workspaces.ts", ...EXTRA_SCOPE], { cwd: join(SRC, ".."), encoding: "utf8" })
     .split("\n").filter(Boolean);
   return tracked.filter((file) => file.endsWith(".ts") && !/\.test\.ts$|\.entries\.ts$|__fixtures__|__tests__/.test(file));
 }
 
 describe("un-guarded JSON.parse over scan-reachable source (#1681)", () => {
-  it("finds a parse outside a try block and ignores one inside it", () => {
-    expect(unguardedJsonParses("a.ts", "const a = JSON.parse(x);")).toEqual(["a.ts|JSON.parse(x)"]);
+  it("finds a parse outside a try block and ignores one inside a try with a catch", () => {
+    expect(unguardedJsonParses("a.ts", "const a = JSON.parse(x);")).toEqual(["a.ts|<module>#1"]);
     expect(unguardedJsonParses("a.ts", "try { JSON.parse(x); } catch {}")).toEqual([]);
-    expect(unguardedJsonParses("a.ts", "try { } catch { JSON.parse(x); }")).toEqual(["a.ts|JSON.parse(x)"]);
+    expect(unguardedJsonParses("a.ts", "try { } catch { JSON.parse(x); }")).toEqual(["a.ts|<module>#1"]);
+    expect(unguardedJsonParses("a.ts", "try { JSON.parse(x); } catch {} finally { JSON.parse(y); }")).toEqual(["a.ts|<module>#1"]);
+  });
+
+  it("does not count a try/finally with no catch as a guard", () => {
+    // The exception escapes a try/finally, so this is the shape that let an unguarded scan/mechanical.ts parse through.
+    expect(unguardedJsonParses("a.ts", "function f() { try { return JSON.parse(x); } finally { cleanup(); } }")).toEqual(["a.ts|f#1"]);
+    expect(unguardedJsonParses("a.ts", "function f() { try { try { JSON.parse(x); } finally { c(); } } catch {} }")).toEqual([]);
+  });
+
+  it("keys a site by enclosing function and occurrence so a new parse in an audited function is a new site", () => {
+    const one = "function parse(text) { return JSON.parse(text); }";
+    const two = "function parse(text) { const a = JSON.parse(text); return [a, JSON.parse(text)]; }";
+    expect(unguardedJsonParses("a.ts", one)).toEqual(["a.ts|parse#1"]);
+    expect(unguardedJsonParses("a.ts", two)).toEqual(["a.ts|parse#1", "a.ts|parse#2"]);
+    // A guarded parse neither appears nor shifts the index of the un-guarded ones around it.
+    expect(unguardedJsonParses("a.ts", "function parse(t) { try { JSON.parse(t); } catch {} return JSON.parse(t); }")).toEqual(["a.ts|parse#1"]);
+  });
+
+  it("names the enclosing method, function-valued variable and class", () => {
+    expect(unguardedJsonParses("a.ts", "const read = (p) => JSON.parse(p);")).toEqual(["a.ts|read#1"]);
+    expect(unguardedJsonParses("a.ts", "class Box { open(p) { return JSON.parse(p); } }")).toEqual(["a.ts|Box.open#1"]);
+    expect(unguardedJsonParses("a.ts", "function outer() { return items.map((p) => JSON.parse(p)); }")).toEqual(["a.ts|outer#1"]);
   });
 
   it("has every un-guarded parse audited", () => {

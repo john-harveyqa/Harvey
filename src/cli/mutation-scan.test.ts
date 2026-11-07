@@ -1905,3 +1905,79 @@ describe("mutation-scan tree walk survives a dangling symlink (#944, child proce
     expect(readFileSync(join(repo, "fixtures/spec.fixture"), "utf8")).toBe(REAL_SPEC);
   });
 });
+
+// GitLab #1681: package.json is target input. A syntactically invalid one used to throw out of
+// planMutationWorkspaces (exit 1, no M8 row, an elided Node stack in the client HTML). M8-00 stays
+// derivable only where the tree alone proves it; with test files and no readable runner the verdict is a gap.
+describe("mutation-scan over an unreadable package.json (#1681, child process)", () => {
+  const BROKEN = '{ "name": "fixture", "scripts": { "test": "vitest run" ';
+  const meta: ReportMeta = { client: "Synthetic", subtitle: "Invalid manifest", date: "2026-11-07", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "Invalid manifest", scope: "Synthetic child", methodology: "M8", outOfScope: "Other modules" };
+
+  it.each([["a syntax error", BROKEN], ["null", "null"], ["an array", "[]"]])("exits 0 and reaches the rendered M8 row with a manifest-naming gap for test files beside %s", async (_shape, manifest) => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC });
+    writeFileSync(join(repo, "package.json"), manifest);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { finding: Finding; moduleRecord: { status: string; note: string; noSuite?: boolean } };
+    expect(parsed.finding.id).toBe("M8-MANIFEST-00");
+    expect(parsed.finding.evidence).toContain("package.json is not a JSON object");
+    expect(parsed.moduleRecord.status).toBe("partial");
+    expect(parsed.moduleRecord.noSuite).toBeUndefined();
+
+    const context: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: false, llm: false }, captureDir: repo,
+      exists: existsSync, readFindings: () => [], readArtifact: () => parsed as unknown as Record<string, unknown>,
+      exec: async (_command, args) => args.includes("mutation-scan") ? { ok: true, output: out } : { ok: true, output: "loaded 1 source files (1 product source, 1 test)" },
+    };
+    const runners = AUDIT_RUNNERS.map(runner => runner.module === "M8" ? runner : {
+      ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this invalid-manifest fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }),
+    });
+    const delivered = await runAudit(runners, context);
+    expect(delivered.recorded.find(row => row.module === "M8")).toMatchObject({ status: "partial", reason: expect.stringContaining("package.json is not a JSON object") });
+    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta, undefined, undefined, delivered.testQuality);
+    const htmlPath = join(repo, "report.html");
+    await renderReport(document, { htmlPath });
+    const html = readFileSync(htmlPath, "utf8");
+    expect(html).toContain("package.json is not a JSON object");
+    expect(html).toContain("NOT an absent suite");
+    expect(html).not.toContain("SyntaxError");
+    expect(html).not.toContain("No automated test suite");
+  });
+
+  it("keeps the source-derivable M8-00 when the unreadable manifest sits in a tree with zero test files", async () => {
+    const repo = fixtureRepo({});
+    writeFileSync(join(repo, "package.json"), BROKEN);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { finding: Finding; moduleRecord: { noSuite?: boolean } };
+    expect(parsed.finding.id).toBe("M8-00");
+    expect(parsed.finding.evidence).toContain("package.json is not a JSON object");
+    expect(parsed.finding.evidence).toContain("ZERO test source files");
+    expect(parsed.moduleRecord.noSuite).toBe(true);
+  });
+
+  it("completes --detect-only with the same gap", async () => {
+    const repo = fixtureRepo({ "src/add.test.ts": REAL_SPEC });
+    writeFileSync(join(repo, "package.json"), BROKEN);
+    const { status, out } = await runCli(repo, ["--detect-only"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { finding: Finding }).finding.id).toBe("M8-MANIFEST-00");
+  });
+
+  it("plans a workspace monorepo past one unreadable member manifest and names it in the plan's module record", async () => {
+    const repo = fixtureRepo({});
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", workspaces: ["packages/*"] }));
+    mkdirSync(join(repo, "packages", "lib", "src"), { recursive: true });
+    mkdirSync(join(repo, "packages", "ok", "src"), { recursive: true });
+    writeFileSync(join(repo, "packages", "lib", "package.json"), '{ "name": "lib", ');
+    writeFileSync(join(repo, "packages", "lib", "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, "packages", "ok", "package.json"), JSON.stringify({ name: "ok" }));
+    writeFileSync(join(repo, "packages", "ok", "src", "b.ts"), "export const b = 1;\n");
+    const { status, out } = await runCli(repo, ["--plan"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { moduleRecord: { status: string; note: string }; workspaces: { id: string }[] };
+    expect(parsed.moduleRecord.status).toBe("partial");
+    expect(parsed.moduleRecord.note).toContain("packages/lib/package.json");
+    expect(parsed.workspaces.map((row) => row.id)).toContain("workspace:packages/ok");
+  });
+});

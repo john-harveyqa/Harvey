@@ -156,6 +156,44 @@ describe("readRepoLayout → assessStandUpAbility over fixture repo directories 
     expect(v.coverage).toBe("none");
   });
 
+  // GitLab #1681: package.json is target input; an unreadable one used to throw out of readRepoLayout and abort M2.
+  it.each([
+    ["a syntax error", '{ "name": "x", "scripts": { "build": '],
+    ["null", "null"],
+    ["an array", "[]"],
+    ["a string", '"x"'],
+    ["a scripts section that is not an object", '{ "scripts": "next build" }'],
+    ["a dependencies section that is not an object", '{ "dependencies": [1] }'],
+  ])("reads a layout over a package.json holding %s and discloses it in the stand-up verdict", (_shape, manifest) => {
+    const dir = fixture("unreadable-manifest", { migrations: { files: ["0001_init.sql"] } });
+    writeFileSync(join(dir, "package.json"), manifest);
+    const layout = readRepoLayout(dir);
+    expect(layout.manifestNote).toContain("package.json");
+    const verdict = assessStandUpAbility(layout);
+    expect(verdict.canStandUp).toBe(true);
+    expect(verdict.coverage).toBe("postgrest-only");
+    expect(verdict.limitations[0]).toContain("package.json");
+    expect(verdict.limitations.join(" ")).toContain("could be read from the unreadable package.json");
+  });
+
+  it("keeps the manifest note on a NO-GO verdict and leaves a healthy manifest note-free", () => {
+    const dir = fixture("unreadable-no-schema", {});
+    writeFileSync(join(dir, "package.json"), "{");
+    expect(assessStandUpAbility(readRepoLayout(dir))).toMatchObject({ canStandUp: false, limitations: [expect.stringContaining("package.json")] });
+    const healthy = fixture("healthy-manifest", { migrations: { files: ["0001_init.sql"] }, pkg: { scripts: { build: "next build" } } });
+    expect(readRepoLayout(healthy).manifestNote).toBeUndefined();
+  });
+
+  it("carries the manifest note into every per-project layout of a monorepo", () => {
+    const dir = fixture("unreadable-monorepo", { migrations: { rel: "apps/main", files: ["0001_init.sql"] } });
+    mkdirSync(join(dir, "apps", "rag", "supabase", "migrations"), { recursive: true });
+    writeFileSync(join(dir, "apps", "rag", "supabase", "migrations", "0001_init.sql"), "-- sql\n");
+    writeFileSync(join(dir, "package.json"), "[]");
+    const projects = splitLayoutByProject(dir, readRepoLayout(dir));
+    expect(projects).toHaveLength(2);
+    expect(projects.every((project) => project.layout.manifestNote?.includes("package.json"))).toBe(true);
+  });
+
   it("external-dep-blocked fixture stands up but discloses the seam it can't fake", () => {
     const dir = fixture("external-dep", {
       migrations: { files: ["0001_init.sql"] },
@@ -257,6 +295,16 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(written.module).toBe("M2");
     expect(written.target).toBe("/repo");
     expect(probeFindings(written.findings)).toHaveLength(1);
+  });
+
+  it("carries an unreadable-manifest note from the layout into the written M2 pass artifact (#1681)", () => {
+    const note = "package.json is not a JSON object (invalid JSON or the wrong shape), so its dev/build/start scripts and dependencies were not read";
+    const r = run({ layout: layout({ scripts: {}, manifestNote: note }) });
+    expect(r.coverage).toBe("postgrest-only");
+    expect(r.limitations).toContain(note);
+    const written = readFileSync(r.artifactPath as string, "utf8");
+    expect(written).toContain("were not read");
+    expect(written).toContain("could be read from the unreadable package.json");
   });
 
   it("threads an invoked producer through artifact ingest and client delivery", () => {

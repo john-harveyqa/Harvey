@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
-import { discoverWorkspaceInventory, type WorkspaceInventoryV1 } from "./workspaces.js";
+import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
 import { detectTestRunner, verifyMutationScope } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
 
@@ -13,6 +13,19 @@ const configPattern = /(?:^|\/)(?:[^/]*\.)?(?:config|setup)\.[cm]?[jt]sx?$/;
 const strykerPattern = /^stryker(?:\.[^.]+)*\.(?:json|jsonc|[cm]?[jt]s)$/;
 const runnerPattern = /^(?:vitest|vite|jest|mocha)\.(?:config|workspace)\.[cm]?[jt]s$|^\.mocharc\./;
 const posix = (path: string): string => path.split(sep).join("/");
+/**
+ * A manifest read for runner detection. A file that is present but is not a JSON object yields no
+ * manifest and a client-legible gap, so a broken package.json leaves that workspace unassessed instead
+ * of aborting the plan for every workspace (GitLab #1681). An absent file is the inventory's own
+ * observation, not a second gap here.
+ */
+function readManifestObject(path: string): { manifest: Record<string, unknown>; gap?: string } {
+  if (!existsSync(path)) return { manifest: {} };
+  let text: string;
+  try { text = readFileSync(path, "utf8"); } catch { return { manifest: {}, gap: "manifest could not be read" }; }
+  const manifest = parseJsonObject(text);
+  return manifest ? { manifest } : { manifest: {}, gap: "manifest is not a JSON object (invalid JSON or the wrong shape)" };
+}
 const within = (root: string, path: string): boolean => {
   const rel = relative(root, path);
   return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
@@ -94,12 +107,13 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     return { file, directory, value: parsed.value, sources: (scope.files ?? []).map(row => posix(join(directory, row.path))), error: parsed.error ?? (!globs ? "No statically readable mutate array" : scope.files === undefined || scope.expectedFileCount === 0 ? scope.note : undefined) };
   });
   const allTests = allSource.filter(file => !file.inventoryExcluded && testPattern.test(file.path)).map(file => file.path);
+  const rootManifest = readManifestObject(join(root, "package.json")).manifest;
   const workspaces = inventory.packages.flatMap(pkg => {
-    const manifest = JSON.parse(readFileSync(join(root, pkg.manifestPath), "utf8")) as Record<string, unknown>;
+    const manifestRead = readManifestObject(join(root, pkg.manifestPath));
+    const manifest = manifestRead.manifest;
     const productionSources = allSource.filter(file => owner(file.path) === pkg.id && !file.inventoryExcluded && !testPattern.test(file.path) && !configPattern.test(file.path)).map(file => file.path);
     const relevantConfigurations = configs.filter(config => config.directory === pkg.dir || config.sources.some(path => owner(path) === pkg.id));
     const localRunner = detectTestRunner(manifest);
-    const rootManifest = existsSync(join(root, "package.json")) ? JSON.parse(readFileSync(join(root, "package.json"), "utf8")) : {};
     const groups = new Map<string, typeof configs>();
     const orderedConfigurations = [...relevantConfigurations].sort((a, b) => b.sources.filter(path => owner(path) === pkg.id).length - a.sources.filter(path => owner(path) === pkg.id).length || a.file.path.localeCompare(b.file.path));
     for (const config of orderedConfigurations.filter(row => row.sources.some(path => owner(path) === pkg.id) || (row.error && row.directory === pkg.dir))) {
@@ -126,6 +140,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       const candidates = configuredSources.length ? configuredSources : productionSources;
       const selectedSources = options.selection ? candidates.filter(path => options.selection!.includes(path)) : [...candidates];
       const workspaceGaps = relevant.flatMap(row => row.error ? [`${row.file.path}: ${row.error}`] : []);
+      if (manifestRead.gap) workspaceGaps.push(`${pkg.manifestPath}: ${manifestRead.gap}, so this workspace's test script and runner dependencies were not read`);
       if (runner === "vitest" && invocationDirectory !== ".") {
         if (typeof config.tsconfigFile === "string") config.tsconfigFile = posix(join(invocationDirectory, config.tsconfigFile));
         if (typeof config.disableTypeChecks === "string") config.disableTypeChecks = posix(join(invocationDirectory, config.disableTypeChecks));
