@@ -560,6 +560,17 @@ describe("route-local authentication is a check that runs and is used (#1701)", 
     for (const [name, text] of Object.entries(shapes)) expect(rows({ [PAGE]: text, "lib/guard.ts": `import { redirect } from "next/navigation";\nexport async function ensureAdmin() { const s = await getServerSession(); if (!s) redirect("/"); }` }), name).toEqual([`${PAGE}:${text.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
   });
 
+  it("judges a session or verifier NAME the tree declares by its body: a data-access getUser is not a session read", () => {
+    const usersPage = page("const u = await getUser(1);\n  console.log(u);", `import { getUser } from "../../lib/users";`);
+    const dataAccess = { "lib/users.ts": `export async function getUser(id) { return { id }; }`, [PAGE]: usersPage };
+    expect(rows(dataAccess)).toEqual([`${PAGE}:6`]);
+    const localSession = page("const s = await getSession();\n  console.log(s);", "async function getSession() { return { cart: [] }; }");
+    expect(rows({ [PAGE]: localSession })).toEqual([`${PAGE}:6`]);
+    // The same name, with a body that reads the session and denies, is a gate.
+    const guard = { "lib/users.ts": `import { getServerSession } from "next-auth";\nexport async function getUser() { const s = await getServerSession(); if (!s) throw new Error("401"); return s.user; }`, [PAGE]: usersPage };
+    expect(rows(guard)).toEqual([]);
+  });
+
   it("clears a route that checks its caller: a used session read, a throwing verifier, a shared-secret comparison, inline or in a helper", () => {
     const shapes: Record<string, [string, string, Record<string, string>?]> = {
       "the guarded twin (N-MW-SOLE-AUTHZ-GUARDED's shape)": [PAGE, GUARDED_PAGE],

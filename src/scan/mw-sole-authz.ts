@@ -1748,8 +1748,10 @@ function isExportedInitializer(call: ts.CallExpression): boolean {
   return ts.isVariableDeclaration(decl) && decl.initializer === value && ts.isVariableDeclarationList(decl.parent) && ts.isVariableStatement(decl.parent.parent) && isExported(decl.parent.parent);
 }
 
-// A check in the request's own code: a session read whose result is used, a throwing verifier this
-// tree does not declare, or a shared-secret comparison.
+// A check in the request's own code: a session read whose result is used, a throwing verifier, or a
+// shared-secret comparison. A session or verifier NAME the scanned tree declares itself is judged
+// by its body as a helper (routeAuthenticates), never by its name: a data-access `getUser(id)` that
+// reads a row is not a session read.
 function checksInline(sf: ts.SourceFile, root: ts.Node, declaredInTree: (name: string) => boolean): boolean {
   let hit = false;
   const visit = (n: ts.Node) => {
@@ -1758,8 +1760,9 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, declaredInTree: (name: s
       const callee = n.expression;
       const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
       const qualifier = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? callee.expression.text : undefined;
-      if (name !== undefined && SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) hit = true;
-      else if (name !== undefined && (SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt")) && !(ts.isIdentifier(callee) && declaredInTree(name))) hit = true;
+      const library = !(ts.isIdentifier(callee) && declaredInTree(callee.text));
+      if (name !== undefined && library && SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) hit = true;
+      else if (name !== undefined && library && (SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt"))) hit = true;
     }
     if (!hit) ts.forEachChild(n, visit);
   };
@@ -1771,7 +1774,8 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   const declared = topLevelDeclarations(sf);
   const imported = collectValueImports(sf, path, sourcePaths, [...aliases]);
   const declaredInTree = (name: string) => declared.has(name) || imported.has(name);
-  const helperAuth = (hsf: ts.SourceFile, node: ts.Node) => HELPER_AUTH.test(stripLiteralsAndComments(hsf, node)) || comparesSecret(hsf, node);
+  // The helper's BODY must hold the check: its own name (`export async function getUser`) is not one.
+  const helperAuth = (hsf: ts.SourceFile, node: ts.Node) => HELPER_AUTH.test(stripLiteralsAndComments(hsf, ts.isFunctionDeclaration(node) ? (node.body ?? node) : node)) || comparesSecret(hsf, node);
   return routeRoots(sf).some((root) => checksInline(sf, root, declaredInTree) || gates.gateWhere(helperAuth, path, root) !== undefined);
 }
 
