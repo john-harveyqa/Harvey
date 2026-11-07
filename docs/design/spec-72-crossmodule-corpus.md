@@ -309,7 +309,7 @@ Recorded-output fixtures for the Layer-1 unit gates (no binaries), colocated wit
 
 **`GROUND-TRUTH.md`:** add a per-module section mirroring the existing "Mechanical-scan calibration corpus" section — a positives table (id · location · detection · tier) and a negatives table (id · location · why benign) for M3, M4, M5, M6, M7, M8, M10. Keep the "Live result" line format so each module records its last measured score.
 
-**`src/scan/calibration.ts`:** the `CorpusEntry`/`scoreEntry`/`buildCoverageMatrix` machinery is **already generic over `Finding[]`** — `scoreEntry` only needs a finding's `location`, `precisionTier`, and text. So:
+**`src/scan/calibration.ts`** (now a facade since GitLab #1120: `CorpusEntry` lives in `src/scan/calibration/types.ts`, `scoreEntry` in `src/scan/calibration/scoring.ts`, `buildCoverageMatrix` in the facade)**:** the `CorpusEntry`/`scoreEntry`/`buildCoverageMatrix` machinery is **already generic over `Finding[]`** — `scoreEntry` only needs a finding's `location`, `precisionTier`, and text. So:
 
 1. **Add a `module?: string` field to `CorpusEntry`** (default `"M1"`), and split `CORPUS` into per-module arrays (`CORPUS_M4`, `CORPUS_M5`, …) or tag entries and filter. `buildCoverageMatrix(findings, corpus)` already takes the corpus as a parameter — pass the module's slice.
 

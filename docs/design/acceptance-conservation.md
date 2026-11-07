@@ -94,6 +94,10 @@ had deferred the same work back to #715. Each handed it to the other; both close
 for 16 days. That class **cannot be caught by reading the PR**: the deferral text is perfectly
 correct, and only the target's state is wrong.
 
+A `follow-up: #N` line (GitLab #1048) is checked on exists and OPEN; cross-linked is disclosed as not
+assessed, because a follow-up is new work found en route, not work split out of a closed issue. The
+Gate 2 header names each deferral by kind.
+
 ## Deliberate, disclosed bounds
 
 This list is meant to be **complete**, and the file header of `src/acceptance-conservation.ts` points
