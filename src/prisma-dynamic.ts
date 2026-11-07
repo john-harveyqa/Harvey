@@ -14,7 +14,7 @@ import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
 import { recordM2NotAssessed, type Coverage, type DynamicValidationResult, type StandUpResult } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { buildScopeLedger } from "./pentest/scope-ledger.js";
+import { buildScopeLedger, prismaIdentityRows, prismaPathRows } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence } from "./scan/supabase-drift.js";
 
 // The facts about a Prisma repo that decide whether — and how — we stand it up for M2.
@@ -295,7 +295,9 @@ function prismaOutcome(opts: {
       sources: [layout.schemaPath, layout.migrationsDir].filter((s): s is string => Boolean(s)),
       revision: db.revision ?? null,
       coverage,
-      rows: db.scopeRows ?? [],
+      // GitLab #1675 — every Supabase-path suite this path does not run gets its own row.
+      rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows()],
+      dataResidueProbed: false,
       driftPass: readDriftPassEvidence(artifactsDir, targetDir, Date.parse(now())),
     });
     findings.push(scope.finding);
