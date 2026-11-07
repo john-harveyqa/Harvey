@@ -584,6 +584,9 @@ describe("round 11: build-time inputs, prerelease floors, the root importer's ne
       ["^15.2.3 || ^16.0.0", "16.2.10", true], ["^14.2.25 || ^15.2.3", "16.2.10", false],
       ["^0.5.2", "0.5.9", true], ["^0.5.2", "0.6.0", false], ["^0.0.3", "0.0.4", false],
       ["^16.0.0-canary.1", "16.0.0-canary.3", true], ["^16.0.0", "16.1.0-canary.2", false], ["^16.0.0-canary.3", "16.0.0-canary.1", false],
+      // GitLab #1722: numeric prerelease identifiers compare as numbers (npm semver 7.8.6 agrees), so
+      // canary.10 sorts above canary.9. As strings it would sort below, in both directions.
+      ["^16.0.0-canary.9", "16.0.0-canary.10", true], ["^16.0.0-canary.10", "16.0.0-canary.9", false],
     ];
     for (const [next, v, ok] of pairs) {
       const r = claim(next, v);
@@ -592,6 +595,13 @@ describe("round 11: build-time inputs, prerelease floors, the root importer's ne
     expect(soleRows(claim("^14.2.5", "14.2.35").findings)).toEqual(ROW);
     // A form this pass does not parse is disclosed, never guessed.
     for (const next of [">=15.2.3 <16", "15.2.3 - 16.0.0", "latest"]) expect(why(claim(next, "16.2.10"))).toContain(`declares next ${JSON.stringify(next)}, a form this pass does not check against the next 16.2.10`);
+    // GitLab #1722: a wildcard with a prerelease is no range npm accepts (semver 7.8.6 validRange is
+    // null), so it is disclosed, never read as `16.x` with a floor.
+    for (const next of ["16.x-canary.1", "16-canary.1"]) {
+      const r = claim(next, "16.0.0-canary.3");
+      expect(soleRows(r.findings), next).toEqual([]);
+      expect(why(r)).toContain(`declares next ${JSON.stringify(next)}, a form this pass does not check against the next 16.0.0-canary.3`);
+    }
     // A package-lock beside the manifest with no root next is not proof either (X1).
     const x1 = run({ "package.json": pkg({ next: "^16.2.10" }), "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/a/node_modules/next": { version: "16.2.10" } } }) });
     expect(why(x1)).toContain("the lockfile at the repository root records no next without an entry this pass proves is the app's own install");
