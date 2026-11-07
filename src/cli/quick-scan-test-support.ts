@@ -26,13 +26,15 @@ export const MECHANICAL_BINARIES_PRESENT = ["semgrep", "trufflehog", "gitleaks"]
 // takes ~25 s (semgrep). Cold tsx transform cache made no difference (25 s cold vs 25 s warm). Started
 // at load 18 right after `pnpm verify:changed` the same tests took 77-79 s each, 70% of the old
 // deadline, so the first run after a verify has little margin and any extra contention crosses it.
+// Under host load 15-96 (other sessions) the same two calibration tests took 222-272 s each and passed.
 // The child is therefore bounded by its own CPU (`cpuBound`, GitLab #1497): a loaded host only slows
 // it, while a child blocked on something that never answers makes no CPU progress and is ended. The
-// numbers are ASSUMED multiples of that measurement (budget ~4x CPU, ceiling ~6x wall), not measured
-// limits; the ceiling is the only wall bound and the vitest per-test timeout sits just above it.
+// numbers are ASSUMED multiples of those measurements (budget ~4x the CPU of one scan, ceiling ~3x the
+// slowest wall seen), not measured limits; the ceiling is the only wall bound and the vitest per-test
+// timeout sits just above it.
 const CPU_BUDGET_MS = 250_000;
 const CPU_STALL_MS = 90_000;
-const WALL_CEILING_MS = 450_000;
+const WALL_CEILING_MS = 900_000;
 /** Per-test timeout for a test that drives the real quick-scan CLI: above the child's wall ceiling so the child's bound fires first. */
 export const QUICK_SCAN_TEST_TIMEOUT_MS = WALL_CEILING_MS + 30_000;
 
