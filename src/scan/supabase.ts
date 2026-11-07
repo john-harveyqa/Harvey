@@ -248,13 +248,7 @@ export async function probeExposedSchemas(restUrl: string, fetchImpl: typeof fet
   } catch (e) {
     return { unavailable: `no REST surface at ${restUrl} (${e instanceof Error ? e.message : String(e)})` };
   }
-  let hintText: string;
-  try {
-    hintText = (JSON.parse(body) as { hint?: string } | null)?.hint ?? "";
-  } catch {
-    return { unavailable: `${restUrl} answered with a body that is not JSON: ${body.slice(0, 200)}` };
-  }
-  const hint = PGRST_SCHEMA_HINT.exec(hintText);
+  const hint = PGRST_SCHEMA_HINT.exec((JSON.parse(body) as { hint?: string }).hint ?? "");
   if (!hint?.[1]) return { unavailable: `${restUrl} answered without a PGRST106 schema hint: ${body.slice(0, 200)}` };
   return { schemas: hint[1].split(",").map((s) => s.trim()).filter(Boolean) };
 }

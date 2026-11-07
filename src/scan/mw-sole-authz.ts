@@ -88,7 +88,7 @@ import { canDeny, collectPathAliases, collectValueImports, GateResolver, resolve
 import { collectServiceClientNames, isServiceRooted } from "../detectors/owner-id.js";
 import { mechanicalFinding } from "./common.js";
 import type { ResolvedTree } from "./dependencies.js";
-import { parseJsonObject } from "../parse-json-object.js";
+import { parseJsonObject } from "../workspaces.js";
 
 const SOURCE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 // Any `middleware.*` / `proxy.*` name, including the multi-part ones a custom `pageExtensions`

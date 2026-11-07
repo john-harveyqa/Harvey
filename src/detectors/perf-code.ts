@@ -21,7 +21,7 @@ import { entryBasesFor } from "../workspaces.js";
 import { buildImportGraph, collectPathAliases, collectValueImports, importClosure, type PathAlias } from "./app-router.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
 import { SOURCE_FILE } from "./load-sources.js";
-import { parseJsonObject } from "../parse-json-object.js";
+import { parseJsonObject } from "../workspaces.js";
 
 export type { SourceInput } from "./common.js";
 

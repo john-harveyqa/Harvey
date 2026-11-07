@@ -13,7 +13,6 @@
 // it is moved rather than reimplemented so M2 target discovery and the supply-chain scope can never
 // disagree about what a workspace member is.
 
-import { parseJsonObject } from "./parse-json-object.js";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -138,6 +137,19 @@ export interface WorkspaceInventoryV1 {
 // to follow. Gating on globs would also mean reading pnpm-workspace.yaml, which the source loader
 // does not load, so every pnpm monorepo (rallly, documenso — the targets #1353 measured) would
 // silently resolve nothing.
+// A target repository's JSON is untrusted input: syntactically invalid text throws, and valid JSON
+// can still be `null`, `42` or `[]` where a detector expects an object (GitLab #1681). Callers
+// that read a manifest get `undefined` for every one of those and decide how to disclose it,
+// instead of dereferencing a value that was never an object.
+export function parseJsonObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function workspacePackages(manifests: { path: string; text: string }[]): WorkspacePackage[] {
   const out: WorkspacePackage[] = [];
   for (const m of manifests) {

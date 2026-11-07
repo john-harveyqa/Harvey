@@ -37,7 +37,7 @@ import { liveRegistryIntegritySource, type RegistryIntegritySource } from "./reg
 import { runRegisteredSemgrepEngines } from "./mechanical-semgrep-registry.js";
 import { runRegisteredSecretsEngines } from "./mechanical-secrets-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
-import { parseJsonObject } from "../parse-json-object.js";
+import { parseJsonObject } from "../workspaces.js";
 import { MECHANICAL_REGISTRY, type MechanicalRegistryEntry } from "./mechanical-engine-registry.js";
 import type { SemgrepDiagnosticEvidence, SemgrepExecutionOutcomeReceipt, SemgrepExecutionPlanReceipt } from "./semgrep-family-cache.js";
 import { assertSemgrepRegistryExecution, bindSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";

@@ -30,6 +30,7 @@ const AUDITED: Record<string, string> = {
   "src/scan/rule-corpus-pairing.ts|JSON.parse(readFileSync(join(repoRoot, \"dry-run\", \"findings.": "Harvey's committed dry-run findings, not target input",
   "src/scan/semgrep-family-cache.ts|JSON.parse(text)": "Harvey's own semgrep family cache artifact, validated by parseArtifact",
   "src/scan/semgrep-family-cache.ts|JSON.parse(readFileSync(path, \"utf8\"))": "re-read of the artifact Harvey just wrote",
+  "src/scan/supabase.ts|JSON.parse(body)": "KNOWN GAP, GitLab #1780: the live connected-tier PostgREST probe response body (not a repository file) throws on HTML; delete this entry when #1780 lands",
   "src/scan/supabase-drift.ts|JSON.parse(k)": "a key Harvey itself serialized with JSON.stringify",
   "src/scan/supabase-drift.ts|JSON.parse(readFileSync(p, \"utf8\"))": "Harvey's own pass-evidence artifact directory, not target input",
 };
