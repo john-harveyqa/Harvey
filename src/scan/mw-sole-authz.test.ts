@@ -375,7 +375,7 @@ describe("round 8: next.config mutation, optional catch-alls, duplicate keys, ve
   });
   it("counts an intercepting route as not judged instead of dropping it (P6)", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/(.)photo/page.tsx": UNGATED_PAGE.replace("../../lib", "../../../lib") }, `${GATE}export const config = { matcher: ["/admin/:path*"] };`));
-    expect(r.census).toMatchObject({ routes: 1, serviceRoleRoutes: 1, unresolved: 1, emitted: 0 });
+    expect(r.census).toMatchObject({ routes: 1, privilegedRoutes: 1, unresolved: 1, emitted: 0 });
     expect(ids(r.findings)).toContain("M1-MWSOLE-00");
   });
   it("does not prove a proxy's Next version where an override, resolution or pnpm workspace can change it (V4-V6)", () => {
@@ -491,7 +491,7 @@ describe("routes behind a confirmed gate", () => {
     expect(r.census).toMatchObject({ unresolved: 1, emitted: 0 });
     expect(ids(r.findings)).toEqual(["M1-MWSOLE-00", "M1-MWSOLE-SCOPE-00"]);
     // Only routes actually judged are called judged (cravab once read "20 did and were judged").
-    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("0 were judged; 1 other service-role route was not judged (disclosed in M1-MWSOLE-00)");
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 route does, and 0 were judged; 1 other privileged-read route was not judged (disclosed in M1-MWSOLE-00)");
   });
 
   // Round 7 (D1, D2): the prefetch exemption from Next's own docs is NOT a cover. Anyone can send
@@ -506,7 +506,7 @@ describe("routes behind a confirmed gate", () => {
 
   it("does not treat a 'use client' component as a route", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": `"use client";\n${UNGATED_PAGE}` }));
-    expect(r.census).toMatchObject({ gatingMiddlewares: 1, routes: 0, serviceRoleRoutes: 0, emitted: 0 });
+    expect(r.census).toMatchObject({ gatingMiddlewares: 1, routes: 0, privilegedRoutes: 0, emitted: 0 });
   });
 
   it("counts judged routes only, and tells the client how many were cleared by a check of their own (#1701)", () => {
@@ -518,12 +518,13 @@ describe("routes behind a confirmed gate", () => {
     expect(scope).not.toContain("presence match");
   });
 
-  it("discloses the scope (Supabase service-role reads only) even when nothing fires", () => {
+  it("discloses the scope (recognized privileged reads only) even when nothing fires", () => {
+    // lib/db is not in the scanned tree, so this Prisma client is not resolved and the route is not judged (#1658).
     const prisma = `import { prisma } from "../../lib/db";\nexport async function GET() { return Response.json(await prisma.user.findMany()); }`;
     const r = analyzeMiddlewareSoleAuthz(files({ "app/api/users/route.ts": prisma }, MIDDLEWARE.replace("api|", "")));
     expect(ids(r.findings)).toEqual(["M1-MWSOLE-SCOPE-00"]);
     expect(r.findings[0]?.title).toContain("1 of 1 route not judged");
-    expect(r.findings[0]?.evidence).toContain("0 were judged; no other service-role route went unjudged; the other 1 were not judged for middleware-only authorization");
+    expect(r.findings[0]?.evidence).toContain("0 routes do, and 0 were judged; no other privileged-read route went unjudged; the other 1 were not judged for middleware-only authorization, because they run no read this pass recognizes");
     expect(r.findings[0]?.evidence).not.toContain("M1-MWSOLE-00");
     expect(detectMiddlewareSoleAuthzFindings(files({ "app/api/users/route.ts": prisma }, null))).toEqual([]);
   });
@@ -577,6 +578,94 @@ describe("route-local authentication is a check that runs and is used (#1701)", 
       expect(soleRows(r.findings), name).toEqual([]);
       expect(r.census.selfAuthenticated, name).toBe(1);
     }
+  });
+});
+
+// GitLab #1658: a privileged read is a Supabase service-role chain, or a Prisma, Drizzle, pg or
+// postgres.js query on a client the pass resolves (in the file or one import away), in the route or
+// in a function it imports from one scanned module. Each has a positive and a benign twin.
+describe("privileged reads beyond Supabase service-role, and through one imported helper (#1658)", () => {
+  const ROUTE = "app/admin/metrics/route.ts";
+  const MW = MIDDLEWARE.replace("api|", "");
+  const route = (imports: string, read: string) => `${imports}\nexport async function GET() {\n  const rows = ${read};\n  return Response.json(rows);\n}`;
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files(extra, MW));
+  const READS: Record<string, { client: Record<string, string>; twin: Record<string, string>; route: string; title: string }> = {
+    Prisma: {
+      client: { "lib/db.ts": `import { PrismaClient } from "@prisma/client";\nconst g = globalThis;\nexport const prisma = g.prisma ?? new PrismaClient();` },
+      twin: { "lib/db.ts": `export const prisma = { user: { findMany: async () => [] } };` },
+      route: route(`import { prisma } from "../../../lib/db";`, "await prisma.user.findMany()"),
+      title: "Prisma query",
+    },
+    "Prisma raw": {
+      client: { "lib/db.ts": `import { PrismaClient } from "@prisma/client";\nconst prisma = new PrismaClient();\nexport default prisma;` },
+      twin: { "lib/db.ts": "const prisma = { $queryRaw: async () => [] };\nexport default prisma;" },
+      route: route(`import prisma from "../../../lib/db";`, "await prisma.$queryRaw`select * from admin_metrics`"),
+      title: "Prisma query",
+    },
+    Drizzle: {
+      client: { "lib/db.ts": `import { drizzle } from "drizzle-orm/node-postgres";\nexport const db = drizzle(process.env.DATABASE_URL);` },
+      twin: { "lib/db.ts": `import { drizzle } from "@acme/not-drizzle";\nexport const db = drizzle();` },
+      route: route(`import { db } from "../../../lib/db";\nimport { metrics } from "../../../lib/schema";`, "await db.select().from(metrics)"),
+      title: "Drizzle query",
+    },
+    "Drizzle relational": {
+      client: { "lib/db.ts": `import { drizzle } from "drizzle-orm/postgres-js";\nexport const db = drizzle(process.env.DATABASE_URL);` },
+      twin: { "lib/db.ts": `export const db = { query: { metrics: { findMany: async () => [] } } };` },
+      route: route(`import { db } from "../../../lib/db";`, "await db.query.metrics.findMany()"),
+      title: "Drizzle query",
+    },
+    pg: {
+      client: { "lib/pool.ts": `import { Pool } from "pg";\nexport const pool = new Pool({ connectionString: process.env.DATABASE_URL });` },
+      twin: { "lib/pool.ts": `import { Pool } from "generic-pool";\nexport const pool = new Pool();` },
+      route: route(`import { pool } from "../../../lib/pool";`, `(await pool.query("select * from admin_metrics")).rows`),
+      title: "raw SQL query (pg)",
+    },
+    "postgres.js": {
+      client: { "lib/sql.ts": `import postgres from "postgres";\nconst sql = postgres(process.env.DATABASE_URL);\nexport default sql;` },
+      twin: { "lib/sql.ts": `import { sql as build } from "drizzle-orm";\nconst sql = build;\nexport default sql;` },
+      route: route(`import sql from "../../../lib/sql";`, "await sql`select * from admin_metrics`"),
+      title: "raw SQL query (postgres.js)",
+    },
+  };
+  for (const [name, { client, twin, route: text, title }] of Object.entries(READS)) {
+    it(`${name}: reported behind a confirmed gate, and its benign twin is not a privileged read`, () => {
+      const r = run({ ...client, [ROUTE]: text });
+      expect(soleRows(r.findings)).toEqual([`${ROUTE}:${text.split("\n").findIndex((l) => l.includes("const rows")) + 1}`]);
+      const row = r.findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"));
+      expect(row?.title).toBe(`${ROUTE} — ${title} whose only authorization check found is middleware.ts`);
+      expect(row?.evidence).toContain(`This file runs a ${title}, and the code a request runs here makes no session/auth check`);
+      expect(row?.impact).toContain(`this pass reads no database-side row policy behind a ${title}`);
+      const benign = run({ ...twin, [ROUTE]: text });
+      expect(soleRows(benign.findings), `${name} twin`).toEqual([]);
+      expect(benign.census, `${name} twin`).toMatchObject({ routes: 1, privilegedRoutes: 0 });
+    });
+  }
+
+  const PAGE = "app/admin/page.tsx";
+  const page = `import { getAdminMetrics } from "../../lib/metrics";\nexport default async function Page() {\n  const rows = await getAdminMetrics();\n  return <pre>{JSON.stringify(rows)}</pre>;\n}`;
+  it("follows one imported helper to the service-role read in its body, and says so", () => {
+    const helper = `import { admin } from "./admin";\nexport async function getAdminMetrics() {\n  const { data } = await admin.from("admin_metrics").select("metric");\n  return data;\n}`;
+    const r = analyzeMiddlewareSoleAuthz(files({ "lib/metrics.ts": helper, [PAGE]: page }));
+    expect(soleRows(r.findings)).toEqual([`${PAGE}:3`]);
+    const row = r.findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"));
+    expect(row?.title).toBe(`${PAGE} — service-role read through getAdminMetrics (lib/metrics.ts) whose only authorization check found is middleware.ts`);
+    expect(row?.evidence).toContain("This file calls getAdminMetrics from lib/metrics.ts, which runs a service-role (RLS-bypassing) query");
+    // An arrow-function export reaching a Prisma client one more import away, from the helper's side.
+    const arrow = `import { prisma } from "./db";\nexport const getAdminMetrics = async () => prisma.metric.findMany();`;
+    expect(soleRows(analyzeMiddlewareSoleAuthz(files({ "lib/metrics.ts": arrow, "lib/db.ts": READS.Prisma?.client["lib/db.ts"] ?? "", [PAGE]: page })).findings)).toEqual([`${PAGE}:3`]);
+  });
+
+  it("does not report a helper that reads nothing privileged, one that checks the caller itself, or a read two modules away", () => {
+    const benign = `export async function getAdminMetrics() { return [{ metric: "uptime" }]; }`;
+    expect(analyzeMiddlewareSoleAuthz(files({ "lib/metrics.ts": benign, [PAGE]: page })).census).toMatchObject({ routes: 1, privilegedRoutes: 0, emitted: 0 });
+    const checks = `import { admin } from "./admin";\nimport { getServerSession } from "next-auth";\nimport { redirect } from "next/navigation";\nexport async function getAdminMetrics() {\n  const s = await getServerSession();\n  if (!s) redirect("/");\n  return (await admin.from("admin_metrics").select("metric")).data;\n}`;
+    expect(analyzeMiddlewareSoleAuthz(files({ "lib/metrics.ts": checks, [PAGE]: page })).census).toMatchObject({ privilegedRoutes: 1, selfAuthenticated: 1, emitted: 0 });
+    // Two hops: the route's helper calls another module's function. Not followed, so not judged,
+    // and the scope row counts it among the routes this pass did not judge.
+    const twoHops = { "lib/metrics.ts": `import { load } from "./inner";\nexport async function getAdminMetrics() { return load(); }`, "lib/inner.ts": `import { admin } from "./admin";\nexport async function load() { return (await admin.from("t").select("a")).data; }`, [PAGE]: page };
+    const r = analyzeMiddlewareSoleAuthz(files(twoHops));
+    expect(r.census).toMatchObject({ routes: 1, privilegedRoutes: 0, emitted: 0 });
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("or a call through a namespace import or more than one module is outside this pass (GitLab #1658)");
   });
 });
 
@@ -875,7 +964,7 @@ describe("mw-sole-authz over targets/calibration", () => {
     expect(ids(result.findings)).toEqual(["AUTH-mw-sole-authz-apps-console-app-admin-metrics-page-tsx", "M1-MWSOLE-00", "M1-MWSOLE-01", "M1-MWSOLE-SCOPE-00"]);
   });
   it("keeps the staged population legible", () => {
-    expect(result.census).toMatchObject({ middlewares: 18, gatingMiddlewares: 6, unrecognizedMiddlewares: 12, routes: 7, serviceRoleRoutes: 7, covered: 2, selfAuthenticated: 1, emitted: 1, unresolved: 5, excluded: 1 });
+    expect(result.census).toMatchObject({ middlewares: 18, gatingMiddlewares: 6, unrecognizedMiddlewares: 12, routes: 7, privilegedRoutes: 7, covered: 2, selfAuthenticated: 1, emitted: 1, unresolved: 5, excluded: 1 });
   });
   it("names every unconfirmed middleware, uncapped: root, portal, kiosk, ledger, the round-7 forge, patched, relay, legacy and rewired controls, the round-8 beacon and remapped ones, and the round-10 unlisted one", () => {
     const row = result.findings.find((f) => f.id === "M1-MWSOLE-01");
@@ -886,7 +975,7 @@ describe("mw-sole-authz over targets/calibration", () => {
     // The prefetch exemption (D1), the numeric-only matcher over a dynamic route (D3), the `(.*)`
     // matcher over an optional catch-all (P1), the duplicate matcher (M11) and the intercepting route
     // (P6) leave their routes not judged: they reach the client as M1-MWSOLE-00, never as a claim.
-    expect(result.findings.find((f) => f.id === "M1-MWSOLE-00")?.title).toBe("5 service-role routes not judged for sole-middleware authorization");
+    expect(result.findings.find((f) => f.id === "M1-MWSOLE-00")?.title).toBe("5 privileged-read routes not judged for sole-middleware authorization");
   });
   it("reads the console proxy's matcher: /reports (N-MW-SOLE-AUTHZ-MATCHER-EXCLUDED) is excluded, not claimed", () => {
     expect(result.findings.some((f) => f.location.startsWith("apps/console/app/reports/"))).toBe(false);

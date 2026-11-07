@@ -25,7 +25,9 @@
 //      whole subtree (`<prefix>/:path*`, or `(.*)` when it also admits an optional catch-all's bare
 //      prefix), and an intercepting route is never resolved;
 //   3. the shape's deny does not redirect the caller to this very route (also M1-MWSOLE-00);
-//   4. the route itself runs a service-role (RLS-bypassing) query, and the code a request runs makes
+//   4. the route runs a privileged read this pass recognizes (privilegedRead: a Supabase service-role
+//      chain, or a Prisma, Drizzle, pg or postgres.js query, in the route file or one imported
+//      function, GitLab #1658), and the code a request runs makes
 //      no session/auth check whose outcome is used, throwing verifier call, or shared-secret
 //      comparison against request input, itself or in a helper GateResolver resolves that can deny
 //      or whose result it uses (routeAuthenticates; cleared routes are counted in
@@ -71,9 +73,9 @@
 // does deny (`apps/console/`, the verify-or-deny shape).
 //
 // SCOPE, stated so a silence is not read as a clean bill of health:
-//   - privileged access means a Supabase SERVICE-ROLE chain (owner-id.ts's `isServiceRooted`). A
-//     Prisma/Drizzle/raw-SQL route, or a read reached only through an imported data-access helper,
-//     is not examined (GitLab #1658).
+//   - privileged access means a read privilegedRead recognizes (GitLab #1658). Another ORM or driver,
+//     a client not resolved within one import, and a read more than one imported module away are
+//     not examined, and M1-MWSOLE-SCOPE-00 says so.
 //   - App Router `page.*` server components and `route.*` handlers, Pages Router `pages/api/**` and
 //     `getServerSideProps` pages. Server Actions are not routes, and a check in a parent `layout.*`
 //     is not read (operator ruling 2026-10-31: a layout does not clear a route).
@@ -1454,19 +1456,160 @@ export function middlewareCoverage(mw: Pick<Middleware, "matchers">, url: string
   return "unresolved";
 }
 
-function firstServiceRoleQuery(sf: ts.SourceFile): ts.CallExpression | undefined {
-  const serviceNames = collectServiceClientNames(sf, sf);
-  let hit: ts.CallExpression | undefined;
-  const visit = (node: ts.Node) => {
+// GitLab #1658: the privileged reads this pass recognizes. Each runs with no database-side row
+// layer this pass reads in front of it, so behind a confirmed gate the middleware is the only check
+// it can see:
+//  - a Supabase SERVICE-ROLE `.from()`/`.rpc()` chain (owner-id.ts's `isServiceRooted`), which
+//    bypasses RLS;
+//  - a Prisma model or raw query (`prisma.<model>.<op>()` with an op in PRISMA_QUERY_OPS, or
+//    `prisma.$queryRaw…`) on a client built by `new PrismaClient(…)`;
+//  - a Drizzle query (`db.<op>(…)` with an op in DRIZZLE_QUERY_OPS, or `db.query.<table>.findMany|
+//    findFirst()`) on a client built by drizzle-orm's `drizzle(…)`;
+//  - raw SQL through pg (`<pool>.query(…)` on `new Pool|Client(…)` from "pg") or postgres.js (a
+//    tagged template or `.unsafe(…)` on the client its default export builds).
+// A client binding is resolved to its declaration in the route file, or in the scanned module it is
+// imported from (one hop). A call to a function the route imports from a scanned module (one hop,
+// collectValueImports) whose own body runs such a read makes the route privileged too. Kysely,
+// TypeORM, Sequelize, Knex, Mongoose and other drivers, a client resolved further than one import,
+// and a call through a namespace import or a second module are not followed, and that population
+// is disclosed in M1-MWSOLE-SCOPE-00.
+const PRISMA_QUERY_OPS = /^(?:findMany|findFirst|findFirstOrThrow|findUnique|findUniqueOrThrow|count|aggregate|groupBy|create|createMany|createManyAndReturn|update|updateMany|upsert|delete|deleteMany)$/;
+const PRISMA_RAW = /^\$(?:queryRaw|queryRawUnsafe|executeRaw|executeRawUnsafe)$/;
+const DRIZZLE_QUERY_OPS = /^(?:select|selectDistinct|insert|update|delete|execute)$/;
+type ClientKind = "Prisma" | "Drizzle" | "pg" | "postgres.js";
+type ReadKind = "service-role" | ClientKind;
+const READ_TEXT: Record<ReadKind, string> = {
+  "service-role": "service-role read",
+  Prisma: "Prisma query",
+  Drizzle: "Drizzle query",
+  pg: "raw SQL query (pg)",
+  "postgres.js": "raw SQL query (postgres.js)",
+};
+interface PrivilegedRead {
+  kind: ReadKind;
+  /** The node the finding points at: the read itself, or the route's call to the helper that runs it. */
+  node: ts.Node;
+  /** The imported helper whose body runs the read, when the route reaches it through one. */
+  via?: { name: string; path: string };
+}
+interface ReadContext {
+  sources: ReadonlyMap<string, ts.SourceFile>;
+  sourcePaths: Set<string>;
+  aliases: readonly PathAlias[];
+}
+
+// The client a binding initializer builds, judged from what its declaring module imports.
+function clientKind(sf: ts.SourceFile, init: ts.Node): ClientKind | undefined {
+  const imports = importsOf(sf);
+  const from = (local: string, module: RegExp) => module.test(imports.get(local)?.module ?? "");
+  let kind: ClientKind | undefined;
+  const visit = (n: ts.Node) => {
+    if (kind) return;
+    if (ts.isNewExpression(n)) {
+      const callee = n.expression;
+      if (ts.isIdentifier(callee) && callee.text === "PrismaClient") kind = "Prisma";
+      else if (ts.isIdentifier(callee) && /^(?:Pool|Client)$/.test(callee.text) && from(callee.text, /^pg$/)) kind = "pg";
+      else if (ts.isPropertyAccessExpression(callee) && /^(?:Pool|Client)$/.test(callee.name.text) && ts.isIdentifier(callee.expression) && from(callee.expression.text, /^pg$/)) kind = "pg";
+    } else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
+      if (n.expression.text === "drizzle" && from("drizzle", /^drizzle-orm(?:\/|$)/)) kind = "Drizzle";
+      else if (from(n.expression.text, /^postgres$/) && imports.get(n.expression.text)?.name === "default") kind = "postgres.js";
+    }
+    if (!kind) ts.forEachChild(n, visit);
+  };
+  visit(init);
+  return kind;
+}
+
+// The initializer of a top-level binding `name` in `sf`, following `export default <name>`.
+function topLevelInitializer(sf: ts.SourceFile, name: string): ts.Expression | undefined {
+  const decl = topLevelDeclarations(sf).get(name);
+  if (decl && ts.isVariableDeclaration(decl)) return decl.initializer;
+  if (name !== "default") return undefined;
+  for (const s of sf.statements) if (ts.isExportAssignment(s) && !s.isExportEquals) return ts.isIdentifier(s.expression) ? topLevelInitializer(sf, s.expression.text) : s.expression;
+  return undefined;
+}
+
+// The client a receiver identifier in `sf` is: declared in the file, or imported from a scanned
+// module that declares it (one hop).
+function clientOf(ctx: ReadContext, sf: ts.SourceFile, name: string, imported: ReadonlyMap<string, { path: string; name: string }>): ClientKind | undefined {
+  const local = topLevelInitializer(sf, name) ?? variableInitializer(sf, name);
+  if (local) return clientKind(sf, local);
+  const imp = imported.get(name);
+  const target = imp ? ctx.sources.get(imp.path) : undefined;
+  const init = imp && target ? topLevelInitializer(target, imp.name) : undefined;
+  return init && target ? clientKind(target, init) : undefined;
+}
+
+// The receiver identifier and the property names from it to the call: `prisma.user.findMany` ->
+// ["prisma", "user", "findMany"]. Undefined for any other callee shape.
+function accessPath(e: ts.Expression): [string, ...string[]] | undefined {
+  const names: string[] = [];
+  let cur = e;
+  while (ts.isPropertyAccessExpression(cur)) {
+    names.unshift(cur.name.text);
+    cur = cur.expression;
+  }
+  return ts.isIdentifier(cur) ? [cur.text, ...names] : undefined;
+}
+
+function isClientRead(kind: ClientKind | undefined, ops: readonly string[], tagged: boolean): boolean {
+  const [a = "", b = "", c = ""] = ops;
+  if (kind === "Prisma") return (!tagged && ops.length === 2 && PRISMA_QUERY_OPS.test(b)) || (ops.length === 1 && PRISMA_RAW.test(a));
+  if (kind === "Drizzle") return !tagged && ((ops.length === 1 && DRIZZLE_QUERY_OPS.test(a)) || (ops.length === 3 && a === "query" && /^(?:findMany|findFirst)$/.test(c)));
+  if (kind === "pg") return !tagged && ops.length === 1 && a === "query";
+  if (kind === "postgres.js") return tagged ? ops.length === 0 : ops.length === 1 && a === "unsafe";
+  return false;
+}
+
+// The first privileged read `node` itself runs, judged from the module at `path`.
+function directRead(ctx: ReadContext, path: string, sf: ts.SourceFile, node: ts.Node): PrivilegedRead | undefined {
+  const serviceNames = collectServiceClientNames(node, sf);
+  const imported = collectValueImports(sf, path, ctx.sourcePaths, [...ctx.aliases]);
+  const kinds = new Map<string, ClientKind | undefined>();
+  const kindOf = (name: string) => {
+    if (!kinds.has(name)) kinds.set(name, clientOf(ctx, sf, name, imported));
+    return kinds.get(name);
+  };
+  let hit: PrivilegedRead | undefined;
+  const visit = (n: ts.Node) => {
     if (hit) return;
-    if (ts.isCallExpression(node)) {
-      const names = callChainNames(node);
-      if ((names.includes("from") || names.includes("rpc")) && isServiceRooted(node, serviceNames)) {
-        hit = node;
-        return;
+    if (ts.isCallExpression(n)) {
+      const names = callChainNames(n);
+      if ((names.includes("from") || names.includes("rpc")) && isServiceRooted(n, serviceNames)) hit = { kind: "service-role", node: n };
+    }
+    const tagged = ts.isTaggedTemplateExpression(n);
+    const access = ts.isCallExpression(n) ? accessPath(n.expression) : tagged ? accessPath(n.tag) : undefined;
+    if (!hit && access) {
+      const [root, ...ops] = access;
+      const kind = kindOf(root);
+      if (kind && isClientRead(kind, ops, tagged)) hit = { kind, node: n };
+    }
+    if (!hit) ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return hit;
+}
+
+// The route's first privileged read: in the file itself, or in the body of a function it calls
+// that it imports from a scanned module (one hop).
+function privilegedRead(ctx: ReadContext, path: string, sf: ts.SourceFile): PrivilegedRead | undefined {
+  const direct = directRead(ctx, path, sf, sf);
+  if (direct) return direct;
+  const imported = collectValueImports(sf, path, ctx.sourcePaths, [...ctx.aliases]);
+  let hit: PrivilegedRead | undefined;
+  const visit = (n: ts.Node) => {
+    if (hit) return;
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
+      const imp = imported.get(n.expression.text);
+      const target = imp ? ctx.sources.get(imp.path) : undefined;
+      const decl = imp && target ? topLevelDeclarations(target).get(imp.name) : undefined;
+      const body = decl && ts.isVariableDeclaration(decl) ? decl.initializer && unwrap(decl.initializer) : decl;
+      if (imp && target && body && (ts.isFunctionDeclaration(body) || ts.isArrowFunction(body) || ts.isFunctionExpression(body))) {
+        const read = directRead(ctx, imp.path, target, body);
+        if (read) hit = { kind: read.kind, node: n, via: { name: n.expression.text, path: imp.path } };
       }
     }
-    ts.forEachChild(node, visit);
+    if (!hit) ts.forEachChild(n, visit);
   };
   visit(sf);
   return hit;
@@ -1641,12 +1784,13 @@ interface MwSoleAuthzCensus {
   unrecognizedMiddlewares: number;
   /** Request-entry routes behind a gate: its matcher admits them, or is not evaluable. */
   routes: number;
-  serviceRoleRoutes: number;
-  /** Service-role routes JUDGED: admitted, and not the target of the gate's own deny. */
+  /** Routes behind a gate that run a privileged read this pass recognizes (privilegedRead, #1658). */
+  privilegedRoutes: number;
+  /** Privileged-read routes JUDGED: admitted, and not the target of the gate's own deny. */
   covered: number;
   /** Request-entry routes under a gate's root that its matcher excludes (any data access). */
   excluded: number;
-  /** Service-role routes not judged: matcher not evaluable, or the deny sends the caller to the route itself. */
+  /** Privileged-read routes not judged: matcher not evaluable, or the deny sends the caller to the route itself. */
   unresolved: number;
   selfAuthenticated: number;
   emitted: number;
@@ -1675,7 +1819,7 @@ function placementProblem(path: string, dir: string, projectRoot: string, served
 }
 
 export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliases: readonly PathAlias[] = collectPathAliases([...files]), targetPaths?: readonly string[], locked?: LockedVersions): { findings: Finding[]; census: MwSoleAuthzCensus } {
-  const census: MwSoleAuthzCensus = { middlewares: 0, gatingMiddlewares: 0, unrecognizedMiddlewares: 0, routes: 0, serviceRoleRoutes: 0, covered: 0, excluded: 0, unresolved: 0, selfAuthenticated: 0, emitted: 0 };
+  const census: MwSoleAuthzCensus = { middlewares: 0, gatingMiddlewares: 0, unrecognizedMiddlewares: 0, routes: 0, privilegedRoutes: 0, covered: 0, excluded: 0, unresolved: 0, selfAuthenticated: 0, emitted: 0 };
   const findings: Finding[] = [];
   const product = files.filter((f) => SOURCE_EXT.test(f.path) && !NON_PRODUCT_SEGMENT.test(f.path));
   const sources = new Map(product.map((f) => [f.path, parse(f.path, f.text)]));
@@ -1687,6 +1831,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
   const hasRoutes = (dir: string) => allPaths.some((p) => p.startsWith(`${dir}app/`) || p.startsWith(`${dir}pages/`));
   const gates = new GateResolver(sources, [...aliases]);
   const sourcePaths = new Set(sources.keys());
+  const readContext: ReadContext = { sources, sourcePaths, aliases };
 
   const middlewares: (Middleware & { gate: Gate })[] = [];
   const unrecognized: Middleware[] = [];
@@ -1732,9 +1877,9 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
         continue;
       }
       census.routes++;
-      const query = firstServiceRoleQuery(sf);
-      if (!query) continue;
-      census.serviceRoleRoutes++;
+      const read = privilegedRead(readContext, path, sf);
+      if (!read) continue;
+      census.privilegedRoutes++;
       if (coverage === "unresolved" || mw.gate.target === url) {
         census.unresolved++;
         continue;
@@ -1745,17 +1890,21 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
         continue;
       }
       census.emitted++;
+      const what = `${READ_TEXT[read.kind]}${read.via ? ` through ${read.via.name} (${read.via.path})` : ""}`;
+      const query = read.kind === "service-role" ? "service-role query" : READ_TEXT[read.kind];
+      const runs = read.kind === "service-role" ? "a service-role (RLS-bypassing) query" : `a ${query}`;
+      const database = read.kind === "service-role" ? "the database does not re-check either, because the service-role client bypasses RLS" : `this pass reads no database-side row policy behind a ${query}, which runs on the application's own database connection`;
       findings.push(
         mechanicalFinding({
           id: `AUTH-mw-sole-authz-${path.replace(/[^a-zA-Z0-9]+/g, "-")}`,
-          title: `${path} — service-role read whose only authorization check found is ${mw.path}`,
+          title: `${path} — ${what} whose only authorization check found is ${mw.path}`,
           severity: "Medium",
           category: "Broken access control",
           taxonomy: "Middleware is the sole authorization layer for a privileged route",
-          location: loc(path, sf, query),
-          evidence: `Heuristic "mw-sole-authz": ${mw.path} matches the confirmed gate shape "${mw.gate.shape}" (${SHAPE_TEXT[mw.gate.shape]}), with the deny \`${mw.gate.deny}\`, and its matcher admits \`${url}\`, the URL this file serves. Scope of this claim: from the source as committed, this pass verified the gate's shape (read literally, not executed), the matcher, that next.config sets only keys it confirms leave routing and module resolution alone, that each verification library is a listed registry package with no override, and that the app's Next version is at or above the CVE-2025-29927 fix. It does not evaluate these build-time inputs: a Babel config, instrumentation.* files, committed .env* files, tsconfig path aliases in any file other than a tsconfig*.json or jsconfig*.json, and package.json browser, imports and exports aliases. Where it found one that could change the gate, it disclosed the middleware instead of making this claim. This file runs a service-role (RLS-bypassing) query, and the code a request runs here makes no session/auth check whose outcome it uses, no throwing verifier call and no shared-secret comparison against request input, in its own body or in any helper this pass resolved, so that middleware is the only authorization check this pass found between a caller and this data. Not examined: a check in a parent layout, a framework plugin, or a gateway outside the scanned tree.`,
-          impact: `If the middleware stops running for this URL — a matcher edit, a framework middleware-bypass bug such as CVE-2025-29927 (one request header skipped Next.js middleware entirely), or a rewrite that lands here — no check this pass can see stands between the caller and the service-role read, and the database does not re-check either, because the service-role client bypasses RLS.`,
-          fix: "Re-check the caller in the route (or in a data-access function every caller goes through): read the session server-side and verify the role before the service-role query runs. Keep the middleware as the first layer, not the only one.",
+          location: loc(path, sf, read.node),
+          evidence: `Heuristic "mw-sole-authz": ${mw.path} matches the confirmed gate shape "${mw.gate.shape}" (${SHAPE_TEXT[mw.gate.shape]}), with the deny \`${mw.gate.deny}\`, and its matcher admits \`${url}\`, the URL this file serves. Scope of this claim: from the source as committed, this pass verified the gate's shape (read literally, not executed), the matcher, that next.config sets only keys it confirms leave routing and module resolution alone, that each verification library is a listed registry package with no override, and that the app's Next version is at or above the CVE-2025-29927 fix. It does not evaluate these build-time inputs: a Babel config, instrumentation.* files, committed .env* files, tsconfig path aliases in any file other than a tsconfig*.json or jsconfig*.json, and package.json browser, imports and exports aliases. Where it found one that could change the gate, it disclosed the middleware instead of making this claim. This file ${read.via ? `calls ${read.via.name} from ${read.via.path}, which runs ${runs}` : `runs ${runs}`}, and the code a request runs here makes no session/auth check whose outcome it uses, no throwing verifier call and no shared-secret comparison against request input, in its own body or in any helper this pass resolved, so that middleware is the only authorization check this pass found between a caller and this data. Not examined: a check in a parent layout, a framework plugin, or a gateway outside the scanned tree.`,
+          impact: `If the middleware stops running for this URL — a matcher edit, a framework middleware-bypass bug such as CVE-2025-29927 (one request header skipped Next.js middleware entirely), or a rewrite that lands here — no check this pass can see stands between the caller and the ${READ_TEXT[read.kind]}, and ${database}.`,
+          fix: `Re-check the caller in the route (or in a data-access function every caller goes through): read the session server-side and verify the role before the ${query} runs. Keep the middleware as the first layer, not the only one.`,
           precisionTier: "review",
           cwe: ["CWE-862: Missing Authorization"],
           owasp: ["A01:2021 - Broken Access Control"],
@@ -1776,7 +1925,7 @@ function coverageDisclosure(census: MwSoleAuthzCensus): Finding[] {
   return [
     {
       id: "M1-MWSOLE-00",
-      title: `${n} service-role route${n === 1 ? "" : "s"} not judged for sole-middleware authorization`,
+      title: `${n} privileged-read route${n === 1 ? "" : "s"} not judged for sole-middleware authorization`,
       severity: "Info",
       confidence: "N/A",
       category: "Coverage",
@@ -1788,7 +1937,7 @@ function coverageDisclosure(census: MwSoleAuthzCensus): Finding[] {
         "(a non-literal or unparseable pattern, a `has`/`missing` request condition, a config key given twice or spread, or a pattern not proven to admit every URL a dynamic, catch-all or intercepting route serves), or at the very URL the deny sends a caller to, so whether the middleware keeps a caller with no session out of " +
         `${plural(n, "it", "them")} was not judged.`,
       impact:
-        "For these routes, middleware-only authorization was neither confirmed nor ruled out. Zero AUTH-mw-sole-authz findings on this codebase is not a statement that every service-role route re-checks its caller.",
+        "For these routes, middleware-only authorization was neither confirmed nor ruled out. Zero AUTH-mw-sole-authz findings on this codebase is not a statement that every privileged-read route re-checks its caller.",
       fix: "Confirm by hand that each of these routes either re-checks the caller itself or is deliberately public; a static matcher literal lets the pass judge them.",
       value: 1,
       ease: 4,
@@ -1846,27 +1995,27 @@ function scopeDisclosure(census: MwSoleAuthzCensus): Finding[] {
   if (census.gatingMiddlewares === 0) return [];
   const g = census.gatingMiddlewares;
   const notJudged = census.routes - census.covered;
-  const otherData = census.routes - census.serviceRoleRoutes;
+  const otherData = census.routes - census.privilegedRoutes;
   const cleared = census.selfAuthenticated
     ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input, itself or in a helper that can deny or whose result it uses (this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701)`
     : "";
   return [
     {
       id: "M1-MWSOLE-SCOPE-00",
-      title: `Sole-middleware authorization was judged only for Supabase service-role reads in the route file (${notJudged} of ${census.routes} route${census.routes === 1 ? "" : "s"} not judged)`,
+      title: `Sole-middleware authorization was judged only for the privileged reads this pass recognizes (${notJudged} of ${census.routes} route${census.routes === 1 ? "" : "s"} not judged)`,
       severity: "Info",
       confidence: "N/A",
       category: "Coverage",
-      taxonomy: "Coverage — sole-middleware authorization scope (Supabase service-role reads in the route file only)",
+      taxonomy: "Coverage — sole-middleware authorization scope (recognized privileged reads only)",
       location: "(repo-wide)",
       status: "Open",
       evidence:
         `${g} middleware${g === 1 ? "" : "s"} in this codebase ${g === 1 ? "matches" : "match"} a confirmed gate shape, and ${routes(census.routes)} behind ${g === 1 ? "it" : "them"}. ` +
-        `The mw-sole-authz pass judges a route only when it runs a Supabase service-role query in the route file itself: ${census.covered} ${plural(census.covered, "was", "were")} judged${cleared}; ` +
-        (census.unresolved ? `${census.unresolved} other service-role route${census.unresolved === 1 ? " was" : "s were"} not judged (disclosed in M1-MWSOLE-00); ` : "no other service-role route went unjudged; ") +
-        `the other ${otherData} were not judged for middleware-only authorization, because data read through Prisma, Drizzle, raw SQL, or a service-role call inside an imported module is outside this pass (GitLab #1658).`,
+        `The mw-sole-authz pass judges a route only when it runs a privileged read it recognizes, in the route file or in a function the route imports from one scanned module: a Supabase service-role query, or a Prisma, Drizzle, pg or postgres.js query on a client it resolves. ${census.privilegedRoutes} ${plural(census.privilegedRoutes, "route does", "routes do")}, and ${census.covered} ${plural(census.covered, "was", "were")} judged${cleared}; ` +
+        (census.unresolved ? `${census.unresolved} other privileged-read route${census.unresolved === 1 ? " was" : "s were"} not judged (disclosed in M1-MWSOLE-00); ` : "no other privileged-read route went unjudged; ") +
+        `the other ${otherData} were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (Kysely, TypeORM, Sequelize, Knex, Mongoose, mysql2 and others), a client this pass does not resolve within one import, or a call through a namespace import or more than one module is outside this pass (GitLab #1658).`,
       impact:
-        "A route outside that scope may rely on the middleware alone and would not be reported. Zero AUTH-mw-sole-authz findings is a statement about service-role reads in route files, not about every route behind the middleware.",
+        "A route outside that scope may rely on the middleware alone and would not be reported. Zero AUTH-mw-sole-authz findings is a statement about the privileged reads this pass recognizes, not about every route behind the middleware.",
       fix: "For routes that read data another way, confirm by hand that each re-checks the caller server-side (in the route or in the data-access function it calls) rather than relying on the middleware alone.",
       value: 1,
       ease: 4,
