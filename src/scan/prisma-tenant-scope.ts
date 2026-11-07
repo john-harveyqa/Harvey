@@ -198,7 +198,7 @@ function wrapperDependencies(pkgText: string | undefined): string[] {
   const sections = { dependencies: p.dependencies, devDependencies: p.devDependencies, peerDependencies: p.peerDependencies };
   const hits: string[] = [];
   for (const [section, deps] of Object.entries(sections)) {
-    for (const d of TENANT_SCOPING_WRAPPER_DEPS) if (deps && d in deps) hits.push(`${d} (${section})`);
+    for (const d of TENANT_SCOPING_WRAPPER_DEPS) if (deps && typeof deps === "object" && d in deps) hits.push(`${d} (${section})`);
   }
   return hits;
 }

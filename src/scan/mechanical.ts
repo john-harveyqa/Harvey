@@ -37,6 +37,7 @@ import { liveRegistryIntegritySource, type RegistryIntegritySource } from "./reg
 import { runRegisteredSemgrepEngines } from "./mechanical-semgrep-registry.js";
 import { runRegisteredSecretsEngines } from "./mechanical-secrets-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+import { parseJsonObject } from "../parse-json-object.js";
 import { MECHANICAL_REGISTRY, type MechanicalRegistryEntry } from "./mechanical-engine-registry.js";
 import type { SemgrepDiagnosticEvidence, SemgrepExecutionOutcomeReceipt, SemgrepExecutionPlanReceipt } from "./semgrep-family-cache.js";
 import { assertSemgrepRegistryExecution, bindSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
@@ -243,7 +244,9 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
 
     // Framework/dependency CVEs.
     const packageSource = context.sourceAndRootManifest.find((file) => file.path === "package.json");
-    const pkg = packageSource ? JSON.parse(packageSource.text) as PackageJson : null;
+    // #1681: a syntactically invalid root manifest is disclosed by the dependency phases
+    // (DEP-OSV-00, the SBOM note); it must not abort the whole scan here.
+    const pkg = packageSource ? (parseJsonObject(packageSource.text) as PackageJson | undefined) ?? null : null;
     // #1471 — the lockfile's RESOLVED version, when there is one. Passing the manifest's range
     // floor as if it were installed made "Installed next@14.2.5" a false claim on this repo's own
     // calibration target, whose lockfile resolves the patched 14.2.35.

@@ -736,14 +736,30 @@ function unselectedRangeSources(dir: string, selected?: string): DependencyRange
 
 // The manifest fallback. Direct dependencies only and the declared RANGE rather than a resolved
 // version — a real but plainly-labelled degradation, never presented as the resolved tree.
-function manifestComponents(dir: string): SbomComponent[] {
+// A manifest that is present but not valid JSON (a merge conflict, a trailing comma, a template
+// placeholder) is a target-input defect to disclose, never a reason to abort the scan (#1681).
+function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string } {
   const path = join(dir, "package.json");
-  if (!existsSync(path)) return [];
-  const pkg = JSON.parse(readFileSync(path, "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
-  return [
-    ...Object.entries(pkg.dependencies ?? {}).map(([name, version]) => ({ name, version })),
-    ...Object.entries(pkg.devDependencies ?? {}).map(([name, version]) => ({ name, version, dev: true })),
-  ];
+  if (!existsSync(path)) return { components: [] };
+  let pkg: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!isRecord(parsed)) return { components: [], unreadable: "package.json is valid JSON but not an object" };
+    pkg = parsed;
+  } catch (err) {
+    return { components: [], unreadable: `package.json is not valid JSON (${(err as Error).message})` };
+  }
+  // A section that is not an object of string ranges contributes nothing rather than a non-string "version".
+  const declared = (section: unknown): [string, string][] =>
+    isRecord(section) ? Object.entries(section).filter((entry): entry is [string, string] => typeof entry[1] === "string") : [];
+  const malformed = ["dependencies", "devDependencies"].filter((section) => pkg[section] !== undefined && !isRecord(pkg[section]));
+  return {
+    components: [
+      ...declared(pkg.dependencies).map(([name, version]) => ({ name, version })),
+      ...declared(pkg.devDependencies).map(([name, version]) => ({ name, version, dev: true })),
+    ],
+    ...(malformed.length ? { unreadable: `package.json ${malformed.join(" and ")} ${malformed.length > 1 ? "are" : "is"} not an object of version ranges and contributed no components` } : {}),
+  };
 }
 
 export function collectDependencies(dir: string): DependencySource {
@@ -786,7 +802,7 @@ export function collectDependencies(dir: string): DependencySource {
     }
     // A lockfile that is present but yields nothing is the dangerous case: it looks like a clean
     // parse. Degrade to the manifest and say the lockfile was not understood.
-    const fallback = manifestComponents(dir);
+    const { components: fallback, unreadable } = manifestComponents(dir);
     return {
       components: fallback,
       installations: [],
@@ -797,17 +813,20 @@ export function collectDependencies(dir: string): DependencySource {
       rangeScopes,
       note:
         `${file} is present but Harvey could not extract components from it${parseError ? ` (${parseError})` : ""}. ` +
+        (unreadable ? `The manifest fallback is also unavailable: ${unreadable}, so NO dependency inventory could be built from this target. ` : "") +
         "This BOM lists the manifest's DIRECT dependencies at their declared version RANGES only — the transitive tree is NOT included and the versions are not resolved. Do not treat it as a complete inventory.",
     };
   }
 
-  const fallback = manifestComponents(dir);
+  const { components: fallback, unreadable } = manifestComponents(dir);
   const rangeScopes = unselectedRangeSources(dir);
   const unsupportedLockfiles = rangeScopes.length > 0
     ? `Lockfile source(s) ${rangeScopes.map((scope) => scope.source).join(", ")} are present, but no supported resolved-tree parser selected them.`
     : undefined;
   if (fallback.length === 0) {
-    return { components: [], installations: [], licenseOrigins: [], unresolvedLockAliases: [], source: "(none)", completeness: "unknown", note: unsupportedLockfiles
+    return { components: [], installations: [], licenseOrigins: [], unresolvedLockAliases: [], source: "(none)", completeness: "unknown", note: unreadable
+      ? `${unsupportedLockfiles ? `${unsupportedLockfiles} ` : ""}${unreadable}, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.`
+      : unsupportedLockfiles
       ? `${unsupportedLockfiles} No manifest dependency inventory was available. This is an empty BOM, not a dependency-free project.`
       : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes };
   }
@@ -818,7 +837,7 @@ export function collectDependencies(dir: string): DependencySource {
     unresolvedLockAliases: [],
     source: "package.json",
     completeness: "incomplete",
-    note: `${unsupportedLockfiles ?? "No lockfile was found."} This BOM lists the manifest's DIRECT dependencies at their declared version RANGES only — the transitive tree is NOT included and the versions are not resolved.`,
+    note: `${unsupportedLockfiles ?? "No lockfile was found."}${unreadable ? ` ${unreadable}.` : ""} This BOM lists the manifest's DIRECT dependencies at their declared version RANGES only — the transitive tree is NOT included and the versions are not resolved.`,
     rangeScopes,
   };
 }

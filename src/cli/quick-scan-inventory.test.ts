@@ -604,4 +604,24 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("data-exposure rating for M10");
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("M1 product-source hygiene was not assessed");
   }, 120000);
+
+  // GitLab #1681: a root package.json that is not valid JSON used to throw out of
+  // `new MechanicalScanContext` (sbom.ts manifestComponents) and abort the whole scan.
+  // Wrong-shaped manifests (null, string sections) are covered in-process by malformed-target-manifests.test.ts.
+  it("completes the real quick-scan and discloses a syntactically invalid root manifest in JSON and SARIF", async () => {
+    const manifest = '{ "name": "broken", ';
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-invalid-manifest-"));
+    dirs.push(repo);
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), manifest);
+    writeFileSync(join(repo, "src", "main.ts"), "export const main = 1;\n");
+    const jsonOut = join(repo, "quick.json");
+    const sarifOut = join(repo, "quick.sarif");
+    await run([CLI, "--dir", repo, "--json", "--out", jsonOut, "--sarif-out", sarifOut]);
+    const disclosure = "manifest is not valid JSON, dependencies not read";
+    const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { informational?: Finding[] };
+    expect(report.informational?.find((finding) => finding.id === "DEP-OSV-00")?.title).toContain(disclosure);
+    expect(readFileSync(sarifOut, "utf8")).toContain(disclosure);
+    expect(readFileSync(sarifOut, "utf8")).toContain("DEP-OSV-00");
+  }, 240000);
 });

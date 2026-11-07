@@ -661,7 +661,9 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       if (pkg && typeof pkg === "object" && ["dependencies", "devDependencies", "optionalDependencies"].every((section) => !pkg[section] || Object.keys(pkg[section] as object).length === 0)) {
         return { ...base, disposition: "not-applicable", reason: "No external dependency declarations or selected lockfile in this manifest root." };
       }
-    } catch { /* Malformed manifests remain explicitly unassessed. */ }
+    } catch (error) {
+      return { ...base, disposition: "missing-input", reason: `Not assessed: this manifest is not valid JSON (${error instanceof Error ? error.message : String(error)}), so its dependency declarations could not be read and no dependency was checked against advisories. Fix the manifest syntax and re-run.` };
+    }
     return { ...base, disposition: "missing-input", reason: "Not assessed: this manifest has no selected supported lockfile or recorded workspace importer; manifest ranges are not resolved versions." };
   });
   return { schema: 1, inputs, sha256: inputHash(JSON.stringify(inputs)) };
@@ -987,7 +989,7 @@ export function osvUnavailableFinding(reason: string | OsvAssessment): Finding {
       const missing = input.unassessedPackages.length ? `${input.unassessedPackages.length - input.ambiguousPackages.length} resolved packages absent from provider output${input.ambiguousPackages.length ? `; ${input.ambiguousPackages.length} workspace/third-party origins ambiguous` : ""}` : `${input.unversionedPackages.length} provider packages lack resolved versions`;
       return `${input.path}: ${input.status === "not-assessed" ? (input.reason ?? "provider examination incomplete").split(/\.\s/)[0]!.slice(0, 160) : missing}`;
     }),
-    ...assessment.inventory.inputs.filter((input) => ["unsupported", "unselected", "missing-input"].includes(input.disposition)).map((input) => `${input.path}: ${input.disposition === "unselected" ? "alternate tree not assessed" : input.disposition === "missing-input" ? "no supported resolved input" : "unsupported format"}`),
+    ...assessment.inventory.inputs.filter((input) => ["unsupported", "unselected", "missing-input"].includes(input.disposition)).map((input) => `${input.path}: ${input.disposition === "unselected" ? "alternate tree not assessed" : input.disposition === "missing-input" ? (input.reason?.includes("is not valid JSON") ? "manifest is not valid JSON, dependencies not read" : "no supported resolved input") : "unsupported format"}`),
     ...assessment.invocations.filter((input) => input.notApplicablePackages.length).map((input) => `${input.path}: ${input.notApplicablePackages.length} workspace package/link records excluded from third-party examination`),
   ] : [];
   const summary = gaps.length ? `${gaps.slice(0, 3).join("; ")}${gaps.length > 3 ? `; ${gaps.length - 3} more input gaps` : ""}` : "no applicable Node lockfile population";
