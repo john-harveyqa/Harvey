@@ -180,8 +180,18 @@ describe("outside the allowlist: never claimed, always disclosed by name (M1-MWS
   }
 
   it("says when the entry point itself was not read (next-auth v5 `export { auth as middleware }`, #1702)", () => {
-    const r = withMw(`export { auth as middleware } from "./auth";`, { "auth.ts": `export const { auth } = NextAuth({});`, "app/admin/page.tsx": UNGATED_PAGE });
-    expect(r.findings[0]?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its exported entry point is not one this pass reads)");
+    // Probe V5b exactly as #1702 states it: next-auth v5's documented one-liner, with an
+    // `authorized` callback. It is disclosed by name with its routes stated as not judged, never
+    // judged and never a silent zero (operator ruling 2026-11-02: a shape that needs a helper
+    // followed stays disclosed).
+    const auth = `import NextAuth from "next-auth";\nexport const { auth, handlers } = NextAuth({ providers: [], callbacks: { authorized: async ({ auth }) => !!auth } });`;
+    const r = withMw(`export { auth as middleware } from "./auth";`, { "auth.ts": auth, "app/admin/page.tsx": UNGATED_PAGE });
+    expect(soleRows(r.findings)).toEqual([]);
+    expect(r.census).toMatchObject({ middlewares: 1, gatingMiddlewares: 0, unrecognizedMiddlewares: 1 });
+    const row = r.findings.find((f) => f.id === "M1-MWSOLE-01");
+    expect(row?.title).toBe("1 middleware not confirmed to block a caller with no session; the routes behind it were not judged");
+    expect(row?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its exported entry point is not one this pass reads)");
+    expect(row?.evidence).toContain("so no route behind it was judged");
   });
 
   it("names every unconfirmed middleware, with plural grammar, next to a confirmed one", () => {
