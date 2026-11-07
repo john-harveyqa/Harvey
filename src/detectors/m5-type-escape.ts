@@ -2,7 +2,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
 import { loc, parse, type SourceInput } from "./common.js";
-import { isGeneratedSource, NON_PRODUCT, SOURCE_FILE } from "./load-sources.js";
+import { inWalkOrder, isGeneratedSource, NON_PRODUCT, SOURCE_FILE } from "./load-sources.js";
 
 type EscapeKind = "as-any" | "double-assertion" | "unexplained-ts-ignore";
 
@@ -205,7 +205,7 @@ export function detectM5TypeEscapeFindings(
 ): Finding[] {
   let id = 0;
   const findings: Finding[] = [];
-  for (const file of m5TypeEscapeSources(files)) {
+  for (const file of inWalkOrder(m5TypeEscapeSources(files))) {
     const sf = parse(file.path, file.text);
     const rows = [
       ...(classifiers.assertions === false ? [] : assertionRows(sf)),

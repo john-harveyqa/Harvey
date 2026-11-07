@@ -1919,7 +1919,7 @@ rules:
       the input in both ternary arms, a guard placed inside a try block, and an object literal that
       also holds a nested object or function body. A copy made by any other call (structuredClone(x))
       handed to a helper, and a list stored in an object literal or array declared with let or var,
-      are NOT read either: the exit or list is taken as a constraint (GitLab #1777). A list that
+      are NOT read either: the exit or list is taken as a constraint. A list that
       another module mutates is not seen
       as mutated: Semgrep reads one file
       at a time, so a guard list that this file exports and a file that imports it mutates

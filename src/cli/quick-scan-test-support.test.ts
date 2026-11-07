@@ -113,5 +113,5 @@ describe("quick-scan child ownership", () => {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toContain("cpu-stall");
     } finally { await harness.cleanup(); }
-  }, 15_000);
+  });
 });

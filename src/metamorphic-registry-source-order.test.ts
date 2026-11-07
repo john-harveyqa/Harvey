@@ -156,7 +156,7 @@ describe("every registered detector is invariant under permuted source input (#1
   const context = new MechanicalScanContext("targets/calibration");
   afterAll(() => context.dispose());
   // Detectors that number findings positionally: walk-order sorting is what makes these pass.
-  const POSITIONAL = new Set(["handrolled-indicators", "m1-exception-flow", "m5-exception-flow", "m8-vacuous-assertion"]);
+  const POSITIONAL = new Set(["handrolled-indicators", "m1-exception-flow", "m5-exception-flow", "m5-type-escape", "m8-vacuous-assertion"]);
   const exercised = new Map<string, number>();
 
   it.each(MECHANICAL_DETECTORS.map((definition) => [definition.id, definition] as const))("%s", (id, definition) => {
