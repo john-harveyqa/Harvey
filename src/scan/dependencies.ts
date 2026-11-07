@@ -365,6 +365,25 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     osvSeverity: "Medium",
     divergenceReason: "a signature-verification bypass on the auth token is full account takeover in a multi-tenant-auth context, higher-impact than the advisory's general-purpose rating assumes",
   },
+  // GitLab #1776: undici GHSA-mqg3-3v4r-cm32 (CVE-2026-116592), published by nodejs/undici on
+  // 2026-11-05. Ranges are the repository advisory's own `vulnerable_version_range`, verbatim
+  // (MEASURED 2026-11-07, api.github.com/repos/nodejs/undici/security-advisories/GHSA-mqg3-3v4r-cm32):
+  // ">= 7.30.1, < 7.30.2" and ">= 8.12.2, < 8.12.4", patched 7.30.2 and 8.12.4; high, CVSS 3.1 7.4.
+  // Kept `osv-missing` although OSV now has a record under the CVE id: api.osv.dev/v1/vulns/CVE-2026-116592
+  // lists no `package` (one GIT range), so a package query for undici@8.12.2 returns nothing (MEASURED
+  // 2026-11-07) and no target's OSV pass reports it. Retire once OSV serves it under the npm package.
+  {
+    name: "undici",
+    ranges: [{ introduced: "7.30.1", fixed: "7.30.2" }, { introduced: "8.12.2", fixed: "8.12.4" }],
+    id: "CVE-2026-116592",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Cache poisoning and cross-user disclosure (GHSA-mqg3-3v4r-cm32, CVSS 7.4): with an originless `Agent` composing `compose(redirect(), cache())` over a shared cache, undici judges storability from the final redirect hop only, bypassing the CVE-2026-109829 fix, so a redirect bouncing through an untrusted origin is cached under the trusted key and an intermediate hop's `Vary` or `no-cache` is ignored.",
+    fix: "Upgrade undici to >= 7.30.2 (or >= 8.12.4 on the 8.x line).",
+    source: "https://github.com/nodejs/undici/security/advisories/GHSA-mqg3-3v4r-cm32",
+    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-mqg3-3v4r-cm32",
+  },
   // GitLab #1553 retired the five High undici advisories GitLab #1503 added here as `osv-missing`
   // (CVE-2026-109383, -109829, -109855, -87018, -109869; fixed in 6.29.1, 7.30.1 and 8.12.2). OSV
   // ingested every one on 2026-10-23/27 with the same SEMVER ranges and a HIGH rating (MEASURED
