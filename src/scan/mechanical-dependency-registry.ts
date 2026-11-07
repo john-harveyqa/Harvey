@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope } from "../sbom.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, validateOsvAssessment } from "./dependencies.js";
+import { checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
   checkKnownIoc,
   checkLicenseCompliance,
   checkLockfilePresence,
+  checkLockfileSync,
   checkNonRegistryDependencies,
   checkSlopsquat,
   checkTyposquat,
@@ -114,6 +115,8 @@ interface DependencyState extends DependencyInput {
   allNames: string[];
   license: ReturnType<typeof licenseScope>;
   lockfileLess: { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] };
+  /** GitLab #1719: every direct dependency of a lockfile-covered manifest, and whether that lockfile records it. */
+  lockfileSync: LockfileSyncUnit[];
 }
 
 interface DependencyDetectorDefinition {
@@ -215,9 +218,11 @@ function dependencyState(input: DependencyInput): DependencyState {
     .filter((edge) => !edge.direct || !manifestKeys.has(`${edge.ownerPath}\0${edge.section}\0${edge.name}`))
     .map((edge) => ({ manifest: edge.source, name: edge.name, range: edge.range, edge })))];
   const allNames = [...new Set([...declaredNames, ...license.candidates.map((candidate) => candidate.name)])];
-  const lockfileLess = lockfileLessManifests(input.scanDir, input.osv.assessment?.inventory ?? inventoryOsvInputs(input.scanDir, input.context.paths));
+  const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.scanDir, input.context.paths);
+  const lockfileLess = lockfileLessManifests(input.scanDir, inventory);
+  const lockfileSync = lockfileSyncUnits(input.scanDir, inventory);
   const curatedRoots = nestedCuratedRoots(input, lockfileLess.manifests, new Set(workspace.manifests.map((manifest) => manifest.label)));
-  return { ...input, emittedFindings: {}, curatedRoots, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess };
+  return { ...input, emittedFindings: {}, curatedRoots, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync };
 }
 
 // The producers whose rows stand in for an OSV occurrence of the same advisory (curatedAdvisoryIds).
@@ -319,6 +324,10 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   definition({ id: "dependency-slopsquat", order: 100, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkSlopsquat" }, additionalImplementations: [{ file: "src/scan/supply-chain.ts", exportName: "slopsquatCoverageFinding" }], taxonomies: ["Slopsquatted/hallucinated dependency", "Coverage — npm-registry existence check not assessed"], applicableFiles: population("declared external registry package names", ({ declaredNames }) => declaredNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ declaredNames, skipNetworkChecks }) => skipNetworkChecks ? [slopsquatCoverageFinding(declaredNames, NETWORK_SKIPPED_REASON)] : checkSlopsquat(declaredNames) }),
   definition({ id: "dependency-license", order: 110, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLicenseCompliance" }, taxonomies: ["Unknown/missing dependency license", "Copyleft license conflict", "Install lifecycle script (dependency)", "Coverage — dependency metadata assessment", "Coverage — dependency license not assessed"], applicableFiles: resolvedDependencies, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ license, skipNetworkChecks }) => checkLicenseCompliance(license, { skipRegistry: skipNetworkChecks, cacheDir: join(tmpdir(), "harvey-dependency-metadata-v1"), emitAssessment: true }) }),
   definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license }) => Boolean(pkg) || license.rangeScopes.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings }) => [supplyChainScopeFinding({ license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
+  definition({ id: "lockfile-sync", order: 125, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfileSync" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "lockfileSyncUnits" }], taxonomies: ["Lockfile out of sync with manifest"],
+    applicableFiles: population("direct dependencies of manifests a selected lockfile covers", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
+    enabled: ({ lockfileSync }) => lockfileSync.length > 0,
+    invoke: ({ lockfileSync }) => checkLockfileSync(lockfileSync) }),
   definition({ id: "lockfile-presence", order: 130, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfilePresence" }, taxonomies: ["Missing lockfile"], applicableFiles: population("supported lockfile paths", ({ context }) => context.paths.filter((path) => /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json)$/.test(path))), countExaminedUnits: () => 1, examinedUnitIdentities: () => semanticExaminedUnits("lockfile-presence", "semantic-check", ["supported-lockfile-presence"]), invoke: ({ scanDir, osv, context }) => checkLockfilePresence(scanDir, scanDir, osv.assessment?.inventory ?? inventoryOsvInputs(scanDir, context.paths)) }),
 ]);
 

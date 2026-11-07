@@ -697,6 +697,72 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** One direct dependency a manifest declares, as the lockfile that covers it is asked about it. */
+export interface LockfileSyncUnit {
+  manifest: string;
+  lockfile: string;
+  name: string;
+  section: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
+  range: string;
+  /** False when the lockfile records neither the declared name nor, for an `npm:` alias, the real one. */
+  recorded: boolean;
+}
+
+// A specifier the registry does not resolve by name: a lockfile records these under a source, not the
+// declared name, or (workspace, link, file) not at all, so absence there says nothing about sync.
+const LOCAL_OR_SOURCE_SPEC = /^(workspace|link|portal|file|git|github|gitlab|bitbucket|https?|ssh):|^git[+@]|^[\w.-]+\/[\w.-]+(#.*)?$/i;
+
+/**
+ * GitLab #1719: every direct dependency of a manifest that a selected lockfile covers, with whether
+ * that lockfile records the package at all. A manifest/lockfile pair is out of sync when a declared
+ * dependency has no lockfile entry: `npm ci` refuses to install from it, and a plain install resolves
+ * whatever the registry serves that day. Sections follow what the package manager installs: the three
+ * install sections always, and peerDependencies only for an npm lockfile v2+ (npm 7+ installs
+ * non-optional peers; pnpm and Yarn do not record an uninstalled peer). Workspace siblings are never
+ * flagged, since a lockfile records them as links or not at all.
+ */
+export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): LockfileSyncUnit[] {
+  const lockfiles = new Map(inventory.inputs.flatMap((input) => input.disposition === "selected" ? [[input.path, input] as const] : []));
+  const recorded = new Map<string, Set<string>>();
+  for (const [path, input] of lockfiles) {
+    recorded.set(path, new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])].map((identity) => /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(identity)?.[1]).filter((name): name is string => name !== undefined)));
+  }
+  const manifests = inventory.inputs.filter((input) => input.kind === "manifest" && basename(input.path) === "package.json");
+  const read = (path: string): Record<string, unknown> | undefined => {
+    try {
+      const raw: unknown = JSON.parse(readFileSync(join(dir, path), "utf8"));
+      return record(raw) ? raw : undefined;
+    } catch { return undefined; }
+  };
+  const parsed = new Map(manifests.map((input) => [input.path, read(input.path)] as const));
+  const siblings = new Set([...parsed.values()].flatMap((manifest) => typeof manifest?.name === "string" ? [manifest.name] : []));
+  const units: LockfileSyncUnit[] = [];
+  for (const input of manifests) {
+    const lockfile = input.disposition === "covered" ? input.selectedBy : undefined;
+    const names = lockfile ? recorded.get(lockfile) : undefined;
+    const manifest = parsed.get(input.path);
+    // An empty record is a lockfile that did not parse, which the OSV invocation already discloses.
+    if (!lockfile || !names || names.size === 0 || !manifest) continue;
+    const npmLockVersion = basename(lockfile) === "package-lock.json" || basename(lockfile) === "npm-shrinkwrap.json" ? (() => {
+      const raw = read(lockfile);
+      return typeof raw?.lockfileVersion === "number" ? raw.lockfileVersion : 0;
+    })() : 0;
+    const optionalPeers = record(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta : {};
+    const sections = ["dependencies", "devDependencies", "optionalDependencies", ...(npmLockVersion >= 2 ? ["peerDependencies" as const] : [])] as const;
+    for (const section of sections) {
+      const declared = manifest[section];
+      if (!record(declared)) continue;
+      for (const [name, range] of Object.entries(declared)) {
+        if (typeof range !== "string" || LOCAL_OR_SOURCE_SPEC.test(range.trim()) || siblings.has(name)) continue;
+        if (section === "peerDependencies" && record(optionalPeers[name]) && optionalPeers[name].optional === true) continue;
+        const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(range.trim())?.[1];
+        units.push({ manifest: input.path, lockfile, name, section, range, recorded: names.has(name) || (real !== undefined && names.has(real)) });
+      }
+    }
+  }
+  return units;
+}
+
 /** The identities a Yarn Berry lockfile resolves to a workspace (`resolution: "<name>@workspace:…"`). */
 function berryWorkspaceIdentities(text: string): string[] {
   if (!/^__metadata:\s*$/m.test(text)) return [];

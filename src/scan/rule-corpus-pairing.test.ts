@@ -157,7 +157,7 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
 
   it("proves dependency disclosure and missing-lockfile presence against executed existing roots", () => {
     const rows = outside();
-    expect(executedPairs.map((pair) => pair.detector).sort()).toEqual(["dependency-pinning", "lockfile-presence", "manifest-osv-advisories", "osv-advisories"]);
+    expect(executedPairs.map((pair) => pair.detector).sort()).toEqual(["dependency-pinning", "lockfile-presence", "lockfile-sync", "manifest-osv-advisories", "osv-advisories"]);
     for (const pair of executedPairs.filter((candidate) => candidate.detector === "lockfile-presence" || candidate.detector === "osv-advisories")) {
       expect(freeCountOutsideUnits().some((unit) => unit.id === pair.unit), pair.unit).toBe(true);
       expect(rows.find((row) => row.rule === pair.unit)?.twin?.fixture).toBe("test-quality");
@@ -176,6 +176,20 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
     expect(disclosure.severity).toBe("Info");
     expect(selectFreeFindings([disclosure])).toEqual([disclosure]);
     expect(selectGradedFindings([disclosure])).toEqual([]);
+  });
+
+  // GitLab #1719: the calibration root's manifest declares dependencies its package-lock.json does not
+  // record (positive); test-quality's lockfile records every one its manifest declares (twin).
+  it("proves the lockfile-sync unit against the executed calibration root and the in-sync test-quality root", () => {
+    const pair = executedPairs.find((candidate) => candidate.detector === "lockfile-sync")!;
+    expect(pair.unit).toBe("Lockfile out of sync with manifest");
+    expect(pair.positive.findings.map((finding) => finding.id).sort()).toEqual([
+      "SUP-LOCKFILE-DRIFT-package.json#expres", "SUP-LOCKFILE-DRIFT-package.json#jsonwebtoken",
+      "SUP-LOCKFILE-DRIFT-package.json#next-auth", "SUP-LOCKFILE-DRIFT-package.json#react-supabase-helpers",
+    ]);
+    expect(pair.negative.findings).toEqual([]);
+    expect(pair.negative.receipt.status).toBe("ran");
+    expect(pair.negative.receipt.unitsExamined).toBeGreaterThan(0);
   });
 
   // GitLab #1503: the declared-range disclosure twins two lockfile-less roots replaying the committed

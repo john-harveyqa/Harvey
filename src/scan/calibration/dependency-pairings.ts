@@ -25,7 +25,8 @@ async function scanRoot(targetDir: string, fixture: string, manifestAdvisories?:
     const input = { scanDir, context, pkg, osv, skipNetworkChecks: true, ...(manifestAdvisories ? { manifestAdvisories } : {}) };
     const early = await runRegisteredDependencyDetectors(input, "early");
     const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
-    return { fixture, osv, findingsByDetector: { ...early.findingsByDetector, ...supply.findingsByDetector }, records: [...early.records, ...supply.records] };
+    // The calibration root has no fixture directory; its tracked manifest stands for it in the pairing receipt.
+    return { fixture: fixture === "." ? "package.json" : fixture, osv, findingsByDetector: { ...early.findingsByDetector, ...supply.findingsByDetector }, records: [...early.records, ...supply.records] };
   } finally { context.dispose(); }
 }
 
@@ -62,13 +63,19 @@ export async function observeDependencyCorpusPairs(targetDir: string): Promise<D
       negative.osv.assessment.invocations.some((input) => input.status !== "assessed" || input.examinedPackages.length === 0)) {
     throw new Error("The dependency pairing negative did not complete its selected package examination");
   }
-  const testQualityNote = "Scored only against the independently executed test-quality root, whose selected lockfile resolves a nonempty package population. Absence of this taxonomy requires a completed producer receipt; it is not inferred from another root's aggregate output.";
+  // GitLab #1719: the calibration root itself is the executed positive. Its manifest declares
+  // dependencies its committed package-lock.json does not record (P-LOCKFILE-DRIFT-*); test-quality,
+  // whose lockfile records everything its manifest declares, is the benign twin. Adding a fixture root
+  // for this would change the pinned dry-run OSV capture's input inventory, so none is added.
+  const drifted = await scanRoot(targetDir, ".");
+  const testQualityNote ="Scored only against the independently executed test-quality root, whose selected lockfile resolves a nonempty package population. Absence of this taxonomy requires a completed producer receipt; it is not inferred from another root's aggregate output.";
   const snapshot = committedManifestAdvisorySource(CALIBRATION_MANIFEST_OSV_SNAPSHOT);
   const unassessed = await scanRoot(targetDir, "fixtures/b29-declared-range-unassessed", snapshot);
   const assessed = await scanRoot(targetDir, "fixtures/b29-next-patched-transitive", snapshot);
   return [
     pair({ unit: "Known-vulnerable dependency — coverage not assessed", detector: "osv-advisories", positive: "P-DEP-OSV-COVERAGE-NOT-ASSESSED", negative: "N-DEP-OSV-ASSESSMENT-COMPLETE", location: "(repo-wide)", note: testQualityNote }, positive, negative),
     pair({ unit: "Missing lockfile", detector: "lockfile-presence", positive: "P-MISSING-LOCKFILE", negative: "N-LOCKFILE-RESOLVED", location: "test-quality", note: testQualityNote }, positive, negative),
+    pair({ unit: "Lockfile out of sync with manifest", detector: "lockfile-sync", positive: "P-LOCKFILE-DRIFT-JSONWEBTOKEN", negative: "N-LOCKFILE-IN-SYNC", location: "test-quality", note: "Scored only against the independently executed test-quality root, whose manifest dependencies are all recorded in its selected lockfile and whose producer receipt shows a nonzero examination. The positive is the calibration root, whose package.json declares dependencies package-lock.json does not record." }, drifted, negative),
     pair({ unit: "Known-vulnerable dependency — declared range not assessed", detector: "manifest-osv-advisories", positive: "P-DEP-OSVQ-COVERAGE", negative: "N-DEP-OSVQ-ASSESSMENT-COMPLETE", location: "(repo-wide)", note: "Scored only against the independently executed b29-next-patched-transitive root: a lockfile-less manifest whose every declared range, and next@16.4.1's own dependency specs, were checked against the committed OSV snapshot. Absence of the disclosure requires that completed, nonzero producer receipt." }, unassessed, assessed),
     // GitLab #1090: "Unpinned dependency" is a whole-manifest unit whose findings carry manifest
     // coordinates, not fixture paths, so the filename-stem derivation can never twin it. The

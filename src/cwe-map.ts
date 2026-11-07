@@ -448,7 +448,7 @@ const NO_CWE: { match: (t: string) => boolean; reason: string }[] = [
   { match: (t) => t.endsWith("— suppressed by allowlist") || t.endsWith("— scope of assessment"), reason: "suppression count / scope disclosure — states what was deliberately not graded, not a weakness found" },
   // Supply-chain / dependency posture — the weakness lives in the third-party component; a per-CVE
   // CWE (when OSV provides one) travels on the individual finding, not this taxonomy label.
-  { match: (t) => /^(Known-vulnerable|Known-malicious|Slopsquatted|Possible typosquat|Unpinned|Non-registry|Install lifecycle|Missing lockfile|Copyleft|Unknown\/missing dependency|EOL framework|EOL runtime interpreter)/.test(t), reason: "supply-chain / dependency-posture signal — a per-CVE CWE (when available from OSV) travels on the individual finding, not this taxonomy label" },
+  { match: (t) => /^(Known-vulnerable|Known-malicious|Slopsquatted|Possible typosquat|Unpinned|Non-registry|Install lifecycle|Missing lockfile|Lockfile out of sync|Copyleft|Unknown\/missing dependency|EOL framework|EOL runtime interpreter)/.test(t), reason: "supply-chain / dependency-posture signal — a per-CVE CWE (when available from OSV) travels on the individual finding, not this taxonomy label" },
   { match: (t) => t === "auth_rls_initplan (static)", reason: "Supabase RLS init-plan PERFORMANCE advisor (M7 overlap) — not a vulnerability" },
   { match: (t) => t === "Static secret verified with no rotation-pair acceptance window", reason: "key-rotation operational hygiene — no single code-level CWE identifies it" },
   { match: (t) => t === "Dangerous extension enabled", reason: "database-extension posture (Supabase advisor) — no single code-level CWE identifies it" },
