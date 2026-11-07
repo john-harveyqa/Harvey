@@ -325,9 +325,13 @@ describe("runCommand — the timeout bound", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-run-command-sigint-"));
     const ready = join(dir, "ready");
     const interrupted = join(dir, "interrupted");
+    // The handler is installed BEFORE the ready marker is written, and the marker records how many
+    // SIGINT listeners existed at that moment. The reverse order lets the test's SIGINT land between
+    // marker and handler, killing the client by default action without writing `interrupted`: a false
+    // failure only host load exposes (GitLab #1680).
     const client =
-      `const fs=require("node:fs"); fs.writeFileSync(${JSON.stringify(ready)},String(process.pid)); ` +
-      `process.on("SIGINT",()=>{fs.writeFileSync(${JSON.stringify(interrupted)},"yes");process.exit(130)}); setTimeout(()=>{},5000);`;
+      `const fs=require("node:fs"); process.on("SIGINT",()=>{fs.writeFileSync(${JSON.stringify(interrupted)},"yes");process.exit(130)}); ` +
+      `fs.writeFileSync(${JSON.stringify(ready)},process.pid+":"+process.listenerCount("SIGINT")); setTimeout(()=>{},5000);`;
     const command = `${node} -e ${JSON.stringify(client)}`;
     const moduleUrl = new URL("./verify.ts", import.meta.url).href;
     const driver = `import { runCommand } from ${JSON.stringify(moduleUrl)}; void runCommand(${JSON.stringify(command)}, ${JSON.stringify(process.cwd())}, 5000);`;
@@ -354,12 +358,14 @@ describe("runCommand — the timeout bound", () => {
     try {
       expect(await waitFor(ready, () => !driverExited)).toBe(true);
       if (processGroup.pid === undefined) throw new Error("SIGINT test driver has no pid");
-      const clientPid = Number(readFileSync(ready, "utf8"));
+      const [pidText, listeners] = readFileSync(ready, "utf8").split(":");
+      const clientPid = Number(pidText);
+      expect(listeners, "the client must be listening for SIGINT before it announces itself").toBe("1");
       process.kill(-processGroup.pid, "SIGINT");
       expect(await waitFor(interrupted, () => alive(clientPid))).toBe(true);
     } finally {
       if (existsSync(ready)) {
-        const clientPid = Number(readFileSync(ready, "utf8"));
+        const clientPid = Number(readFileSync(ready, "utf8").split(":")[0]);
         try {
           process.kill(clientPid, "SIGKILL");
         } catch {
