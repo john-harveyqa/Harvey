@@ -32,7 +32,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, URL } from "node:url";
 import { parse as parseYaml } from "yaml";
 
 const require = createRequire(import.meta.url);
@@ -56,6 +56,71 @@ export function referenceForm(text, at) {
   if (/GitLab\s*$/.test(before)) return "gitlab";
   if (/GitHub\s*$/.test(before)) return "github";
   return "bare";
+}
+
+// GitLab #1664: one resolver for every guard that reads issue references out of client-facing text, so
+// each of them sees the same forms. Longest forms first so a URL's own `/issues/636` or a `GitLab #N`
+// is one mention, not two.
+const MENTION = /https?:\/\/[^\s)>\]"'`]+|(?<![\w!])!(\d+)\b|#(\d+)\b|\bissues?\s+(\d+)\b/gi;
+
+function urlMention(raw) {
+  let url;
+  try { url = new URL(raw.replace(/[.,;:]+$/, "")); } catch { return { kind: "other" }; }
+  const path = url.pathname;
+  if (url.hostname === "gitlab.com") {
+    const issue = /^\/harvieux-enterprises-group\/Harvey\/-\/(?:issues|work_items)\/(\d+)(?:\/|$)/i.exec(path);
+    if (issue) return { kind: "gitlab", number: Number(issue[1]) };
+    return /^\/harvieux-enterprises-group\/Harvey\/-\/merge_requests\/\d+/i.test(path) ? { kind: "merge-request" } : { kind: "other" };
+  }
+  if (url.hostname === "github.com") {
+    const issue = /^\/[^/]+\/Harvey\/issues\/(\d+)(?:\/|$)/i.exec(path);
+    if (issue) return { kind: "github", number: Number(issue[1]) };
+    return /^\/[^/]+\/Harvey\/pull\/\d+/i.test(path) ? { kind: "merge-request" } : { kind: "other" };
+  }
+  return { kind: "other" };
+}
+
+/**
+ * Every place `text` names an issue or merge request, whatever its spelling: `#N` of any length,
+ * `GitLab #N`, `GitHub #N`, an issue or work_items URL, `issue N`, and `!N`. `kind` is
+ * `gitlab | github | other | bare | merge-request`; `number` is absent when the form names no number
+ * (another repository's URL). `issue N` with no host word names Harvey's tracker, so it is `gitlab`.
+ */
+export function issueMentions(text) {
+  const out = [];
+  for (const match of text.matchAll(MENTION)) {
+    const raw = match[0];
+    const at = match.index;
+    if (raw.startsWith("http")) out.push({ ...urlMention(raw), raw, at });
+    else if (match[1] !== undefined) out.push({ kind: "merge-request", number: Number(match[1]), raw, at });
+    else if (match[2] !== undefined) out.push({ kind: referenceForm(text, at), number: Number(match[2]), raw, at });
+    else {
+      const form = referenceForm(text, at);
+      out.push({ kind: form === "bare" ? "gitlab" : form, number: Number(match[3]), raw, at });
+    }
+  }
+  return out;
+}
+
+/**
+ * What a client could not open from `text`: a bare number, a merge request, a number GitLab never
+ * issued, or a GitHub number outside the archive. `GitHub #N` must also say `(archived)`, because the
+ * form is only for an issue with no GitLab counterpart (CLAUDE.md, "Hosting"). Another repository's
+ * reference is out of scope. `index` is src/issue-reference-index.json.
+ */
+export function unresolvableReferences(text, index) {
+  const out = [];
+  for (const mention of issueMentions(text)) {
+    const context = text.slice(Math.max(0, mention.at - 40), mention.at + mention.raw.length);
+    if (mention.kind === "other") continue;
+    if (mention.kind === "merge-request") out.push(`merge request reference ${mention.raw} is not an issue: …${context}`);
+    else if (mention.kind === "bare") out.push(`bare (no host): …${context}`);
+    else if (mention.kind === "gitlab" && !index.gitlabIssueIidRanges.some(([low, high]) => mention.number >= low && mention.number <= high)) out.push(`GitLab #${mention.number} does not exist: …${context}`);
+    else if (mention.kind === "github" && mention.raw.startsWith("http")) out.push(`a GitHub URL does not open (the account is suspended); write GitHub #${mention.number} (archived): …${context}`);
+    else if (mention.kind === "github" && !(String(mention.number) in index.githubToGitlab)) out.push(`GitHub #${mention.number} is not an archived issue: …${context}`);
+    else if (mention.kind === "github" && !/^\s*\(archived\)/i.test(text.slice(mention.at + mention.raw.length))) out.push(`GitHub #${mention.number} must say "(archived)": …${context}`);
+  }
+  return out;
 }
 
 function sourceFiles() {
