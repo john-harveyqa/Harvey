@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { observeDependencyCorpusPairs } from "./calibration/dependency-pairings.js";
 import { observeRuntimeCorpusPairs } from "./calibration/runtime-pairings.js";
 import { selectFreeFindings, selectGradedFindings } from "../quick-scan.js";
+import { parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
 
 const provider = vi.hoisted(() => ({ mode: "complete" as "complete" | "missing-source" | "missing-package" | "empty-packages" }));
 
@@ -16,8 +17,18 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, execFileSync: vi.fn((bin: string, args: string[], options: unknown) => {
     if (bin !== "osv-scanner") return actual.execFileSync(bin as never, args as never, options as never);
     const selected = args.at(-1)!;
-    if (!selected.endsWith("/targets/calibration/test-quality/package-lock.json") || !args.includes("--all-packages")) {
+    if (!selected.includes("/targets/calibration/") || !args.includes("--all-packages")) {
       throw new Error("Unexpected dependency pairing provider invocation");
+    }
+    // GitLab #1719: the lockfile-sync positive is the calibration root, whose inventory selects every
+    // nested lockfile too. The lockfile-sync producer reads only that inventory, so these are answered
+    // from the committed bytes, without the network, and with the resolved versions OSV accepts. The
+    // test-quality root below keeps its independent reading.
+    if (!selected.endsWith("/targets/calibration/test-quality/package-lock.json")) {
+      const text = readFileSync(selected, "utf8");
+      const parsed = selected.endsWith("pnpm-lock.yaml") ? parsePnpmLock(text) : selected.endsWith("yarn.lock") ? parseYarnLock(text) : parsePackageLock(text);
+      const resolved = parsed.components.filter((component) => /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(component.version) && component.version !== "0.0.0-use.local");
+      return JSON.stringify({ results: [{ source: { path: selected }, packages: resolved.map((component) => ({ package: { name: component.name, version: component.version, ecosystem: "npm" } })) }] });
     }
     const lock = JSON.parse(readFileSync(selected, "utf8")) as { packages: Record<string, { name?: string; version?: string; link?: boolean }> };
     const packages = Object.entries(lock.packages).filter(([path, metadata]) => path.includes("node_modules/") && !metadata.link).map(([path, metadata]) => ({
