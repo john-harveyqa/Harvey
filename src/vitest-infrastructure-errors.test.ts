@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
+import { isMainThread } from "node:worker_threads";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TestModule } from "vitest/node";
 import { infrastructureVerdict, type RunTally, tallyRun, workerDeathVerdict } from "../vitest.infrastructure-errors.js";
@@ -103,14 +104,29 @@ describe("naming the files a dead test worker was running (GitLab #1573)", () =>
     expect(out).toContain("Test file(s) in flight: src/vitest-infrastructure-errors.test.ts.");
   });
 
-  it("runs this light-suite worker under the heap cap vitest.config.ts sets", () => {
+  // V8 reports the old-space cap plus a fixed young-space allowance: 192 MiB over the cap at 128, 768
+  // and 2048 MiB (MEASURED, node 24.19.0, 2026-11-07). The margin leaves room for a different V8
+  // without letting an uncapped host's own default (1728 MiB in a 3 GiB container) read as capped.
+  const YOUNG_SPACE_ALLOWANCE_MIB = 256;
+
+  it("runs this light-suite worker under the heap cap vitest.config.ts sets", (context) => {
     // Uncapped, V8 sized the limit at 4288 MiB on a macOS host and 1728 MiB in a node:24.19.0-bookworm
     // container capped at 3 GiB like CI's (MEASURED 2026-10-31), and two workers' garbage grew until
-    // CI's OOM killer ended them. The reported limit is the old-space cap plus young space: 960 MiB
-    // under the 768 MiB cap on both.
+    // CI's OOM killer ended them. The threshold is derived from the configured cap, so the failing
+    // direction no longer depends on how much memory the host has (GitLab #1666).
+    //
+    // The cap travels in `poolOptions.forks.execArgv`, so it reaches only a forked worker. Stryker's
+    // vitest runner forces `pool: "threads"`, whose workers are worker_threads: there is no cap to
+    // observe there, and asserting one would fail a guard-mutation shard for a reason unrelated to
+    // the mutated code.
+    if (!isMainThread) return context.skip("worker_threads pool (Stryker forces it): the forks-only heap cap does not apply");
+    const config = readFileSync(new URL("../vitest.config.ts", import.meta.url), "utf8");
+    const cap = Number(/const LIGHT_WORKER_HEAP_MB = (\d+);/.exec(config)?.[1]);
+    expect(cap, "vitest.config.ts no longer declares LIGHT_WORKER_HEAP_MB").toBeGreaterThan(0);
+    expect(process.execArgv, "the light-suite worker heap cap is gone (vitest.config.ts poolOptions.forks.execArgv)").toContain(`--max-old-space-size=${cap}`);
     const limitMiB = getHeapStatistics().heap_size_limit / 1024 / 1024;
-    expect(limitMiB).toBeGreaterThanOrEqual(768);
-    expect(limitMiB, "the light-suite worker heap cap is gone (vitest.config.ts LIGHT_WORKER_HEAP_MB)").toBeLessThan(1536);
+    expect(limitMiB, "V8 did not apply the configured heap cap").toBeGreaterThanOrEqual(cap);
+    expect(limitMiB, "V8's limit is far above the configured cap").toBeLessThan(cap + YOUNG_SPACE_ALLOWANCE_MIB);
   });
 
   // Runs only inside the child above: the shape an OOM kill has, a SIGKILL with no JavaScript error.
