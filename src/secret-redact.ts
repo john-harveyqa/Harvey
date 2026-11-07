@@ -42,8 +42,9 @@ export function credentialSecretsFromHeaders(headers: Readonly<Record<string, st
 // --url, or a route carrying a token), as exact values for redactConfiguredSecrets and
 // redactJsonStrings. Value-based on purpose: a raw Lighthouse result repeats the --url's userinfo
 // on every resource URL it lists, and matching by value removes the credential wherever a tool
-// copied it without rewriting unrelated query strings, which can be the evidence. Parsed from the
-// raw text, not through a URL redactor, so it stays an independent layer.
+// copied it without rewriting unrelated query strings, which can be the evidence. Read from the raw
+// text and from the WHATWG parser's href, not through a URL redactor, so it stays an independent
+// layer.
 //
 // A component of 8+ characters is matched bare, plus its encoded forms (Chrome re-encodes a
 // password holding a space as %20). A shorter one is matched only in its URL context (`user:pw@`,
@@ -68,23 +69,90 @@ function addUrlComponent(values: Set<string>, value: string, anchored: string): 
   }
 }
 
+// GitLab #1643: the input as the WHATWG URL parser (Node's URL, and Chrome) reads it before any
+// state machine runs: leading and trailing C0 controls and spaces stripped, every tab, LF and CR
+// removed. A special scheme other than file then skips any run of / and \ before its authority, so
+// `http:u:/S#@h`, `http:/u:/S#@h` and `http:\\u:/S#@h` are all `http://u:/S#@h`. Every URL redactor
+// starts from this form, so none of them reads a different URL than the browser navigates to.
+export function whatwgNormalForm(raw: string): string {
+  return typedForm(raw.replace(/[\t\n\r]/g, ""));
+}
+
+// The same, keeping every tab, LF and CR after the scheme's separator: the form a copy of the URL
+// as typed has.
+function typedForm(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  const v = raw.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
+  const m = /^([a-z][a-z0-9+.\-\t\n\r]*):([/\\\t\n\r]*)/i.exec(v);
+  if (!m) return v;
+  const scheme = m[1]!.replace(/[\t\n\r]/g, "");
+  const separator = /^(?:https?|wss?|ftp)$/i.test(scheme) ? "//" : m[2]!.replace(/[\t\n\r]/g, "");
+  return `${scheme}:${separator}${v.slice(m[0].length)}`;
+}
+
+export function parseUrl(url: string): URL | undefined {
+  try {
+    return new URL(url);
+  } catch {
+    return undefined;
+  }
+}
+
+// GitLab #1629: a password WHATWG does not read as userinfo (`http://u:\.\S@h` is host `u`, empty
+// port, and the password as path) reaches Chrome's href rewritten: \ becomes /, dot segments are
+// removed, a ? or # splits it into query or fragment, and ' " and space are percent-encoded. The
+// typed text is not in that href, so the secret is taken from the href itself, which the parser
+// derives: the text between the authority and the @ that ended the typed userinfo. Its query and
+// fragment pieces are added on their own (a request URL drops the fragment), and so is each
+// directory prefix of its path piece (a relative resource resolves against that directory).
+function addSpilledSecret(values: Set<string>, parsed: URL, typedAtsAfter: number): void {
+  const tail = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  const ats = [...tail.matchAll(/@/g)].map((a) => a.index);
+  // @ is in no WHATWG percent-encode set for a path, query or fragment, so the typed @s after the
+  // userinfo are still there to count; when a dot segment removed one, the last @ is the fallback.
+  const at = ats[ats.length - 1 - typedAtsAfter] ?? ats[ats.length - 1];
+  if (at === undefined) return;
+  const region = tail.slice(tail.startsWith("/") ? 1 : 0, at);
+  const origin = `//${parsed.host}/`;
+  addUrlComponent(values, region, `${origin}${region}@`);
+  const cut = region.search(/[?#]/);
+  const path = cut >= 0 ? region.slice(0, cut) : region;
+  for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) addUrlComponent(values, path.slice(0, slash + 1), `${origin}${path.slice(0, slash + 1)}`);
+  addUrlComponent(values, path, `${origin}${path}`);
+  for (const piece of region.slice(path.length).match(/[?#][^?#]*/g) ?? []) addUrlComponent(values, piece.slice(1), piece);
+}
+
 export function credentialSecretsFromUrl(url: string): string[] {
   const values = new Set<string>();
-  const m = /^[a-z][a-z0-9+.-]*:\/\/(.*)$/is.exec(url.trim());
-  if (!m) return [];
-  const rest = m[1]!;
+  // Read in WHATWG's normal form, and as typed (a copy of the --url as given keeps any tab, LF or CR
+  // inside it, which the normal form has deleted).
+  for (const form of new Set([whatwgNormalForm(url), typedForm(url)])) addUrlSecrets(values, form);
+  return [...values].filter(Boolean).sort((a, b) => b.length - a.length);
+}
+
+function addUrlSecrets(values: Set<string>, v: string): void {
+  const m = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/is.exec(v);
+  if (!m) {
+    // An opaque path that holds a URL (`blob:http://u:p@h/`) carries that URL's credentials.
+    const inner = /^[a-z][a-z0-9+.-]*:([a-z][a-z0-9+.-]*:.*)$/is.exec(v);
+    if (inner) addUrlSecrets(values, whatwgNormalForm(inner[1]!));
+    return;
+  }
+  const rest = m[2]!;
   // Userinfo as WHATWG reads it, and conservatively (everything to the last @ before the path, or
   // before ANY later @ when the text after the colon is not a port: `user:se/cret@host`).
   const userinfos = new Set<string>();
-  try {
-    const parsed = new URL(url.trim());
-    if (parsed.username || parsed.password) userinfos.add(parsed.password ? `${parsed.username}:${parsed.password}` : parsed.username);
-  } catch {
-    // Unparseable: the conservative reading below still applies.
-  }
+  const parsed = parseUrl(v);
+  if (parsed && (parsed.username || parsed.password)) userinfos.add(parsed.password ? `${parsed.username}:${parsed.password}` : parsed.username);
   const head = rest.split("/")[0]!;
-  if (head.includes("@")) userinfos.add(head.slice(0, head.lastIndexOf("@")));
-  else if (/^[^:@[]+:(?!\d+$)/.test(head) && rest.includes("@")) userinfos.add(rest.slice(0, rest.lastIndexOf("@")));
+  let typedAt = -1;
+  if (head.includes("@")) typedAt = head.lastIndexOf("@");
+  else if (/^[^:@[]+:(?!\d+$)/.test(head) && rest.includes("@")) typedAt = rest.lastIndexOf("@");
+  if (typedAt >= 0) userinfos.add(rest.slice(0, typedAt));
+  // The typed userinfo runs past the authority WHATWG ended (at / ? # or, for a special scheme, \):
+  // part of the password is in the href's path, query or fragment.
+  const authorityEnd = rest.search(/^(?:https?|wss?|ftp|file)$/i.test(m[1]!) ? /[/?#\\]/ : /[/?#]/);
+  if (parsed && authorityEnd >= 0 && typedAt > authorityEnd) addSpilledSecret(values, parsed, rest.slice(typedAt + 1).split("@").length - 1);
   for (const userinfo of userinfos) {
     addUrlComponent(values, userinfo, `${userinfo}@`);
     const colon = userinfo.indexOf(":");
@@ -101,7 +169,6 @@ export function credentialSecretsFromUrl(url: string): string[] {
       else addUrlComponent(values, pair, `${sep}${pair}`);
     }
   }
-  return [...values].filter(Boolean).sort((a, b) => b.length - a.length);
 }
 
 // GitLab #1642: the operator's --url BASE only (a route's @ is not a credential). WHATWG reads
@@ -110,30 +177,41 @@ export function credentialSecretsFromUrl(url: string): string[] {
 // The same reading as lighthouse-provenance's redactUrl: after WHATWG's preprocessing, an authority
 // holding an @ or a colon marks everything after it up to the last @ as a spilled password, matched
 // as typed and as Chrome serializes it. A rejected URL gives everything up to its last @.
+const AUTHORITY_THEN_TAIL = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)(.*)$/is;
+
 export function spilledBaseSecrets(base: string): string[] {
-  // eslint-disable-next-line no-control-regex
-  const v = base.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
-  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)(.*)$/is.exec(v);
+  const v = whatwgNormalForm(base);
+  const m = AUTHORITY_THEN_TAIL.exec(v);
   if (!m || !/[@:]/.test(m[1]!)) return [];
   const values = new Set<string>();
-  let tails = [m[2]!];
-  try {
-    const parsed = new URL(v);
-    tails.push(`${parsed.pathname}${parsed.search}${parsed.hash}`);
-  } catch {
-    tails = [`/${m[1]!}${m[2]!}`];
-  }
-  for (const tail of tails) {
+  const parsed = parseUrl(v);
+  // As WHATWG reads it and as typed, with any tab, LF or CR still inside.
+  for (const form of new Set([v, typedForm(base)])) {
+    const t = AUTHORITY_THEN_TAIL.exec(form);
+    if (!t) continue;
+    const tail = parsed ? t[2]! : `/${t[1]!}${t[2]!}`;
     const at = tail.lastIndexOf("@");
     if (at > 1) addUrlComponent(values, tail.slice(1, at), tail.slice(0, at + 1));
   }
+  if (parsed) addSpilledSecret(values, parsed, 0);
   return [...values].filter(Boolean).sort((a, b) => b.length - a.length);
 }
 
+// Every occurrence of every secret is found in the ORIGINAL text, and each run of covered characters
+// becomes one [REDACTED]. Replacing one secret at a time, longest first, let a long secret consume
+// part of an overlapping shorter one (`/S#9` and `9@h/x` in `http://u:/S#9@h/x`), which then no
+// longer matched and survived (GitLab #1629).
 export function redactConfiguredSecrets(text: string, configuredSecrets: readonly string[]): string {
-  let out = text;
-  for (const secret of [...new Set(configuredSecrets)].filter(Boolean).sort((a, b) => b.length - a.length)) {
-    out = out.split(secret).join("[REDACTED]");
+  let covered: Uint8Array | undefined;
+  for (const secret of new Set(configuredSecrets)) {
+    if (!secret) continue;
+    for (let i = text.indexOf(secret); i >= 0; i = text.indexOf(secret, i + 1)) (covered ??= new Uint8Array(text.length)).fill(1, i, i + secret.length);
+  }
+  if (!covered) return text;
+  let out = "";
+  for (let i = 0, j = 0; i < text.length; i = j) {
+    while (j < text.length && covered[j] === covered[i]) j++;
+    out += covered[i] ? "[REDACTED]" : text.slice(i, j);
   }
   return out;
 }

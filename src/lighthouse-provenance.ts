@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDirectorySafe } from "./fs-walk.js";
+import { parseUrl, whatwgNormalForm } from "./secret-redact.js";
 
 export interface SavedLhr {
   route: string;
@@ -85,9 +86,10 @@ function readGitCommit(gitDir: string): string | undefined {
 // fragment (both dropped). scp-style "git@host:org/repo" has no secret in a bare user and is kept;
 // "user:secret@host:path" is not.
 //
-// GitLab #1571: the input is first preprocessed exactly as WHATWG does (leading and trailing C0
-// controls and spaces stripped, every tab, LF and CR removed), so `http://u:\t/S#@h` is read as
-// Chrome reads it. Where the WHATWG URL parser (what Chrome navigates with) accepts the URL, the
+// GitLab #1571/#1643: the input is first brought to WHATWG's normal form (whatwgNormalForm: C0
+// controls and spaces stripped at the ends, every tab, LF and CR removed, a special scheme's run of
+// / and \ read as `//`), so `http://u:\t/S#@h` and `http:u:/S#@h` are read as Chrome reads them.
+// Where the WHATWG URL parser (what Chrome navigates with) accepts the URL, the
 // host kept is the parser's own `host`, and the path, query and fragment are the parser's: no
 // hand-split decides the host. Userinfo is never written. Where the authority (the text before the
 // first / ? # (or \ for a special scheme) after preprocessing, exactly where WHATWG ends it) holds
@@ -102,19 +104,6 @@ function readGitCommit(gitDir: string): string | undefined {
 // `http://u:pa ;ss@host` to `http://u:pa`, leaking the password's prefix.
 const SPECIAL_SCHEMES = new Set(["http", "https", "ws", "wss", "ftp", "file"]);
 
-function whatwgPreprocess(raw: string): string {
-  // eslint-disable-next-line no-control-regex
-  return raw.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
-}
-
-function parseUrl(url: string): URL | undefined {
-  try {
-    return new URL(url);
-  } catch {
-    return undefined;
-  }
-}
-
 // `route` marks `raw` as the operator's --url BASE, with the audited route to append. Only a base
 // can carry userinfo, so only there is a port also read as a sign that a password spilled past
 // the authority (`http://u:12/S@h`: port 12 with the rest of it as path), and the route is appended
@@ -128,7 +117,7 @@ export function redactUrl(raw: string, route?: string): string {
 }
 
 function redactOne(raw: string, isBase: boolean): string {
-  const v = whatwgPreprocess(raw);
+  const v = whatwgNormalForm(raw);
   const scheme = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/is.exec(v);
   if (scheme) {
     let rest = scheme[2]!;
@@ -148,9 +137,13 @@ function redactOne(raw: string, isBase: boolean): string {
     } else if (rest.includes("@")) rest = rest.slice(rest.lastIndexOf("@") + 1);
     return `${scheme[1]!}://${rest.replace(/[?#].*$/s, "")}`;
   }
-  const bare = v.replace(/[?#].*$/s, "");
-  const at = bare.lastIndexOf("@");
-  return at >= 0 && bare.slice(0, at).includes(":") ? bare.slice(at + 1) : bare;
+  // An opaque path that holds a URL (`blob:http://u:pa#S@h`) is that URL, redacted.
+  const inner = /^([a-z][a-z0-9+.-]*):([a-z][a-z0-9+.-]*:.*)$/is.exec(v);
+  if (inner) return `${inner[1]!}:${redactOne(inner[2]!, isBase)}`;
+  // Userinfo runs to the LAST @ and is cut before the query and fragment are, so a password holding
+  // # or ? leaves no prefix behind (GitLab #1643).
+  const at = v.lastIndexOf("@");
+  return (at >= 0 && v.slice(0, at).includes(":") ? v.slice(at + 1) : v).replace(/[?#].*$/s, "");
 }
 
 // A git-config `url =` value: quoted (userinfo is read BEFORE any "#"/"?" cut, so a password
@@ -170,19 +163,36 @@ function redactGitRemote(raw: string): string {
 // URLs quoted inside free text (a failure reason can embed the base it failed on). A URL normally
 // ends at whitespace, a quote, < > or ")". GitLab #1571: a password may hold any of those and WHATWG
 // still reads it as userinfo, so when an "@" follows on the same line before the authority could
-// end (a / or \), the URL runs through that "@". The over-reach is bounded to that line and 256
-// characters, and costs prose, never a secret.
-const URL_START = /[a-z][a-z0-9+.-]*:\/\//gi;
+// end (a / or \), the URL runs through that "@". GitLab #1630: WHATWG also reads a password past the
+// authority, as path, query or fragment, when the port is empty or not a number (`http://u:/pa SS@h`
+// is host `u`, empty port), so then the URL runs through the last "@" whatever lies between, line
+// breaks included (WHATWG deletes tab, LF and CR). The over-reach never passes 256 characters or
+// the next URL the text quotes, and costs prose, never a secret.
+// GitLab #1643: a special scheme starts a URL without `//` too (`http:u:/S#@h`), as WHATWG skips any
+// run of / and \ after it, and it may hold the tab, LF or CR WHATWG deletes (`ht\ttp:`).
+const DELETED = String.raw`[\t\n\r]*`;
+const SPECIAL_START = ["https", "http", "wss", "ws", "ftp"].map((s) => [...s].join(DELETED)).join("|");
+const URL_START = new RegExp(String.raw`[a-z][a-z0-9+.-]*:\/\/|(?<![a-z0-9+.-])(?:${SPECIAL_START})${DELETED}:[/\\\t\n\r]*(?=[^\s'"<>)/\\])`, "gi");
 const URL_BODY = /^[^\s'"<>)]*/;
 
 export function redactUrlsInText(text: string): string {
   let out = "";
   let from = 0;
-  for (const m of text.matchAll(URL_START)) {
+  const starts = [...text.matchAll(URL_START)];
+  for (const [k, m] of starts.entries()) {
     if (m.index < from) continue;
     const body = m.index + m[0].length;
+    // The next URL the text quotes starts a word: `u://` inside `http://u://S@h` is password.
+    // eslint-disable-next-line no-control-regex
+    const next = starts.slice(k + 1).find((s) => /[\s'"(<\u0000-\u001f]/.test(text[s.index - 1] ?? " "))?.index ?? text.length;
+    const window = text.slice(body, Math.min(body + 256, next));
     let end = body + URL_BODY.exec(text.slice(body))![0].length;
-    const at = /^[^/\\\n\r]{0,256}/.exec(text.slice(body))![0].lastIndexOf("@");
+    // Only a special scheme's authority also ends at a \ (WHATWG).
+    const special = SPECIAL_SCHEMES.has(m[0].replace(/[\t\n\r]/g, "").replace(/:[/\\]*$/, "").toLowerCase());
+    let at = (special ? /^[^/\\\n\r]*/ : /^[^/\n\r]*/).exec(window)![0].lastIndexOf("@");
+    const hostPort = (special ? /^[^/\\?#@\n\r]*/ : /^[^/?#@\n\r]*/).exec(window.replaceAll("\t", ""))![0];
+    const port = /^(?:\[[^\]]*\]|[^:[])*:(.*)$/s.exec(hostPort)?.[1];
+    if (port !== undefined && !/^\d+$/.test(port)) at = window.lastIndexOf("@");
     if (at >= 0 && body + at >= end) end = body + at + 1 + URL_BODY.exec(text.slice(body + at + 1))![0].length;
     const url = text.slice(m.index, end);
     // Sentence punctuation stuck to the URL ("…/p#frag: NO_FCP") is text, not part of it, and must
