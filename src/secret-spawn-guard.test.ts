@@ -152,7 +152,14 @@ function scanSource(path: string, text: string): { calls: SpawnCall[]; errors: s
   const calls: SpawnCall[] = [];
   const errors = new Set(syntaxErrors.map((diagnostic) => `${path}: Unparsed source: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}`));
   const occurrences = new Map<string, number>();
-  const childValue = (value: BoundValue | undefined): boolean => value?.kind === "primitive" || value?.kind === "unknown" || ((value?.kind === "namespace" || value?.kind === "promise") && value.module === "child_process");
+  // The walk resolves each identifier once per enclosing property-access link and once more as a
+  // node of its own; a name resolves identically every time, so look it up once (GitLab #1672).
+  const symbols = new Map<ts.Node, ts.Symbol | undefined>();
+  const symbolAt = (node: ts.Node): ts.Symbol | undefined => {
+    if (!symbols.has(node)) symbols.set(node, checker.getSymbolAtLocation(node));
+    return symbols.get(node);
+  };
+  const childValue =(value: BoundValue | undefined): boolean => value?.kind === "primitive" || value?.kind === "unknown" || ((value?.kind === "namespace" || value?.kind === "promise") && value.module === "child_process");
   const loaderValue = (value: BoundValue | undefined): boolean => value?.kind === "global" || value?.kind === "require" || value?.kind === "createRequire" || ((value?.kind === "namespace" || value?.kind === "promise") && (value.module === "process" || value.module === "module"));
   const watchedValue = (value: BoundValue | undefined): boolean => childValue(value) || loaderValue(value);
   const error = (node: ts.Node, message: string): void => { errors.add(`${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}: ${message}`); };
@@ -207,7 +214,7 @@ function scanSource(path: string, text: string): { calls: SpawnCall[]; errors: s
       return left !== undefined && right !== undefined ? left + right : undefined;
     }
     if (ts.isIdentifier(node)) {
-      const symbol = checker.getSymbolAtLocation(node);
+      const symbol = symbolAt(node);
       if (symbol && !seen.has(symbol)) {
         const declaration = symbol.valueDeclaration;
         if (declaration && ts.isVariableDeclaration(declaration) && (declaration.parent.flags & ts.NodeFlags.Const)) return constantString(declaration.initializer, new Set([...seen, symbol]));
@@ -255,7 +262,7 @@ function scanSource(path: string, text: string): { calls: SpawnCall[]; errors: s
   function expressionValue(expression: ts.Expression): BoundValue | undefined {
     const node = unwrap(expression);
     if (ts.isIdentifier(node)) {
-      const symbol = checker.getSymbolAtLocation(node);
+      const symbol = symbolAt(node);
       // TypeScript gives CommonJS require a synthetic symbol with no declarations in JS.
       // Real lexical shadows have declarations and must never become native loaders.
       const unbound = !symbol?.declarations?.length;
@@ -363,6 +370,10 @@ function scanSource(path: string, text: string): { calls: SpawnCall[]; errors: s
 const CHILD_LOADER = /\b(?:require|import|getBuiltinModule)\s*\(\s*(['"`])(?:node:)?child_process\1\s*\)/;
 
 function embeddedTemplates(path: string, text: string): { templates: EmbeddedTemplate[]; errors: string[] } {
+  // The loader pattern is tested on a literal's verbatim text, which is a substring of the file, so a
+  // file whose whole text lacks the pattern has no template. This skips a second full parse and
+  // type-checker build for nearly every production file (GitLab #1672).
+  if (!CHILD_LOADER.test(text)) return { templates: [], errors: [] };
   const { source } = parsedSource(path, text);
   const templates: EmbeddedTemplate[] = [];
   const errors: string[] = [];
@@ -409,8 +420,8 @@ function discoverSources(sources: Record<string, string>): SpawnCensus {
   return census;
 }
 
-function discoverProduction(root: string): SpawnCensus {
-  return discoverSources(Object.fromEntries(productionPaths(root).map((path) => [path, readFileSync(join(root, path), "utf8")])));
+function discoverProduction(root: string, paths: string[] = productionPaths(root)): SpawnCensus {
+  return discoverSources(Object.fromEntries(paths.map((path) => [path, readFileSync(join(root, path), "utf8")])));
 }
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1003,9 +1014,34 @@ describe("embedded launcher templates (GitLab #1360)", () => {
 });
 
 describe("production spawn policy (#1778)", () => {
+  // Discovery parses and type-checks every production file, which is seconds of synchronous CPU that
+  // vitest's RPC channel cannot interleave. Scanning contiguous slices of the sorted file list, one
+  // test each, bounds each blocking window to a slice and gives each its own budget (GitLab #1672).
+  // A slice is memoized, so the conservation test below reuses the slice tests' work and does the
+  // whole scan itself only when run alone (`-t`), never vacuously.
+  const SLICES = 6;
+  const slices = new Map<number, SpawnCensus>();
+  const censusSlice = (index: number): SpawnCensus => {
+    let slice = slices.get(index);
+    if (!slice) {
+      const paths = productionPaths(PROJECT_ROOT);
+      const size = Math.ceil(paths.length / SLICES);
+      slice = discoverProduction(PROJECT_ROOT, paths.slice(index * size, (index + 1) * size));
+      slices.set(index, slice);
+    }
+    return slice;
+  };
+
+  it.each(Array.from({ length: SLICES }, (_, index) => index))(`scans production slice %i of ${SLICES} for child_process calls without discovery errors`, (index) => {
+    const slice = censusSlice(index);
+    expect(slice.errors, slice.errors.join("\n")).toEqual([]);
+  });
+
   it("conserves every discovered production call into an audited, source-bound policy row", () => {
-    const census = discoverProduction(PROJECT_ROOT);
+    const parts = Array.from({ length: SLICES }, (_, index) => censusSlice(index));
+    const census: SpawnCensus = { files: parts.flatMap((part) => part.files), calls: parts.flatMap((part) => part.calls), templates: parts.flatMap((part) => part.templates), errors: parts.flatMap((part) => part.errors) };
     const readSource = repositoryReader(PROJECT_ROOT);
+    expect(census.files.map((file) => file.path).sort(), "the slices must cover every production file exactly once").toEqual(productionPaths(PROJECT_ROOT));
     expect(census.errors, census.errors.join("\n")).toEqual([]);
     const policy: unknown = JSON.parse(readSource(POLICY_PATH));
     const errors = validatePolicy(census, policy, readSource);
