@@ -1558,5 +1558,37 @@
     "approvedAt": "2026-11-06",
     "appliedAt": "2026-11-06",
     "appliedHash": "cc180ec5170b1dec57afbf3e5f256d2ab98ea499c8eeb1151f6a67204e09cafc"
+  },
+  {
+    "id": "DD-0100",
+    "file": "CLAUDE.md",
+    "anchor": "- baseline files such as `test-only-exports.baseline.json`",
+    "recommended": "- baseline files such as `test-only-exports.baseline.json`: an increase, a hand edit or a format change needs authorization; a decrease written by the file's own generator and explained row by row in the MR does not",
+    "claim": "sweep 2026-11-06 CLAUDE.md row 1",
+    "provenance": "operator approved exact text 2026-11-06 (~/.cache/claude-raw-logs/Harvey/2026-11-06-claude-md-wording-approved.md)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-07",
+    "status": "applied",
+    "approvedWording": "- baseline files such as `test-only-exports.baseline.json`: an increase, a hand edit or a format change needs authorization; a decrease written by the file's own generator and explained row by row in the MR does not",
+    "approvedBy": "operator 2026-11-06 'approved' (exact text; ~/.cache/claude-raw-logs/Harvey/2026-11-06-claude-md-wording-approved.md)",
+    "approvedAt": "2026-11-07",
+    "appliedAt": "2026-11-07",
+    "appliedHash": "4835de72df9b0d650ca998bddd040ed56c304f05a5fb93ce3a827c4ec711a4d3"
+  },
+  {
+    "id": "DD-0101",
+    "file": "CLAUDE.md",
+    "anchor": "- Open MRs with `glab mr create`; merge with `glab mr merge <iid> --remove-source-branch --auto-merge=false --yes --sha <full 40-character head sha>` only when required pipeline checks are green. Delegated executors open MRs but do not merge.",
+    "recommended": "- Open MRs with `glab mr create`; merge with `glab mr merge <iid> --remove-source-branch --auto-merge=false --yes --sha <full 40-character head sha>` only when required pipeline checks are green. Delegated executors open MRs but do not merge.\n- An MR that files follow-up issues lists each as `follow-up: #N`; the acceptance gate holds the number to an open issue.",
+    "claim": "sweep 2026-11-06 CLAUDE.md row 2",
+    "provenance": "operator approved exact text 2026-11-06 (~/.cache/claude-raw-logs/Harvey/2026-11-06-claude-md-wording-approved.md)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-07",
+    "status": "applied",
+    "approvedWording": "- Open MRs with `glab mr create`; merge with `glab mr merge <iid> --remove-source-branch --auto-merge=false --yes --sha <full 40-character head sha>` only when required pipeline checks are green. Delegated executors open MRs but do not merge.\n- An MR that files follow-up issues lists each as `follow-up: #N`; the acceptance gate holds the number to an open issue.",
+    "approvedBy": "operator 2026-11-06 'approved' (exact text; ~/.cache/claude-raw-logs/Harvey/2026-11-06-claude-md-wording-approved.md)",
+    "approvedAt": "2026-11-07",
+    "appliedAt": "2026-11-07",
+    "appliedHash": "a3ed7cba37bceac7278d746aa10699dda8aea1dffb6b8483f9e3698fc758dc61"
   }
 ]
