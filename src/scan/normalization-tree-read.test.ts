@@ -9,7 +9,7 @@ import { runRegisteredNormalizationEngines } from "./mechanical-normalization-re
 // GitLab #1762: a CVE-free normalization pass walked and read every source file under scanDir, so a
 // tree holding a large ignored directory cost the whole of it (the cwe-map test pointed it at a
 // checkout holding ~17 GB of ignored worktrees and exhausted the worker heap). The trap is a file the
-// walk would have to open and cannot (mode 000): reading it throws, so a pass that never opens it
+// walk would have to open and may not (mode 000): reading it throws, so a pass that never opens it
 // proves it did not look. The control row proves the trap fires when a queue row needs the sources.
 describe("#1762: normalization reads the tree only when a dependency row needs it", () => {
   const roots: string[] = [];
