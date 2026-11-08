@@ -61,6 +61,25 @@ function run(args: string[], env?: NodeJS.ProcessEnv): Promise<{ code: number; o
   });
 }
 
+// GitLab #1655: validate-source-recall's pin refusal is tested; this call site was not, so deleting
+// `requirePinnedSemgrep("validate:calibration")` left every test green. A fake semgrep reporting another
+// engine must stop the gate with exit 2 before any scan, so it needs no mechanical binaries.
+describe("validate-calibration runs only on the pinned Semgrep engine (GitLab #1655)", () => {
+  it("refuses a non-pinned engine with exit 2 and renders no recall table", async () => {
+    const shimDir = mkdtempSync(join(tmpdir(), "harvey-semgrep-pin-shim-"));
+    try {
+      writeFileSync(join(shimDir, "semgrep"), '#!/bin/bash\necho "1.164.0"\n', { mode: 0o755 });
+      const { code, out } = await run([], { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` });
+      expect(out).toContain(`validate:calibration REFUSED: the semgrep on PATH is 1.164.0, not the pinned ${pinnedSemgrepVersion()}`);
+      expect(out).not.toContain("Calibration coverage matrix");
+      expect(out).not.toContain("GATE PASS");
+      expect(code).toBe(2);
+    } finally {
+      rmSync(shimDir, { recursive: true, force: true });
+    }
+  }, 120000);
+});
+
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a review-tier recall regression (#1628)", () => {
   it("exits 0 on the committed corpus, and reports the review-tier population it now holds fatal", async () => {
     const { code, out } = await run([]);

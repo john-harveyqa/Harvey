@@ -2523,12 +2523,3 @@ export function semgrepUnavailableFinding(reason: string): Finding {
     safety: 5,
   };
 }
-
-// #1664: the row that means the mechanical scan's semgrep pass itself did not complete. A gate that
-// SCORES findings (validate-calibration) must stop on this rather than render a recall table over a
-// scan that never ran — "113 rules have never been shown to work" and "the scanner crashed" lead a
-// reader to opposite actions. On the engagement path the row is the correct deliverable; on a
-// measurement path it invalidates the measurement.
-export function scanDidNotRun(findings: Finding[]): Finding[] {
-  return findings.filter((f) => f.id === "SEM-00");
-}

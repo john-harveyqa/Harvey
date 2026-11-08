@@ -40,7 +40,7 @@ import { recordMeasured } from "../ci-liveness.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
-import { scanDidNotRun } from "../scan/semgrep.js";
+import { haltIfScannerDidNotRun } from "../scan/scanner-not-run.js";
 import { requirePinnedSemgrep } from "../scan/semgrep-pin.js";
 import type { Finding } from "../findings.js";
 import { M9_SOURCE_TIER_IDS, scoreM9SourceRecall, scoreSourceRecall, sourceTierCorpus } from "../scan/source-recall.js";
@@ -54,14 +54,7 @@ import type { CoverageMatrix, MatrixRow } from "../scan/calibration.js";
 // first GitLab run (job 17350632422) printed "0/39 at HIGH" with no Semgrep output in its log, and it
 // read as a detector regression on the pinned toolchain. Same contract as validate-calibration's
 // #1664 halt: exit 2 (could not measure), before the liveness receipt, with no recall table.
-function haltIfScanDidNotRun(findings: Finding[], scope: string): void {
-  const notRun = scanDidNotRun(findings);
-  if (!notRun.length) return;
-  console.error(`\n✗ THE SCAN DID NOT RUN (${scope}) — nothing was measured, so no recall table follows (GitLab #1475).`);
-  for (const f of notRun) console.error(`  ${f.id}: ${f.evidence}`);
-  console.error("  Fix the named failure (exit code / signal / missing binary / registry fetch) and re-run this gate.");
-  process.exit(2);
-}
+const haltIfScanDidNotRun = (findings: Finding[], scope: string): void => haltIfScannerDidNotRun(findings, "validate-source-recall", scope);
 
 const FLAGS = [
   "--dir",
