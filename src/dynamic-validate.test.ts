@@ -297,6 +297,25 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(probeFindings(written.findings)).toHaveLength(1);
   });
 
+  // GitLab #1784 — runApp reads the app's OWN package.json, which in a monorepo is not the one the layout
+  // read; when it is not a JSON object, the reason rides on runApp's manifestNote into M2.pass.json.
+  it("writes the app step's unreadable-manifest note into the NOT ASSESSED app-route row of M2.pass.json (GitLab #1784)", () => {
+    const note = "the app's package.json (/repo/apps/web/package.json) holds null, not a JSON object, so the fixture-dependency prune (GitLab #1672) was skipped";
+    const r = run({ runner: runner({ runApp: () => ({ ok: false, output: "npm run build failed: Can not normalize without content", prunedDeps: [], manifestNote: note }) }) });
+    expect(r.coverage).toBe("postgrest-only");
+    expect(r.limitations.some((l) => l.includes(`app manifest: ${note}`))).toBe(true);
+    const written = JSON.parse(readFileSync(r.artifactPath as string, "utf8")) as { findings: Finding[] };
+    const row = written.findings.find((f) => f.id === "M2-APP-ROUTE-COVERAGE");
+    expect(row?.evidence).toContain("NOT ASSESSED");
+    expect(row?.evidence).toContain(`app manifest: ${note}`);
+  });
+
+  it("keeps the unreadable-manifest note as a limitation when the app still booted (GitLab #1784)", () => {
+    const note = "the app's package.json (/repo/package.json) holds an array, not a JSON object";
+    const r = run({ runner: runner({ runApp: () => ({ ok: true, output: "app booted", prunedDeps: [], manifestNote: note }) }) });
+    expect(r.limitations).toContain(`app manifest: ${note}`);
+  });
+
   // GitLab #1786 — the app-route URL derivation is known only after the pentest step, so its ledger row
   // rides on pentest()'s scopeRows and must reach the scope statement written into M2.pass.json.
   it("folds the pentest step's app-route scope row into the M2 scope ledger (GitLab #1786)", () => {

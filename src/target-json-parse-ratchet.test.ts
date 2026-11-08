@@ -14,14 +14,15 @@ import { describe, expect, it } from "vitest";
 const SRC = dirname(fileURLToPath(import.meta.url));
 
 // Files outside the directory roots that read a target's package.json or Stryker config. src/pentest/live-standup.ts
-// is deliberately absent: its manifest parse waits for MR !175's edits to that file (GitLab #1784).
-const EXTRA_SCOPE = ["src/mutation-workspace.ts", "src/dynamic-validate.ts", "src/cli/mutation-scan.ts", "src/cli/dynamic-validate.ts"];
+// joined with GitLab #1784, which guarded its app-manifest parse (readAppManifest).
+const EXTRA_SCOPE = ["src/mutation-workspace.ts", "src/dynamic-validate.ts", "src/cli/mutation-scan.ts", "src/cli/dynamic-validate.ts", "src/pentest/live-standup.ts"];
 
 const AUDITED: Record<string, string> = {
   "src/cli/mutation-scan.ts|<module>#1": "--mutation-selection, an operator-supplied file naming production paths, not a target file",
   "src/cli/mutation-scan.ts|<module>#2": "the Stryker JSON report Harvey's own run just wrote (or the operator's --report); a parse failure exits non-zero and the M8 probe records the mutation tier as blocked",
   "src/cli/mutation-scan.ts|attemptRootScopedRun#1": "the Stryker JSON report of the root-scoped run Harvey just launched; a parse failure exits non-zero and the M8 probe records the mutation tier as blocked",
-  "src/sbom.ts|<module>#1": "Harvey's own vendored CycloneDX SPDX id list, read at module load",
+  "src/pentest/live-standup.ts|curlJson#1": "the body of a response from the local Supabase stack Harvey itself stood up (GoTrue admin/token, PostgREST, Storage), not a repository file; the catch rethrows a named Error, and every requestJson call site in createLiveStandUp sits in a catch (provisioning, persona, schema sample, storage list/upload/re-list, guest) that turns it into a failed step or a NOT SEEDED row (live-standup.test.ts: 'preserves the ordinary failure outcome at the shipping … catch')",
+  "src/sbom.ts|<module>#1":"Harvey's own vendored CycloneDX SPDX id list, read at module load",
   "src/sbom.ts|parsePackageLock#1": "every caller (collectDependencies, inventoryOsvInputs, observeOsvInputs) calls it inside try and discloses the parse failure",
   "src/scan/built-bundle-secrets.ts|snapshotInput#1": "deep clone of Harvey's own binding",
   "src/scan/built-bundle-secrets.ts|validateExpectation#1": "Harvey's own canonical manifest string, round-tripped",

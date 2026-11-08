@@ -409,7 +409,8 @@ export interface StandUpResult {
 
 export interface StandUpRunner {
   standUpDb: (targetDir: string, plan: ProvisioningPlan) => StandUpResult;
-  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[] };
+  // GitLab #1784 — `manifestNote`: the app's own package.json could not be read as a JSON object.
+  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
   pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[] };
   clientSuite?: (targetDir: string, suite: ClientSecuritySuite) => { ok: boolean; output: string };
@@ -501,10 +502,16 @@ function probeOneProject(opts: {
   if (coverage === "full") {
     const app = runner.runApp(appDir);
     prunedDeps = app.prunedDeps ?? [];
+    // GitLab #1784 — on a failed run the unreadable-manifest note joins the NOT ASSESSED reason that
+    // M2-APP-ROUTE-COVERAGE carries into M2.pass.json. MEASURED 2026-11-08 (npm 11): every shape
+    // readAppManifest refuses fails there, at `npm install` (EJSONPARSE) or `npm run build` (null:
+    // "Can not normalize without content"; []: Missing script "build").
     if (!app.ok) {
       coverage = "postgrest-only";
-      appNotRun = `the app failed to run (${app.output})`;
+      appNotRun = `the app failed to run (${app.output})${app.manifestNote ? `; app manifest: ${app.manifestNote}` : ""}`;
       limitations.push(`${appNotRun} — degraded to PostgREST-only probing`);
+    } else if (app.manifestNote) {
+      limitations.push(`app manifest: ${app.manifestNote}`);
     }
   }
 
