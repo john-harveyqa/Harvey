@@ -10,9 +10,11 @@
 // Exit code: 1 if any planted positive is missed or any benign negative fires.
 
 import "./sync-stdio.js";
+import { assertKnownFlags } from "./args.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
 import { measureHeuristicPrecision, type HeuristicRow } from "../scan/heuristic-precision.js";
 
+assertKnownFlags(["--json"]);
 const matrix = measureHeuristicPrecision();
 
 if (process.argv.includes("--json")) {

@@ -14,6 +14,7 @@
 // not exit 0. Targets whose pass is missing/stale/wrong are printed as NOT SCORED with the reason.
 
 import "./sync-stdio.js";
+import { assertKnownFlags } from "./args.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -26,6 +27,7 @@ import {
 } from "../scan/semantic-corpus.js";
 
 const args = process.argv.slice(2);
+assertKnownFlags(["--artifacts-dir", "--corpus", "--json"], args);
 const flag = (name: string): string | undefined => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;

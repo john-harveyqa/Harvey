@@ -8,7 +8,7 @@
 // the `--target` alias that makes the natural guess work instead of silently retargeting.
 
 import { describe, expect, it, vi } from "vitest";
-import { arg, assertKnownFlags, targetDir } from "./args.js";
+import { arg, assertKnownFlags, positionalArgs, targetDir } from "./args.js";
 
 const FLAGS = ["--dir", "--target", "--out", "--json"] as const;
 
@@ -99,6 +99,46 @@ describe("assertKnownFlags: stray positionals (#1567)", () => {
     expect(second.code).toBe(2);
     expect(second.stderr).toContain("y");
     expect(second.stderr).not.toContain("x,");
+  });
+});
+
+describe("assertKnownFlags: repeated and valueless value flags (#1644)", () => {
+  it("refuses a value flag given twice, naming it, instead of letting the first win", () => {
+    const { code, stderr } = captureExit(() => assertKnownFlags(FLAGS, ["--dir", "a", "--dir", "b"]));
+    expect(code).toBe(2);
+    expect(stderr).toContain("Repeated value flag: --dir");
+  });
+
+  it("allows a repeat only when the CLI declares the flag repeatable", () => {
+    expect(captureExit(() => assertKnownFlags(FLAGS, ["--out", "a", "--out", "b"], { repeatable: ["--out"] })).code).toBeUndefined();
+    expect(captureExit(() => assertKnownFlags(FLAGS, ["--out", "a", "--out", "b", "--dir", "x", "--dir", "y"], { repeatable: ["--out"] })).code).toBe(2);
+  });
+
+  it("does not count a valueless flag given twice as a repeat", () => {
+    expect(captureExit(() => assertKnownFlags(FLAGS, ["--json", "--json"])).code).toBeUndefined();
+  });
+
+  it("refuses a value flag at the end of argv", () => {
+    const { code, stderr } = captureExit(() => assertKnownFlags(FLAGS, ["--out", "f", "--dir"]));
+    expect(code).toBe(2);
+    expect(stderr).toContain("given no value: --dir");
+  });
+
+  it("refuses a value flag followed by another known flag", () => {
+    const { code, stderr } = captureExit(() => assertKnownFlags(FLAGS, ["--dir", "--out", "f"]));
+    expect(code).toBe(2);
+    expect(stderr).toContain("given no value: --dir");
+  });
+
+  it("still accepts a valueless flag at the end of argv", () => {
+    expect(captureExit(() => assertKnownFlags(FLAGS, ["--dir", "a", "--json"])).code).toBeUndefined();
+  });
+});
+
+describe("positionalArgs", () => {
+  it("skips value-taking flags' values so a mode word is not confused with a path", () => {
+    expect(positionalArgs(["--target", "--out", "--json"], ["--target", "some/dir", "plan"])).toEqual(["plan"]);
+    expect(positionalArgs(["--target", "--json"], ["plan", "--json", "--target", "d"])).toEqual(["plan"]);
   });
 });
 

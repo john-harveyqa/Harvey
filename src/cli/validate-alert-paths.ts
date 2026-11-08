@@ -31,6 +31,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
+import { assertKnownFlags } from "./args.js";
 import { recordMeasured } from "../ci-liveness.js";
 import { checkAlertPaths, checkDisclosureTracking, expectedLabels, retrying, seedClosedTrackingPopulation, staleProofs, workflowFacts, type AlertPathRegistry } from "../alert-paths.js";
 
@@ -50,6 +51,7 @@ export function loadRegistry(root = REPO_ROOT): AlertPathRegistry {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  assertKnownFlags(["--labels", "--seed-unprovable", "--seed-missing-label", "--seed-closed-tracking"]);
   if (!existsSync(join(REPO_ROOT, ".github", "alert-paths.json"))) {
     console.error("NOT ASSESSED — .github/alert-paths.json and the GitHub workflows it registers were removed with the dead .github/ tree (#1480). The GitLab alert adapter this gate would check is not ported (ci/gitlab/migration-map.json: .github/workflows/alert-paths.yml is blocked), so there is no alert path to validate. This is not a clean result.");
     process.exit(127);

@@ -34,10 +34,15 @@ import { loadUpstreamFindings, upstreamProvenanceReceipt } from "../pentest/acti
 import { readWebhookContracts, type WebhookContract } from "../pentest/webhook-replay.js";
 import { detectOrm } from "../scan/framework-detect.js";
 import { assessPrismaStandUp, readPrismaLayout, runPrismaDynamicValidation, selectPrismaMigrateCommand } from "../prisma-dynamic.js";
+import { assertKnownFlags, positionalArgs } from "./args.js";
 import { createPrismaLiveStandUp } from "../pentest/prisma-standup.js";
 
 const args = process.argv.slice(2);
-const targetArg = args.find((a) => !a.startsWith("--"));
+// Refuse a typo'd, `=`-joined or repeated flag before any clone or stand-up: this CLI used to ignore
+// them, so `--webhook-contracts=<file>` ran with no contracts and exit 0 (GitLab #1644).
+const FLAGS = ["--pin", "--out", "--execute", "--upstream-findings", "--webhook-contracts", "--retain-probe-outputs"];
+assertKnownFlags(FLAGS, args, { positionals: 1 });
+const targetArg = positionalArgs(FLAGS, args)[0];
 const flag = (name: string): string | undefined => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
