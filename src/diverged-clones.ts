@@ -50,9 +50,8 @@
 import ts from "typescript";
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
-import { OWNERSHIP_COLUMN } from "./detectors/owner-id.js";
-import { TENANT_KEY_RE } from "./quality-scan.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
+import { OWNERSHIP_COLUMN, TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 
 export const M4_DIVERGED_TAXONOMY = "M4 — Diverged security-path clone";
 // #809: the opt-in whole-repo extension's taxonomy — deliberately distinct from the taxonomy

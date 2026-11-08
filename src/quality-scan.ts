@@ -3,6 +3,7 @@
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
 import type { Finding } from "./findings.js";
+import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 
 // #1470 — M4 and M5 finding ids are POSITIONAL (`M4-01`, `M4-02`, …), and the same two modules also
 // mint FIXED sentinel ids in the very same namespace: M4-97 (the diverged-clone scope disclosure),
@@ -652,7 +653,6 @@ function isTestPath(path: string): boolean {
 // the other" risk #360 targets, just outside the path vocabulary. Requires BOTH signals (not
 // either alone) to keep the pass's false-positive rate defensible: a tenant-key literal alone is
 // common in plain data shapes, and a supabase call alone is most of the app.
-export const TENANT_KEY_RE = /\b(tenant_id|tenantId|organisation_id|organizationId|organization_id|org_id|orgId|workspace_id|workspaceId)\b/;
 const SUPABASE_QUERY_RE = /\.(from|rpc)\(|supabase\.(from|rpc|auth)\b|createClient\(|createServerClient\(|createClientComponentClient\(/;
 
 export function touchesTenantSupabasePath(source: string): boolean {
