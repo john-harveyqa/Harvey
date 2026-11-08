@@ -130,7 +130,7 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; 
   const norm: string[] = [];
   const raw: string[] = [];
   const starts: number[] = [];
-  // #1443: the scanner cannot tell the `}` that closes a template `${` from a block's `}`; the parser
+  // #1443: a bare scanner reads every `}` as a block close, including one that closes a template `${`; the parser
   // tells it to re-scan. Without that, the rest of the template and every token up to the next
   // backtick came back as ONE literal, so the code in it was compared as a string. `true` marks an
   // open substitution, `false` an ordinary brace.

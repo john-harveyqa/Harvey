@@ -413,7 +413,7 @@ export const ${name} = async (returnTo: string) => {
   });
 });
 
-// #1443: the scanner alone cannot tell a `}` that closes a `${` from a block's `}` — the parser
+// #1443: a bare scanner reads every `}` as a block close, including one that closes a `${` — the parser
 // asks it to re-scan. Without that, everything after the first substitution up to the next backtick
 // was ONE literal token, so the scoping code in it was compared as a string, or not at all.
 describe("divergedCloneFindings — template literals with substitutions (#1443)", () => {
