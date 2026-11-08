@@ -41,25 +41,51 @@ const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 // guards nothing, so neither clears the route.
 const AUTH_WORD = String.raw`(?:auth|admin|permission)\w*`;
 const SERVICE_CALL = String.raw`(?:await\s+)?[\w$]+(?:\.[\w$]+)*\.\w*${AUTH_WORD}\s*\(`;
-const SERVICE_GUARD_DENY = new RegExp(String.raw`if\s*\(\s*!\s*${SERVICE_CALL}[^;]{0,400}?\)\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "i");
-const SERVICE_GUARD_BOUND = new RegExp(String.raw`\b(?:const|let)\s+([\w$]+)\s*=\s*${SERVICE_CALL}[^;]{0,400}?\)\s*;\s*if\s*\(\s*!\s*\1\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "i");
-const SERVICE_GUARD_THROWS = new RegExp(String.raw`(?:^|[;{}])\s*(?:await\s+)?[\w$]+(?:\.[\w$]+)*\.(?:assert|require|ensure|enforce|authorize)${AUTH_WORD}\s*\(`, "im");
+const SERVICE_GUARD_DENY = new RegExp(String.raw`if\s*\(\s*!\s*${SERVICE_CALL}[^;]{0,400}?\)\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "gi");
+const SERVICE_GUARD_BOUND = new RegExp(String.raw`\b(?:const|let)\s+([\w$]+)\s*=\s*${SERVICE_CALL}[^;]{0,400}?\)\s*;\s*if\s*\(\s*!\s*\1\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "gi");
+// An un-awaited call to an async guard is a Promise nobody checked, so the throwing shape needs `await`.
+const SERVICE_GUARD_THROWS = new RegExp(String.raw`(?:^|[;{}])\s*await\s+[\w$]+(?:\.[\w$]+)*\.(?:assert|require|ensure|enforce|authorize)${AUTH_WORD}\s*\(`, "gim");
 const SIDE_EFFECT = /\.\s*(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)\w*\s*\(|\bfetch\s*\(/i;
-const HANDLER_START = /export\s+default\b|export\s+(?:async\s+)?(?:function|const)\s+(?:GET|POST|PUT|PATCH|DELETE|handler)\b/g;
+const HANDLER_START = /export\s+default\b|export\s+(?:async\s+)?(?:function|const)\s+(?:GET|POST|PUT|PATCH|DELETE|handler)\b|(?:async\s+)?function\s+handler\b|const\s+handler\s*=/g;
+
+// The `{ ... }` body of each handler: the first `{` outside any parentheses after its start, to its
+// match. A `;` before that brace means the start was a reference (`export default handler;`), not
+// a body.
+function handlerBodies(code: string): { start: number; end: number }[] {
+  const bodies: { start: number; end: number }[] = [];
+  for (const m of code.matchAll(HANDLER_START)) {
+    let parens = 0;
+    let open = -1;
+    for (let i = m.index + m[0].length; i < code.length; i++) {
+      const c = code[i];
+      if (c === "(") parens++;
+      else if (c === ")") parens--;
+      else if (parens === 0 && c === ";") break;
+      else if (parens === 0 && c === "{") { open = i; break; }
+    }
+    if (open < 0) continue;
+    let depth = 0;
+    for (let i = open; i < code.length; i++) {
+      if (code[i] === "{") depth++;
+      else if (code[i] === "}" && --depth === 0) { bodies.push({ start: open, end: i }); break; }
+    }
+  }
+  return bodies;
+}
 
 function hasServiceCallGuard(content: string): boolean {
   const code = stripComments(content);
-  let guardAt = -1;
+  const bodies = handlerBodies(code);
   for (const re of [SERVICE_GUARD_DENY, SERVICE_GUARD_BOUND, SERVICE_GUARD_THROWS]) {
-    const m = re.exec(code);
-    if (m !== null && (guardAt < 0 || m.index < guardAt)) guardAt = m.index;
+    for (const m of code.matchAll(re)) {
+      // The guard must sit in a handler body, and nothing in that body may have acted before it.
+      // A helper defined beside the handler and never called guards nothing; module-scope helpers
+      // above the handler run only when the handler calls them.
+      const body = bodies.find((b) => m.index >= b.start && m.index < b.end);
+      if (body !== undefined && !SIDE_EFFECT.test(code.slice(body.start, m.index))) return true;
+    }
   }
-  if (guardAt < 0) return false;
-  // Only work done inside the handler before the guard counts: module-scope helpers defined above
-  // it (a queue.addBulk in a replay helper) run only when the handler calls them.
-  const before = code.slice(0, guardAt);
-  const handlerStart = Math.max(0, ...[...before.matchAll(HANDLER_START)].map((m) => m.index));
-  return !SIDE_EFFECT.test(before.slice(handlerStart));
+  return false;
 }
 
 function leftoverSensitiveRoutePath(path: string): boolean {
@@ -146,13 +172,20 @@ const CLIENT_GATE = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replac
 // #1687: code Next runs only on the server is never "client code", whatever `return null` or a role
 // compare it holds (a token-verify helper's `catch { return null }`; a proxy's 403). A "use client"
 // directive always wins: such a module ships to the browser even from a route-looking path.
-const SERVER_ONLY_PATH = /(^|\/)(?:(?:middleware|proxy)\.[cm]?[jt]sx?|route\.[cm]?[jt]sx?|pages\/api\/.+\.[cm]?[jt]sx?)$/;
+// The path shapes are Next's own conventions and are anchored: middleware/proxy at an app root
+// (repo root, src/, apps|packages/<x>/[src/]), route.* only under a Next `app/` tree (not Remix's
+// `app/routes/`), pages/api only as .ts/.js. The scan classifies one file at a time and has no
+// project-framework fact, so a file that also shows an unmistakable browser signal (a React hook,
+// navigation, window.location) stays a client file whatever its name: `return null` alone is the
+// signal a server helper can legitimately contain, the others cannot.
+const SERVER_ONLY_PATH = /^(?:(?:src|app)\/|(?:apps|packages)\/[^/]+\/(?:src\/)?)?(?:middleware|proxy)\.[cm]?[jt]s$|(?:^|\/)app\/(?!routes\/)(?:.+\/)?route\.[cm]?[jt]s$|(?:^|\/)pages\/api\/.+\.[cm]?[jt]s$/;
+const BROWSER_ONLY_SIGNAL = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect)\b|window\.location|<Navigate\b/;
 const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/;
 const USE_SERVER = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/;
 const SERVER_ONLY_IMPORT = /^\s*import\s+['"]server-only['"]/m;
 
 function runsOnlyOnServer(path: string, content: string): boolean {
-  if (USE_CLIENT.test(content)) return false;
+  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(content)) return false;
   return SERVER_ONLY_PATH.test(path) || USE_SERVER.test(content) || SERVER_ONLY_IMPORT.test(content);
 }
 
