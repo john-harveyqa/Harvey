@@ -173,7 +173,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
   // hard exclude list for a non-git target (zip export). Every filesystem-walking tool below
   // gets the scoped copy; only the git-history secret pass needs the real `dir` (it clones
   // the actual .git, which the scoped copy doesn't have).
-  const { scanDir, cleanup } = resolveScanScope(dir);
+  const { scanDir, cleanup, gitRefusal } = resolveScanScope(dir);
   let ownedContext: MechanicalScanContext | undefined;
   try {
     ownedContext = new MechanicalScanContext(scanDir);
@@ -235,7 +235,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
 
     // Secrets — source, git history, and built bundle (auto-detected .next/static or dist/, #588).
     const secrets = await runPhase("secrets-history", allUnits, () => {
-      const result = runRegisteredSecretsEngines({ scanDir, originalDir: dir, bundleDir, skipBundleScan, secretCandidateIdentity, unitsExamined: allUnits, context });
+      const result = runRegisteredSecretsEngines({ scanDir, originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, unitsExamined: allUnits, context });
       return { findings: result.findings, producers: result.records, scope: { unitsExamined: allUnits, description: secretCandidateIdentity
         ? `pinned working-tree secret candidates under identity ${secretCandidateIdentity}; provider verification belongs to the live lane`
         : "tracked source tree, pinned git history, and discovered built bundle" } };

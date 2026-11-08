@@ -11,6 +11,7 @@ import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.
 interface SecretsInput {
   scanDir: string;
   originalDir: string;
+  scopeGitRefusal?: string;
   bundleDir?: string;
   skipBundleScan?: boolean;
   secretCandidateIdentity?: string;
@@ -39,9 +40,10 @@ export const SECRETS_ENGINES = Object.freeze([Object.freeze({
 function runSecretsEngine(input: SecretsInput): Finding[] {
   const findings: Finding[] = [];
   const bundle = input.skipBundleScan ? { disclosure: bundleScanSkippedFinding() } : resolveBundleScan(input.originalDir, input.bundleDir);
-  findings.push(...scanSecrets(input.scanDir, input.originalDir, bundle.bundleDir, input.secretCandidateIdentity
-    ? { providerVerification: "deterministic-candidates", candidateIdentity: input.secretCandidateIdentity }
-    : undefined));
+  findings.push(...scanSecrets(input.scanDir, input.originalDir, bundle.bundleDir, {
+    ...(input.secretCandidateIdentity ? { providerVerification: "deterministic-candidates" as const, candidateIdentity: input.secretCandidateIdentity } : {}),
+    ...(input.scopeGitRefusal !== undefined ? { scopeGitRefusal: input.scopeGitRefusal } : {}),
+  }));
   if (bundle.disclosure) findings.push(bundle.disclosure);
   return findings;
 }

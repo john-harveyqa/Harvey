@@ -33,7 +33,7 @@ import { isTestSourcePath } from "../detectors/load-sources.js";
 import { statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
-import { gitRepoRootStatus } from "./git-probe.js";
+import { gitRefusalSummary, gitRepoRootStatus } from "./git-probe.js";
 import { relativizeScanScope } from "./scan-scope.js";
 import { SourceBindings } from "./source-bindings.js";
 
@@ -806,7 +806,7 @@ export function scanSecrets(
   sourceDir: string,
   historyDir: string,
   bundleDir?: string,
-  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string } = {},
+  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string } = {},
 ): Finding[] {
   const findings: Finding[] = [];
   const liveProviderVerification = (options.providerVerification ?? "live") === "live";
@@ -837,8 +837,11 @@ export function scanSecrets(
   // deterministic dry-run harness (src/cli/dry-run.ts) historyDir is a freshly minted scratch
   // path — embedding it would make the committed findings.json non-reproducible across runs.
   const historyRoot = liveProviderVerification ? gitRepoRootStatus(historyDir) : undefined;
-  if (historyRoot?.state === "refused") {
-    findings.push(gitHistorySecretsUnavailableFinding(`git refused to report whether the target directory is a repository root, so its history was not scanned: ${historyRoot.reason}`));
+  if (options.scopeGitRefusal !== undefined || historyRoot?.state === "refused") {
+    // Git refused to answer (dubious ownership, a corrupt .git), which is not "not a repository":
+    // the scope fell back to the working tree and the history pass could not run (#1663).
+    const refusal = options.scopeGitRefusal ?? (historyRoot?.state === "refused" ? gitRefusalSummary(historyRoot.reason, historyDir) : "");
+    findings.push(gitHistorySecretsUnavailableFinding(`git refused to read the repository (${refusal})${options.scopeGitRefusal !== undefined ? "; the scan scope fell back from tracked files to the working tree, so untracked files may be included, and" : ", so"} git history was not scanned`));
   } else if (historyRoot !== undefined && historyRoot.state !== "root") {
     findings.push(gitHistorySecretsUnavailableFinding("target directory is not a git repository root (an archive export or a subdirectory of a repo, not a full checkout)"));
   } else if (liveProviderVerification && !truffleHogFailure) {

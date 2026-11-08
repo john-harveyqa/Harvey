@@ -128,6 +128,7 @@ import { discoverSchemaFiles } from "../dynamic-validate.js";
 import { probeExec } from "../probe-exec.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import { discoverTargets } from "../pentest/targets.js";
+import { gitRefusalOf } from "../scan/git-probe.js";
 import { isGitRepoRoot } from "../scan/secrets.js";
 import { enrichFindingsCwe } from "../cwe-map.js";
 import { toSarif } from "../sarif.js";
@@ -471,6 +472,7 @@ const ctx: RunContext = {
   discoverSchemaFiles,
   supabaseDbUrls,
   isGitRepoRoot,
+  gitRefusal: gitRefusalOf,
   ...(freshCapture ? { retainModuleResult: ((module, reports) => {
     freshCapture.observeModule(module, reports);
     if (!retainDir) return;

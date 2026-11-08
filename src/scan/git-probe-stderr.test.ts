@@ -48,12 +48,14 @@ describe("git probes that expect 'not a repository' stay quiet (#1663)", () => {
 });
 
 describe("git probes surface a git failure they did not expect (#1663)", () => {
-  it("resolveScanScope stops loudly, with git's own guidance on stderr, when git refuses to read the repository", async () => {
-    const r = await probe("scan-scope.ts", "(() => { const s = m.resolveScanScope(process.argv[2]); s.cleanup(); return 'ok'; })()", repo, DUBIOUS);
-    expect(r.failed).toBe(true);
-    expect(r.stdout).not.toBe("ok");
+  it("resolveScanScope still completes (exit 0) when git refuses, prints git's guidance, and carries the refusal in the scope", async () => {
+    const r = await probe("scan-scope.ts", "(() => { const s = m.resolveScanScope(process.argv[2]); s.cleanup(); return JSON.stringify({ refusal: s.gitRefusal, dir: process.argv[2] }); })()", repo, DUBIOUS);
+    expect(r.failed).toBe(false);
+    const { refusal, dir } = JSON.parse(r.stdout) as { refusal: string; dir: string };
+    expect(refusal).toMatch(/dubious ownership/);
+    expect(refusal).not.toContain(dir);
+    expect(refusal).toContain("(repo-wide)");
     expect(r.stderr).toMatch(/dubious ownership/);
-    expect(r.stderr).toMatch(/git refused to say whether the scan target is a work tree/);
   });
 
   it("gitRepoRootStatus reports a refusal, not 'not a repository root', and says why on stderr", async () => {

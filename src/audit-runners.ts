@@ -748,6 +748,10 @@ function m1TierScope(orm: TargetOrm): { applicable: typeof M1_PASS_TIERS; naNote
 }
 
 const gitHistoryGapNote = (ctx: RunContext): string => {
+  const refusal = ctx.gitRefusal?.(ctx.targetDir);
+  if (refusal !== undefined) {
+    return ` Coverage note: the git-history secret scan (TruffleHog) did not run — git refused to read this target's repository (${refusal}), so committed-secret history was not assessed and the scan scope may include untracked files (SEC-TH-GH-00, #1663).`;
+  }
   if (!ctx.isGitRepoRoot || ctx.isGitRepoRoot(ctx.targetDir)) return "";
   return " Coverage note: the git-history secret scan (TruffleHog) did not run — this target is not a git repository root (archive/subdirectory delivery), so committed-secret history was not assessed (SEC-TH-GH-00, #528/#537).";
 };

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { statSafe } from "../fs-walk.js";
+import { redactSecrets } from "../secret-redact.js";
 
 // A probe that asks git "is this a repository?" expects exactly one failure: git's own
 // "fatal: not a git repository" (exit 128), or no git binary at all. Anything else (dubious
@@ -11,6 +12,20 @@ export function gitProbeRefusal(error: unknown): string | undefined {
   const stderr = String(failure.stderr ?? "").trim();
   if (failure.status === 128 && stderr.startsWith("fatal: not a git repository")) return undefined;
   return stderr || failure.message || "git failed without a diagnostic";
+}
+
+// The first line of git's refusal, safe to quote in a client-facing reason: the target path is
+// named "(repo-wide)" (a real path would differ per machine and run) and credentials are redacted.
+export function gitRefusalSummary(text: string, dir: string): string {
+  const first = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "no diagnostic";
+  return redactSecrets(first.replaceAll(dir, "(repo-wide)"));
+}
+
+// The refusal text for `dir` when git refuses to answer, else undefined (a repository root, or an
+// ordinary "not a repository root"). run-audit hands it to the M1 probe's history-gap note.
+export function gitRefusalOf(dir: string): string | undefined {
+  const status = gitRepoRootStatus(dir);
+  return status.state === "refused" ? gitRefusalSummary(status.reason, dir) : undefined;
 }
 
 type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "refused"; reason: string };

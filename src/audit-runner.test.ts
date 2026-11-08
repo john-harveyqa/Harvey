@@ -2212,6 +2212,16 @@ describe("M1 surfaces the git-history secrets coverage gap (#528/#537)", () => {
     expect(m1?.reason).toMatch(/SEC-TH-GH-00/);
   });
 
+  // #1663: a refusal (dubious ownership) is a different fact from "not a repository root", and the
+  // note used to read every non-root answer as an archive/subdirectory delivery.
+  it("reads a git refusal as a refusal, not as an archive or subdirectory delivery", async () => {
+    const refused = ctx({ isGitRepoRoot: () => false, gitRefusal: () => "fatal: detected dubious ownership in repository at '(repo-wide)'" });
+    const m1 = (await runAudit(AUDIT_RUNNERS, refused)).recorded.find((r) => r.module === "M1");
+    expect(m1?.reason).toMatch(/git refused to read this target's repository \(fatal: detected dubious ownership/);
+    expect(m1?.reason).toMatch(/untracked files/);
+    expect(m1?.reason).not.toMatch(/not a git repository root/);
+  });
+
   it("a git-repo-root target's M1 reason carries no git-history note", async () => {
     const m1 = (await runAudit(AUDIT_RUNNERS, ctx({ isGitRepoRoot: () => true }))).recorded.find((r) => r.module === "M1");
     expect(m1?.reason).not.toMatch(/git-history/i);
