@@ -377,7 +377,8 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     const bin = join(dir, `${tool}-stub-bin`);
     mkdirSync(bin, { recursive: true });
     // rustfmt is given its source on stdin, gofmt a path.
-    writeFileSync(join(bin, tool), '#!/bin/sh\nfor last; do :; done\nsrc=/dev/stdin; label="<stdin>"\n[ -f "$last" ] && { src=$last; label=$last; }\nbad=0\nwhile IFS= read -r l; do case "$l" in *INVALID*) bad=1;; esac; done < "$src"\nif [ "$bad" = 1 ]; then echo "$label:3:1: stub syntax error" >&2; exit 2; fi\nexit 0\n');
+    // Not `< /dev/stdin`: on Linux that fails to reopen the socket Node hands a child as stdin.
+    writeFileSync(join(bin, tool), '#!/bin/sh\nfor last; do :; done\nlabel="<stdin>"\n[ -f "$last" ] && label=$last\nbad=0\nscan() { while IFS= read -r l; do case "$l" in *INVALID*) bad=1;; esac; done; }\nif [ "$label" = "$last" ]; then scan < "$last"; else scan; fi\nif [ "$bad" = 1 ]; then echo "$label:3:1: stub syntax error" >&2; exit 2; fi\nexit 0\n');
     chmodSync(join(bin, tool), 0o755);
     return bin;
   };

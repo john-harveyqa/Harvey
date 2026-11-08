@@ -21,7 +21,9 @@ function stubToolDir(name: string, tool: string): string {
   mkdirSync(bin, { recursive: true });
   const script = join(bin, tool);
   // rustfmt is given its source on stdin, the others a path.
-  writeFileSync(script, `#!/bin/sh\nfor last; do :; done\nsrc=/dev/stdin; label=\\<stdin\\>\n[ -f "$last" ] && { src=$last; label=$last; }\nbad=0\nwhile IFS= read -r l; do case "$l" in *INVALID*) bad=1;; esac; done < "$src"\nif [ "$bad" = 1 ]; then echo "$label:3:1: stub syntax error" >&2; echo "second line" >&2; exit 2; fi\nexit 0\n`);
+  // Not `< /dev/stdin`: on Linux that fails to reopen the socket Node hands a child as stdin, and the
+  // stub would read nothing and report ok.
+  writeFileSync(script, `#!/bin/sh\nfor last; do :; done\nlabel=\\<stdin\\>\n[ -f "$last" ] && label=$last\nbad=0\nscan() { while IFS= read -r l; do case "$l" in *INVALID*) bad=1;; esac; done; }\nif [ "$label" = "$last" ]; then scan < "$last"; else scan; fi\nif [ "$bad" = 1 ]; then echo "$label:3:1: stub syntax error" >&2; echo "second line" >&2; exit 2; fi\nexit 0\n`);
   chmodSync(script, 0o755);
   return bin;
 }
@@ -140,9 +142,10 @@ for a; do
   last=$a
 done
 echo "$PWD" >> "${cwdLog}"
-named=0; src=/dev/stdin; dir=$PWD
+named=0; src=-; dir=$PWD
 [ -f "$last" ] && { named=1; src=$last; dir=\${last%/*}; }
-has() { [ -r "$1" ] || return 1; while IFS= read -r l; do case "$l" in $2) return 0;; esac; done < "$1"; return 1; }
+rd() { while IFS= read -r l; do case "$l" in $1) return 0;; esac; done; return 1; }
+has() { if [ "$1" = - ]; then rd "$2"; else [ -r "$1" ] || return 1; rd "$2" < "$1"; fi; }
 for cfg in "$dir/rustfmt.toml" "$dir/.rustfmt.toml"; do
   has "$cfg" '*not toml*' && { echo "Error: Could not parse TOML" >&2; exit 1; }
   [ "$pinned" = 0 ] && has "$cfg" '*disable_all_formatting*=*true*' && exit 0
