@@ -332,6 +332,18 @@ describe("canonical request-taint source block (#1221)", () => {
       // function-body directive (block-bodied arrow, the spelling `=> ...` alone does not reach).
       "server-action-module.ts": "\"use server\";\nexport async function save(prev: unknown, data: FormData) {\n  const v = data.get(\"a\");\n  return fetch(`/x/${v}`);\n}\n",
       "server-action-inline.tsx": "export default function Page() {\n  const act = async (formData: FormData) => {\n    \"use server\";\n    const v = formData.get(\"a\");\n    await fetch(`/x/${v}`);\n  };\n  return <form action={act} />;\n}\n",
+      // GitLab #1640: request objects bound by the handler that receives them, not by a name. Each body
+      // holds more than one statement for the reason the #1544 probes above give.
+      "fw-koa-request-body.ts": "router.post(\"/x\", async (ctx) => {\n  const a = 1;\n  fetch(`/x/${ctx.request.body.id}`);\n});\n",
+      "fw-koa-use-query.ts": "app.use(async (ctx, next) => {\n  const a = 1;\n  fetch(`/x/${ctx.query.q}`);\n  await next();\n});\n",
+      "fw-koa-function-params.ts": "router.get(\"/u/:id\", function (ctx) {\n  const a = 1;\n  fetch(`/x/${ctx.params.id}`);\n});\n",
+      "fw-hono-req-parsebody.ts": "app.post(\"/x\", async (c) => {\n  const body = await c.req.parseBody();\n  fetch(`/x/${body.name}`);\n});\n",
+      "fw-hono-req-query.ts": "app.get(\"/s\", (c) => {\n  const a = 1;\n  return fetch(`/x/${c.req.query(\"q\")}`);\n});\n",
+      "fw-single-letter-route-param.ts": "app.get(\"/x\", (r, s) => {\n  const a = 1;\n  fetch(`/x/${r.body.id}`);\n});\n",
+      "fw-lambda-const-handler.ts": "export const handler = async (event) => {\n  const a = 1;\n  fetch(`/x/${event.body}`);\n};\n",
+      "fw-lambda-typed-const.ts": "export const handler: APIGatewayProxyHandler = async (event) => {\n  const a = 1;\n  fetch(`/x/${event.queryStringParameters.q}`);\n};\n",
+      "fw-lambda-function-decl.ts": "export async function handler(event: APIGatewayProxyEvent) {\n  const a = 1;\n  fetch(`/x/${event.body}`);\n}\n",
+      "fw-lambda-exports.js": "exports.handler = async function (event) {\n  const a = 1;\n  fetch(`/x/${event.pathParameters.id}`);\n};\n",
     };
 
     // The shapes the binding requirement exists to SPARE. Each was measured firing before #1544.
@@ -353,6 +365,15 @@ describe("canonical request-taint source block (#1221)", () => {
       "benign-formdata-whole-param.ts": "export function h(formData) {\n  return fetch(`/x/${Object.fromEntries(formData).a}`);\n}\n",
       // GitLab #1594: a TYPED FormData parameter with no "use server" directive is a helper, not an action.
       "benign-formdata-typed-helper.ts": "export async function h(formData: FormData) {\n  const v = formData.get(\"a\");\n  return fetch(`/x/${v}`);\n}\n",
+      // GitLab #1640: the CMS twin that GitLab #1518 narrowed away stays out. `.body` off a content read,
+      // in or out of a route callback, is not the callback's first parameter, and a `ctx`/`event` that
+      // no route or `handler` receives is just a variable.
+      "fw-benign-cms-map.ts": "export const f = (articles) => articles.map((article) => fetch(`/x/${article.body}`));\n",
+      "fw-benign-cms-read.ts": "export async function render(slug) {\n  const article = await cms.get(slug);\n  return fetch(`/x/${article.body}`);\n}\n",
+      "fw-benign-cms-in-handler.ts": "app.get(\"/x\", async (req, res) => {\n  const article = await cms.get(\"a\");\n  fetch(`/x/${article.body}`);\n});\n",
+      "fw-benign-ctx-outside-handler.ts": "export function build(ctx) {\n  const a = 1;\n  return fetch(`/x/${ctx.request.body}`);\n}\n",
+      "fw-benign-event-outside-handler.ts": "export function render(event) {\n  const a = 1;\n  return fetch(`/x/${event.body}`);\n}\n",
+      "fw-benign-event-emitter.ts": "emitter.on(\"msg\", (event) => {\n  const a = 1;\n  fetch(`/x/${event.body}`);\n});\n",
     };
 
     let matched: Set<string>;
