@@ -80,16 +80,52 @@ x-request-source: &request_source
             - pattern: $C.req.formData()
         - pattern-either:
             - pattern-inside: |
-                $APP.$M("...", ..., ($C, ...) => { ... })
+                $APP.$M($P, ..., ($C, ...) => { ... })
             - pattern-inside: |
-                $APP.$M("...", ..., ($C, ...) => ...)
+                $APP.$M($P, ..., ($C, ...) => ...)
             - pattern-inside: |
-                $APP.$M("...", ..., function ($C, ...) { ... })
-            - pattern-inside: |
-                $APP.$M(..., ($C, ...) => { ... })
+                $APP.$M($P, ..., function ($C, ...) { ... })
         - metavariable-regex:
             metavariable: $M
             regex: ^(?:get|post|put|patch|delete|all|use|options|head)$
+        # A route PATH literal (`"/x"`, `"/u/:id"`, Hono's `"*"`), so `cms.get("slug", (a) => ...)`,
+        # `https.get(url, (res) => ...)` and `cache.get("k", (item) => ...)` are not routes.
+        - metavariable-regex:
+            metavariable: $P
+            regex: ^["'`][/*]
+        - metavariable-regex:
+            metavariable: $APP
+            regex: ^(?:app|router|server|api|route|routes|koa|hono|[a-z][A-Za-z0-9]*(?:App|Router|Routes?|Server))$
+    - patterns:
+        - pattern-either:
+            - pattern: $C.request.body
+            - pattern: $C.request.query
+            - pattern: $C.request.headers
+            - pattern: $C.body
+            - pattern: $C.query
+            - pattern: $C.params
+            - pattern: $C.headers
+            - pattern: $C.cookies
+            - pattern: $C.req.query(...)
+            - pattern: $C.req.queries(...)
+            - pattern: $C.req.param(...)
+            - pattern: $C.req.header(...)
+            - pattern: $C.req.json()
+            - pattern: $C.req.text()
+            - pattern: $C.req.parseBody()
+            - pattern: $C.req.formData()
+        - pattern-either:
+            - pattern-inside: |
+                $APP.use(($C, ...) => { ... })
+            - pattern-inside: |
+                $APP.use(($C, ...) => ...)
+            - pattern-inside: |
+                $APP.use(function ($C, ...) { ... })
+        # Path-less middleware (`app.use(async (ctx, next) => ...)`) is evidenced by the receiver name, since
+        # `axios.interceptors.request.use((config) => ...)` has the same shape.
+        - metavariable-regex:
+            metavariable: $APP
+            regex: ^(?:app|router|server|api|route|routes|koa|hono|[a-z][A-Za-z0-9]*(?:App|Router|Routes?|Server))$
     - patterns:
         - pattern-either:
             - pattern: $EV.body

@@ -374,6 +374,11 @@ describe("canonical request-taint source block (#1221)", () => {
       "fw-benign-ctx-outside-handler.ts": "export function build(ctx) {\n  const a = 1;\n  return fetch(`/x/${ctx.request.body}`);\n}\n",
       "fw-benign-event-outside-handler.ts": "export function render(event) {\n  const a = 1;\n  return fetch(`/x/${event.body}`);\n}\n",
       "fw-benign-event-emitter.ts": "emitter.on(\"msg\", (event) => {\n  const a = 1;\n  fetch(`/x/${event.body}`);\n});\n",
+      // GitLab #1640, the verifier's four shapes of !195: a string argument and a callback are not a route.
+      "fw-benign-cms-callback.ts": "cms.get(\"slug\", (article) => {\n  const a = 1;\n  fetch(`/x/${article.body}`);\n});\n",
+      "fw-benign-http-redirect.ts": "https.get(url, (res) => {\n  if (res.statusCode === 302) {\n    fetch(res.headers.location);\n  }\n});\n",
+      "fw-benign-axios-interceptor.ts": "axios.interceptors.request.use((config) => {\n  const a = 1;\n  fetch(`/x/${config.headers.x}`);\n  return config;\n});\n",
+      "fw-benign-cache-get.ts": "cache.get(\"k\", (item) => {\n  const a = 1;\n  fetch(`/x/${item.body}`);\n});\n",
     };
 
     let matched: Set<string>;

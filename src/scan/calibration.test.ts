@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
+import { AUDIT_MODULES, buildCoverageMatrix, relevantFindings, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
 import { b2DepsEntries } from "./calibration/b2-deps.entries.js";
 import { b9SecretsEntries } from "./calibration/b9-secrets.entries.js";
 import { b10DepsEntries } from "./calibration/b10-deps.entries.js";
@@ -370,6 +370,26 @@ describe("Known-public/test-credential recognizer corpus (#225, recorded gitleak
   it("still flags the genuine private key at certs/key.pem at high (no marker present there)", () => {
     const real = findings.find((f) => f.location.includes("certs/key.pem"));
     expect(real?.precisionTier).toBe("high");
+  });
+});
+
+// GitLab #1625: the supply-chain producers now draw rows at every nested dependency root, located
+// "fixtures/<app>/package.json ...", which a bare "package.json" entry location substring-matches. A
+// rootOnly entry must score only the scanned root's own rows. Both directions: the nested twin of a
+// matching root row is excluded, and the root row itself still scores, so removing `rootOnly` from an
+// entry (nested rows then match) or inverting the rule (the root row stops matching) fails here.
+describe("rootOnly calibration entries match the scanned root only (#1625)", () => {
+  const rootOnly = b2DepsEntries.filter((e) => e.rootOnly === true);
+  it("is set on the root-anchored dependency entries", () => {
+    expect(rootOnly.length).toBeGreaterThanOrEqual(13);
+  });
+  it.each(rootOnly.map((e) => [e.id, e] as const))("%s ignores a nested root's row and keeps its own", (_id, entry) => {
+    const row = (location: string): Finding => ({
+      id: "X", title: entry.match?.join(" ") ?? "x", severity: "Low", confidence: "Confirmed", category: "c", taxonomy: "t", location,
+      status: "Open", evidence: entry.match?.join(" ") ?? "x", impact: "", fix: "", value: 1, ease: 1, safety: 1, precisionTier: "high",
+    });
+    expect(relevantFindings(entry, [row(entry.location)])).toHaveLength(1);
+    expect(relevantFindings(entry, [row(`fixtures/some-app/${entry.location}`)])).toHaveLength(0);
   });
 });
 

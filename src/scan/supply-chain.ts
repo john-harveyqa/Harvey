@@ -207,6 +207,8 @@ export function supplyChainScopeFinding(s: {
   osvRan?: boolean;
   osvAssessment?: OsvAssessment;
   dependencyMetadataEvidence?: DependencyMetadataEvidence;
+  /** GitLab #1625: nested dependency roots not read because they leave the scan through a symlink. */
+  skippedNestedRoots?: readonly string[];
 }): Finding {
   const treeWide = ["SUP-TYPO-* (typosquat)", "SUP-IOC-* (known-malicious names)", "SUP-LICENSE-* (license compliance)"];
   const manifestOnly = [
@@ -246,6 +248,9 @@ export function supplyChainScopeFinding(s: {
       `Resolved tree: ${s.treeNames} package name${s.treeNames === 1 ? "" : "s"} from ${s.license.source}. ` +
       `Read the whole resolved tree: ${treeWide.join("; ")}. ` +
       `Limited to the declared manifests: ${manifestOnly.join("; ")}.` +
+      ((s.skippedNestedRoots?.length ?? 0) > 0
+        ? ` NOT ASSESSED: ${s.skippedNestedRoots!.length} nested dependency root(s) (${s.skippedNestedRoots!.join(", ")}) resolve through a symlink that leaves the scanned tree, so SUP-IOC-*, SUP-TYPO-*, SUP-UNPINNED*, SUP-NON-REGISTRY*, SUP-INSTALL-SCRIPT and SUP-INSTALL-SCRIPT-DEP did not read them; this is a disclosed scope boundary, not a verdict that those roots are clean.`
+        : "") +
       ` SUP-UNPINNED and SUP-NON-REGISTRY examine ${s.manifestDeclarations === undefined ? "root/workspace manifest" : s.manifestDeclarations + " manifest"} declarations plus admitted npm v2/v3 transitive edges and validated pnpm importer declarations. ${rangeDescription} ` +
       "Falsifier for an unread-format limit: a parser/registry replay of the named file that emits validated owner-path declaration edges and reports zero unread/unsupported units. Peer ranges are intentionally excluded compatibility constraints; the peer-only control in src/scan/mechanical.test.ts guards that boundary." +
       (s.workspaceInternalNames.length > 0

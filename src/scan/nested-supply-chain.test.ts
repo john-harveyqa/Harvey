@@ -100,13 +100,18 @@ describe("supply-chain producers run on every nested dependency root (GitLab #16
     ]);
   });
 
-  it("does not read a nested root reached through a symlink that leaves the scan", async () => {
+  it("does not read a nested root reached through a symlink that leaves the scan, and discloses it", async () => {
     const outside = mkdtempSync(join(tmpdir(), "harvey-nested-supply-outside-"));
     try {
       write("package.json", { name: "root", dependencies: { react: "18.2.0" } });
       writeFileSync(join(outside, "package.json"), JSON.stringify({ name: "escaped", dependencies: { crossenv: "1.0.0" } }));
       symlinkSync(outside, join(dir, "linked"), "dir");
-      expect((await supply()).findingsByDetector["dependency-ioc"] ?? []).toEqual([]);
+      const { findingsByDetector } = await supply();
+      expect(findingsByDetector["dependency-ioc"] ?? []).toEqual([]);
+      // Skipped is disclosed, never omitted: SUP-SCOPE-00 names the root and the six producers that did not read it.
+      const scope = findingsByDetector["supply-chain-scope"]?.find((finding) => finding.id === "SUP-SCOPE-00");
+      expect(scope?.evidence).toContain("NOT ASSESSED: 1 nested dependency root(s) (linked/package.json)");
+      expect(scope?.evidence).toContain("SUP-IOC-*, SUP-TYPO-*, SUP-UNPINNED*, SUP-NON-REGISTRY*, SUP-INSTALL-SCRIPT and SUP-INSTALL-SCRIPT-DEP");
     } finally { rmSync(outside, { recursive: true, force: true }); }
   });
 
