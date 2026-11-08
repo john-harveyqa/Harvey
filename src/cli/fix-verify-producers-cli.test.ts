@@ -7,7 +7,7 @@
 // hand-written), then the real CLI is spawned against the unfixed checkout and against a fixed copy,
 // and the assertions read what a client sees: the status of each row and the ticket write-back plan.
 import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,9 +95,13 @@ function plant(root: string, files: Record<string, string>): void {
   }
 }
 
-function runCli(args: string[]): Promise<{ out: string; code: number }> {
+// `tools` picks the PATH the CLI sees: undefined inherits this process's, a directory is searched first,
+// and "none" leaves only an empty directory, so no Go, Rust or Python checker is installed (#1621).
+function runCli(args: string[], tools?: string): Promise<{ out: string; code: number }> {
   return new Promise((resolveRun, rejectRun) => {
-    const child = spawn("node", ["--import", "tsx", join(REPO_ROOT, "src/cli/fix-verify.ts"), ...args], { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    const path = tools === undefined ? process.env.PATH : tools === "none" ? join(dir, "empty-bin") : `${tools}:${process.env.PATH}`;
+    mkdirSync(join(dir, "empty-bin"), { recursive: true });
+    const child = spawn(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/fix-verify.ts"), ...args], { cwd: REPO_ROOT, env: { ...process.env, PATH: path }, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -110,12 +114,12 @@ function runCli(args: string[]): Promise<{ out: string; code: number }> {
 }
 
 const verified = new Map<string, Promise<{ out: string; report: GateReport }>>();
-function verify(target: string, findings = findingsPath): Promise<{ out: string; report: GateReport }> {
-  const key = `${findings}\0${target}`;
+function verify(target: string, findings = findingsPath, tools?: string): Promise<{ out: string; report: GateReport }> {
+  const key = `${findings}\0${target}\0${tools ?? ""}`;
   const cached = verified.get(key);
   if (cached) return cached;
   const outPath = join(dir, `${verified.size}.json`);
-  const run = runCli([findings, "--target", target, "--tracker", "jira", "--engagement", "x", "--out", outPath]).then(({ out, code }) => {
+  const run = runCli([findings, "--target", target, "--tracker", "jira", "--engagement", "x", "--out", outPath], tools).then(({ out, code }) => {
     expect(code, out).toBe(0);
     return { out, report: JSON.parse(readFileSync(outPath, "utf8")) as GateReport };
   });
@@ -272,9 +276,9 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     return path;
   };
   // The report a client reads: every row's status and detail, and the ticket write-back plan.
-  const expectNothingClosed = async (target: string, findings: Finding[], reason: RegExp): Promise<void> => {
+  const expectNothingClosed = async (target: string, findings: Finding[], reason: RegExp, tools?: string): Promise<void> => {
     expect(findings.length).toBeGreaterThan(0);
-    const { out, report } = await verify(target, write(`u${verified.size}`, findings));
+    const { out, report } = await verify(target, write(`u${verified.size}`, findings), tools);
     expect(report.counts.resolved, out).toBe(0);
     expect(out, "a reason names a path in Harvey's own checkout").not.toContain(REPO_ROOT);
     for (const f of findings) {
@@ -357,6 +361,64 @@ describe("fix-verify never scores an unexamined file resolved", () => {
       "tests/test_orders.py": `"""\n${tests["tests/test_orders.py"]}`,
     });
     await expectNothingClosed(broken, findings, /no longer parses \((line \d+: |unterminated string literal opened at line 1)/);
+  });
+
+  // GitLab #1621 / #1633: the Python/Go/Rust producers are regexes with no parser, so a "fix" that leaves
+  // the file uncompilable read as resolved. Each language is tested both ways: broken stays open, genuinely
+  // fixed still resolves.
+  const POLYGLOT = {
+    "pkg/lib.go": 'package lib\n\nfunc Load() error {\n\tpanic("bad")\n}\n',
+    "src/lib.rs": 'pub fn load(p: *const u8) {\n    unsafe { { let q = p.read(); Some(q).unwrap() } };\n    todo!("later");\n}\n',
+    "src/handler.py": "def run():\n    try:\n        work()\n    except ValueError:\n        pass\n",
+  };
+  // A stub checker on PATH stands in for gofmt/rustfmt, which are not installed on every host: it fails any
+  // file containing INVALID and passes the rest, so the plumbing is exercised without the real compiler.
+  const stubChecker = (tool: string): string => {
+    const bin = join(dir, `${tool}-stub-bin`);
+    mkdirSync(bin, { recursive: true });
+    // rustfmt is given its source on stdin, gofmt a path.
+    // Not `< /dev/stdin`: on Linux that fails to reopen the socket Node hands a child as stdin.
+    writeFileSync(join(bin, tool), '#!/bin/sh\nfor last; do :; done\nlabel="<stdin>"\n[ -f "$last" ] && label=$last\nbad=0\nscan() { while IFS= read -r l; do case "$l" in *INVALID*) bad=1;; esac; done; }\nif [ "$label" = "$last" ]; then scan < "$last"; else scan; fi\nif [ "$bad" = 1 ]; then echo "$label:3:1: stub syntax error" >&2; exit 2; fi\nexit 0\n');
+    chmodSync(join(bin, tool), 0o755);
+    return bin;
+  };
+  const LANGUAGES = [
+    { name: "Go", file: "pkg/lib.go", taxonomy: /^M5 — Go library/, tool: "gofmt", stub: true,
+      unbalanced: 'package lib\n\nfunc Load() error {\n\treturn errors.New("bad"\n', unbalancedReason: /pkg\/lib\.go no longer parses \(line \d: `[({]` is never closed/,
+      invalid: "package lib\n\nINVALID\n", invalidReason: /pkg\/lib\.go no longer parses \(gofmt: pkg\/lib\.go:3:1: stub syntax error\)/,
+      fixed: 'package lib\n\nimport "errors"\n\nfunc Load() error {\n\treturn errors.New("bad")\n}\n' },
+    { name: "Rust", file: "src/lib.rs", taxonomy: /^M5 — Rust/, tool: "rustfmt", stub: true,
+      unbalanced: 'pub fn load(p: *const u8) {\n    unsafe { { let q = p.read(); q.checked() } ;\n}\n', unbalancedReason: /src\/lib\.rs no longer parses \(line \d: `\{` is never closed/,
+      invalid: "pub fn load() {\n    INVALID\n}\n", invalidReason: /src\/lib\.rs no longer parses \(rustfmt: src\/lib\.rs:3:1: stub syntax error\)/,
+      fixed: "pub fn load(p: *const u8) -> Option<u8> {\n    Some(unsafe { p.read() })\n}\n" },
+    { name: "Python", file: "src/handler.py", taxonomy: /^M5 — Python/, tool: "python3", stub: false,
+      unbalanced: "def run():\n    try:\n        work(\n    except ValueError as error:\n        raise RuntimeError() from error\n", unbalancedReason: /src\/handler\.py no longer parses \(line \d: /,
+      invalid: "def run()\n    try:\n        work()\n    except ValueError as error:\n        raise RuntimeError() from error\n", invalidReason: /src\/handler\.py no longer parses \(python3: line 1: /,
+      fixed: "def run():\n    try:\n        work()\n    except ValueError as error:\n        raise RuntimeError() from error\n" },
+  ];
+  describe.each(LANGUAGES)("$name regex-scored finding", ({ name, file, taxonomy, tool, stub, unbalanced, unbalancedReason, invalid, invalidReason, fixed }) => {
+    const slug = name.toLowerCase();
+    const original = (): Finding[] => producerFindings(planted(`${slug}-poly-orig`, POLYGLOT), taxonomy).filter((f) => f.location.startsWith(`${file}:`));
+    const tools = (): string | undefined => (stub ? stubChecker(tool) : undefined);
+
+    it("is unverifiable when the file's delimiters no longer balance", async () => {
+      await expectNothingClosed(planted(`${slug}-poly-unbalanced`, { ...POLYGLOT, [file]: unbalanced }), original(), unbalancedReason, "none");
+    });
+
+    it("is unverifiable when the delimiters balance but the language's checker rejects the file", async () => {
+      await expectNothingClosed(planted(`${slug}-poly-invalid`, { ...POLYGLOT, [file]: invalid }), original(), invalidReason, tools());
+    });
+
+    it("resolves a genuinely fixed file when the checker is present", async () => {
+      const findings = original();
+      expect(findings.length).toBeGreaterThan(0);
+      const { out, report } = await verify(planted(`${slug}-poly-fixed`, { ...POLYGLOT, [file]: fixed }), write(`${slug}-poly-fixed`, findings), tools());
+      expect(report.results.map((r) => r.status), out).toEqual(findings.map(() => "resolved"));
+    });
+
+    it("is unverifiable, naming the missing checker, when it is not installed, even for a fixed file", async () => {
+      await expectNothingClosed(planted(`${slug}-poly-absent`, { ...POLYGLOT, [file]: fixed }), original(), new RegExp(`could not be confirmed to parse \\(${name} checker \\(${tool}\\) not installed on the audit host; a file that compiles cannot be confirmed\\)`), "none");
+    });
   });
 
   it("an engine finding (slop) in a file that no longer parses is unverifiable, not resolved", async () => {

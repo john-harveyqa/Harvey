@@ -25,7 +25,9 @@ import { loadValidatedSemgrepRegistryInput, materializeSemgrepRegistryExecution,
 import ts from "typescript";
 import { parseFresh, type SourceInput } from "../detectors/common.js";
 import { isGeneratedSource, loadSources, NON_PRODUCT, SOURCE_FILE } from "../detectors/load-sources.js";
-import { pythonLexicalProblem } from "../detectors/m8-vacuous-assertion.js";
+import { pythonCode, pythonLexicalProblem } from "../detectors/m8-vacuous-assertion.js";
+import { compilerCheck } from "./syntax-checkers.js";
+import { delimiterProblem, maskLiterals } from "../scan/brace-scan.js";
 import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistrySnapshotOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
@@ -224,6 +226,8 @@ export class ProducerReplay {
   readonly #targetDir: string;
   #context?: MechanicalScanContext;
   readonly #runs = new Map<string, ProducerRun>();
+  // One checker process per file, not per finding: several findings routinely share a file (#1621).
+  readonly syntaxVerdicts = new Map<string, SyntaxVerdict>();
 
   constructor(targetDir: string) {
     this.#targetDir = targetDir;
@@ -246,6 +250,7 @@ export class ProducerReplay {
     this.#context?.dispose();
     this.#context = undefined;
     this.#runs.clear();
+    this.syntaxVerdicts.clear();
   }
 }
 
@@ -253,15 +258,25 @@ export class ProducerReplay {
 // turns the rest of a file into a template string), and the Python lexer the M8 classifier uses
 // blanks everything after an unclosed quote. Either way the detector walks a partial or empty tree
 // and reports nothing. Returns what the detector's own parser rejected, or undefined.
-function syntaxProblem(file: string, text: string): string | undefined {
+type SyntaxVerdict = { invalid: string } | { unconfirmed: string } | undefined;
+
+function syntaxProblem(file: string, text: string, abs: string): SyntaxVerdict {
   if (SOURCE_FILE.test(file)) {
     const sf = parseFresh(file, text);
     const [first] = (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
     if (first === undefined) return undefined;
     const line = first.start === undefined ? undefined : sf.getLineAndCharacterOfPosition(first.start).line + 1;
-    return `${line === undefined ? "" : `line ${line}: `}${ts.flattenDiagnosticMessageText(first.messageText, " ")}`;
+    return { invalid: `${line === undefined ? "" : `line ${line}: `}${ts.flattenDiagnosticMessageText(first.messageText, " ")}` };
   }
-  return /\.py$/i.test(file) ? pythonLexicalProblem(text) : undefined;
+  const language = /\.go$/i.test(file) ? "go" : /\.rs$/i.test(file) ? "rust" : undefined;
+  // The in-process delimiter scan is the fast pre-check; the language's own checker decides the rest (#1621).
+  const quick = /\.py$/i.test(file)
+    ? pythonLexicalProblem(text) ?? delimiterProblem(pythonCode(text))
+    : language === undefined ? undefined : delimiterProblem(maskLiterals(text, language));
+  if (quick !== undefined) return { invalid: quick };
+  const checked = compilerCheck(file, abs);
+  if (checked?.status === "invalid") return { invalid: checked.detail };
+  return checked?.status === "unavailable" ? { unconfirmed: checked.detail } : undefined;
 }
 
 // "No finding at this file" is a clean verdict only for a file the detector actually looked at. An
@@ -269,16 +284,22 @@ function syntaxProblem(file: string, text: string): string | undefined {
 // test or fixture), and a file the detector examined-then-could-not-parse all read as zero hits too —
 // and scoring any of them `resolved` plans a ticket close for a defect nobody checked. Returns the
 // client-legible reason the file was not examined, or undefined when it was.
-function notExaminedReason(file: string, targetDir: string, examined: ReadonlySet<string>, unexamined: ReadonlyMap<string, string>, scope: string): string | undefined {
+function notExaminedReason(file: string, targetDir: string, examined: ReadonlySet<string>, unexamined: ReadonlyMap<string, string>, scope: string, verdicts?: Map<string, SyntaxVerdict>): string | undefined {
   const abs = isAbsolute(file) ? file : join(targetDir, file);
   if (!existsSync(abs)) return `${file} does not exist under ${targetDir}, so no detector could have examined it`;
   const swallowed = unexamined.get(file);
   if (swallowed !== undefined) return `${file} was not examined: ${swallowed}`;
   if (examined.has(file)) {
-    const problem = syntaxProblem(file, readFileSync(abs, "utf8"));
-    return problem === undefined
-      ? undefined
-      : `${file} no longer parses (${problem}), so ${scope} read a partial or empty file and its silence is not evidence of a fix; an unparseable file is not a fixed file`;
+    let problem: SyntaxVerdict;
+    if (verdicts?.has(abs)) problem = verdicts.get(abs);
+    else {
+      problem = syntaxProblem(file, readFileSync(abs, "utf8"), abs);
+      verdicts?.set(abs, problem);
+    }
+    if (problem === undefined) return undefined;
+    return "unconfirmed" in problem
+      ? `${file} could not be confirmed to parse (${problem.unconfirmed}), so ${scope}'s silence is not evidence of a fix; an unconfirmed file is not a fixed file`
+      : `${file} no longer parses (${problem.invalid}), so ${scope} read a partial or empty file and its silence is not evidence of a fix; an unparseable file is not a fixed file`;
   }
   let why = `${file} is outside the files ${scope} examines under ${targetDir}`;
   try {
@@ -309,7 +330,7 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       const { findings, examined, unexamined } = replay.run(owner.producer);
       const hits = findings.filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
       if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
-      const reason = notExaminedReason(file, targetDir, examined, unexamined, `producer ${owner.producer.id} (${owner.producer.applicableFiles.description})`);
+      const reason = notExaminedReason(file, targetDir, examined, unexamined, `producer ${owner.producer.id} (${owner.producer.applicableFiles.description})`, replay.syntaxVerdicts);
       if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
       return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file} (producer ${owner.producer.id} re-run over ${targetDir})` };
     } catch (error) {
