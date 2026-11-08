@@ -172,6 +172,15 @@ describe("#1483 a substitute gate declares a cadence, and the cadence is checked
     for (const [label, venue] of Object.entries(cases)) expect(errorsWith(venue), label).toMatch(/runs `src\/cli\/pentest\.ts`/);
   });
 
+  // GitLab #1569 M7: a path that is only an ARGUMENT at the top level does not run it. Until #1569 any
+  // whole-token mention counted, so this passed, and `line.includes(gate.invokes)` at the call site
+  // survived because no test reached it.
+  it("CONTROL — a top-level command that only names the path as an argument is refused", () => {
+    for (const line of ["echo src/cli/pentest.ts --mode=coverage", "pnpm exec vitest run src/cli/pentest.ts"]) {
+      expect(errorsWith(job([line])), line).toMatch(/runs `src\/cli\/pentest\.ts`/);
+    }
+  });
+
   it("CONTROL — the same job with a live top-level command passes, so the check above is not always-on", () => {
     expect(errorsWith(job(["# M2 coverage gate", "pnpm exec tsx src/cli/pentest.ts --mode=coverage"]))).toBe("");
   });
