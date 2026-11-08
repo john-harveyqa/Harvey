@@ -180,8 +180,18 @@ describe("outside the allowlist: never claimed, always disclosed by name (M1-MWS
   }
 
   it("says when the entry point itself was not read (next-auth v5 `export { auth as middleware }`, #1702)", () => {
-    const r = withMw(`export { auth as middleware } from "./auth";`, { "auth.ts": `export const { auth } = NextAuth({});`, "app/admin/page.tsx": UNGATED_PAGE });
-    expect(r.findings[0]?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its exported entry point is not one this pass reads)");
+    // Probe V5b exactly as #1702 states it: next-auth v5's documented one-liner, with an
+    // `authorized` callback. It is disclosed by name with its routes stated as not judged, never
+    // judged and never a silent zero (operator ruling 2026-11-02: a shape that needs a helper
+    // followed stays disclosed).
+    const auth = `import NextAuth from "next-auth";\nexport const { auth, handlers } = NextAuth({ providers: [], callbacks: { authorized: async ({ auth }) => !!auth } });`;
+    const r = withMw(`export { auth as middleware } from "./auth";`, { "auth.ts": auth, "app/admin/page.tsx": UNGATED_PAGE });
+    expect(soleRows(r.findings)).toEqual([]);
+    expect(r.census).toMatchObject({ middlewares: 1, gatingMiddlewares: 0, unrecognizedMiddlewares: 1 });
+    const row = r.findings.find((f) => f.id === "M1-MWSOLE-01");
+    expect(row?.title).toBe("1 middleware not confirmed to block a caller with no session; the routes behind it were not judged");
+    expect(row?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its exported entry point is not one this pass reads)");
+    expect(row?.evidence).toContain("so no route behind it was judged");
   });
 
   it("names every unconfirmed middleware, with plural grammar, next to a confirmed one", () => {
@@ -365,7 +375,7 @@ describe("round 8: next.config mutation, optional catch-alls, duplicate keys, ve
   });
   it("counts an intercepting route as not judged instead of dropping it (P6)", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/(.)photo/page.tsx": UNGATED_PAGE.replace("../../lib", "../../../lib") }, `${GATE}export const config = { matcher: ["/admin/:path*"] };`));
-    expect(r.census).toMatchObject({ routes: 1, serviceRoleRoutes: 1, unresolved: 1, emitted: 0 });
+    expect(r.census).toMatchObject({ routes: 1, privilegedRoutes: 1, unresolved: 1, emitted: 0 });
     expect(ids(r.findings)).toContain("M1-MWSOLE-00");
   });
   it("does not prove a proxy's Next version where an override, resolution or pnpm workspace can change it (V4-V6)", () => {
@@ -481,7 +491,7 @@ describe("routes behind a confirmed gate", () => {
     expect(r.census).toMatchObject({ unresolved: 1, emitted: 0 });
     expect(ids(r.findings)).toEqual(["M1-MWSOLE-00", "M1-MWSOLE-SCOPE-00"]);
     // Only routes actually judged are called judged (cravab once read "20 did and were judged").
-    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("0 were judged; 1 other service-role route was not judged (disclosed in M1-MWSOLE-00)");
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 route does, and 0 were judged; 1 other privileged-read route was not judged (disclosed in M1-MWSOLE-00)");
   });
 
   // Round 7 (D1, D2): the prefetch exemption from Next's own docs is NOT a cover. Anyone can send
@@ -496,24 +506,283 @@ describe("routes behind a confirmed gate", () => {
 
   it("does not treat a 'use client' component as a route", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": `"use client";\n${UNGATED_PAGE}` }));
-    expect(r.census).toMatchObject({ gatingMiddlewares: 1, routes: 0, serviceRoleRoutes: 0, emitted: 0 });
+    expect(r.census).toMatchObject({ gatingMiddlewares: 1, routes: 0, privilegedRoutes: 0, emitted: 0 });
   });
 
-  it("counts judged routes only, and counts the ones cleared by a presence match (#1701)", () => {
-    const page = `import { admin } from "../../lib/admin";\nimport { getServerSession } from "next-auth";\nexport default async function Page() { const { data } = await admin.from("t").select("a"); return <p>{data?.length}</p>; }`;
-    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": page }));
+  it("counts judged routes only, and tells the client how many were cleared by a check of their own (#1701)", () => {
+    const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": GUARDED_PAGE }));
     expect(r.census).toMatchObject({ covered: 1, selfAuthenticated: 1, emitted: 0 });
-    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 was judged, of which 1 was cleared because a session/auth call, signature check or secret comparison appears in the route or a helper it calls (a presence match");
+    const scope = r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence ?? "";
+    expect(scope).toContain("1 was judged, of which 1 was cleared because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input");
+    expect(scope).toContain("not that it admits only the right callers: GitLab #1701");
+    expect(scope).not.toContain("presence match");
   });
 
-  it("discloses the scope (Supabase service-role reads only) even when nothing fires", () => {
+  it("discloses the scope (recognized privileged reads only) even when nothing fires", () => {
+    // lib/db is not in the scanned tree, so this Prisma client is not resolved and the route is not judged (#1658).
     const prisma = `import { prisma } from "../../lib/db";\nexport async function GET() { return Response.json(await prisma.user.findMany()); }`;
     const r = analyzeMiddlewareSoleAuthz(files({ "app/api/users/route.ts": prisma }, MIDDLEWARE.replace("api|", "")));
     expect(ids(r.findings)).toEqual(["M1-MWSOLE-SCOPE-00"]);
     expect(r.findings[0]?.title).toContain("1 of 1 route not judged");
-    expect(r.findings[0]?.evidence).toContain("0 were judged; no other service-role route went unjudged; the other 1 were not judged for middleware-only authorization");
+    expect(r.findings[0]?.evidence).toContain("0 routes do, and 0 were judged; no other privileged-read route went unjudged; the other 1 were not judged for middleware-only authorization, because they run no read this pass recognizes");
     expect(r.findings[0]?.evidence).not.toContain("M1-MWSOLE-00");
     expect(detectMiddlewareSoleAuthzFindings(files({ "app/api/users/route.ts": prisma }, null))).toEqual([]);
+  });
+});
+
+// GitLab #1701: a route clears only on a check that runs and whose outcome is used: a session read
+// whose result the route uses, a throwing verifier, or a shared secret compared against request
+// input, inline or in a helper that can deny or whose result it uses. A name that merely appears
+// clears nothing.
+describe("route-local authentication is a check that runs and is used (#1701)", () => {
+  const READ = `const { data } = await admin.from("admin_metrics").select("metric");`;
+  const page = (body: string, pre = "") => `import { admin } from "../../lib/admin";\n${pre}\nexport default async function Page() {\n  ${body}\n  ${READ}\n  return <pre>{JSON.stringify(data)}</pre>;\n}`;
+  const handler = (body: string, pre = "") => `import { admin } from "../../../lib/admin";\n${pre}\nexport async function POST(req) {\n  ${body}\n  ${READ}\n  return Response.json(data);\n}`;
+  const rows = (extra: Record<string, string>) => soleRows(analyzeMiddlewareSoleAuthz(files(extra)).findings);
+  const PAGE = "app/admin/page.tsx";
+  const ROUTE = "app/admin/hook/route.ts";
+
+  it("reports a route whose only 'check' does not run or is not used (FN5b, FN5c, FN5e, FN5g, R1, R2)", () => {
+    const shapes: Record<string, string> = {
+      "FN5b an import, never called": page("", `import { getServerSession } from "next-auth";`),
+      "FN5c a local function nothing calls": `${page("")}\nasync function neverCalled() { return getServerSession(); }`,
+      "FN5e a secret read, compared with nothing": page("const k = process.env.SUPABASE_JWT_SECRET;"),
+      "FN5g a session read whose result is discarded": page("await getServerSession();", `import { getServerSession } from "next-auth";`),
+      "R1 an outbound API key": page("const key = process.env.OPENAI_API_KEY;"),
+      "R2 an outbound token in a fetch header": page(`await fetch("https://api.github.com", { headers: { authorization: process.env.GITHUB_TOKEN } });`),
+      "a discarded comparison": page(`const auth = headers().get("authorization");\n  auth === process.env.ADMIN_TOKEN;`, `import { headers } from "next/headers";`),
+      "an env value compared with a nested callback's data, not request input": page(`const mine = [{ owner: "a" }].filter((r) => r.owner === process.env.ADMIN_ID);`),
+      "a dead local function that calls a gating helper": `${page("", `import { ensureAdmin } from "../../lib/guard";`)}\nasync function unused() { await ensureAdmin(); }`,
+      "a local function named like an assertion that denies nothing, its result discarded": page("await requireUser();", "async function requireUser() { console.log(\"checked\"); }"),
+      "a helper that only reads an outbound key, its result used": page("const ai = openai();\n  console.log(ai.key);", "function openai() { return { key: process.env.OPENAI_API_KEY }; }"),
+      "a local logger that reads the session, its result discarded (#1439's logger)": page("await logUser();", `import { getServerSession } from "next-auth";\nasync function logUser() { const s = await getServerSession(); console.log(s); }`),
+    };
+    for (const [name, text] of Object.entries(shapes)) expect(rows({ [PAGE]: text, "lib/guard.ts": `import { redirect } from "next/navigation";\nexport async function ensureAdmin() { const s = await getServerSession(); if (!s) redirect("/"); }` }), name).toEqual([`${PAGE}:${text.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
+  });
+
+  it("judges a session or verifier NAME the tree declares by its body: a data-access getUser is not a session read", () => {
+    const usersPage = page("const u = await getUser(1);\n  console.log(u);", `import { getUser } from "../../lib/users";`);
+    const dataAccess = { "lib/users.ts": `export async function getUser(id) { return { id }; }`, [PAGE]: usersPage };
+    expect(rows(dataAccess)).toEqual([`${PAGE}:6`]);
+    const localSession = page("const s = await getSession();\n  console.log(s);", "async function getSession() { return { cart: [] }; }");
+    expect(rows({ [PAGE]: localSession })).toEqual([`${PAGE}:6`]);
+    // The same name, with a body that reads the session and denies, is a gate.
+    const guard = { "lib/users.ts": `import { getServerSession } from "next-auth";\nexport async function getUser() { const s = await getServerSession(); if (!s) throw new Error("401"); return s.user; }`, [PAGE]: usersPage };
+    expect(rows(guard)).toEqual([]);
+  });
+
+  it("clears a route that checks its caller: a used session read, a throwing verifier, a shared-secret comparison, inline or in a helper", () => {
+    const shapes: Record<string, [string, string, Record<string, string>?]> = {
+      "the guarded twin (N-MW-SOLE-AUTHZ-GUARDED's shape)": [PAGE, GUARDED_PAGE],
+      "a library assertion whose contract is to throw, result discarded": [PAGE, page("await requireUser();", `import { requireUser } from "@acme/auth";`)],
+      "a Stripe webhook verifying its signature": [ROUTE, handler(`const event = stripe.webhooks.constructEvent(await req.text(), req.headers.get("stripe-signature"), process.env.STRIPE_WEBHOOK_SECRET);`, `import Stripe from "stripe";\nconst stripe = new Stripe(process.env.STRIPE_KEY);`)],
+      "a webhook HMAC compared with timingSafeEqual": [ROUTE, handler(`const expected = createHmac("sha256", process.env.WEBHOOK_SECRET).update(await req.text()).digest();\n  const given = Buffer.from(req.headers.get("x-signature") ?? "", "hex");\n  if (!timingSafeEqual(given, expected)) return new Response("no", { status: 401 });`, `import { createHmac, timingSafeEqual } from "node:crypto";`)],
+      "a server component comparing next/headers input with a secret": [PAGE, page(`if (headers().get("x-admin-key") !== process.env.ADMIN_KEY) notFound();`, `import { headers } from "next/headers";\nimport { notFound } from "next/navigation";`)],
+      "a cron bearer secret compared against the Authorization header": [ROUTE, handler("if (req.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 });")],
+      "jsonwebtoken's jwt.verify": [ROUTE, handler(`jwt.verify(req.headers.get("authorization"), process.env.JWT_SECRET);`, `import jwt from "jsonwebtoken";`)],
+      "a local helper comparing the secret, its result used": [ROUTE, handler("if (!isCron(req)) return new Response(\"no\", { status: 401 });", "function isCron(r) { return r.headers.get(\"authorization\") === `Bearer ${process.env.CRON_SECRET}`; }")],
+      "a handler passed to a wrapper as a value, its check inside": [ROUTE, `import { admin } from "../../../lib/admin";\nimport { getServerSession } from "next-auth";\nimport { withLogging } from "@acme/log";\nasync function handler(req) {\n  const s = await getServerSession();\n  if (!s) return new Response("no", { status: 401 });\n  ${READ}\n  return Response.json(data);\n}\nexport const POST = withLogging(handler);`],
+      "a known wrapper (`withAuth`)": [ROUTE, `import { admin } from "../../../lib/admin";\nimport { withAuth } from "@acme/auth";\nexport const POST = withAuth(async (req) => {\n  ${READ}\n  return Response.json(data);\n});`],
+    };
+    for (const [name, [path, text]] of Object.entries(shapes)) {
+      const r = analyzeMiddlewareSoleAuthz(files({ [path]: text }, MIDDLEWARE.replace("api|", "")));
+      expect(soleRows(r.findings), name).toEqual([]);
+      expect(r.census.selfAuthenticated, name).toBe(1);
+    }
+  });
+
+  // MR !179 verifier, fix round 1: a session function the APP declares through a binding that is not
+  // a plain function (a destructured NextAuth() export, React's cache(), a re-export, a bound
+  // method) is followed to what it is. Each of these shapes reads the session and uses the result.
+  it("follows a declared session binding to the library call or function body it is (C1, C2, C6, C8, C9, C10)", () => {
+    const NEXT_AUTH = `import NextAuth from "next-auth";\nexport const { auth, handlers, signIn, signOut } = NextAuth({ providers: [] });`;
+    const REDIRECT = `import { redirect } from "next/navigation";`;
+    const authPage = (from: string) => page("const session = await auth();\n  if (!session) redirect(\"/login\");", `import { auth } from "${from}";\n${REDIRECT}`);
+    const userPage = (name: string, from: string) => page(`const user = await ${name}();\n  if (!user) redirect("/login");`, `import { ${name} } from "${from}";\n${REDIRECT}`);
+    const shapes: Record<string, Record<string, string>> = {
+      "C1 next-auth v5's destructured `auth` from the app's auth.ts": { "auth.ts": NEXT_AUTH, [PAGE]: authPage("../../auth") },
+      "C2 T3's `cache(uncachedAuth)` exported through `export { auth }`": {
+        "server/auth.ts": `import NextAuth from "next-auth";\nimport { cache } from "react";\nconst { auth: uncachedAuth, handlers } = NextAuth({ providers: [] });\nconst auth = cache(uncachedAuth);\nexport { auth, handlers };`,
+        [PAGE]: page("const session = await auth();\n  if (!session?.user) redirect(\"/login\");", `import { auth } from "../../server/auth";\n${REDIRECT}`),
+      },
+      "C6 next-auth v5's `auth(handler)` wrapper on a route handler": {
+        "auth.ts": NEXT_AUTH,
+        [ROUTE]: `import { admin } from "../../../lib/admin";\nimport { auth } from "../../../auth";\nexport const GET = auth(async (req) => {\n  if (!req.auth) return new Response("no", { status: 401 });\n  ${READ}\n  return Response.json(data);\n});`,
+      },
+      "C8 `export { auth } from` a barrel": { "auth/index.ts": NEXT_AUTH, "lib/auth.ts": `export { auth } from "../auth";`, [PAGE]: authPage("../../lib/auth") },
+      "C9 React `cache(async () => getServerSession())`": { "lib/session.ts": `import { cache } from "react";\nimport { getServerSession } from "next-auth";\nexport const getCurrentUser = cache(async () => getServerSession());`, [PAGE]: userPage("getCurrentUser", "../../lib/session") },
+      "C9 the same through `React.cache`": { "lib/session.ts": `import React from "react";\nimport { getServerSession } from "next-auth";\nexport const getCurrentUser = React.cache(async () => { const s = await getServerSession(); return s?.user; });`, [PAGE]: userPage("getCurrentUser", "../../lib/session") },
+      "H1 `export const auth = nextAuth.auth` off a NextAuth() instance": { "auth.ts": `import NextAuth from "next-auth";\nconst nextAuth = NextAuth({ providers: [] });\nexport const auth = nextAuth.auth;`, [PAGE]: authPage("../../auth") },
+      "H1b `export const { auth } = r`, r a NextAuth() instance": { "auth.ts": `import NextAuth from "next-auth";\nconst r = NextAuth({ providers: [] });\nexport const { auth, handlers } = r;`, [PAGE]: authPage("../../auth") },
+      "C10 a bound supabase `getUser`": {
+        "lib/supabase/user.ts": `import { createServerClient } from "@supabase/ssr";\nconst supabase = createServerClient("u", "k", { cookies: {} });\nexport const getUser = supabase.auth.getUser.bind(supabase.auth);`,
+        [PAGE]: page("const { data: { user } } = await getUser();\n  if (!user) redirect(\"/login\");", `import { getUser } from "../../lib/supabase/user";\n${REDIRECT}`),
+      },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = analyzeMiddlewareSoleAuthz(files(extra, MIDDLEWARE.replace("api|", "")));
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census.selfAuthenticated, name).toBe(1);
+      // Each binding was READ to a library call or a function body, so none is disclosed as a name match.
+      expect.soft(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence, name).not.toContain("matched by its name");
+    }
+  });
+
+  it("judges a cached or re-exported getUser by its body: one that only reads a row clears nothing", () => {
+    const REDIRECT = `import { redirect } from "next/navigation";`;
+    const usersPage = page("const u = await getUser(1);\n  if (!u) redirect(\"/\");", `import { getUser } from "../../lib/users";\n${REDIRECT}`);
+    const shapes: Record<string, Record<string, string>> = {
+      "cache() around a row read": { "lib/users.ts": `import { cache } from "react";\nexport const getUser = cache(async (id) => ({ id }));`, [PAGE]: usersPage },
+      "a barrel re-export of a row read": { "lib/repo.ts": `export async function getUser(id) { return { id }; }`, "lib/users.ts": `export { getUser } from "./repo";`, [PAGE]: usersPage },
+      "a local alias exported by name": { "lib/users.ts": `async function findUser(id) { return { id }; }\nconst getUser = findUser;\nexport { getUser };`, [PAGE]: usersPage },
+    };
+    for (const [name, extra] of Object.entries(shapes)) expect.soft(rows(extra), name).toEqual([`${PAGE}:${usersPage.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
+  });
+
+  // MR !179 fix round 2 (verifier probes): iron-session and Lucia session reads, inline and in an
+  // app helper, clear; an app object's member, a star re-export and next/cache's unstable_cache are
+  // read like any other binding instead of clearing on the name the route calls.
+  it("clears iron-session and Lucia session reads, inline and in an app helper (H4, H4b, H5, H5b)", () => {
+    const REDIRECT = `import { redirect } from "next/navigation";`;
+    const LUCIA = `import { Lucia } from "lucia";\nexport const lucia = new Lucia({});`;
+    const luciaHelper = (name: string, ret: string) => `import { cache } from "react";\nimport { cookies } from "next/headers";\nimport { lucia } from "./lucia";\nexport const ${name} = cache(async () => {\n  const sessionId = cookies().get(lucia.sessionCookieName)?.value ?? null;\n  if (!sessionId) return null;\n  const result = await lucia.validateSession(sessionId);\n  return ${ret};\n});`;
+    const shapes: Record<string, Record<string, string>> = {
+      "H4 Lucia's validateRequest helper (cache)": { "lib/lucia.ts": LUCIA, "lib/auth.ts": luciaHelper("validateRequest", "result"), [PAGE]: page("const { user } = await validateRequest();\n  if (!user) redirect(\"/login\");", `import { validateRequest } from "../../lib/auth";\n${REDIRECT}`) },
+      "H4 inline lucia.validateSession": { "lib/lucia.ts": LUCIA, [PAGE]: page("const { user } = await lucia.validateSession(cookies().get(\"s\")?.value ?? \"\");\n  if (!user) redirect(\"/login\");", `import { lucia } from "../../lib/lucia";\nimport { cookies } from "next/headers";\n${REDIRECT}`) },
+      "H4b the Lucia helper named getUser": { "lib/lucia.ts": LUCIA, "lib/auth.ts": luciaHelper("getUser", "result.user"), [PAGE]: page("const u = await getUser();\n  if (!u) redirect(\"/login\");", `import { getUser } from "../../lib/auth";\n${REDIRECT}`) },
+      "H5 getIronSession inline": { [PAGE]: page("const session = await getIronSession(cookies(), { password: \"x\", cookieName: \"s\" });\n  if (!session.isLoggedIn) redirect(\"/login\");", `import { getIronSession } from "iron-session";\nimport { cookies } from "next/headers";\n${REDIRECT}`) },
+      "H5b iron-session's documented getSession helper": { "lib/session.ts": `import { getIronSession } from "iron-session";\nimport { cookies } from "next/headers";\nexport async function getSession() { return getIronSession(await cookies(), { password: "x", cookieName: "s" }); }`, [PAGE]: page("const session = await getSession();\n  if (!session.isLoggedIn) redirect(\"/login\");", `import { getSession } from "../../lib/session";\n${REDIRECT}`) },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = analyzeMiddlewareSoleAuthz(files(extra));
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+    }
+  });
+
+  it("reads an app object's member, a star re-export and unstable_cache instead of clearing on the called name (F2, F4, F9)", () => {
+    const usersPage = page("const u = await getUser(params.id);\n  if (!u) redirect(\"/login\");", `import { getUser } from "../../lib/users";\nimport { redirect } from "next/navigation";`).replace("Page()", "Page({ params })");
+    const row = `${PAGE}:${usersPage.split("\n").findIndex((l) => l.includes(READ)) + 1}`;
+    const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ ...extra, [PAGE]: usersPage }));
+    // F2: a repository object's method is not the library's; it is cleared only by name, and disclosed.
+    const f2 = run({ "lib/repo.ts": `export const usersRepo = { getUser: async (id) => ({ id }) };`, "lib/users.ts": `import { usersRepo } from "./repo";\nexport const getUser = usersRepo.getUser;` });
+    expect.soft(f2.census, "F2").toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
+    expect.soft(f2.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence, "F2").toContain(`matched by its name: \`getUser\` in ${PAGE}`);
+    // ...and a member whose own name is no session name clears nothing (F1).
+    expect.soft(soleRows(run({ "lib/db.ts": `export const db = { user: { findUnique: async (x) => x } };`, "lib/users.ts": `import { db } from "./db";\nexport const getUser = db.user.findUnique;` }).findings), "F1").toEqual([row]);
+    // F4: `export * from` reaches the row read's body.
+    expect.soft(soleRows(run({ "lib/repo.ts": `export async function getUser(id) { return { id }; }`, "lib/users.ts": `export * from "./repo";` }).findings), "F4").toEqual([row]);
+    // F9: next/cache's unstable_cache around a row read.
+    expect.soft(soleRows(run({ "lib/users.ts": `import { unstable_cache } from "next/cache";\nexport const getUser = unstable_cache(async (id) => ({ id }), ["user"]);` }).findings), "F9").toEqual([row]);
+    // The same three reads to a session check clear, judged by body.
+    const sessionBody = `import { getServerSession } from "next-auth";\nexport async function getUser() { const s = await getServerSession(); return s?.user; }`;
+    expect.soft(run({ "lib/repo.ts": sessionBody, "lib/users.ts": `export * from "./repo";` }).census, "F4 twin").toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+  });
+
+  it("falls back to the session name for a declared binding it cannot read to a body, and says so in the scope disclosure", () => {
+    const text = page("const s = await getSession();\n  if (!s) redirect(\"/login\");", `import { getSession } from "../../lib/session";\nimport { redirect } from "next/navigation";`);
+    const r = analyzeMiddlewareSoleAuthz(files({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: text }));
+    expect(soleRows(r.findings)).toEqual([]);
+    expect(r.census).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
+    const scope = r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00");
+    // A name match is not called a confirmed check (fix round 2), and the client is told to check it by hand.
+    expect(scope?.evidence).toContain(`1 was judged, of which 1 was cleared: 1 only because it calls a function with a session-like name and uses its result; this pass did not read that function to a body or a library call, so it did not confirm that the call checks the caller (matched by its name: \`getSession\` in ${PAGE}; confirm by hand that each route named as matched by name re-checks its caller)`);
+    expect(scope?.evidence).not.toContain("this pass confirmed the check runs");
+    expect(scope?.fix).toContain("Confirm by hand that each route named as matched by name re-checks its caller.");
+    const both = analyzeMiddlewareSoleAuthz(files({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: text, "app/admin/guarded/page.tsx": GUARDED_PAGE }));
+    expect(both.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("2 were judged, of which 2 were cleared: 1 because the code the route runs uses the result of a session/auth call");
+    expect(both.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("(this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701); and 1 only because it calls a function with a session-like name");
+    // The same binding, its result discarded, is still no check.
+    const discarded = page("await getSession();", `import { getSession } from "../../lib/session";`);
+    expect(rows({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: discarded })).toEqual([`${PAGE}:${discarded.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
+  });
+});
+
+// GitLab #1658: a privileged read is a Supabase service-role chain, or a Prisma, Drizzle, pg or
+// postgres.js query on a client the pass resolves (in the file or one import away), in the route or
+// in a function it imports from one scanned module. Each has a positive and a benign twin.
+describe("privileged reads beyond Supabase service-role, and through one imported helper (#1658)", () => {
+  const ROUTE = "app/admin/metrics/route.ts";
+  const MW = MIDDLEWARE.replace("api|", "");
+  const route = (imports: string, read: string) => `${imports}\nexport async function GET() {\n  const rows = ${read};\n  return Response.json(rows);\n}`;
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files(extra, MW));
+  const READS: Record<string, { client: Record<string, string>; twin: Record<string, string>; route: string; title: string }> = {
+    Prisma: {
+      client: { "lib/db.ts": `import { PrismaClient } from "@prisma/client";\nconst g = globalThis;\nexport const prisma = g.prisma ?? new PrismaClient();` },
+      twin: { "lib/db.ts": `export const prisma = { user: { findMany: async () => [] } };` },
+      route: route(`import { prisma } from "../../../lib/db";`, "await prisma.user.findMany()"),
+      title: "Prisma query",
+    },
+    "Prisma raw": {
+      client: { "lib/db.ts": `import { PrismaClient } from "@prisma/client";\nconst prisma = new PrismaClient();\nexport default prisma;` },
+      twin: { "lib/db.ts": "const prisma = { $queryRaw: async () => [] };\nexport default prisma;" },
+      route: route(`import prisma from "../../../lib/db";`, "await prisma.$queryRaw`select * from admin_metrics`"),
+      title: "Prisma query",
+    },
+    Drizzle: {
+      client: { "lib/db.ts": `import { drizzle } from "drizzle-orm/node-postgres";\nexport const db = drizzle(process.env.DATABASE_URL);` },
+      twin: { "lib/db.ts": `import { drizzle } from "@acme/not-drizzle";\nexport const db = drizzle();` },
+      route: route(`import { db } from "../../../lib/db";\nimport { metrics } from "../../../lib/schema";`, "await db.select().from(metrics)"),
+      title: "Drizzle query",
+    },
+    "Drizzle relational": {
+      client: { "lib/db.ts": `import { drizzle } from "drizzle-orm/postgres-js";\nexport const db = drizzle(process.env.DATABASE_URL);` },
+      twin: { "lib/db.ts": `export const db = { query: { metrics: { findMany: async () => [] } } };` },
+      route: route(`import { db } from "../../../lib/db";`, "await db.query.metrics.findMany()"),
+      title: "Drizzle query",
+    },
+    pg: {
+      client: { "lib/pool.ts": `import { Pool } from "pg";\nexport const pool = new Pool({ connectionString: process.env.DATABASE_URL });` },
+      twin: { "lib/pool.ts": `import { Pool } from "generic-pool";\nexport const pool = new Pool();` },
+      route: route(`import { pool } from "../../../lib/pool";`, `(await pool.query("select * from admin_metrics")).rows`),
+      title: "raw SQL query (pg)",
+    },
+    "postgres.js": {
+      client: { "lib/sql.ts": `import postgres from "postgres";\nconst sql = postgres(process.env.DATABASE_URL);\nexport default sql;` },
+      twin: { "lib/sql.ts": `import { sql as build } from "drizzle-orm";\nconst sql = build;\nexport default sql;` },
+      route: route(`import sql from "../../../lib/sql";`, "await sql`select * from admin_metrics`"),
+      title: "raw SQL query (postgres.js)",
+    },
+  };
+  for (const [name, { client, twin, route: text, title }] of Object.entries(READS)) {
+    it(`${name}: reported behind a confirmed gate, and its benign twin is not a privileged read`, () => {
+      const r = run({ ...client, [ROUTE]: text });
+      expect(soleRows(r.findings)).toEqual([`${ROUTE}:${text.split("\n").findIndex((l) => l.includes("const rows")) + 1}`]);
+      const row = r.findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"));
+      expect(row?.title).toBe(`${ROUTE} — ${title} whose only authorization check found is middleware.ts`);
+      expect(row?.evidence).toContain(`This file runs a ${title}, and the code a request runs here makes no session/auth check`);
+      expect(row?.impact).toContain(`this pass reads no database-side row policy behind a ${title}`);
+      const benign = run({ ...twin, [ROUTE]: text });
+      expect(soleRows(benign.findings), `${name} twin`).toEqual([]);
+      expect(benign.census, `${name} twin`).toMatchObject({ routes: 1, privilegedRoutes: 0 });
+    });
+  }
+
+  const PAGE = "app/admin/page.tsx";
+  const page = `import { getAdminMetrics } from "../../lib/metrics";\nexport default async function Page() {\n  const rows = await getAdminMetrics();\n  return <pre>{JSON.stringify(rows)}</pre>;\n}`;
+  it("follows one imported helper to the service-role read in its body, and says so", () => {
+    const helper = `import { admin } from "./admin";\nexport async function getAdminMetrics() {\n  const { data } = await admin.from("admin_metrics").select("metric");\n  return data;\n}`;
+    const r = analyzeMiddlewareSoleAuthz(files({ "lib/metrics.ts": helper, [PAGE]: page }));
+    expect(soleRows(r.findings)).toEqual([`${PAGE}:3`]);
+    const row = r.findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"));
+    expect(row?.title).toBe(`${PAGE} — service-role read through getAdminMetrics (lib/metrics.ts) whose only authorization check found is middleware.ts`);
+    expect(row?.evidence).toContain("This file calls getAdminMetrics from lib/metrics.ts, which runs a service-role (RLS-bypassing) query");
+    // An arrow-function export reaching a Prisma client one more import away, from the helper's side.
+    const arrow = `import { prisma } from "./db";\nexport const getAdminMetrics = async () => prisma.metric.findMany();`;
+    expect(soleRows(analyzeMiddlewareSoleAuthz(files({ "lib/metrics.ts": arrow, "lib/db.ts": READS.Prisma?.client["lib/db.ts"] ?? "", [PAGE]: page })).findings)).toEqual([`${PAGE}:3`]);
+  });
+
+  it("does not report a helper that reads nothing privileged, one that checks the caller itself, or a read two modules away", () => {
+    const benign = `export async function getAdminMetrics() { return [{ metric: "uptime" }]; }`;
+    expect(analyzeMiddlewareSoleAuthz(files({ "lib/metrics.ts": benign, [PAGE]: page })).census).toMatchObject({ routes: 1, privilegedRoutes: 0, emitted: 0 });
+    const checks = `import { admin } from "./admin";\nimport { getServerSession } from "next-auth";\nimport { redirect } from "next/navigation";\nexport async function getAdminMetrics() {\n  const s = await getServerSession();\n  if (!s) redirect("/");\n  return (await admin.from("admin_metrics").select("metric")).data;\n}`;
+    expect(analyzeMiddlewareSoleAuthz(files({ "lib/metrics.ts": checks, [PAGE]: page })).census).toMatchObject({ privilegedRoutes: 1, selfAuthenticated: 1, emitted: 0 });
+    // Two hops: the route's helper calls another module's function. Not followed, so not judged,
+    // and the scope row counts it among the routes this pass did not judge.
+    const twoHops = { "lib/metrics.ts": `import { load } from "./inner";\nexport async function getAdminMetrics() { return load(); }`, "lib/inner.ts": `import { admin } from "./admin";\nexport async function load() { return (await admin.from("t").select("a")).data; }`, [PAGE]: page };
+    const r = analyzeMiddlewareSoleAuthz(files(twoHops));
+    expect(r.census).toMatchObject({ routes: 1, privilegedRoutes: 0, emitted: 0 });
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("or a call through a namespace import or more than one module is outside this pass (GitLab #1658)");
   });
 });
 
@@ -584,6 +853,9 @@ describe("round 11: build-time inputs, prerelease floors, the root importer's ne
       ["^15.2.3 || ^16.0.0", "16.2.10", true], ["^14.2.25 || ^15.2.3", "16.2.10", false],
       ["^0.5.2", "0.5.9", true], ["^0.5.2", "0.6.0", false], ["^0.0.3", "0.0.4", false],
       ["^16.0.0-canary.1", "16.0.0-canary.3", true], ["^16.0.0", "16.1.0-canary.2", false], ["^16.0.0-canary.3", "16.0.0-canary.1", false],
+      // GitLab #1722: numeric prerelease identifiers compare as numbers (npm semver 7.8.6 agrees), so
+      // canary.10 sorts above canary.9. As strings it would sort below, in both directions.
+      ["^16.0.0-canary.9", "16.0.0-canary.10", true], ["^16.0.0-canary.10", "16.0.0-canary.9", false],
     ];
     for (const [next, v, ok] of pairs) {
       const r = claim(next, v);
@@ -592,6 +864,13 @@ describe("round 11: build-time inputs, prerelease floors, the root importer's ne
     expect(soleRows(claim("^14.2.5", "14.2.35").findings)).toEqual(ROW);
     // A form this pass does not parse is disclosed, never guessed.
     for (const next of [">=15.2.3 <16", "15.2.3 - 16.0.0", "latest"]) expect(why(claim(next, "16.2.10"))).toContain(`declares next ${JSON.stringify(next)}, a form this pass does not check against the next 16.2.10`);
+    // GitLab #1722: a wildcard with a prerelease is no range npm accepts (semver 7.8.6 validRange is
+    // null), so it is disclosed, never read as `16.x` with a floor.
+    for (const next of ["16.x-canary.1", "16-canary.1"]) {
+      const r = claim(next, "16.0.0-canary.3");
+      expect(soleRows(r.findings), next).toEqual([]);
+      expect(why(r)).toContain(`declares next ${JSON.stringify(next)}, a form this pass does not check against the next 16.0.0-canary.3`);
+    }
     // A package-lock beside the manifest with no root next is not proof either (X1).
     const x1 = run({ "package.json": pkg({ next: "^16.2.10" }), "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/a/node_modules/next": { version: "16.2.10" } } }) });
     expect(why(x1)).toContain("the lockfile at the repository root records no next without an entry this pass proves is the app's own install");
@@ -683,8 +962,22 @@ describe("every verifier probe so far (src/scan/__fixtures__/mw-sole-authz-probe
   it("has no false gate and no silent zero", () => {
     expect(verdicts.filter((v) => v.verdict === "FALSE GATE" || v.verdict === "SILENT ZERO")).toEqual([]);
   });
-  it("still confirms the 97 probes that are allowlisted gates (a shape dropped from the allowlist shows here)", () => {
-    expect(verdicts.filter((v) => v.verdict === "row")).toHaveLength(97);
+  // 97 until GitLab #1701; its six route-local probes (FN5b, FN5c, FN5e, FN5g, R1, R2) moved from
+  // "disclosed" (cleared by a presence match) to "row", and no other probe moved
+  // (2026-11-07-sweep-1701-probe-verdicts-{before,after}.log).
+  it("still confirms the 103 probes that are allowlisted gates (a shape dropped from the allowlist shows here)", () => {
+    expect(verdicts.filter((v) => v.verdict === "row")).toHaveLength(103);
+  });
+  it("reports each route whose only 'check' is an import, dead code, a discarded read or an outbound key (#1701)", () => {
+    const fn5 = verdicts.filter((v) => /\| (?:FN5[bceg]|R[12] route) /.test(v.probe));
+    expect(fn5.map((v) => `${v.probe.replace(/ \| (\w+) .*/, " | $1")} ${v.verdict}`)).toEqual([
+      "round-2 verifier (probe.ts) | FN5b row",
+      "round-2 verifier (probe.ts) | FN5c row",
+      "round-2 verifier (probe.ts) | FN5e row",
+      "round-2 verifier (probe.ts) | FN5g row",
+      "round-2 verifier (probe2.ts) | R1 row",
+      "round-2 verifier (probe2.ts) | R2 row",
+    ]);
   });
   // Operator ruling 2026-11-03: a gate library no package.json at or above the app lists is disclosed.
   // Round-8 V3, V7 and V10 bring a package.json listing next but not next-auth, so they moved from
@@ -788,7 +1081,7 @@ describe("mw-sole-authz over targets/calibration", () => {
     expect(ids(result.findings)).toEqual(["AUTH-mw-sole-authz-apps-console-app-admin-metrics-page-tsx", "M1-MWSOLE-00", "M1-MWSOLE-01", "M1-MWSOLE-SCOPE-00"]);
   });
   it("keeps the staged population legible", () => {
-    expect(result.census).toMatchObject({ middlewares: 18, gatingMiddlewares: 6, unrecognizedMiddlewares: 12, routes: 7, serviceRoleRoutes: 7, covered: 2, selfAuthenticated: 1, emitted: 1, unresolved: 5, excluded: 1 });
+    expect(result.census).toMatchObject({ middlewares: 18, gatingMiddlewares: 6, unrecognizedMiddlewares: 12, routes: 7, privilegedRoutes: 7, covered: 2, selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 1, unresolved: 5, excluded: 1 });
   });
   it("names every unconfirmed middleware, uncapped: root, portal, kiosk, ledger, the round-7 forge, patched, relay, legacy and rewired controls, the round-8 beacon and remapped ones, and the round-10 unlisted one", () => {
     const row = result.findings.find((f) => f.id === "M1-MWSOLE-01");
@@ -799,7 +1092,7 @@ describe("mw-sole-authz over targets/calibration", () => {
     // The prefetch exemption (D1), the numeric-only matcher over a dynamic route (D3), the `(.*)`
     // matcher over an optional catch-all (P1), the duplicate matcher (M11) and the intercepting route
     // (P6) leave their routes not judged: they reach the client as M1-MWSOLE-00, never as a claim.
-    expect(result.findings.find((f) => f.id === "M1-MWSOLE-00")?.title).toBe("5 service-role routes not judged for sole-middleware authorization");
+    expect(result.findings.find((f) => f.id === "M1-MWSOLE-00")?.title).toBe("5 privileged-read routes not judged for sole-middleware authorization");
   });
   it("reads the console proxy's matcher: /reports (N-MW-SOLE-AUTHZ-MATCHER-EXCLUDED) is excluded, not claimed", () => {
     expect(result.findings.some((f) => f.location.startsWith("apps/console/app/reports/"))).toBe(false);
