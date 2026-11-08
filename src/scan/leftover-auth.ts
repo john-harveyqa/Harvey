@@ -33,6 +33,31 @@ const SENSITIVE_ROUTE_SEGMENT = /(^|\/)(debug|seed|admin|api\/dev)(\/|$|\.)/i;
 const AUTH_HINT = /(getServerSession|getSession|getUser|getCurrentUser|getAuthUser|getAuthenticatedUser|auth\(\)|requireAuth|withAuth|assertAuth|supabase\.auth\.getUser|createServerClient|jwt\.verify|jwtVerify|verifyToken|verifySession|verifyJwt|verifyJWT|decodeToken)/;
 const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 
+// #1716: a route-local guard written as a call on a service object. Two shapes count, and only
+// because the call's DENIAL is consumed: `if (!Svc.handleAdminAuth(req, res)) return;` (or a bound
+// result tested the same way), and a bare `await Svc.assertAdmin(...)` whose assert/require/ensure/
+// enforce/authorize verb says it throws. A name containing "Auth" is not proof (#1701): the bare call
+// `Svc.handleAdminAuth(req, res);` discards the answer, and a guard after the first side effect
+// guards nothing, so neither clears the route.
+const AUTH_WORD = String.raw`(?:auth|admin|permission)\w*`;
+const SERVICE_CALL = String.raw`(?:await\s+)?[\w$]+(?:\.[\w$]+)*\.\w*${AUTH_WORD}\s*\(`;
+const SERVICE_GUARD_DENY = new RegExp(String.raw`if\s*\(\s*!\s*${SERVICE_CALL}[^;{}]*?\)\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "i");
+const SERVICE_GUARD_BOUND = new RegExp(String.raw`\b(?:const|let)\s+([\w$]+)\s*=\s*${SERVICE_CALL}[^;{}]*?\)\s*;\s*if\s*\(\s*!\s*\1\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "i");
+const SERVICE_GUARD_THROWS = new RegExp(String.raw`(?:^|[;{}])\s*(?:await\s+)?[\w$]+(?:\.[\w$]+)*\.(?:assert|require|ensure|enforce|authorize)${AUTH_WORD}\s*\(`, "im");
+const SIDE_EFFECT = /\.\s*(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|send|fetch|post|put|patch)\w*\s*\(|\bfetch\s*\(/i;
+
+function hasServiceCallGuard(content: string): boolean {
+  const code = stripComments(content);
+  let guardAt = -1;
+  for (const re of [SERVICE_GUARD_DENY, SERVICE_GUARD_BOUND, SERVICE_GUARD_THROWS]) {
+    const m = re.exec(code);
+    if (m !== null && (guardAt < 0 || m.index < guardAt)) guardAt = m.index;
+  }
+  if (guardAt < 0) return false;
+  const effect = SIDE_EFFECT.exec(code);
+  return effect === null || effect.index > guardAt;
+}
+
 function leftoverSensitiveRoutePath(path: string): boolean {
   return ROUTE_FILE.test(path) && SENSITIVE_ROUTE_SEGMENT.test(path);
 }
@@ -114,7 +139,21 @@ const USER_ROLE_COMPARE = new RegExp(`\\.(?:user_metadata\\.|app_metadata\\.)?ro
 // so the .role branch requires one of these client-gate signals to co-occur.
 const CLIENT_GATE = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect)\b|window\.location|return\s+null|<Navigate\b/;
 
-function isClientSideAuthz(content: string): boolean {
+// #1687: code Next runs only on the server is never "client code", whatever `return null` or a role
+// compare it holds (a token-verify helper's `catch { return null }`; a proxy's 403). A "use client"
+// directive always wins: such a module ships to the browser even from a route-looking path.
+const SERVER_ONLY_PATH = /(^|\/)(?:(?:middleware|proxy)\.[cm]?[jt]sx?|route\.[cm]?[jt]sx?|pages\/api\/.+\.[cm]?[jt]sx?)$/;
+const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/;
+const USE_SERVER = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/;
+const SERVER_ONLY_IMPORT = /^\s*import\s+['"]server-only['"]/m;
+
+function runsOnlyOnServer(path: string, content: string): boolean {
+  if (USE_CLIENT.test(content)) return false;
+  return SERVER_ONLY_PATH.test(path) || USE_SERVER.test(content) || SERVER_ONLY_IMPORT.test(content);
+}
+
+function isClientSideAuthz(content: string, path: string): boolean {
+  if (runsOnlyOnServer(path, content)) return false;
   if (STORAGE_ROLE_READ.test(content) && new RegExp(PRIV_LITERAL, "i").test(content)) return true;
   return USER_ROLE_COMPARE.test(content) && CLIENT_GATE.test(content);
 }
@@ -217,7 +256,7 @@ const B14_CHECKS: { id: string; title: string; taxonomy: string; category: strin
     category: "Broken access control",
     impact: "The role/privilege check runs in the browser, where the user controls Web Storage and the JS bundle — they can flip the gate open (edit storage, patch the bundle) and reach the privileged view/action. Any data the gate is supposed to protect is already in the client.",
     fix: "Enforce the privileged read/action server-side: an RLS policy, or a server route that re-derives the role from the verified session. Treat any client-side role as display-only, never as the gate.",
-    test: (f) => isClientSideAuthz(f.content),
+    test: (f) => isClientSideAuthz(f.content, f.path),
   },
   {
     // #135/#1366 — Host-header-trusted-in-URL-construction. Was recorded as "no mechanical rule …
@@ -360,7 +399,7 @@ export function classifyLeftoverAuth(file: SourceFile): Finding[] {
       );
     }
   }
-  if (leftoverSensitiveRoutePath(file.path) && !AUTH_HINT.test(file.content)) {
+  if (leftoverSensitiveRoutePath(file.path) && !AUTH_HINT.test(file.content) && !hasServiceCallGuard(file.content)) {
     findings.push(
       mechanicalFinding({
         id: `AUTH-sensitive-route-${slug(file.path)}`,

@@ -257,4 +257,49 @@ describe("classifyLeftoverAuth", () => {
     const content = "// const host = headers().get('host');\n// return `https://${host}/reset`;\nreturn buildFromEnv();";
     expect(has(classifyLeftoverAuth({ path: "lib/reset-link-doc.js", content }), HOST_URL)).toBe(false);
   });
+
+  // #1687 — server-only code is not a client gate.
+  const PROXY = 'function verify(t) { try { return decode(t); } catch { return null; } }\nconst session = verify(token);\nif (session?.role !== "admin") return new NextResponse("Forbidden", { status: 403 });';
+  it("does not read a server proxy/middleware's return null as a client gate", () => {
+    for (const path of ["apps/console/proxy.ts", "middleware.ts", "src/middleware.js"]) {
+      expect(has(classifyLeftoverAuth({ path, content: PROXY }), CLIENT_AUTHZ)).toBe(false);
+    }
+  });
+
+  it("does not flag route handlers, pages/api, or use-server / server-only modules", () => {
+    expect(has(classifyLeftoverAuth({ path: "app/api/x/route.ts", content: PROXY }), CLIENT_AUTHZ)).toBe(false);
+    expect(has(classifyLeftoverAuth({ path: "pages/api/x.ts", content: PROXY }), CLIENT_AUTHZ)).toBe(false);
+    expect(has(classifyLeftoverAuth({ path: "lib/a.ts", content: '"use server";\n' + PROXY }), CLIENT_AUTHZ)).toBe(false);
+    expect(has(classifyLeftoverAuth({ path: "lib/b.ts", content: 'import "server-only";\n' + PROXY }), CLIENT_AUTHZ)).toBe(false);
+  });
+
+  it("still flags the same compare in a use-client component, and in a plain non-server path", () => {
+    expect(has(classifyLeftoverAuth({ path: "components/Gate.tsx", content: '"use client";\n' + PROXY }), CLIENT_AUTHZ)).toBe(true);
+    expect(has(classifyLeftoverAuth({ path: "src/Gate.tsx", content: PROXY }), CLIENT_AUTHZ)).toBe(true);
+    // a "use client" directive wins over a server-looking path
+    expect(has(classifyLeftoverAuth({ path: "app/api/x/route.tsx", content: '"use client";\n' + PROXY }), CLIENT_AUTHZ)).toBe(true);
+  });
+
+  // #1716 — a service-call guard counts only when its denial is consumed before any side effect.
+  const route = (body: string) => classifyLeftoverAuth({ path: "web/src/pages/api/admin/keys/index.ts", content: body });
+  it("clears an admin route guarded by if (!Svc.handleAdminAuth(...)) return", () => {
+    expect(has(route("export default async function h(req, res) {\n  if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n  res.json(await prisma.apiKey.findMany());\n}"), SENSITIVE)).toBe(false);
+  });
+
+  it("clears a bound result tested for denial, and an awaited assert* guard", () => {
+    expect(has(route("const ok = await Svc.checkAdminAuth(req);\nif (!ok) return res.status(401).end();\nres.json(1);"), SENSITIVE)).toBe(false);
+    expect(has(route("await AdminService.assertAdmin(req);\nres.json(1);"), SENSITIVE)).toBe(false);
+  });
+
+  it("still flags a service guard whose result is ignored", () => {
+    expect(has(route("AdminApiAuthService.handleAdminAuth(req, res);\nres.json(1);"), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a service guard that runs after the side effect", () => {
+    expect(has(route("await queue.enqueue({ job: 1 });\nif (!AdminApiAuthService.handleAdminAuth(req, res)) return;\nres.json(1);"), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a guard named only in a comment", () => {
+    expect(has(route("// if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\nres.json(1);"), SENSITIVE)).toBe(true);
+  });
 });
