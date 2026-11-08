@@ -113,12 +113,16 @@ const BUCKETS_SQL = `select id, name, public from storage.buckets;`;
 const BUCKET_POLICY_COUNTS_SQL = `select (regexp_match(qual, 'bucket_id = ''([^'']+)'''))[1] as bucket_id, count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects' group by 1;`;
 const REALTIME_MESSAGES_SQL = `select rowsecurity as "rlsEnabled" from pg_tables where schemaname = 'realtime' and tablename = 'messages';`;
 const REALTIME_GRANTS_SQL = `select r.rolname as role, has_table_privilege(r.oid, 'realtime.messages', 'SELECT') as "select", has_table_privilege(r.oid, 'realtime.messages', 'INSERT') as "insert" from pg_roles r where r.rolname in ('anon', 'authenticated') and to_regclass('realtime.messages') is not null;`;
-// Rows that are not grant rows (a malformed or foreign response) read as no grant row, never as a grant.
-function toRealtimeGrants(rows: unknown[]): RealtimeGrant[] {
-  return rows.flatMap((row) => {
-    const r = row as { role?: unknown; select?: unknown; insert?: unknown };
-    return typeof r.role === "string" ? [{ role: r.role, select: r.select === true, insert: r.insert === true }] : [];
-  });
+// A response that is not a list of grant rows (malformed or foreign) is "not read" (undefined), never an
+// empty list: an empty list would state a measured absence of grants that nothing measured.
+function toRealtimeGrants(rows: unknown): RealtimeGrant[] | undefined {
+  if (!Array.isArray(rows)) return undefined;
+  const grants: RealtimeGrant[] = [];
+  for (const row of rows as { role?: unknown; select?: unknown; insert?: unknown }[]) {
+    if (typeof row?.role !== "string" || typeof row.select !== "boolean" || typeof row.insert !== "boolean") return undefined;
+    grants.push({ role: row.role, select: row.select, insert: row.insert });
+  }
+  return grants;
 }
 const REALTIME_PUBLICATION_SQL = `select pt.schemaname as schema, pt.tablename as name, c.relrowsecurity as "rlsEnabled" from pg_publication_tables pt join pg_namespace n on n.nspname = pt.schemaname join pg_class c on c.relname = pt.tablename and c.relnamespace = n.oid where pt.pubname = 'supabase_realtime';`;
 const DEFAULT_ACL_SQL = `select coalesce(n.nspname, '(global)') as schema, r.rolname as role, pg_get_userbyid(d.defaclrole) as owner, case d.defaclobjtype when 'r' then 'table' when 'f' then 'function' when 'S' then 'sequence' else d.defaclobjtype::text end as "objectType", array_agg(distinct a.privilege_type order by a.privilege_type) as privileges from pg_default_acl d left join pg_namespace n on n.oid = d.defaclnamespace cross join lateral aclexplode(d.defaclacl) a join pg_roles r on (a.grantee = 0 or pg_has_role(r.oid, a.grantee, 'USAGE')) where r.rolname in ('anon', 'authenticated') group by 1, 2, 3, 4;`;

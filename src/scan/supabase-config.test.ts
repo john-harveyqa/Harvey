@@ -348,8 +348,9 @@ describe("checkRealtimeAuthorization", () => {
     const findings = checkRealtimeAuthorization({ exists: true, rlsEnabled: false });
     expect(findings).toHaveLength(1);
     expect(findings[0]?.taxonomy).toBe("Realtime channel lacks authorization");
-    // GitLab #1609: RLS state alone does not establish a reachable subscriber path, so the
-    // finding is review-tier Info; the P-REALTIME-NO-AUTHZ corpus row expects the same.
+    // GitLab #1609: whether tenant data travels over private channels is not established by the
+    // catalog, so the finding is review-tier Info (operator question open on #1609); the
+    // P-REALTIME-NO-AUTHZ corpus row expects the same.
     expect(findings[0]).toMatchObject({ severity: "Info", precisionTier: "review" });
   });
 
@@ -366,6 +367,16 @@ describe("checkRealtimeAuthorization", () => {
     expect(finding?.impact).toContain("Private-channel authorization is void");
     expect(finding?.impact).toContain("any anon-key holder can join any private topic");
     expect(finding?.impact).toContain("not established by this check");
+  });
+
+  it("says any signed-in user, not any anon-key holder, when only authenticated holds the grants", () => {
+    const [finding] = checkRealtimeAuthorization({
+      exists: true,
+      rlsEnabled: false,
+      grants: [{ role: "anon", select: false, insert: false }, { role: "authenticated", select: true, insert: true }],
+    });
+    expect(finding?.impact).toContain("any signed-in user can join any private topic");
+    expect(finding?.impact).not.toContain("anon-key holder");
   });
 
   it("says so when neither client role holds a grant, and does not claim the authorization is void", () => {

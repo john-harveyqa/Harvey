@@ -312,7 +312,7 @@ export function checkRealtimeAuthorization(realtime: RealtimeMessagesInfo): Find
   const [measured, impact] = realtime.grants === undefined
     ? ["The grants on realtime.messages were not read on this pass.", "RLS is off, so no policy gates private-channel access. Whether the client roles can reach it depends on table grants this pass did not read; whether tenant data is sent over private channels is not established by this check."]
     : open.length > 0
-      ? [`Measured grants: ${open.map((g) => `${g.role} holds ${[g.select ? "SELECT" : "", g.insert ? "INSERT" : ""].filter(Boolean).join("/")}`).join("; ")} on realtime.messages.`, `Private-channel authorization is void: with RLS off and those grants (${roles}), any anon-key holder can join any private topic. Whether tenant data is sent over private channels is not established by this check.`]
+      ? [`Measured grants: ${open.map((g) => `${g.role} holds ${[g.select ? "SELECT" : "", g.insert ? "INSERT" : ""].filter(Boolean).join("/")}`).join("; ")} on realtime.messages.`, `Private-channel authorization is void: with RLS off and those grants (${roles}), ${open.some((g) => g.role === "anon") ? "any anon-key holder" : "any signed-in user"} can join any private topic. Whether tenant data is sent over private channels is not established by this check.`]
       : ["Measured grants: neither anon nor authenticated holds SELECT or INSERT on realtime.messages.", "RLS is off but the client roles hold no SELECT or INSERT on realtime.messages, so private-channel access is not open to the anon key through the grants today; a later grant would open it with no policy to stop it. Whether tenant data is sent over private channels is not established by this check."];
   return [
     mechanicalFinding({
