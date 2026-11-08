@@ -75,6 +75,22 @@ describe("shipping OSV staleness checker (#2054)", () => {
     expect(result.code).toBe(0);
   });
 
+  // The next-page URL comes from the response, so it is not trusted with the credential.
+  it("does not follow a pagination link off api.github.com, and never sends the token there", async () => {
+    const result = await runCli("foreign_next_link", { HARVEY_GITHUB_ADVISORY_TOKEN: "ghp_offline-fixture-token" });
+    expect(result.output).toContain("refusing to request https://evil.example");
+    expect(result.output).not.toContain("Unexpected request");
+    expect(result.output).not.toContain("ghp_offline-fixture-token");
+    expect(result.code).toBe(1);
+  });
+
+  it("says a rejected token may be invalid without printing it", async () => {
+    const result = await runCli("token_rejected", { HARVEY_GITHUB_ADVISORY_TOKEN: "ghp_offline-fixture-token" });
+    expect(result.output).toContain("returned HTTP 401 (HARVEY_GITHUB_ADVISORY_TOKEN may be invalid or expired)");
+    expect(result.output).not.toContain("ghp_offline-fixture-token");
+    expect(result.code).toBe(1);
+  });
+
   it("names the missing token when an unauthenticated run is rate limited", async () => {
     const result = await runCli("discovery_failure");
     expect(result.output).toContain("returned HTTP 403 (unauthenticated run: set HARVEY_GITHUB_ADVISORY_TOKEN");

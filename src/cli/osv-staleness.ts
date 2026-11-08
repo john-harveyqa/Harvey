@@ -6,19 +6,23 @@
 import "./sync-stdio.js";
 import { CURATED_CLAIMS, type CuratedClaim } from "../scan/dependencies.js";
 import { ADVISORY_WAIVERS, FREE_TIER_PROMISES, VENDOR_ADVISORY_REPOS, watchedPackages } from "../scan/advisory-waivers.js";
-import { brokenFreeTierPromises, discoverHighAdvisories, githubRequestInit, idConventionDrift, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, unmirroredOsvRanges, type AdvisorySighting } from "../scan/advisory-freshness.js";
+import { brokenFreeTierPromises, discoverHighAdvisories, GITHUB_API_ORIGIN, githubRequestInit, idConventionDrift, judgeDiscovered, keptReasonDrift, osvRecordDrift, repoAdvisoryDrift, sightingFromOsvRecord, sightingsFromOsv, sightingsFromVendor, unmirroredOsvRanges, type AdvisorySighting } from "../scan/advisory-freshness.js";
 
 const OSV = "https://api.osv.dev/v1";
-const GITHUB_API = "https://api.github.com";
+const GITHUB_API = GITHUB_API_ORIGIN;
 // GitLab #1511: unauthenticated api.github.com allows 60 requests/hour per source IP and one run spends
 // about 22, so a shared runner IP can exhaust it. A token from the environment lifts that; without
 // one the run falls back to unauthenticated, says so, and fails closed on a rate limit as before.
 const GITHUB_TOKEN = process.env.HARVEY_GITHUB_ADVISORY_TOKEN?.trim() || undefined;
 let githubRequests = 0;
 const githubFetch = (url: string): Promise<Response> => {
+  // A pagination link is read from the response; one that leaves api.github.com is not followed.
+  if (new URL(url).origin !== GITHUB_API_ORIGIN) throw new Error(`refusing to request ${new URL(url).origin}: GitHub API requests stay on ${GITHUB_API_ORIGIN}`);
   githubRequests++;
-  return fetch(url, githubRequestInit(GITHUB_TOKEN));
+  return fetch(url, githubRequestInit(GITHUB_TOKEN, url));
 };
+const tokenHint = (status: number): string => status === 401 && GITHUB_TOKEN ? " (HARVEY_GITHUB_ADVISORY_TOKEN may be invalid or expired)"
+  : !GITHUB_TOKEN && [403, 429].includes(status) ? " (unauthenticated run: set HARVEY_GITHUB_ADVISORY_TOKEN to lift the 60 requests/hour limit)" : "";
 const REPO_ADVISORY = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/security\/advisories\/(GHSA-[\w-]+)$/;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -37,7 +41,7 @@ async function checkClaim(claim: CuratedClaim): Promise<string | undefined> {
     const match = REPO_ADVISORY.exec(claim.repoAdvisory);
     if (!match || match[2] !== claim.advisory) return `${claim.advisory} 404s at OSV and its repoAdvisory ${claim.repoAdvisory} is not that advisory's GitHub repository URL`;
     const repo = await githubFetch(`${GITHUB_API}/repos/${match[1]}/security-advisories/${match[2]}`);
-    if (!repo.ok) return `${claim.advisory} 404s at OSV and its repository advisory returned HTTP ${repo.status}`;
+    if (!repo.ok) return `${claim.advisory} 404s at OSV and its repository advisory returned HTTP ${repo.status}${tokenHint(repo.status)}`;
     const drift = [repoAdvisoryDrift(claim, await repo.json()), kept].filter(Boolean).join("; ");
     if (!drift) viaRepoAdvisory.add(claim);
     return drift ? `${claim.advisory} (${claim.pkg}): ${drift}` : undefined;
@@ -81,7 +85,7 @@ async function vendorSightings(pkg: string, repo: string): Promise<AdvisorySight
   let url: string | undefined = `${GITHUB_API}/repos/${repo}/security-advisories?state=published&per_page=100`;
   for (let page = 0; url && page < 20; page++) {
     const res = await githubFetch(url);
-    if (!res.ok) throw new Error(`the ${repo} repository advisory list returned HTTP ${res.status}${GITHUB_TOKEN || ![403, 429].includes(res.status) ? "" : " (unauthenticated run: set HARVEY_GITHUB_ADVISORY_TOKEN to lift the 60 requests/hour limit)"}`);
+    if (!res.ok) throw new Error(`the ${repo} repository advisory list returned HTTP ${res.status}${tokenHint(res.status)}`);
     found.push(...sightingsFromVendor(pkg, await res.json()));
     url = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get("link") ?? "")?.[1];
   }

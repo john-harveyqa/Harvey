@@ -717,8 +717,9 @@ const LOCAL_OR_SOURCE_SPEC = /^(workspace|link|portal|file|git|github|gitlab|bit
  * that lockfile records the package at all. A manifest/lockfile pair is out of sync when a declared
  * dependency has no lockfile entry: `npm ci` refuses to install from it, and a plain install resolves
  * whatever the registry serves that day. Sections follow what the package manager installs: the three
- * install sections always, and peerDependencies only for an npm lockfile v2+ (npm 7+ installs
- * non-optional peers; pnpm and Yarn do not record an uninstalled peer). Workspace siblings are never
+ * install sections always, and peerDependencies only for an npm lockfile v2+ without
+ * `legacy-peer-deps` in an .npmrc (npm 7+ installs non-optional peers). pnpm and Yarn peers are NOT
+ * checked: pnpm records an auto-installed peer or none, Yarn records none. Workspace siblings are never
  * flagged, since a lockfile records them as links or not at all.
  */
 export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): LockfileSyncUnit[] {
@@ -748,7 +749,11 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
       return typeof raw?.lockfileVersion === "number" ? raw.lockfileVersion : 0;
     })() : 0;
     const optionalPeers = record(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta : {};
-    const sections = ["dependencies", "devDependencies", "optionalDependencies", ...(npmLockVersion >= 2 ? ["peerDependencies" as const] : [])] as const;
+    // npm does not install, so does not record, peers under legacy-peer-deps (npm 7+ lockfiles v2/v3).
+    const legacyPeers = [dirname(input.path), dirname(lockfile), "."].some((where) => {
+      try { return /^\s*legacy-peer-deps\s*(?:=\s*true\s*)?(?:[#;].*)?$/im.test(readFileSync(join(dir, where, ".npmrc"), "utf8")); } catch { return false; }
+    });
+    const sections = ["dependencies", "devDependencies", "optionalDependencies", ...(npmLockVersion >= 2 && !legacyPeers ? ["peerDependencies" as const] : [])] as const;
     for (const section of sections) {
       const declared = manifest[section];
       if (!record(declared)) continue;
@@ -756,7 +761,11 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
         if (typeof range !== "string" || LOCAL_OR_SOURCE_SPEC.test(range.trim()) || siblings.has(name)) continue;
         if (section === "peerDependencies" && record(optionalPeers[name]) && optionalPeers[name].optional === true) continue;
         const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(range.trim())?.[1];
-        units.push({ manifest: input.path, lockfile, name, section, range, recorded: names.has(name) || (real !== undefined && names.has(real)) });
+        // pnpm and Yarn record a `jsr:` dependency under its npm-compatible name @jsr/<scope>__<name>.
+        const jsrSpec = /^jsr:(.*)$/.exec(range.trim())?.[1];
+        const jsrName = jsrSpec === undefined ? undefined : /^(@[^/@]+\/[^@/]+)(?:@|$)/.exec(jsrSpec)?.[1] ?? name;
+        const jsrMapped = jsrName && /^@[^/]+\/[^/]+$/.test(jsrName) ? `@jsr/${jsrName.slice(1).replace("/", "__")}` : undefined;
+        units.push({ manifest: input.path, lockfile, name, section, range, recorded: names.has(name) || (real !== undefined && names.has(real)) || (jsrMapped !== undefined && names.has(jsrMapped)) });
       }
     }
   }

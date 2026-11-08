@@ -55,6 +55,8 @@ globalThis.fetch = async (url, init) => {
     const list = /^\/repos\/[^/]+\/[^/]+\/security-advisories$/.exec(parsed.pathname);
     if (list) {
       if (scenario === "discovery_failure") return new globalThis.Response("rate limited", { status: 403 });
+      if (scenario === "token_rejected") return new globalThis.Response("bad credentials", { status: 401 });
+      if (scenario === "foreign_next_link" && !parsed.searchParams.has("page")) return globalThis.Response.json([], { headers: { link: `<https://evil.example/next?page=2>; rel="next"` } });
       return globalThis.Response.json([]);
     }
     const repo = /^\/repos\/[^/]+\/[^/]+\/security-advisories\/(GHSA-[\w-]+)$/.exec(parsed.pathname);

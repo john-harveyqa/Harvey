@@ -142,7 +142,8 @@ interface DependencyDetectorDefinition {
   invoke: (state: DependencyState) => Finding[] | Promise<Finding[]>;
 }
 
-const fixtureFor = (file: string): string => file === "src/scan/dependencies.ts" ? "src/scan/dependencies.test.ts"
+// GitLab #1719: lockfile-sync lives in supply-chain.ts, but its fixtures are in src/scan/lockfile-sync.test.ts.
+const fixtureFor = (file: string, id: string): string => id === "lockfile-sync" ? "src/scan/lockfile-sync.test.ts" : file === "src/scan/dependencies.ts" ? "src/scan/dependencies.test.ts"
   : file === "src/scan/manifest-osv.ts" ? "src/scan/manifest-osv.test.ts" : "src/scan/supply-chain.test.ts";
 
 function definition(input: Pick<DependencyDetectorDefinition, "id" | "order" | "implementation" | "taxonomies" | "applicableFiles" | "invoke"> & Partial<DependencyDetectorDefinition>): DependencyDetectorDefinition {
@@ -151,7 +152,7 @@ function definition(input: Pick<DependencyDetectorDefinition, "id" | "order" | "
     countExaminedUnits: (_state, selected) => selected.length,
     examinedUnitIdentities: (_state: DependencyState, selected: readonly unknown[]) => dependencyExaminedUnits(input.id, selected),
     prerequisites: Object.freeze([]), fallback: "An unavailable external source emits a named disclosure; manifest-only and lockfile-only bounds remain explicit.",
-    ...producerAssurance(input.id, input.implementation, fixtureFor(input.implementation.file)),
+    ...producerAssurance(input.id, input.implementation, fixtureFor(input.implementation.file, input.id)),
     ...input,
   } as DependencyDetectorDefinition);
 }
@@ -325,7 +326,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   definition({ id: "dependency-license", order: 110, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLicenseCompliance" }, taxonomies: ["Unknown/missing dependency license", "Copyleft license conflict", "Install lifecycle script (dependency)", "Coverage — dependency metadata assessment", "Coverage — dependency license not assessed"], applicableFiles: resolvedDependencies, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ license, skipNetworkChecks }) => checkLicenseCompliance(license, { skipRegistry: skipNetworkChecks, cacheDir: join(tmpdir(), "harvey-dependency-metadata-v1"), emitAssessment: true }) }),
   definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license }) => Boolean(pkg) || license.rangeScopes.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings }) => [supplyChainScopeFinding({ license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
   definition({ id: "lockfile-sync", order: 125, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfileSync" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "lockfileSyncUnits" }], taxonomies: ["Lockfile out of sync with manifest"],
-    applicableFiles: population("direct dependencies of manifests a selected lockfile covers", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
+    applicableFiles: population("direct dependencies of manifests a selected lockfile covers (peerDependencies only for npm lockfile v2+ without legacy-peer-deps; pnpm and Yarn peers are not checked)", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
     enabled: ({ lockfileSync }) => lockfileSync.length > 0,
     invoke: ({ lockfileSync }) => checkLockfileSync(lockfileSync) }),
   definition({ id: "lockfile-presence", order: 130, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfilePresence" }, taxonomies: ["Missing lockfile"], applicableFiles: population("supported lockfile paths", ({ context }) => context.paths.filter((path) => /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json)$/.test(path))), countExaminedUnits: () => 1, examinedUnitIdentities: () => semanticExaminedUnits("lockfile-presence", "semantic-check", ["supported-lockfile-presence"]), invoke: ({ scanDir, osv, context }) => checkLockfilePresence(scanDir, scanDir, osv.assessment?.inventory ?? inventoryOsvInputs(scanDir, context.paths)) }),

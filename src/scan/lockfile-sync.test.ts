@@ -51,6 +51,36 @@ describe("lockfile-sync producer", () => {
     })).toEqual(["SUP-LOCKFILE-DRIFT-package.json#a", "SUP-LOCKFILE-DRIFT-package.json#b", "SUP-LOCKFILE-DRIFT-package.json#c", "SUP-LOCKFILE-DRIFT-package.json#d"]);
   });
 
+  // npm records no peer under legacy-peer-deps, so a declared non-optional peer is not drift there.
+  it.each([["legacy-peer-deps=true\n"], ["registry=https://r.example\nlegacy-peer-deps = true # old tree\n"], ["legacy-peer-deps\n"]])("skips peerDependencies when .npmrc sets legacy-peer-deps (%j)", (npmrc) => {
+    const files = { "package.json": { name: "app", peerDependencies: { react: "^18" } }, "package-lock.json": npmLock("z") };
+    expect(names({ ...files, ".npmrc": npmrc })).toEqual([]);
+    expect(names(files)).toEqual(["SUP-LOCKFILE-DRIFT-package.json#react"]);
+    expect(names({ ...files, ".npmrc": "legacy-peer-deps=false\n" })).toEqual(["SUP-LOCKFILE-DRIFT-package.json#react"]);
+  });
+
+  // pnpm and Yarn record a jsr: dependency under @jsr/<scope>__<name>.
+  it("maps a jsr: specifier to the @jsr/<scope>__<name> name pnpm and Yarn record", () => {
+    const pnpm = (recordedName: string) => `lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      '@std/path':\n        specifier: jsr:^1.0.0\n        version: '@jsr/${recordedName}@1.0.0'\n\npackages:\n  '@jsr/${recordedName}@1.0.0':\n    resolution: {integrity: sha512-aaaa}\n\nsnapshots:\n  '@jsr/${recordedName}@1.0.0': {}\n`;
+    expect(names({ "package.json": { name: "app", dependencies: { "@std/path": "jsr:^1.0.0" } }, "pnpm-lock.yaml": pnpm("std__path") })).toEqual([]);
+    expect(names({ "package.json": { name: "app", dependencies: { path: "jsr:@std/path@^1.0.0" } }, "pnpm-lock.yaml": pnpm("std__path") })).toEqual([]);
+    expect(names({ "package.json": { name: "app", dependencies: { "@std/path": "jsr:^1.0.0" } }, "pnpm-lock.yaml": pnpm("other__thing") })).toEqual(["SUP-LOCKFILE-DRIFT-package.json#@std/path"]);
+    const yarn = "# yarn lockfile v1\n\n\n\"@jsr/std__path@npm:@jsr/std__path@^1.0.0\":\n  version \"1.0.0\"\n  resolved \"https://npm.jsr.io/~/11/@jsr/std__path/1.0.0.tgz\"\n";
+    expect(names({ "package.json": { name: "app", dependencies: { "@std/path": "jsr:^1.0.0" } }, "yarn.lock": yarn })).toEqual([]);
+  });
+
+  it("names the frozen install of the lockfile's own package manager", () => {
+    const manifest = { name: "app", dependencies: { ghost: "^1.0.0" } };
+    const pnpm = "lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      ms:\n        specifier: ^2.1.3\n        version: 2.1.3\n\npackages:\n  ms@2.1.3:\n    resolution: {integrity: sha512-aaaa}\n\nsnapshots:\n  ms@2.1.3: {}\n";
+    const yarn = "# yarn lockfile v1\n\n\nms@^2.1.3:\n  version \"2.1.3\"\n  resolved \"https://registry.yarnpkg.com/ms/-/ms-2.1.3.tgz#abc\"\n";
+    const impact = (lock: Record<string, string | object>) => rows({ "package.json": manifest, ...lock })[0]!.impact;
+    expect(impact({ "package-lock.json": npmLock("ms") })).toContain("`npm ci` refuses");
+    expect(impact({ "pnpm-lock.yaml": pnpm })).toContain("`pnpm install --frozen-lockfile` refuses");
+    expect(impact({ "pnpm-lock.yaml": pnpm })).not.toContain("npm ci");
+    expect(impact({ "yarn.lock": yarn })).toContain("`yarn install --immutable`");
+    expect(impact({ "yarn.lock": yarn })).not.toContain("npm ci");
+  });
+
   it("does not read peerDependencies for an npm v1 lockfile, which never installed them", () => {
     expect(names({ "package.json": { name: "app", peerDependencies: { d: "1" } }, "package-lock.json": { lockfileVersion: 1, dependencies: { z: { version: "1.0.0" } } } })).toEqual([]);
   });
