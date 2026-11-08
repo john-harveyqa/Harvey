@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { gitRefusalOf } from "../scan/git-probe.js";
 
 // GitLab #1663: run-audit.ts is a script whose RunContext is built at module top level, so its
-// wiring cannot be exercised without running a whole audit (the heavy tier). The M1 probe's
+// wiring is only exercised by running a whole audit (the heavy tier). The M1 probe's
 // git-history note reads ctx.gitRefusal; if run-audit stops supplying it, a refusal is again reported
 // as "not a git repository root". This pins the one property that carries the fact: the context
 // literal binds `gitRefusal` to the `gitRefusalOf` imported from the git probe module.

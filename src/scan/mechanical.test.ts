@@ -918,7 +918,7 @@ describe("runMechanicalScan delivers stable Semgrep taint NotAssessed findings (
 
 // GitLab #1663: the refusal git reports while the scan scope is resolved must reach the secrets
 // phase, whose SEC-TH-GH-00 row is the only place the working-tree fallback is delivered. A hand
-// copy of the hand-off in another test cannot catch the pass-through itself being deleted.
+// copy of the hand-off in another test would stay green if the pass-through itself were deleted.
 describe("runMechanicalScan hands a git refusal from the scan scope to the secrets phase (#1663)", () => {
   const secretsOptions = (): Record<string, unknown> => (scanSecrets.mock.calls.at(-1) as unknown[])[3] as Record<string, unknown>;
   let dir: string;
