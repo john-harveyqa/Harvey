@@ -42,6 +42,8 @@ function sourceFiles(dir: string): string[] {
     .map((rel) => join(dir, rel));
 }
 
+const leavesSrc = (f: string): boolean => !f.startsWith("src/") || f.includes("node_modules") || f.includes("..");
+
 // GitLab #1411: the scan root is every registered producer — each implementation file the
 // production producer registry binds (AUDIT_RUNNERS + the mechanical registries, via
 // effectivenessProducerBindings) plus every non-test source file those reach through relative
@@ -240,6 +242,22 @@ describe("#1411: the guard scans every registered producer and fails loud on a n
     // The legacy floor is preserved: nothing that was already guarded drops out.
     expect(files).toContain("src/detectors/app-router.ts");
     expect(files).toContain("src/scan/pg-response-exposure.ts");
+  });
+
+  // GitLab #1762: the scan holds one SourceFile per closure member while it walks, so a closure that
+  // escapes src/ (an import resolved into node_modules, a symlink the walk follows) is the memory
+  // exposure. Measured population below; the byte ceiling is ~3x it, so growth is noticed, not blocked.
+  it("keeps the producer closure inside src/ and bounded in size", () => {
+    const files = producerSourceFiles();
+    expect(files.filter(leavesSrc)).toEqual([]);
+    const bytes = files.reduce((sum, f) => sum + readFileSync(f).length, 0);
+    // MEASURED 2026-11-07: 327 files, 7,070,822 bytes.
+    expect(files.length).toBeLessThan(1000);
+    expect(bytes).toBeLessThan(20_000_000);
+    // Both directions: the predicate flags a closure member outside src/.
+    expect(leavesSrc("node_modules/x/index.ts")).toBe(true);
+    expect(leavesSrc("/tmp/planted-producer.ts")).toBe(true);
+    expect(leavesSrc("src/detectors/app-router.ts")).toBe(false);
   });
 
   it("a planted producer file is reached through the registry and its undecided taxonomy fails", () => {
