@@ -410,7 +410,8 @@ export interface StandUpResult {
 export interface StandUpRunner {
   standUpDb: (targetDir: string, plan: ProvisioningPlan) => StandUpResult;
   runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[] };
-  pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[] };
+  // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
+  pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[] };
   clientSuite?: (targetDir: string, suite: ClientSecuritySuite) => { ok: boolean; output: string };
 }
 
@@ -532,7 +533,7 @@ function probeOneProject(opts: {
     sources: [...plan.migrationDirs, ...plan.schemaFiles],
     revision: db.revision ?? null,
     coverage,
-    rows: db.scopeRows ?? [],
+    rows: [...(db.scopeRows ?? []), ...(pt.scopeRows ?? [])],
     softDeleteProbed: db.softDeleteTables,
     driftPass,
     appBehaviorProbed: pt.appBehaviorProbed, // #1686 — flips the race/business-logic/upload rows when probed

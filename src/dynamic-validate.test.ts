@@ -23,7 +23,7 @@ import {
 } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { driveAppBehaviorSuite } from "./pentest/live-standup.js";
-import type { AppBehaviorProbed } from "./pentest/scope-ledger.js";
+import { appRouteDiscoveryRow, type AppBehaviorProbed } from "./pentest/scope-ledger.js";
 import { createProducerExecutionReceipt } from "./producer-execution-receipt.js";
 
 const layout = (over: Partial<RepoLayout> = {}): RepoLayout => ({
@@ -295,6 +295,18 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(written.module).toBe("M2");
     expect(written.target).toBe("/repo");
     expect(probeFindings(written.findings)).toHaveLength(1);
+  });
+
+  // GitLab #1786 — the app-route URL derivation is known only after the pentest step, so its ledger row
+  // rides on pentest()'s scopeRows and must reach the scope statement written into M2.pass.json.
+  it("folds the pentest step's app-route scope row into the M2 scope ledger (GitLab #1786)", () => {
+    const row = appRouteDiscoveryRow(["/repo/app/api/_lib/route.ts (not a route: private folder)"]);
+    const r = run({ runner: runner({ pentest: () => ({ ok: true, findings: [FINDING], output: "", scopeRows: [row] }) }) });
+    const written = JSON.parse(readFileSync(r.artifactPath as string, "utf8"));
+    const scope = written.findings.find((f: Finding) => f.id === "M2-SCOPE-RECONSTRUCTION");
+    expect(scope.evidence).toContain("[probed] app HTTP routes (Next.js route handlers discovered from the source tree)");
+    expect(scope.evidence).toContain("1 route file(s) in private folders were not requested");
+    expect(scope.evidence).toContain('an intercepting-route segment such as "(..)name" is kept as written');
   });
 
   it("carries an unreadable-manifest note from the layout into the written M2 pass artifact (#1681)", () => {
