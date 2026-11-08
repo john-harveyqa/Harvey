@@ -333,7 +333,7 @@ describe("policy", () => {
 });
 
 // GitLab #1683: a setupFile runs in every worker, so it affects every test whether or not an old
-// manifest row recorded it. The list is read from the real config so a new entry cannot be forgotten.
+// manifest row recorded it. The list is read from the real config so a new entry is covered the day it is added.
 describe("setup files force the full suite", () => {
   const test = lightConfig.test ?? {};
   const entries = [test.setupFiles ?? [], test.globalSetup ?? []].flat().map((entry) => String(entry).replace(/^\.\//, ""));
