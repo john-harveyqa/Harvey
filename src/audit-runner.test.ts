@@ -900,6 +900,51 @@ describe("monorepo — M9 collects the complement of M6/M7/M8, ending the double
   });
 });
 
+// #1682: apps nest (pnpm globs `libs/*` plus `libs/*/*`). detect-static on libs/a scans libs/a/b's
+// files too, so the same leak arrived from both instances (M9-02@a at b/app/..., M9-01@b at app/...).
+// Each file belongs to the deepest enumerated app, and the conservation equation must still hold.
+describe("monorepo — nested apps deliver each M9 defect once (#1682)", () => {
+  const leak = (location: string, id: string): Finding => ({
+    id, title: "leak", severity: "High", confidence: "Likely", category: "Security", taxonomy: "M9 — Server→client data leak",
+    location, status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3,
+  });
+  // What detect-static prints per target dir (locations relative to the scanned dir).
+  const perTarget: Record<string, Finding[]> = {
+    "/target/libs/a": [leak("app/routes/dashboard.tsx:7", "M9-01"), leak("b/app/routes/dashboard.tsx:7", "M9-02")],
+    "/target/libs/a/b": [leak("app/routes/dashboard.tsx:7", "M9-01")],
+  };
+  const nestedContext = (apps: { name: string; path: string }[]) => {
+    let current = "";
+    return ctx({
+      apps, captureDir: "/capture", readArtifact: () => undefined,
+      exec: async (_c, argv) => { if (argv.includes("detect-static")) current = argv[argv.indexOf("detect-static") + 1]!; return cleanRun(argv); },
+      readFindings: (p: string) => (/M9\.json/.test(p) ? perTarget[current] ?? [] : []),
+    });
+  };
+  const apps = [{ name: "libs/a", path: "/target/libs/a" }, { name: "libs/a/b", path: "/target/libs/a/b" }];
+
+  it("delivers the inner app's leak once, from the inner app, and the outer app's own leak once", async () => {
+    const result = await runAudit(AUDIT_RUNNERS, nestedContext(apps));
+    const m9 = result.findingsByModule.M9!.filter((f) => f.taxonomy === "M9 — Server→client data leak");
+    expect(m9.map((f) => `${f.id}|${f.location}`).sort()).toEqual(["M9-01@libs/a/b|app/routes/dashboard.tsx:7", "M9-01@libs/a|app/routes/dashboard.tsx:7"]);
+  });
+
+  it("keeps the conservation equation exact over the deduplicated, assembled document", async () => {
+    const context = nestedContext(apps);
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    expect(conservationLedger(result.findings, document.findings, result.findingsByModule)).toMatchObject({ unaccounted: 0, ok: true });
+    expect(document.findings.filter((f) => f.taxonomy === "M9 — Server→client data leak")).toHaveLength(2);
+  });
+
+  it("leaves a non-nested monorepo untouched (siblings do not claim each other's files)", async () => {
+    const siblings = [{ name: "libs/a", path: "/target/libs/a" }, { name: "libs/ab", path: "/target/libs/ab" }];
+    perTarget["/target/libs/ab"] = [leak("b/app/routes/dashboard.tsx:7", "M9-01")];
+    const result = await runAudit(AUDIT_RUNNERS, nestedContext(siblings));
+    expect(result.findingsByModule.M9!.filter((f) => f.taxonomy === "M9 — Server→client data leak")).toHaveLength(3);
+  });
+});
+
 // A RunContext whose exec succeeds (exit 0) but returns the no-op OUTPUT each tool prints when it
 // scanned nothing — the exact shape #350 proved slips past an exit-code check.
 const status = async (runners: typeof AUDIT_RUNNERS, over: Partial<RunContext>, module: AuditModule) =>

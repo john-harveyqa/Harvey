@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
@@ -1617,6 +1617,21 @@ const M9_OWNED_BY_OTHER_PROBE = ["M5 — ", M6_TAXONOMY_PREFIX, M7_TAXONOMY_PREF
 const m9CollectorFindings = (findings: Finding[]): Finding[] =>
   findings.filter((f) => !M9_OWNED_BY_OTHER_PROBE.some((prefix) => f.taxonomy.startsWith(prefix)));
 
+// #1682: apps nest (pnpm globs `libs/*` plus `libs/*/*`), and detect-static on an app scans every file
+// beneath it, nested apps' included. Each file belongs to the DEEPEST enumerated app, so an outer app's
+// run drops the rows located under an app of its own; that app's run delivers them once.
+const outsideNestedApps = (ctx: RunContext, findings: Finding[]): Finding[] => {
+  const nested = (ctx.apps ?? [])
+    .map((app) => relative(ctx.targetDir, app.path))
+    .filter((rel) => rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+    .map((rel) => rel.split(sep).join("/"));
+  if (nested.length === 0) return findings;
+  return findings.filter((f) => {
+    const path = f.location.replace(/:\d+(?::\d+)?$/, "");
+    return !nested.some((dir) => path === dir || path.startsWith(`${dir}/`));
+  });
+};
+
 const m9Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M9");
   const command = `pnpm detect-static ${ctx.targetDir}`;
@@ -1629,7 +1644,7 @@ const m9Run = async (ctx: RunContext): Promise<ProbeResult> => {
   if (scanned === 0) {
     return { kind: "not-assessed", reason: `detect-static scanned 0 product source files under ${ctx.targetDir} — nothing to analyze (empty or non-source target) (#350/#1065)`, provenance: "MEASURED", falsifier: command };
   }
-  return { kind: "examined", detail: command, findings: m9CollectorFindings(readCaptured(ctx, outPath)), unitsExamined: scanned, scope: "product source files" };
+  return { kind: "examined", detail: command, findings: outsideNestedApps(ctx, m9CollectorFindings(readCaptured(ctx, outPath))), unitsExamined: scanned, scope: "product source files" };
 };
 // #506: App-Router boundary analysis is per-app — on a monorepo, run detect-static once per app so
 // each app's rendering surface is its own row.

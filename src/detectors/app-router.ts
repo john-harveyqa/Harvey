@@ -4155,26 +4155,33 @@ export function detectAppRouterFindings(
 ): Finding[] {
   let n = 0;
   const nextId: NextId = () => `M9-${String(++n).padStart(2, "0")}`;
-  const inScope = (w: WorkspaceFramework) => (f: SourceInput) => f.path === w.rel || f.path.startsWith(`${w.rel}/`);
+  const contains = (w: WorkspaceFramework, f: SourceInput) => f.path === w.rel || f.path.startsWith(`${w.rel}/`);
 
-  if (isViteTooling(framework)) {
-    const adapter = selectAdapter(framework!);
-    if (adapter) return runBoundaryPass(adapter, files, nextId, orm);
-    return unanalysableFramework(files, nextId, framework!, "(whole target)");
-  }
-
-  const active = nonNextWorkspaces.filter((w) => files.some(inScope(w)));
+  const active = nonNextWorkspaces.filter((w) => files.some((f) => contains(w, f)));
+  // #1682: a file belongs to the DEEPEST workspace containing it. With libs/a (Remix) holding libs/a/b
+  // (RR7), libs/a/b's files went to both adapters and every defect was reported twice.
+  const owner = (f: SourceInput): WorkspaceFramework | undefined =>
+    active.filter((w) => contains(w, f)).sort((a, b) => b.rel.length - a.rel.length)[0];
   // #1577: a workspace whose framework has a shipped adapter (Remix / RR7 / TanStack Start) runs that
   // adapter over ITS files only, as a standalone app of that framework would; only a framework with
   // no adapter (Astro, SvelteKit, Nuxt, Vite SPA) gets the not-assessed note.
   const workspaceNotes = active.flatMap((w) => {
-    const wsFiles = files.filter(inScope(w));
+    const wsFiles = files.filter((f) => owner(f) === w);
     const adapter = selectAdapter(w.framework);
-    return adapter ? runBoundaryPass(adapter, wsFiles, nextId, orm, w.rel) : unanalysableFramework(wsFiles, nextId, w.framework, w.rel);
+    return adapter ? runBoundaryPass(adapter, wsFiles, nextId, w.orm && w.orm !== "unknown" ? w.orm : orm, w.rel) : unanalysableFramework(wsFiles, nextId, w.framework, w.rel);
   });
-  const scoped = active.length ? files.filter((f) => !active.some((w) => inScope(w)(f))) : files;
+  const rootFiles = active.length ? files.filter((f) => owner(f) === undefined) : files;
 
-  return [...workspaceNotes, ...runBoundaryPass(nextAdapter, scoped, nextId, orm)];
+  // #1682: a root that is itself a Vite-tooling app (Remix, RR7, TanStack Start...) used to hand every
+  // file, workspaces' included, to its own adapter and skip workspace discovery. Its workspaces now
+  // run their own adapters above and the root adapter keeps only the files no workspace owns.
+  if (isViteTooling(framework)) {
+    if (active.length > 0 && rootFiles.length === 0) return workspaceNotes;
+    const adapter = selectAdapter(framework!);
+    return [...workspaceNotes, ...(adapter ? runBoundaryPass(adapter, rootFiles, nextId, orm) : unanalysableFramework(rootFiles, nextId, framework!, "(whole target)"))];
+  }
+
+  return [...workspaceNotes, ...runBoundaryPass(nextAdapter, rootFiles, nextId, orm)];
 }
 
 // The non-Next boundary-model adapters (#917/#918). Remix and React Router 7 share one adapter

@@ -106,7 +106,8 @@ try {
   // #597: at a monorepo root the root verdict is `other` (vite.config lives in apps/*), so the
   // whole-target Vite short-circuit above never fires. Resolve a framework per workspace so M9
   // suppresses the SSR family for each Vite app's files rather than false-firing on them.
-  const nonNextWs = isVite ? [] : nonNextWorkspaces(scanDir, sourceScope);
+  // #1682: a Vite-tooling ROOT app (Remix...) has workspaces too; they run their own adapters.
+  const nonNextWs = nonNextWorkspaces(scanDir, sourceScope);
   if (nonNextWs.length) {
     console.log(`non-Next workspaces (M9 App Router checks N/A): ${nonNextWs.map((w) => `${w.rel} (${w.framework})`).join(", ")}`);
   }
