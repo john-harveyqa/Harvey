@@ -158,3 +158,17 @@ export function readRecursiveSafe(dir: string): string[] {
   walk(dir, "");
   return out;
 }
+
+/**
+ * Names in a directory whose entries come and go while it is listed (`/proc`: a process exits between
+ * the listing and the next read), sorted like `readNamesBounded` (#1807). `opendir` resolves an entry
+ * the kernel left untyped with an lstat inside the batch read; that lstat throws ENOENT for a process
+ * that just exited and loses the whole batch of up to 32 live entries with it, so retrying would skip
+ * live names silently. A names-only listing stats nothing. The bound applies after the listing, which
+ * the caller accepts because the kernel bounds the directory.
+ */
+export function readNamesVolatile(dir: string, limit: number, exceeded: () => Error): string[] {
+  const all = readdirSync(dir);
+  if (all.length > limit) throw exceeded();
+  return all.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
+}

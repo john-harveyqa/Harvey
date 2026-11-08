@@ -304,21 +304,34 @@ describe("effectiveness result — every ratchet has a failing direction", () =>
     expect(wrongSide.some((p) => p.startsWith(`${m1.id}:`) && p.includes("speaks for the positives side")), wrongSide.join("\n")).toBe(true);
   });
 
-  it("fails when one finding satisfies two independent classes, and not when each class has its own (criterion 3's masking shape)", () => {
+  // #1781: one test per masking shape. All six shapes in one test ran seven buildEffectivenessResult calls
+  // back to back and blocked the worker 11.3 s on a quiet host (MEASURED 2026-11-08) and 38.6 s under
+  // load 60-82, past the 30 s budget; each now carries one or two builds.
+  describe("criterion 3's masking shape", () => {
     const control = (id: string, evidence: string): Finding => ({
       id, status: "Open", category: "Security", title: `planted ${evidence}`, severity: "High", confidence: "Confirmed", precisionTier: "high",
       taxonomy: `control.1167.${id}`, location: "control/masked.ts:1", evidence: `synthetic — ${evidence}`, impact: "n/a", fix: "n/a", value: 1, ease: 1, safety: 1,
     });
     const entry = (id: string, cls: string, key: string): CorpusEntry => ({ id, kind: "positive", cls, module: "M1", location: "control/masked.ts", match: [key], expectedTier: "high", note: "criterion 3 control" });
+  it("fails when one finding satisfies two independent classes", () => {
     const masked = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-MASK", "control masked")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), entry("CONTROL-1167-CLASS-B", "control class B", "control masked")] });
     expect(masked.ok).toBe(false);
     expect(masked.problems.some((p) => p.startsWith("M1/free/module-tagged-rows-committed-artifact: masking:") && p.includes("CONTROL-1167-CLASS-A") && p.includes("CONTROL-1167-CLASS-B")), masked.problems.join("\n")).toBe(true);
+  });
+
+  it("fails on a location-only row beside a keyed one", () => {
     // A location-only row beside a keyed one is masked too: any finding at the location satisfies it.
     const keyless = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-MASK", "control masked")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), { ...entry("CONTROL-1167-CLASS-B", "control class B", "x"), match: undefined }] });
     expect(keyless.problems.some((p) => p.includes("masking:") && p.includes("CONTROL-1167-CLASS-B")), keyless.problems.join("\n")).toBe(true);
+  });
+
+  it("does not fail when each class has its own finding", () => {
     const distinct = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-MASK-A", "control masked"), control("CONTROL-1167-MASK-B", "control other")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), entry("CONTROL-1167-CLASS-B", "control class B", "control other")] });
     expect(distinct.problems.filter((p) => p.includes("masking")), distinct.problems.join("\n")).toEqual([]);
     expect(scored(distinct, "M1/free/module-tagged-rows-committed-artifact").pairing.masking).toEqual({ state: "checked", positivesExamined: 5 });
+  });
+
+  it("does not fail when one aggregate finding enumerates both instances, each row keying on its own", () => {
     // One aggregate finding that enumerates both instances is not masking while each row keys on its
     // own instance (SUP-UNPINNED-TREE's shape in the real corpus): darkening one instance fails only its row.
     const aggregate = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-AGG", "control masked, control other")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), entry("CONTROL-1167-CLASS-B", "control class B", "control other")] });
@@ -328,6 +341,9 @@ describe("effectiveness result — every ratchet has a failing direction", () =>
     expect(aggRows.find((r) => r.id === "CONTROL-1167-CLASS-A")?.discriminator).toEqual({ finding: "CONTROL-1167-AGG", key: "control masked" });
     expect(aggRows.find((r) => r.id === "CONTROL-1167-CLASS-B")?.discriminator).toEqual({ finding: "CONTROL-1167-AGG", key: "control other" });
     expect(scored(clean, "M1/free/mechanical-corpus-committed-artifact").rows.find((r) => r.id === "P-UNPINNED-LOCK-NATURAL")?.discriminator?.finding).toBe("SUP-UNPINNED-TREE");
+  });
+
+  it("flags a row keyed on text every finding on its file carries", () => {
     // The vacuous-key shape (#1062, the verifier's b17 probe): a row keyed on text every finding on
     // its file carries stays green when its own finding goes dark, so it is flagged — and only it.
     const vacuous = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-ALPHA", "GENERIC control alpha"), control("CONTROL-1167-BETA", "GENERIC control beta")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "GENERIC"), entry("CONTROL-1167-CLASS-B", "control class B", "control beta")] });
@@ -337,8 +353,12 @@ describe("effectiveness result — every ratchet has a failing direction", () =>
     expect(vacuousProblem).not.toContain("CONTROL-1167-CLASS-B key(s)");
     const probe = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-BETA", "GENERIC control beta")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "GENERIC"), entry("CONTROL-1167-CLASS-B", "control class B", "control beta")] });
     expect(scored(probe, "M1/free/module-tagged-rows-committed-artifact").rows.find((r) => r.id === "CONTROL-1167-CLASS-A")?.pass, "the vacuous row survives the loss of its own finding — the shape the check exists to name").toBe(true);
+  });
+
+  it("darkening one instance of an aggregate fails only its own row", () => {
     const darkenedB = buildEffectivenessResult({ bindings, committedFindings: [...committed, control("CONTROL-1167-AGG", "control masked")], now: NOW, corpus: [...CORPUS, entry("CONTROL-1167-CLASS-A", "control class A", "control masked"), entry("CONTROL-1167-CLASS-B", "control class B", "control other")] });
     expect(darkenedB.problems.some((p) => p.includes("dark positive") && p.includes("CONTROL-1167-CLASS-B") && !p.includes("CONTROL-1167-CLASS-A")), darkenedB.problems.join("\n")).toBe(true);
+  });
   });
 
   it("fails on a population of zero rather than reporting a perfect rate", () => {

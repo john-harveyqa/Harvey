@@ -3,7 +3,7 @@
 // the child is wrong; the child's own CPU time advances only when it runs.
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { readNamesBounded } from "./fs-walk.js";
+import { readNamesVolatile } from "./fs-walk.js";
 
 // Linux's own ceiling on pid values (PID_MAX_LIMIT), so the /proc listing is bounded by a real limit.
 const PID_MAX_LIMIT = 4_194_304;
@@ -36,7 +36,7 @@ type MemberCpu = number | { cpuMs: number; ppid: number; reapedMs: number };
 async function processGroupCpuMs(pgid: number): Promise<Map<number, MemberCpu>> {
   const members = new Map<number, MemberCpu>();
   if (process.platform === "linux") {
-    for (const entry of readNamesBounded("/proc", PID_MAX_LIMIT, () => new Error("/proc lists more entries than Linux allows pids"))) {
+    for (const entry of readNamesVolatile("/proc", PID_MAX_LIMIT, () => new Error("/proc lists more entries than Linux allows pids"))) {
       if (!/^\d+$/.test(entry)) continue;
       const stat = await readFile(`/proc/${entry}/stat`, "utf8").catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ESRCH") return null;
