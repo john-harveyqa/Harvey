@@ -612,6 +612,8 @@ describe("route-local authentication is a check that runs and is used (#1701)", 
       "C8 `export { auth } from` a barrel": { "auth/index.ts": NEXT_AUTH, "lib/auth.ts": `export { auth } from "../auth";`, [PAGE]: authPage("../../lib/auth") },
       "C9 React `cache(async () => getServerSession())`": { "lib/session.ts": `import { cache } from "react";\nimport { getServerSession } from "next-auth";\nexport const getCurrentUser = cache(async () => getServerSession());`, [PAGE]: userPage("getCurrentUser", "../../lib/session") },
       "C9 the same through `React.cache`": { "lib/session.ts": `import React from "react";\nimport { getServerSession } from "next-auth";\nexport const getCurrentUser = React.cache(async () => { const s = await getServerSession(); return s?.user; });`, [PAGE]: userPage("getCurrentUser", "../../lib/session") },
+      "H1 `export const auth = nextAuth.auth` off a NextAuth() instance": { "auth.ts": `import NextAuth from "next-auth";\nconst nextAuth = NextAuth({ providers: [] });\nexport const auth = nextAuth.auth;`, [PAGE]: authPage("../../auth") },
+      "H1b `export const { auth } = r`, r a NextAuth() instance": { "auth.ts": `import NextAuth from "next-auth";\nconst r = NextAuth({ providers: [] });\nexport const { auth, handlers } = r;`, [PAGE]: authPage("../../auth") },
       "C10 a bound supabase `getUser`": {
         "lib/supabase/user.ts": `import { createServerClient } from "@supabase/ssr";\nconst supabase = createServerClient("u", "k", { cookies: {} });\nexport const getUser = supabase.auth.getUser.bind(supabase.auth);`,
         [PAGE]: page("const { data: { user } } = await getUser();\n  if (!user) redirect(\"/login\");", `import { getUser } from "../../lib/supabase/user";\n${REDIRECT}`),
@@ -637,12 +639,59 @@ describe("route-local authentication is a check that runs and is used (#1701)", 
     for (const [name, extra] of Object.entries(shapes)) expect.soft(rows(extra), name).toEqual([`${PAGE}:${usersPage.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
   });
 
+  // MR !179 fix round 2 (verifier probes): iron-session and Lucia session reads, inline and in an
+  // app helper, clear; an app object's member, a star re-export and next/cache's unstable_cache are
+  // read like any other binding instead of clearing on the name the route calls.
+  it("clears iron-session and Lucia session reads, inline and in an app helper (H4, H4b, H5, H5b)", () => {
+    const REDIRECT = `import { redirect } from "next/navigation";`;
+    const LUCIA = `import { Lucia } from "lucia";\nexport const lucia = new Lucia({});`;
+    const luciaHelper = (name: string, ret: string) => `import { cache } from "react";\nimport { cookies } from "next/headers";\nimport { lucia } from "./lucia";\nexport const ${name} = cache(async () => {\n  const sessionId = cookies().get(lucia.sessionCookieName)?.value ?? null;\n  if (!sessionId) return null;\n  const result = await lucia.validateSession(sessionId);\n  return ${ret};\n});`;
+    const shapes: Record<string, Record<string, string>> = {
+      "H4 Lucia's validateRequest helper (cache)": { "lib/lucia.ts": LUCIA, "lib/auth.ts": luciaHelper("validateRequest", "result"), [PAGE]: page("const { user } = await validateRequest();\n  if (!user) redirect(\"/login\");", `import { validateRequest } from "../../lib/auth";\n${REDIRECT}`) },
+      "H4 inline lucia.validateSession": { "lib/lucia.ts": LUCIA, [PAGE]: page("const { user } = await lucia.validateSession(cookies().get(\"s\")?.value ?? \"\");\n  if (!user) redirect(\"/login\");", `import { lucia } from "../../lib/lucia";\nimport { cookies } from "next/headers";\n${REDIRECT}`) },
+      "H4b the Lucia helper named getUser": { "lib/lucia.ts": LUCIA, "lib/auth.ts": luciaHelper("getUser", "result.user"), [PAGE]: page("const u = await getUser();\n  if (!u) redirect(\"/login\");", `import { getUser } from "../../lib/auth";\n${REDIRECT}`) },
+      "H5 getIronSession inline": { [PAGE]: page("const session = await getIronSession(cookies(), { password: \"x\", cookieName: \"s\" });\n  if (!session.isLoggedIn) redirect(\"/login\");", `import { getIronSession } from "iron-session";\nimport { cookies } from "next/headers";\n${REDIRECT}`) },
+      "H5b iron-session's documented getSession helper": { "lib/session.ts": `import { getIronSession } from "iron-session";\nimport { cookies } from "next/headers";\nexport async function getSession() { return getIronSession(await cookies(), { password: "x", cookieName: "s" }); }`, [PAGE]: page("const session = await getSession();\n  if (!session.isLoggedIn) redirect(\"/login\");", `import { getSession } from "../../lib/session";\n${REDIRECT}`) },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = analyzeMiddlewareSoleAuthz(files(extra));
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+    }
+  });
+
+  it("reads an app object's member, a star re-export and unstable_cache instead of clearing on the called name (F2, F4, F9)", () => {
+    const usersPage = page("const u = await getUser(params.id);\n  if (!u) redirect(\"/login\");", `import { getUser } from "../../lib/users";\nimport { redirect } from "next/navigation";`).replace("Page()", "Page({ params })");
+    const row = `${PAGE}:${usersPage.split("\n").findIndex((l) => l.includes(READ)) + 1}`;
+    const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ ...extra, [PAGE]: usersPage }));
+    // F2: a repository object's method is not the library's; it is cleared only by name, and disclosed.
+    const f2 = run({ "lib/repo.ts": `export const usersRepo = { getUser: async (id) => ({ id }) };`, "lib/users.ts": `import { usersRepo } from "./repo";\nexport const getUser = usersRepo.getUser;` });
+    expect.soft(f2.census, "F2").toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
+    expect.soft(f2.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence, "F2").toContain(`matched by its name: \`getUser\` in ${PAGE}`);
+    // ...and a member whose own name is no session name clears nothing (F1).
+    expect.soft(soleRows(run({ "lib/db.ts": `export const db = { user: { findUnique: async (x) => x } };`, "lib/users.ts": `import { db } from "./db";\nexport const getUser = db.user.findUnique;` }).findings), "F1").toEqual([row]);
+    // F4: `export * from` reaches the row read's body.
+    expect.soft(soleRows(run({ "lib/repo.ts": `export async function getUser(id) { return { id }; }`, "lib/users.ts": `export * from "./repo";` }).findings), "F4").toEqual([row]);
+    // F9: next/cache's unstable_cache around a row read.
+    expect.soft(soleRows(run({ "lib/users.ts": `import { unstable_cache } from "next/cache";\nexport const getUser = unstable_cache(async (id) => ({ id }), ["user"]);` }).findings), "F9").toEqual([row]);
+    // The same three reads to a session check clear, judged by body.
+    const sessionBody = `import { getServerSession } from "next-auth";\nexport async function getUser() { const s = await getServerSession(); return s?.user; }`;
+    expect.soft(run({ "lib/repo.ts": sessionBody, "lib/users.ts": `export * from "./repo";` }).census, "F4 twin").toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+  });
+
   it("falls back to the session name for a declared binding it cannot read to a body, and says so in the scope disclosure", () => {
     const text = page("const s = await getSession();\n  if (!s) redirect(\"/login\");", `import { getSession } from "../../lib/session";\nimport { redirect } from "next/navigation";`);
     const r = analyzeMiddlewareSoleAuthz(files({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: text }));
     expect(soleRows(r.findings)).toEqual([]);
     expect(r.census).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
-    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain(`1 of them only by a call matched by its name, because this pass did not read the binding it calls to a function body or a library call: \`getSession\` in ${PAGE}`);
+    const scope = r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00");
+    // A name match is not called a confirmed check (fix round 2), and the client is told to check it by hand.
+    expect(scope?.evidence).toContain(`1 was judged, of which 1 was cleared: 1 only because it calls a function with a session-like name and uses its result; this pass did not read that function to a body or a library call, so it did not confirm that the call checks the caller (matched by its name: \`getSession\` in ${PAGE}; confirm by hand that each route named as matched by name re-checks its caller)`);
+    expect(scope?.evidence).not.toContain("this pass confirmed the check runs");
+    expect(scope?.fix).toContain("Confirm by hand that each route named as matched by name re-checks its caller.");
+    const both = analyzeMiddlewareSoleAuthz(files({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: text, "app/admin/guarded/page.tsx": GUARDED_PAGE }));
+    expect(both.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("2 were judged, of which 2 were cleared: 1 because the code the route runs uses the result of a session/auth call");
+    expect(both.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("(this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701); and 1 only because it calls a function with a session-like name");
     // The same binding, its result discarded, is still no check.
     const discarded = page("await getSession();", `import { getSession } from "../../lib/session";`);
     expect(rows({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: discarded })).toEqual([`${PAGE}:${discarded.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);

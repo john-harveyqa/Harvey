@@ -127,11 +127,11 @@ const GATE_LIBRARIES = new Set(["next/server", "next-auth/jwt", "jose", "jsonweb
 // never by its name (a data-access `getUser(id)` is not a session read); a library export reached
 // through a binding that is not a plain function is judged by the library's name; a binding this
 // pass does not read is judged by the name the route calls, and disclosed as matched by name.
-const SESSION_READ = /^(?:getServerSession|getSession|getUser|getClaims|getCurrentUser|getAuthUser|getAuthenticatedUser|auth|currentUser|getAuth|withAuth|checkAuth|verifySession|verifyToken|verifyJwt|verif\w*Signature)$/;
+const SESSION_READ = /^(?:getServerSession|getIronSession|validateSession|getSession|getUser|getClaims|getCurrentUser|getAuthUser|getAuthenticatedUser|auth|currentUser|getAuth|withAuth|checkAuth|verifySession|verifyToken|verifyJwt|verif\w*Signature)$/;
 const SESSION_ASSERT = /^(?:requireAuth|requireUser|requireSession|requireAdmin|assertAuth\w*|assertPermission|jwtVerify|constructEvent)$/;
 // The same names, as text in a helper's body (helpers keep the #1439 presence-plus-deny test).
 const HELPER_AUTH =
-  /\bauth\s*\.\s*(?:uid|getUser|getSession|getClaims)\b|\bgetServerSession\b|\bgetSession\b|\bgetUser\b|\bgetClaims\b|\bgetCurrentUser\b|\bgetAuthUser\b|\bgetAuthenticatedUser\b|\bauth\s*\(\s*\)|\brequireAuth\b|\brequireUser\b|\brequireSession\b|\brequireAdmin\b|\bwithAuth\b|\bassertAuth\w*|\bassertPermission\b|\bcheckAuth\b|\bverifySession\b|\bverifyToken\b|\bverifyJwt\b|\bjwt\s*\.\s*verify\b|\bjwtVerify\b|\bcurrentUser\s*\(|\bgetAuth\s*\(|\bconstructEvent\b|\bverif\w*Signature\b/;
+  /\bauth\s*\.\s*(?:uid|getUser|getSession|getClaims)\b|\bgetServerSession\b|\bgetIronSession\b|\bvalidateSession\b|\bgetSession\b|\bgetUser\b|\bgetClaims\b|\bgetCurrentUser\b|\bgetAuthUser\b|\bgetAuthenticatedUser\b|\bauth\s*\(\s*\)|\brequireAuth\b|\brequireUser\b|\brequireSession\b|\brequireAdmin\b|\bwithAuth\b|\bassertAuth\w*|\bassertPermission\b|\bcheckAuth\b|\bverifySession\b|\bverifyToken\b|\bverifyJwt\b|\bjwt\s*\.\s*verify\b|\bjwtVerify\b|\bcurrentUser\s*\(|\bgetAuth\s*\(|\bconstructEvent\b|\bverif\w*Signature\b/;
 
 type MiddlewareCoverage = "covered" | "excluded" | "unresolved";
 interface Matcher {
@@ -1758,7 +1758,9 @@ function isExportedInitializer(call: ts.CallExpression): boolean {
 // (`supabase.auth.getUser.bind(supabase.auth)`), an alias of a package import, and a re-export of
 // either (`export { auth } from`, `const auth = cache(uncachedAuth); export { auth }`). Anything else
 // (a factory's return value, `export *`, a class, a chain past BINDING_HOPS) is UNREAD.
-type Binding = { kind: "body"; path: string; node: ts.Node } | { kind: "library"; name: string } | { kind: "unread" };
+// An unread binding keeps the innermost name it was read to (`usersRepo.getUser` -> `getUser`), which
+// the name fallback judges instead of the name the route calls.
+type Binding = { kind: "body"; path: string; node: ts.Node } | { kind: "library"; name: string } | { kind: "unread"; name?: string };
 const UNREAD: Binding = { kind: "unread" };
 const BINDING_HOPS = 6;
 
@@ -1788,6 +1790,33 @@ function isReactCache(sf: ts.SourceFile, callee: ts.Expression): boolean {
   if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "cache" || !ts.isIdentifier(callee.expression)) return false;
   const from = packageImport(sf, callee.expression.text);
   return from?.module === "react" && (from.name === "default" || from.name === "*");
+}
+
+// next/cache's `unstable_cache(fn, keys?, options?)`.
+function isNextUnstableCache(sf: ts.SourceFile, callee: ts.Expression): boolean {
+  if (!ts.isIdentifier(callee)) return false;
+  const from = packageImport(sf, callee.text);
+  return from?.module === "next/cache" && from.name === "unstable_cache";
+}
+
+// `NextAuth(...)` imported from next-auth, or a module-level const bound to one (`const r = NextAuth(...)`).
+function isNextAuthValue(sf: ts.SourceFile, expr: ts.Expression): boolean {
+  const e = unwrapValue(expr);
+  if (ts.isCallExpression(e) && ts.isIdentifier(e.expression)) return /^next-auth(?:\/|$)/.test(packageImport(sf, e.expression.text)?.module ?? "");
+  if (!ts.isIdentifier(e)) return false;
+  const decl = topLevelDeclarations(sf).get(e.text);
+  return decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer !== undefined && !ts.isIdentifier(unwrapValue(decl.initializer)) && isNextAuthValue(sf, decl.initializer);
+}
+
+function memberIsLibrary(sf: ts.SourceFile, member: ts.PropertyAccessExpression): boolean {
+  let e: ts.Expression = member;
+  while (ts.isPropertyAccessExpression(e)) {
+    if (e.name.text === "auth") return true;
+    e = unwrapValue(e.expression);
+  }
+  if (!ts.isIdentifier(e)) return false;
+  const from = packageImport(sf, e.text);
+  return (from !== undefined && !from.module.startsWith(".")) || isNextAuthValue(sf, e);
 }
 
 class BindingReader {
@@ -1820,9 +1849,7 @@ class BindingReader {
         for (const el of d.name.elements) {
           if (el.dotDotDotToken || !ts.isIdentifier(el.name) || el.name.text !== name) continue;
           const prop = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : name;
-          const init = d.initializer && unwrapValue(d.initializer);
-          const nextAuth = init && ts.isCallExpression(init) && ts.isIdentifier(init.expression) && /^next-auth(?:\/|$)/.test(packageImport(sf, init.expression.text)?.module ?? "");
-          return nextAuth ? { kind: "library", name: prop } : UNREAD;
+          return d.initializer && isNextAuthValue(sf, d.initializer) ? { kind: "library", name: prop } : UNREAD;
         }
       }
     }
@@ -1849,7 +1876,17 @@ class BindingReader {
       if (target) return this.exportIn(target, local, hops - 1);
       return s.moduleSpecifier.text.startsWith(".") ? UNREAD : { kind: "library", name: local };
     }
-    return exported === "default" ? UNREAD : this.bindingIn(path, exported, hops - 1);
+    if (exported === "default") return UNREAD;
+    // `export * from "./repo"`: the first star target that holds the name (a declaration wins over a star).
+    if (!topLevelDeclarations(sf).has(exported)) {
+      for (const s of sf.statements) {
+        if (!ts.isExportDeclaration(s) || s.isTypeOnly || s.exportClause || !s.moduleSpecifier || !ts.isStringLiteral(s.moduleSpecifier)) continue;
+        const target = resolveImport(path, s.moduleSpecifier.text, this.sourcePaths, this.aliases);
+        const hit = target ? this.exportIn(target, exported, hops - 1) : UNREAD;
+        if (hit.kind !== "unread" || hit.name !== undefined) return hit;
+      }
+    }
+    return this.bindingIn(path, exported, hops - 1);
   }
 
   private valueIn(path: string, sf: ts.SourceFile, expr: ts.Expression, hops: number): Binding {
@@ -1857,12 +1894,14 @@ class BindingReader {
     const e = unwrapValue(expr);
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { kind: "body", path, node: e };
     if (ts.isIdentifier(e)) return this.bindingIn(path, e.text, hops);
-    // A method of a runtime object, as an inline `supabase.auth.getUser()` is read.
-    if (ts.isPropertyAccessExpression(e)) return { kind: "library", name: e.name.text };
+    // A member is the library's when its chain passes through `.auth` (`supabase.auth.getUser`,
+    // `nextAuth.auth`), or starts at a package import or a next-auth instance. Any other member
+    // (`usersRepo.getUser`) is an app object's, unread, and keeps its own name for the fallback.
+    if (ts.isPropertyAccessExpression(e)) return memberIsLibrary(sf, e) ? { kind: "library", name: e.name.text } : { kind: "unread", name: e.name.text };
     if (!ts.isCallExpression(e)) return UNREAD;
     if (ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "bind") return this.valueIn(path, sf, e.expression.expression, hops - 1);
-    const [only] = e.arguments;
-    if (e.arguments.length === 1 && only && isReactCache(sf, e.expression)) return this.valueIn(path, sf, only, hops - 1);
+    const [first] = e.arguments;
+    if (first && ((e.arguments.length === 1 && isReactCache(sf, e.expression)) || isNextUnstableCache(sf, e.expression))) return this.valueIn(path, sf, first, hops - 1);
     return UNREAD;
   }
 }
@@ -1891,6 +1930,7 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, declaredInTree: (name: s
         name = undefined;
         if (helperGates(binding, n)) hit = true;
       } else if (binding?.kind === "library") name = binding.name;
+      if (binding?.kind === "unread" && binding.name !== undefined) name = binding.name;
       const session = name !== undefined && ((SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) || SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt"));
       if (session && binding?.kind === "unread") byName ??= name;
       else if (session) hit = true;
@@ -2153,12 +2193,16 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
   const g = census.gatingMiddlewares;
   const notJudged = census.routes - census.covered;
   const otherData = census.routes - census.privilegedRoutes;
-  // Every route cleared on a name alone is named: the client sees which checks were not read.
-  const byName = matchedByName.length
-    ? `; ${matchedByName.length} of them only by a call matched by its name, because this pass did not read the binding it calls to a function body or a library call: ${matchedByName.join(", ")}`
-    : "";
+  // Every route cleared on a name alone is named, and is not said to have a confirmed check: the
+  // pass read only the name of what it calls (MR !179 fix round 2). The hand-check instruction is in
+  // the evidence too, because the rendered report shows a coverage row's evidence, not its fix.
+  const k = matchedByName.length;
+  const read = census.selfAuthenticated - k;
+  const because =
+    "because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input, itself or in a helper that can deny or whose result it uses (this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701)";
+  const byName = `${k} only because ${plural(k, "it calls a function", "they call functions")} with a session-like name and ${plural(k, "uses its result", "use the result")}; this pass did not read ${plural(k, "that function", "those functions")} to a body or a library call, so it did not confirm that the call checks the caller (matched by its name: ${matchedByName.join(", ")}; confirm by hand that each route named as matched by name re-checks its caller)`;
   const cleared = census.selfAuthenticated
-    ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input, itself or in a helper that can deny or whose result it uses (this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701)${byName}`
+    ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared${k ? `: ${read ? `${read} ${because}; and ` : ""}${byName}` : ` ${because}`}`
     : "";
   return [
     {
@@ -2177,7 +2221,7 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
         `the other ${otherData} were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (Kysely, TypeORM, Sequelize, Knex, Mongoose, mysql2 and others), a client this pass does not resolve within one import, or a call through a namespace import or more than one module is outside this pass (GitLab #1658).`,
       impact:
         "A route outside that scope may rely on the middleware alone and would not be reported. Zero AUTH-mw-sole-authz findings is a statement about the privileged reads this pass recognizes, not about every route behind the middleware.",
-      fix: "For routes that read data another way, confirm by hand that each re-checks the caller server-side (in the route or in the data-access function it calls) rather than relying on the middleware alone.",
+      fix: `For routes that read data another way, confirm by hand that each re-checks the caller server-side (in the route or in the data-access function it calls) rather than relying on the middleware alone.${k ? " Confirm by hand that each route named as matched by name re-checks its caller." : ""}`,
       value: 1,
       ease: 4,
       safety: 5,
