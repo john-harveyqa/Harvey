@@ -304,7 +304,7 @@ export interface RealtimeMessagesInfo {
 // policies to deny anyone, so whether private-channel authorization is void depends on the
 // table grants, which the check reads (MEASURED on a stock stack: anon and authenticated hold
 // SELECT/INSERT). Whether tenant data travels over private channels is application context
-// this check cannot see, so the finding stays "review".
+// this check does not read, so the finding stays "review".
 export function checkRealtimeAuthorization(realtime: RealtimeMessagesInfo): Finding[] {
   if (!realtime.exists || realtime.rlsEnabled) return [];
   const open = (realtime.grants ?? []).filter((g) => g.select || g.insert);

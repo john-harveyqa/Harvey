@@ -299,7 +299,7 @@ describe("psqlPreflightWarning", () => {
     expect(psqlPreflightWarning(undefined, () => false)).toBeDefined();
   });
 
-  // The default probe checks executability on real files: a psql that exists but cannot be run is
+  // The default probe checks executability on real files: a psql that exists but is not runnable is
   // the same operator-machine failure as a missing one, and a directory named psql is not a binary.
   it("treats a non-executable file and a directory named psql as absent, and an executable file as present", () => {
     const dir = mkdtempSync(join(tmpdir(), "psql-preflight-"));

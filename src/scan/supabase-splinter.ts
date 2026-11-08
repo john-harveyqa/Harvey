@@ -32,7 +32,8 @@
 // toolchain (src/scan/semgrep.ts, src/scan/secrets.ts, src/scan/mechanical.ts).
 
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants } from "node:fs";
+import { statSafe } from "../fs-walk.js";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -134,7 +135,7 @@ export function parseSplinterOutput(raw: string): AdvisorsResponse {
 // classification.
 function isExecutableFile(path: string): boolean {
   try {
-    if (!statSync(path).isFile()) return false;
+    if (!statSafe(path)?.isFile()) return false;
     accessSync(path, constants.X_OK);
     return true;
   } catch {
