@@ -45,8 +45,10 @@ import {
   gitleaksUnavailableFinding,
   isDocExamplePath,
   isGitRepoRoot,
+  NON_SHIPPING_CREDENTIAL_TAXONOMY,
   parseGitleaksFindings,
   parseTruffleHogFindings,
+  placeholderMarker,
   resolveBundleScan,
   scanSecrets,
   secretScanScopeFinding,
@@ -521,6 +523,90 @@ describe("doc/example-context credential reclassification (#934)", () => {
     const f = parseTruffleHogFindings(results, "source")[0];
     expect(f?.severity).toBe("Critical");
     expect(f?.taxonomy).toBe("Committed credential");
+  });
+});
+
+// GitLab #1715: Langfuse @ 0ca8994 had 18 Critical secret rows, every one in a test file, a patch, or
+// a compose default marked `# CHANGEME`. Each twin below differs by the one fact the rule keys on.
+describe("test, dev-tooling and marked-placeholder credential reclassification (#1715)", () => {
+  const db = "postgresql://postgres:postgres@localhost:5432/postgres";
+
+  it("reports a high-precision hit in non-shipping code at Low, with the new taxonomy and the reason", () => {
+    for (const [rule, file] of [
+      ["harvey-db-uri-credentials", "packages/shared/src/server/postgresApplicationName.test.ts"],
+      ["harvey-http-authorization-bearer", "web/src/__tests__/server/scores-api-v1.servertest.ts"],
+      ["harvey-uri-credentials", "ai-gateway/src/resolution/tests.rs"],
+    ] as const) {
+      const f = parseGitleaksFindings([{ RuleID: rule, File: file, StartLine: 3, Match: db }], "source")[0];
+      expect(f?.severity, file).toBe("Low");
+      expect(f?.taxonomy, file).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
+      expect(f?.evidence, file).toContain(`Reclassified from Critical (GitLab #1715): ${file} is test, fixture, seed or dev-tooling code`);
+      expect(f?.precisionTier, file).toBe("high");
+    }
+  });
+
+  it("keeps a committed private key Critical there (GitLab #1300), with the path context stated", () => {
+    const file = "scripts/docker/nodejs-rpm/0004-tls-CVE-2026-106069-reject-non-canonical-ip.patch";
+    const f = parseGitleaksFindings([{ RuleID: "private-key", File: file, StartLine: 162, Match: "-----BEGIN EC PRIVATE KEY-----" }], "source")[0];
+    expect(f?.severity).toBe("Critical");
+    expect(f?.taxonomy).toBe("Committed credential");
+    expect(f?.evidence).toContain(`${file} is test, fixture or dev-tooling code, but a committed private key keeps its severity`);
+  });
+
+  it("downgrades a review-tier hit there too, saying it was High", () => {
+    const f = parseGitleaksFindings([{ RuleID: "generic-api-key", File: "web/src/__tests__/server/llm-api-key.servertest.ts", StartLine: 9, Match: "apiKey=abc" }], "source")[0];
+    expect(f?.severity).toBe("Low");
+    expect(f?.precisionTier).toBe("review");
+    expect(f?.evidence).toContain("Reclassified from High (GitLab #1715)");
+  });
+
+  it("keeps the same hit Critical in shipping source, in a built bundle, and when only a parent of the scan root looks non-shipping", () => {
+    expect(parseGitleaksFindings([{ RuleID: "harvey-db-uri-credentials", File: "packages/shared/src/server/db.ts", StartLine: 3, Match: db }], "source")[0]?.severity).toBe("Critical");
+    expect(parseGitleaksFindings([{ RuleID: "harvey-db-uri-credentials", File: "tests/chunk.js", StartLine: 3, Match: db }], "bundle")[0]?.severity).toBe("Critical");
+    const root = "/work/tests/app";
+    expect(parseGitleaksFindings([{ RuleID: "harvey-db-uri-credentials", File: `${root}/src/db.ts`, StartLine: 3, Match: db }], "source", root)[0]?.severity).toBe("Critical");
+    expect(parseGitleaksFindings([{ RuleID: "harvey-db-uri-credentials", File: `${root}/tests/db.ts`, StartLine: 3, Match: db }], "source", root)[0]?.severity).toBe("Low");
+  });
+
+  it("reads the matched line and reclassifies a value its own line marks CHANGEME; the unmarked twin stays Critical", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-placeholder-"));
+    try {
+      const compose = join(dir, "docker-compose.yml");
+      writeFileSync(compose, [
+        "services:",
+        `  DATABASE_URL: \${DATABASE_URL:-${db}} # CHANGEME`,
+        `  REPLICA_URL: \${REPLICA_URL:-${db}}`,
+        `  OTHER_URL: ${db.replace("localhost", "db.example.com")}`,
+      ].join("\n"));
+      const results: GitleaksResult[] = [2, 3, 4].map((line) => ({ RuleID: "harvey-db-uri-credentials", File: compose, StartLine: line, Match: db }));
+      const [marked, unmarked, exampleHost] = parseGitleaksFindings(results, "source", dir);
+      expect(marked?.severity).toBe("Low");
+      expect(marked?.taxonomy).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
+      expect(marked?.evidence).toContain('marks the value as a placeholder to replace ("CHANGEME")');
+      expect(unmarked?.severity).toBe("Critical");
+      expect(exampleHost?.severity).toBe("Critical");
+      // A history finding's line belongs to another revision and is never read from the working tree.
+      expect(parseGitleaksFindings([{ ...results[0]!, Commit: "abc123def4567890" }], "source", dir)[0]?.severity).toBe("Critical");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recognises the placeholder markers, and an example host is not one", () => {
+    expect(placeholderMarker("PASSWORD=hunter2 # changeme")).toBe("changeme");
+    expect(placeholderMarker("KEY: replace-me")).toBe("replace-me");
+    expect(placeholderMarker("TOKEN=abc // example value")).toBe("example");
+    expect(placeholderMarker("SECRET=abc # placeholder")).toBe("placeholder");
+    expect(placeholderMarker("URL=postgres://u:p@db.example.com/x")).toBeUndefined();
+    expect(placeholderMarker("PASSWORD=changemenow")).toBeUndefined();
+  });
+
+  it("keeps a TruffleHog live-verified secret in a test file Critical, and says why", () => {
+    const f = parseTruffleHogFindings([{ DetectorName: "Postgres", Verified: true, SourceMetadata: { Data: { Filesystem: { file: "web/src/__tests__/db.servertest.ts", line: 4 } } } }], "source")[0];
+    expect(f?.severity).toBe("Critical");
+    expect(f?.evidence).toContain("stays Critical because the credential was verified live");
+    const shipping = parseTruffleHogFindings([{ DetectorName: "Postgres", Verified: true, SourceMetadata: { Data: { Filesystem: { file: "web/src/db.ts", line: 4 } } } }], "source")[0];
+    expect(shipping?.evidence).not.toContain("verified live.");
   });
 });
 

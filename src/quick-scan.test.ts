@@ -3,7 +3,7 @@ import type { Finding, PrecisionTier, Severity } from "./findings.js";
 import { MODULES } from "./audit-coverage.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
-import { DOC_CONTEXT_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
+import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
 import {
   buildQuickScanReport,
   computeGrade,
@@ -319,6 +319,26 @@ describe("doc/example placeholder credentials do not tank the grade (#934)", () 
   it("never picks a doc-context cred as the teaser over a graded finding", () => {
     const report = buildQuickScanReport([docContextCred("AAA-doc"), finding("zzz-real", "Low", "high")]);
     expect(report.sample?.id).toBe("zzz-real");
+  });
+});
+
+// GitLab #1715 — the Langfuse shape: test-file and CHANGEME-marked credentials, reclassified by
+// src/scan/secrets.ts, are reported in full and never graded, like #934's doc-context class.
+describe("test, dev-tooling and marked-placeholder credentials do not grade (#1715)", () => {
+  const toolingCred = (id: string): Finding =>
+    finding(id, "Low", "high", { taxonomy: NON_SHIPPING_CREDENTIAL_TAXONOMY, location: `web/src/__tests__/server/${id}.servertest.ts:12` });
+
+  it("reports them in the informational section and keeps them out of the count and grade", () => {
+    const report = buildQuickScanReport(Array.from({ length: 15 }, (_, i) => toolingCred(`GL-${i + 1}`)));
+    expect(report.total).toBe(0);
+    expect(report.grade).toBe("A");
+    expect(report.informational).toHaveLength(15);
+  });
+
+  it("a real committed credential beside them still grades F", () => {
+    const report = buildQuickScanReport([finding("real-key", "Critical", "high", { taxonomy: "Committed credential" }), toolingCred("GL-1")]);
+    expect(report.grade).toBe("F");
+    expect(report.sample?.id).toBe("real-key");
   });
 });
 

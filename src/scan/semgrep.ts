@@ -29,6 +29,7 @@ import type { AbsorbedResult, Finding, ProbeIntake, Severity } from "../findings
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
+import { isNonShippingPath } from "./shipping-path.js";
 import {
   assertSemgrepFamilyPlan,
   assertSemgrepFamilyVerification,
@@ -579,6 +580,20 @@ export const POSTMESSAGE_WILDCARD_TAXONOMY = "postMessage to any origin — a le
 // infrastructure not-assessed disclosure: Harvey DID assess these files and found things.
 export const CI_PIPELINE_CATEGORY = "CI/CD pipeline hygiene";
 const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\//;
+// GitLab #1715: a path-traversal sink in test, seed or dev-tooling code reads a path its operator
+// chose, not one a request supplies. On Langfuse @ 0ca8994 all 13 High harvey-lib-path-traversal rows
+// were in web/scripts, .agents/skills, .design-sync, the seeder and the ClickHouse scripts (MEASURED
+// 2026-11-03), none request-reachable. Such a row is kept, at Low and review tier, with this reason.
+// A non-shipping file that starts its own server still takes requests (GitLab #1300's .claude/.codex
+// HTTP file-server controls: folder names confer no trust), so it keeps the rule's severity, as does
+// a file this pass could not read.
+const PATH_TRAVERSAL_RULES = ["harvey-path-traversal", "harvey-lib-path-traversal"];
+const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
+const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
+  " Reported at Low (GitLab #1715): this file is test, seed or dev-tooling code that does not ship in the " +
+  "deployed application and starts no server, so the path reaches the sink from whoever runs the tool, not from a request. " +
+  "If this code is imported by a shipping module or exposed by a route, treat it at the rule's own severity.";
+
 const CI_PIPELINE_IMPACT_SUFFIX =
   " Reported in full as CI/CD pipeline hygiene, outside the app-hygiene grade: exploitability " +
   "depends on repository and workflow-trigger settings this scan cannot see.";
@@ -706,6 +721,19 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
   // #1295: #984's unbuilt half — a free-count tier that rests entirely on trusting a platform-set
   // header lands at review tier instead, with the routing reason stated on the finding.
   const headerRouted = platformHeaderTrusted(results);
+  const serves = new Map<string, boolean>();
+  const startsAServer = (path: string): boolean => {
+    if (!serves.has(path)) {
+      let text: string | undefined;
+      try {
+        text = readFileSync(path, "utf8");
+      } catch {
+        text = undefined;
+      }
+      serves.set(path, text === undefined || STARTS_A_SERVER.test(text));
+    }
+    return serves.get(path)!;
+  };
   return results.map((r, i) => {
     const meta = r.extra?.metadata;
     const severity = (meta?.harveySeverity as Severity | undefined) ?? severityFromSemgrep(r.extra?.severity);
@@ -716,22 +744,23 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
     // #996: a workflow-file finding is a fact about the CI pipeline, not the app — its own
     // fully-reported non-grading category, with the routing reason stated on the finding.
     const ciWorkflow = CI_WORKFLOW_PATH.test(r.path);
+    const devTooling = PATH_TRAVERSAL_RULES.some((id) => ruleIdMatches(r.check_id, id)) && isNonShippingPath(relativizeScanScope(r.path)) && !startsAServer(r.path);
     const base = r.extra?.message ?? "See the rule's message for the specific risk.";
-    const impact = trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base;
+    const impact = (trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base) + (devTooling ? NON_SHIPPING_PATH_TRAVERSAL_SUFFIX : "");
     const references = strList(meta?.references);
     const folded = notes.get(r);
     const absorbedHere = absorbed.get(r);
     const finding = mechanicalFinding({
       id: `SEM-${i + 1}`,
       title: `${r.check_id}: ${message}`,
-      severity,
+      severity: devTooling ? "Low" : severity,
       category: ciWorkflow ? CI_PIPELINE_CATEGORY : "Next.js/web footgun",
       taxonomy: meta?.harveyTaxonomy ?? r.check_id,
       location: `${r.path}${r.start?.line ? `:${r.start.line}` : ""}`,
       evidence: folded ? [(r.extra?.message ?? "").trimEnd(), ...folded].join(" ") : r.extra?.message ?? `Semgrep rule ${r.check_id} matched.`,
       impact: ciWorkflow ? impact + CI_PIPELINE_IMPACT_SUFFIX : impact,
       fix: composeFix(references, meta?.source),
-      precisionTier: high ? "high" : "review",
+      precisionTier: high && !devTooling ? "high" : "review",
       // #455 — populate only from the rule's own declared metadata, never invented here.
       cwe: strList(meta?.cwe),
       owasp: strList(meta?.owasp),

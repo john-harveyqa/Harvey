@@ -25,6 +25,7 @@ import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
 import { TENANT_SCOPE_COLUMN } from "./scope-vocabulary.js";
+import { NON_SHIPPING_FILE, NON_SHIPPING_PATH } from "./shipping-path.js";
 
 // Shared with the Drizzle idiom of this same cross-tenant BOLA class (#901,
 // src/scan/drizzle-tenant-scope.ts): the source-extension gate, the tenant/owner column vocabulary,
@@ -267,21 +268,11 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
   return findings;
 }
 
-// #896 — non-shipping code, which this detector must not report on. MEASURED 2026-07-23 over three
-// MIT tenant-scoping libraries (s1owjke/prisma-rls, zenstackhq/zenstack, Errorname/prisma-multi-
-// tenant): 1031 findings, EVERY ONE of them in a test, example, playground or doc path, and zero in
-// any library's shipping source. An ORM test suite is wall-to-wall `prisma.post.update({ where: {
-// id } })` by construction — that is the fixture setting up the case, not an authorization gap, and
-// briefs/fp-rules.txt already rules test/fixture/seed/dev-script code out of scope.
-//
-// Broader than the shared NON_PRODUCT (detectors/load-sources.ts), which keys off the `.test.`/
-// `.spec.` suffix and `__tests__/` and would still have passed 1031 → ~20 of these through:
-// zenstack's `tests/**/typecheck.ts` and `.test-d.ts`, prisma-multi-tenant's `docs/examples/**` and
-// `tests/playground/**`. Kept local to this detector rather than widening NON_PRODUCT, because that
-// constant also feeds M6/M7/M9, whose external-corpus baselines are measured against its current
-// meaning — widening it there is a re-measurement, not a precision fix.
-export const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
-export const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
+// #896 — non-shipping code, which this detector must not report on (an ORM test suite is wall-to-
+// wall `prisma.post.update({ where: { id } })` by construction). The classifier moved, widened, to
+// ./shipping-path.ts (GitLab #1715) so the secret producers and Semgrep rules share it; re-exported
+// here for this module's existing importers.
+export { NON_SHIPPING_FILE, NON_SHIPPING_PATH };
 
 // #911: an APPLICATION built on a tenant-scoping wrapper library still draws findings from this
 // detector, because the wrapper injects the tenant predicate at runtime — a `db.post.findUnique({
