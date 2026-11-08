@@ -348,6 +348,51 @@ describe("checkRealtimeAuthorization", () => {
     const findings = checkRealtimeAuthorization({ exists: true, rlsEnabled: false });
     expect(findings).toHaveLength(1);
     expect(findings[0]?.taxonomy).toBe("Realtime channel lacks authorization");
+    // GitLab #1609: whether tenant data travels over private channels is not established by the
+    // catalog, so the finding is review-tier Info (operator question open on #1609); the
+    // P-REALTIME-NO-AUTHZ corpus row expects the same.
+    expect(findings[0]).toMatchObject({ severity: "Info", precisionTier: "review" });
+  });
+
+  // GitLab #1609: MEASURED on a stock calibration stack, realtime.messages with RLS off has no
+  // policies and anon + authenticated hold SELECT/INSERT, so private-channel authorization is void.
+  it("states the measured grants and that private-channel authorization is void when the client roles hold them", () => {
+    const [finding] = checkRealtimeAuthorization({
+      exists: true,
+      rlsEnabled: false,
+      grants: [{ role: "anon", select: true, insert: true }, { role: "authenticated", select: true, insert: false }],
+    });
+    expect(finding?.severity).toBe("Info");
+    expect(finding?.evidence).toContain("anon holds SELECT/INSERT; authenticated holds SELECT");
+    expect(finding?.impact).toContain("Private-channel authorization is void");
+    expect(finding?.impact).toContain("any anon-key holder can join any private topic");
+    expect(finding?.impact).toContain("not established by this check");
+  });
+
+  it("says any signed-in user, not any anon-key holder, when only authenticated holds the grants", () => {
+    const [finding] = checkRealtimeAuthorization({
+      exists: true,
+      rlsEnabled: false,
+      grants: [{ role: "anon", select: false, insert: false }, { role: "authenticated", select: true, insert: true }],
+    });
+    expect(finding?.impact).toContain("any signed-in user can join any private topic");
+    expect(finding?.impact).not.toContain("anon-key holder");
+  });
+
+  it("says so when neither client role holds a grant, and does not claim the authorization is void", () => {
+    const [finding] = checkRealtimeAuthorization({
+      exists: true,
+      rlsEnabled: false,
+      grants: [{ role: "anon", select: false, insert: false }, { role: "authenticated", select: false, insert: false }],
+    });
+    expect(finding?.evidence).toContain("neither anon nor authenticated holds SELECT or INSERT");
+    expect(finding?.impact).not.toContain("authorization is void");
+  });
+
+  it("says the grants were not read when the caller supplied none", () => {
+    const [finding] = checkRealtimeAuthorization({ exists: true, rlsEnabled: false });
+    expect(finding?.evidence).toContain("were not read");
+    expect(finding?.impact).not.toContain("authorization is void");
   });
 
   // ATC-prod live state (2026-07-10): realtime.messages rls_enabled=true — the negative case.

@@ -95,6 +95,7 @@ import {
   type EdgeFunctionSource,
   type ExtensionInfo,
   type GotrueInfo,
+  type RealtimeGrant,
   type RealtimeMessagesInfo,
   type StorageBucket,
   type TableInfo,
@@ -111,6 +112,18 @@ const EXTENSIONS_SQL = `select extname as name, extnamespace::regnamespace::text
 const BUCKETS_SQL = `select id, name, public from storage.buckets;`;
 const BUCKET_POLICY_COUNTS_SQL = `select (regexp_match(qual, 'bucket_id = ''([^'']+)'''))[1] as bucket_id, count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects' group by 1;`;
 const REALTIME_MESSAGES_SQL = `select rowsecurity as "rlsEnabled" from pg_tables where schemaname = 'realtime' and tablename = 'messages';`;
+const REALTIME_GRANTS_SQL = `select r.rolname as role, has_table_privilege(r.oid, 'realtime.messages', 'SELECT') as "select", has_table_privilege(r.oid, 'realtime.messages', 'INSERT') as "insert" from pg_roles r where r.rolname in ('anon', 'authenticated') and to_regclass('realtime.messages') is not null;`;
+// A response that is not a list of grant rows (malformed or foreign) is "not read" (undefined), never an
+// empty list: an empty list would state a measured absence of grants that nothing measured.
+function toRealtimeGrants(rows: unknown): RealtimeGrant[] | undefined {
+  if (!Array.isArray(rows)) return undefined;
+  const grants: RealtimeGrant[] = [];
+  for (const row of rows as { role?: unknown; select?: unknown; insert?: unknown }[]) {
+    if (typeof row?.role !== "string" || typeof row.select !== "boolean" || typeof row.insert !== "boolean") return undefined;
+    grants.push({ role: row.role, select: row.select, insert: row.insert });
+  }
+  return grants;
+}
 const REALTIME_PUBLICATION_SQL = `select pt.schemaname as schema, pt.tablename as name, c.relrowsecurity as "rlsEnabled" from pg_publication_tables pt join pg_namespace n on n.nspname = pt.schemaname join pg_class c on c.relname = pt.tablename and c.relnamespace = n.oid where pt.pubname = 'supabase_realtime';`;
 const DEFAULT_ACL_SQL = `select coalesce(n.nspname, '(global)') as schema, r.rolname as role, pg_get_userbyid(d.defaclrole) as owner, case d.defaclobjtype when 'r' then 'table' when 'f' then 'function' when 'S' then 'sequence' else d.defaclobjtype::text end as "objectType", array_agg(distinct a.privilege_type order by a.privilege_type) as privileges from pg_default_acl d left join pg_namespace n on n.oid = d.defaclnamespace cross join lateral aclexplode(d.defaclacl) a join pg_roles r on (a.grantee = 0 or pg_has_role(r.oid, a.grantee, 'USAGE')) where r.rolname in ('anon', 'authenticated') group by 1, 2, 3, 4;`;
 const COLUMN_GRANTS_SQL = `select distinct n.nspname as schema, c.relname as "tableName", a.attname as "columnName", r.rolname as role, x.privilege_type as "privilegeType" from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace cross join lateral aclexplode(a.attacl) x join pg_roles r on (x.grantee = 0 or pg_has_role(r.oid, x.grantee, 'USAGE')) where a.attacl is not null and not a.attisdropped and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' and r.rolname in ('anon', 'authenticated');`;
@@ -356,7 +369,8 @@ async function scanHosted(ref: string, token: string, fetchImpl: typeof fetch, m
   findings.push(...checkPublicBucketsWithNoPolicies(buckets, bucketPolicyCounts(policyRows)));
 
   const realtime = await managementApiQuery<{ rlsEnabled: boolean }[]>(ref, REALTIME_MESSAGES_SQL, token, fetchImpl);
-  const realtimeInfo: RealtimeMessagesInfo = { exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false };
+  const realtimeGrants = await managementApiQuery<unknown[]>(ref, REALTIME_GRANTS_SQL, token, fetchImpl);
+  const realtimeInfo: RealtimeMessagesInfo = { exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false, grants: toRealtimeGrants(realtimeGrants) };
   findings.push(...checkRealtimeAuthorization(realtimeInfo));
 
   const published = await managementApiQuery<PublishedTable[]>(ref, REALTIME_PUBLICATION_SQL, token, fetchImpl);
@@ -517,7 +531,8 @@ function unparsedSplinterFinding(unparsedRows: number): Finding[] {
 // granted DB access specifically for completeness. `unparsedSplinterFinding` above covers a
 // PARTIAL loss inside an otherwise-successful parse; this covers the run never producing a
 // parseable result at all.
-function splinterFailureFinding(reason: string): Finding[] {
+function splinterFailureFinding(reason: string, cause?: "operator-environment"): Finding[] {
+  const operatorSide = cause === "operator-environment";
   return [
     {
       id: "SB-SPLINTER-FAIL-00",
@@ -528,9 +543,15 @@ function splinterFailureFinding(reason: string): Finding[] {
       taxonomy: "Coverage — Supabase Advisor lints not assessed",
       location: "(splinter.sql)",
       status: "Open",
-      evidence: `The Splinter lint query failed to run to completion: ${reason}. No Supabase Advisor security/performance lint was assessed on this pass — the empty result is a disclosed coverage gap, not a finding of zero advisories.`,
+      evidence:
+        `The Splinter lint query failed to run to completion: ${reason}. No Supabase Advisor security/performance lint was assessed on this pass — the empty result is a disclosed coverage gap, not a finding of zero advisories.` +
+        (operatorSide
+          ? " Cause class: the audit operator's environment, not your database (MEASURED on this pass: starting `psql` failed with ENOENT or EACCES, so the query never reached your system). No action is needed from you: the operator installs a PostgreSQL client and re-runs the scan, and until then the Advisor lints are not assessed. Falsifier: `command -v psql` exits 0 on the operator machine and this row is absent from the re-run."
+          : ""),
       impact: "Every rls_disabled_in_public, security_definer_view and other Advisor-sourced finding this pass would normally report is absent from this deliverable, and that absence is not evidence the underlying objects are clean.",
-      fix: "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
+      fix: operatorSide
+        ? "No action is needed from you. This is a gap in the audit operator's environment: the operator installs a PostgreSQL client (`psql`) and re-runs the connected scan, then confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
+        : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
       value: 1,
       ease: 3,
       safety: 5,
@@ -556,6 +577,7 @@ async function scanLocal(
     const buckets = (await sql.unsafe(BUCKETS_SQL)) as unknown as StorageBucket[];
     const policyRows = (await sql.unsafe(BUCKET_POLICY_COUNTS_SQL)) as unknown as { bucket_id: string; count: number }[];
     const realtime = (await sql.unsafe(REALTIME_MESSAGES_SQL)) as unknown as { rlsEnabled: boolean }[];
+    const realtimeGrants = (await sql.unsafe(REALTIME_GRANTS_SQL)) as unknown as unknown[];
     const published = (await sql.unsafe(REALTIME_PUBLICATION_SQL)) as unknown as PublishedTable[];
     const defaultAclGrants = (await sql.unsafe(DEFAULT_ACL_SQL)) as unknown as DefaultAclGrant[];
     const columnGrants = (await sql.unsafe(COLUMN_GRANTS_SQL)) as unknown as ColumnGrant[];
@@ -589,13 +611,13 @@ async function scanLocal(
       ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
       ...localScopeFinding(restProbe),
       ...restScopeFindings,
-      ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure) : []),
+      ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure, splinterResponse.failureCause) : []),
       ...unparsedSplinterFinding(splinterResponse.unparsedRows ?? 0),
       ...splinterFindings,
       ...dedupeAutoExposed(splinterFindings, checkAutoExposedTables(tables, authorization.tables)),
       ...checkDangerousExtensions(extensions),
       ...checkPublicBucketsWithNoPolicies(buckets, bucketPolicyCounts(policyRows)),
-      ...checkRealtimeAuthorization({ exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false }),
+      ...checkRealtimeAuthorization({ exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false, grants: toRealtimeGrants(realtimeGrants) }),
       ...checkRealtimePublicationRls(published),
       ...checkDefaultPrivilegesToClientRoles(defaultAclGrants),
       ...checkColumnGrantsToClientRoles(columnGrants, authorization.tables),

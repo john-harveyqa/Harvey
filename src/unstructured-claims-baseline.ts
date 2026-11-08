@@ -1546,7 +1546,6 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
   "src/scan/supabase-config.ts": [
     "// (verified live 2026-07-19).",
     "// reachable from a permissive/SECURITY DEFINER path needs source review this check can't do",
-    "// check can't see, so it only fires on the unambiguous RLS-off case and stays \"review\".",
     "// tables checks above can't see. A deliberate public grant (e.g. a public read API) can be",
   ],
   "src/scan/supabase-static.test.ts": [

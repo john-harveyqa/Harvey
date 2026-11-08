@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SecretInArgvError } from "../secret-argv.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, runSplinter, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -254,6 +256,7 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     });
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
     expect(response.failure).toContain("killed by signal SIGTERM");
+    expect(response.failureCause).toBeUndefined();
     expect(response.lints).toEqual([]);
   });
 
@@ -263,6 +266,16 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     });
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
     expect(response.failure).toBe("psql not found on PATH");
+    expect(response.failureCause).toBe("operator-environment");
+  });
+
+  it("a psql that is present but not executable (EACCES) is the same operator-environment failure", () => {
+    vi.mocked(execFileSync).mockImplementationOnce(() => {
+      throw execError({ code: "EACCES" });
+    });
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
+    expect(response.failure).toBe("psql found on PATH but not executable");
+    expect(response.failureCause).toBe("operator-environment");
   });
 
   it("a completed run (exit 0) still parses and reports no failure", () => {
@@ -270,5 +283,38 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
     expect(response.failure).toBeUndefined();
     expect(response.lints.length).toBeGreaterThan(0);
+  });
+});
+
+// GitLab #1610 — the operator hears about a missing psql before the scan, not from the deliverable.
+describe("psqlPreflightWarning", () => {
+  it("is silent when psql exists in any PATH directory", () => {
+    expect(psqlPreflightWarning("/nope:/opt/pg/bin", (p) => p === "/opt/pg/bin/psql")).toBeUndefined();
+  });
+
+  it("names the operator action and a falsifier when psql is on no PATH directory", () => {
+    const warning = psqlPreflightWarning("/nope:/usr/bin", () => false);
+    expect(warning).toContain("Install a PostgreSQL client (or fix its permissions) on this operator machine");
+    expect(warning).toContain("command -v psql");
+    expect(psqlPreflightWarning(undefined, () => false)).toBeDefined();
+  });
+
+  // The default probe checks executability on real files: a psql that exists but is not runnable is
+  // the same operator-machine failure as a missing one, and a directory named psql is not a binary.
+  it("treats a non-executable file and a directory named psql as absent, and an executable file as present", () => {
+    const dir = mkdtempSync(join(tmpdir(), "psql-preflight-"));
+    try {
+      const bin = join(dir, "psql");
+      writeFileSync(bin, "#!/bin/sh\n");
+      chmodSync(bin, 0o644);
+      expect(psqlPreflightWarning(dir)).toContain("fix its permissions");
+      chmodSync(bin, 0o755);
+      expect(psqlPreflightWarning(dir)).toBeUndefined();
+      rmSync(bin);
+      mkdirSync(bin);
+      expect(psqlPreflightWarning(dir)).toBeDefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

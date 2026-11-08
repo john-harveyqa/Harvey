@@ -18,7 +18,9 @@ const RENDER_META: ReportMeta = {
 
 // #1494 — mutable per-test so the graphql-introspection wiring (which depends on pg_graphql being
 // in pg_extension) can be exercised without a second postgres mock; reset in afterEach below.
-const { mockExtensions, mockDrift } = vi.hoisted(() => ({
+const { mockExtensions, mockDrift, mockRealtimeLocal } = vi.hoisted(() => ({
+  // GitLab #1609: the local-mode realtime.messages answers, per test; undefined keeps the RLS-on default.
+  mockRealtimeLocal: { value: undefined as undefined | { rlsEnabled: boolean; grants: unknown } },
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
   // GitLab #1346: the local-mode drift catalog, per test; undefined keeps every drift read empty.
   mockDrift: { value: undefined as undefined | { tables: unknown[]; columns: unknown[] } },
@@ -27,7 +29,8 @@ const { mockExtensions, mockDrift } = vi.hoisted(() => ({
 vi.mock("postgres", () => ({
   default: vi.fn(() => ({
     unsafe: vi.fn(async (query: string) => {
-      if (query.includes("realtime")) return [{ rlsEnabled: true }];
+      if (query.includes("has_table_privilege") && mockRealtimeLocal.value) return mockRealtimeLocal.value.grants as unknown[];
+      if (query.includes("realtime")) return [{ rlsEnabled: mockRealtimeLocal.value?.rlsEnabled ?? true }];
       if (query.includes("catalogAccessible") && mockDrift.value) return [{ schema: "public", catalogAccessible: true }];
       if (query.includes("attnotnull")) return mockDrift.value?.columns ?? [];
       if (query.includes("extensionOwned")) return mockDrift.value?.tables ?? [];
@@ -55,6 +58,7 @@ function mockFetch(responses: {
   buckets: unknown;
   policies: unknown;
   realtime?: unknown;
+  realtimeGrants?: unknown;
   postgrest?: unknown;
   defaultAcl?: unknown;
   columnGrants?: unknown;
@@ -71,6 +75,7 @@ function mockFetch(responses: {
     if (u.includes("/postgrest")) return new Response(JSON.stringify(responses.postgrest ?? { db_schema: "public,graphql_public" }));
     if (u.includes("/database/query")) {
       const body = JSON.parse(String(init?.body ?? "{}")) as { query: string };
+      if (body.query.includes("has_table_privilege")) return new Response(JSON.stringify(responses.realtimeGrants ?? []));
       if (body.query.includes("realtime")) return new Response(JSON.stringify(responses.realtime ?? [{ rlsEnabled: true }]));
       if (body.query.includes("extensionOwned")) return new Response(JSON.stringify(responses.driftTables ?? []));
       if (body.query.includes("policyname")) return new Response(JSON.stringify(responses.driftPolicies ?? []));
@@ -98,6 +103,7 @@ function restProbeFetch(schemas: string): typeof fetch {
 afterEach(() => {
   mockExtensions.value = [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }];
   mockDrift.value = undefined;
+  mockRealtimeLocal.value = undefined;
 });
 
 describe("runSupabaseScan", () => {
@@ -165,6 +171,40 @@ describe("runSupabaseScan", () => {
     expect(taxonomies).toContain("Realtime channel lacks authorization");
     expect(taxonomies).toContain("PostgREST schema exposure wider than intended");
     expect(taxonomies).toContain("pg_graphql introspection enabled in production");
+  });
+
+  // GitLab #1609: the grants the catalog reports must reach the finding through the real scan path.
+  it("carries the measured realtime.messages grants into the hosted finding", async () => {
+    const base = { advisors: { lints: [] }, authConfig: {}, tables: [], extensions: [], buckets: [], policies: [], realtime: [{ rlsEnabled: false }] };
+    const find = async (realtimeGrants: unknown) =>
+      (await runSupabaseScan({ projectRef: "abc123", managementApiToken: "t", fetchImpl: mockFetch({ ...base, realtimeGrants }) })).find((f) => f.id === "SB-REALTIME-NO-AUTHZ")!;
+    const granted = await find([{ role: "anon", select: true, insert: true }]);
+    expect(granted.evidence).toContain("anon holds SELECT/INSERT");
+    expect(granted.impact).toContain("Private-channel authorization is void");
+    const none = await find([{ role: "anon", select: false, insert: false }]);
+    expect(none.evidence).toContain("neither anon nor authenticated holds");
+  });
+
+  // The local path has its own wiring of the grants into the check (scanLocal), so it is tested on its own.
+  it("carries the measured realtime.messages grants into the local-mode finding", async () => {
+    const find = async (grants: unknown) => {
+      mockRealtimeLocal.value = { rlsEnabled: false, grants };
+      return (await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }) })).find((f) => f.id === "SB-REALTIME-NO-AUTHZ")!;
+    };
+    const granted = await find([{ role: "anon", select: true, insert: true }, { role: "authenticated", select: true, insert: true }]);
+    expect(granted.evidence).toContain("anon holds SELECT/INSERT");
+    expect(granted.impact).toContain("any anon-key holder can join any private topic");
+    expect((await find([{ role: "anon", select: false, insert: false }])).evidence).toContain("neither anon nor authenticated holds");
+    expect((await find("not a list")).evidence).toContain("were not read");
+  });
+
+  it("treats a malformed hosted grants response as not read, not as a measured absence", async () => {
+    const base = { advisors: { lints: [] }, authConfig: {}, tables: [], extensions: [], buckets: [], policies: [], realtime: [{ rlsEnabled: false }] };
+    for (const realtimeGrants of [[{ rlsEnabled: true }], { message: "boom" }, [{ role: "anon", select: "yes", insert: true }]]) {
+      const f = (await runSupabaseScan({ projectRef: "abc123", managementApiToken: "t", fetchImpl: mockFetch({ ...base, realtimeGrants }) })).find((x) => x.id === "SB-REALTIME-NO-AUTHZ")!;
+      expect(f.evidence).toContain("were not read");
+      expect(f.evidence).not.toContain("neither anon");
+    }
   });
 
   it("probes a self-hosted GoTrue endpoint for the vulnerable-version classes", async () => {
@@ -632,6 +672,28 @@ describe("runSupabaseScan", () => {
       expect(html).toContain(esc("psql run did not complete (exited with code 3)"));
       expect(html).toContain(esc("not a finding of zero advisories"));
       expect(html).not.toContain(esc("Not applicable in context."));
+    });
+
+    // GitLab #1610: a missing psql is the operator's to fix, so the client text must not say retry.
+    it("a missing psql tells the client no action is needed; a connection failure keeps the retry advice", async () => {
+      const render = async (failure: string, failureCause?: "operator-environment") => {
+        const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause }) });
+        const doc = { meta: RENDER_META, findings } as FindingsDocument;
+        return { row: findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!, html: buildHtml(doc) };
+      };
+      const missing = await render("psql not found on PATH", "operator-environment");
+      expect(missing.row.fix).not.toMatch(/retry/);
+      expect(missing.row.evidence).toContain("command -v psql");
+      expect(missing.html).toContain(esc("No action is needed from you"));
+      expect(missing.html).toContain(esc("Cause class: the audit operator's environment, not your database"));
+      expect(missing.html).not.toContain(esc("usually clears on retry"));
+
+      const transient = await render("psql run did not complete (exited with code 2)");
+      expect(transient.row.fix).toContain("usually clears on retry");
+      expect(transient.html).not.toContain(esc("Cause class: the audit operator's environment"));
+      // A confidence:"N/A" row renders as title + evidence only, so `fix` never reaches the client
+      // document; the cause class therefore has to live in the evidence, which is asserted above.
+      expect(transient.html).not.toContain(esc("No action is needed from you"));
     });
 
     it("stays silent when the Splinter pass completed, so the row means something when it appears", async () => {

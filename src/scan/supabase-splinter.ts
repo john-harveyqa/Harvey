@@ -32,6 +32,9 @@
 // toolchain (src/scan/semgrep.ts, src/scan/secrets.ts, src/scan/mechanical.ts).
 
 import { execFileSync } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { statSafe } from "../fs-walk.js";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { assertNoSecretInArgv, splitPgPassword } from "../secret-argv.js";
@@ -126,6 +129,27 @@ export function parseSplinterOutput(raw: string): AdvisorsResponse {
   return { lints: splinterRowsToAdvisorLints(rows), unparsedRows };
 }
 
+// GitLab #1610 — audit preflight: a missing or non-executable psql is the operator's to fix, and it
+// is cheaper to say so before the scan starts than to ship SB-SPLINTER-FAIL-00 to the client. Looks the
+// binary up on PATH without spawning it; the ENOENT/EACCES path in runSplinter stays the authoritative
+// classification.
+function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSafe(path)?.isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function psqlPreflightWarning(pathEnv: string | undefined = process.env.PATH, executable: (p: string) => boolean = isExecutableFile): string | undefined {
+  const found = (pathEnv ?? "").split(delimiter).some((dir) => dir !== "" && executable(join(dir, "psql")));
+  return found
+    ? undefined
+    : "PREFLIGHT: no executable `psql` is on PATH, so the Supabase Advisor (Splinter) pass cannot run and the deliverable will carry SB-SPLINTER-FAIL-00. Install a PostgreSQL client (or fix its permissions) on this operator machine and re-run (falsifier: `command -v psql` exits 0).";
+}
+
 // #1755 — the #1664/#1752 classification (execSemgrep/runOsvScanner) applied to psql. MEASURED
 // 2026-07-31 against psql 18.4 client / Postgres 16.14 server, docker-local: WITHOUT
 // `-v ON_ERROR_STOP=1` (the invocation this file shipped until now), a runtime error anywhere in
@@ -158,7 +182,9 @@ export function runSplinter(connectionString: string): AdvisorsResponse {
     return parseSplinterOutput(out);
   } catch (err) {
     const e = err as { code?: string; status?: number | null; signal?: string | null };
-    if (e.code === "ENOENT") return { lints: [], failure: "psql not found on PATH" };
+    if (e.code === "ENOENT") return { lints: [], failure: "psql not found on PATH", failureCause: "operator-environment" };
+    // A psql that is on PATH but not executable is the same operator-machine class (GitLab #1610).
+    if (e.code === "EACCES") return { lints: [], failure: "psql found on PATH but not executable", failureCause: "operator-environment" };
     const how = e.signal ? `killed by signal ${e.signal}` : `exited with code ${e.status ?? "unknown"}`;
     // Never parse the caught stdout as the advisor set — under ON_ERROR_STOP a non-zero exit means
     // the lint query did not run to completion, and #1755's own measurement shows a fully-failed
