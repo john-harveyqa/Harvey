@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -30,6 +30,9 @@ function probe(moduleFile: string, call: string, target: (root: string) => strin
 
 const nonRepo = (root: string): string => { const dir = join(root, "not-a-repo"); mkdirSync(dir); return dir; };
 const repo = (root: string): string => { const dir = join(root, "repo"); mkdirSync(dir); execFileSync("git", ["init", "-q", dir]); return dir; };
+// The target is reached through a symlink: git quotes the REAL path it resolved (on macOS the temp
+// directory is itself `/var -> /private/var`), which is the string a naive replaceAll(dir) misses.
+const linkedRepo = (root: string): string => { const dir = repo(root); const link = join(root, "link"); symlinkSync(dir, link); return link; };
 // git's own test hook for the safe.directory refusal: the repository looks owned by someone else.
 const DUBIOUS = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
 
@@ -49,12 +52,12 @@ describe("git probes that expect 'not a repository' stay quiet (#1663)", () => {
 
 describe("git probes surface a git failure they did not expect (#1663)", () => {
   it("resolveScanScope still completes (exit 0) when git refuses, prints git's guidance, and carries the refusal in the scope", async () => {
-    const r = await probe("scan-scope.ts", "(() => { const s = m.resolveScanScope(process.argv[2]); s.cleanup(); return JSON.stringify({ refusal: s.gitRefusal, dir: process.argv[2] }); })()", repo, DUBIOUS);
+    const r = await probe("scan-scope.ts", "(() => { const s = m.resolveScanScope(process.argv[2]); s.cleanup(); return JSON.stringify({ refusal: s.gitRefusal, dir: process.argv[2] }); })()", linkedRepo, DUBIOUS);
     expect(r.failed).toBe(false);
     const { refusal, dir } = JSON.parse(r.stdout) as { refusal: string; dir: string };
-    expect(refusal).toMatch(/dubious ownership/);
+    expect(refusal).toBe("fatal: detected dubious ownership in repository at '(repo-wide)'");
     expect(refusal).not.toContain(dir);
-    expect(refusal).toContain("(repo-wide)");
+    expect(refusal).not.toContain(realpathSync(dir));
     expect(r.stderr).toMatch(/dubious ownership/);
   });
 
