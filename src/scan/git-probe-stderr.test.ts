@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { gitProbeRefusal } from "./git-probe-failure.js";
+import { gitProbeRefusal } from "./git-probe.js";
 
 // GitLab #1663: `git rev-parse` on a non-repository prints "fatal: not a git repository" to its
 // stderr, which a probe that EXPECTS that answer must not forward. But git also fails for reasons
@@ -57,13 +57,13 @@ describe("git probes surface a git failure they did not expect (#1663)", () => {
   });
 
   it("gitRepoRootStatus reports a refusal, not 'not a repository root', and says why on stderr", async () => {
-    const r = await probe("secrets.ts", "JSON.stringify(m.gitRepoRootStatus(process.argv[2]))", repo, DUBIOUS);
+    const r = await probe("git-probe.ts", "JSON.stringify(m.gitRepoRootStatus(process.argv[2]))", repo, DUBIOUS);
     expect(JSON.parse(r.stdout)).toMatchObject({ state: "refused", reason: expect.stringMatching(/dubious ownership/) });
     expect(r.stderr).toMatch(/dubious ownership/);
   });
 
   it("gitRepoRootStatus still says 'root' for a repository git reads normally", async () => {
-    const r = await probe("secrets.ts", "JSON.stringify(m.gitRepoRootStatus(process.argv[2]))", repo);
+    const r = await probe("git-probe.ts", "JSON.stringify(m.gitRepoRootStatus(process.argv[2]))", repo);
     expect(JSON.parse(r.stdout)).toEqual({ state: "root" });
   });
 });
