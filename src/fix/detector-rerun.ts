@@ -118,7 +118,7 @@ const isDisclosureRow = (producerId: string, f: Finding): boolean =>
 // GitLab #1620, operator ruling (c) of 2026-10-31, for the M1 producers GitLab #1493 replays: an M1
 // replay is judged against the whole producer output, not only the finding's own file. A file that
 // now carries more rows of the finding's taxonomy than were delivered there may hold the defect,
-// moved (a route split in two, an app constructed in a new module), so the row cannot be scored
+// moved (a route split in two, an app constructed in a new module), so the row is not scored
 // fixed. Counting per file keeps a close possible where the other rows are the delivered ones still
 // open, and catches a defect moved into a file that already had one.
 function possibleMoves(findings: readonly Finding[], finding: Finding, file: string, delivered: readonly Pick<Finding, "taxonomy" | "location">[]): string[] {

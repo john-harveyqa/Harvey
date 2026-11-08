@@ -556,7 +556,7 @@ describe("fix-verify replays the M1 registry producers (#1493, #1620 ruling (c))
 
   // A producer that reports each call (prisma-tenant-scope) shows a defect moved into a file that
   // already had a delivered one as a higher count there. A producer that reports once per file
-  // (express-powered-by) cannot, which is the bound of the ruling's own rule ("a file where no
+  // (express-powered-by) shows the same count there, which is the bound of the ruling's own rule ("a file where no
   // delivered finding of that taxonomy sits").
   it("prisma-tenant-scope: a call moved into a file that already had a delivered one plans no close", async () => {
     const call = (fn: string) => `export async function ${fn}(id: string) {\n  return prisma.task.findUnique({ where: { id } });\n}\n`;

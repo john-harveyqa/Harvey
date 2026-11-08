@@ -96,7 +96,7 @@ function unwrap(expr: ts.Expression): ts.Expression {
 }
 
 // The same-function `const`/`let` initializer an identifier was bound to (`const userId = ...` or
-// `const { id } = session.user`), or undefined when the binding is a parameter or out of reach.
+// `const { id } = session.user`), or undefined when the binding is a parameter or declared elsewhere.
 function bindingInitializer(name: ts.Identifier): ts.Expression | undefined {
   for (let scope: ts.Node | undefined = name.parent; scope && !ts.isSourceFile(scope); scope = scope.parent) {
     if (!ts.isBlock(scope)) continue;
