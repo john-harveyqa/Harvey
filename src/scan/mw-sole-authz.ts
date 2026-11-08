@@ -88,6 +88,7 @@ import { canDeny, collectPathAliases, collectValueImports, GateResolver, resolve
 import { collectServiceClientNames, isServiceRooted } from "../detectors/owner-id.js";
 import { mechanicalFinding } from "./common.js";
 import type { ResolvedTree } from "./dependencies.js";
+import { parseJsonObject } from "../workspaces.js";
 
 const SOURCE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 // Any `middleware.*` / `proxy.*` name, including the multi-part ones a custom `pageExtensions`
@@ -1170,10 +1171,8 @@ function scanPackages(projectRoot: string, packages: readonly string[], files: R
     if (allPaths.includes(`${dir}.pnpmfile.cjs`) || allPaths.includes(`${dir}.pnpmfile.mjs`)) return { problem: `${dir}.pnpmfile can rewrite any dependency at install (readPackage), so the packages this gate rests on are not proven` };
     const manifest = files.get(`${dir}package.json`);
     if (!manifest) continue;
-    let pkg: Record<string, unknown>;
-    try {
-      pkg = JSON.parse(manifest.text) as Record<string, unknown>;
-    } catch {
+    const pkg = parseJsonObject(manifest.text);
+    if (!pkg) {
       return { problem: `${dir}package.json does not parse, so the packages this gate rests on are not proven` };
     }
     const pnpm = pkg.pnpm as Record<string, unknown> | undefined;
@@ -1304,12 +1303,8 @@ function buildInputProblem(projectRoot: string, files: ReadonlyMap<string, Sourc
     if (babel) return `${babel}, a Babel config this pass does not evaluate, can rewrite any module the gate imports at build`;
     const manifest = files.get(`${dir}package.json`);
     if (manifest) {
-      let pkg: Record<string, unknown> = {};
-      try {
-        pkg = JSON.parse(manifest.text) as Record<string, unknown>;
-      } catch {
-        // scanPackages discloses an unparseable manifest.
-      }
+      // scanPackages discloses an unparseable manifest.
+      const pkg = parseJsonObject(manifest.text) ?? {};
       for (const field of ["browser", "imports", "exports"]) {
         const lib = strings(pkg[field]).map(packageOf).find((name) => GATE_PACKAGES.includes(name));
         if (lib) return `${dir}package.json's \`${field}\` field names ${lib}, an alias this pass does not resolve, so the import may not be the library`;
@@ -1366,10 +1361,8 @@ function proxyVersionProblem(projectRoot: string, files: ReadonlyMap<string, Sou
     if (allPaths.includes(`${dir}.pnpmfile.cjs`) || allPaths.includes(`${dir}.pnpmfile.mjs`)) return `${lead}, and ${dir}.pnpmfile can rewrite this app's next version at install`;
     const manifest = files.get(`${dir}package.json`);
     if (!manifest) continue;
-    let pkg: Record<string, unknown>;
-    try {
-      pkg = JSON.parse(manifest.text) as Record<string, unknown>;
-    } catch {
+    const pkg = parseJsonObject(manifest.text);
+    if (!pkg) {
       return `${lead}, and ${dir}package.json does not parse, so this app's Next version is unknown`;
     }
     const pnpm = pkg.pnpm as Record<string, unknown> | undefined;

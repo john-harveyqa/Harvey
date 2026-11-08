@@ -137,13 +137,28 @@ export interface WorkspaceInventoryV1 {
 // to follow. Gating on globs would also mean reading pnpm-workspace.yaml, which the source loader
 // does not load, so every pnpm monorepo (rallly, documenso — the targets #1353 measured) would
 // silently resolve nothing.
+// A target repository's JSON is untrusted input: syntactically invalid text throws, and valid JSON
+// can still be `null`, `42` or `[]` where a detector expects an object (GitLab #1681). Callers
+// that read a manifest get `undefined` for every one of those and decide how to disclose it,
+// instead of dereferencing a value that was never an object.
+export function parseJsonObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function workspacePackages(manifests: { path: string; text: string }[]): WorkspacePackage[] {
   const out: WorkspacePackage[] = [];
   for (const m of manifests) {
     if (!/(^|\/)package\.json$/.test(m.path)) continue;
     let pkg: { name?: string; main?: string; module?: string; exports?: unknown };
     try {
-      pkg = JSON.parse(m.text) as typeof pkg;
+      const parsed: unknown = JSON.parse(m.text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      pkg = parsed as typeof pkg;
     } catch {
       continue;
     }
@@ -261,6 +276,7 @@ function parseWorkspaceGlobs(repoRoot: string): {
   source: string;
   sourceField: WorkspaceDiscoveryEvidence["sourceField"];
   declarationError?: string;
+  declarationGlob?: string;
 } {
   const pnpm = join(repoRoot, "pnpm-workspace.yaml");
   if (existsSync(pnpm)) {
@@ -288,10 +304,21 @@ function parseWorkspaceGlobs(repoRoot: string): {
   if (existsSync(pkgPath)) {
     try {
       const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { workspaces?: string[] | { packages?: string[] } };
-      const ws = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
-      if (ws?.length) {
+      const ws: unknown = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
+      // #1681: a manifest whose `workspaces` is not a string array is target input to disclose,
+      // not a value to hand to string methods.
+      if (Array.isArray(ws) && !ws.every((entry) => typeof entry === "string")) {
         return {
-          globs: ws,
+          globs: [],
+          source: "package.json#workspaces",
+          sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
+          declarationError: "package.json#workspaces must be a string array",
+          declarationGlob: "package.json#workspaces",
+        };
+      }
+      if (Array.isArray(ws) && ws.length) {
+        return {
+          globs: ws as string[],
           source: "package.json#workspaces",
           sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
         };
@@ -494,13 +521,13 @@ function discoverWorkspaceRecords(repoRoot: string): {
   unreadable: string[];
 } {
   const logicalRoot = resolve(repoRoot);
-  const { globs, source, sourceField, declarationError } = parseWorkspaceGlobs(logicalRoot);
+  const { globs, source, sourceField, declarationError, declarationGlob = "pnpm-workspace.yaml#packages" } = parseWorkspaceGlobs(logicalRoot);
   const sourceDetails = workspaceSourceDetails(source, sourceField);
   const observations: WorkspaceInventoryObservation[] = [];
   if (declarationError) {
     observations.push({
       kind: "invalid-glob",
-      glob: "pnpm-workspace.yaml#packages",
+      glob: declarationGlob,
       sourcePath: sourceDetails.sourcePath,
       reason: declarationError,
     });
@@ -525,7 +552,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
   }
   const records: WorkspaceRecord[] = [];
   const inventoryPackages: WorkspaceInventoryPackage[] = [];
-  const unresolvedGlobs: string[] = declarationError ? ["pnpm-workspace.yaml#packages"] : [];
+  const unresolvedGlobs: string[] = declarationError ? [declarationGlob] : [];
   const unreadable: string[] = [];
   const byId = new Map<WorkspaceId, WorkspaceInventoryPackage>();
   const applicationWorkspaceIds = new Set<WorkspaceId>();
@@ -543,7 +570,10 @@ function discoverWorkspaceRecords(repoRoot: string): {
       return true;
     }
     try {
-      const manifest = JSON.parse(readFileSync(join(candidate, "package.json"), "utf8")) as WorkspaceManifest;
+      const manifest = parseJsonObject(readFileSync(join(candidate, "package.json"), "utf8")) as WorkspaceManifest | undefined;
+      // A dependency section that is not an object of string ranges would reach the range-edge hash as a non-string.
+      const stringRanges = (section: unknown): boolean => section === undefined || (typeof section === "object" && section !== null && !Array.isArray(section) && Object.values(section).every((range) => typeof range === "string"));
+      if (!manifest || !(["dependencies", "devDependencies", "optionalDependencies"] as const).every((section) => stringRanges(manifest[section]))) throw new Error("manifest is not an object of string dependency ranges");
       const inventoryPackage: WorkspaceInventoryPackage = {
         id,
         dir,
@@ -572,7 +602,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
       if (!observedUnreadable.has(manifestPath)) {
         observedUnreadable.add(manifestPath);
         unreadable.push(manifestPath);
-        observations.push({ kind: "unreadable-manifest", path: manifestPath, reason: "manifest could not be read as JSON" });
+        observations.push({ kind: "unreadable-manifest", path: manifestPath, reason: "manifest could not be read as a JSON object whose dependency sections map names to string ranges" });
       }
       return true;
     }

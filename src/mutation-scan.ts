@@ -763,14 +763,18 @@ export function detectNoTestSuite(
   pkg: PackageJsonForTestDetection | undefined,
   hasStrykerConfig: boolean,
   testFiles?: readonly { path: string; text: string }[],
+  manifestUnreadable?: string,
 ): { missing: boolean; reason?: string } {
   const testScript = pkg?.scripts?.test;
   const hasRealTestScript = !!testScript && !PLACEHOLDER_TEST_SCRIPT.test(testScript);
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const hasRunnerDep = KNOWN_TEST_RUNNER_DEPS.some((d) => d in deps) || (testScript?.includes("--test") ?? false);
+  if (!pkg && manifestUnreadable && !hasStrykerConfig && testFiles?.length === 0) {
+    return { missing: true, reason: `package.json ${manifestUnreadable}, so its test script and dependencies were not read; the tree also contains ZERO test source files, which makes the suite absent whatever the manifest declares` };
+  }
   if (!hasRealTestScript && !hasRunnerDep && !hasStrykerConfig) {
     const reason = [
-      pkg ? (testScript ? `"scripts.test" is the npm-init placeholder ("${testScript}")` : `no "scripts.test" in package.json`) : "no package.json found",
+      pkg ? (testScript ? `"scripts.test" is the npm-init placeholder ("${testScript}")` : `no "scripts.test" in package.json`) : manifestUnreadable ? `package.json ${manifestUnreadable}, so its test script and dependencies were not read` : "no package.json found",
       "no known test-runner dependency (vitest/jest/mocha/ava/...)",
       "no stryker.conf.* found",
     ].join("; ");
@@ -791,6 +795,35 @@ export function detectNoTestSuite(
     }
   }
   return { missing: false };
+}
+
+// GitLab #1681: a package.json that is present but not a JSON object hides the test script and runner
+// dependencies, so a tree that has test files and no Stryker config can neither be called suite-absent
+// (M8-00 would be a false zero-coverage High) nor measured. It is disclosed as a gap naming the manifest.
+export function invalidManifestFinding(manifestUnreadable: string, testFileCount: number): Finding {
+  return {
+    id: "M8-MANIFEST-00",
+    status: "Open",
+    category: "Test quality",
+    title: "Mutation coverage not assessed — package.json is unreadable",
+    severity: "Medium",
+    confidence: "Confirmed",
+    taxonomy: "M8 — Manifest unreadable, test suite not assessed",
+    location: "package.json",
+    evidence: `package.json ${manifestUnreadable}, so Harvey could not read its test script or test-runner dependencies, and no stryker.conf.* is present. The tree holds ${testFileCount} test source file(s), but without the manifest Harvey cannot tell how the suite is run, so mutation testing was not attempted — this is a measurement gap, NOT an absent suite.`,
+    impact: "M8 could not measure this codebase, and the suite may in fact be well covered — reported as a coverage gap rather than a false 'no automated test suite' (which would read as zero coverage on a tested codebase).",
+    fix: "Repair package.json so it parses as a JSON object, then re-run M8.",
+    value: 3,
+    ease: 5,
+    safety: 5,
+  };
+}
+
+export function invalidManifestModuleRecord(manifestUnreadable: string, testFileCount: number): { status: "partial"; note: string } {
+  return {
+    status: "partial",
+    note: `package.json ${manifestUnreadable}; ${testFileCount} test source file(s) exist but their runner could not be determined, so M8 here is a measurement GAP, not suite-absent (#1681). Repair package.json and re-run M8.`,
+  };
 }
 
 export function noTestSuiteFinding(reason: string): Finding {

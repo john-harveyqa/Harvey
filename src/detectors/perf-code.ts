@@ -21,6 +21,7 @@ import { entryBasesFor } from "../workspaces.js";
 import { buildImportGraph, collectPathAliases, collectValueImports, importClosure, type PathAlias } from "./app-router.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
 import { SOURCE_FILE } from "./load-sources.js";
+import { parseJsonObject } from "../workspaces.js";
 
 export type { SourceInput } from "./common.js";
 
@@ -315,12 +316,8 @@ function reactMajorVersion(files: SourceInput[]): number | undefined {
   let best: number | undefined;
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
-    let pkg: { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
-    try {
-      pkg = JSON.parse(f.text) as typeof pkg;
-    } catch {
-      continue;
-    }
+    const pkg = parseJsonObject(f.text) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; peerDependencies?: Record<string, string> } | undefined;
+    if (!pkg) continue;
     const range = pkg.dependencies?.react ?? pkg.devDependencies?.react ?? pkg.peerDependencies?.react;
     // `^18.3.1`, `~19.0.0`, `>=18`, `18.x`. A tag (`latest`, `canary`, a workspace/catalog ref)
     // yields no major and is left undefined rather than guessed at.
@@ -388,19 +385,15 @@ function scriptReferencedFiles(files: SourceInput[]): Set<string> {
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
     const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/") + 1) : "";
-    let pkg: {
+    const pkg = parseJsonObject(f.text) as {
       scripts?: Record<string, string>;
       bin?: string | Record<string, string>;
       prisma?: { seed?: string };
       main?: unknown;
       module?: unknown;
       exports?: unknown;
-    };
-    try {
-      pkg = JSON.parse(f.text) as typeof pkg;
-    } catch {
-      continue; // an unparseable manifest answers nothing; the path arm above still applies
-    }
+    } | undefined;
+    if (!pkg) continue; // an unparseable manifest answers nothing; the path arm above still applies
     const { declared, bases } = entryBasesFor(pkg, dir);
     const entryBases = new Set(declared.length > 0 ? bases : []); // #1554
     // Split, because the own-entry exclusion applies to `scripts` ONLY. A `bin` entry declares the
