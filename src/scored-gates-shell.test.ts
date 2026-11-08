@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkScoredGates, type GateInputs, type ScoredGate } from "./scored-gates.js";
+import { topLevelCommands } from "./shell-top-level.js";
 
 // A one-job pipeline `x` with no `rules` runs in every pipeline, so the row says "every pipeline".
 const VENUE = ".gitlab-ci.yml";
@@ -242,6 +243,37 @@ const CASES: [string, boolean, boolean][] = [
   ["echo a &&\n pnpm validate:x", true, false],
   // Outside the structure reader: a `(` after a command's second word. Refused although Bash runs it.
   ["[[ ( -n x ) ]] && true\npnpm validate:x", true, false],
+  // #1569 fix round 1 (MR !183 verifier). With an unquoted delimiter Bash joins a backslash-newline in
+  // the body before looking for the delimiter, so the first `EOF` here is `xEOF` and the gate is body
+  // text. With a quoted delimiter nothing is joined and the gate runs. Bash 3.2 and 5.3 agree on both.
+  ["cat <<EOF\nx\\\nEOF\npnpm validate:x\nEOF", false, false],
+  ["cat <<'EOF'\nx\\\nEOF\npnpm validate:x", true, true],
+  // Bash's blanks are space and tab only. Each of these characters makes one word with its neighbours,
+  // so no command named `pnpm` runs; reading them as blanks read `pnpm validate:x` (a false green).
+  ["pnpm validate:x\r", false, false],
+  ["pnpm\vvalidate:x", false, false],
+  ["pnpm\fvalidate:x", false, false],
+  ["pnpm validate:x", false, false],
+  // The same rule decides structure: `if\vfalse` is one word to Bash, so the `then` after it is a
+  // syntax error and nothing runs. A reader that took `\v` for a blank balanced the `if` and accepted
+  // the gate after it.
+  ["if\vfalse; then echo x; fi\npnpm validate:x", false, false],
+  ["if\ffalse; then echo x; fi\npnpm validate:x", false, false],
+  ["echo a;\vif false; then echo x; fi\npnpm validate:x", false, false],
+  // Bash 3.2 and 5.3 agree here: a backtick substitution ends at the first unescaped backtick, heredoc
+  // or not, so the gate runs. The reader refuses any heredoc inside a substitution (fail-closed, pinned).
+  ["x=`cat <<EOF\n`\npnpm validate:x\n`\nEOF\n`", true, false],
+  // A here-string has no body, so one inside a substitution is read through (ci/gitlab/empty-store-install-falsifier.sh has one).
+  ["x=$(cat <<<\")\")\npnpm validate:x", true, true],
+];
+
+// #1569 fix round 1: a heredoc inside a command substitution, whose body holds the substitution's own
+// close. Bash versions disagree (MEASURED 2026-11-07: /bin/bash 3.2.57 runs the gate, Homebrew bash
+// 5.3.15 does not; the CI image runs Bash 5), so no single oracle row is true on every runner. The
+// reader refuses the whole script instead, which is the fail-closed answer under either Bash.
+const VERSION_DEPENDENT = [
+  "x=$(cat <<EOF\n)\npnpm validate:x\n(\nEOF\n)",
+  "x=\"$(cat <<EOF\n)\npnpm validate:x\nEOF\n)\"",
 ];
 
 // A compound-command keyword anywhere in the script makes every command in it ambiguous. Each of these
@@ -287,6 +319,11 @@ exit 0
     expect(accepted(script)).toBe(false);
     // Never accept what Bash would not execute as the gate either.
     if (accepted(script)) expect(bashExecutesGate(script)).toBe(true);
+  });
+
+  it.each(VERSION_DEPENDENT)("refuses %j as unreadable rather than letting one Bash version decide", (script) => {
+    expect(topLevelCommands(script)).toBeUndefined();
+    expect(accepted(script)).toBe(false);
   });
 
   it("covers more than the sixteen shapes the earlier cross-check pinned, and every verdict exists in both directions", () => {

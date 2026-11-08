@@ -505,14 +505,17 @@ const JOB_WHENS = new Set([...RUNS, "manual", "on_failure"]);
 const JOB_RULE_WHENS = new Set([...JOB_WHENS, "never"]);
 const WORKFLOW_WHENS = new Set(["always", "never"]);
 
+type Unreadable = { readonly unreadable: string };
+/** The first matching rule's `when` (and the rule, when one matched), or why a rule the evaluation reached is unreadable. */
+type Match = { readonly when: string; readonly rule?: Mapping } | Unreadable;
+
 /**
- * First-match `when` of a rule list for one pipeline, or why a rule the evaluation reached is
- * unreadable. A matching rule with no `when` takes `fallback`: the job-level `when`, which GitLab applies
- * to such rules (#1510), or `always` for `workflow:rules`. `changes:` and `exists:` are read as
- * matching, so a path-filtered rule counts as a start (GitLab evaluates them as true in pipelines
- * with no push event).
+ * First-match `when` of a rule list for one pipeline. A matching rule with no `when` takes
+ * `fallback`: the job-level `when`, which GitLab applies to such rules (#1510), or `always` for
+ * `workflow:rules`. Whether a `changes:`/`exists:` filter on the matched rule holds is the caller's
+ * question (pathFiltered): this reports the `when` the rule gives if it does.
  */
-function firstMatch(rules: readonly unknown[], vars: CiVars, fallback: unknown, whens: ReadonlySet<string>): string | { unreadable: string } {
+function firstMatch(rules: readonly unknown[], vars: CiVars, fallback: unknown, whens: ReadonlySet<string>): Match {
   for (const rule of rules) {
     if (!isMapping(rule)) return { unreadable: `a rule that is not a mapping (${JSON.stringify(rule)})` };
     const key = Object.keys(rule).find((name) => !RULE_KEYS.has(name));
@@ -521,10 +524,19 @@ function firstMatch(rules: readonly unknown[], vars: CiVars, fallback: unknown, 
     if (matches === undefined) return { unreadable: `the rule \`if: ${String(rule.if)}\`` };
     if (!matches) continue;
     const when = rule.when ?? fallback;
-    return typeof when === "string" && whens.has(when) ? when : { unreadable: `\`when: ${String(when)}\`` };
+    return typeof when === "string" && whens.has(when) ? { when, rule } : { unreadable: `\`when: ${String(when)}\`` };
   }
-  return "never";
+  return { when: "never" };
 }
+
+/**
+ * Whether a matched rule's path filter leaves its outcome unknown for this pipeline. `exists:` depends
+ * on files this reader does not look at, in every pipeline; `changes:` depends on the diff in
+ * merge-request and push pipelines and is true in the others (GitLab's documented behaviour). An
+ * unknown outcome claims no start: the rule may not match, and what would match instead is unknown.
+ */
+const pathFiltered = (match: Match, start: Pipeline["start"]): boolean =>
+  !("unreadable" in match) && match.rule !== undefined && (match.rule.exists !== undefined || (match.rule.changes !== undefined && start === "automatic"));
 
 const DEFAULT_BRANCH = "main";
 const OTHER_BRANCH = "harvey-scored-gates-feature-branch";
@@ -574,30 +586,175 @@ function pipelines(ruleLists: readonly (readonly unknown[])[]): Pipeline[] | und
   return out;
 }
 
+/** Top-level keys of a pipeline file that are not jobs. */
+const GLOBAL_KEYS = new Set(["default", "include", "stages", "variables", "workflow", "image", "services", "cache", "before_script", "after_script", "spec"]);
+const NEED_KEYS = new Set(["job", "optional", "artifacts"]);
+
+/** The first `rules:if` in `rules` that reads a variable the YAML sets, described; undefined when none does. */
+function yamlVariableRead(rules: readonly unknown[], defined: ReadonlySet<string>): string | undefined {
+  for (const rule of rules) {
+    if (!isMapping(rule) || typeof rule.if !== "string") continue;
+    const name = [...rule.if.matchAll(/\$(\w+)/g)].map((match) => match[1]!).find((variable) => defined.has(variable));
+    if (name !== undefined) return `the rule \`if: ${rule.if}\`, which compares \`$${name}\`, a variable the YAML sets`;
+  }
+  return undefined;
+}
+
+/** A job's own start inputs, resolved through `extends`. */
+interface OwnJob {
+  readonly rules?: readonly unknown[];
+  readonly jobWhen: string;
+  readonly definition: Mapping;
+}
+
+/** How a job starts in one pipeline: on its own, only once a person presses a manual job, or not at all (or not knowably). */
+type Effective = "runs" | "manual" | "none";
+
+/**
+ * The pipeline's jobs, read for how each starts in a given pipeline and what it waits on. A job
+ * with `needs:` waits on exactly those jobs; one without waits on every job in an earlier stage, of
+ * which only a blocking manual job (a manual rule, or a manual job with `allow_failure` not true)
+ * holds it.
+ */
+function jobGraph(config: Mapping, workflow: readonly unknown[]) {
+  const keysOf = (value: unknown): string[] => (isMapping(value) ? Object.keys(value) : []);
+  const ruleVariables = (rules: unknown): string[] => (Array.isArray(rules) ? rules.flatMap((rule) => (isMapping(rule) ? keysOf(rule.variables) : [])) : []);
+  const yamlVariables = (definition: Mapping | undefined): Set<string> =>
+    new Set([...keysOf(config.variables), ...ruleVariables(workflow), ...keysOf(definition?.variables), ...ruleVariables(definition?.rules)]);
+  const stages: unknown[] = Array.isArray(config.stages) ? config.stages : ["build", "test", "deploy"];
+  const stageIndex = (stage: unknown): number | undefined => {
+    if (stage === ".pre") return -1;
+    if (stage === ".post") return stages.length;
+    const index = stages.indexOf(stage);
+    return index < 0 ? undefined : index;
+  };
+  const names = Object.keys(config).filter((name) => !name.startsWith(".") && !GLOBAL_KEYS.has(name) && isMapping(config[name]));
+  const resolved = new Map<string, OwnJob | Unreadable>();
+
+  const job = (name: string): OwnJob | Unreadable => {
+    const known = resolved.get(name);
+    if (known) return known;
+    const definition = resolveJob(config, name, new Set());
+    let result: OwnJob | Unreadable;
+    if (!definition) result = { unreadable: `job ${name}, which is not defined or extends a job that is not` };
+    else if (definition.only !== undefined || definition.except !== undefined) result = { unreadable: `\`only:\`/\`except:\` on job ${name}` };
+    else if (definition.rules !== undefined && !Array.isArray(definition.rules)) result = { unreadable: "`rules` that is not a list" };
+    else {
+      const jobWhen = definition.when ?? "on_success";
+      const reads = Array.isArray(definition.rules) ? yamlVariableRead(definition.rules, yamlVariables(definition)) : undefined;
+      if (typeof jobWhen !== "string" || !JOB_WHENS.has(jobWhen)) result = { unreadable: `the job-level \`when: ${String(jobWhen)}\`` };
+      else if (reads) result = { unreadable: reads };
+      else result = { ...(Array.isArray(definition.rules) ? { rules: definition.rules as unknown[] } : {}), jobWhen, definition };
+    }
+    resolved.set(name, result);
+    return result;
+  };
+
+  /** The `when` a job's own rules give in this pipeline; `uncertain` when a path filter decides it. */
+  const ownWhen = (name: string, pipeline: Pipeline): { when: string; blocking: boolean; uncertain: boolean } | Unreadable => {
+    const own = job(name);
+    if ("unreadable" in own) return own;
+    const match: Match = own.rules ? firstMatch(own.rules, pipeline.vars, own.jobWhen, JOB_RULE_WHENS) : { when: own.jobWhen };
+    if ("unreadable" in match) return match;
+    // GitLab defaults a manual job to allow_failure: true, and a manual job from `rules` to false (blocking).
+    const allowFailure = match.rule?.allow_failure ?? own.definition.allow_failure ?? !own.rules;
+    return { when: match.when, blocking: match.when === "manual" && allowFailure !== true, uncertain: pathFiltered(match, pipeline.start) };
+  };
+
+  const needsOf = (name: string): { target: string; optional: boolean }[] | Unreadable | undefined => {
+    const own = job(name);
+    if ("unreadable" in own) return own;
+    const needs = own.definition.needs;
+    if (needs === undefined) return undefined;
+    if (!Array.isArray(needs)) return { unreadable: `\`needs:\` on job ${name} that is not a list` };
+    const out: { target: string; optional: boolean }[] = [];
+    for (const need of needs) {
+      if (typeof need === "string") out.push({ target: need, optional: false });
+      else if (isMapping(need) && typeof need.job === "string" && Object.keys(need).every((key) => NEED_KEYS.has(key))) out.push({ target: need.job, optional: need.optional === true });
+      else return { unreadable: `a \`needs:\` entry on job ${name} this reader does not resolve (${JSON.stringify(need)})` };
+    }
+    return out;
+  };
+
+  const effective = (name: string, pipeline: Pipeline, seen: ReadonlySet<string>): Effective | Unreadable => {
+    if (seen.has(name)) return { unreadable: `a \`needs:\` cycle through job ${name}` };
+    const own = ownWhen(name, pipeline);
+    if ("unreadable" in own) return own;
+    if (own.uncertain) return "none";
+    if (own.when === "manual") return "manual";
+    if (!RUNS.has(own.when)) return "none";
+    const needs = needsOf(name);
+    if (needs !== undefined && "unreadable" in needs) return needs;
+    let waits = false;
+    if (needs) {
+      for (const need of needs) {
+        const upstream = effective(need.target, pipeline, new Set([...seen, name]));
+        if (typeof upstream !== "string") return upstream;
+        if (upstream === "none" && !need.optional) return "none";
+        if (upstream === "manual") waits = true;
+      }
+    } else {
+      const definition = (job(name) as OwnJob).definition;
+      const mine = stageIndex(definition.stage ?? "test");
+      if (mine === undefined) return { unreadable: `job ${name}'s stage \`${String(definition.stage)}\`, which \`stages:\` does not list` };
+      for (const other of names) {
+        if (other === name) continue;
+        const theirs = job(other);
+        if ("unreadable" in theirs) return theirs;
+        if ((stageIndex(theirs.definition.stage ?? "test") ?? mine) >= mine) continue;
+        // Only a job that can be manual can block, so the rest are not evaluated per pipeline.
+        if (theirs.jobWhen !== "manual" && !theirs.rules?.some((rule) => isMapping(rule) && rule.when === "manual")) continue;
+        const start = ownWhen(other, pipeline);
+        if ("unreadable" in start) return start;
+        // A path-filtered blocking manual job may be in the pipeline, so it is read as holding this one.
+        if (start.blocking) waits = true;
+      }
+    }
+    return waits ? "manual" : "runs";
+  };
+
+  /** Rule lists whose compared variables decide this job's start: its own and every job it `needs:`. */
+  const ruleLists = (name: string, seen: ReadonlySet<string> = new Set()): (readonly unknown[])[] => {
+    const own = job(name);
+    if ("unreadable" in own || seen.has(name)) return [];
+    const needs = needsOf(name);
+    const upstream = Array.isArray(needs) ? needs.flatMap((need) => ruleLists(need.target, new Set([...seen, name]))) : [];
+    return [own.rules ?? [], ...upstream];
+  };
+
+  return { job, effective, ruleLists, yamlVariables };
+}
+
 /**
  * #1420/#1416/#1510 — how the job a cadence names actually starts, derived from its rules rather
  * than taken from the row's hand-written `when`. Each pipeline that can exist is evaluated the way
  * GitLab evaluates it: `workflow:rules` first-match decide whether the pipeline is created at all,
  * then the job's `rules` first-match (or, with none, its job-level `when`) decide whether and how
  * the job runs in it. So a `when: manual` rule shadowing an automatic one, a rule-less manual job,
- * and a job admitted only by pipelines the workflow refuses all read as what they are.
+ * and a job admitted only by pipelines the workflow refuses all read as what they are. A job that
+ * waits on a manual job (one it `needs:`, or a blocking manual job in an earlier stage when it has no
+ * `needs:`) starts only when a person presses that job, so it reads as on demand, never automatic.
  *
- * Not modelled, each in the direction that under-claims a start: variables set in YAML (global,
- * job or `workflow:rules:variables`) are unset here, and comparisons outside ruleIf's subset are
- * unreadable rather than guessed.
+ * Every shape outside that model fails closed (MR !183 fix round 1: the first version said these
+ * under-claimed, and five of them over-claimed). `only:`/`except:`, a `rules:if` that compares a
+ * variable the YAML itself sets (global, job, or a rule's `variables:`), and comparisons outside
+ * ruleIf's subset are unreadable, which is a violation. A matched `changes:`/`exists:` rule claims
+ * no start where its outcome depends on files (pathFiltered).
  */
 function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
   const found = jobDefinition(venues, file, job);
   if (typeof found === "string") return found;
-  const { config, definition } = found;
+  const { config } = found;
   const dead = { automatic: false, selectors: [], startsWithoutSchedule: false, schedules: [], admitted: false };
   const workflow = isMapping(config.workflow) ? config.workflow.rules : undefined;
   if (workflow !== undefined && !Array.isArray(workflow)) return { ...dead, unreadable: "`workflow:rules` that is not a list" };
-  if (definition.rules !== undefined && !Array.isArray(definition.rules)) return { ...dead, unreadable: "`rules` that is not a list" };
-  const rules = definition.rules as readonly unknown[] | undefined;
-  const jobWhen = definition.when ?? "on_success";
-  if (typeof jobWhen !== "string" || !JOB_WHENS.has(jobWhen)) return { ...dead, unreadable: `the job-level \`when: ${String(jobWhen)}\`` };
-  const candidates = pipelines([workflow ?? [], rules ?? []]);
+  const graph = jobGraph(config, Array.isArray(workflow) ? workflow : []);
+  const own = graph.job(job);
+  if ("unreadable" in own) return { ...dead, unreadable: own.unreadable };
+  const workflowVariables = graph.yamlVariables(undefined);
+  const workflowReads = Array.isArray(workflow) ? yamlVariableRead(workflow, workflowVariables) : undefined;
+  if (workflowReads) return { ...dead, unreadable: workflowReads };
+  const candidates = pipelines([workflow ?? [], ...graph.ruleLists(job)]);
   if (!candidates) return { ...dead, unreadable: "more than 4096 combinations of the variables its rules compare" };
 
   let automatic = false;
@@ -605,13 +762,13 @@ function jobStart(venues: Readonly<Record<string, string>>, file: string, job: s
   const selectors = new Set<string>();
   const schedules = new Set<string>();
   for (const pipeline of candidates) {
-    const created = workflow ? firstMatch(workflow, pipeline.vars, "always", WORKFLOW_WHENS) : "always";
-    if (typeof created !== "string") return { ...dead, unreadable: created.unreadable };
-    if (created === "never") continue;
-    const when = rules ? firstMatch(rules, pipeline.vars, jobWhen, JOB_RULE_WHENS) : jobWhen;
-    if (typeof when !== "string") return { ...dead, unreadable: when.unreadable };
-    if (when === "manual") byPerson = true;
-    if (!RUNS.has(when)) continue;
+    const created = workflow ? firstMatch(workflow, pipeline.vars, "always", WORKFLOW_WHENS) : { when: "always" };
+    if ("unreadable" in created) return { ...dead, unreadable: created.unreadable };
+    if (created.when === "never" || pathFiltered(created, pipeline.start)) continue;
+    const start = graph.effective(job, pipeline, new Set());
+    if (typeof start !== "string") return { ...dead, unreadable: start.unreadable };
+    if (start === "manual") byPerson = true;
+    if (start !== "runs") continue;
     if (pipeline.start === "automatic") automatic = true;
     if (pipeline.start === "schedule") schedules.add(pipeline.vars.HARVEY_SCHEDULE_KIND ?? "");
     if (pipeline.start === "person") {
@@ -804,7 +961,8 @@ function shellCommands(script: string): ShellCommand[] | undefined {
       while (index + 1 < script.length && script[index + 1] !== "\n") index += 1;
       continue;
     }
-    if (/\s/.test(char)) {
+    // Bash's blanks are space and tab: `\r`, `\v`, `\f` and a no-break space are word characters.
+    if (char === " " || char === "\t" || char === "\n") {
       finishToken();
       if (char === "\n") finishCommand();
       continue;

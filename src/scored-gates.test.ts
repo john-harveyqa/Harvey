@@ -154,7 +154,11 @@ describe("#1288 — the scored gates still have the cadence they claim", () => {
   it("accepts an invocation by CLI path or by package script, so the check above is not always-on", () => {
     for (const line of ["pnpm exec tsx src/cli/validate-x.ts", "pnpm validate:x"]) {
       const yml = pipeline([line], "  rules:\n    - changes:\n        - docs/**/*\n");
-      expect(checkScoredGates(inputs({ workflows: { [VENUE]: yml } }), gate({ cadence }), [], []), line).toEqual([]);
+      // Only the invocation is under test. Since MR !183 fix round 1 a path-filtered rule claims no
+      // automatic start, so the row's "every pipeline" start is (rightly) reported separately.
+      const violations = checkScoredGates(inputs({ workflows: { [VENUE]: yml } }), gate({ cadence }), [], []);
+      expect(violations.join("\n"), line).not.toContain("no supported top-level shell command");
+      expect(violations.join("\n"), line).toContain("runs only on demand");
     }
   });
 
@@ -494,6 +498,52 @@ describe("#1510 — a job's start is GitLab's first-match evaluation, not a per-
       "  when: never\n",
       "  rules: {}\n",
     ]) expect(verdict(keys, automaticRow), keys).toContain("start cannot be read");
+  });
+
+  // MR !183 fix round 1: the first version claimed these shapes under-claimed. The verifier measured
+  // each one reporting an automatic start that GitLab never makes. Each now fails closed.
+  describe("shapes outside the model fail closed, never as an automatic start (MR !183 fix round 1)", () => {
+    const MR = `'$CI_PIPELINE_SOURCE == "merge_request_event"'`;
+    const unreadable = "start cannot be read";
+    const notAutomatic = /has rules that admit no pipeline|runs only on demand|start cannot be read/;
+
+    it("reads `only:`/`except:` as unreadable", () => {
+      expect(verdict("  only: [tags]\n", automaticRow)).toContain(`${unreadable}: deciding it reaches \`only:\`/\`except:\``);
+      expect(verdict("  except: [main]\n", automaticRow)).toContain(unreadable);
+    });
+
+    it("reads a rules:if that compares a variable the YAML sets (global, job, or a rule's variables) as unreadable", () => {
+      const skip = `  rules:\n    - if: '$SKIP == "1"'\n      when: never\n    - if: ${MR}\n`;
+      expect(verdict(skip, automaticRow, `variables:\n  SKIP: "1"\n`)).toContain("which compares `$SKIP`, a variable the YAML sets");
+      expect(verdict(`  variables:\n    SKIP: "1"\n${skip}`, automaticRow)).toContain("which compares `$SKIP`, a variable the YAML sets");
+      const ruleSets = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "push"'\n      variables: {SKIP: "1"}\n${skip.split("\n").slice(1).join("\n")}`;
+      expect(verdict(ruleSets, automaticRow)).toContain("which compares `$SKIP`");
+      // Control: the same comparison of a variable only a pipeline sets is readable.
+      expect(verdict(skip, automaticRow)).toBe("");
+    });
+
+    it("claims no automatic start from a matched `exists:` or `changes:` rule", () => {
+      expect(verdict(`  rules:\n    - if: ${MR}\n      exists: [does/not/exist]\n`, automaticRow)).toMatch(notAutomatic);
+      expect(verdict(`  rules:\n    - if: ${MR}\n      changes: [does/not/exist]\n`, automaticRow)).toMatch(notAutomatic);
+      // A `changes:` filter is true in a web pipeline (no push event), so that start still counts.
+      const webChanges = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "web" && $HARVEY_RUN_JOB == "x"'\n      changes: [src/**]\n`;
+      expect(verdict(webChanges, { ...manualRow, when: "on demand only — HARVEY_RUN_JOB=x" })).toBe("");
+    });
+
+    it("reads a job that waits on a manual job as on demand: through `needs:`, or behind a blocking manual job in an earlier stage", () => {
+      const viaNeeds = (keys: string) => `stages: [build, test]\ny:\n  stage: build\n${keys}  script: [echo]\n`;
+      expect(verdict("  needs: [y]\n", automaticRow, viaNeeds("  when: manual\n"))).toContain("runs only on demand");
+      expect(verdict("  needs: [y]\n", automaticRow, viaNeeds(""))).toBe("");
+      // No `needs:`: a blocking manual job (a manual rule) in an earlier stage holds the job; a
+      // non-blocking one (job-level manual, allow_failure true by default) does not.
+      const ruled = viaNeeds(`  rules:\n    - when: manual\n`);
+      expect(verdict("", automaticRow, ruled)).toContain("runs only on demand");
+      expect(verdict("", automaticRow, viaNeeds("  when: manual\n"))).toBe("");
+      expect(verdict("", automaticRow, viaNeeds("  when: manual\n  allow_failure: false\n"))).toContain("runs only on demand");
+      // A needed job that never runs gives no start; an optional one does not hold the job.
+      expect(verdict("  needs: [y]\n", automaticRow, viaNeeds("  rules:\n    - when: never\n"))).toContain("has rules that admit no pipeline");
+      expect(verdict("  needs: [{job: y, optional: true}]\n", automaticRow, viaNeeds("  rules:\n    - when: never\n"))).toBe("");
+    });
   });
 
   it("item 4: --seed-dead-venue's seed applies to the parsed job, so a reworded rule cannot make it a no-op", () => {

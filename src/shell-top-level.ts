@@ -33,7 +33,8 @@ interface Lexed {
 
 // Longest first, so `;;&` is not read as `;;` then `&`.
 const OPERATORS = [";;&", ";;", ";&", "&&", "&>>", "&>", "||", "|&", "<<<", "<<-", "<<", "<>", "<&", ">>", ">&", ">|", ";", "&", "|", "(", ")", "<", ">"];
-const METACHAR = /[\s;&|()<>]/;
+// Bash's blanks are space and tab only: a carriage return, form feed or no-break space is part of a word.
+const METACHAR = /[ \t\n;&|()<>]/;
 
 /**
  * Split a script into words and operators the way Bash's reader does for the subset that decides
@@ -44,7 +45,7 @@ const METACHAR = /[\s;&|()<>]/;
 function lex(script: string): Lexed | undefined {
   const lexemes: Lexeme[] = [];
   const continuations = new Set<number>();
-  const heredocs: { delimiter: string; stripTabs: boolean }[] = [];
+  const heredocs: { delimiter: string; stripTabs: boolean; quoted: boolean }[] = [];
   let pendingHeredoc: boolean | undefined;
   let i = 0;
 
@@ -53,6 +54,19 @@ function lex(script: string): Lexed | undefined {
     for (let j = from; j < script.length; j += 1) {
       if (escapes && script[j] === "\\") j += 1;
       else if (script[j] === close) return j + 1;
+    }
+    return undefined;
+  };
+  // A heredoc inside a substitution is refused: its body may hold the substitution's own `)` or
+  // backtick, and Bash versions disagree on how to read that (3.2 and 5.3 differ, #1569 fix round 1).
+  // A here-string (`<<<`) has no body, so it is read through.
+  const backtick = (from: number): number | undefined => {
+    for (let j = from; j < script.length; j += 1) {
+      if (script[j] === "\\") j += 1;
+      else if (script[j] === "<" && script[j + 1] === "<") {
+        if (script[j + 2] !== "<") return undefined;
+        j += 2;
+      } else if (script[j] === "`") return j + 1;
     }
     return undefined;
   };
@@ -66,7 +80,7 @@ function lex(script: string): Lexed | undefined {
       if (c === '"') return j + 1;
       let end: number | undefined = j + 1;
       if (c === "\\") end = escape(j);
-      else if (c === "`") end = scanTo(j + 1, "`", true);
+      else if (c === "`") end = backtick(j + 1);
       else if (c === "$" && (script[j + 1] === "(" || script[j + 1] === "{")) end = nested(j + 2, script[j + 1] as "(" | "{");
       if (end === undefined) return undefined;
       j = end;
@@ -84,8 +98,11 @@ function lex(script: string): Lexed | undefined {
       if (c === "\\") end = escape(j);
       else if (c === "'") end = scanTo(j + 1, "'", false);
       else if (c === '"') end = double(j + 1);
-      else if (c === "`") end = scanTo(j + 1, "`", true);
-      else if (c === open) depth += 1;
+      else if (c === "`") end = backtick(j + 1);
+      else if (c === "<" && script[j + 1] === "<") {
+        if (script[j + 2] !== "<") return undefined;
+        end = j + 3;
+      } else if (c === open) depth += 1;
       else if (c === close && (depth -= 1) === 0) return j + 1;
       if (end === undefined) return undefined;
       j = end;
@@ -93,12 +110,19 @@ function lex(script: string): Lexed | undefined {
     return undefined;
   };
   const readHeredocBodies = (): boolean => {
-    for (const { delimiter, stripTabs } of heredocs.splice(0)) {
+    for (const { delimiter, stripTabs, quoted } of heredocs.splice(0)) {
       for (;;) {
         if (i >= script.length) return false;
-        const eol = script.indexOf("\n", i);
-        const line = script.slice(i, eol < 0 ? script.length : eol);
-        i = eol < 0 ? script.length : eol + 1;
+        // With an unquoted delimiter Bash removes backslash-newline in the body before it looks for
+        // the delimiter line, so a line ending `\` followed by `EOF` is one line, not the end.
+        let line = "";
+        for (let continued = true; continued;) {
+          const eol = script.indexOf("\n", i);
+          const part = script.slice(i, eol < 0 ? script.length : eol);
+          i = eol < 0 ? script.length : eol + 1;
+          continued = !quoted && eol >= 0 && /(?:^|[^\\])(?:\\\\)*\\$/.test(part);
+          line += continued ? part.slice(0, -1) : part;
+        }
         if ((stripTabs ? line.replace(/^\t+/, "") : line) === delimiter) break;
       }
     }
@@ -118,7 +142,7 @@ function lex(script: string): Lexed | undefined {
       if (!readHeredocBodies()) return undefined;
       continue;
     }
-    if (/\s/.test(c)) {
+    if (c === " " || c === "\t") {
       i += 1;
       continue;
     }
@@ -146,7 +170,7 @@ function lex(script: string): Lexed | undefined {
         plain = false;
         if (ch === "'") end = scanTo(i + 1, "'", false);
         else if (ch === '"') end = double(i + 1);
-        else if (ch === "`") end = scanTo(i + 1, "`", true);
+        else if (ch === "`") end = backtick(i + 1);
         else if (next === "'") end = ch === "$" ? scanTo(i + 2, "'", true) : i + 1;
         else if (next === "(" || ch === "$") end = nested(i + 2, next as "(" | "{");
       }
@@ -156,7 +180,8 @@ function lex(script: string): Lexed | undefined {
     const text = script.slice(start, i);
     lexemes.push({ kind: "word", text, plain, start, end: i });
     if (pendingHeredoc !== undefined) {
-      heredocs.push({ delimiter: text.replace(/\\\n/g, "").replace(/['"\\]/g, ""), stripTabs: pendingHeredoc });
+      const delimiter = text.replace(/\\\n/g, "");
+      heredocs.push({ delimiter: delimiter.replace(/['"\\]/g, ""), stripTabs: pendingHeredoc, quoted: /['"\\]/.test(delimiter) });
       pendingHeredoc = undefined;
     }
   }
