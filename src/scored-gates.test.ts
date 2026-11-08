@@ -505,7 +505,7 @@ describe("#1510 — a job's start is GitLab's first-match evaluation, not a per-
   describe("shapes outside the model fail closed, never as an automatic start (MR !183 fix round 1)", () => {
     const MR = `'$CI_PIPELINE_SOURCE == "merge_request_event"'`;
     const unreadable = "start cannot be read";
-    const notAutomatic = /has rules that admit no pipeline|runs only on demand|start cannot be read/;
+    const notAutomatic = /has rules that admit no pipeline|runs only on demand|start cannot be read|not an automatic cadence/;
 
     it("reads `only:`/`except:` as unreadable", () => {
       expect(verdict("  only: [tags]\n", automaticRow)).toContain(`${unreadable}: deciding it reaches \`only:\`/\`except:\``);
@@ -522,9 +522,14 @@ describe("#1510 — a job's start is GitLab's first-match evaluation, not a per-
       expect(verdict(skip, automaticRow)).toBe("");
     });
 
-    it("claims no automatic start from a matched `exists:` or `changes:` rule", () => {
-      expect(verdict(`  rules:\n    - if: ${MR}\n      exists: [does/not/exist]\n`, automaticRow)).toMatch(notAutomatic);
-      expect(verdict(`  rules:\n    - if: ${MR}\n      changes: [does/not/exist]\n`, automaticRow)).toMatch(notAutomatic);
+    it("claims no automatic start from a matched `exists:` or `changes:` rule, and says why rather than calling the job dead", () => {
+      const pathFilteredText = "depends on changed or existing files, and it is not an automatic cadence";
+      for (const filter of ["exists", "changes"]) {
+        const v = verdict(`  rules:\n    - if: ${MR}\n      ${filter}: [does/not/exist]\n`, automaticRow);
+        expect(v, filter).toMatch(notAutomatic);
+        expect(v, filter).toContain(pathFilteredText);
+        expect(v, filter).not.toContain("admit no pipeline");
+      }
       // A `changes:` filter is true in a web pipeline (no push event), so that start still counts.
       const webChanges = `  rules:\n    - if: '$CI_PIPELINE_SOURCE == "web" && $HARVEY_RUN_JOB == "x"'\n      changes: [src/**]\n`;
       expect(verdict(webChanges, { ...manualRow, when: "on demand only — HARVEY_RUN_JOB=x" })).toBe("");
@@ -543,6 +548,26 @@ describe("#1510 — a job's start is GitLab's first-match evaluation, not a per-
       // A needed job that never runs gives no start; an optional one does not hold the job.
       expect(verdict("  needs: [y]\n", automaticRow, viaNeeds("  rules:\n    - when: never\n"))).toContain("has rules that admit no pipeline");
       expect(verdict("  needs: [{job: y, optional: true}]\n", automaticRow, viaNeeds("  rules:\n    - when: never\n"))).toBe("");
+    });
+
+    // Fix round 2 (MR !183 re-verifier probes Z23, Z23b, Z1, Z4), each measured passing an
+    // automatic row at d3100b72.
+    it("Z23: applies a matched rule's `needs:`, which replaces the job's", () => {
+      const manualY = "y:\n  when: manual\n  allow_failure: false\n  script: [echo]\n";
+      expect(verdict(`  rules:\n    - if: ${MR}\n      needs: [y]\n`, automaticRow, manualY)).toContain("runs only on demand");
+      expect(verdict(`  needs: []\n  rules:\n    - if: ${MR}\n      needs: [y]\n`, automaticRow, manualY)).toContain("runs only on demand");
+      // Replacement, not addition: a rule's `needs: []` frees a job whose own `needs:` names the manual job.
+      expect(verdict(`  needs: [y]\n  rules:\n    - if: ${MR}\n      needs: []\n`, automaticRow, manualY)).toBe("");
+    });
+
+    it("Z1: reads a rules:if comparing a `parallel:matrix` variable as unreadable", () => {
+      const matrix = `  parallel:\n    matrix:\n      - A: ["1"]\n  rules:\n    - if: '$A == "1"'\n      when: never\n    - if: ${MR}\n`;
+      expect(verdict(matrix, automaticRow)).toContain("which compares `$A`, a variable the YAML sets");
+    });
+
+    it("Z4: reads `${VAR}` in a rules:if as unreadable, as GitLab's lexer does not accept it", () => {
+      const braced = `  rules:\n    - if: '\${SKIP} == "1"'\n      when: never\n    - if: ${MR}\n`;
+      expect(verdict(braced, automaticRow)).toContain("start cannot be read: deciding it reaches the rule `if: ${SKIP} == \"1\"`");
     });
   });
 

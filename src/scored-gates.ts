@@ -449,6 +449,8 @@ interface JobStart {
   readonly schedules: readonly string[];
   /** Some pipeline starts it. False for all-`never` rules, or rules no pipeline the workflow admits reaches: a dead venue. */
   readonly admitted: boolean;
+  /** In some pipeline a `changes:`/`exists:` filter decided the start, so it claimed none there. */
+  readonly pathFiltered: boolean;
   /** Deciding the start reached a rule outside what this reader evaluates; nothing above is then trustworthy. */
   readonly unreadable?: string;
 }
@@ -457,7 +459,8 @@ type CiVars = Readonly<Record<string, string>>;
 
 /**
  * The `rules:if` subset .gitlab-ci.yml uses: `$A == "literal"`, `$A == $B`, `&&`, `||` and
- * parentheses. An unset variable equals nothing. Undefined for any other shape, which firstMatch
+ * parentheses, where a variable is `$` and word characters (`${A}` is not GitLab's lexeme and is
+ * refused). An unset variable equals nothing. Undefined for any other shape, which firstMatch
  * reports as unreadable and jobStartProblem as a violation: never guessed, never skipped.
  */
 function ruleIf(expression: string, vars: CiVars): boolean | undefined {
@@ -465,7 +468,8 @@ function ruleIf(expression: string, vars: CiVars): boolean | undefined {
   let index = 0;
   let supported = true;
   const operand = (token: string | undefined): string | undefined => {
-    if (token?.startsWith("$")) return vars[token.slice(1)];
+    // GitLab's variable lexeme is `$` and word characters only: `${X}` is no valid expression there.
+    if (token !== undefined && /^\$\w+$/.test(token)) return vars[token.slice(1)];
     if (token?.startsWith('"')) return token.slice(1, -1);
     supported = false;
     return undefined;
@@ -607,20 +611,29 @@ interface OwnJob {
   readonly definition: Mapping;
 }
 
-/** How a job starts in one pipeline: on its own, only once a person presses a manual job, or not at all (or not knowably). */
-type Effective = "runs" | "manual" | "none";
+/**
+ * How a job starts in one pipeline: on its own, only once a person presses a manual job, not at all,
+ * or `uncertain` because a `changes:`/`exists:` filter (on it or on a job it needs) decides it.
+ */
+type Effective = "runs" | "manual" | "none" | "uncertain";
 
 /**
  * The pipeline's jobs, read for how each starts in a given pipeline and what it waits on. A job
- * with `needs:` waits on exactly those jobs; one without waits on every job in an earlier stage, of
+ * with `needs:` in force (its own, or a matched rule's, which replaces it) waits on exactly those
+ * jobs; one without waits on every job in an earlier stage, of
  * which only a blocking manual job (a manual rule, or a manual job with `allow_failure` not true)
  * holds it.
  */
 function jobGraph(config: Mapping, workflow: readonly unknown[]) {
   const keysOf = (value: unknown): string[] => (isMapping(value) ? Object.keys(value) : []);
   const ruleVariables = (rules: unknown): string[] => (Array.isArray(rules) ? rules.flatMap((rule) => (isMapping(rule) ? keysOf(rule.variables) : [])) : []);
+  // `parallel:matrix` keys are variables the YAML sets for each matrix job, as job `variables:` are.
+  const matrixVariables = (definition: Mapping | undefined): string[] => {
+    const matrix = isMapping(definition?.parallel) ? definition.parallel.matrix : undefined;
+    return Array.isArray(matrix) ? matrix.flatMap(keysOf) : [];
+  };
   const yamlVariables = (definition: Mapping | undefined): Set<string> =>
-    new Set([...keysOf(config.variables), ...ruleVariables(workflow), ...keysOf(definition?.variables), ...ruleVariables(definition?.rules)]);
+    new Set([...keysOf(config.variables), ...ruleVariables(workflow), ...keysOf(definition?.variables), ...ruleVariables(definition?.rules), ...matrixVariables(definition)]);
   const stages: unknown[] = Array.isArray(config.stages) ? config.stages : ["build", "test", "deploy"];
   const stageIndex = (stage: unknown): number | undefined => {
     if (stage === ".pre") return -1;
@@ -650,21 +663,22 @@ function jobGraph(config: Mapping, workflow: readonly unknown[]) {
     return result;
   };
 
-  /** The `when` a job's own rules give in this pipeline; `uncertain` when a path filter decides it. */
-  const ownWhen = (name: string, pipeline: Pipeline): { when: string; blocking: boolean; uncertain: boolean } | Unreadable => {
+  /**
+   * The `when` a job's own rules give in this pipeline, `uncertain` when a path filter decides it, and
+   * the `needs:` in force: a matched rule's `needs:` completely replaces the job's (GitLab's rule).
+   */
+  const ownWhen = (name: string, pipeline: Pipeline): { when: string; blocking: boolean; uncertain: boolean; needs: unknown } | Unreadable => {
     const own = job(name);
     if ("unreadable" in own) return own;
     const match: Match = own.rules ? firstMatch(own.rules, pipeline.vars, own.jobWhen, JOB_RULE_WHENS) : { when: own.jobWhen };
     if ("unreadable" in match) return match;
     // GitLab defaults a manual job to allow_failure: true, and a manual job from `rules` to false (blocking).
     const allowFailure = match.rule?.allow_failure ?? own.definition.allow_failure ?? !own.rules;
-    return { when: match.when, blocking: match.when === "manual" && allowFailure !== true, uncertain: pathFiltered(match, pipeline.start) };
+    const needs = match.rule !== undefined && "needs" in match.rule ? match.rule.needs : own.definition.needs;
+    return { when: match.when, blocking: match.when === "manual" && allowFailure !== true, uncertain: pathFiltered(match, pipeline.start), needs };
   };
 
-  const needsOf = (name: string): { target: string; optional: boolean }[] | Unreadable | undefined => {
-    const own = job(name);
-    if ("unreadable" in own) return own;
-    const needs = own.definition.needs;
+  const needsOf = (name: string, needs: unknown): { target: string; optional: boolean }[] | Unreadable | undefined => {
     if (needs === undefined) return undefined;
     if (!Array.isArray(needs)) return { unreadable: `\`needs:\` on job ${name} that is not a list` };
     const out: { target: string; optional: boolean }[] = [];
@@ -680,17 +694,17 @@ function jobGraph(config: Mapping, workflow: readonly unknown[]) {
     if (seen.has(name)) return { unreadable: `a \`needs:\` cycle through job ${name}` };
     const own = ownWhen(name, pipeline);
     if ("unreadable" in own) return own;
-    if (own.uncertain) return "none";
+    if (own.uncertain) return "uncertain";
     if (own.when === "manual") return "manual";
     if (!RUNS.has(own.when)) return "none";
-    const needs = needsOf(name);
+    const needs = needsOf(name, own.needs);
     if (needs !== undefined && "unreadable" in needs) return needs;
     let waits = false;
     if (needs) {
       for (const need of needs) {
         const upstream = effective(need.target, pipeline, new Set([...seen, name]));
         if (typeof upstream !== "string") return upstream;
-        if (upstream === "none" && !need.optional) return "none";
+        if ((upstream === "none" || upstream === "uncertain") && !need.optional) return upstream;
         if (upstream === "manual") waits = true;
       }
     } else {
@@ -713,13 +727,16 @@ function jobGraph(config: Mapping, workflow: readonly unknown[]) {
     return waits ? "manual" : "runs";
   };
 
-  /** Rule lists whose compared variables decide this job's start: its own and every job it `needs:`. */
+  /** Rule lists whose compared variables decide this job's start: its own and every job it may `needs:` (job- or rule-level). */
   const ruleLists = (name: string, seen: ReadonlySet<string> = new Set()): (readonly unknown[])[] => {
     const own = job(name);
     if ("unreadable" in own || seen.has(name)) return [];
-    const needs = needsOf(name);
-    const upstream = Array.isArray(needs) ? needs.flatMap((need) => ruleLists(need.target, new Set([...seen, name]))) : [];
-    return [own.rules ?? [], ...upstream];
+    const declared = [own.definition.needs, ...(own.rules ?? []).map((rule) => (isMapping(rule) ? rule.needs : undefined))];
+    const targets = declared.flatMap((needs) => {
+      const parsed = needsOf(name, needs);
+      return Array.isArray(parsed) ? parsed.map((need) => need.target) : [];
+    });
+    return [own.rules ?? [], ...targets.flatMap((target) => ruleLists(target, new Set([...seen, name])))];
   };
 
   return { job, effective, ruleLists, yamlVariables };
@@ -735,17 +752,21 @@ function jobGraph(config: Mapping, workflow: readonly unknown[]) {
  * waits on a manual job (one it `needs:`, or a blocking manual job in an earlier stage when it has no
  * `needs:`) starts only when a person presses that job, so it reads as on demand, never automatic.
  *
- * Every shape outside that model fails closed (MR !183 fix round 1: the first version said these
- * under-claimed, and five of them over-claimed). `only:`/`except:`, a `rules:if` that compares a
- * variable the YAML itself sets (global, job, or a rule's `variables:`), and comparisons outside
- * ruleIf's subset are unreadable, which is a violation. A matched `changes:`/`exists:` rule claims
- * no start where its outcome depends on files (pathFiltered).
+ * The `needs:` in force is the matched rule's when it has one (GitLab replaces the job's with it).
+ *
+ * These shapes are outside the model, and each fails closed rather than reading as a start (MR !183
+ * fix rounds 1 and 2; the first version said they under-claimed, and several over-claimed):
+ * `only:`/`except:`; a `rules:if` that compares a variable the YAML itself sets (global, job,
+ * `parallel:matrix`, or a rule's `variables:`); a `rules:if` outside ruleIf's subset, `${VAR}`
+ * included. Each of those is unreadable, which is a violation. A matched `changes:`/`exists:` rule
+ * claims no start where its outcome depends on files (pathFiltered), and jobStartProblem says so
+ * in its own words. This is a list of the shapes measured, not a proof that no other shape exists.
  */
 function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
   const found = jobDefinition(venues, file, job);
   if (typeof found === "string") return found;
   const { config } = found;
-  const dead = { automatic: false, selectors: [], startsWithoutSchedule: false, schedules: [], admitted: false };
+  const dead = { automatic: false, selectors: [], startsWithoutSchedule: false, schedules: [], admitted: false, pathFiltered: false };
   const workflow = isMapping(config.workflow) ? config.workflow.rules : undefined;
   if (workflow !== undefined && !Array.isArray(workflow)) return { ...dead, unreadable: "`workflow:rules` that is not a list" };
   const graph = jobGraph(config, Array.isArray(workflow) ? workflow : []);
@@ -759,14 +780,16 @@ function jobStart(venues: Readonly<Record<string, string>>, file: string, job: s
 
   let automatic = false;
   let byPerson = false;
+  let filtered = false;
   const selectors = new Set<string>();
   const schedules = new Set<string>();
   for (const pipeline of candidates) {
     const created = workflow ? firstMatch(workflow, pipeline.vars, "always", WORKFLOW_WHENS) : { when: "always" };
     if ("unreadable" in created) return { ...dead, unreadable: created.unreadable };
-    if (created.when === "never" || pathFiltered(created, pipeline.start)) continue;
-    const start = graph.effective(job, pipeline, new Set());
+    if (created.when === "never") continue;
+    const start = pathFiltered(created, pipeline.start) ? "uncertain" : graph.effective(job, pipeline, new Set());
     if (typeof start !== "string") return { ...dead, unreadable: start.unreadable };
+    if (start === "uncertain") filtered = true;
     if (start === "manual") byPerson = true;
     if (start !== "runs") continue;
     if (pipeline.start === "automatic") automatic = true;
@@ -777,7 +800,7 @@ function jobStart(venues: Readonly<Record<string, string>>, file: string, job: s
     }
   }
   const startsWithoutSchedule = automatic || byPerson;
-  return { automatic, selectors: [...selectors].sort(), startsWithoutSchedule, schedules: [...schedules].sort(), admitted: startsWithoutSchedule || schedules.size > 0 };
+  return { automatic, selectors: [...selectors].sort(), startsWithoutSchedule, schedules: [...schedules].sort(), admitted: startsWithoutSchedule || schedules.size > 0, pathFiltered: filtered };
 }
 
 /** A CI venue as a cadence row names it: the job, and the start the row claims for it. */
@@ -797,6 +820,10 @@ export function jobStartProblem(venues: Readonly<Record<string, string>>, venue:
   if (typeof start === "string") return undefined;
   if (start.unreadable !== undefined) {
     return `${venue.file} job ${venue.job}'s start cannot be read: deciding it reaches ${start.unreadable}, outside what this reader evaluates. An unreadable start is not a passing one (#1510).`;
+  }
+  // A path-filtered start is not dead: retiring the gate on a "never runs" message would be wrong.
+  if (!start.admitted && start.pathFiltered) {
+    return `${venue.file} job ${venue.job} starts only when a \`changes:\`/\`exists:\` filter matches (on it, its workflow rule, or a job it needs), so whether it runs depends on changed or existing files, and it is not an automatic cadence. Remove the filter from the start this row claims, or say so in the row and declare kind "none" with a recorded REASON (#1510).`;
   }
   if (!start.admitted) {
     return `${venue.file} job ${venue.job} has rules that admit no pipeline, so it never runs. A dead venue is no cadence; declare kind "none" with a recorded REASON, or restore the job's rules (#1420).`;
