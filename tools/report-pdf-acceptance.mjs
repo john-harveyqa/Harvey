@@ -66,6 +66,28 @@ async function waitForPageProgress(page, label, predicate, { arg = null, turnBud
   } finally { stopped.done = true; }
 }
 
+// Keyboard step: Enter on the first finding link must land focus on its card. Every click above leaves
+// two revealFinding calls pending (hashchange and the click handler's timer), and either can fire late
+// and steal focus to the card named by location.hash. Reloading without a hash drops both, so the
+// step starts from a page with nothing pending (#1662).
+async function keyboardNavigation(page, url) {
+  await page.goto(url);
+  assert.equal(await page.evaluate(() => location.hash), "", "keyboard step must start without a pending reveal");
+  const links = page.locator("a.finding-link");
+  const firstHref = await links.first().getAttribute("href");
+  assert.equal(await links.nth(1).evaluate((el) => getComputedStyle(el).outlineStyle), "none", "an unfocused link has no outline");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  // Where Shift+Tab lands follows Chrome's sequential-focus starting point, so the first link is
+  // focused explicitly after the keyboard modality is set, and asserted before Enter.
+  await links.first().focus();
+  await waitForPageProgress(page, "first link focused", (href) => document.activeElement?.getAttribute("href") === href, { arg: firstHref });
+  const ring = await links.first().evaluate((el) => ({ width: getComputedStyle(el).outlineWidth, style: getComputedStyle(el).outlineStyle, visible: el.matches(":focus-visible") }));
+  assert.deepEqual(ring, { width: "3px", style: "solid", visible: true }, "keyboard focus must draw the 3px outline");
+  await page.keyboard.press("Enter");
+  await waitForPageProgress(page, "Enter on a finding link", (href) => location.hash === href && document.activeElement?.id === href.slice(1), { arg: firstHref });
+}
+
 const rendered = await run(process.execPath, [join(root, "report-template/render.mjs"), fixture, output]);
 assert.equal(rendered.status, 0, rendered.stderr);
 const pdfPath = join(output, "report.pdf");
@@ -90,6 +112,7 @@ const inspected = await inspect(pdfPath);
 assert.equal(inspected.status, 0, inspected.stderr);
 writeFileSync(join(output, "pdf-receipt.json"), inspected.stdout);
 
+const reportUrl = pathToFileURL(join(output, "report.html")).href;
 const browser = await chromium.launch();
 try {
   // The wait must still fail when the page never reaches the state, and when the page stops turning.
@@ -103,6 +126,19 @@ try {
   const hung = await waitForPageProgress(probe, "hung", () => false, { turnBudget: 1e9, stallMs: 1500 }).then(() => null, (error) => error);
   assert.match(String(hung?.message), /hung: page stalled/, "A page that stops turning must fail");
   await probe.close({ runBeforeUnload: false }).catch(() => {});
+  // Seeded race: the click handler's reveal timer (and so its focus move) fires 300/800 ms late, after
+  // the click returns. The keyboard step must still pass because it starts from a drained page.
+  for (const delay of [300, 800]) {
+    const racing = await browser.newPage();
+    await racing.addInitScript((ms) => {
+      const original = window.setTimeout;
+      window.setTimeout = (fn, wait, ...rest) => original(fn, wait === 0 ? ms : wait, ...rest);
+    }, delay);
+    await racing.goto(reportUrl);
+    await racing.locator("a.finding-link").last().click();
+    await keyboardNavigation(racing, reportUrl);
+    await racing.close();
+  }
   const page = await browser.newPage();
   await page.goto(pathToFileURL(join(output, "report.html")).href);
   const links = page.locator("a.finding-link");
@@ -123,18 +159,7 @@ try {
     assert.ok((await target.innerText()).includes(f.evidence));
     if (f.confidence !== "N/A") assert.ok((await target.innerText()).includes(f.fix));
   }
-  const firstHref = await links.first().getAttribute("href");
-  await links.first().focus();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Shift+Tab");
-  // Tab/Shift+Tab put the page in keyboard modality, but where Shift+Tab lands follows Chrome's
-  // sequential-focus starting point (the last fragment target, sometimes the page body), so the first
-  // link is focused explicitly and asserted before Enter is pressed on it (#1662).
-  await links.first().focus();
-  await waitForPageProgress(page, "first link focused", (href) => document.activeElement?.getAttribute("href") === href, { arg: firstHref });
-  assert.equal(await links.first().evaluate((el) => getComputedStyle(el).outlineWidth), "3px");
-  await page.keyboard.press("Enter");
-  await waitForPageProgress(page, "Enter on a finding link", (href) => location.hash === href && document.activeElement?.id === href.slice(1), { arg: firstHref });
+  await keyboardNavigation(page, reportUrl);
 
   // Dropping an actual target card must break both HTML navigation and the exported PDF.
   const brokenHtml = await page.evaluate(() => {
