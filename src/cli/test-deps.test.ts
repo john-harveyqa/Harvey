@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -160,51 +160,127 @@ describe("test-deps CLI (GitLab #1603)", () => {
 
   // GitLab #1530: a signalled `test-deps run` left its vitest workers running (PPID 1) for close to an
   // hour, because the blocking spawn it ran vitest under dies on the signal with the child still alive.
-  // Only processes THIS test started are ever signalled: the fixture's test records its own pids.
+  // Only processes THIS test started are ever signalled: each fixture test records its own pids, and
+  // every wait below is anchored to progress (a file appearing, the entry exiting), never to a wall
+  // budget of its own; the suite's test timeout is the one deadline.
   it.each(["SIGTERM", "SIGINT"] as const)("a %s to a running `run` stops the vitest workers and the test's own children before it exits", async (signal) => {
-    const fixture = fixtureRepo();
-    // vitest resolves its root through the /var -> /private/var symlink, so a file filter spelled with the unresolved path matches nothing.
-    const root = realpathSync(fixture.root);
-    const manifest = fixture.manifest;
-    const pidFile = join(root, "pids.json");
-    writeFileSync(join(root, "a.test.ts"), [
-      'import { spawn } from "node:child_process";',
-      'import { writeFileSync } from "node:fs";',
-      'import { it } from "vitest";',
-      'it("holds a worker and a child open", async () => {',
-      '  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
-      `  writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([process.pid, process.ppid, child.pid]));`,
-      "  await new Promise((resolve) => setTimeout(resolve, 120000));",
-      "});",
-      "",
-    ].join("\n"));
-    const clean = { ...process.env };
-    for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
-    // Its own process group, so the signal below reaches only the launcher, the way a supervisor signals the verify entry point.
-    const entry = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), "run", "--base", "HEAD", "--root", root, "--manifest", manifest], { cwd: root, env: clean, stdio: ["ignore", "pipe", "pipe"], detached: true });
-    let output = "";
-    entry.stdout!.on("data", (chunk: Buffer) => { output += chunk; });
-    entry.stderr!.on("data", (chunk: Buffer) => { output += chunk; });
-    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => entry.on("exit", (code, sig) => done({ code, signal: sig })));
-    const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
-    let pids: number[] = [];
+    const fixture = signalFixture();
+    writeFileSync(join(fixture.root, "a.test.ts"), holdOpenTest(fixture.pidFile));
+    const run = startEntry(fixture, ["run", "--base", "HEAD", "--manifest", fixture.manifest]);
     try {
-      const deadline = Date.now() + 15000;
-      while (!existsSync(pidFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-      expect(existsSync(pidFile), `the fixture test never started; the run printed: ${output}`).toBe(true);
-      pids = JSON.parse(readFileSync(pidFile, "utf8")) as number[];
+      const pids = await run.untilPids();
       expect(pids.every(alive)).toBe(true);
-      process.kill(entry.pid!, signal);
-      const result = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 8000))]);
-      expect(result, "the entry point did not exit after the signal").not.toBeNull();
+      process.kill(run.entry.pid!, signal);
+      const result = await run.exited;
       // 128 + signal number is what a shell reports; a bare re-kill reports `signal` instead. Either is "died of the signal".
-      expect(result!.code === (signal === "SIGTERM" ? 143 : 130) || result!.signal === signal).toBe(true);
-      const settle = Date.now() + 4000;
-      while (pids.some(alive) && Date.now() < settle) await new Promise((r) => setTimeout(r, 100));
+      expect(result.code === (signal === "SIGTERM" ? 143 : 130) || result.signal === signal, run.output()).toBe(true);
+      while (pids.some(alive)) await sleep(25);
       expect(pids.filter(alive), "processes from the run that survived its exit").toEqual([]);
     } finally {
-      for (const pid of pids) if (alive(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-      if (entry.exitCode === null && entry.signalCode === null) try { process.kill(entry.pid!, "SIGKILL"); } catch { /* already gone */ }
+      run.cleanUp();
+    }
+  });
+
+  // The blocking bug found in review of this change: the trace's re-run loop read the 128 + n exit of a
+  // signalled vitest as "that file failed alone", then started the next file's re-run under fresh signal
+  // handlers and exited 1. A signal is a stop order: no further vitest run, and the status is 128 + n.
+  it("a signal during the trace's one-file re-runs stops the loop and exits 128 + n, without starting the next re-run", async () => {
+    const fixture = signalFixture();
+    const runs = join(fixture.root, "runs.log");
+    for (const name of ["a", "b"]) writeFileSync(join(fixture.root, `${name}.test.ts`), failFirstThenHold(name, runs, fixture.pidFile));
+    // The fixture's own trace config: the real tracer setup file over the fixture's two tests.
+    mkdirSync(join(fixture.root, "tools"));
+    writeFileSync(join(fixture.root, "tools", "test-deps.vitest.config.ts"), `export default { test: { testTimeout: 120000, setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };\n`);
+    const manifestBefore = readFileSync(fixture.manifest, "utf8");
+    const run = startEntry(fixture, ["--full", "--manifest", fixture.manifest]);
+    try {
+      const pids = await run.untilPids();
+      process.kill(run.entry.pid!, "SIGTERM");
+      const result = await run.exited;
+      expect(result.code, run.output()).toBe(143);
+      expect(run.output()).toContain("test-deps: stopped by SIGTERM; nothing was written");
+      // Two files failed the full run and one was held open in its re-run, then signalled: a fourth line would be the next re-run.
+      expect(readFileSync(runs, "utf8").split("\n").filter(Boolean), run.output()).toHaveLength(3);
+      while (pids.some(alive)) await sleep(25);
+      expect(readFileSync(fixture.manifest, "utf8"), "a signalled trace must not rewrite the manifest").toBe(manifestBefore);
+    } finally {
+      run.cleanUp();
     }
   });
 });
+
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** A fixture repo reached through its realpath: vitest resolves its root through /var -> /private/var, so a file filter spelled with the unresolved path matches nothing. */
+function signalFixture(): { root: string; manifest: string; pidFile: string } {
+  const fixture = fixtureRepo();
+  const root = realpathSync(fixture.root);
+  // The fixture tests hold a worker open until signalled; vitest's own 5 s default would end them first on a slow host.
+  writeFileSync(join(root, "vitest.config.mjs"), "export default { test: { testTimeout: 120000 } };\n");
+  return { root, manifest: fixture.manifest, pidFile: join(root, "pids.json") };
+}
+
+/** Publishes the recorded pids through a temp file and a rename, so the reader never parses half a file. */
+const publishPids = (pidFile: string, expression: string): string =>
+  `  writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, JSON.stringify(${expression}));\n  renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)});`;
+
+function holdOpenTest(pidFile: string): string {
+  return [
+    'import { spawn } from "node:child_process";',
+    'import { renameSync, writeFileSync } from "node:fs";',
+    'import { it } from "vitest";',
+    'it("holds a worker and a child open", async () => {',
+    '  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
+    publishPids(pidFile, "[process.pid, process.ppid, child.pid]"),
+    "  await new Promise((resolve) => setTimeout(resolve, 120000));",
+    "});",
+    "",
+  ].join("\n");
+}
+
+/** Fails in the first (whole-suite) run and holds open in the re-run, told apart by how often the shared log already names it. */
+function failFirstThenHold(name: string, runs: string, pidFile: string): string {
+  return [
+    'import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";',
+    'import { it } from "vitest";',
+    `it(${JSON.stringify(name)}, async () => {`,
+    `  appendFileSync(${JSON.stringify(runs)}, ${JSON.stringify(`${name}\n`)});`,
+    `  const seen = readFileSync(${JSON.stringify(runs)}, "utf8").split("\\n").filter((line) => line === ${JSON.stringify(name)}).length;`,
+    '  if (seen === 1) throw new Error("fails under the whole-suite run");',
+    publishPids(pidFile, "[process.pid, process.ppid]"),
+    "  await new Promise((resolve) => setTimeout(resolve, 120000));",
+    "});",
+    "",
+  ].join("\n");
+}
+
+/** The CLI through the guarded launcher in its own process group, so a signal reaches only the launcher, the way a supervisor signals an entry point. */
+function startEntry(fixture: { root: string; pidFile: string }, args: string[]) {
+  const clean = { ...process.env };
+  for (const key of Object.keys(clean)) if (key.startsWith("CI_") || key.startsWith("HARVEY_TEST_SELECTION")) delete clean[key];
+  delete clean.HARVEY_TEST_DEPS_TRACE;
+  const entry = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", fixture.root], { cwd: fixture.root, env: clean, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  let out = "";
+  let done = false;
+  entry.stdout!.on("data", (chunk: Buffer) => { out += chunk; });
+  entry.stderr!.on("data", (chunk: Buffer) => { out += chunk; });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveExit) => entry.on("exit", (code, signal) => { done = true; resolveExit({ code, signal }); }));
+  let pids: number[] = [];
+  return {
+    entry,
+    exited,
+    output: () => out,
+    /** Waits for the fixture test to publish its pids, or for the entry to exit first (then fails with what it printed). */
+    async untilPids(): Promise<number[]> {
+      while (!existsSync(fixture.pidFile) && !done) await sleep(25);
+      expect(existsSync(fixture.pidFile), `the fixture test never started; the run printed: ${out}`).toBe(true);
+      pids = JSON.parse(readFileSync(fixture.pidFile, "utf8")) as number[];
+      return pids;
+    },
+    /** Everything this test started: the launcher's group, the vitest group (its leader is the worker's parent) and each recorded pid. */
+    cleanUp(): void {
+      for (const target of [-entry.pid!, ...(pids[1] ? [-pids[1]] : []), ...pids]) { try { process.kill(target, "SIGKILL"); } catch { /* already gone */ } }
+    },
+  };
+}

@@ -165,12 +165,18 @@ async function publishManifest(manifestPath: string): Promise<{ published: true 
 }
 
 /** One traced vitest run over `files`; returns the test files vitest reported as not passed. */
+/** This process was signalled while a trace run was in flight: stop, do not read the child's 128+n exit as a failed test. */
+class TraceSignalled extends Error {
+  constructor(readonly status: number, signal: NodeJS.Signals) { super(`test-deps: stopped by ${signal}; nothing was written`); }
+}
+
 async function traceRun(root: string, files: readonly string[], out: string, results: string): Promise<{ status: number; failed: string[] }> {
-  const status = await runInOwnGroup(vitestBin(root), ["run", "--config", TRACE_CONFIG, "--reporter=default", "--reporter=json", `--outputFile.json=${results}`, ...files.map((f) => join(root, f))], {
+  const { status, received } = await runInOwnGroup(vitestBin(root), ["run", "--config", TRACE_CONFIG, "--reporter=default", "--reporter=json", `--outputFile.json=${results}`, ...files.map((f) => join(root, f))], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out },
   });
+  if (received) throw new TraceSignalled(status, received);
   let failed: string[] = [];
   try {
     const report = JSON.parse(readFileSync(results, "utf8")) as { testResults?: Array<{ name: string; status: string }> };
@@ -327,7 +333,7 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
     }
   }
   const args = files === null ? ["run", "--passWithNoTests"] : ["run", ...files.map((f) => join(root, f))];
-  return runInOwnGroup(vitestBin(root), args, { cwd: root, stdio: "inherit", env: process.env });
+  return (await runInOwnGroup(vitestBin(root), args, { cwd: root, stdio: "inherit", env: process.env })).status;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -377,5 +383,5 @@ try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  process.exitCode = error instanceof TraceSignalled ? error.status : 1;
 }
