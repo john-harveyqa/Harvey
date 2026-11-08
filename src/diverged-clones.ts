@@ -128,7 +128,18 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; 
   const norm: string[] = [];
   const raw: string[] = [];
   const starts: number[] = [];
+  // #1443: the scanner cannot tell the `}` that closes a template `${` from a block's `}`; the parser
+  // tells it to re-scan. Without that, the rest of the template and every token up to the next
+  // backtick came back as ONE literal, so the code in it was compared as a string. `true` marks an
+  // open substitution, `false` an ordinary brace.
+  const braces: boolean[] = [];
   for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind === ts.SyntaxKind.OpenBraceToken) braces.push(false);
+    else if (kind === ts.SyntaxKind.TemplateHead) braces.push(true);
+    else if (kind === ts.SyntaxKind.CloseBraceToken && braces.pop()) {
+      kind = scanner.reScanTemplateToken(/* isTaggedTemplate */ false);
+      if (kind === ts.SyntaxKind.TemplateMiddle) braces.push(true);
+    }
     if (kind === ts.SyntaxKind.Identifier || kind === ts.SyntaxKind.PrivateIdentifier) norm.push("ID");
     else if (LITERAL_KINDS.has(kind)) norm.push("LIT");
     else norm.push(String(kind));
@@ -394,7 +405,7 @@ const WORD = /^[\p{L}_$#][\p{L}\p{N}_$]*$/u;
 
 // Bracket nesting of one function's tokens: `enclosing[i]` is the innermost open bracket around
 // token i (-1 at top level) and `callParen` maps a callee token to the `(` it opens. A template
-// `${` opens a bracket the scanner later closes with a plain `}`.
+// head or middle (`…${`) opens a bracket; the middle or tail that follows (`}…`) closes it (#1443).
 interface CallShape {
   enclosing: Int32Array;
   callParen: Map<number, number>;
@@ -407,9 +418,9 @@ function callShape(fn: FnTokens): CallShape {
   for (let i = 0; i < fn.raw.length; i++) {
     const t = fn.raw[i]!;
     enclosing[i] = stack.at(-1) ?? -1;
-    if (t === ")" || t === "]" || t === "}") {
-      stack.pop();
-    } else if (t === "(") {
+    const literal = fn.norm[i] === "LIT";
+    if (t === ")" || t === "]" || t === "}" || (literal && t.startsWith("}"))) stack.pop();
+    if (t === "(") {
       let k = i - 1;
       while (k >= 0 && fn.marks[k]! & TYPE_SYNTAX) k--; // `fetch<T>(` — skip the type arguments
       const member = fn.raw[k - 1] === "." || fn.raw[k - 1] === "?.";
@@ -419,7 +430,7 @@ function callShape(fn: FnTokens): CallShape {
         callParen.set(k, i);
       }
       stack.push(i);
-    } else if (t === "[" || t === "{" || (fn.norm[i] === "LIT" && t.endsWith("${"))) {
+    } else if (t === "[" || t === "{" || (literal && t.endsWith("${"))) {
       stack.push(i);
     }
   }

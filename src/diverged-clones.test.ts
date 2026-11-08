@@ -352,6 +352,96 @@ export const ${name} = async (returnTo: string) => {
   });
 });
 
+// #1443: the scanner alone cannot tell a `}` that closes a `${` from a block's `}` — the parser
+// asks it to re-scan. Without that, everything after the first substitution up to the next backtick
+// was ONE literal token, so the scoping code in it was compared as a string, or not at all.
+describe("divergedCloneFindings — template literals with substitutions (#1443)", () => {
+  const scoped = (name: string, template: string, column: string, extra = ""): string => `
+export async function ${name}(db: Db, session: Session, id: string) {
+  const label = ${template};
+  ${extra}
+  const row = await db.query("select * from reports where id = $1 and ${column} = $2", [id, session.tenantId]);
+  if (!row) throw new HttpError(label + " not visible in tenant scope", 404);
+  return { row, label, at: Date.now() };
+}`;
+  const file = (...fns: string[]): SecurityPathFile => ({ path: "lib/auth/reports.ts", source: fns.join("\n") });
+
+  it.each([
+    ["one substitution", "`report ${id}`"],
+    ["two substitutions (a template middle)", "`report ${id} for ${session.orgId}`"],
+    ["braces nested inside a substitution", "`report ${{ id }.id} in ${fmt({ org: session.orgId, tag: { k: 1 } })}`"],
+    ["a template nested inside a substitution", "`report ${id ? `#${id}` : \"new\"} for ${session.orgId}`"],
+    ["escaped backticks between substitutions", "`report \\` ${id} \\` ${session.orgId} done`"],
+    ["a block-bodied callback inside a substitution", "`${[id].map((x) => { if (x) { return x; } return \"\"; }).join(\",\")} total`"],
+  ])("names the drifted scoping literal after %s, not a run of swallowed code", (_shape, template) => {
+    const findings = divergedCloneFindings([file(scoped("readA", template, "tenant_id"), scoped("readB", template, "owner_id"))]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain(
+      'disagree at 1 token position(s): "select * from reports where id = $1 and tenant_id = $2" ↔ "select * from reports where id = $1 and owner_id = $2"',
+    );
+  });
+
+  it("reads a scoping call added after a template substitution as a statement edit, not a literal difference", () => {
+    const template = "`report ${id} for ${session.orgId}`";
+    const findings = divergedCloneFindings([
+      file(scoped("readA", template, "tenant_id", "await assertOrgMember(session, id);"), scoped("readB", template, "tenant_id")),
+    ]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain("% token-identical");
+  });
+
+  // The template sits late so the function clears MIN_FN_TOKENS even under the old tokenizer,
+  // which collapsed everything after it into one token.
+  it("does not flag a consistent rename whose renamed identifiers sit after a template substitution", () => {
+    const late = (name: string, ctx: string): string => `
+export async function ${name}(db: Db, ${ctx}: Session, id: string) {
+  const row = await db.query("select * from reports where id = $1 and tenant_id = $2", [id, ${ctx}.tenantId]);
+  if (!row) throw new HttpError("report not visible in tenant scope", 404);
+  const label = \`report \${id}\`;
+  await audit.write(${ctx}.orgId, label, { row, at: Date.now() });
+  return { row, label };
+}`;
+    expect(divergedCloneFindings([file(late("readA", "session"), late("readB", "ctx"))])).toEqual([]);
+  });
+
+  // The recall half: a template inside a substituted call's arguments swallowed the rest of the
+  // function into that call's argument list, where #1400's call-target rule explains every
+  // difference. The template's closing `}…\`` must also close its bracket in callShape, or the
+  // call's `(` stays open and a later literal drift reads as an argument of the swapped call.
+  it.each([
+    ["a guard swap", "requireOrgMember(session, id)", "requireUser(session)", "tenant_id", "tenant_id"],
+    ["a scoping literal drift", "audit.mark(session, id)", "audit.mark(session, id)", "tenant_id", "owner_id"],
+  ])("flags %s that follows a template passed to a substituted call", (_shape, guardA, guardB, columnA, columnB) => {
+    const read = (name: string, level: string, guard: string, column: string): string => `
+export async function ${name}(db: Db, session: Session, id: string) {
+  logger.${level}(\`reading report \${id} for \${session.orgId}\`, { at: Date.now() });
+  await ${guard};
+  const row = await db.query("select * from reports where id = $1 and ${column} = $2", [id, session.tenantId]);
+  if (!row) throw new HttpError("report not visible in tenant scope", 404);
+  return { row, at: Date.now() };
+}`;
+    const findings = divergedCloneFindings([file(read("readA", "info", guardA, columnA), read("readB", "debug", guardB, columnB))]);
+    expect(findings).toHaveLength(1);
+  });
+
+  // The precision half of the same bracket: arguments AFTER a template in the swapped call's own
+  // list are still that call's arguments (#1400's two-callers-of-different-things rule).
+  it("does not flag two callers of different things whose differing arguments follow a template argument", () => {
+    const call = (name: string, target: string, rest: string): string => `
+export async function ${name}(client: Client, body: Body, session: Session) {
+  try {
+    metrics.increment(LOGIN_ATTEMPTS, { org: session.orgId });
+    const sessionToken = await client.${target}(\`login:\${session.orgId}:\${body.kind}\`, ${rest});
+    return { sessionToken, issuedAt: Date.now() };
+  } catch {
+    throw new HttpError("Forbidden", 403);
+  }
+}`;
+    const findings = divergedCloneFindings([file(call("loginA", "exchangeStaticToken", "body.token"), call("loginB", "verifyAssertion", "body.deviceId, body.assertion"))]);
+    expect(findings).toEqual([]);
+  });
+});
+
 describe("divergedCloneFindings — divergence classes", () => {
   it("flags an inconsistent identifier mapping (one call site switched a variable, the rest still match)", () => {
     const a = { path: "auth/a.ts", source: guardSource("requireRecord", "tenant_id") };
