@@ -28,9 +28,12 @@ const AUDITED: Record<string, string> = {
   "src/scan/calibration/dependency-pairings.ts|scanRoot#1": "Harvey's committed targets/calibration fixture manifest, not a client repository (try/finally only disposes the scan context)",
   "src/scan/dep-review-queue.ts|devOnlyIdentities#1": "its only caller wraps it in try and degrades to no proof",
   "src/scan/duplication.ts|runJscpd#1": "the report jscpd just wrote into Harvey's own temp directory; both callers (quick-scan measureDuplication, quality-scan) catch and fold the failure into a stated duplication gap",
+  "src/scan/duplication.ts|readJscpdConfig#1": "the target's package.json#jscpd block; the catch rethrows a wrapped Error when the file exists, and both callers (quick-scan measureDuplication, quality-scan's whole-repo pass) catch it and record a stated duplication gap",
+  "src/scan/duplication.ts|readJscpdConfig#2": "the target's .jscpd.json; the catch rethrows a wrapped Error, and both callers (quick-scan measureDuplication, quality-scan's whole-repo pass) catch it and record a stated duplication gap",
   "src/scan/fixture-drift-contracts.ts|<module>#1": "Harvey's committed vitals capture, not target input",
   "src/scan/knip-calibration.ts|scoreKnipCalibration#1": "the quality-scan output Harvey just wrote for its own calibration fixture, not a client repository",
   "src/scan/lockfile-artifact-source.ts|packageLockSources#1": "reached only through lockfileArtifactSources, which catches and returns undefined",
+  "src/scan/m8-corpus-artifacts.ts|parseM8TargetResult#1": "Harvey's own per-target M8 result.json from a corpus run, not a client repository; its only caller (corpus-m8 aggregate) catches the rethrown corrupt-JSON error and exits non-zero with 'M8 AGGREGATE INPUT INVALID'",
   "src/scan/manifest-osv.ts|committedManifestAdvisorySource#1": "Harvey's committed advisory snapshot, not target input",
   "src/scan/mechanical-phase-cache.ts|parseArtifact#1": "Harvey's own phase cache artifact, validated by its caller",
   "src/scan/mechanical-semgrep-registry.ts|canonicalFindingRows#1": "clone of Harvey's own finding rows",
@@ -38,6 +41,8 @@ const AUDITED: Record<string, string> = {
   "src/scan/module-corpora.ts|scoreM3FactCorpus#1": "Harvey's committed vitals capture, not target input",
   "src/scan/registry-integrity.ts|committedRegistryIntegritySource#1": "Harvey's own committed registry-integrity file",
   "src/scan/rule-corpus-pairing.ts|committedScanFindings#1": "Harvey's committed dry-run findings, not target input",
+  "src/scan/scan-scope.ts|parsePolicyObservation#1": "stdout of Harvey's own verified-source-policy child, not a target file; invalid JSON throws SourceCopyError and the mechanical session fails closed on it, a fault in Harvey's own child, not an unreadable target file",
+  "src/scan/scan-scope.ts|policyObservation#1": "the same child's refusal record, written by Harvey's own observer; invalid JSON throws SourceCopyError (verified source policy observer failed without a complete refusal)",
   "src/scan/semgrep-family-cache.ts|executeSemgrepFamily#1": "re-read of the artifact Harvey just wrote",
   "src/scan/semgrep-family-cache.ts|inspectSemgrepFamilySeed#1": "Harvey's own semgrep family cache artifact, validated by parseArtifact",
   "src/scan/supabase-drift.ts|checkMigrationDrift#1": "a key Harvey itself serialized with JSON.stringify",
@@ -64,8 +69,20 @@ function enclosingName(node: ts.Node, sf: ts.SourceFile): string {
  * Sites are keyed `file|enclosing function#n` (n counts the un-guarded JSON.parse calls in that function, in
  * source order). A text key such as `JSON.parse(text)` is reusable by any later site in the same file; this
  * one changes when a parse is added to an audited function, so the new site must be audited itself.
- * A try is a guard only when it has a catch: try/finally lets the exception escape.
+ * A try is a guard only when it has a catch that can swallow the failure: try/finally lets the exception
+ * escape, and so does a catch that throws (unconditionally, or on a branch the SyntaxError can reach), so
+ * the site stays in the ratchet until its reason names where a caller discloses it.
  */
+function catchThrows(clause: ts.CatchClause): boolean {
+  let throws = false;
+  const walk = (node: ts.Node): void => {
+    if (ts.isThrowStatement(node)) throws = true;
+    if (!ts.isFunctionLike(node)) ts.forEachChild(node, walk);
+  };
+  walk(clause.block);
+  return throws;
+}
+
 export function unguardedJsonParses(path: string, text: string): string[] {
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const counts = new Map<string, number>();
@@ -80,7 +97,7 @@ export function unguardedJsonParses(path: string, text: string): string[] {
       }
     }
     if (ts.isTryStatement(node)) {
-      visit(node.tryBlock, guarded || node.catchClause !== undefined);
+      visit(node.tryBlock, guarded || (node.catchClause !== undefined && !catchThrows(node.catchClause)));
       if (node.catchClause) visit(node.catchClause, guarded);
       if (node.finallyBlock) visit(node.finallyBlock, guarded);
       return;
@@ -109,6 +126,15 @@ describe("un-guarded JSON.parse over scan-reachable source (#1681)", () => {
     // The exception escapes a try/finally, so this is the shape that let an unguarded scan/mechanical.ts parse through.
     expect(unguardedJsonParses("a.ts", "function f() { try { return JSON.parse(x); } finally { cleanup(); } }")).toEqual(["a.ts|f#1"]);
     expect(unguardedJsonParses("a.ts", "function f() { try { try { JSON.parse(x); } finally { c(); } } catch {} }")).toEqual([]);
+  });
+
+  it("does not count a catch that rethrows as a guard", () => {
+    // jscpd's readJscpdConfig wraps the parse in a catch that rethrows a wrapped Error: the failure still escapes.
+    expect(unguardedJsonParses("a.ts", "function f() { try { return JSON.parse(x); } catch (e) { throw new Error(String(e)); } }")).toEqual(["a.ts|f#1"]);
+    expect(unguardedJsonParses("a.ts", "function f() { try { return JSON.parse(x); } catch (e) { if (exists) throw e; } }")).toEqual(["a.ts|f#1"]);
+    // A throw inside a callback declared in the catch does not rethrow the caught failure; a swallowing catch stays a guard.
+    expect(unguardedJsonParses("a.ts", "function f() { try { return JSON.parse(x); } catch (e) { log(() => { throw 1; }); return null; } }")).toEqual([]);
+    expect(unguardedJsonParses("a.ts", "function f() { try { return JSON.parse(x); } catch { return null; } }")).toEqual([]);
   });
 
   it("keys a site by enclosing function and occurrence so a new parse in an audited function is a new site", () => {
