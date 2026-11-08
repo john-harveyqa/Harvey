@@ -738,6 +738,26 @@ describe("runMechanicalScan Prisma/Supabase architecture gating (#757)", () => {
 // read runSemgrep's `failure` and substitute the SEM-00 disclosure instead of feeding a failed
 // result into parseSemgrepFindings — using the REAL parseSemgrepFindings/semgrepUnavailableFinding
 // (only runSemgrep itself is faked, see the mock above).
+// GitLab #1705: an app whose only page is `app/admin/page.mdx` still has an app root, so its
+// middleware must be named. The registry's mw-sole-authz invoke hands the pass the context's path
+// inventory; its applicable files are JS/TS sources only, so without the inventory the `.mdx` page
+// never reaches the pass and the middleware is dropped with no disclosure (a silent zero).
+describe("runMechanicalScan names a middleware whose app is evidenced only by an .mdx page (#1705)", () => {
+  it("emits M1-MWSOLE-01 naming middleware.ts through the registry seam", async () => {
+    const d = mkdtempSync(join(tmpdir(), "harvey-mw-mdx-"));
+    try {
+      writeFileSync(join(d, "package.json"), JSON.stringify({ name: "mdx-app", dependencies: { next: "^15.5.0" } }));
+      mkdirSync(join(d, "app", "admin"), { recursive: true });
+      writeFileSync(join(d, "app", "admin", "page.mdx"), "# Admin\n");
+      writeFileSync(join(d, "middleware.ts"), 'import { NextResponse } from "next/server";\nexport function middleware(req) { return NextResponse.next(); }\n');
+      const findings = await runMechanicalScan({ dir: d, skipNetworkChecks: true });
+      expect(findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session");
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("runMechanicalScan degrades when semgrep is unavailable (#950)", () => {
   let dir: string;
   beforeEach(() => {
