@@ -11,7 +11,7 @@ import { conservationLedger } from "../conservation-ledger.js";
 import { type Finding, type FindingsDocument, validateFindings } from "../findings.js";
 import { toSarif } from "../sarif.js";
 import { renderReport } from "../../report-template/render.mjs";
-import { CLI, MECHANICAL_BINARIES_PRESENT, createQuickScanTestHarness } from "./quick-scan-test-support.js";
+import { CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
 afterEach(cleanup);
@@ -62,7 +62,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain(report.m1SourcePopulation.productJsTs.pathsSha256);
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("Provenance:");
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("Falsifier:");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("discloses an ungraded M7 with its reason in JSON, text and SARIF for a tests-only target (#1372)", async () => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-tests-only-m7-"));
@@ -151,7 +151,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(rendered).toContain("Provenance:");
       expect(rendered).toContain("Falsifier:");
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each(["json", "text"])("does not grade a configured whole-output workspace with zero inspected product source (%s)", async (format) => {
     const root = mkdtempSync(join(tmpdir(), "harvey-quick-whole-output-"));
@@ -212,7 +212,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(rendered).not.toContain("M4   Duplication — A");
       expect(rendered).not.toContain("M1 security & multi-tenant isolation — Hygiene Grade A");
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each(["json", "text"])("does not grade a genuinely empty target and explains the missing source (%s)", async (format) => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-empty-target-"));
@@ -251,7 +251,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(rendered).not.toContain("Hygiene Grade");
       expect(rendered).not.toContain("excluded every discovered");
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each(["json", "text"])("retains independently assessed findings without a zero-source hygiene grade (%s)", async (format) => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-empty-source-finding-"));
@@ -285,7 +285,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(fullDiagnosis).toContain("[High] Sensitive file served from public/: public/backup.sql");
       expect(fullDiagnosis).toContain("Why it matters:");
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each([false, true])("carries a real zero-source quick-scan capture through the M1 runner and client exports, public backup=%s", async (backup) => {
     const root = mkdtempSync(join(tmpdir(), "harvey-m1-zero-source-delivery-"));
@@ -339,7 +339,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(artifact).toContain("No JS/TS product source was available");
       expect(artifact.includes("Sensitive file served from public/: public/backup.sql")).toBe(backup);
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   function zeroSourceAuditTarget(backup: boolean) {
     const root = mkdtempSync(join(tmpdir(), "harvey-zero-source-whole-audit-"));
@@ -390,7 +390,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(JSON.parse(readFileSync(replayLedger, "utf8"))).toMatchObject({ ok: true, unaccounted: 0 });
     expect(execFileSync("git", ["-C", target, "rev-parse", "HEAD"], { encoding: "utf8" })).toBe(before);
     expect(execFileSync("git", ["-C", target, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("exports the High zero-source configuration finding from a real SARIF-only whole audit", async () => {
     const { root, target, auditCli } = zeroSourceAuditTarget(true);
@@ -402,7 +402,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(exported.properties.harveyCoverage.filter((row) => row.module === "M1")).toEqual([expect.objectContaining({ status: "requires-live-run", reason: expect.stringContaining("No JS/TS product source was available") })]);
     expect(new Set(exported.properties.harveyCoverage.map((row) => row.module))).toEqual(new Set(Array.from({ length: 10 }, (_, index) => `M${index + 1}`)));
     expect(execFileSync("git", ["-C", target, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each(["json", "text"])("reports a producer-backed Python M5 assessment beside an excluded JS/TS population (%s)", async (format) => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-polyglot-assessment-"));
@@ -457,7 +457,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(rendered).toContain("M5   Dead code & slop — indicators only — not graded");
       expect(rendered).toContain("No JS/TS product source was inspected");
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("retains Python's zero-finding assessment and coverage disclosure in the real SARIF export", async () => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-python-zero-"));
@@ -480,7 +480,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(exported.results.find((result) => result.ruleId === "M5 — Source coverage partial: python")?.message.text).toContain("All 1 python file(s) were examined");
     expect(exported.properties.harveyCoverageAbsent).toContain("also includes raw mechanical findings for M5, M6");
     expect(exported.properties.harveyCoverageAbsent).not.toContain("graded M5; those dimensions are scorecard-only");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("distinguishes a configuration-only scorecard dimension from serialized findings", async () => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-config-only-"));
@@ -502,7 +502,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(exported.results.some((result) => /^M10 —/.test(result.ruleId))).toBe(false);
     expect(exported.properties.harveyCoverageAbsent).toContain("data-exposure rating for M10; those dimensions are scorecard-only because this SARIF contains no matching module finding");
     expect(exported.properties.harveyCoverageAbsent).not.toContain("M1 mechanical results only");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each(["json", "text"])("does not replace an empty tracked M1 scope with untracked pricing discovery (%s)", async (format) => {
     const root = mkdtempSync(join(tmpdir(), "harvey-quick-untracked-population-"));
@@ -551,7 +551,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("M1 product-source hygiene was not assessed");
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("Git-tracked membership");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each(["json", "text"])("keeps mechanically admitted product source despite zero pricing files (%s)", async (format) => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-pricing-zero-"));
@@ -583,7 +583,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).not.toContain("M1 product-source hygiene was not assessed");
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("raw M1 mechanical results");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it("classifies actual PII columns in a SQL-only target without an M1 source grade", async () => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-sql-only-"));
@@ -611,7 +611,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as { runs: Array<{ properties: { harveyCoverageAbsent: string } }> };
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("data-exposure rating for M10");
     expect(sarif.runs[0]?.properties.harveyCoverageAbsent).toContain("M1 product-source hygiene was not assessed");
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   // GitLab #1681: a root package.json that is not valid JSON used to throw out of
   // `new MechanicalScanContext` (sbom.ts manifestComponents) and abort the whole scan.

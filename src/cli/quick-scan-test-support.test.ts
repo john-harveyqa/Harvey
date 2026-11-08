@@ -95,4 +95,25 @@ describe("quick-scan child ownership", () => {
       expect((error as Error).message.length).toBeLessThan(17_000);
     } finally { await harness.cleanup(); }
   });
+
+  // #1691: the default bound is the child's CPU progress, not elapsed time. These two are a pair: a wall
+  // deadline fails the first, a missing bound fails the second.
+  it("lets a CPU-bound child outlast the stall window because its CPU keeps advancing", async () => {
+    const harness = createQuickScanTestHarness({ cpuBound: { budgetMs: 60_000, stallMs: 1_000 } });
+    try {
+      const result = await harness.run(["-e", "const end=Date.now()+3000;while(Date.now()<end){}process.stdout.write('done');"]);
+      expect(result.stdout).toBe("done");
+    } finally { await harness.cleanup(); }
+  });
+
+  it("ends a child that makes no CPU progress for the stall window", async () => {
+    const harness = createQuickScanTestHarness({ killGraceMs: 100, cpuBound: { budgetMs: 60_000, stallMs: 1_000 } });
+    try {
+      const error = await harness.run(["-e", "process.stdout.write('READY');setTimeout(()=>{},30000);"]).catch((cause: Error) => cause);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain("cpu-stall");
+      // The failure names the bound and the CPU the group had used, so a loaded host is told from a hang.
+      expect((error as Error).message).toMatch(/bound cpu-stall, \d+ms CPU/);
+    } finally { await harness.cleanup(); }
+  });
 });

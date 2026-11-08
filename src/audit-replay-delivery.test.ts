@@ -15,6 +15,7 @@ import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget,
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { BUILT_BUNDLE_SCAN_LIMITS, type BuiltBundleScanInput, type BuiltBundleScanResult } from "./scan/built-bundle-secrets.js";
 import { assembleReadinessDelivery } from "./audit-readiness-delivery.js";
+import { BUILT_BUNDLE_POPULATION_NAMES } from "./audit-built-bundle-delivery.js";
 import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleRetainedSourceV1 } from "./audit-built-bundle-evidence.js";
 import { assembleReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
@@ -578,19 +579,33 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     }
   });
 
-  it("rejects every public population loss even after carrier byte refs and its ledger are resealed", () => {
-    for (const population of Object.keys(state.member.delivery.populations)) {
-      const f = retention(state); f.write();
-      const carrier = JSON.parse(f.input.builtBundle.carrierJson);
-      expect(carrier.populations[population].length, population).toBeGreaterThan(0);
-      carrier.populations[population].pop();
-      const ledger = carrier.ledger.find((row: { population: string }) => row.population === population);
-      ledger.produced = carrier.populations[population].length; ledger.delivered = ledger.produced;
-      const bytes = JSON.stringify(carrier), sha256 = hash(bytes);
-      writeFileSync(join(f.bundle, "raw", sha256), bytes);
-      rewriteManifest(f.bundle, (row) => { (row.builtBundle as { carrier: unknown }).carrier = { path: `raw/${sha256}`, sha256, bytes: Buffer.byteLength(bytes) }; });
-      expect(() => readAuditReplayBundle(f.bundle, f.target), population).toThrow(/built-bundle/i);
-    }
+  // The written bundle is identical for every population; write it once, lazily, and corrupt a
+  // byte-for-byte copy, so each case pays one copy and one read. One test per population yields to the
+  // worker's RPC channel between cases: a single loop held the event loop ~14 s on a busy host (#1646).
+  let lossBundle: ReturnType<typeof retention> | undefined;
+  const pristine = () => lossBundle ??= (() => { const f = retention(state); f.write(); return f; })();
+
+  it("covers every population the delivery names", () => {
+    expect(Object.keys(state.member.delivery.populations).sort()).toEqual([...BUILT_BUNDLE_POPULATION_NAMES].sort());
+  });
+
+  it.each(BUILT_BUNDLE_POPULATION_NAMES)("rejects loss of the %s population even after carrier byte refs and its ledger are resealed", (population) => {
+    const base = pristine();
+    const f = { ...base, bundle: join(base.root, `loss-${population}`) };
+    cpSync(base.bundle, f.bundle, { recursive: true });
+    const carrier = JSON.parse(f.input.builtBundle.carrierJson);
+    expect(carrier.populations[population].length, population).toBeGreaterThan(0);
+    carrier.populations[population].pop();
+    const ledger = carrier.ledger.find((row: { population: string }) => row.population === population);
+    ledger.produced = carrier.populations[population].length; ledger.delivered = ledger.produced;
+    const bytes = JSON.stringify(carrier), sha256 = hash(bytes);
+    writeFileSync(join(f.bundle, "raw", sha256), bytes);
+    rewriteManifest(f.bundle, (row) => { (row.builtBundle as { carrier: unknown }).carrier = { path: `raw/${sha256}`, sha256, bytes: Buffer.byteLength(bytes) }; });
+    // Name the layer: with the projection check removed another built-bundle check still throws (#1563).
+    expect(() => readAuditReplayBundle(f.bundle, f.target), population).toThrow("Invalid built-bundle delivery: projection mismatch.");
+  });
+
+  it("rejects a resealed carrier whose examined-unit count was raised", () => {
     const fresh = retention(state);
     const carrier = JSON.parse(fresh.input.builtBundle.carrierJson); carrier.coverage.unitsExamined += 1;
     fresh.input.builtBundle.carrierJson = JSON.stringify(carrier);

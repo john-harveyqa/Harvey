@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HealthScorecard } from "../health-scorecard.js";
-import { CLI, MECHANICAL_BINARIES_PRESENT, createQuickScanTestHarness } from "./quick-scan-test-support.js";
+import { CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
 afterEach(cleanup);
@@ -62,5 +62,5 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("M9 workspace assessment at quick-
         expect(m9Line).not.toMatch(/[A-F] \(\d+\/100\)/);
       }
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

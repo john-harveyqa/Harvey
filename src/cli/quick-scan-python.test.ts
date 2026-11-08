@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HealthScorecard } from "../health-scorecard.js";
-import { CLI, MECHANICAL_BINARIES_PRESENT, createQuickScanTestHarness } from "./quick-scan-test-support.js";
+import { CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
 afterEach(cleanup);
@@ -44,7 +44,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
       expect(m5.reason).toContain("No authored product source files");
       expect(m5Results).toHaveLength(0);
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each([
     { shape: "positive Python", python: "def work():\n    try:\n        run()\n    except Exception:\n        pass\n", js: false, count: 1, scorecardCount: 1 },
@@ -85,5 +85,5 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
       expect(m5.score).toBeUndefined();
       expect(scorecard.gradedModules).not.toContain("M5");
     }
-  }, 120000);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
