@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -75,8 +75,13 @@ describe("cacheable corpus scanner identity (#1871)", () => {
     const long = `/Volumes/${"x".repeat(100)}/t`;
     const chosen = corpusQualityEnvironment({ TMPDIR: long }).TMPDIR!;
     expect(chosen).not.toBe(long);
-    const worstPipe = join(chosen, `tsx-${process.getuid?.() ?? 0}`, `${"9".repeat(7)}.pipe`);
+    const worstPipe = join(chosen, `tsx-${process.geteuid?.() ?? 0}`, `${"9".repeat(7)}.pipe`);
     expect(Buffer.byteLength(worstPipe)).toBeLessThan(104);
+    // Private: owned by this user and closed to group/other, not the shared /tmp.
+    expect(chosen).not.toBe("/tmp");
+    const stat = lstatSync(chosen);
+    expect(stat.uid).toBe(process.geteuid?.() ?? 0);
+    expect(stat.mode & 0o077).toBe(0);
     // Case is irrelevant to the choice: the same length picks the same directory.
     expect(corpusQualityEnvironment({ TMPDIR: long.toUpperCase() }).TMPDIR).toBe(chosen);
   });

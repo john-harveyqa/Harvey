@@ -476,6 +476,35 @@ describe("monorepo-aware framework resolution (#597)", () => {
     }
   });
 
+  // #1682 through the real CLI entry: a Remix ROOT app must still discover its TanStack Start workspace.
+  // Reverting static-detect's `isVite ? [] : nonNextWorkspaces(...)` loses the workspace's own leak.
+  it("static-detect on a Remix root runs the TanStack workspace's adapter over its files (#1682)", async () => {
+    const fixture = (rel: string) => readFileSync(new URL(`../detectors/__fixtures__/${rel}`, import.meta.url), "utf8");
+    const root = makeTarget({
+      "package.json": JSON.stringify({ name: "root", dependencies: { "@remix-run/react": "^2.0.0" }, workspaces: ["apps/*"] }),
+      "app/routes/dashboard.tsx": fixture("remix/leak/positive/app/routes/dashboard.tsx.txt"),
+      "apps/t/package.json": JSON.stringify({ name: "t", dependencies: { "@tanstack/react-start": "^1.0.0" } }),
+      "apps/t/app/user.tsx": fixture("tanstack/leak/positive/app/user.tsx.txt"),
+    });
+    execFileSync("git", ["init", "-q", root]);
+    execFileSync("git", ["-C", root, "add", "."]);
+    const output = makeTarget({});
+    const findingsPath = join(output, "findings.json");
+    const argv = process.argv;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    process.argv = [process.execPath, "static-detect.ts", root, "--out", findingsPath, "--scope-out", join(output, "scope.json")];
+    try {
+      vi.resetModules();
+      await import("../cli/static-detect.js");
+      const findings = JSON.parse(readFileSync(findingsPath, "utf8")) as { taxonomy: string; location: string }[];
+      const leaks = findings.filter((f) => f.taxonomy === "M9 — Server→client data leak").map((f) => f.location.split("/")[0]!).sort();
+      expect(leaks).toEqual(["app", "apps"]);
+    } finally {
+      process.argv = argv;
+      log.mockRestore();
+    }
+  });
+
   it("lists only the non-Next workspaces, with their framework (workspace-relative, POSIX-separated)", () => {
     expect(nonNextWorkspaces(monorepo())).toEqual([{ rel: "apps/web", framework: "vite" }]);
   });

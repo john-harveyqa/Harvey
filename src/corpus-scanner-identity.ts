@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { CorpusCacheableScanner, CorpusScannerCacheMode, CorpusScannerCacheOptions } from "./corpus-scanner-cache.js";
@@ -38,11 +38,22 @@ function invocationArtifactIdentity(args: readonly string[], targetDir: string):
 // case-sensitive volume; the failing volume's long mount path was the cause, and a short
 // case-sensitive TMPDIR passes.
 const UNIX_SOCKET_PATH_LIMIT = 103;
-const SHORT_TMPDIR = "/tmp";
 
+// tsx names its directory with geteuid. The replacement is a short directory of our own, mode 0700 and
+// verified owned by us, never the shared /tmp itself: a deterministic name keeps the cache identity
+// stable, and the checks refuse a directory another user pre-created.
 function socketSafeTmpdir(tmp: string): string {
-  const longestPipe = join(tmp, `tsx-${process.getuid?.() ?? 0}`, `${"9".repeat(7)}.pipe`);
-  return Buffer.byteLength(longestPipe) > UNIX_SOCKET_PATH_LIMIT ? SHORT_TMPDIR : tmp;
+  const euid = process.geteuid?.() ?? 0;
+  const longestPipe = join(tmp, `tsx-${euid}`, `${"9".repeat(7)}.pipe`);
+  if (Buffer.byteLength(longestPipe) <= UNIX_SOCKET_PATH_LIMIT) return tmp;
+  const own = `/tmp/hv-${euid}`;
+  try {
+    mkdirSync(own, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return tmp;
+  }
+  const stat = lstatSync(own);
+  return stat.isDirectory() && stat.uid === euid && (stat.mode & 0o077) === 0 ? own : tmp;
 }
 
 export function corpusQualityEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {

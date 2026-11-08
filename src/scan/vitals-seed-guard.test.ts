@@ -91,6 +91,8 @@ describe.skipIf(!PYTHON3)("importing seed.py never writes into the engine tree (
   // The control runs on a copy under tmpdir: writing bytecode into the real tree, even briefly,
   // is the hazard this block exists to remove.
   it("py() leaves no __pycache__ beside seed.py, and the control proves python would write one", () => {
+    // A gitignored folder left by an earlier checkout's runs is not this test's defect.
+    rmSync(join(SEED_DIR, "__pycache__"), { recursive: true, force: true });
     const copy = mkdtempSync(join(tmpdir(), "harvey-seed-bytecode-"));
     dirs.push(copy);
     copyFileSync(join(SEED_DIR, "seed.py"), join(copy, "seed.py"));

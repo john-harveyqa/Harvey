@@ -652,7 +652,9 @@ describe("classifyPrismaSchema — schema.prisma classification, fallback-parser
 
 describe("pii-classify --schema CLI — a schema.prisma target (#758)", () => {
   it("classifies the Prisma fixture end-to-end through the real CLI (no target prisma install — proves the fallback path is actually wired, not just unit-tested)", () => {
-    const outPath = join(dirname(PRISMA_FIXTURE_SCHEMA), "out.json");
+    // #1626: write outside src/, whose tree audit-replay fingerprints.
+    const outDir = mkdtempSync(join(tmpdir(), "harvey-pii-prisma-"));
+    const outPath = join(outDir, "out.json");
     try {
       execFileSync("node_modules/.bin/tsx", [CLI, "--schema", PRISMA_FIXTURE_SCHEMA, "--out", outPath], { cwd: REPO_ROOT, encoding: "utf8" });
       const findings = JSON.parse(readFileSync(outPath, "utf8"));
@@ -660,7 +662,7 @@ describe("pii-classify --schema CLI — a schema.prisma target (#758)", () => {
       expect(customer).toBeDefined();
       expect(customer.evidence).toMatch(/email/);
     } finally {
-      rmSync(outPath, { force: true });
+      rmSync(outDir, { recursive: true, force: true });
     }
   });
 });

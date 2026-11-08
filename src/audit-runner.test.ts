@@ -937,6 +937,13 @@ describe("monorepo — nested apps deliver each M9 defect once (#1682)", () => {
     expect(document.findings.filter((f) => f.taxonomy === "M9 — Server→client data leak")).toHaveLength(2);
   });
 
+  // perApp runs a lone app at the target ROOT with itself in ctx.apps; nothing else delivers its rows.
+  it("keeps every row of a monorepo's only app (perApp does not fan out for one app)", async () => {
+    perTarget["/target"] = [leak("apps/web/app/routes/dashboard.tsx:7", "M9-01")];
+    const result = await runAudit(AUDIT_RUNNERS, nestedContext([{ name: "apps/web", path: "/target/apps/web" }]));
+    expect(result.findingsByModule.M9!.filter((f) => f.taxonomy === "M9 — Server→client data leak").map((f) => f.location)).toEqual(["apps/web/app/routes/dashboard.tsx:7"]);
+  });
+
   it("leaves a non-nested monorepo untouched (siblings do not claim each other's files)", async () => {
     const siblings = [{ name: "libs/a", path: "/target/libs/a" }, { name: "libs/ab", path: "/target/libs/ab" }];
     perTarget["/target/libs/ab"] = [leak("b/app/routes/dashboard.tsx:7", "M9-01")];

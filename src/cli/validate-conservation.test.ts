@@ -216,8 +216,7 @@ describe.skipIf(!CONSERVATION_E2E_REQUESTED)("validate-conservation CLI — prob
       expect(code).toBe(1);
       expect(output).toContain("GATE FAIL — the probes did not run over the fixture");
       expect(output).toMatch(/M5 probe did not run here \(requires-live-run/);
-      expect(output).toMatch(/the run produced \d+ finding\(s\), fewer than the 10 planted modules/);
-      expect(output).not.toMatch(/LEDGER PASS/);
+            expect(output).not.toMatch(/LEDGER PASS/);
       expect(output).not.toContain("Conservation ledger");
     } finally {
       rmSync(shim, { recursive: true, force: true });

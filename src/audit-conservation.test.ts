@@ -156,10 +156,13 @@ describe("conservation gate — probes that never launched cannot read as a pass
     expect(problems.join("\n")).toMatch(/M9 probe did not run/);
   });
 
-  it("flags a run that produced fewer findings than the fixture's planted modules guarantee, whatever the probes recorded", () => {
-    const { recorded } = healthy();
-    const problems = conservationRunProblems({ recorded, findingsByModule: { M1: [planted(CALIBRATION_PLANTS[0]!)] } });
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain(`produced 1 finding(s), fewer than the ${CALIBRATION_PLANTS.length} planted modules`);
+  it("flags each planted module whose probe launched but produced nothing, however many findings the others produced", () => {
+    const { recorded, findingsByModule } = healthy();
+    findingsByModule.M7 = [];
+    findingsByModule.M4 = [planted(CALIBRATION_PLANTS[0]!, "x1"), planted(CALIBRATION_PLANTS[0]!, "x2")];
+    const problems = conservationRunProblems({ recorded, findingsByModule });
+    expect(problems).toEqual([expect.stringContaining("M7 probe launched but produced no findings")]);
+    const alone = conservationRunProblems({ recorded, findingsByModule: { M1: [planted(CALIBRATION_PLANTS[0]!)] } });
+    expect(alone).toHaveLength(CALIBRATION_PLANTS.length - 1);
   });
 });

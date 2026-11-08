@@ -266,8 +266,7 @@ export function formatConservation(report: ConservationReport): string {
  * produced, so a run whose probes never launched (`pnpm` refusing a symlinked node_modules) produced
  * 1 finding, balanced it against 1 delivered, and printed LEDGER PASS: a true statement about a
  * population that was never the fixture. The expected producer set is the plant registry, not a
- * hand-kept number: every planted module must have launched its probe, and the run as a whole must
- * have produced at least one finding per planted module.
+ * hand-kept number: every planted module must have launched its probe and produced a finding.
  */
 export function conservationRunProblems(input: {
   recorded: readonly ModuleCoverage[];
@@ -279,11 +278,10 @@ export function conservationRunProblems(input: {
     const row = input.recorded.find((r) => r.module === module);
     if (row?.status === "requires-live-run") {
       problems.push(`${module} probe did not run here (requires-live-run${row.reason ? `: ${row.reason}` : ""}) — its plant could not be produced`);
+    } else if ((input.findingsByModule[module]?.length ?? 0) === 0) {
+      // Per plant, not a total: nine modules cannot make up for a tenth that examined nothing.
+      problems.push(`${module} probe launched but produced no findings; the fixture plants a defect for it — it did not examine the fixture`);
     }
-  }
-  const produced = Object.values(input.findingsByModule).reduce((sum, list) => sum + (list?.length ?? 0), 0);
-  if (produced < expected.length) {
-    problems.push(`the run produced ${produced} finding(s), fewer than the ${expected.length} planted modules (${expected.join(", ")}) each guarantee — the probes did not examine the fixture`);
   }
   return problems;
 }

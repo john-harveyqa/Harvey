@@ -1619,8 +1619,11 @@ const m9CollectorFindings = (findings: Finding[]): Finding[] =>
 
 // #1682: apps nest (pnpm globs `libs/*` plus `libs/*/*`), and detect-static on an app scans every file
 // beneath it, nested apps' included. Each file belongs to the DEEPEST enumerated app, so an outer app's
-// run drops the rows located under an app of its own; that app's run delivers them once.
+// run drops the rows located under an app of its own; that app's run delivers them once. Only when
+// perApp actually fanned out (more than one app): a lone app runs at the target root with itself in
+// ctx.apps, and nothing else would deliver its rows.
 const outsideNestedApps = (ctx: RunContext, findings: Finding[]): Finding[] => {
+  if ((ctx.apps?.length ?? 0) <= 1) return findings;
   const nested = (ctx.apps ?? [])
     .map((app) => relative(ctx.targetDir, app.path))
     .filter((rel) => rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
