@@ -29,11 +29,11 @@ describe("git probes that expect 'not a repository' stay quiet (#1663)", () => {
     const r = await probeStderr("scan-scope.ts", "(() => { const s = m.resolveScanScope(process.argv[2]); s.cleanup(); return 'ok'; })()");
     expect(r.stdout).toBe("ok");
     expect(r.stderr).not.toMatch(/fatal: not a git repository/);
-  }, 120_000);
+  });
 
   it("isGitRepoRoot on a non-git directory is false and prints nothing on stderr", async () => {
     const r = await probeStderr("secrets.ts", "m.isGitRepoRoot(process.argv[2])");
     expect(r.stdout).toBe("false");
     expect(r.stderr).not.toMatch(/fatal: not a git repository/);
-  }, 120_000);
+  });
 });
