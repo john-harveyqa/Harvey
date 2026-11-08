@@ -189,22 +189,22 @@ describe("test-deps CLI (GitLab #1603)", () => {
     const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
     let pids: number[] = [];
     try {
-      const deadline = Date.now() + 40000;
+      const deadline = Date.now() + 15000;
       while (!existsSync(pidFile) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
       expect(existsSync(pidFile), `the fixture test never started; the run printed: ${output}`).toBe(true);
       pids = JSON.parse(readFileSync(pidFile, "utf8")) as number[];
       expect(pids.every(alive)).toBe(true);
       process.kill(entry.pid!, signal);
-      const result = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 20000))]);
+      const result = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 8000))]);
       expect(result, "the entry point did not exit after the signal").not.toBeNull();
       // 128 + signal number is what a shell reports; a bare re-kill reports `signal` instead. Either is "died of the signal".
       expect(result!.code === (signal === "SIGTERM" ? 143 : 130) || result!.signal === signal).toBe(true);
-      const settle = Date.now() + 5000;
+      const settle = Date.now() + 4000;
       while (pids.some(alive) && Date.now() < settle) await new Promise((r) => setTimeout(r, 100));
       expect(pids.filter(alive), "processes from the run that survived its exit").toEqual([]);
     } finally {
       for (const pid of pids) if (alive(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
       if (entry.exitCode === null && entry.signalCode === null) try { process.kill(entry.pid!, "SIGKILL"); } catch { /* already gone */ }
     }
-  }, 90000);
+  });
 });

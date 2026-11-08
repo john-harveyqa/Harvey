@@ -15,7 +15,7 @@ const GRACE_MS = 10_000;
  * killed too, so a run that finished normally leaves nothing behind either. The returned status is
  * the shell's: the child's exit code, or 128 + the signal number.
  *
- * A child that deliberately starts its own session (setsid) leaves the group and is out of reach.
+ * A child that deliberately starts its own session (setsid) leaves the group and outlives it.
  */
 export function runInOwnGroup(command: string, args: readonly string[], options: SpawnOptions): Promise<number> {
   return new Promise((resolve, reject) => {
