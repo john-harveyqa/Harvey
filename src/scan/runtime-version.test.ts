@@ -212,6 +212,28 @@ describe("pin sources and range honesty (#1498)", () => {
     expect(findings.some((f) => f.location.includes("ubuntu") || f.location.includes("web.dockerfile"))).toBe(false);
   });
 
+  // GitLab #1505 acceptance 1: a build-argument default declared before FROM is the declared pin.
+  it("Dockerfile: ARG NODE_VERSION=20 + FROM node:${NODE_VERSION} draws the EOL row naming the Dockerfile", () => {
+    const findings = scanFiles({ "Dockerfile": "ARG NODE_VERSION=20\nFROM node:${NODE_VERSION}\n" });
+    expect(ids(findings)).toEqual(["RUNTIME-NODE-EOL"]);
+    expect(findings[0]!.location).toBe("Dockerfile (line 2: FROM node:${NODE_VERSION} (build-argument default: node:20))");
+    expect(findings[0]!.evidence).toContain("Node.js");
+  });
+
+  it.each([
+    ["ARG NODE_VERSION=20\nFROM node:$NODE_VERSION-alpine\n", "RUNTIME-NODE-EOL"],
+    ['ARG V="20" EXTRA=1\nFROM node:${V}\n', "RUNTIME-NODE-EOL"],
+    ["FROM node:${NODE_VERSION:-20}\n", "RUNTIME-NODE-EOL"],
+    ["ARG NODE_VERSION=20\nARG NODE_VERSION=26.12.1\nFROM node:${NODE_VERSION}\n", "none"],
+    ["ARG NODE_VERSION\nFROM node:${NODE_VERSION}\n", "RUNTIME-VERSION-00"],
+    // Docker scopes an ARG declared before the first FROM to every FROM line; one declared after is not visible to them.
+    ["ARG NODE_VERSION=20\nFROM alpine\nFROM node:${NODE_VERSION}\n", "RUNTIME-NODE-EOL"],
+    ["FROM alpine\nARG NODE_VERSION=20\nFROM node:${NODE_VERSION}\n", "RUNTIME-VERSION-00"],
+    ["ARG NODE_VERSION=20\nARG NODE_VERSION\nFROM node:${NODE_VERSION}\n", "RUNTIME-VERSION-00"],
+  ])("Dockerfile ARG resolution: %j -> %s", (dockerfile, expected) => {
+    expect(ids(scanFiles({ Dockerfile: dockerfile })).join(",") || "none").toBe(expected);
+  });
+
   it("ignores pins inside dependency and build trees", () => {
     expect(ids(scanFiles({ "node_modules/old/package.json": JSON.stringify({ engines: { node: ">=0.10" } }), "vendor/x/composer.json": JSON.stringify({ require: { php: ">=5.3" } }) }))).toEqual(["RUNTIME-VERSION-00"]);
   });

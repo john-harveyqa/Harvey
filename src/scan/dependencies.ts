@@ -365,6 +365,25 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     osvSeverity: "Medium",
     divergenceReason: "a signature-verification bypass on the auth token is full account takeover in a multi-tenant-auth context, higher-impact than the advisory's general-purpose rating assumes",
   },
+  // GitLab #1776: undici GHSA-mqg3-3v4r-cm32 (CVE-2026-116592), published by nodejs/undici on
+  // 2026-11-05. Ranges are the repository advisory's own `vulnerable_version_range`, verbatim
+  // (MEASURED 2026-11-07, api.github.com/repos/nodejs/undici/security-advisories/GHSA-mqg3-3v4r-cm32):
+  // ">= 7.30.1, < 7.30.2" and ">= 8.12.2, < 8.12.4", patched 7.30.2 and 8.12.4; high, CVSS 3.1 7.4.
+  // Kept `osv-missing` although OSV now has a record under the CVE id: api.osv.dev/v1/vulns/CVE-2026-116592
+  // lists no `package` (one GIT range), so a package query for undici@8.12.2 returns nothing (MEASURED
+  // 2026-11-07) and no target's OSV pass reports it. Retire once OSV serves it under the npm package.
+  {
+    name: "undici",
+    ranges: [{ introduced: "7.30.1", fixed: "7.30.2" }, { introduced: "8.12.2", fixed: "8.12.4" }],
+    id: "CVE-2026-116592",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Cache poisoning and cross-user disclosure (GHSA-mqg3-3v4r-cm32, CVSS 7.4): with an originless `Agent` composing `compose(redirect(), cache())` over a shared cache, undici judges storability from the final redirect hop only, bypassing the CVE-2026-109829 fix, so a redirect bouncing through an untrusted origin is cached under the trusted key and an intermediate hop's `Vary` or `no-cache` is ignored.",
+    fix: "Upgrade undici to >= 7.30.2 (or >= 8.12.4 on the 8.x line).",
+    source: "https://github.com/nodejs/undici/security/advisories/GHSA-mqg3-3v4r-cm32",
+    repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-mqg3-3v4r-cm32",
+  },
   // GitLab #1553 retired the five High undici advisories GitLab #1503 added here as `osv-missing`
   // (CVE-2026-109383, -109829, -109855, -87018, -109869; fixed in 6.29.1, 7.30.1 and 8.12.2). OSV
   // ingested every one on 2026-10-23/27 with the same SEMVER ranges and a HIGH rating (MEASURED
@@ -676,6 +695,85 @@ const UNREADABLE_MANIFEST_REASON = /^Not assessed: this manifest (is not valid J
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** One direct dependency a manifest declares, as the lockfile that covers it is asked about it. */
+export interface LockfileSyncUnit {
+  manifest: string;
+  lockfile: string;
+  name: string;
+  section: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
+  range: string;
+  /** False when the lockfile records neither the declared name nor, for an `npm:` alias, the real one. */
+  recorded: boolean;
+}
+
+// A specifier the registry does not resolve by name: a lockfile records these under a source, not the
+// declared name, or (workspace, link, file) not at all, so absence there says nothing about sync.
+const LOCAL_OR_SOURCE_SPEC = /^(workspace|link|portal|file|git|github|gitlab|bitbucket|https?|ssh):|^git[+@]|^[\w.-]+\/[\w.-]+(#.*)?$/i;
+
+/**
+ * GitLab #1719: every direct dependency of a manifest that a selected lockfile covers, with whether
+ * that lockfile records the package at all. A manifest/lockfile pair is out of sync when a declared
+ * dependency has no lockfile entry: `npm ci` refuses to install from it, and a plain install resolves
+ * whatever the registry serves that day. Sections follow what the package manager installs: the three
+ * install sections always, and peerDependencies only for an npm lockfile v2+ without
+ * `legacy-peer-deps` in an .npmrc (npm 7+ installs non-optional peers). pnpm and Yarn peers are NOT
+ * checked: pnpm records an auto-installed peer or none, Yarn records none. Workspace siblings are never
+ * flagged, since a lockfile records them as links or not at all.
+ */
+export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): LockfileSyncUnit[] {
+  const lockfiles = new Map(inventory.inputs.flatMap((input) => input.disposition === "selected" ? [[input.path, input] as const] : []));
+  const recorded = new Map<string, Set<string>>();
+  for (const [path, input] of lockfiles) {
+    recorded.set(path, new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])].map((identity) => /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(identity)?.[1]).filter((name): name is string => name !== undefined)));
+  }
+  const manifests = inventory.inputs.filter((input) => input.kind === "manifest" && basename(input.path) === "package.json");
+  const read = (path: string): Record<string, unknown> | undefined => {
+    try {
+      const raw: unknown = JSON.parse(readFileSync(join(dir, path), "utf8"));
+      return record(raw) ? raw : undefined;
+    } catch { return undefined; }
+  };
+  const parsed = new Map(manifests.map((input) => [input.path, read(input.path)] as const));
+  const siblings = new Set([...parsed.values()].flatMap((manifest) => typeof manifest?.name === "string" ? [manifest.name] : []));
+  const units: LockfileSyncUnit[] = [];
+  for (const input of manifests) {
+    const lockfile = input.disposition === "covered" ? input.selectedBy : undefined;
+    const names = lockfile ? recorded.get(lockfile) : undefined;
+    const manifest = parsed.get(input.path);
+    // An empty record is a lockfile that did not parse, which the OSV invocation already discloses.
+    if (!lockfile || !names || names.size === 0 || !manifest) continue;
+    const npmLockVersion = basename(lockfile) === "package-lock.json" || basename(lockfile) === "npm-shrinkwrap.json" ? (() => {
+      const raw = read(lockfile);
+      return typeof raw?.lockfileVersion === "number" ? raw.lockfileVersion : 0;
+    })() : 0;
+    const optionalPeers = record(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta : {};
+    // npm does not install, so does not record, peers under legacy-peer-deps (npm 7+ lockfiles v2/v3).
+    const legacyPeers = [dirname(input.path), dirname(lockfile), "."].some((where) => {
+      // npm reads a boolean config as true unless it is false, null or 0 (quotes stripped); the last assignment wins.
+      try {
+        const assigned = [...readFileSync(join(dir, where, ".npmrc"), "utf8").matchAll(/^\s*legacy-peer-deps\s*(?:=\s*(.*?))?\s*$/gim)].map((match) => (match[1] ?? "").replace(/\s+[#;].*$/, "").replace(/^(["'])(.*)\1$/, "$2").trim().toLowerCase());
+        return assigned.length > 0 && !["false", "null", "0"].includes(assigned.at(-1)!);
+      } catch { return false; }
+    });
+    const sections = ["dependencies", "devDependencies", "optionalDependencies", ...(npmLockVersion >= 2 && !legacyPeers ? ["peerDependencies" as const] : [])] as const;
+    for (const section of sections) {
+      const declared = manifest[section];
+      if (!record(declared)) continue;
+      for (const [name, range] of Object.entries(declared)) {
+        if (typeof range !== "string" || LOCAL_OR_SOURCE_SPEC.test(range.trim()) || siblings.has(name)) continue;
+        if (section === "peerDependencies" && record(optionalPeers[name]) && optionalPeers[name].optional === true) continue;
+        const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(range.trim())?.[1];
+        // pnpm and Yarn record a `jsr:` dependency under its npm-compatible name @jsr/<scope>__<name>.
+        const jsrSpec = /^jsr:(.*)$/.exec(range.trim())?.[1];
+        const jsrName = jsrSpec === undefined ? undefined : /^(@[^/@]+\/[^@/]+)(?:@|$)/.exec(jsrSpec)?.[1] ?? name;
+        const jsrMapped = jsrName && /^@[^/]+\/[^/]+$/.test(jsrName) ? `@jsr/${jsrName.slice(1).replace("/", "__")}` : undefined;
+        units.push({ manifest: input.path, lockfile, name, section, range, recorded: names.has(name) || (real !== undefined && names.has(real)) || (jsrMapped !== undefined && names.has(jsrMapped)) });
+      }
+    }
+  }
+  return units;
 }
 
 /** The identities a Yarn Berry lockfile resolves to a workspace (`resolution: "<name>@workspace:…"`). */

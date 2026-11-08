@@ -360,6 +360,32 @@ interface Discovery {
   others: string[];
 }
 
+// GitLab #1505: Docker lets an `ARG` declared BEFORE the first FROM be used inside a FROM line, so
+// `ARG NODE_VERSION=20` + `FROM node:${NODE_VERSION}` pins Node 20 unless the build overrides it. The
+// default is what the repository declares, which is all this check compares. An ARG with no default,
+// or one declared after a FROM (not visible to later FROM lines), stays unresolved.
+function globalArgDefaults(lines: readonly string[]): Map<string, string> {
+  const defaults = new Map<string, string>();
+  for (const raw of lines) {
+    if (/^\s*FROM\s/i.test(raw)) break;
+    const declared = /^\s*ARG\s+(.+?)\s*$/i.exec(raw)?.[1];
+    if (!declared) continue;
+    for (const match of declared.matchAll(/([A-Za-z_]\w*)(?:=(?:"([^"]*)"|'([^']*)'|(\S*)))?/g)) {
+      const value = match[2] ?? match[3] ?? match[4];
+      if (value === undefined) defaults.delete(match[1]!);
+      else defaults.set(match[1]!, value);
+    }
+  }
+  return defaults;
+}
+
+function expandArgs(text: string, defaults: ReadonlyMap<string, string>): string {
+  return text.replace(/\$(?:\{([A-Za-z_]\w*)(?::?-([^}]*))?\}|([A-Za-z_]\w*))/g, (whole, braced: string | undefined, fallback: string | undefined, bare: string | undefined) => {
+    const value = defaults.get(braced ?? bare ?? "");
+    return value ? value : fallback ?? (value === undefined ? whole : "");
+  });
+}
+
 function discoverPins(scanDir: string, files: readonly string[]): Discovery {
   const found: Discovery = { pins: [], unassessed: [], others: [] };
   const pin = (runtime: Runtime, file: string, key: string, spec: string): void => {
@@ -395,16 +421,20 @@ function discoverPins(scanDir: string, files: readonly string[]): Discovery {
     } else if (OTHER_RUNTIME_FILES[name]) {
       found.others.push(`${file} (${OTHER_RUNTIME_FILES[name]} ${firstLine(text)})`);
     } else {
-      // Dockerfile: every FROM line whose image is the official `php` or `node` image.
-      text.split(/\r?\n/).forEach((raw, index) => {
+      // Dockerfile: every FROM line whose image is the official `php` or `node` image, after
+      // resolving the build-argument defaults declared before the first FROM.
+      const dockerLines = text.split(/\r?\n/);
+      const args = globalArgDefaults(dockerLines);
+      dockerLines.forEach((raw, index) => {
         const from = /^\s*FROM\s+(?:--\S+\s+)*(\S+)/i.exec(raw)?.[1];
         if (!from) return;
-        const ref = from.replace(/@sha256:[0-9a-f]+$/i, "");
+        const resolved = expandArgs(from, args);
+        const ref = resolved.replace(/@sha256:[0-9a-f]+$/i, "");
         const image = /^(?:.*\/)?([^/:]+)(?::([^/]+))?$/.exec(ref);
         const runtime = image?.[1] === "php" ? "php" : image?.[1] === "node" ? "node" : undefined;
         if (!runtime) return;
         const tag = image?.[2] ?? "latest";
-        const key = `line ${index + 1}: FROM ${from}`;
+        const key = `line ${index + 1}: FROM ${from}${resolved === from ? "" : ` (build-argument default: ${resolved})`}`;
         const version = /^(\d+(?:\.\d+){0,2})(?=$|[-_])/.exec(tag)?.[1];
         if (version) pin(runtime, file, key, version);
         else found.unassessed.push({ where: `${file} (${key})`, reason: `the image tag \`${tag}\` names no version (a moving alias or an unresolved build argument)` });

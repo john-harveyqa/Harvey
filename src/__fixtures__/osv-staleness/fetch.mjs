@@ -44,13 +44,19 @@ function repoRange(claim) {
 }
 
 let requests = 0;
+let githubRequests = 0;
+let githubAuthenticated = 0;
 globalThis.fetch = async (url, init) => {
   requests++;
   const parsed = new globalThis.URL(url);
   if (parsed.origin === "https://api.github.com") {
+    githubRequests++;
+    if (/^Bearer \S+$/.test(new globalThis.Headers(init?.headers).get("authorization") ?? "")) githubAuthenticated++;
     const list = /^\/repos\/[^/]+\/[^/]+\/security-advisories$/.exec(parsed.pathname);
     if (list) {
       if (scenario === "discovery_failure") return new globalThis.Response("rate limited", { status: 403 });
+      if (scenario === "token_rejected") return new globalThis.Response("bad credentials", { status: 401 });
+      if (scenario === "foreign_next_link" && !parsed.searchParams.has("page")) return globalThis.Response.json([], { headers: { link: `<https://evil.example/next?page=2>; rel="next"` } });
       return globalThis.Response.json([]);
     }
     const repo = /^\/repos\/[^/]+\/[^/]+\/security-advisories\/(GHSA-[\w-]+)$/.exec(parsed.pathname);
@@ -116,4 +122,4 @@ globalThis.fetch = async (url, init) => {
   return globalThis.Response.json(record);
 };
 
-process.on("exit", () => console.error(`OFFLINE_FETCH_REQUESTS=${requests}`));
+process.on("exit", () => console.error(`OFFLINE_FETCH_REQUESTS=${requests} OFFLINE_GITHUB_REQUESTS=${githubRequests} OFFLINE_GITHUB_AUTHENTICATED=${githubAuthenticated}`));

@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { normalizeDependencyUrlInput, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { dependencyRangeEdge, licenseCandidateIdentity, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { mechanicalFinding } from "./common.js";
-import { inventoryOsvInputs, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
+import { inventoryOsvInputs, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 
 // High-traffic npm packages a typosquat/slopsquat target would mimic. Not exhaustive.
 const POPULAR_PACKAGES = [
@@ -939,4 +939,27 @@ export function checkLockfilePresence(projectDir: string, label = projectDir, in
     fix: "Commit a supported lockfile or record this manifest in its workspace lockfile, then run frozen installs and repeat the dependency assessment.",
     precisionTier: "high",
   }));
+}
+
+/** GitLab #1719: one row per direct dependency a manifest declares that its covering lockfile does not record. */
+// The frozen install each package manager refuses to run from a lockfile that does not match its manifest.
+function frozenInstall(lockfile: string): { refuses: string; regenerate: string } {
+  if (lockfile.endsWith("pnpm-lock.yaml")) return { refuses: "`pnpm install --frozen-lockfile`", regenerate: "`pnpm install`" };
+  if (lockfile.endsWith("yarn.lock")) return { refuses: "`yarn install --immutable` (Yarn 2+) or `yarn install --frozen-lockfile` (Yarn 1)", regenerate: "`yarn install`" };
+  return { refuses: "`npm ci`", regenerate: "`npm install`" };
+}
+
+export function checkLockfileSync(units: readonly LockfileSyncUnit[]): Finding[] {
+  return units.filter((unit) => !unit.recorded).map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
+    id: `SUP-LOCKFILE-DRIFT-${unit.manifest}#${unit.name}`,
+    title: `Lockfile does not record ${unit.name}, which ${unit.manifest} declares`,
+    severity: "Medium",
+    category: "Supply chain",
+    taxonomy: "Lockfile out of sync with manifest",
+    location: unit.manifest,
+    evidence: `${unit.manifest} declares ${unit.name} \`${unit.range}\` in ${unit.section}, but ${unit.lockfile} has no entry for it. The lockfile is out of sync with its manifest.`,
+    impact: `${unit.lockfile} does not describe what an install of ${unit.manifest} produces: ${frozen.refuses} refuses to install from it, and a fresh install resolves ${unit.name} to whatever version the registry serves that day. The vulnerability, license and metadata assessments of ${unit.name} therefore rest on an unlocked version, and no version of it was assessed.`,
+    fix: `Regenerate ${unit.lockfile} with the package manager (${frozen.regenerate}) so it records ${unit.name}, commit it, and install with a frozen lockfile in CI.`,
+    precisionTier: "high",
+  }); });
 }

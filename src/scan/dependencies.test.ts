@@ -68,7 +68,8 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
   // severity divergence.
   it("keeps only the entries with a live reason: none of the retired free-tier or OSV-ingested advisories", async () => {
     expect(CURATED_CLAIMS.filter((claim) => RETIRED_FREE_TIER.includes(claim.advisory) || OSV_INGESTED.includes(claim.advisory))).toEqual([]);
-    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence"]));
+    // GitLab #1776 added the one live osv-missing entry: undici GHSA-mqg3-3v4r-cm32, which OSV lists under no package.
+    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing"]));
     expect(CURATED_CLAIMS.some((claim) => claim.advisory === "GHSA-qwph-4952-7xr6")).toBe(true);
   });
 
@@ -176,6 +177,22 @@ describe("prerelease version ordering", () => {
     expect(vulnerable("9.0.0-rc.1"), "9.0.0-rc.1 < 9.0.0").toBe(true);
     expect(vulnerable("9.0.0")).toBe(false);
     expect(vulnerable("9.0.1-rc.1"), "9.0.1-rc.1 > 9.0.0, above the range").toBe(false);
+  });
+});
+
+// GitLab #1776: the vendor's own ranges for GHSA-mqg3-3v4r-cm32 (nodejs/undici repository advisory,
+// MEASURED 2026-11-07): >= 7.30.1 < 7.30.2 and >= 8.12.2 < 8.12.4. Removing the entry fails every case.
+describe("undici GHSA-mqg3-3v4r-cm32 (CVE-2026-116592), curated while OSV lists it under no package", () => {
+  const flagged = (v: string) => checkKnownDependencyCVEs({ undici: v }).some((f) => f.id === "DEP-CVE-2026-116592");
+
+  it.each([["7.30.1", true], ["7.30.2", false], ["7.30.0", false], ["8.12.1", false], ["8.12.2", true], ["8.12.3", true], ["8.12.4", false]])("undici@%s flagged: %s", async (version, expected) => {
+    expect(flagged(version)).toBe(expected);
+  });
+
+  it("restates both ranges as claims against the repository advisory", async () => {
+    const claims = CURATED_CLAIMS.filter((claim) => claim.advisory === "GHSA-mqg3-3v4r-cm32");
+    expect(claims.map((claim) => [claim.introduced, claim.fixed])).toEqual([["7.30.1", "7.30.2"], ["8.12.2", "8.12.4"]]);
+    expect(claims.every((claim) => claim.kept === "osv-missing" && claim.repoAdvisory?.endsWith("/GHSA-mqg3-3v4r-cm32"))).toBe(true);
   });
 });
 

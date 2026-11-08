@@ -286,6 +286,10 @@ name, so slopsquat stays silent while `checkNonRegistryDependencies` fires).
 | P-REACT-DOM-CVE | `fixtures/legacy-app/package.json` (`react-dom@16.4.0`) | Declared-range OSV query (`checkManifestOsvAdvisories`, GitLab #1503) — GHSA-mvjj-gqq2-p4hw's 16.4 range (`>= 16.4.0 < 16.4.2`, OSV MODERATE). Was the curated `checkKnownDependencyCVEs` span `>=16.0.0 <16.4.2`, knowingly approximate; OSV models each backported fix, so the entry was removed. Re-derived from review to high by GitLab #1509: exact pin, plain SEMVER range | high |
 | P-DEP-CVE-CRITICAL | `fixtures/legacy-app/package.json` (`minimist@1.2.5`) | Declared-range OSV query, pinned row — GHSA-xvch-5gv4-984h / CVE-2021-44906 (< 1.2.6, CVSS 9.8). Was the curated `checkKnownDependencyCVEs` entry (the critical-CVE promotion path OSV lacked while every OSV row was review) until GitLab #1509 | high |
 | P-MISSING-LOCKFILE | `fixtures/legacy-app` (no lockfile) | `checkLockfilePresence` — standalone project root shipping no lockfile | high |
+| P-LOCKFILE-DRIFT-JSONWEBTOKEN | `package.json` (`jsonwebtoken ^9.0.2`) | `checkLockfileSync` (GitLab #1719) — declared in the root manifest, no entry in `package-lock.json` | high |
+| P-LOCKFILE-DRIFT-NEXT-AUTH | `package.json` (`next-auth ^4.24.15`) | `checkLockfileSync` — same: declared, not in the lockfile | high |
+| P-LOCKFILE-DRIFT-EXPRES | `package.json` (`expres@1.0.0`) | `checkLockfileSync` — the never-installed typosquat fixture is also absent from the lockfile; accounted for rather than left as an unexplained row | high |
+| P-LOCKFILE-DRIFT-SLOPSQUAT | `package.json` (`react-supabase-helpers@1.0.0`) | `checkLockfileSync` — the never-installed slopsquat fixture, same | high |
 | P-KNOWN-IOC-PKG | `fixtures/legacy-app/package.json` (`flatmap-stream@0.1.1`) | `checkKnownIoc` (new) — curated IOC-feed name match (2018 event-stream malware); slopsquat not re-run on the fixture | high |
 | P-LICENSE-COPYLEFT-TRANSITIVE | `package-lock.json` (`@img/sharp-libvips-linux-riscv64@1.2.4`) | `checkLicenseCompliance` — LGPL-3.0-or-later on a package NO manifest declares (#1213) | high |
 | P-KNOWN-IOC-TRANSITIVE | `package-lock.json` (`crossenv`) | `checkKnownIoc` — curated IOC-feed name match on a package NO manifest declares (#1231) | high |
@@ -308,6 +312,15 @@ negative entries are scored within that independent run, never against the whole
 `N-LOCKFILE-RESOLVED` protects missing-lockfile silence. Their returned evidence retains the input
 inventory, selected lockfile content hash, completed execution receipt, and exact examined package
 identities. The live CLI prints each root, producer status, examination count, and inventory hash.
+
+GitLab #1719 adds the `lockfile-sync` pair ("Lockfile out of sync with manifest"). Its positive is the
+calibration root itself, executed through the same registry: `package.json` declares four dependencies
+`package-lock.json` does not record (`jsonwebtoken`, `next-auth`, and the two never-installed fixtures
+`expres` and `react-supabase-helpers`), one row each, all four scored as `P-LOCKFILE-DRIFT-*`. Its
+benign twin is `test-quality` (`N-LOCKFILE-IN-SYNC`), whose lockfile records everything its manifest
+declares and whose producer receipt examines a nonzero population. No fixture root was added for it:
+a new manifest or lockfile under `targets/calibration` changes the pinned dry-run OSV capture's input
+inventory, and the capture is refreshed only deliberately.
 
 No fixture dependency is added, removed, installed, or upgraded. `fixtures/supported-app` is not an
 assessment-completeness negative: its skeleton lockfile contains root metadata and no resolved
