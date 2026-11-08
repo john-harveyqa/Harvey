@@ -57,19 +57,35 @@ const CHECKERS: Record<string, Checker> = {
 // 1.12.0 nightly: it accepts exactly these four values.
 const EDITIONS = ["2024", "2021", "2018", "2015"];
 
+/** `line` without a trailing `# comment`; a `#` inside a quoted string is not a comment. */
+function stripComment(line: string): string {
+  let quote: string | undefined;
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (quote !== undefined) {
+      if (c === quote) quote = undefined;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "#") return line.slice(0, i);
+  }
+  return line;
+}
+
+const EDITION_KEY = String.raw`(?:edition|"edition"|'edition')`;
+
 function tableEdition(manifest: string, table: string): { value: string } | { workspace: true } | undefined {
   let current = "";
   for (const raw of manifest.split(/\r?\n/)) {
-    const line = raw.replace(/\s+#.*$/, "").trim();
-    const header = /^\[\s*([^\]]+?)\s*\]$/.exec(line);
+    const line = stripComment(raw).trim();
+    const header = /^(\[\[?)\s*([^\]]+?)\s*\]\]?$/.exec(line);
     if (header !== null) {
-      current = header[1] ?? "";
+      // An array-of-tables entry ([[bin]]) is not the table of the same name: its keys are its own.
+      current = header[1] === "[[" ? `[[${header[2] ?? ""}]]` : (header[2] ?? "");
       continue;
     }
     if (current !== table) continue;
-    const literal = /^edition\s*=\s*["']([^"']+)["']$/.exec(line);
+    const literal = new RegExp(String.raw`^${EDITION_KEY}\s*=\s*["']([^"']+)["']$`).exec(line);
     if (literal?.[1] !== undefined) return { value: literal[1] };
-    if (/^edition\.workspace\s*=\s*true$/.test(line) || /^edition\s*=\s*\{\s*workspace\s*=\s*true\s*\}$/.test(line)) return { workspace: true };
+    if (new RegExp(String.raw`^${EDITION_KEY}\.workspace\s*=\s*true$`).test(line) || new RegExp(String.raw`^${EDITION_KEY}\s*=\s*\{\s*workspace\s*=\s*true\s*\}$`).test(line)) return { workspace: true };
   }
   return undefined;
 }
@@ -126,15 +142,22 @@ export function compilerCheck(file: string, absFile: string): CompilerCheck | un
   }
   try {
     if (checker.stdin !== true) return runChecker(checker, file, absFile, undefined, cwd, undefined);
-    // The crate's own edition decides; with no readable manifest any edition may be the right one, so
-    // the file is invalid only when all four reject it, and the 2021 error is the one named.
+    // The crate's own edition is tried first. Whatever the manifest reader gets wrong, a file the
+    // declared edition rejects is also tried under the other three: if one accepts it the edition is
+    // unconfirmed, never "broken"; the file is invalid only when all four reject it.
     const declared = declaredEdition(absFile);
-    const editions = declared === undefined ? EDITIONS : [declared];
+    const first = declared ?? "2021";
+    const order = declared === undefined ? EDITIONS : [declared, ...EDITIONS.filter((e) => e !== declared)];
     let named: CompilerCheck | undefined;
-    for (const edition of editions) {
+    for (const edition of order) {
       const result = runChecker(checker, file, absFile, input, cwd, edition);
-      if (result.status !== "invalid") return result;
-      if (named === undefined || edition === "2021") named = result;
+      if (result.status === "unavailable") return result;
+      if (result.status === "ok") {
+        if (edition === order[0]) return result;
+        if (declared === undefined) return result;
+        return { status: "unavailable", detail: `rustfmt rejects the file under Cargo.toml's edition ${declared} but accepts it under ${edition}; edition could not be confirmed` };
+      }
+      if (edition === first) named = result;
     }
     return named ?? { status: "ok" };
   } finally {

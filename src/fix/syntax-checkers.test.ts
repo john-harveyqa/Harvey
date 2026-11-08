@@ -262,9 +262,31 @@ exit 1
     expect(tried()).toEqual(["2024"]);
   });
 
-  it("is invalid under a declared edition, naming that edition's error, and does not try the others", () => {
-    expect(compilerCheck("src/lib.rs", crate('[package]\nedition = "2021"\n', "// needs 2024\n"))).toEqual({ status: "invalid", detail: "rustfmt: error: stub rejects this file under edition 2021" });
-    expect(tried()).toEqual(["2021"]);
+  it("is unavailable, naming the conflict, when the declared edition rejects the file but another accepts it", () => {
+    expect(compilerCheck("src/lib.rs", crate('[package]\nedition = "2021"\n', "// needs 2024\n"))).toEqual({
+      status: "unavailable",
+      detail: "rustfmt rejects the file under Cargo.toml's edition 2021 but accepts it under 2024; edition could not be confirmed",
+    });
+    expect(tried()).toEqual(["2021", "2024"]);
+  });
+
+  it("is invalid under a declared edition only when all four editions reject the file, naming the declared edition's error", () => {
+    expect(compilerCheck("src/lib.rs", crate('[package]\nedition = "2021"\n', "// needs none\n"))).toEqual({ status: "invalid", detail: "rustfmt: error: stub rejects this file under edition 2021" });
+    expect(tried()).toEqual(["2021", "2024", "2018", "2015"]);
+  });
+
+  // Manifest shapes the hand-rolled reader must get right; whichever way it errs, a valid file is
+  // never called broken (the conflict test above), but these are read correctly so they resolve.
+  it.each([
+    ["a quoted edition key", '[package]\nname = "a"\n"edition" = "2021"\n', "2021"],
+    ["a single-quoted edition key", "[package]\nname = \"a\"\n'edition' = '2021'\n", "2021"],
+    ["a comment with no space before the #", '[package]\nname = "a"\nedition = "2021"# pinned\n', "2021"],
+    ["a # inside another string", '[package]\nname = "a#b"\nedition = "2021"\n', "2021"],
+    ["a [[bin]] edition after an edition-less [package]", '[package]\nname = "a"\n[[bin]]\nname = "b"\nedition = "2021"\n', "2015"],
+    ["a [[example]] edition before the [package] edition", '[[example]]\nname = "e"\nedition = "2018"\n[package]\nedition = "2024"\n', "2024"],
+  ])("reads %s", (_label, manifest, expected) => {
+    expect(compilerCheck("src/lib.rs", crate(manifest, `// needs ${expected}\n`))).toEqual({ status: "ok" });
+    expect(tried()).toEqual([expected]);
   });
 
   it("is invalid with no manifest only when all four editions reject it, naming the 2021 error", () => {
@@ -360,12 +382,31 @@ describe.skipIf(!hasRustfmt)("the real rustfmt on this host", () => {
     });
   });
 
-  it("is invalid under a declared edition that rejects the file, naming rustfmt's error", () => {
+  it("is unavailable, naming the conflict, for a declared-2015 crate whose file needs a later edition", () => {
+    const dir = join(root, "real-edition-conflict-2015");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "Cargo.toml"), '[package]\nname = "a"\n');
+    writeFileSync(join(dir, "src", "lib.rs"), "pub async fn f() {}\n");
+    expect(compilerCheck("src/lib.rs", join(dir, "src", "lib.rs"))).toEqual({
+      status: "unavailable",
+      detail: "rustfmt rejects the file under Cargo.toml's edition 2015 but accepts it under 2024; edition could not be confirmed",
+    });
+  });
+
+  it("is unavailable, not invalid, for let chains under a declared 2021 edition", () => {
     const dir = join(root, "real-edition-declared-2021");
     mkdirSync(join(dir, "src"), { recursive: true });
     writeFileSync(join(dir, "Cargo.toml"), '[package]\nname = "a"\nedition = "2021"\n');
     writeFileSync(join(dir, "src", "lib.rs"), "fn f(a: Option<i32>) { if let Some(x) = a && x > 0 { let _ = x; } }\n");
-    expect(compilerCheck("src/lib.rs", join(dir, "src", "lib.rs"))).toMatchObject({ status: "invalid", detail: expect.stringMatching(/^rustfmt: error: /) });
+    expect(compilerCheck("src/lib.rs", join(dir, "src", "lib.rs"))).toMatchObject({ status: "unavailable", detail: expect.stringContaining("under Cargo.toml's edition 2021 but accepts it under 2024") });
+  });
+
+  it("is invalid, naming the declared edition's error, for a broken file under a declared edition", () => {
+    const dir = join(root, "real-edition-declared-broken");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "Cargo.toml"), '[package]\nname = "a"\nedition = "2021"\n');
+    writeFileSync(join(dir, "src", "lib.rs"), "pub fn f() -> u32 { let = 1; }\n");
+    expect(compilerCheck("src/lib.rs", join(dir, "src", "lib.rs"))).toMatchObject({ status: "invalid", detail: expect.stringMatching(/^rustfmt: error: expected pattern, found `=`/) });
   });
 
   it("is invalid for a broken file with no Cargo.toml once all four editions reject it", () => {
