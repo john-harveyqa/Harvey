@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { classifyFindingCwe, enrichFindingsCwe } from "./cwe-map.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import type { ProductionProducerBinding } from "./effectiveness-schema.js";
@@ -346,6 +346,11 @@ describe("#1411: every app-route replay class carries its CWE to SARIF and the r
 // #1362: the decision must reach a consumer, not just the classifier. Each producer kind runs
 // through the real detector, the registered normalization engine and SARIF.
 describe("#1362: pg-response-exposure CWE decision reaches normalization and SARIF", () => {
+  // A tree of its own: process.cwd() is the whole checkout, which in the primary one holds every
+  // ignored worktree (GitLab #1762).
+  const FIXTURE_SCAN_DIR = mkdtempSync(join(tmpdir(), "cwe-scan-"));
+  writeFileSync(join(FIXTURE_SCAN_DIR, "users.js"), "export const noop = 1;\n");
+  afterAll(() => rmSync(FIXTURE_SCAN_DIR, { recursive: true, force: true }));
   const handlers = {
     direct: `export function getUser(req, res) {\n  const id = req.params.id;\n  res.json({ id, email: "a@example.com", passwordHash: "x" });\n}\n`,
     spread: `export function getUser(req, res) {\n  const user = { id: req.params.id, email: "a@example.com", refreshToken: "x" };\n  res.json({ ...user });\n}\n`,
@@ -362,7 +367,7 @@ describe("#1362: pg-response-exposure CWE decision reaches normalization and SAR
     const produced = detectPgResponseExposureFindings([{ path: "lib/users.js", text: handlers[kind] }]);
     expect(produced).toHaveLength(1);
     const before = structuredClone(produced[0]!);
-    const { findings } = runRegisteredNormalizationEngines({ findings: produced, scanDir: process.cwd(), directDeps: new Set() });
+    const { findings } = runRegisteredNormalizationEngines({ findings: produced, scanDir: FIXTURE_SCAN_DIR, directDeps: new Set() });
     expect(findings).toHaveLength(1);
     const [f] = findings;
     expect(f!.taxonomy).toMatch(new RegExp(`\\(pg-resjson-exposure-${kind}\\)$`));

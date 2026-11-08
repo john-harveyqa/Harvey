@@ -554,8 +554,10 @@ function advisoryFunctions(advisories: string[], packages: string[], members: re
   return undefined;
 }
 
+const isQueueRow = (f: Finding): boolean => f.category === "Dependency CVE" && f.taxonomy === "Known-vulnerable dependency" && !!f.dependency;
+
 export function buildDependencyReviewQueue(findings: readonly Finding[], sources: SourceFile[], readLockfile: (path: string) => string | undefined): AdvisoryGroup[] {
-  const rows = findings.filter((f) => f.category === "Dependency CVE" && f.taxonomy === "Known-vulnerable dependency" && f.dependency);
+  const rows = findings.filter(isQueueRow);
   const devCache = new Map<string, Set<string> | undefined>();
   const devOnly = (source: string, identity: string): boolean | "unknown" => {
     if (!devCache.has(source)) {
@@ -633,6 +635,10 @@ function reviewQueueExport(groups: readonly AdvisoryGroup[]): DependencyReviewQu
 }
 
 export function dependencyReviewQueueFinding(findings: readonly Finding[], scanDir: string): Finding | undefined {
+  // No advisory row means no queue. Walking and reading every source file under scanDir first made a
+  // CVE-free scan pay for the whole tree (GitLab #1762: the cwe-map test pointed it at a checkout
+  // holding ~17 GB of ignored worktrees and exhausted the worker heap).
+  if (!findings.some(isQueueRow)) return undefined;
   const groups = buildDependencyReviewQueue(findings, loadScannableSources(scanDir), (path) => {
     const full = join(scanDir, path);
     return existsSync(full) ? readFileSync(full, "utf8") : undefined;
