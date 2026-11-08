@@ -8,8 +8,11 @@ import { compilerCheck } from "./syntax-checkers.js";
 const root = mkdtempSync(join(tmpdir(), "harvey-syntax-checkers-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const originalPath = process.env.PATH;
+const originalTmpdir = process.env.TMPDIR;
 afterEach(() => {
   process.env.PATH = originalPath;
+  if (originalTmpdir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = originalTmpdir;
 });
 
 /** A directory holding a stub `tool` that fails (exit 2, message on stderr) for any file containing INVALID. */
@@ -81,7 +84,7 @@ it("passes each checker only its fixed flags and the file path, never file conte
   expect(lines.match(/^ENV:$/gm)).toHaveLength(3);
   expect(lines).toContain(`${join(root, "argv-a.go")}\n`);
   expect(lines).toMatch(/gofmt\n-e\n-l\n--\n/);
-  expect(lines).toMatch(/rustfmt\n--edition\n2021\n--emit\nstdout\n--config\ndisable_all_formatting=false\nENV:/);
+  expect(lines).toMatch(/rustfmt\n--edition\n2024\n--emit\nstdout\n--config\ndisable_all_formatting=false\nENV:/);
   expect(lines).toMatch(/python3\n-I\n-B\n-c\n[^]*\n--\n/);
 });
 
@@ -187,6 +190,89 @@ exit 0
   });
 });
 
+it("reports an unwritable scratch directory as unavailable instead of throwing", () => {
+  process.env.PATH = stubToolDir("tmp", "gofmt");
+  process.env.TMPDIR = join(root, "no", "such", "tmp");
+  expect(compilerCheck("lib.go", file("tmp-lib.go", "package lib\n"))).toMatchObject({
+    status: "unavailable",
+    detail: expect.stringMatching(/^Go checker \(gofmt\) has no scratch directory to run in \(ENOENT\); a file that compiles cannot be confirmed$/),
+  });
+});
+
+// rustfmt parses under the edition it is told, and valid code differs by edition. This stub accepts a
+// file only under the edition its first line names (`// needs 2024`), and logs every --edition it is given.
+describe("the Rust edition comes from the crate's Cargo.toml", () => {
+  const editionLog = join(root, "editions.log");
+  const stub = `#!/bin/sh
+prev=
+for a; do [ "$prev" = "--edition" ] && ed=$a; prev=$a; done
+echo "$ed" >> "${editionLog}"
+IFS= read -r first
+case "$first" in "// needs $ed") exit 0;; "// needs any") exit 0;; esac
+echo "error: stub rejects this file under edition $ed" >&2
+exit 1
+`;
+  let n = 0;
+  const crate = (manifest: string | undefined, source: string, workspace?: string): string => {
+    const bin = join(root, "edition-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "rustfmt"), stub);
+    chmodSync(join(bin, "rustfmt"), 0o755);
+    process.env.PATH = bin;
+    n += 1;
+    const top = join(root, `edition-${n}`);
+    const dir = workspace === undefined ? top : join(top, "member");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    if (workspace !== undefined) writeFileSync(join(top, "Cargo.toml"), workspace);
+    if (manifest !== undefined) writeFileSync(join(dir, "Cargo.toml"), manifest);
+    writeFileSync(join(dir, "src", "lib.rs"), source);
+    rmSync(editionLog, { force: true });
+    return join(dir, "src", "lib.rs");
+  };
+  const tried = (): string[] => readFileSync(editionLog, "utf8").trim().split("\n");
+
+  it.each([
+    ["a declared 2024 edition", '[package]\nname = "a"\nedition = "2024"\n', "// needs 2024\n", ["2024"]],
+    ["a declared 2018 edition in single quotes with a comment", "[package]\nname = 'a'\nedition = '2018' # pinned\n", "// needs 2018\n", ["2018"]],
+    ["no edition key, which Cargo reads as 2015", '[package]\nname = "a"\n', "// needs 2015\n", ["2015"]],
+  ])("uses only %s", (_label, manifest, source, expected) => {
+    expect(compilerCheck("src/lib.rs", crate(manifest, source))).toEqual({ status: "ok" });
+    expect(tried()).toEqual(expected);
+  });
+
+  it("follows edition.workspace = true and the inline-table form to the workspace root", () => {
+    const root2024 = '[workspace]\nmembers = ["member"]\n[workspace.package]\nedition = "2024"\n';
+    expect(compilerCheck("src/lib.rs", crate('[package]\nname = "a"\nedition.workspace = true\n', "// needs 2024\n", root2024))).toEqual({ status: "ok" });
+    expect(tried()).toEqual(["2024"]);
+    expect(compilerCheck("src/lib.rs", crate('[package]\nname = "a"\nedition = { workspace = true }\n', "// needs 2024\n", root2024))).toEqual({ status: "ok" });
+    expect(tried()).toEqual(["2024"]);
+  });
+
+  it.each([
+    ["no Cargo.toml", undefined],
+    ["a manifest with no [package]", '[workspace]\nmembers = []\n'],
+    ["an edition no rustfmt accepts", '[package]\nname = "a"\nedition = "2027"\n'],
+  ])("tries 2024, 2021, 2018, 2015 in turn for %s and resolves a 2015 file", (_label, manifest) => {
+    expect(compilerCheck("src/lib.rs", crate(manifest, "// needs 2015\n"))).toEqual({ status: "ok" });
+    expect(tried()).toEqual(["2024", "2021", "2018", "2015"]);
+  });
+
+  it("stops at the first edition that accepts the file when nothing is declared", () => {
+    expect(compilerCheck("src/lib.rs", crate(undefined, "// needs 2024\n"))).toEqual({ status: "ok" });
+    expect(tried()).toEqual(["2024"]);
+  });
+
+  it("is invalid under a declared edition, naming that edition's error, and does not try the others", () => {
+    expect(compilerCheck("src/lib.rs", crate('[package]\nedition = "2021"\n', "// needs 2024\n"))).toEqual({ status: "invalid", detail: "rustfmt: error: stub rejects this file under edition 2021" });
+    expect(tried()).toEqual(["2021"]);
+  });
+
+  it("is invalid with no manifest only when all four editions reject it, naming the 2021 error", () => {
+    expect(compilerCheck("src/lib.rs", crate(undefined, "// needs none\n"))).toEqual({ status: "invalid", detail: "rustfmt: error: stub rejects this file under edition 2021" });
+    expect(tried()).toEqual(["2024", "2021", "2018", "2015"]);
+  });
+});
+
 const hasTool = (tool: string, args: string[]): boolean => spawnSync(tool, args, { env: { PATH: originalPath ?? "" } }).status === 0;
 const hasPython = hasTool("python3", ["--version"]);
 const hasRustfmt = hasTool("rustfmt", ["--version"]);
@@ -258,5 +344,34 @@ describe.skipIf(!hasRustfmt)("the real rustfmt on this host", () => {
     writeFileSync(join(dir, "rustfmt.toml"), "disable_all_formatting = true\n");
     writeFileSync(join(dir, "lib.rs"), "pub fn f() {}\n");
     expect(compilerCheck("lib.rs", join(dir, "lib.rs"))).toEqual({ status: "ok" });
+  });
+  describe.each([
+    ["a declared 2024 crate with let chains", '[package]\nname = "a"\nedition = "2024"\n', "fn f(a: Option<i32>) { if let Some(x) = a && x > 0 { let _ = x; } }\n"],
+    ["a 2015 crate (no edition key) with `async` as an identifier", '[package]\nname = "a"\n', "fn main() { let async = 1; let _ = async; }\n"],
+    ["no Cargo.toml and 2024 syntax", undefined, "fn f(a: Option<i32>) { if let Some(x) = a && x > 0 { let _ = x; } }\n"],
+    ["no Cargo.toml and 2015 syntax", undefined, "fn main() { let async = 1; let _ = async; }\n"],
+  ])("valid code from another edition: %s", (label, manifest, source) => {
+    it("resolves", () => {
+      const dir = join(root, `real-edition-${label.replace(/\W+/g, "-")}`);
+      mkdirSync(join(dir, "src"), { recursive: true });
+      if (manifest !== undefined) writeFileSync(join(dir, "Cargo.toml"), manifest);
+      writeFileSync(join(dir, "src", "lib.rs"), source);
+      expect(compilerCheck("src/lib.rs", join(dir, "src", "lib.rs"))).toEqual({ status: "ok" });
+    });
+  });
+
+  it("is invalid under a declared edition that rejects the file, naming rustfmt's error", () => {
+    const dir = join(root, "real-edition-declared-2021");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "Cargo.toml"), '[package]\nname = "a"\nedition = "2021"\n');
+    writeFileSync(join(dir, "src", "lib.rs"), "fn f(a: Option<i32>) { if let Some(x) = a && x > 0 { let _ = x; } }\n");
+    expect(compilerCheck("src/lib.rs", join(dir, "src", "lib.rs"))).toMatchObject({ status: "invalid", detail: expect.stringMatching(/^rustfmt: error: /) });
+  });
+
+  it("is invalid for a broken file with no Cargo.toml once all four editions reject it", () => {
+    const dir = join(root, "real-edition-broken");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "lib.rs"), "pub fn f() -> u32 { let = 1; }\n");
+    expect(compilerCheck("lib.rs", join(dir, "lib.rs"))).toMatchObject({ status: "invalid", detail: expect.stringMatching(/^rustfmt: error: expected pattern, found `=`/) });
   });
 });

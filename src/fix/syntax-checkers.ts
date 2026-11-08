@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 type CompilerCheck =
   | { status: "ok" }
@@ -14,7 +14,7 @@ type CompilerCheck =
 interface Checker {
   language: string;
   tool: string;
-  argv: (absFile: string) => string[];
+  argv: (absFile: string, edition?: string) => string[];
   /** Feed the file on stdin instead of naming it (rustfmt: see RUSTFMT_PINNED_CONFIG). */
   stdin?: boolean;
 }
@@ -48,8 +48,56 @@ const RUSTFMT_PINNED_CONFIG = "disable_all_formatting=false";
 const CHECKERS: Record<string, Checker> = {
   py: { language: "Python", tool: "python3", argv: (file) => ["-I", "-B", "-c", PYTHON_SOURCE, "--", file] },
   go: { language: "Go", tool: "gofmt", argv: (file) => ["-e", "-l", "--", file] },
-  rs: { language: "Rust", tool: "rustfmt", argv: () => ["--edition", "2021", "--emit", "stdout", "--config", RUSTFMT_PINNED_CONFIG], stdin: true },
+  rs: { language: "Rust", tool: "rustfmt", argv: (_file, edition = "2021") => ["--edition", edition, "--emit", "stdout", "--config", RUSTFMT_PINNED_CONFIG], stdin: true },
 };
+
+// Valid Rust differs by edition (let chains need 2024, `async` is an identifier in 2015), and rustfmt
+// parses under the edition it is told. The edition is the crate's: the nearest Cargo.toml above the file,
+// following `edition.workspace = true` to the workspace root. Measured on rustfmt 1.10.0 stable and
+// 1.12.0 nightly: it accepts exactly these four values.
+const EDITIONS = ["2024", "2021", "2018", "2015"];
+
+function tableEdition(manifest: string, table: string): { value: string } | { workspace: true } | undefined {
+  let current = "";
+  for (const raw of manifest.split(/\r?\n/)) {
+    const line = raw.replace(/\s+#.*$/, "").trim();
+    const header = /^\[\s*([^\]]+?)\s*\]$/.exec(line);
+    if (header !== null) {
+      current = header[1] ?? "";
+      continue;
+    }
+    if (current !== table) continue;
+    const literal = /^edition\s*=\s*["']([^"']+)["']$/.exec(line);
+    if (literal?.[1] !== undefined) return { value: literal[1] };
+    if (/^edition\.workspace\s*=\s*true$/.test(line) || /^edition\s*=\s*\{\s*workspace\s*=\s*true\s*\}$/.test(line)) return { workspace: true };
+  }
+  return undefined;
+}
+
+function manifestAbove(start: string): { dir: string; text: string } | undefined {
+  for (let dir = start, depth = 0; depth < 40; dir = dirname(dir), depth += 1) {
+    try {
+      return { dir, text: readFileSync(join(dir, "Cargo.toml"), "utf8") };
+    } catch {
+      if (dirname(dir) === dir) return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** The edition Cargo would build `absFile` under, or undefined when no manifest names one. */
+function declaredEdition(absFile: string): string | undefined {
+  const crate = manifestAbove(dirname(absFile));
+  if (crate === undefined || !/^\s*\[\s*package\s*\]/m.test(crate.text)) return undefined;
+  let edition = tableEdition(crate.text, "package");
+  if (edition !== undefined && "workspace" in edition) {
+    const root = manifestAbove(dirname(crate.dir));
+    edition = root === undefined ? undefined : tableEdition(root.text, "workspace.package");
+    if (edition === undefined || "workspace" in edition) return undefined;
+  }
+  const value = edition === undefined ? "2015" : edition.value; // Cargo's default when the key is absent
+  return EDITIONS.includes(value) ? value : undefined;
+}
 
 // rustfmt prints "Warning:" lines about the client's config before the real error.
 const firstLine = (text: string): string => {
@@ -69,11 +117,35 @@ export function compilerCheck(file: string, absFile: string): CompilerCheck | un
       return { status: "unavailable", detail: `${checker.language} source could not be read for the ${checker.tool} check (${(error as NodeJS.ErrnoException).code ?? "read error"}); a file that compiles cannot be confirmed` };
     }
   }
-  // Never the client's tree: a config file found from the working directory is client input too.
-  const cwd = mkdtempSync(join(tmpdir(), "harvey-syntax-"));
+  let cwd: string;
+  try {
+    // Never the client's tree: a config file found from the working directory is client input too.
+    cwd = mkdtempSync(join(tmpdir(), "harvey-syntax-"));
+  } catch (error) {
+    return { status: "unavailable", detail: `${checker.language} checker (${checker.tool}) has no scratch directory to run in (${(error as NodeJS.ErrnoException).code ?? "mkdtemp failed"}); a file that compiles cannot be confirmed` };
+  }
+  try {
+    if (checker.stdin !== true) return runChecker(checker, file, absFile, undefined, cwd, undefined);
+    // The crate's own edition decides; with no readable manifest any edition may be the right one, so
+    // the file is invalid only when all four reject it, and the 2021 error is the one named.
+    const declared = declaredEdition(absFile);
+    const editions = declared === undefined ? EDITIONS : [declared];
+    let named: CompilerCheck | undefined;
+    for (const edition of editions) {
+      const result = runChecker(checker, file, absFile, input, cwd, edition);
+      if (result.status !== "invalid") return result;
+      if (named === undefined || edition === "2021") named = result;
+    }
+    return named ?? { status: "ok" };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+function runChecker(checker: Checker, file: string, absFile: string, input: Buffer | undefined, cwd: string, edition: string | undefined): CompilerCheck {
   try {
     // argv is the tool's flags and at most the one file path, never file contents (those go on stdin); the child gets PATH only.
-    execFileSync(checker.tool, checker.argv(absFile), { cwd, input, env: { PATH: process.env.PATH ?? "" }, timeout: 30_000, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+    execFileSync(checker.tool, checker.argv(absFile, edition), { cwd, input, env: { PATH: process.env.PATH ?? "" }, timeout: 30_000, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
     return { status: "ok" };
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { status?: number | null; stderr?: Buffer; stdout?: Buffer };
@@ -89,9 +161,7 @@ export function compilerCheck(file: string, absFile: string): CompilerCheck | un
     if (/^error: rustup /m.test(stderr) || (checker.tool === "python3" && failure.status === PYTHON_UNCONFIRMED_EXIT)) {
       return { status: "unavailable", detail: `${checker.language} checker (${checker.tool}) could not run a check (${firstLine(stderr)}); a file that compiles cannot be confirmed` };
     }
-    const output = `${failure.stderr?.toString("utf8") ?? ""}\n${failure.stdout?.toString("utf8") ?? ""}`.split(absFile).join(file).split("<stdin>").join(file);
+    const output = `${stderr}\n${failure.stdout?.toString("utf8") ?? ""}`.split(absFile).join(file).split("<stdin>").join(file);
     return { status: "invalid", detail: `${checker.tool}: ${firstLine(output) || `exited with code ${failure.status}`}` };
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
   }
 }
