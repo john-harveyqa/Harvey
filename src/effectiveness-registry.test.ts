@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,6 +60,7 @@ function startManagedChild(command: string, args: readonly string[]): ManagedChi
   const startedAt = Date.now();
   const child = spawn(command, [...args], {
     cwd: REPO_ROOT,
+    detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let resolveClose!: () => void;
@@ -118,19 +119,11 @@ async function waitForClose(run: ManagedChild, ms: number): Promise<boolean> {
   }
 }
 
-/** One-member CPU sample of `pid` for GroupCpuMeter; `ps` prints [[hh:]mm:]ss.cc on macOS and Linux. */
+// Detached so the child leads its own process group: GroupCpuMeter's default sampler reads /proc on
+// Linux (10 ms ticks) and `ps` on macOS, and `ps -o time=` alone prints whole seconds on Linux, which
+// made a 1.5 s stall window a wall-time bound in disguise (MEASURED in node:24.19.0-bookworm).
 function censusCpuBound(run: ManagedChild, budgetMs = CENSUS_CPU_BUDGET_MS, stallMs = CENSUS_CPU_STALL_MS): void {
-  const pid = run.child.pid ?? 0;
-  run.cpu = { meter: new GroupCpuMeter(pid, childCpuSample(pid)), progressAt: Date.now(), budgetMs, stallMs };
-}
-
-function childCpuSample(pid: number): () => Promise<Map<number, number>> {
-  return () => new Promise((resolve, reject) => {
-    execFile("ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 }, (error, stdout) => {
-      if (error) { if ((error as { code?: unknown }).code === 1) resolve(new Map()); else reject(error); return; }
-      resolve(new Map([[pid, Math.round(stdout.trim().split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000)]]));
-    });
-  });
+  run.cpu = { meter: new GroupCpuMeter(run.child.pid ?? 0), progressAt: Date.now(), budgetMs, stallMs };
 }
 
 async function terminateAndReap(run: ManagedChild): Promise<void> {
@@ -155,11 +148,13 @@ async function waitForCensusSlice(run: ManagedChild, sliceMs = CENSUS_SLICE_MS):
     throw run.error;
   }
   if (!run.closed && run.cpu !== undefined) {
-    // A failed sample is no evidence of a stall; the stall is judged on time since the last advance.
-    const gained = await run.cpu.meter.advance().catch(() => 0);
-    if (gained > 0) run.cpu.progressAt = Date.now();
+    // A stall is called only at a successful read that lists the child and finds no CPU advance for
+    // stallMs; a sample that fails or lists no member is no evidence either way (process-group-cpu.ts, #1497).
+    const gained = await run.cpu.meter.advance().catch(() => undefined);
+    const observed = gained !== undefined && run.cpu.meter.members > 0;
+    if (gained !== undefined && gained > 0) run.cpu.progressAt = Date.now();
     const cause = run.cpu.meter.total >= run.cpu.budgetMs ? `used its ${run.cpu.budgetMs}ms CPU budget`
-      : Date.now() - run.cpu.progressAt >= run.cpu.stallMs ? `gained no CPU for ${run.cpu.stallMs}ms` : undefined;
+      : observed && gained === 0 && Date.now() - run.cpu.progressAt >= run.cpu.stallMs ? `gained no CPU for ${run.cpu.stallMs}ms` : undefined;
     if (cause !== undefined) {
       await terminateAndReap(run);
       throw new Error(`reversed detector-census ${cause}: ${Date.now() - run.startedAt}ms elapsed, ${run.cpu.meter.total}ms CPU, ${run.stdout.length} stdout characters; stderr: ${run.stderr}`);
@@ -301,6 +296,10 @@ describe("awaited reversed detector-census integration", () => {
     if (censusRun === undefined) throw new Error("reversed detector-census child did not start");
     await assertCensusCompleted(censusRun, 0);
     expect(censusRun.heartbeatTicksAtClose).toBeGreaterThan(0);
+    // The real child must carry the CPU bound and have been sampled: the controls install their own,
+    // so deleting the beforeAll call would otherwise be silent (#1811's class).
+    expect(censusRun.cpu, "beforeAll must install censusCpuBound(censusRun)").toBeDefined();
+    if (censusRun.closedAt! - censusRun.startedAt > 2 * CENSUS_SLICE_MS) expect(censusRun.cpu!.meter.total).toBeGreaterThan(0);
     console.info(`reversed detector-census child ${censusRun.child.pid ?? "no-pid"} on ${process.version}: first byte ${censusRun.firstByteAt! - censusRun.startedAt}ms, exit ${censusRun.exitedAt! - censusRun.startedAt}ms, close ${censusRun.closedAt! - censusRun.startedAt}ms, ${censusRun.heartbeatTicksAtClose} parent heartbeat ticks`);
     const output = censusRun.stdout;
     const canonical = canonicalCensusOutput(censusRun);
@@ -434,10 +433,10 @@ describe("awaited reversed detector-census integration", () => {
   });
 
   it("lets a census child that keeps gaining CPU outlast the stall window", async () => {
-    const run = startManagedChild(process.execPath, ["-e", "const end = Date.now() + 4000; while (Date.now() < end) {}"]);
-    censusCpuBound(run, 600_000, 1_500);
+    const run = startManagedChild(process.execPath, ["-e", "const end = Date.now() + 10000; while (Date.now() < end) {}"]);
+    censusCpuBound(run, 600_000, 5_000);
     try {
-      for (let slice = 0; slice < 20 && !run.closed; slice++) await waitForCensusSlice(run, 500);
+      for (let slice = 0; slice < 60 && !run.closed; slice++) await waitForCensusSlice(run, 500);
       expect(run.closed).toBe(true);
       expect(run.code).toBe(0);
     } finally {
@@ -667,7 +666,7 @@ describe("effectiveness producer inventory (#1910)", () => {
     expect(await validateEffectivenessInventory(inventory)).toEqual([]);
     // 77: GitLab #1373 added configuration:path-identity-coverage (M1-PATH-00); #1498/#1499 added the runtime interpreter version producer; #1503 added dependency-advisory:manifest-osv-advisories.
     // 78: GitLab #1001 (6694dd318, 2026-11-04) added structural-ast:mw-sole-authz (M1 cross-file middleware-sole-authz).
-    // 79: GitLab #1719 (2d82c8b0d, 2026-11-07) added dependency-advisory:lockfile-sync.
+    // 79: GitLab #1719 (2d82c8b0d, authored 2026-11-07, on main 2026-11-08) added dependency-advisory:lockfile-sync.
     // 123 local Semgrep rules: GitLab #1517 added harvey-jsx-prop-allowlist-admits-type (xss.yml) = 119; 123d83fe3 (2026-10-30)
     // added harvey-secret-in-router-state, harvey-json-state-injection, harvey-unvalidated-resource-origin; 305c0b50a (2026-10-31)
     // added harvey-vite-config-env-exposure.
