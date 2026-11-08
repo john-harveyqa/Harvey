@@ -279,7 +279,7 @@ export function conservationRunProblems(input: {
     if (row?.status === "requires-live-run") {
       problems.push(`${module} probe did not run here (requires-live-run${row.reason ? `: ${row.reason}` : ""}) — its plant could not be produced`);
     } else if ((input.findingsByModule[module]?.length ?? 0) === 0) {
-      // Per plant, not a total: nine modules cannot make up for a tenth that examined nothing.
+      // Per plant, not a total: nine modules do not make up for a tenth that examined nothing.
       problems.push(`${module} probe launched but produced no findings; the fixture plants a defect for it — it did not examine the fixture`);
     }
   }

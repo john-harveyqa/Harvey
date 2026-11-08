@@ -204,7 +204,7 @@ describe.skipIf(!CONSERVATION_E2E_REQUESTED || !MECHANICAL_BINARIES_PRESENT || !
 
 // GitLab #1649: in a worktree whose node_modules is a symlink, `pnpm <script>` exits 1 for every probe
 // (ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY). The run produced one finding and the ledger printed
-// LEDGER PASS over it. A `pnpm` that cannot launch any probe reproduces that without a symlink, and needs
+// LEDGER PASS over it. A `pnpm` that fails to launch any probe reproduces that without a symlink, and needs
 // none of the mechanical binaries, so this block is gated on the opt-in alone.
 describe.skipIf(!CONSERVATION_E2E_REQUESTED)("validate-conservation CLI — probes that fail to launch (#1649)", () => {
   it("exits 1 naming the probes and never prints a ledger when every pnpm launch fails", async () => {
