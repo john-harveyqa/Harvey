@@ -505,7 +505,7 @@ function probeOneProject(opts: {
     // GitLab #1784 — on a failed run the unreadable-manifest note joins the NOT ASSESSED reason that
     // M2-APP-ROUTE-COVERAGE carries into M2.pass.json. MEASURED 2026-11-08 (npm 11): every shape
     // readAppManifest refuses fails there, at `npm install` (EJSONPARSE) or `npm run build` (null:
-    // "Can not normalize without content"; []: Missing script "build").
+    // npm reports it has no content to normalize; []: Missing script "build").
     if (!app.ok) {
       coverage = "postgrest-only";
       appNotRun = `the app failed to run (${app.output})${app.manifestNote ? `; app manifest: ${app.manifestNote}` : ""}`;
