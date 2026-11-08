@@ -177,7 +177,7 @@ const CLIENT_GATE = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replac
 // `app/routes/`), pages/api only as .ts/.js. The scan classifies one file at a time and has no
 // project-framework fact, so a file that also shows an unmistakable browser signal (a React hook,
 // navigation, window.location) stays a client file whatever its name: `return null` alone is the
-// signal a server helper can legitimately contain, the others cannot.
+// signal a server helper may legitimately contain, the others do not occur in server code.
 const SERVER_ONLY_PATH = /^(?:(?:src|app)\/|(?:apps|packages)\/[^/]+\/(?:src\/)?)?(?:middleware|proxy)\.[cm]?[jt]s$|(?:^|\/)app\/(?!routes\/)(?:.+\/)?route\.[cm]?[jt]s$|(?:^|\/)pages\/api\/.+\.[cm]?[jt]s$/;
 const BROWSER_ONLY_SIGNAL = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect)\b|window\.location|<Navigate\b/;
 const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/;
