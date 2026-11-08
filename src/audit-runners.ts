@@ -378,10 +378,14 @@ const failurePhrase = (receipt: CommandExecutionReceipt | undefined): string => 
   }
 };
 
+// GitLab #1717: pii-classify's short structured cause line (tools/pii-classify.mjs). Quoted whole
+// into the reason because the 200-character tail excerpt drops it behind the ledger's trailers.
+const m10CauseLine = (output: string): string | undefined => /^M10-CAUSE: ([A-Za-z0-9_.? -]{1,240})$/m.exec(output)?.[1];
+
 /** `<phrase>: <excerpt>`. An output-limited child's output is a prefix of a run that never finished,
  *  so it is not quoted. */
-const childFailure = (output: string, receipt: CommandExecutionReceipt | undefined): string => {
-  const phrase = failurePhrase(receipt);
+const childFailure = (output: string, receipt: CommandExecutionReceipt | undefined, cause?: string): string => {
+  const phrase = cause ? `${failurePhrase(receipt)} (cause: ${cause})` : failurePhrase(receipt);
   const excerpt = receipt?.outcome.state === "output-limit-exceeded" ? "" : trimOut(output);
   return excerpt ? `${phrase}: ${excerpt}` : phrase;
 };
@@ -744,6 +748,10 @@ function m1TierScope(orm: TargetOrm): { applicable: typeof M1_PASS_TIERS; naNote
 }
 
 const gitHistoryGapNote = (ctx: RunContext): string => {
+  const refusal = ctx.gitRefusal?.(ctx.targetDir);
+  if (refusal !== undefined) {
+    return ` Coverage note: the git-history secret scan (TruffleHog) did not run — git refused to read this target's repository (${refusal}), so committed-secret history was not assessed and the scan scope may include untracked files (SEC-TH-GH-00, #1663).`;
+  }
   if (!ctx.isGitRepoRoot || ctx.isGitRepoRoot(ctx.targetDir)) return "";
   return " Coverage note: the git-history secret scan (TruffleHog) did not run — this target is not a git repository root (archive/subdirectory delivery), so committed-secret history was not assessed (SEC-TH-GH-00, #528/#537).";
 };
@@ -1734,7 +1742,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const mapPath = dataMapOut(ctx, instanceName);
   const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
   const command = `pnpm pii-classify --schema ${schemas.join(" ")}`;
-  if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: command, ...instance };
+  if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(output, receipt, m10CauseLine(output))}`, provenance: "MEASURED", falsifier: command, ...instance };
   const columns = columnsClassified(output);
   if (!columns) return notClassified(ctx, output, columns, command, instance);
   const dataMap = readDataMap(ctx, mapPath);

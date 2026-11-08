@@ -32,6 +32,7 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
+import { gitProbeRefusal, gitRefusalSummary } from "./git-probe.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
@@ -40,13 +41,21 @@ const WORKTREE_DIR = /worktrees?$/i;
 interface ScanScope {
   scanDir: string; // scratch dir to point filesystem-walking tools at
   cleanup: () => void;
+  // Set when git refused to answer (e.g. dubious ownership): the scope fell back to the working
+  // tree, so untracked files may be in it. Callers that emit findings must disclose it (#1663).
+  gitRefusal?: string;
 }
 
-function isGitWorkTree(dir: string): boolean {
+// "Not a repository" is an answer. Any other git failure is a refusal: the scan still completes,
+// over the working tree, and the refusal travels with the scope so it is disclosed (#1663).
+function gitWorkTreeState(dir: string): { workTree: boolean; refusal?: string } {
   try {
-    return execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8" }).trim() === "true";
-  } catch {
-    return false;
+    return { workTree: execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } }).trim() === "true" };
+  } catch (error) {
+    const refusal = gitProbeRefusal(error);
+    if (refusal === undefined) return { workTree: false };
+    process.stderr.write(`${refusal}\n`);
+    return { workTree: false, refusal: gitRefusalSummary(refusal, dir) };
   }
 }
 
@@ -62,15 +71,18 @@ function trackedFiles(dir: string): string[] {
 export function resolveScanScope(dir: string): ScanScope {
   const scratch = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
   const inventory = productSourceInventoryForTarget(dir);
+  let refusal: string | undefined;
   try {
-    const tracked = isGitWorkTree(dir) ? trackedFiles(dir) : undefined;
+    const state = gitWorkTreeState(dir);
+    refusal = state.refusal;
+    const tracked = state.workTree ? trackedFiles(dir) : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
       && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
   }
-  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }) };
+  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 
 export interface VerifiedScanScopePolicy {

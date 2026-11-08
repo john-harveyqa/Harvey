@@ -5,6 +5,7 @@
 // (secrets, semgrep) shell out to real binaries and are mocked here purely so this test stays
 // fast and offline like the rest of the suite (matching pnpm verify's own deterministic-offline
 // convention) — they aren't what this test is about.
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -912,5 +913,39 @@ describe("runMechanicalScan delivers stable Semgrep taint NotAssessed findings (
     expect(semgrepProducer).toBeDefined();
     expect(semgrepProducer?.findings).toBe(scan.phases.find((phase) => phase.phase === "semgrep")?.findings.length);
     expect(scan.findings.filter((finding) => finding.id.startsWith("SEM-TAINT-NA-"))).toEqual([disclosure]);
+  });
+});
+
+// GitLab #1663: the refusal git reports while the scan scope is resolved must reach the secrets
+// phase, whose SEC-TH-GH-00 row is the only place the working-tree fallback is delivered. A hand
+// copy of the hand-off in another test would stay green if the pass-through itself were deleted.
+describe("runMechanicalScan hands a git refusal from the scan scope to the secrets phase (#1663)", () => {
+  const secretsOptions = (): Record<string, unknown> => (scanSecrets.mock.calls.at(-1) as unknown[])[3] as Record<string, unknown>;
+  let dir: string;
+  const hook = process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "harvey-mechanical-refusal-"));
+    execFileSync("git", ["init", "-q", dir]);
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture", dependencies: { react: "18.2.0" } }));
+    scanSecrets.mockClear();
+  });
+
+  afterEach(() => {
+    if (hook === undefined) delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+    else process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = hook;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("passes scopeGitRefusal to scanSecrets when git refuses to read the repository", async () => {
+    process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = "1";
+    await runMechanicalScanDetailed({ dir, skipNetworkChecks: true, ...offline });
+    expect(secretsOptions().scopeGitRefusal).toMatch(/^fatal: detected dubious ownership in repository at '\(repo-wide\)'$/);
+  });
+
+  it("passes none when git reads the repository normally", async () => {
+    delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+    await runMechanicalScanDetailed({ dir, skipNetworkChecks: true, ...offline });
+    expect(secretsOptions()).not.toHaveProperty("scopeGitRefusal");
   });
 });

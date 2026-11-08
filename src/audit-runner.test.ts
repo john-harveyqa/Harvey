@@ -1286,6 +1286,33 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     expect(m10?.reason).toMatch(/classified 0 columns/);
   });
 
+  // GitLab #1717: the REAL pii-classify CLI, run through the real probeExec (so its declared-artifact
+  // trailers and the absolute path sit in the output exactly as in run-audit), must leave its error
+  // code in the client-facing reason. The reason is a 200-character tail excerpt; before the
+  // structured M10-CAUSE line the code fell off the front of it.
+  it("M10 — the real pii-classify's error code reaches the not-assessed reason through the real exec", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m10-cause-"));
+    try {
+      const migrations = join(dir, "a-deliberately-long-directory-name-to-push-the-cause-out-of-a-short-tail", "migrations");
+      mkdirSync(migrations, { recursive: true });
+      writeFileSync(join(migrations, "locked.sql"), "create table t (id int);\n", { mode: 0o000 });
+      const root = join(import.meta.dirname, "..");
+      const real: Partial<RunContext> = {
+        schemaHint: migrations,
+        captureDir: join(dir, "capture"),
+        exec: (command, argv, options) => argv[0] === "pii-classify"
+          ? probeExec(join(root, "tools", "harvey-tsx"), [join(root, "tools", "pii-classify.mjs"), ...argv.slice(1)], options)
+          : Promise.resolve(cleanRun(argv)),
+      };
+      mkdirSync(join(dir, "capture"));
+      const m10 = await status(AUDIT_RUNNERS, real, "M10");
+      expect(m10?.status).toBe("requires-live-run");
+      expect(m10?.reason).toContain("(cause: EACCES in readSchemaSql on locked.sql)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("M10 — the classified column count rides onto the schema-tier row", async () => {
     expect((await status(AUDIT_RUNNERS, {}, "M10"))?.detail).toContain("examined 120 database columns");
   });
@@ -2183,6 +2210,16 @@ describe("M1 surfaces the git-history secrets coverage gap (#528/#537)", () => {
     const capturing = ctx({ captureDir: "/cap", readFindings: () => [], isGitRepoRoot: () => false });
     const m1 = (await runAudit(AUDIT_RUNNERS, capturing)).recorded.find((r) => r.module === "M1");
     expect(m1?.reason).toMatch(/SEC-TH-GH-00/);
+  });
+
+  // #1663: a refusal (dubious ownership) is a different fact from "not a repository root", and the
+  // note used to read every non-root answer as an archive/subdirectory delivery.
+  it("reads a git refusal as a refusal, not as an archive or subdirectory delivery", async () => {
+    const refused = ctx({ isGitRepoRoot: () => false, gitRefusal: () => "fatal: detected dubious ownership in repository at '(repo-wide)'" });
+    const m1 = (await runAudit(AUDIT_RUNNERS, refused)).recorded.find((r) => r.module === "M1");
+    expect(m1?.reason).toMatch(/git refused to read this target's repository \(fatal: detected dubious ownership/);
+    expect(m1?.reason).toMatch(/untracked files/);
+    expect(m1?.reason).not.toMatch(/not a git repository root/);
   });
 
   it("a git-repo-root target's M1 reason carries no git-history note", async () => {

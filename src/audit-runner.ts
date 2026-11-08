@@ -268,6 +268,9 @@ export interface RunContext {
   // original fix only fired when ctx.captureDir was set). Absent ⇒ the probe cannot tell and stays
   // silent on this sub-gap.
   isGitRepoRoot?: (dir: string) => boolean;
+  // #1663: the one-line reason when git REFUSED to say whether ctx.targetDir is a repository root
+  // (dubious ownership, a corrupt .git), which is not the same fact as "not a repository root".
+  gitRefusal?: (dir: string) => string | undefined;
   // #1556: the target's data layer, as `detectOrm` resolves it — the same routing that gates the
   // Supabase RLS detectors off and emits the M1-ARCH-<LAYER> row. The M1 probe reads it to tell an
   // out-of-orchestrator tier that DID NOT RUN from one that does not apply to this architecture at

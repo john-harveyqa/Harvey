@@ -1034,6 +1034,60 @@ describe("pii-classify --schema CLI — multiple targets (#770)", () => {
     expect(locations).toContain("applicants");
   });
 
+  // #1717: Langfuse's Prisma migrations hold directories named `<ts>_<name>.sql/`; reading one as a file
+  // threw EISDIR and failed M10 for the whole target.
+  it("classifies a migrations tree that holds a directory named *.sql", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-pii-sqldir-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "migrations", "20250517_add_table.sql"), { recursive: true });
+    writeFileSync(join(dir, "migrations", "20250517_add_table.sql", "migration.sql"), "create table customers (\n  id uuid primary key,\n  email text not null\n);\n");
+    const outPath = join(dir, "out.json");
+
+    execFileSync("node_modules/.bin/tsx", [CLI, "--schema", join(dir, "migrations"), "--out", outPath], { cwd: REPO_ROOT, encoding: "utf8" });
+
+    const findings = JSON.parse(readFileSync(outPath, "utf8"));
+    expect(findings.some((f: { location: string }) => f.location === "customers")).toBe(true);
+  });
+
+  it("names the cause on stderr, and still exits non-zero, when a schema file cannot be read (EACCES)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-pii-unreadable-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "migrations"));
+    writeFileSync(join(dir, "migrations", "locked.sql"), "create table t (id int);\n", { mode: 0o000 });
+
+    let failure: { status: number; stderr: string } | undefined;
+    try {
+      execFileSync("node_modules/.bin/tsx", [CLI, "--schema", join(dir, "migrations")], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      failure = error as { status: number; stderr: string };
+    }
+    expect(failure?.status).toBe(1);
+    expect(failure?.stderr).toMatch(/M10 assessment failed;.*Cause: .*EACCES.*locked\.sql/);
+    expect(failure?.stderr).toMatch(/ \(at readSchemaSql pii-classify\.mjs:\d+\)/);
+    expect(failure?.stderr).toMatch(/^M10-CAUSE: EACCES in readSchemaSql on locked\.sql$/m);
+    expect(failure?.stderr).not.toContain(REPO_ROOT);
+  });
+
+  // The cause is built from a file name a target controls, so it must pass the secret redactor.
+  it("redacts a credential-shaped file name out of both cause lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-pii-redact-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "migrations"));
+    const secretName = `ghp_${"A1b2C3d4".repeat(5)}`;
+    writeFileSync(join(dir, "migrations", `${secretName}.sql`), "create table t (id int);\n", { mode: 0o000 });
+
+    let stderr = "";
+    try {
+      execFileSync("node_modules/.bin/tsx", [CLI, "--schema", join(dir, "migrations")], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      stderr = (error as { stderr: string }).stderr;
+    }
+    expect(stderr).toContain("M10 assessment failed");
+    expect(stderr).toContain("[REDACTED]");
+    expect(stderr).not.toContain(secretName);
+    expect(stderr).not.toContain("A1b2C3d4A1b2C3d4");
+  });
+
   it("errors out (rather than silently classifying nothing) when a --schema target does not exist", () => {
     expect(() =>
       execFileSync("node_modules/.bin/tsx", [CLI, "--schema", "/does/not/exist.sql"], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),

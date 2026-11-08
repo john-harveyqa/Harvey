@@ -33,6 +33,7 @@ import { isTestSourcePath } from "../detectors/load-sources.js";
 import { statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
+import { gitRefusalSummary, gitRepoRootStatus } from "./git-probe.js";
 import { relativizeScanScope } from "./scan-scope.js";
 import { SourceBindings } from "./source-bindings.js";
 
@@ -577,20 +578,7 @@ function runTruffleHogFilesystem(dir: string): { results: TruffleHogResult[]; fa
 // git repo ROOT. A subdirectory of a repo (e.g. targets/calibration inside this repo) has no
 // clonable .git and would error — there's simply no separate history to scan, so skip it.
 export function isGitRepoRoot(dir: string): boolean {
-  try {
-    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-    // Compare by filesystem identity (device + inode), not realpath string equality (#619): on a
-    // case-insensitive filesystem (macOS default) git reports the toplevel in the case it recorded
-    // for the work tree, which can differ from the caller's `dir` (e.g. .../atc vs .../ATC). Two
-    // realpath strings differing only in case then compare unequal and false-negative a valid repo
-    // root — silently skipping the git-history secret scan on a full checkout. dev+ino identity is
-    // case-insensitive and symlink-safe: the same file has one (dev, ino) regardless of path case.
-    const a = statSafe(top);
-    const b = statSafe(dir);
-    return a !== undefined && b !== undefined && a.dev === b.dev && a.ino === b.ino;
-  } catch {
-    return false;
-  }
+  return gitRepoRootStatus(dir).state === "root";
 }
 
 function runTruffleHogGitHistory(repoDir: string): { results: TruffleHogResult[]; failure?: string } {
@@ -818,7 +806,7 @@ export function scanSecrets(
   sourceDir: string,
   historyDir: string,
   bundleDir?: string,
-  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string } = {},
+  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string } = {},
 ): Finding[] {
   const findings: Finding[] = [];
   const liveProviderVerification = (options.providerVerification ?? "live") === "live";
@@ -848,7 +836,13 @@ export function scanSecrets(
   // target root (no signal beyond what location "(repo-wide)" already says), and on the
   // deterministic dry-run harness (src/cli/dry-run.ts) historyDir is a freshly minted scratch
   // path — embedding it would make the committed findings.json non-reproducible across runs.
-  if (liveProviderVerification && !isGitRepoRoot(historyDir)) {
+  const historyRoot = liveProviderVerification ? gitRepoRootStatus(historyDir) : undefined;
+  if (options.scopeGitRefusal !== undefined || historyRoot?.state === "refused") {
+    // Git refused to answer (dubious ownership, a corrupt .git), which is not "not a repository":
+    // the scope fell back to the working tree and the history pass could not run (#1663).
+    const refusal = options.scopeGitRefusal ?? (historyRoot?.state === "refused" ? gitRefusalSummary(historyRoot.reason, historyDir) : "");
+    findings.push(gitHistorySecretsUnavailableFinding(`git refused to read the repository (${refusal})${options.scopeGitRefusal !== undefined ? "; the scan scope fell back from tracked files to the working tree, so untracked files may be included, and" : ", so"} git history was not scanned`));
+  } else if (historyRoot !== undefined && historyRoot.state !== "root") {
     findings.push(gitHistorySecretsUnavailableFinding("target directory is not a git repository root (an archive export or a subdirectory of a repo, not a full checkout)"));
   } else if (liveProviderVerification && !truffleHogFailure) {
     const ghScan = runTruffleHogGitHistory(historyDir);
