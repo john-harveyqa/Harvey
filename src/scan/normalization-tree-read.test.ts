@@ -30,10 +30,7 @@ describe("#1762: normalization reads the tree only when a dependency row needs i
     chmodSync(join(dir, "ignored", "trap.ts"), 0o000);
     return dir;
   }
-  const cve = (): Finding => ({
-    ...mechanicalFinding({ id: "DEP-1", title: "t", severity: "High", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "package-lock.json", evidence: "GHSA-aaaa-bbbb-cccc in lodash", impact: "i", fix: "f" }),
-    dependency: "lodash",
-  });
+  const cve = (): Finding => mechanicalFinding({ id: "DEP-1", title: "t", severity: "High", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "package-lock.json", evidence: "GHSA-aaaa-bbbb-cccc in lodash", impact: "i", fix: "f", precisionTier: "high", dependency: "lodash" });
 
   it("a scan with no dependency rows never opens the ignored directory", () => {
     const scanDir = treeWithUnreadableIgnoredFile();
