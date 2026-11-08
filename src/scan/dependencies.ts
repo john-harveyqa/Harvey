@@ -751,7 +751,11 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
     const optionalPeers = record(manifest.peerDependenciesMeta) ? manifest.peerDependenciesMeta : {};
     // npm does not install, so does not record, peers under legacy-peer-deps (npm 7+ lockfiles v2/v3).
     const legacyPeers = [dirname(input.path), dirname(lockfile), "."].some((where) => {
-      try { return /^\s*legacy-peer-deps\s*(?:=\s*true\s*)?(?:[#;].*)?$/im.test(readFileSync(join(dir, where, ".npmrc"), "utf8")); } catch { return false; }
+      // npm reads a boolean config as true unless it is false, null or 0 (quotes stripped); the last assignment wins.
+      try {
+        const assigned = [...readFileSync(join(dir, where, ".npmrc"), "utf8").matchAll(/^\s*legacy-peer-deps\s*(?:=\s*(.*?))?\s*$/gim)].map((match) => (match[1] ?? "").replace(/\s+[#;].*$/, "").replace(/^(["'])(.*)\1$/, "$2").trim().toLowerCase());
+        return assigned.length > 0 && !["false", "null", "0"].includes(assigned.at(-1)!);
+      } catch { return false; }
     });
     const sections = ["dependencies", "devDependencies", "optionalDependencies", ...(npmLockVersion >= 2 && !legacyPeers ? ["peerDependencies" as const] : [])] as const;
     for (const section of sections) {

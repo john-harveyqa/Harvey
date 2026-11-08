@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
+import { DEPENDENCY_DETECTORS } from "./mechanical-dependency-registry.js";
 import { checkLockfileSync } from "./supply-chain.js";
 
 // GitLab #1719: a direct dependency the manifest declares and the covering lockfile does not record.
@@ -28,6 +29,18 @@ const names = (files: Record<string, string | object>): string[] => rows(files).
 const npmLock = (...recorded: string[]) => ({
   name: "app", lockfileVersion: 3, requires: true,
   packages: { "": { name: "app" }, ...Object.fromEntries(recorded.map((name) => [`node_modules/${name}`, { version: "1.0.0", resolved: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz` }])) },
+});
+
+// The producer lives in supply-chain.ts, whose default fixture file is supply-chain.test.ts. Without the
+// override in the registry its evidence silently becomes a structured exception, with every test green.
+describe("lockfile-sync registry evidence", () => {
+  it("names this file as its positive fixture and benign twin", () => {
+    const producer = DEPENDENCY_DETECTORS.find((detector) => detector.id === "lockfile-sync")!;
+    for (const evidence of [producer.positiveFixture, producer.benignTwin]) {
+      expect(evidence.status).toBe("covered");
+      expect(evidence.path).toBe("src/scan/lockfile-sync.test.ts");
+    }
+  });
 });
 
 describe("lockfile-sync producer", () => {
@@ -56,7 +69,12 @@ describe("lockfile-sync producer", () => {
     const files = { "package.json": { name: "app", peerDependencies: { react: "^18" } }, "package-lock.json": npmLock("z") };
     expect(names({ ...files, ".npmrc": npmrc })).toEqual([]);
     expect(names(files)).toEqual(["SUP-LOCKFILE-DRIFT-package.json#react"]);
-    expect(names({ ...files, ".npmrc": "legacy-peer-deps=false\n" })).toEqual(["SUP-LOCKFILE-DRIFT-package.json#react"]);
+    for (const off of ["legacy-peer-deps=false\n", "legacy-peer-deps = \"false\"\n", "legacy-peer-deps=0\n", "legacy-peer-deps=true\nlegacy-peer-deps=false\n"]) {
+      expect(names({ ...files, ".npmrc": off }), off).toEqual(["SUP-LOCKFILE-DRIFT-package.json#react"]);
+    }
+    for (const on of ["legacy-peer-deps=\"true\"\n", "legacy-peer-deps=yes\n", "legacy-peer-deps=false\nlegacy-peer-deps=true\n", "legacy-peer-deps=1\n"]) {
+      expect(names({ ...files, ".npmrc": on }), on).toEqual([]);
+    }
   });
 
   // pnpm and Yarn record a jsr: dependency under @jsr/<scope>__<name>.
