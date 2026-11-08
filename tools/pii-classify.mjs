@@ -52,6 +52,7 @@ import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
 import { loadProtectionCatalog, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
 import { parsePrismaSchema } from "../src/prisma-schema-parse.js";
+import { redactSecrets } from "../src/secret-redact.js";
 
 const RULES = [
   // --- HIPAA PHI identifiers / GDPR contact & identity PII ---
@@ -1202,6 +1203,9 @@ function readSchemaSql(target) {
   if (st.isFile()) return readFileSync(target, "utf8");
   return readRecursiveSafe(target)
     .filter((f) => f.endsWith(".sql"))
+    // A directory named `*.sql` (Prisma migration folders can be) is already walked by
+    // readRecursiveSafe; reading it as a file throws EISDIR and fails M10 for the whole target (#1717).
+    .filter((f) => !statSafe(join(target, f))?.isDirectory())
     .sort()
     .map((f) => readFileSync(join(target, f), "utf8"))
     .join("\n\n");
@@ -1250,10 +1254,19 @@ async function classifyFromSchema() {
   await classifyReportAndEmit(all, { tier: "schema", unknownType });
 }
 
+// #1717: the failure cause reaches stderr (and so run-audit's M10 not-assessed reason, which quotes
+// the child's output) — message plus the first stack frame, redacted, on one line so the excerpt keeps it.
+function assessmentFailureLine(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const frame = error instanceof Error ? error.stack?.split("\n").find((l) => l.trim().startsWith("at ")) : undefined;
+  const cause = redactSecrets(`${message}${frame ? ` (${frame.trim()})` : ""}`).replace(/\s+/g, " ");
+  return `M10 assessment failed; no clean result is inferred. Check the selected schemas and read-only metadata prerequisites. Cause: ${cause}`;
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   if (process.argv.includes("--selftest")) selftest();
   else {
     const run = process.argv.includes("--schema") ? classifyFromSchema : inventory;
-    run().catch(() => { console.error("M10 assessment failed; no clean result is inferred. Check the selected schemas and read-only metadata prerequisites."); process.exitCode = 1; });
+    run().catch((error) => { console.error(assessmentFailureLine(error)); process.exitCode = 1; });
   }
 }

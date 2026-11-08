@@ -578,7 +578,7 @@ function runTruffleHogFilesystem(dir: string): { results: TruffleHogResult[]; fa
 // clonable .git and would error — there's simply no separate history to scan, so skip it.
 export function isGitRepoRoot(dir: string): boolean {
   try {
-    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     // Compare by filesystem identity (device + inode), not realpath string equality (#619): on a
     // case-insensitive filesystem (macOS default) git reports the toplevel in the case it recorded
     // for the work tree, which can differ from the caller's `dir` (e.g. .../atc vs .../ATC). Two

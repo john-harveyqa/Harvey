@@ -44,7 +44,7 @@ interface ScanScope {
 
 function isGitWorkTree(dir: string): boolean {
   try {
-    return execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8" }).trim() === "true";
+    return execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "true";
   } catch {
     return false;
   }

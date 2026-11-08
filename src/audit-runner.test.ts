@@ -1286,6 +1286,16 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     expect(m10?.reason).toMatch(/classified 0 columns/);
   });
 
+  // GitLab #1717: pii-classify's failure line leads with the fixed advice and ends with the cause,
+  // because childOutputExcerpt keeps the TAIL of a long line. The line below is the shape the real
+  // CLI prints (tools/pii-classify.test.ts runs it); a cause at the head would be elided here.
+  it("M10 — the cause pii-classify prints reaches the not-assessed reason, not only 'exited non-zero'", async () => {
+    const line = "M10 assessment failed; no clean result is inferred. Check the selected schemas and read-only metadata prerequisites. Cause: EISDIR: illegal operation on a directory, read (at readSchemaSql (tools/pii-classify.mjs:1206:6))";
+    const failing: Partial<RunContext> = { exec: async (_c, argv) => (argv.includes("pii-classify") ? { ok: false, output: line } : cleanRun(argv)) };
+    const m10 = await status(AUDIT_RUNNERS, failing, "M10");
+    expect(m10?.reason).toMatch(/pii-classify --schema exited non-zero: .*Cause: EISDIR: illegal operation on a directory/);
+  });
+
   it("M10 — the classified column count rides onto the schema-tier row", async () => {
     expect((await status(AUDIT_RUNNERS, {}, "M10"))?.detail).toContain("examined 120 database columns");
   });
