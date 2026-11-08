@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CORPUS_CACHEABLE_SCANNERS } from "./corpus-scanner-cache.js";
-import { buildCorpusScannerCache } from "./corpus-scanner-identity.js";
+import { buildCorpusScannerCache, corpusQualityEnvironment } from "./corpus-scanner-identity.js";
 import { discoverTransitiveImplementationFiles } from "./scan/mechanical-phase-identity.js";
 
 describe("cacheable corpus scanner identity (#1871)", () => {
@@ -67,6 +67,18 @@ describe("cacheable corpus scanner identity (#1871)", () => {
     expect(JSON.parse(first.externalInputs.environment!)).toEqual({
       CI: "true", HOME: "/quality/home-a", NO_COLOR: "1", PATH: "/quality/bin-a", TMPDIR: "/quality/tmp-a",
     });
+  });
+
+  it("keeps the quality child's tsx IPC socket path inside the Unix socket limit for any TMPDIR (#1651)", () => {
+    const short = "/Volumes/CaseSensitive/t";
+    expect(corpusQualityEnvironment({ TMPDIR: short }).TMPDIR).toBe(short);
+    const long = `/Volumes/${"x".repeat(100)}/t`;
+    const chosen = corpusQualityEnvironment({ TMPDIR: long }).TMPDIR!;
+    expect(chosen).not.toBe(long);
+    const worstPipe = join(chosen, `tsx-${process.getuid?.() ?? 0}`, `${"9".repeat(7)}.pipe`);
+    expect(Buffer.byteLength(worstPipe)).toBeLessThan(104);
+    // Case is irrelevant to the choice: the same length picks the same directory.
+    expect(corpusQualityEnvironment({ TMPDIR: long.toUpperCase() }).TMPDIR).toBe(chosen);
   });
 
   it("binds normalized effective invocation flags without binding a checkout path", () => {
