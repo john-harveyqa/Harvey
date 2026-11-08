@@ -112,6 +112,8 @@ describe("quick-scan child ownership", () => {
       const error = await harness.run(["-e", "process.stdout.write('READY');setTimeout(()=>{},30000);"]).catch((cause: Error) => cause);
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toContain("cpu-stall");
+      // The failure names the bound and the CPU the group had used, so a loaded host is told from a hang.
+      expect((error as Error).message).toMatch(/bound cpu-stall, \d+ms CPU/);
     } finally { await harness.cleanup(); }
   });
 });

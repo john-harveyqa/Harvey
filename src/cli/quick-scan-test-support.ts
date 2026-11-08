@@ -33,9 +33,13 @@ export const MECHANICAL_BINARIES_PRESENT = ["semgrep", "trufflehog", "gitleaks"]
 // The child is therefore bounded by its own CPU (`cpuBound`, GitLab #1497): a loaded host only slows it,
 // while a child blocked on something that never answers makes no CPU progress and is ended.
 // The budget is 1.5x the highest loaded figure measured (169.6 s, taken as 170 s); the 1.5 is an ASSUMED
-// margin, so the multiple is not a measured limit. The stall window and the wall ceiling are ASSUMED too
-// (ceiling ~2.3x the slowest loaded wall seen). The ceiling is the only wall bound and the vitest
-// per-test timeout sits just above it.
+// margin, so the multiple is not a measured limit. The stall window and the wall ceiling are ASSUMED too.
+// MEASURED slowest loaded wall: 394 s for one calibration scan (above), and 660.7 s for one TEST, the
+// quick-scan.test.ts "never folds a filtered spread" case, at load ~50 (repro log 2026-11-07, which may
+// drive more than one child, so it is an upper bound on one child's wall). The 900 s ceiling is therefore
+// only ~1.4x the slowest wall seen, a thin margin that a heavier load than 50 could cross; a child that
+// does is ended with `wall-ceiling` and its CPU use in the failure message, so the cause is readable.
+// The ceiling is the only wall bound and the vitest per-test timeout sits just above it.
 const CPU_BUDGET_MS = 255_000;
 const CPU_STALL_MS = 90_000;
 const WALL_CEILING_MS = 900_000;
@@ -80,7 +84,7 @@ export function createQuickScanTestHarness(options: { timeoutMs?: number; afterF
         throw new Error(`quick-scan timed-out ${options.afterFirstByteMs}ms after its first byte (signal ${result.signal})`);
       }
       if (result.state !== "exited" || result.exitCode !== 0 || result.error) {
-        throw new Error(`quick-scan ${result.state} (exit ${result.exitCode}, signal ${result.signal}): ${result.error ?? ""}\n${result.stderr.tail}`);
+        throw new Error(`quick-scan ${result.state} (exit ${result.exitCode}, signal ${result.signal}, bound ${result.boundReached ?? "none"}, ${result.cpu === null ? "no CPU record" : `${result.cpu.usedMs}ms CPU`}): ${result.error ?? ""}\n${result.stderr.tail}`);
       }
       // Decode the complete byte stream once, preserving characters split across pipe chunks.
       return { stdout: readFileSync(join(outputDir, result.stdout.path), "utf8") };

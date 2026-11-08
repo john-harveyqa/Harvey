@@ -1880,7 +1880,7 @@ rules:
       to a call before it exits) or hands the value to a function, bare or inside a copy written
       {...x}, Object.assign({}, x) or [x], or spreads it onto another element (return
       renderInput(x), return renderInput({ ...x }), return <Fallback {...x} />) is not a constraint
-      (unless the copied object ends in a string-literal type key, or a later Object.assign argument
+      (unless the copied object ends in a string-literal type key, or the last Object.assign argument
       does, which hands over a fixed type: { ...x, type: "text" }),
       and neither is a list that is pushed to, added to, spliced, filled, index-assigned or
       Object.assign-ed anywhere after its declaration, directly, through optional chaining or through
@@ -2166,12 +2166,13 @@ rules:
                     - pattern-either:
                         - pattern: if ($C) return $F(..., Object.assign(..., $X, ...), ...);
                         - pattern: if ($C) { ... return $F(..., Object.assign(..., $X, ...), ...); }
-                    # The same, for an object argument after $X in the assign.
+                    # The same, for the LAST argument of the assign: an argument after the literal one (a raw caller object)
+                    # writes its own `type` over it.
                     - pattern-not:
                         patterns:
                           - pattern-either:
-                              - pattern: if ($C) return $F(..., Object.assign(..., $X, ..., $OBJ, ...), ...);
-                              - pattern: if ($C) { ... return $F(..., Object.assign(..., $X, ..., $OBJ, ...), ...); }
+                              - pattern: if ($C) return $F(..., Object.assign(..., $X, ..., $OBJ), ...);
+                              - pattern: if ($C) { ... return $F(..., Object.assign(..., $X, ..., $OBJ), ...); }
                           - metavariable-regex: *object_ends_in_literal_type
                 - pattern: if ($C) return $F(..., [..., $X, ...], ...);
                 - pattern: if ($C) { ... return $F(..., [..., $X, ...], ...); }

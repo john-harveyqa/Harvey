@@ -725,7 +725,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     kind: "negative",
     cls: "`type`-admitting allow-list behind a fixed-list guard whose exit hands a helper a copy that ends in a string-literal `type`",
     location: "src/owasp-react/prop-spread-allowlist-input-type-guard-copy-type-fixed.tsx",
-    note: "GitLab #1686 fix round 1, the benign twins of P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-AND-PROPERTY-ALIAS. Four components guard `type` against a fixed list, and the failing exit hands a helper a copy that writes a string-literal `type` after the copied object (`renderInput({ ...x, type: \"text\" })` and `renderInput(Object.assign({}, x, { type: \"text\" }))`, each as `if (c) return ...` and as a block with a statement first). The later key wins, so the helper receives a fixed type and the <input> cannot take the caller's. MEASURED 2026-11-07 (semgrep 1.173.0): the first version of the copy arms reported all four (the verifier's probe lines 11 and 18 are the first and third shapes); zero findings now, exactly four components. P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIRST is the positive that fails if the exemption widens to a `type` written before the copy.",
+    note: "GitLab #1686 fix round 1, the benign twins of P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-AND-PROPERTY-ALIAS. Five components guard `type` against a fixed list, and the failing exit hands a helper a copy that writes a string-literal `type` after the copied object (`renderInput({ ...x, type: \"text\" })` and `renderInput(Object.assign({}, x, { type: \"text\" }))`, each as `if (c) return ...` and as a block with a statement first, plus `Object.assign({}, x, extra, { type: \"text\" })` with another argument between the copy and the literal). The later key wins, so the helper receives a fixed type and the <input> cannot take the caller's. MEASURED 2026-11-07 (semgrep 1.173.0): the first version of the copy arms reported all four (the verifier's probe lines 11 and 18 are the first and third shapes); zero findings now, exactly five components (the fifth added in round 2). P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIRST and P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-RAW-AFTER-LITERAL are the positives that fail if the exemption widens to a `type` written before the copy, or to a literal that another object follows.",
   },
   {
     id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIRST",
@@ -736,6 +736,16 @@ export const owaspReactEntries: CorpusEntry[] = [
     expectedTier: "review",
     expectedSeverity: "Medium",
     note: "GitLab #1686 fix round 1, the adversarial half of N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIXED. Four components guard `type` against a fixed list and the failing exit hands a helper a copy that writes a literal `type` FIRST (`{ type: \"text\", ...x }`, `Object.assign({ type: \"text\" }, x)`, each bare and in a block): the copied object's own `type` key is written after it and wins, so the caller still chooses the type. MEASURED 2026-11-07 (semgrep 1.173.0): reported by the first version of the arms, and still reported with the override exemption. Semgrep reads the keys of an object pattern in any order, so an exemption written as `{..., ...$X, ..., type: \"...\", ...}` silenced the two spread shapes (measured: 2 of 4 reported); the object text is matched by regex instead (it must end in a literal `type` key). src/cli/quick-scan.test.ts counts four findings in the file.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-RAW-AFTER-LITERAL",
+    kind: "positive",
+    cls: "`type`-admitting allow-list behind a fixed-list guard whose exit hands a helper a copy whose literal `type` is followed by the caller's own object",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-guard-copy-raw-after-literal.tsx",
+    match: ["allowlist-admits-type"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "GitLab #1686 fix round 2, the third half of N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIXED. Four components guard `type` against a fixed list and the failing exit hands a helper a copy whose literal `type` is followed by another object that carries the caller's `type`: `Object.assign({}, x, { type: \"text\" }, userInput)` (bare and in a block), `Object.assign({}, x, { type: \"text\" }, x)`, and `{ ...x, type: \"text\", ...userInput }`. The last object written wins, so the caller still chooses the type. MEASURED 2026-11-07 (semgrep 1.173.0): round 1's exemption took ANY later Object.assign argument ending in a literal `type` as fixing it and silenced the three Object.assign components (1 of 4 reported at 274f871a); the exemption now requires the literal-type object to be the LAST argument, and all four are reported. The spread shape was already reported because the object text no longer ends in the literal. src/cli/quick-scan.test.ts counts four findings in the file.",
   },
   {
     id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-EXPORTED-LIST",
