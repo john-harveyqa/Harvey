@@ -239,6 +239,22 @@ describe("readNamesBounded — the per-directory enumeration bound (#1375)", () 
     expect(readNamesBounded(dir, names.length, () => new Error("too wide"))).toEqual(["10", "9", "Alpha", "_x", "beta", "zeta", "éclair", "Ａ", "\u{1F600}"]);
   });
 
+  // #1807: CI's light:verify saw `ENOENT: lstat '/proc/49222'` thrown from the opendir batch read when a
+  // process exited mid-walk. The same throw is injected on a real directory. MEASURED here: the default
+  // path rejects, the volatile path returns every name and never touches the opendir read.
+  it("a volatile directory lists names without the per-entry lstat that vanishing entries break (#1807)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-volatile-"));
+    dirs.push(dir);
+    const names = ["100", "200", "300", "self"];
+    for (const n of names) writeFileSync(join(dir, n), "");
+    const vanished = Object.assign(new Error("ENOENT: no such file or directory, lstat '/proc/200'"), { code: "ENOENT" });
+    const reads = vi.spyOn(Dir.prototype, "readSync").mockImplementation(() => { throw vanished; });
+    expect(() => readNamesBounded(dir, 10, () => new Error("too wide"))).toThrow("ENOENT");
+    expect(readNamesBounded(dir, 10, () => new Error("too wide"), { volatile: true })).toEqual(names);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(() => readNamesBounded(dir, names.length - 1, () => new Error("too wide"), { volatile: true })).toThrow("too wide");
+  });
+
   it("keeps dangling links as names and follows nothing", () => {
     const dir = plantTarget();
     expect(readNamesBounded(join(dir, "src"), DIRECTORY_ENTRY_LIMIT, () => new Error("too wide"))).toEqual(

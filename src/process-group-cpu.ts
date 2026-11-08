@@ -36,7 +36,7 @@ type MemberCpu = number | { cpuMs: number; ppid: number; reapedMs: number };
 async function processGroupCpuMs(pgid: number): Promise<Map<number, MemberCpu>> {
   const members = new Map<number, MemberCpu>();
   if (process.platform === "linux") {
-    for (const entry of readNamesBounded("/proc", PID_MAX_LIMIT, () => new Error("/proc lists more entries than Linux allows pids"))) {
+    for (const entry of readNamesBounded("/proc", PID_MAX_LIMIT, () => new Error("/proc lists more entries than Linux allows pids"), { volatile: true })) {
       if (!/^\d+$/.test(entry)) continue;
       const stat = await readFile(`/proc/${entry}/stat`, "utf8").catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ESRCH") return null;

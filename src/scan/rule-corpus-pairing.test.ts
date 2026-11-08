@@ -245,10 +245,21 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
     }
   });
 
-  it("rejects a vanished production positive, a false fire on the benign root, and an unexamined negative", () => {
+  // #1781: one test per paired unit. Looping all eight pairs in one test blocked the worker for 15.8 s on
+  // a quiet host (MEASURED 2026-11-08, about 2 s a pair) and 45.8 s under load 60-82, past the 30 s
+  // budget; each test's budget now covers one pair's eight pairUnits calls.
+  const PAIRED_UNITS: ReadonlyArray<readonly ["executed" | "runtime", number]> = [
+    ["executed", 0], ["executed", 1], ["executed", 2], ["executed", 3], ["executed", 4], ["runtime", 0], ["runtime", 1], ["runtime", 2],
+  ];
+  it("pairs the eight units the split tests below cover, so a new pair cannot escape them", () => {
+    expect(executedPairs).toHaveLength(PAIRED_UNITS.filter(([venue]) => venue === "executed").length);
+    expect(runtimePairs).toHaveLength(PAIRED_UNITS.filter(([venue]) => venue === "runtime").length);
+  });
+
+  it.each(PAIRED_UNITS)("rejects a vanished production positive, a false fire on the benign root, and an unexamined negative: %s pair %i", (venue, index) => {
     const findings = committedScanFindings();
     const units = freeCountOutsideUnits(findings);
-    for (const original of [...executedPairs, ...runtimePairs]) {
+    for (const original of [(venue === "executed" ? executedPairs : runtimePairs)[index]!]) {
       const omitted = structuredClone(original);
       omitted.positive.findings = omitted.positive.findings.filter((finding) => finding.taxonomy !== omitted.unit);
       omitted.positive.receipt.findings = omitted.positive.findings.length;
@@ -266,6 +277,11 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
       unexamined.negative.receipt.examinedUnitIdentities = [];
       expect(pairUnits(units, findings, CORPUS, [unexamined]).find((row) => row.rule === original.unit)?.twinless).toBeDefined();
     }
+  });
+
+  it("rejects the disclosure pair when its artifact row or its answer-key row is removed", () => {
+    const findings = committedScanFindings();
+    const units = freeCountOutsideUnits(findings);
     const disclosure = executedPairs.find((pair) => pair.detector === "osv-advisories")!;
     const withoutArtifactRow = findings.filter((finding) => finding.taxonomy !== disclosure.unit);
     expect(pairUnits(units, withoutArtifactRow, CORPUS, executedPairs).find((row) => row.rule === disclosure.unit)?.unpaired).toBeDefined();

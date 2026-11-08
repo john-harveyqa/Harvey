@@ -62,7 +62,17 @@ export const DIRECTORY_ENTRY_LIMIT = 100_000;
  * in UTF-8 byte order, the order libuv's `readdirSync` returns: `opendir` yields filesystem order
  * (hash order on APFS, MEASURED 2026-10-20) and an admitted population must not depend on it.
  */
-export function readNamesBounded(dir: string, limit: number, exceeded: () => Error): string[] {
+export function readNamesBounded(dir: string, limit: number, exceeded: () => Error, options: { volatile?: boolean } = {}): string[] {
+  // #1807: `opendir` resolves an entry whose type the kernel left unknown with an lstat, inside the
+  // batch read. In a directory whose entries vanish (/proc), that lstat throws ENOENT for a process
+  // that just exited, and the whole batch (up to 32 live entries) is lost with it, so a retry would
+  // skip live names silently. A names-only listing stats nothing; the bound then applies after the
+  // listing, which the caller accepts by naming the directory volatile because the kernel bounds it.
+  if (options.volatile) {
+    const all = readdirSync(dir);
+    if (all.length > limit) throw exceeded();
+    return all.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
+  }
   const handle = opendirSync(dir);
   const names: string[] = [];
   try {

@@ -826,6 +826,9 @@ describe("the claim ratchet's provenance attribution, through the real CLI (#161
     // `yaml` import that this CLI transitively loads.
     symlinkSync(join(REPO_ROOT, "node_modules"), join(fixture, "node_modules"), "dir");
     await git("init", "-q", "-b", "main");
+    // A short auto-abbreviation, so the 12-wide assertions below cannot pass by luck: git otherwise
+    // grows the width with the repo's object count (#1808).
+    await git("config", "core.abbrev", "7");
     await git("add", "-A");
     await git("commit", "-q", "-m", "fixture base");
     // Rebuild the baseline from the fixture itself, so the ONLY breach below is the planted line
@@ -856,7 +859,8 @@ describe("the claim ratchet's provenance attribution, through the real CLI (#161
     writeFileSync(join(fixture, PLANT), `${CLAIM}\n`);
     await git("add", "-A");
     await git("commit", "-q", "-m", "plant a claim line");
-    const sha = (await git("rev-parse", "--short", "HEAD")).trim();
+    const sha = (await git("rev-parse", "--short=12", "HEAD")).trim();
+    expect(sha).toHaveLength(12);
 
     const { code, out } = await ratchet();
     expect(code).toBe(1);
@@ -870,7 +874,7 @@ describe("the claim ratchet's provenance attribution, through the real CLI (#161
   it("says INHERITED for the SAME line once its commit is reachable from the base branch", async () => {
     await git("checkout", "-q", "main");
     await git("merge", "-q", "--ff-only", "feature/planted");
-    const sha = (await git("rev-parse", "--short", "HEAD")).trim();
+    const sha = (await git("rev-parse", "--short=12", "HEAD")).trim();
 
     const { code, out } = await ratchet();
     expect(code).toBe(1);
