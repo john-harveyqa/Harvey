@@ -54,7 +54,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkConservation, formatConservation, writeM2ConservationPlant } from "../audit-conservation.js";
+import { checkConservation, conservationRunProblems, formatConservation, writeM2ConservationPlant } from "../audit-conservation.js";
 import { baselineLedger, conservationLedger, type DeclaredDrop, formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { applyBaseline } from "../audit-diff.js";
@@ -113,6 +113,12 @@ console.log(`Conservation gate — ${targetDir}\n`);
 const run = await runAudit(AUDIT_RUNNERS, ctx);
 if (run.failures.length) {
   console.error(formatFailures(run.failures));
+  process.exit(1);
+}
+
+const runProblems = conservationRunProblems({ recorded: run.recorded, findingsByModule: run.findingsByModule });
+if (runProblems.length) {
+  console.error(`GATE FAIL — the probes did not run over the fixture, so no ledger is printed (GitLab #1649):\n${runProblems.map((p) => `  ✗ ${p}`).join("\n")}`);
   process.exit(1);
 }
 
