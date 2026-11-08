@@ -274,6 +274,87 @@ export async function ${name}(prisma: Db, session: Session, status: string) {
     expect(findings).toHaveLength(1);
   });
 
+  // #1444: a PAYLOAD object passed to a swapped call is that call's input, explained like a plain
+  // argument; an object that names scope anywhere stays compared (carriesScope).
+  describe("object literals passed to a swapped call (#1444)", () => {
+    const file = (source: string): SecurityPathFile => ({ path: "lib/auth/handlers.ts", source });
+    it("does not flag two log calls at different levels with different payloads (inbox-zero api-middleware.ts)", () => {
+      const log = (name: string, level: string, message: string, field: string): string => `
+function ${name}({ logger, response, error, startedAt }: { logger: Logger; response: Response; error: unknown; startedAt: number }) {
+  logger.${level}("${message}", {
+    durationMs: Date.now() - startedAt,
+    ${field},
+  });
+}`;
+      const findings = divergedCloneFindings([
+        file(log("logCompleted", "info", "External API request completed", "statusCode: response.status") + log("logFailed", "warn", "External API request failed", "...failureFields(error)")),
+      ]);
+      expect(findings).toEqual([]);
+    });
+
+    it("does not flag two sign-in mechanisms with different credential payloads (proposit login-form.tsx)", () => {
+      const submit = (name: string, busy: string, call: string, payload: string): string => `
+const ${name} = async (e: FormEvent) => {
+  e.preventDefault();
+  ${busy}(true);
+  setError("");
+  const supabase = createClient();
+  const { error } = await supabase.auth.${call}({ ${payload} });
+  if (error) {
+    setError(error.message);
+    ${busy}(false);
+  } else {
+    router.push("/dashboard");
+    router.refresh();
+  }
+};`;
+      const findings = divergedCloneFindings([
+        file(submit("handlePassword", "setLoading", "signInWithPassword", "email, password") + submit("handleOtp", "setVerifying", "verifyOtp", "email, token: otpCode, type: 'email'")),
+      ]);
+      expect(findings).toEqual([]);
+    });
+
+    // One case per arm of carriesScope, each with no other scope name in the pair, so dropping any
+    // one arm fails exactly its case.
+    const write = (name: string, call: string, payload: string): string => `
+export async function ${name}(db: Db, row: Row, session: Session) {
+  try {
+    const saved = await db.records.${call}(${payload});
+    return { saved, at: Date.now() };
+  } catch {
+    throw new HttpException("Forbidden", 403);
+  }
+}`;
+    it.each([
+      ["a query-filter key (where)", "findMany", "{ where: { status: row.status, archived: false } }", "count", "{ where: { status: row.status } }"],
+      ["a tenant key (TENANT_KEY_RE) inside string content", "upsert", '{ data: row, onConflict: "org_id,email" }', "insert", '{ data: row, onConflict: "email" }'],
+      ["an owner key (TENANT_SCOPE_COLUMN, camelCase Id)", "create", "{ data: row, authorId: session.sub }", "createDraft", "{ data: row }"],
+      ["an owner column named by a whole string", "upsert", '{ data: row, onConflict: "author_id" }', "insert", "{ data: row }"],
+    ])("flags a swapped call whose object names scope: %s", (_arm, callA, payloadA, callB, payloadB) => {
+      expect(divergedCloneFindings([file(write("saveA", callA, payloadA) + write("saveB", callB, payloadB))])).toHaveLength(1);
+    });
+
+    // MR !192 verifier probes: the team/company columns the M1 tenant detectors already treat as
+    // scope (TENANT_SCOPE_COLUMN), across the ORM spellings, and a `$match` aggregation stage.
+    const read = (name: string, call: string): string => `
+export async function ${name}(req: Request, session: Session, id: string, t: string) {
+  const user = await requireSession(req);
+  const doc = await ${call};
+  if (!doc) throw new HttpError("invoice not found", 404);
+  return { doc, viewer: user.email, at: Date.now() };
+}`;
+    it.each([
+      ["Mongoose filter teamId", "Invoice.findOne({ _id: id, teamId: t })", "Invoice.find({ _id: id })"],
+      ["TypeORM findOneBy companyId", "repo.findOneBy({ id, companyId: t })", "repo.findBy({ id })"],
+      ["Supabase insert team_id", 'supabase.from("invoices").insert({ id, total: 1, team_id: t })', 'supabase.from("invoices").upsert({ id, total: 1 })'],
+      ["Supabase insert company_id", 'supabase.from("invoices").insert({ id, total: 1, company_id: t })', 'supabase.from("invoices").upsert({ id, total: 1 })'],
+      ["Prisma create data.teamId", "prisma.invoice.create({ data: { id, total: 1, teamId: t } })", "prisma.invoice.createMany({ data: { id, total: 1 } })"],
+      ["a $match aggregation stage", "Invoice.aggregate([{ $match: { status: t } }, { $limit: 1 }])", "Invoice.watch([{ $limit: 1 }])"],
+    ])("flags a dropped scope across a swapped call: %s", (_shape, callA, callB) => {
+      expect(divergedCloneFindings([file(read("readA", callA) + read("readB", callB))])).toHaveLength(1);
+    });
+  });
+
   it("flags an expression-bodied callback that lost an argument, even as the argument of a substituted call", () => {
     const read = (name: string, wrapper: string, args: string): string => `
   public async ${name}(@Body() body: { id: string }) {
@@ -349,6 +430,96 @@ export const ${name} = async (returnTo: string) => {
   it("flags a provider pair that also drifted a literal elsewhere", () => {
     const azure = signIn("withAzure", '"azure"').replace('"/auth/callback?returnTo="', '"/callback?next="');
     expect(divergedCloneFindings([file(signIn("withGoogle", '"google"'), azure)])).toHaveLength(1);
+  });
+});
+
+// #1443: a bare scanner reads every `}` as a block close, including one that closes a `${` — the parser
+// asks it to re-scan. Without that, everything after the first substitution up to the next backtick
+// was ONE literal token, so the scoping code in it was compared as a string, or not at all.
+describe("divergedCloneFindings — template literals with substitutions (#1443)", () => {
+  const scoped = (name: string, template: string, column: string, extra = ""): string => `
+export async function ${name}(db: Db, session: Session, id: string) {
+  const label = ${template};
+  ${extra}
+  const row = await db.query("select * from reports where id = $1 and ${column} = $2", [id, session.tenantId]);
+  if (!row) throw new HttpError(label + " not visible in tenant scope", 404);
+  return { row, label, at: Date.now() };
+}`;
+  const file = (...fns: string[]): SecurityPathFile => ({ path: "lib/auth/reports.ts", source: fns.join("\n") });
+
+  it.each([
+    ["one substitution", "`report ${id}`"],
+    ["two substitutions (a template middle)", "`report ${id} for ${session.orgId}`"],
+    ["braces nested inside a substitution", "`report ${{ id }.id} in ${fmt({ org: session.orgId, tag: { k: 1 } })}`"],
+    ["a template nested inside a substitution", "`report ${id ? `#${id}` : \"new\"} for ${session.orgId}`"],
+    ["escaped backticks between substitutions", "`report \\` ${id} \\` ${session.orgId} done`"],
+    ["a block-bodied callback inside a substitution", "`${[id].map((x) => { if (x) { return x; } return \"\"; }).join(\",\")} total`"],
+  ])("names the drifted scoping literal after %s, not a run of swallowed code", (_shape, template) => {
+    const findings = divergedCloneFindings([file(scoped("readA", template, "tenant_id"), scoped("readB", template, "owner_id"))]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain(
+      'disagree at 1 token position(s): "select * from reports where id = $1 and tenant_id = $2" ↔ "select * from reports where id = $1 and owner_id = $2"',
+    );
+  });
+
+  it("reads a scoping call added after a template substitution as a statement edit, not a literal difference", () => {
+    const template = "`report ${id} for ${session.orgId}`";
+    const findings = divergedCloneFindings([
+      file(scoped("readA", template, "tenant_id", "await assertOrgMember(session, id);"), scoped("readB", template, "tenant_id")),
+    ]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain("% token-identical");
+  });
+
+  // The template sits late so the function clears MIN_FN_TOKENS even under the old tokenizer,
+  // which collapsed everything after it into one token.
+  it("does not flag a consistent rename whose renamed identifiers sit after a template substitution", () => {
+    const late = (name: string, ctx: string): string => `
+export async function ${name}(db: Db, ${ctx}: Session, id: string) {
+  const row = await db.query("select * from reports where id = $1 and tenant_id = $2", [id, ${ctx}.tenantId]);
+  if (!row) throw new HttpError("report not visible in tenant scope", 404);
+  const label = \`report \${id}\`;
+  await audit.write(${ctx}.orgId, label, { row, at: Date.now() });
+  return { row, label };
+}`;
+    expect(divergedCloneFindings([file(late("readA", "session"), late("readB", "ctx"))])).toEqual([]);
+  });
+
+  // The recall half: a template inside a substituted call's arguments swallowed the rest of the
+  // function into that call's argument list, where #1400's call-target rule explains every
+  // difference. The template's closing `}…\`` must also close its bracket in callShape, or the
+  // call's `(` stays open and a later literal drift reads as an argument of the swapped call.
+  it.each([
+    ["a guard swap", "requireOrgMember(session, id)", "requireUser(session)", "tenant_id", "tenant_id"],
+    ["a scoping literal drift", "audit.mark(session, id)", "audit.mark(session, id)", "tenant_id", "owner_id"],
+  ])("flags %s that follows a template passed to a substituted call", (_shape, guardA, guardB, columnA, columnB) => {
+    const read = (name: string, level: string, guard: string, column: string): string => `
+export async function ${name}(db: Db, session: Session, id: string) {
+  logger.${level}(\`reading report \${id} for \${session.orgId}\`, { at: Date.now() });
+  await ${guard};
+  const row = await db.query("select * from reports where id = $1 and ${column} = $2", [id, session.tenantId]);
+  if (!row) throw new HttpError("report not visible in tenant scope", 404);
+  return { row, at: Date.now() };
+}`;
+    const findings = divergedCloneFindings([file(read("readA", "info", guardA, columnA), read("readB", "debug", guardB, columnB))]);
+    expect(findings).toHaveLength(1);
+  });
+
+  // The precision half of the same bracket: arguments AFTER a template in the swapped call's own
+  // list are still that call's arguments (#1400's two-callers-of-different-things rule).
+  it("does not flag two callers of different things whose differing arguments follow a template argument", () => {
+    const call = (name: string, target: string, rest: string): string => `
+export async function ${name}(client: Client, body: Body, session: Session) {
+  try {
+    metrics.increment(LOGIN_ATTEMPTS, { org: session.orgId });
+    const sessionToken = await client.${target}(\`login:\${session.orgId}:\${body.kind}\`, ${rest});
+    return { sessionToken, issuedAt: Date.now() };
+  } catch {
+    throw new HttpError("Forbidden", 403);
+  }
+}`;
+    const findings = divergedCloneFindings([file(call("loginA", "exchangeStaticToken", "body.token"), call("loginB", "verifyAssertion", "body.deviceId, body.assertion"))]);
+    expect(findings).toEqual([]);
   });
 });
 

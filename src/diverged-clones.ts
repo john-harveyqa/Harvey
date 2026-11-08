@@ -51,6 +51,7 @@ import ts from "typescript";
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
+import { TENANT_KEY_RE, TENANT_SCOPE_COLUMN } from "./scan/scope-vocabulary.js";
 
 export const M4_DIVERGED_TAXONOMY = "M4 — Diverged security-path clone";
 // #809: the opt-in whole-repo extension's taxonomy — deliberately distinct from the taxonomy
@@ -128,7 +129,18 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; 
   const norm: string[] = [];
   const raw: string[] = [];
   const starts: number[] = [];
+  // #1443: a bare scanner reads every `}` as a block close, including one that closes a template `${`; the parser
+  // tells it to re-scan. Without that, the rest of the template and every token up to the next
+  // backtick came back as ONE literal, so the code in it was compared as a string. `true` marks an
+  // open substitution, `false` an ordinary brace.
+  const braces: boolean[] = [];
   for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind === ts.SyntaxKind.OpenBraceToken) braces.push(false);
+    else if (kind === ts.SyntaxKind.TemplateHead) braces.push(true);
+    else if (kind === ts.SyntaxKind.CloseBraceToken && braces.pop()) {
+      kind = scanner.reScanTemplateToken(/* isTaggedTemplate */ false);
+      if (kind === ts.SyntaxKind.TemplateMiddle) braces.push(true);
+    }
     if (kind === ts.SyntaxKind.Identifier || kind === ts.SyntaxKind.PrivateIdentifier) norm.push("ID");
     else if (LITERAL_KINDS.has(kind)) norm.push("LIT");
     else norm.push(String(kind));
@@ -394,7 +406,7 @@ const WORD = /^[\p{L}_$#][\p{L}\p{N}_$]*$/u;
 
 // Bracket nesting of one function's tokens: `enclosing[i]` is the innermost open bracket around
 // token i (-1 at top level) and `callParen` maps a callee token to the `(` it opens. A template
-// `${` opens a bracket the scanner later closes with a plain `}`.
+// head or middle (`…${`) opens a bracket; the middle or tail that follows (`}…`) closes it (#1443).
 interface CallShape {
   enclosing: Int32Array;
   callParen: Map<number, number>;
@@ -407,9 +419,9 @@ function callShape(fn: FnTokens): CallShape {
   for (let i = 0; i < fn.raw.length; i++) {
     const t = fn.raw[i]!;
     enclosing[i] = stack.at(-1) ?? -1;
-    if (t === ")" || t === "]" || t === "}") {
-      stack.pop();
-    } else if (t === "(") {
+    const literal = fn.norm[i] === "LIT";
+    if (t === ")" || t === "]" || t === "}" || (literal && t.startsWith("}"))) stack.pop();
+    if (t === "(") {
       let k = i - 1;
       while (k >= 0 && fn.marks[k]! & TYPE_SYNTAX) k--; // `fetch<T>(` — skip the type arguments
       const member = fn.raw[k - 1] === "." || fn.raw[k - 1] === "?.";
@@ -419,7 +431,7 @@ function callShape(fn: FnTokens): CallShape {
         callParen.set(k, i);
       }
       stack.push(i);
-    } else if (t === "[" || t === "{" || (fn.norm[i] === "LIT" && t.endsWith("${"))) {
+    } else if (t === "[" || t === "{" || (literal && t.endsWith("${"))) {
       stack.push(i);
     }
   }
@@ -484,6 +496,40 @@ function isOneProperty(fn: FnTokens, run: number[]): boolean {
   return depth === 0;
 }
 
+// #1444: the row-filter key of the ORM option bags (Prisma, Drizzle, TypeORM and Sequelize spell it
+// `where`, Sequelize's aggregate one `having`), the `filter` of a Supabase realtime subscription,
+// and the MongoDB/Mongoose aggregation filter stage (`$match`, `match` in drivers that drop the `$`).
+const QUERY_SCOPE_KEYS = new Set(["where", "having", "filter", "match", "$match"]);
+// A name is scope when it is a query-filter key or a tenant/owner name in the vocabularies the
+// M1-side detectors already use: TENANT_KEY_RE (the #399 tenant-key admission, unanchored so it
+// also reads a key inside a string) and TENANT_SCOPE_COLUMN (the Prisma/Drizzle/client-supplied-
+// tenant column vocabulary: camelCase or `_id`, plus `team` and `company`).
+const isScopeName = (name: string): boolean => QUERY_SCOPE_KEYS.has(name) || TENANT_KEY_RE.test(name) || TENANT_SCOPE_COLUMN.test(name);
+
+// #1444: true when the argument list of one of the substituted calls, object and array literals
+// included, names scope anywhere: a key, a value or string content. Census over the 15 locally mirrored pins
+// (2026-11-08): of the 21 same-file pairs whose only unexplained differences sat inside such a
+// literal, 19 were payloads (log fields, credentials, message and e-mail bodies, named arguments),
+// 1 was scoping (boxyhq `findMany({ where: { teamId } })` vs `findUnique({ where: { id } })`) and 1
+// formatter options. This keeps the scoping pair and one payload that carries `userId`.
+//
+// What this costs, stated because it is a recall trade: it is a NAME test. A copy that drops a scope
+// the vocabularies have no name for is spared as two callers of different things. That covers a
+// name outside both (`orgRef`, `workspaceSlug`, `accountUuid`, `project_id`), a scope carried
+// only through a spread (`...scope`), and a codebase's own tenant key (inbox-zero's
+// `emailAccountId`). All of these fired under #1400's rule. GitLab #1806 holds that gap.
+function carriesScope(fn: FnTokens, shape: CallShape, subs: Set<number>): boolean {
+  for (let i = 0; i < fn.raw.length; i++) {
+    if (fn.marks[i]! & NESTED_BODY) continue;
+    const text = fn.norm[i] === "LIT" ? stripQuotes(fn.raw[i]!) : fn.raw[i]!;
+    if (!(fn.norm[i] === "LIT" || WORD.test(text)) || !isScopeName(text)) continue;
+    let k = shape.enclosing[i]!;
+    while (k >= 0 && !subs.has(k) && (fn.raw[k] === "(" || fn.raw[k] === "{" || fn.raw[k] === "[")) k = shape.enclosing[k]!;
+    if (k >= 0 && subs.has(k)) return true;
+  }
+  return false;
+}
+
 // #1400 / #1402: a flagged pair is PARAMETERISATION, not drift, when every difference between the
 // two functions is explained by one of two measured families and nothing else differs:
 //
@@ -496,7 +542,11 @@ function isOneProperty(fn: FnTokens, run: number[]): boolean {
 //    through the aligned branch's bijection, so ONE call site switched while its siblings were not
 //    is still the inconsistent-mapping drift class, and any added statement is an unexplained gap.
 //    A different receiver alone (`prisma.customer.findMany` vs `prisma.order.findMany`) is not a
-//    different method, so a per-model copy that dropped a scoping filter still fires. A swap where
+//    different method, so a per-model copy that dropped a scoping filter still fires. #1444: an
+//    object/array literal passed to the swapped call is explained too, but only when no such
+//    literal on EITHER side names scope (carriesScope) — so `logger.info(msg, { durationMs })` vs
+//    `logger.warn(msg, { ...failureFields })` is two log calls, while `findMany({ where: { orgId } })`
+//    vs `findFirst({ where: {} })` still fires. A swap where
 //    EITHER method is a query filter or a guard (isCheckCallee) is never explained — which is why
 //    ghostfolio's own accessTokenLogin/verifyAuthentication pair, the shape this rule was filed for,
 //    still fires: `verifyAuthentication` is a guard name in harvey-route-noauth's vocabulary.
@@ -524,14 +574,15 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
       subB.add(pb);
     }
   }
-  // Only the substituted call's own argument list counts, reached through call parentheses alone:
-  // an object or array literal in between (`findFirst({ where: { orgId } })`) is where scoping and
-  // options live, so its contents stay compared — as does a callback body.
+  // Only the substituted call's own argument list counts, reached through call parentheses — and,
+  // when neither side's literals name scope (#1444), through the object/array literals passed to
+  // it. A callback body always stays compared.
+  const objectsExplained = !carriesScope(a, shapeA, subA) && !carriesScope(b, shapeB, subB);
   const inSubstitutedArgs = (fn: FnTokens, shape: CallShape, subs: Set<number>, i: number): boolean => {
     if (fn.marks[i]! & NESTED_BODY) return false;
     for (let k = shape.enclosing[i]!; k >= 0; k = shape.enclosing[k]!) {
       if (subs.has(k)) return true;
-      if (fn.raw[k] !== "(") return false;
+      if (fn.raw[k] !== "(" && !(objectsExplained && (fn.raw[k] === "{" || fn.raw[k] === "["))) return false;
     }
     return false;
   };
