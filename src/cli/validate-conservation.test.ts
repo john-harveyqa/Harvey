@@ -33,8 +33,8 @@
 // fix #1133 applied to run-audit.test.ts, applied here to the same failure mode.
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
@@ -109,13 +109,13 @@ type GateResult = { code: number; output: string };
 
 const gateRuns = new Map<string, Promise<GateResult>>();
 
-function runGate(args: readonly string[]): Promise<GateResult> {
-  const key = JSON.stringify(args);
+function runGate(args: readonly string[], env?: NodeJS.ProcessEnv): Promise<GateResult> {
+  const key = JSON.stringify([args, env?.PATH]);
   const existing = gateRuns.get(key);
   if (existing) return existing;
 
   const run = new Promise<GateResult>((res, rej) => {
-    const child = spawn(process.execPath, ["--import", "tsx", CLI, ...args], { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--import", "tsx", CLI, ...args], { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"], ...(env ? { env } : {}) });
     let output = "";
     // setEncoding, never `output += <Buffer>.toString()` (#1759): string-concatenating a per-chunk
     // Buffer decodes THAT CHUNK in isolation, so a multi-byte character straddling a chunk boundary
@@ -199,5 +199,28 @@ describe.skipIf(!CONSERVATION_E2E_REQUESTED || !MECHANICAL_BINARIES_PRESENT || !
     expect(code).toBe(1);
     expect(output).toContain("SEEDED MISDECLARED DISPOSITION");
     expect(output).toContain("did not actually go missing");
+  }, 240000);
+});
+
+// GitLab #1649: in a worktree whose node_modules is a symlink, `pnpm <script>` exits 1 for every probe
+// (ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY). The run produced one finding and the ledger printed
+// LEDGER PASS over it. A `pnpm` that cannot launch any probe reproduces that without a symlink, and needs
+// none of the mechanical binaries, so this block is gated on the opt-in alone.
+describe.skipIf(!CONSERVATION_E2E_REQUESTED)("validate-conservation CLI — probes that fail to launch (#1649)", () => {
+  it("exits 1 naming the probes and never prints a ledger when every pnpm launch fails", async () => {
+    const shim = mkdtempSync(join(tmpdir(), "harvey-conservation-nopnpm-"));
+    try {
+      writeFileSync(join(shim, "pnpm"), "#!/bin/sh\necho 'ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY (simulated)' >&2\nexit 1\n");
+      chmodSync(join(shim, "pnpm"), 0o755);
+      const { code, output } = await runGate([], { ...process.env, PATH: `${shim}:${process.env.PATH ?? ""}` });
+      expect(code).toBe(1);
+      expect(output).toContain("GATE FAIL — the probes did not run over the fixture");
+      expect(output).toMatch(/M5 probe did not run here \(requires-live-run/);
+      expect(output).toMatch(/the run produced \d+ finding\(s\), fewer than the 10 planted modules/);
+      expect(output).not.toMatch(/LEDGER PASS/);
+      expect(output).not.toContain("Conservation ledger");
+    } finally {
+      rmSync(shim, { recursive: true, force: true });
+    }
   }, 240000);
 });
