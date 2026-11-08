@@ -1,5 +1,5 @@
 // Browser/PDF acceptance runs in CI's bounded build step; fast HTML controls stay in Vitest.
-/* global document, getComputedStyle */
+/* global document, getComputedStyle, location, window */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -29,6 +29,65 @@ function run(command, args, extraEnv = {}) {
   });
 }
 
+// A browser wait bounded by page progress, not wall time (#1662, docs/runbooks/flaky-test-policy.md):
+// the page counts its own event-loop turns, so a loaded host slows the count but never exhausts the
+// budget. A page that stops turning (hung renderer) is caught by the stall watchdog instead.
+async function waitForPageProgress(page, label, predicate, { arg = null, turnBudget = 600, stallMs = 30_000 } = {}) {
+  const stopped = { done: false };
+  const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+  const watchdog = (async () => {
+    let last = -1;
+    while (!stopped.done) {
+      await sleep(stallMs);
+      if (stopped.done) return;
+      const turns = await Promise.race([page.evaluate(() => window.__progressTurns ?? 0).catch(() => -2), sleep(stallMs).then(() => -3)]);
+      if (turns < 0 || turns === last) throw new Error(`${label}: page stalled, no event-loop progress for ${stallMs} ms`);
+      last = turns;
+    }
+  })();
+  const waiting = page.evaluate(([source, budget, input]) => new Promise((resolveWait) => {
+    const test = () => new Function("input", `return (${source})(input);`)(input);
+    let turns = 0;
+    const tick = () => {
+      window.__progressTurns = ++turns;
+      if (test()) return resolveWait({ ok: true, turns });
+      if (turns >= budget) return resolveWait({ ok: false, turns });
+      setTimeout(tick, 10);
+    };
+    tick();
+  }), [predicate.toString(), turnBudget, arg]);
+  try {
+    const outcome = await Promise.race([waiting, watchdog]);
+    if (!outcome.ok) {
+      const state = await page.evaluate(() => ({ hash: location.hash, active: document.activeElement?.outerHTML.slice(0, 120) }));
+      throw new Error(`${label}: not reached after ${outcome.turns} page turns; ${JSON.stringify(state)}`);
+    }
+    return outcome.turns;
+  } finally { stopped.done = true; }
+}
+
+// Keyboard step: Enter on the first finding link must land focus on its card. Every click above leaves
+// two revealFinding calls pending (hashchange and the click handler's timer), and either can fire late
+// and steal focus to the card named by location.hash. Reloading without a hash drops both, so the
+// step starts from a page with nothing pending (#1662).
+async function keyboardNavigation(page, url) {
+  await page.goto(url);
+  assert.equal(await page.evaluate(() => location.hash), "", "keyboard step must start without a pending reveal");
+  const links = page.locator("a.finding-link");
+  const firstHref = await links.first().getAttribute("href");
+  assert.equal(await links.nth(1).evaluate((el) => getComputedStyle(el).outlineStyle), "none", "an unfocused link has no outline");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  // Where Shift+Tab lands follows Chrome's sequential-focus starting point, so the first link is
+  // focused explicitly after the keyboard modality is set, and asserted before Enter.
+  await links.first().focus();
+  await waitForPageProgress(page, "first link focused", (href) => document.activeElement?.getAttribute("href") === href, { arg: firstHref });
+  const ring = await links.first().evaluate((el) => ({ width: getComputedStyle(el).outlineWidth, style: getComputedStyle(el).outlineStyle, visible: el.matches(":focus-visible") }));
+  assert.deepEqual(ring, { width: "3px", style: "solid", visible: true }, "keyboard focus must draw the 3px outline");
+  await page.keyboard.press("Enter");
+  await waitForPageProgress(page, "Enter on a finding link", (href) => location.hash === href && document.activeElement?.id === href.slice(1), { arg: firstHref });
+}
+
 const rendered = await run(process.execPath, [join(root, "report-template/render.mjs"), fixture, output]);
 assert.equal(rendered.status, 0, rendered.stderr);
 const pdfPath = join(output, "report.pdf");
@@ -53,8 +112,33 @@ const inspected = await inspect(pdfPath);
 assert.equal(inspected.status, 0, inspected.stderr);
 writeFileSync(join(output, "pdf-receipt.json"), inspected.stdout);
 
+const reportUrl = pathToFileURL(join(output, "report.html")).href;
 const browser = await chromium.launch();
 try {
+  // The wait must still fail when the page never reaches the state, and when the page stops turning.
+  const probe = await browser.newPage();
+  await probe.setContent("<body>idle</body>");
+  const never = await waitForPageProgress(probe, "never", () => false, { turnBudget: 40 }).then(() => null, (error) => error);
+  assert.match(String(never?.message), /never: not reached after 40 page turns/, "A render that never reaches the state must fail");
+  await probe.evaluate(() => { setTimeout(() => { window.slowFlag = true; }, 600); });
+  assert.ok(await waitForPageProgress(probe, "slow", () => window.slowFlag, { turnBudget: 5000 }) > 1, "A slow but progressing page must pass");
+  await probe.evaluate(() => { setTimeout(() => { for (;;); }, 50); });
+  const hung = await waitForPageProgress(probe, "hung", () => false, { turnBudget: 1e9, stallMs: 1500 }).then(() => null, (error) => error);
+  assert.match(String(hung?.message), /hung: page stalled/, "A page that stops turning must fail");
+  await probe.close({ runBeforeUnload: false }).catch(() => {});
+  // Seeded race: the click handler's reveal timer (and so its focus move) fires 300/800 ms late, after
+  // the click returns. The keyboard step must still pass because it starts from a drained page.
+  for (const delay of [300, 800]) {
+    const racing = await browser.newPage();
+    await racing.addInitScript((ms) => {
+      const original = window.setTimeout;
+      window.setTimeout = (fn, wait, ...rest) => original(fn, wait === 0 ? ms : wait, ...rest);
+    }, delay);
+    await racing.goto(reportUrl);
+    await racing.locator("a.finding-link").last().click();
+    await keyboardNavigation(racing, reportUrl);
+    await racing.close();
+  }
   const page = await browser.newPage();
   await page.goto(pathToFileURL(join(output, "report.html")).href);
   const links = page.locator("a.finding-link");
@@ -67,17 +151,15 @@ try {
     assert.equal(await target.count(), 1);
     assert.equal(await target.getAttribute("data-finding-id"), intended);
     await link.click();
+    // The page moves focus to the card on a later turn (revealFinding); a focus() issued before that
+    // turn is stolen back, which left the keyboard step below pressing Enter on the wrong element (#1662).
+    await waitForPageProgress(page, `focus lands on ${intended}`, (id) => document.activeElement?.id === id, { arg: href.slice(1) });
     await target.waitFor({ state: "visible" });
     const f = doc.findings.find((candidate) => candidate.id === intended);
     assert.ok((await target.innerText()).includes(f.evidence));
     if (f.confidence !== "N/A") assert.ok((await target.innerText()).includes(f.fix));
   }
-  await links.first().focus();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Shift+Tab");
-  assert.equal(await links.first().evaluate((el) => getComputedStyle(el).outlineWidth), "3px");
-  await page.keyboard.press("Enter");
-  await page.waitForFunction(() => document.activeElement?.hasAttribute("data-finding-id"));
+  await keyboardNavigation(page, reportUrl);
 
   // Dropping an actual target card must break both HTML navigation and the exported PDF.
   const brokenHtml = await page.evaluate(() => {
