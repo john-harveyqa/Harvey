@@ -348,6 +348,9 @@ describe("checkRealtimeAuthorization", () => {
     const findings = checkRealtimeAuthorization({ exists: true, rlsEnabled: false });
     expect(findings).toHaveLength(1);
     expect(findings[0]?.taxonomy).toBe("Realtime channel lacks authorization");
+    // GitLab #1609: RLS state alone does not establish a reachable subscriber path, so the
+    // finding is review-tier Info; the P-REALTIME-NO-AUTHZ corpus row expects the same.
+    expect(findings[0]).toMatchObject({ severity: "Info", precisionTier: "review" });
   });
 
   // ATC-prod live state (2026-07-10): realtime.messages rls_enabled=true — the negative case.

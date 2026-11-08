@@ -32,6 +32,8 @@
 // toolchain (src/scan/semgrep.ts, src/scan/secrets.ts, src/scan/mechanical.ts).
 
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { assertNoSecretInArgv, splitPgPassword } from "../secret-argv.js";
@@ -143,6 +145,16 @@ export function parseSplinterOutput(raw: string): AdvisorsResponse {
 // file ever changes shape. `psql`'s own documented meaning: 0 = success, 1 = fatal error of its
 // own (bad option, failed to connect), 2 = connection to the server went bad mid-session, 3 = a script
 // error under ON_ERROR_STOP. None of 1/2/3, nor a signal, is treated as complete.
+// GitLab #1610 — audit preflight: a missing psql is the operator's to fix, and it is cheaper to say so
+// before the scan starts than to ship SB-SPLINTER-FAIL-00 to the client. Looks the binary up on PATH
+// without spawning it; the ENOENT path in runSplinter stays the authoritative classification.
+export function psqlPreflightWarning(pathEnv: string | undefined = process.env.PATH, exists: (p: string) => boolean = existsSync): string | undefined {
+  const found = (pathEnv ?? "").split(delimiter).some((dir) => dir !== "" && exists(join(dir, "psql")));
+  return found
+    ? undefined
+    : "PREFLIGHT: `psql` is not on PATH, so the Supabase Advisor (Splinter) pass cannot run and the deliverable will carry SB-SPLINTER-FAIL-00. Install a PostgreSQL client on this operator machine and re-run (falsifier: `command -v psql` exits 0).";
+}
+
 export function runSplinter(connectionString: string): AdvisorsResponse {
   // #1297 — the connection string is the CLIENT's, so its password is a real credential of the
   // database being audited. libpq reads it from PGPASSWORD, keeping it out of the world-readable argv.
@@ -158,7 +170,7 @@ export function runSplinter(connectionString: string): AdvisorsResponse {
     return parseSplinterOutput(out);
   } catch (err) {
     const e = err as { code?: string; status?: number | null; signal?: string | null };
-    if (e.code === "ENOENT") return { lints: [], failure: "psql not found on PATH" };
+    if (e.code === "ENOENT") return { lints: [], failure: "psql not found on PATH", failureCause: "operator-environment" };
     const how = e.signal ? `killed by signal ${e.signal}` : `exited with code ${e.status ?? "unknown"}`;
     // Never parse the caught stdout as the advisor set — under ON_ERROR_STOP a non-zero exit means
     // the lint query did not run to completion, and #1755's own measurement shows a fully-failed

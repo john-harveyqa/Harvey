@@ -34,6 +34,7 @@ import { enrichFindingsCwe } from "../cwe-map.js";
 import type { Finding } from "../findings.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
 import { LOCAL_REST_URL, runSupabaseScan } from "../scan/supabase.js";
+import { psqlPreflightWarning } from "../scan/supabase-splinter.js";
 
 const FLAGS = [
   "--auth-guards",
@@ -106,6 +107,10 @@ async function main(): Promise<void> {
     // #1494 — local mode defaults to probing the local stack's own REST surface unless overridden;
     // hosted mode already answers these two checks through the Management API and ignores it.
     const restUrl = arg("--rest-url") ?? LOCAL_REST_URL;
+    if (supabaseTarget === "local") {
+      const preflight = psqlPreflightWarning();
+      if (preflight) console.error(preflight);
+    }
     const findings =
       supabaseTarget === "local"
         ? await runSupabaseScan({ local: true, connectionString: process.env.SUPABASE_LOCAL_DB_URL, functionsDir, migrationsDir, driftSchemas, gotrueProbe, restUrl })

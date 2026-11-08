@@ -517,7 +517,8 @@ function unparsedSplinterFinding(unparsedRows: number): Finding[] {
 // granted DB access specifically for completeness. `unparsedSplinterFinding` above covers a
 // PARTIAL loss inside an otherwise-successful parse; this covers the run never producing a
 // parseable result at all.
-function splinterFailureFinding(reason: string): Finding[] {
+function splinterFailureFinding(reason: string, cause?: "operator-environment"): Finding[] {
+  const operatorSide = cause === "operator-environment";
   return [
     {
       id: "SB-SPLINTER-FAIL-00",
@@ -528,9 +529,15 @@ function splinterFailureFinding(reason: string): Finding[] {
       taxonomy: "Coverage — Supabase Advisor lints not assessed",
       location: "(splinter.sql)",
       status: "Open",
-      evidence: `The Splinter lint query failed to run to completion: ${reason}. No Supabase Advisor security/performance lint was assessed on this pass — the empty result is a disclosed coverage gap, not a finding of zero advisories.`,
+      evidence:
+        `The Splinter lint query failed to run to completion: ${reason}. No Supabase Advisor security/performance lint was assessed on this pass — the empty result is a disclosed coverage gap, not a finding of zero advisories.` +
+        (operatorSide
+          ? " Cause class: the audit operator's environment, not your database (MEASURED on this pass: starting `psql` failed with ENOENT, so the query never reached your system). No action is needed from you: the operator installs a PostgreSQL client and re-runs the scan, and until then the Advisor lints are not assessed. Falsifier: `command -v psql` exits 0 on the operator machine and this row is absent from the re-run."
+          : ""),
       impact: "Every rls_disabled_in_public, security_definer_view and other Advisor-sourced finding this pass would normally report is absent from this deliverable, and that absence is not evidence the underlying objects are clean.",
-      fix: "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
+      fix: operatorSide
+        ? "No action is needed from you. This is a gap in the audit operator's environment: the operator installs a PostgreSQL client (`psql`) and re-runs the connected scan, then confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
+        : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
       value: 1,
       ease: 3,
       safety: 5,
@@ -589,7 +596,7 @@ async function scanLocal(
       ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
       ...localScopeFinding(restProbe),
       ...restScopeFindings,
-      ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure) : []),
+      ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure, splinterResponse.failureCause) : []),
       ...unparsedSplinterFinding(splinterResponse.unparsedRows ?? 0),
       ...splinterFindings,
       ...dedupeAutoExposed(splinterFindings, checkAutoExposedTables(tables, authorization.tables)),

@@ -634,6 +634,27 @@ describe("runSupabaseScan", () => {
       expect(html).not.toContain(esc("Not applicable in context."));
     });
 
+    // GitLab #1610: a missing psql is the operator's to fix, so the client text must not say retry.
+    it("a missing psql tells the client no action is needed; a connection failure keeps the retry advice", async () => {
+      const render = async (failure: string, failureCause?: "operator-environment") => {
+        const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause }) });
+        const doc = { meta: RENDER_META, findings } as FindingsDocument;
+        return { row: findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!, html: buildHtml(doc) };
+      };
+      const missing = await render("psql not found on PATH", "operator-environment");
+      expect(missing.row.fix).not.toMatch(/retry/);
+      expect(missing.row.evidence).toContain("command -v psql");
+      expect(missing.html).toContain(esc("No action is needed from you"));
+      expect(missing.html).toContain(esc("not assessed"));
+      expect(missing.html).not.toContain(esc("usually clears on retry"));
+
+      const transient = await render("psql run did not complete (exited with code 2)");
+      expect(transient.row.fix).toContain("usually clears on retry");
+      // A confidence:"N/A" row renders as title + evidence only, so `fix` never reaches the client
+      // document; the cause class therefore has to live in the evidence, which is asserted above.
+      expect(transient.html).not.toContain(esc("No action is needed from you"));
+    });
+
     it("stays silent when the Splinter pass completed, so the row means something when it appears", async () => {
       const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }) });
       expect(findings.some((f) => f.id === "SB-SPLINTER-FAIL-00")).toBe(false);

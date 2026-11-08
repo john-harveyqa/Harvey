@@ -36,6 +36,10 @@ export interface AdvisorsResponse {
   // this is set — scanLocal must disclose it (SB-SPLINTER-FAIL-00), never read the empty list as
   // a clean result.
   failure?: string;
+  // GitLab #1610 — who owns the fix for `failure`. "operator-environment" is a missing client
+  // binary (ENOENT): the audit operator's machine, not the client's database, so the client
+  // deliverable must not tell the client to retry. Absent = a run that reached or lost the target.
+  failureCause?: "operator-environment";
 }
 
 // Severity for the lints the issue calls out by name, curated from the product's blast-radius

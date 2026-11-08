@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SecretInArgvError } from "../secret-argv.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, runSplinter, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -254,6 +254,7 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     });
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
     expect(response.failure).toContain("killed by signal SIGTERM");
+    expect(response.failureCause).toBeUndefined();
     expect(response.lints).toEqual([]);
   });
 
@@ -263,6 +264,7 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     });
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
     expect(response.failure).toBe("psql not found on PATH");
+    expect(response.failureCause).toBe("operator-environment");
   });
 
   it("a completed run (exit 0) still parses and reports no failure", () => {
@@ -270,5 +272,19 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
     expect(response.failure).toBeUndefined();
     expect(response.lints.length).toBeGreaterThan(0);
+  });
+});
+
+// GitLab #1610 — the operator hears about a missing psql before the scan, not from the deliverable.
+describe("psqlPreflightWarning", () => {
+  it("is silent when psql exists in any PATH directory", () => {
+    expect(psqlPreflightWarning("/nope:/opt/pg/bin", (p) => p === "/opt/pg/bin/psql")).toBeUndefined();
+  });
+
+  it("names the operator action and a falsifier when psql is on no PATH directory", () => {
+    const warning = psqlPreflightWarning("/nope:/usr/bin", () => false);
+    expect(warning).toContain("Install a PostgreSQL client on this operator machine");
+    expect(warning).toContain("command -v psql");
+    expect(psqlPreflightWarning(undefined, () => false)).toBeDefined();
   });
 });
