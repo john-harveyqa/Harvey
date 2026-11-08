@@ -132,6 +132,11 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     // reader of at least one component; a shortfall names the arm that was dropped. Known limits stay
     // silent on purpose (a structuredClone copy, a let or var holder) and are tracked in GitLab #1777.
     expect(hit.get("prop-spread-allowlist-input-type-guard-copy-and-property-alias.tsx")).toBe(12);
+    // GitLab #1686 fix round 1: the exit hands a helper a copy that writes a literal `type` AFTER the
+    // copied object (the later key wins, so the type is fixed): four benign twins, no findings. A copy
+    // that writes it BEFORE does not fix it: four more components, one finding each.
+    expect(hit.get("prop-spread-allowlist-input-type-guard-copy-type-fixed.tsx")).toBeUndefined();
+    expect(hit.get("prop-spread-allowlist-input-type-guard-copy-type-first.tsx")).toBe(4);
     // GitLab #1548: twenty-five look-alikes of the new constraint arms, twenty-seven findings (the
     // if-else and ternary that render the input in both branches count two each).
     expect(hit.get("prop-spread-allowlist-input-type-constraint-shapes-reported.tsx")).toBe(27);

@@ -721,6 +721,23 @@ export const owaspReactEntries: CorpusEntry[] = [
     note: "GitLab #1686, the sibling of P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-LIST-LEAKS. Twelve components guard `type` against a fixed list and return when it fails, and each still lets a caller-chosen type reach the <input>: the failing exit hands a helper a copy of the object (`renderInput({ ...x })`, `renderInput(Object.assign({}, x))`, `renderInput([x])`, each as `if (c) return ...` and as a block with a statement first), or the list is held under a second name that is not `const other = LIST` (`registry.types = LIST`, `(window as any).types = LIST`, `registry[\"types\"] = LIST`, `const reg = { types: LIST }`, `const reg = { LIST }`, `const reg = [LIST]`). MEASURED 2026-11-07 (semgrep 1.173.0): all twelve were silent from the rule before the change and are reported after (the verifier's probes p07 and p09 are the first and fourth shapes); each of the ten new rule arms, removed alone, loses at least one of them, and the cast-property and shorthand components are read by the property and object-literal arms. MEASURED LIMITS, recorded in the rule message and tracked in GitLab #1777: a copy made by another call (`structuredClone(x)`) and a list held in a `let` or `var` object or array still clear the finding. The twelve each own a distinct line, so the exact count in src/cli/quick-scan.test.ts names the arm that was dropped.",
   },
   {
+    id: "N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIXED",
+    kind: "negative",
+    cls: "`type`-admitting allow-list behind a fixed-list guard whose exit hands a helper a copy that ends in a string-literal `type`",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-guard-copy-type-fixed.tsx",
+    note: "GitLab #1686 fix round 1, the benign twins of P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-AND-PROPERTY-ALIAS. Four components guard `type` against a fixed list, and the failing exit hands a helper a copy that writes a string-literal `type` after the copied object (`renderInput({ ...x, type: \"text\" })` and `renderInput(Object.assign({}, x, { type: \"text\" }))`, each as `if (c) return ...` and as a block with a statement first). The later key wins, so the helper receives a fixed type and the <input> cannot take the caller's. MEASURED 2026-11-07 (semgrep 1.173.0): the first version of the copy arms reported all four (the verifier's probe lines 11 and 18 are the first and third shapes); zero findings now, exactly four components. P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIRST is the positive that fails if the exemption widens to a `type` written before the copy.",
+  },
+  {
+    id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIRST",
+    kind: "positive",
+    cls: "`type`-admitting allow-list behind a fixed-list guard whose exit hands a helper a copy with a literal `type` written BEFORE the copied object",
+    location: "src/owasp-react/prop-spread-allowlist-input-type-guard-copy-type-first.tsx",
+    match: ["allowlist-admits-type"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "GitLab #1686 fix round 1, the adversarial half of N-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-COPY-TYPE-FIXED. Four components guard `type` against a fixed list and the failing exit hands a helper a copy that writes a literal `type` FIRST (`{ type: \"text\", ...x }`, `Object.assign({ type: \"text\" }, x)`, each bare and in a block): the copied object's own `type` key is written after it and wins, so the caller still chooses the type. MEASURED 2026-11-07 (semgrep 1.173.0): reported by the first version of the arms, and still reported with the override exemption. Semgrep reads the keys of an object pattern in any order, so an exemption written as `{..., ...$X, ..., type: \"...\", ...}` silenced the two spread shapes (measured: 2 of 4 reported); the object text is matched by regex instead (it must end in a literal `type` key). src/cli/quick-scan.test.ts counts four findings in the file.",
+  },
+  {
     id: "P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-EXPORTED-LIST",
     kind: "positive",
     cls: "`type`-admitting allow-list spread onto a native input behind a guard over a list that another module mutates",

@@ -20,19 +20,23 @@ export const MECHANICAL_BINARIES_PRESENT = ["semgrep", "trufflehog", "gitleaks"]
   }),
 );
 
-// #1691: a fixed 110 s spawn-to-close deadline measured host load, not quick-scan. The scan is CPU-bound:
-// MEASURED 2026-11-07 on darwin arm64 (semgrep 1.173.0, load 1.7-3), `quick-scan --dir targets/calibration`
-// took 75.0 / 75.4 / 81.7 s wall at 54-57 s user + 8.4-8.8 s system CPU, and a one-file target still
-// takes ~25 s (semgrep). Cold tsx transform cache made no difference (25 s cold vs 25 s warm). Started
-// at load 18 right after `pnpm verify:changed` the same tests took 77-79 s each, 70% of the old
-// deadline, so the first run after a verify has little margin and any extra contention crosses it.
-// Under host load 15-96 (other sessions) the same two calibration tests took 222-272 s each and passed.
-// The child is therefore bounded by its own CPU (`cpuBound`, GitLab #1497): a loaded host only slows
-// it, while a child blocked on something that never answers makes no CPU progress and is ended. The
-// numbers are ASSUMED multiples of those measurements (budget ~4x the CPU of one scan, ceiling ~3x the
-// slowest wall seen), not measured limits; the ceiling is the only wall bound and the vitest per-test
-// timeout sits just above it.
-const CPU_BUDGET_MS = 250_000;
+// #1691: a fixed 110 s spawn-to-close deadline measured host load, not quick-scan. The scan is CPU-bound.
+// MEASURED 2026-11-07 on darwin arm64 (semgrep 1.173.0, `quick-scan --dir targets/calibration`):
+//   idle (load 1.7-3):     75.0 / 75.4 / 81.7 s wall at 54-57 s user + 8.4-8.8 s system CPU (~65 s);
+//   loaded (load 25-54, other sessions' work):
+//                          312 / 394 / 295 s wall at 163.9 / 169.6 / 152.2 s CPU (`/usr/bin/time -l`,
+//                          user + sys, children included), i.e. up to 2.6x the idle CPU; two more
+//                          loaded scans (load 38-60, the verifier) read 161.4 and 164.9 s CPU.
+// A one-file target still takes ~25 s (semgrep) and a cold tsx transform cache made no difference (25 s
+// cold vs 25 s warm), so the cold-start hypothesis did not hold. Under host load 15-96 the two calibration
+// tests took 222-272 s each and passed, which the old deadline would have killed.
+// The child is therefore bounded by its own CPU (`cpuBound`, GitLab #1497): a loaded host only slows it,
+// while a child blocked on something that never answers makes no CPU progress and is ended.
+// The budget is 1.5x the highest loaded figure measured (169.6 s, taken as 170 s); the 1.5 is an ASSUMED
+// margin, so the multiple is not a measured limit. The stall window and the wall ceiling are ASSUMED too
+// (ceiling ~2.3x the slowest loaded wall seen). The ceiling is the only wall bound and the vitest
+// per-test timeout sits just above it.
+const CPU_BUDGET_MS = 255_000;
 const CPU_STALL_MS = 90_000;
 const WALL_CEILING_MS = 900_000;
 /** Per-test timeout for a test that drives the real quick-scan CLI: above the child's wall ceiling so the child's bound fires first. */

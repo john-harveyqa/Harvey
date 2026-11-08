@@ -1879,7 +1879,9 @@ rules:
       polymorphic field, an if whose failing branch returns the input, or one that passes the input
       to a call before it exits) or hands the value to a function, bare or inside a copy written
       {...x}, Object.assign({}, x) or [x], or spreads it onto another element (return
-      renderInput(x), return renderInput({ ...x }), return <Fallback {...x} />) is not a constraint,
+      renderInput(x), return renderInput({ ...x }), return <Fallback {...x} />) is not a constraint
+      (unless the copied object ends in a string-literal type key, or a later Object.assign argument
+      does, which hands over a fixed type: { ...x, type: "text" }),
       and neither is a list that is pushed to, added to, spliced, filled, index-assigned or
       Object.assign-ed anywhere after its declaration, directly, through optional chaining or through
       a non-null assertion (LIST!.add(x)), assigned to another name, stored on a property or an index
@@ -2140,11 +2142,37 @@ rules:
                 - pattern: if ($C) { $LOG(..., <... <input {...$X}>...</input> ...>, ...); ... }
                 - pattern: if ($C) return $F(..., $X, ...);
                 - pattern: if ($C) { ... return $F(..., $X, ...); }
-                # GitLab #1686: a COPY of the value handed to the helper is the same hand-over.
-                - pattern: if ($C) return $F(..., {..., ...$X, ...}, ...);
-                - pattern: if ($C) { ... return $F(..., {..., ...$X, ...}, ...); }
-                - pattern: if ($C) return $F(..., Object.assign(..., $X, ...), ...);
-                - pattern: if ($C) { ... return $F(..., Object.assign(..., $X, ...), ...); }
+                # GitLab #1686: a COPY of the value handed to the helper is the same hand-over, unless a
+                # string-literal `type` is written after it: the later key wins, so the helper gets a
+                # fixed type ({ ...x, type: "text" }, Object.assign({}, x, { type: "text" })).
+                - patterns:
+                    - pattern-either:
+                        - pattern: if ($C) return $F(..., {..., ...$X, ...}, ...);
+                        - pattern: if ($C) { ... return $F(..., {..., ...$X, ...}, ...); }
+                    # Semgrep reads the keys of an object pattern in any order, so "written after" is
+                    # asked of the text: the object ends in a literal `type` key.
+                    - pattern-not:
+                        patterns:
+                          - pattern-either:
+                              - pattern: if ($C) return $F(..., $OBJ, ...);
+                              - pattern: if ($C) { ... return $F(..., $OBJ, ...); }
+                          - metavariable-pattern:
+                              metavariable: $OBJ
+                              pattern: "{..., ...$X, ...}"
+                          - metavariable-regex: &object_ends_in_literal_type
+                              metavariable: $OBJ
+                              regex: (?s)^\{(?:.*,)?\s*type\s*:\s*(?:"[^"\\\n]*"|'[^'\\\n]*')\s*,?\s*\}$
+                - patterns:
+                    - pattern-either:
+                        - pattern: if ($C) return $F(..., Object.assign(..., $X, ...), ...);
+                        - pattern: if ($C) { ... return $F(..., Object.assign(..., $X, ...), ...); }
+                    # The same, for an object argument after $X in the assign.
+                    - pattern-not:
+                        patterns:
+                          - pattern-either:
+                              - pattern: if ($C) return $F(..., Object.assign(..., $X, ..., $OBJ, ...), ...);
+                              - pattern: if ($C) { ... return $F(..., Object.assign(..., $X, ..., $OBJ, ...), ...); }
+                          - metavariable-regex: *object_ends_in_literal_type
                 - pattern: if ($C) return $F(..., [..., $X, ...], ...);
                 - pattern: if ($C) { ... return $F(..., [..., $X, ...], ...); }
                 - pattern: if ($C) return <... <$EL {...$X} /> ...>;
