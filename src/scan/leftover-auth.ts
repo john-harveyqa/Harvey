@@ -40,7 +40,7 @@ const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 // `Svc.handleAdminAuth(req, res);` discards the answer, and a guard after the first side effect
 // guards nothing, so neither clears the route.
 const AUTH_WORD = String.raw`(?:auth|admin|permission)\w*`;
-const SERVICE_CALL = String.raw`(?:await\s+)?[\w$]+(?:\.[\w$]+)*\.\w*${AUTH_WORD}\s*\(`;
+const SERVICE_CALL = String.raw`(?<aw>await\s+)?[\w$]+(?:\.[\w$]+)*\.(?<meth>\w*${AUTH_WORD})\s*\(`;
 const SERVICE_GUARD_DENY = new RegExp(String.raw`if\s*\(\s*!\s*${SERVICE_CALL}[^;]{0,400}?\)\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "gi");
 const SERVICE_GUARD_BOUND = new RegExp(String.raw`\b(?:const|let)\s+([\w$]+)\s*=\s*${SERVICE_CALL}[^;]{0,400}?\)\s*;\s*if\s*\(\s*!\s*\1\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "gi");
 // An un-awaited call to an async guard is a Promise nobody checked, so the throwing shape needs `await`.
@@ -73,6 +73,61 @@ function handlerBodies(code: string): { start: number; end: number }[] {
   return bodies;
 }
 
+function matchingBrace(code: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}" && --depth === 0) return i;
+  }
+  return code.length;
+}
+
+type BlockKind = "try" | "function" | "other";
+
+function blockKind(before: string): BlockKind {
+  const head = before.trimEnd();
+  if (/\btry$/.test(head)) return "try";
+  if (/=>$/.test(head) || /\bfunction\b[^{}]*\)(?:\s*:[^{}]+)?$/.test(head)) return "function";
+  if (/\b(?!(?:if|for|while|switch|catch|with)\b)[\w$]+\s*\([^{}]*\)$/.test(head)) return "function";
+  return "other";
+}
+
+// The guard counts only when every block between the handler body and the guard is a `try` whose
+// catch leaves the handler (or that has no catch): the handler's own flow then ends on a denial.
+// Inside a nested function or callback a `return` exits only that function, a conditional branch
+// covers only some paths, and a catch that logs and continues turns the throw into a pass.
+function guardIsTopLevelInHandler(code: string, body: { start: number; end: number }, at: number): boolean {
+  const open: { kind: BlockKind; at: number }[] = [];
+  for (let i = body.start + 1; i < at; i++) {
+    if (code[i] === "{") open.push({ kind: blockKind(code.slice(Math.max(body.start, i - 160), i)), at: i });
+    else if (code[i] === "}") open.pop();
+  }
+  return open.every((b) => {
+    if (b.kind !== "try") return false;
+    const after = /^\s*catch\b[^{]*\{/.exec(code.slice(matchingBrace(code, b.at) + 1));
+    if (after === null) return true;
+    const catchOpen = matchingBrace(code, b.at) + 1 + after[0].length - 1;
+    const catchClose = matchingBrace(code, catchOpen);
+    // A catch that logs and falls through is harmless only when nothing follows the try: a throwing
+    // guard then ends the handler instead of letting later writes run.
+    return /\b(?:return|throw)\b/.test(code.slice(catchOpen, catchClose)) || code.slice(catchClose + 1, body.end).trim() === "";
+  });
+}
+
+// A guard whose own call chains `.catch(`/`.then(` has had its rejection handled away.
+const HANDLED_AWAY = /\)\s*\.\s*(?:catch|then|finally)\s*\(/;
+
+// The deny/bound forms read the call's return value, so the call must produce it synchronously:
+// an `await`ed call does, an un-awaited call to an async-shaped guard returns a Promise (always
+// truthy, so `!promise` never denies). Async-shaped = the name ends in Async, or the same method is
+// awaited anywhere in the file.
+function consumesAnswer(code: string, groups: Record<string, string | undefined>): boolean {
+  if (groups.aw !== undefined) return true;
+  const meth = groups.meth ?? "";
+  if (/async$/i.test(meth)) return false;
+  return !new RegExp(String.raw`await\s+[\w$.]*\.${meth}\s*\(`).test(code);
+}
+
 function hasServiceCallGuard(content: string): boolean {
   const code = stripComments(content);
   const bodies = handlerBodies(code);
@@ -81,8 +136,14 @@ function hasServiceCallGuard(content: string): boolean {
       // The guard must sit in a handler body, and nothing in that body may have acted before it.
       // A helper defined beside the handler and never called guards nothing; module-scope helpers
       // above the handler run only when the handler calls them.
-      const body = bodies.find((b) => m.index >= b.start && m.index < b.end);
-      if (body !== undefined && !SIDE_EFFECT.test(code.slice(body.start, m.index))) return true;
+      const at = m.index + Math.max(0, m[0].indexOf(re === SERVICE_GUARD_THROWS ? "await" : "if"));
+      const body = bodies.find((b) => at >= b.start && at < b.end);
+      if (body === undefined) continue;
+      if (SIDE_EFFECT.test(code.slice(body.start, at))) continue;
+      if (!guardIsTopLevelInHandler(code, body, at)) continue;
+      if (re !== SERVICE_GUARD_THROWS && !consumesAnswer(code, m.groups ?? {})) continue;
+      if (re === SERVICE_GUARD_THROWS && HANDLED_AWAY.test(code.slice(at).split(";")[0] ?? "")) continue;
+      return true;
     }
   }
   return false;
@@ -179,13 +240,13 @@ const CLIENT_GATE = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replac
 // navigation, window.location) stays a client file whatever its name: `return null` alone is the
 // signal a server helper may legitimately contain, the others do not occur in server code.
 const SERVER_ONLY_PATH = /^(?:(?:src|app)\/|(?:apps|packages)\/[^/]+\/(?:src\/)?)?(?:middleware|proxy)\.[cm]?[jt]s$|(?:^|\/)app\/(?!routes\/)(?:.+\/)?route\.[cm]?[jt]s$|(?:^|\/)pages\/api\/.+\.[cm]?[jt]s$/;
-const BROWSER_ONLY_SIGNAL = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect)\b|window\.location|<Navigate\b/;
+const BROWSER_ONLY_SIGNAL = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect|localStorage|sessionStorage)\b|window\.location|<Navigate\b/;
 const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/;
 const USE_SERVER = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/;
 const SERVER_ONLY_IMPORT = /^\s*import\s+['"]server-only['"]/m;
 
 function runsOnlyOnServer(path: string, content: string): boolean {
-  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(content)) return false;
+  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(stripComments(content))) return false;
   return SERVER_ONLY_PATH.test(path) || USE_SERVER.test(content) || SERVER_ONLY_IMPORT.test(content);
 }
 

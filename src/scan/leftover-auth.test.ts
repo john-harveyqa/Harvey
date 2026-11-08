@@ -357,4 +357,41 @@ describe("classifyLeftoverAuth", () => {
       expect(has(classifyLeftoverAuth({ path, content: PROXY }), CLIENT_AUTHZ), path).toBe(false);
     }
   });
+
+  // MR !191 fix round 2 — the guard's own flow must end the handler on a denial.
+  const DEL = "await prisma.user.delete({});\nres.end();";
+  it("still flags a throwing guard whose try swallows the throw and then writes", () => {
+    expect(has(route(H("try { await Svc.assertAdmin(req); } catch (e) { console.log(e); }\n" + DEL)), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a throwing guard whose rejection is handled away with .catch", () => {
+    expect(has(route(H("await Svc.assertAdmin(req).catch(() => {});\n" + DEL)), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags an uncalled guard defined inside the handler, as an arrow and as a declaration", () => {
+    expect(has(route(H("const check = () => { if (!Svc.handleAdminAuth(req, res)) return; };\n" + DEL)), SENSITIVE)).toBe(true);
+    expect(has(route(H("function check() { if (!Svc.handleAdminAuth(req, res)) return; }\n" + DEL)), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a guard inside a callback, where return only leaves the callback", () => {
+    expect(has(route(H("[1].forEach(() => { if (!Svc.handleAdminAuth(req, res)) return; });\n" + DEL)), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags an un-awaited async-shaped deny guard (a Promise is always truthy)", () => {
+    expect(has(route(H("if (!Svc.verifyAdminAuthAsync(req)) return;\nawait prisma.user.deleteMany({});")), SENSITIVE)).toBe(true);
+    expect(has(route(H("if (!Svc.checkAdmin(req)) return;\nawait Svc.checkAdmin(req);\nawait prisma.user.deleteMany({});")), SENSITIVE)).toBe(true);
+  });
+
+  it("clears an awaited deny guard, a guard in a try whose catch exits, and a swallowing catch with nothing after it", () => {
+    expect(has(route(H("if (!await Svc.checkAdminAuth(req)) return;\nres.json(1);")), SENSITIVE)).toBe(false);
+    expect(has(route(H("try {\n  if (!Svc.handleAdminAuth(req, res)) return;\n  await prisma.user.delete({});\n} catch (e) { res.status(500).end(); }")), SENSITIVE)).toBe(false);
+    expect(has(route(H("try { await Svc.assertAdmin(req); res.json(1); } catch (e) { return res.status(403).end(); }")), SENSITIVE)).toBe(false);
+  });
+
+  it("still flags a storage role read at a Next server path", () => {
+    const content = "const r = localStorage.getItem('role');\nif (r === 'admin') { show(); }";
+    for (const path of ["middleware.ts", "app/api/x/route.ts", "pages/api/x.ts"]) {
+      expect(has(classifyLeftoverAuth({ path, content }), CLIENT_AUTHZ), path).toBe(true);
+    }
+  });
 });
