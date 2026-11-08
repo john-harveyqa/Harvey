@@ -257,4 +257,141 @@ describe("classifyLeftoverAuth", () => {
     const content = "// const host = headers().get('host');\n// return `https://${host}/reset`;\nreturn buildFromEnv();";
     expect(has(classifyLeftoverAuth({ path: "lib/reset-link-doc.js", content }), HOST_URL)).toBe(false);
   });
+
+  // #1687 — server-only code is not a client gate.
+  const PROXY = 'function verify(t) { try { return decode(t); } catch { return null; } }\nconst session = verify(token);\nif (session?.role !== "admin") return new NextResponse("Forbidden", { status: 403 });';
+  it("does not read a server proxy/middleware's return null as a client gate", () => {
+    for (const path of ["apps/console/proxy.ts", "middleware.ts", "src/middleware.js"]) {
+      expect(has(classifyLeftoverAuth({ path, content: PROXY }), CLIENT_AUTHZ)).toBe(false);
+    }
+  });
+
+  it("does not flag route handlers, pages/api, or use-server / server-only modules", () => {
+    expect(has(classifyLeftoverAuth({ path: "app/api/x/route.ts", content: PROXY }), CLIENT_AUTHZ)).toBe(false);
+    expect(has(classifyLeftoverAuth({ path: "pages/api/x.ts", content: PROXY }), CLIENT_AUTHZ)).toBe(false);
+    expect(has(classifyLeftoverAuth({ path: "lib/a.ts", content: '"use server";\n' + PROXY }), CLIENT_AUTHZ)).toBe(false);
+    expect(has(classifyLeftoverAuth({ path: "lib/b.ts", content: 'import "server-only";\n' + PROXY }), CLIENT_AUTHZ)).toBe(false);
+  });
+
+  it("still flags the same compare in a use-client component, and in a plain non-server path", () => {
+    expect(has(classifyLeftoverAuth({ path: "components/Gate.tsx", content: '"use client";\n' + PROXY }), CLIENT_AUTHZ)).toBe(true);
+    expect(has(classifyLeftoverAuth({ path: "src/Gate.tsx", content: PROXY }), CLIENT_AUTHZ)).toBe(true);
+    // a "use client" directive wins over a server-looking path
+    expect(has(classifyLeftoverAuth({ path: "app/api/x/route.tsx", content: '"use client";\n' + PROXY }), CLIENT_AUTHZ)).toBe(true);
+  });
+
+  // #1716 — a service-call guard counts only when its denial is consumed before any side effect.
+  const H = (body: string) => `export default async function handler(req, res) {\n${body}\n}`;
+  const route = (body: string) => classifyLeftoverAuth({ path: "web/src/pages/api/admin/keys/index.ts", content: body });
+  it("clears an admin route guarded by if (!Svc.handleAdminAuth(...)) return", () => {
+    expect(has(route("export default async function h(req, res) {\n  if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n  res.json(await prisma.apiKey.findMany());\n}"), SENSITIVE)).toBe(false);
+  });
+
+  it("clears a bound result tested for denial, and an awaited assert* guard", () => {
+    expect(has(route(H("const ok = await Svc.checkAdminAuth(req);\nif (!ok) return res.status(401).end();\nres.json(1);")), SENSITIVE)).toBe(false);
+    expect(has(route(H("await AdminService.assertAdmin(req);\nres.json(1);")), SENSITIVE)).toBe(false);
+  });
+
+  it("clears the Langfuse shape: object-literal options, and a side-effecting helper defined above the handler", () => {
+    const body = "const replay = async (q, jobs) => { await q.addBulk(jobs); jobsByQueue.set(q.name, jobs); };\nexport default async function handler(req, res) {\n  try {\n    if (req.method !== \"POST\") { res.status(405).json({ error: \"x\" }); return; }\n    if (\n      !AdminApiAuthService.handleAdminAuth(req, res, {\n        isAllowedOnLangfuseCloud: true,\n      })\n    ) {\n      return;\n    }\n    await replay(q, jobs);\n  } catch (e) { res.status(500).end(); }\n}";
+    expect(has(route(body), SENSITIVE)).toBe(false);
+  });
+
+  it("still flags a guard that follows a side effect inside the handler even with a helper above", () => {
+    const body = "const helper = async () => { await q.addBulk([]); };\nexport default async function handler(req, res) {\n  await prisma.apiKey.delete({ where: { id: 1 } });\n  if (!AdminApiAuthService.handleAdminAuth(req, res, { a: 1 })) return;\n  res.end();\n}";
+    expect(has(route(body), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a service guard whose result is ignored", () => {
+    expect(has(route("AdminApiAuthService.handleAdminAuth(req, res);\nres.json(1);"), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a service guard that runs after the side effect", () => {
+    expect(has(route("await queue.enqueue({ job: 1 });\nif (!AdminApiAuthService.handleAdminAuth(req, res)) return;\nres.json(1);"), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a guard named only in a comment", () => {
+    expect(has(route("// if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\nres.json(1);"), SENSITIVE)).toBe(true);
+  });
+
+  // MR !191 fix round 1 — the guard must be a real, awaited, denying exit inside the handler.
+  it("still flags a guard in a sibling helper that is defined above the handler and never called", () => {
+    expect(has(route("function unused(req, res) { if (!Svc.handleAdminAuth(req, res)) return; }\nexport default async function h(req, res) { await prisma.user.delete({}); res.end(); }"), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a guard in a sibling helper that is defined below the handler and never called", () => {
+    expect(has(route("export default async function h(req, res) { await prisma.user.delete({}); res.end(); }\nfunction unused(req, res) { if (!Svc.handleAdminAuth(req, res)) return; }"), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags an un-awaited assert/require guard call", () => {
+    expect(has(route(H("Svc.requireAdmin(req);\nres.json(1);")), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a denial branch that does not leave the handler", () => {
+    expect(has(route(H("if (!Svc.handleAdminAuth(req, res)) console.log('denied');\nawait prisma.user.delete({});")), SENSITIVE)).toBe(true);
+    expect(has(route(H("const ok = await Svc.checkAdminAuth(req);\nif (!ok) console.log('denied');\nawait prisma.user.delete({});")), SENSITIVE)).toBe(true);
+  });
+
+  it("clears a guard whose denial throws", () => {
+    expect(has(route(H("if (!Svc.handleAdminAuth(req, res)) throw new Error('denied');\nres.json(1);")), SENSITIVE)).toBe(false);
+  });
+
+  // MR !191 fix round 1 — a server-looking file NAME is not enough outside a Next layout.
+  const GATE = 'export default function P({ user }) {\n  if (user.role !== "admin") return null;\n  return <div />;\n}';
+  it("still flags a middleware/proxy/route-named file that is a UI or SPA module", () => {
+    for (const path of ["components/middleware.tsx", "src/components/proxy.tsx", "src/components/route.tsx", "src/lib/proxy.ts", "app/routes/admin/route.tsx", "src/routes/_admin/route.tsx", "src/pages/api/Admin.tsx", "src/lib/middleware.ts"]) {
+      expect(has(classifyLeftoverAuth({ path, content: GATE }), CLIENT_AUTHZ), path).toBe(true);
+    }
+  });
+
+  it("still flags a browser gate in a file at a Next server path", () => {
+    const spa = "const navigate = useNavigate();\nif (user.role !== 'admin') return null;\nnavigate('/x');";
+    for (const path of ["middleware.ts", "src/proxy.ts", "app/api/x/route.ts", "pages/api/x.ts"]) {
+      expect(has(classifyLeftoverAuth({ path, content: spa }), CLIENT_AUTHZ), path).toBe(true);
+    }
+    expect(has(classifyLeftoverAuth({ path: "src/lib/proxy.ts", content: "if (user.role !== 'admin') window.location.href = '/';" }), CLIENT_AUTHZ)).toBe(true);
+  });
+
+  it("clears an anchored middleware/proxy at repo root, src/, and a monorepo app", () => {
+    for (const path of ["middleware.ts", "proxy.ts", "src/middleware.ts", "src/proxy.ts", "apps/console/proxy.ts", "apps/console/src/middleware.js", "app/api/admin/x/route.ts"]) {
+      expect(has(classifyLeftoverAuth({ path, content: PROXY }), CLIENT_AUTHZ), path).toBe(false);
+    }
+  });
+
+  // MR !191 fix round 2 — the guard's own flow must end the handler on a denial.
+  const DEL = "await prisma.user.delete({});\nres.end();";
+  it("still flags a throwing guard whose try swallows the throw and then writes", () => {
+    expect(has(route(H("try { await Svc.assertAdmin(req); } catch (e) { console.log(e); }\n" + DEL)), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a throwing guard whose rejection is handled away with .catch", () => {
+    expect(has(route(H("await Svc.assertAdmin(req).catch(() => {});\n" + DEL)), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags an uncalled guard defined inside the handler, as an arrow and as a declaration", () => {
+    expect(has(route(H("const check = () => { if (!Svc.handleAdminAuth(req, res)) return; };\n" + DEL)), SENSITIVE)).toBe(true);
+    expect(has(route(H("function check() { if (!Svc.handleAdminAuth(req, res)) return; }\n" + DEL)), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags a guard inside a callback, where return only leaves the callback", () => {
+    expect(has(route(H("[1].forEach(() => { if (!Svc.handleAdminAuth(req, res)) return; });\n" + DEL)), SENSITIVE)).toBe(true);
+  });
+
+  it("still flags an un-awaited async-shaped deny guard (a Promise is always truthy)", () => {
+    expect(has(route(H("if (!Svc.verifyAdminAuthAsync(req)) return;\nawait prisma.user.deleteMany({});")), SENSITIVE)).toBe(true);
+    expect(has(route(H("if (!Svc.checkAdmin(req)) return;\nawait Svc.checkAdmin(req);\nawait prisma.user.deleteMany({});")), SENSITIVE)).toBe(true);
+  });
+
+  it("clears an awaited deny guard, a guard in a try whose catch exits, and a swallowing catch with nothing after it", () => {
+    expect(has(route(H("if (!await Svc.checkAdminAuth(req)) return;\nres.json(1);")), SENSITIVE)).toBe(false);
+    expect(has(route(H("try {\n  if (!Svc.handleAdminAuth(req, res)) return;\n  await prisma.user.delete({});\n} catch (e) { res.status(500).end(); }")), SENSITIVE)).toBe(false);
+    expect(has(route(H("try { await Svc.assertAdmin(req); res.json(1); } catch (e) { return res.status(403).end(); }")), SENSITIVE)).toBe(false);
+  });
+
+  it("still flags a storage role read at a Next server path", () => {
+    const content = "const r = localStorage.getItem('role');\nif (r === 'admin') { show(); }";
+    for (const path of ["middleware.ts", "app/api/x/route.ts", "pages/api/x.ts"]) {
+      expect(has(classifyLeftoverAuth({ path, content }), CLIENT_AUTHZ), path).toBe(true);
+    }
+  });
 });

@@ -33,6 +33,122 @@ const SENSITIVE_ROUTE_SEGMENT = /(^|\/)(debug|seed|admin|api\/dev)(\/|$|\.)/i;
 const AUTH_HINT = /(getServerSession|getSession|getUser|getCurrentUser|getAuthUser|getAuthenticatedUser|auth\(\)|requireAuth|withAuth|assertAuth|supabase\.auth\.getUser|createServerClient|jwt\.verify|jwtVerify|verifyToken|verifySession|verifyJwt|verifyJWT|decodeToken)/;
 const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 
+// #1716: a route-local guard written as a call on a service object. Two shapes count, and only
+// because the call's DENIAL is consumed: `if (!Svc.handleAdminAuth(req, res)) return;` (or a bound
+// result tested the same way), and a bare `await Svc.assertAdmin(...)` whose assert/require/ensure/
+// enforce/authorize verb says it throws. A name containing "Auth" is not proof (#1701): the bare call
+// `Svc.handleAdminAuth(req, res);` discards the answer, and a guard after the first side effect
+// guards nothing, so neither clears the route.
+const AUTH_WORD = String.raw`(?:auth|admin|permission)\w*`;
+const SERVICE_CALL = String.raw`(?<aw>await\s+)?[\w$]+(?:\.[\w$]+)*\.(?<meth>\w*${AUTH_WORD})\s*\(`;
+const SERVICE_GUARD_DENY = new RegExp(String.raw`if\s*\(\s*!\s*${SERVICE_CALL}[^;]{0,400}?\)\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "gi");
+const SERVICE_GUARD_BOUND = new RegExp(String.raw`\b(?:const|let)\s+([\w$]+)\s*=\s*${SERVICE_CALL}[^;]{0,400}?\)\s*;\s*if\s*\(\s*!\s*\1\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "gi");
+// An un-awaited call to an async guard is a Promise nobody checked, so the throwing shape needs `await`.
+const SERVICE_GUARD_THROWS = new RegExp(String.raw`(?:^|[;{}])\s*await\s+[\w$]+(?:\.[\w$]+)*\.(?:assert|require|ensure|enforce|authorize)${AUTH_WORD}\s*\(`, "gim");
+const SIDE_EFFECT = /\.\s*(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)\w*\s*\(|\bfetch\s*\(/i;
+const HANDLER_START = /export\s+default\b|export\s+(?:async\s+)?(?:function|const)\s+(?:GET|POST|PUT|PATCH|DELETE|handler)\b|(?:async\s+)?function\s+handler\b|const\s+handler\s*=/g;
+
+// The `{ ... }` body of each handler: the first `{` outside any parentheses after its start, to its
+// match. A `;` before that brace means the start was a reference (`export default handler;`), not
+// a body.
+function handlerBodies(code: string): { start: number; end: number }[] {
+  const bodies: { start: number; end: number }[] = [];
+  for (const m of code.matchAll(HANDLER_START)) {
+    let parens = 0;
+    let open = -1;
+    for (let i = m.index + m[0].length; i < code.length; i++) {
+      const c = code[i];
+      if (c === "(") parens++;
+      else if (c === ")") parens--;
+      else if (parens === 0 && c === ";") break;
+      else if (parens === 0 && c === "{") { open = i; break; }
+    }
+    if (open < 0) continue;
+    let depth = 0;
+    for (let i = open; i < code.length; i++) {
+      if (code[i] === "{") depth++;
+      else if (code[i] === "}" && --depth === 0) { bodies.push({ start: open, end: i }); break; }
+    }
+  }
+  return bodies;
+}
+
+function matchingBrace(code: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}" && --depth === 0) return i;
+  }
+  return code.length;
+}
+
+type BlockKind = "try" | "function" | "other";
+
+function blockKind(before: string): BlockKind {
+  const head = before.trimEnd();
+  if (/\btry$/.test(head)) return "try";
+  if (/=>$/.test(head) || /\bfunction\b[^{}]*\)(?:\s*:[^{}]+)?$/.test(head)) return "function";
+  if (/\b(?!(?:if|for|while|switch|catch|with)\b)[\w$]+\s*\([^{}]*\)$/.test(head)) return "function";
+  return "other";
+}
+
+// The guard counts only when every block between the handler body and the guard is a `try` whose
+// catch leaves the handler (or that has no catch): the handler's own flow then ends on a denial.
+// Inside a nested function or callback a `return` exits only that function, a conditional branch
+// covers only some paths, and a catch that logs and continues turns the throw into a pass.
+function guardIsTopLevelInHandler(code: string, body: { start: number; end: number }, at: number): boolean {
+  const open: { kind: BlockKind; at: number }[] = [];
+  for (let i = body.start + 1; i < at; i++) {
+    if (code[i] === "{") open.push({ kind: blockKind(code.slice(Math.max(body.start, i - 160), i)), at: i });
+    else if (code[i] === "}") open.pop();
+  }
+  return open.every((b) => {
+    if (b.kind !== "try") return false;
+    const after = /^\s*catch\b[^{]*\{/.exec(code.slice(matchingBrace(code, b.at) + 1));
+    if (after === null) return true;
+    const catchOpen = matchingBrace(code, b.at) + 1 + after[0].length - 1;
+    const catchClose = matchingBrace(code, catchOpen);
+    // A catch that logs and falls through is harmless only when nothing follows the try: a throwing
+    // guard then ends the handler instead of letting later writes run.
+    return /\b(?:return|throw)\b/.test(code.slice(catchOpen, catchClose)) || code.slice(catchClose + 1, body.end).trim() === "";
+  });
+}
+
+// A guard whose own call chains `.catch(`/`.then(` has had its rejection handled away.
+const HANDLED_AWAY = /\)\s*\.\s*(?:catch|then|finally)\s*\(/;
+
+// The deny/bound forms read the call's return value, so the call must produce it synchronously:
+// an `await`ed call does, an un-awaited call to an async-shaped guard returns a Promise (always
+// truthy, so `!promise` never denies). Async-shaped = the name ends in Async, or the same method is
+// awaited anywhere in the file.
+function consumesAnswer(code: string, groups: Record<string, string | undefined>): boolean {
+  if (groups.aw !== undefined) return true;
+  const meth = groups.meth ?? "";
+  if (/async$/i.test(meth)) return false;
+  return !new RegExp(String.raw`await\s+[\w$.]*\.${meth}\s*\(`).test(code);
+}
+
+function hasServiceCallGuard(content: string): boolean {
+  const code = stripComments(content);
+  const bodies = handlerBodies(code);
+  for (const re of [SERVICE_GUARD_DENY, SERVICE_GUARD_BOUND, SERVICE_GUARD_THROWS]) {
+    for (const m of code.matchAll(re)) {
+      // The guard must sit in a handler body, and nothing in that body may have acted before it.
+      // A helper defined beside the handler and never called guards nothing; module-scope helpers
+      // above the handler run only when the handler calls them.
+      const at = m.index + Math.max(0, m[0].indexOf(re === SERVICE_GUARD_THROWS ? "await" : "if"));
+      const body = bodies.find((b) => at >= b.start && at < b.end);
+      if (body === undefined) continue;
+      if (SIDE_EFFECT.test(code.slice(body.start, at))) continue;
+      if (!guardIsTopLevelInHandler(code, body, at)) continue;
+      if (re !== SERVICE_GUARD_THROWS && !consumesAnswer(code, m.groups ?? {})) continue;
+      if (re === SERVICE_GUARD_THROWS && HANDLED_AWAY.test(code.slice(at).split(";")[0] ?? "")) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 function leftoverSensitiveRoutePath(path: string): boolean {
   return ROUTE_FILE.test(path) && SENSITIVE_ROUTE_SEGMENT.test(path);
 }
@@ -114,7 +230,28 @@ const USER_ROLE_COMPARE = new RegExp(`\\.(?:user_metadata\\.|app_metadata\\.)?ro
 // so the .role branch requires one of these client-gate signals to co-occur.
 const CLIENT_GATE = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect)\b|window\.location|return\s+null|<Navigate\b/;
 
-function isClientSideAuthz(content: string): boolean {
+// #1687: code Next runs only on the server is never "client code", whatever `return null` or a role
+// compare it holds (a token-verify helper's `catch { return null }`; a proxy's 403). A "use client"
+// directive always wins: such a module ships to the browser even from a route-looking path.
+// The path shapes are Next's own conventions and are anchored: middleware/proxy at an app root
+// (repo root, src/, apps|packages/<x>/[src/]), route.* only under a Next `app/` tree (not Remix's
+// `app/routes/`), pages/api only as .ts/.js. The scan classifies one file at a time and has no
+// project-framework fact, so a file that also shows an unmistakable browser signal (a React hook,
+// navigation, window.location) stays a client file whatever its name: `return null` alone is the
+// signal a server helper may legitimately contain, the others do not occur in server code.
+const SERVER_ONLY_PATH = /^(?:(?:src|app)\/|(?:apps|packages)\/[^/]+\/(?:src\/)?)?(?:middleware|proxy)\.[cm]?[jt]s$|(?:^|\/)app\/(?!routes\/)(?:.+\/)?route\.[cm]?[jt]s$|(?:^|\/)pages\/api\/.+\.[cm]?[jt]s$/;
+const BROWSER_ONLY_SIGNAL = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect|localStorage|sessionStorage)\b|window\.location|<Navigate\b/;
+const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/;
+const USE_SERVER = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/;
+const SERVER_ONLY_IMPORT = /^\s*import\s+['"]server-only['"]/m;
+
+function runsOnlyOnServer(path: string, content: string): boolean {
+  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(stripComments(content))) return false;
+  return SERVER_ONLY_PATH.test(path) || USE_SERVER.test(content) || SERVER_ONLY_IMPORT.test(content);
+}
+
+function isClientSideAuthz(content: string, path: string): boolean {
+  if (runsOnlyOnServer(path, content)) return false;
   if (STORAGE_ROLE_READ.test(content) && new RegExp(PRIV_LITERAL, "i").test(content)) return true;
   return USER_ROLE_COMPARE.test(content) && CLIENT_GATE.test(content);
 }
@@ -217,7 +354,7 @@ const B14_CHECKS: { id: string; title: string; taxonomy: string; category: strin
     category: "Broken access control",
     impact: "The role/privilege check runs in the browser, where the user controls Web Storage and the JS bundle — they can flip the gate open (edit storage, patch the bundle) and reach the privileged view/action. Any data the gate is supposed to protect is already in the client.",
     fix: "Enforce the privileged read/action server-side: an RLS policy, or a server route that re-derives the role from the verified session. Treat any client-side role as display-only, never as the gate.",
-    test: (f) => isClientSideAuthz(f.content),
+    test: (f) => isClientSideAuthz(f.content, f.path),
   },
   {
     // #135/#1366 — Host-header-trusted-in-URL-construction. Was recorded as "no mechanical rule …
@@ -360,7 +497,7 @@ export function classifyLeftoverAuth(file: SourceFile): Finding[] {
       );
     }
   }
-  if (leftoverSensitiveRoutePath(file.path) && !AUTH_HINT.test(file.content)) {
+  if (leftoverSensitiveRoutePath(file.path) && !AUTH_HINT.test(file.content) && !hasServiceCallGuard(file.content)) {
     findings.push(
       mechanicalFinding({
         id: `AUTH-sensitive-route-${slug(file.path)}`,
