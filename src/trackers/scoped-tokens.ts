@@ -6,7 +6,7 @@
 // keep the credential itself confined to the Authorization header (never a flag, log, or error —
 // see http.ts and credentials.test.ts).
 
-export type TrackerKind = "github" | "gitlab" | "jira" | "azure";
+export type TrackerKind = "github" | "gitlab" | "jira" | "linear" | "azure";
 
 interface TrackerIntake {
   // The env vars the CLI reads for this tracker. NAMES only — values never appear here or in logs.
@@ -32,6 +32,11 @@ export const TRACKER_INTAKE: Record<TrackerKind, TrackerIntake> = {
     envVars: ["JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_PROJECT_KEY"],
     minimumScope: "API token for a user whose project role holds, on the target project only: Browse Projects (marker search and reading comments), Create Issues, Add Comments and Transition Issues (fix-verify write-back), and Edit Issues (every filing run: labels are written with PUT after create)",
     setup: "Mint an Atlassian API token for a service user granted Browse Projects, Create Issues, Add Comments, Transition Issues and Edit Issues on the one audit project; Edit Issues is required for every filing run because labels are written with PUT after the issue is created.",
+  },
+  linear: {
+    envVars: ["LINEAR_API_KEY", "LINEAR_TEAM_ID", "LINEAR_API_URL"],
+    minimumScope: "personal API key (Linear has no narrower scope than the creating member's access) from a dedicated service member of the one client team, with Write permission only (create and update issues, comments and labels)",
+    setup: "Invite a dedicated service member to the single client team only, mint a personal API key under it (Settings -> Security & access -> Personal API keys), and set LINEAR_TEAM_ID to that team's id. LINEAR_API_URL is optional (default https://api.linear.app/graphql) and exists for self-hosted proxies and test fixtures.",
   },
   azure: {
     envVars: ["AZURE_ORG_URL", "AZURE_PROJECT", "AZURE_PAT"],
