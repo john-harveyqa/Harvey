@@ -826,8 +826,8 @@ describe("the claim ratchet's provenance attribution, through the real CLI (#161
     // `yaml` import that this CLI transitively loads.
     symlinkSync(join(REPO_ROOT, "node_modules"), join(fixture, "node_modules"), "dir");
     await git("init", "-q", "-b", "main");
-    // A short auto-abbreviation, so the 12-wide assertions below cannot pass by luck: git otherwise
-    // grows the width with the repo's object count (#1808).
+    // Pin a short auto-abbreviation: the 12-wide assertions below then hold only because the CLI asks
+    // for 12, whereas git otherwise grows the width with the repo's object count (#1808).
     await git("config", "core.abbrev", "7");
     await git("add", "-A");
     await git("commit", "-q", "-m", "fixture base");

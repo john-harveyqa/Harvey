@@ -140,8 +140,9 @@ function blameLine(file: string, line: number): { sha: string; subject: string }
   const b = spawnSync("git", ["blame", "-L", `${line},${line}`, "--porcelain", "--", file], { cwd: REPO_ROOT, encoding: "utf8" });
   const sha = b.status === 0 ? (b.stdout ?? "").split(" ")[0] : undefined;
   if (!sha || /^0+$/.test(sha)) return undefined;
-  const s = spawnSync("git", ["log", "-1", "--abbrev=12", "--format=%h %s", sha], { cwd: REPO_ROOT, encoding: "utf8" });
-  return { sha, subject: (s.stdout ?? "").trim() };
+  const s = spawnSync("git", ["log", "-1", "--format=%h %s", sha], { cwd: REPO_ROOT, encoding: "utf8" });
+  // `%h` grows with the repository's object count (#1808); the full sha in hand gives a stable width.
+  return { sha, subject: (s.stdout ?? "").trim().replace(/^\S+/, sha.slice(0, 12)) };
 }
 
 /** Full shas of the commits this branch adds to its base, or undefined when the range is unknowable. */
