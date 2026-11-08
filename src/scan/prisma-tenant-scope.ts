@@ -88,6 +88,124 @@ function hasIdKey(where: ts.ObjectLiteralExpression): boolean {
   return where.properties.some((p) => propertyKeyName(p) === "id");
 }
 
+function unwrap(expr: ts.Expression): ts.Expression {
+  let e = expr;
+  while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+  return e;
+}
+
+// The same-function `const`/`let` initializer an identifier was bound to (`const userId = ...` or
+// `const { id } = session.user`), or undefined when the binding is a parameter or out of reach.
+function bindingInitializer(name: ts.Identifier): ts.Expression | undefined {
+  for (let scope: ts.Node | undefined = name.parent; scope && !ts.isSourceFile(scope); scope = scope.parent) {
+    if (!ts.isBlock(scope)) continue;
+    for (const statement of scope.statements) {
+      if (statement.getStart() >= name.getStart() || !ts.isVariableStatement(statement)) continue;
+      for (const decl of statement.declarationList.declarations) {
+        if (!decl.initializer) continue;
+        if (ts.isIdentifier(decl.name) && decl.name.text === name.text) return decl.initializer;
+        if (ts.isObjectBindingPattern(decl.name) && decl.name.elements.some((el) => ts.isIdentifier(el.name) && el.name.text === name.text)) return decl.initializer;
+      }
+    }
+  }
+  return undefined;
+}
+
+// #1714: a value read off the caller's session (`ctx.session.user.id`, `session.user.id`,
+// `req.session.userId`), directly or through same-function bindings. A user row selected by that id
+// is the caller's own, so it needs no further tenant scope.
+function sessionDerived(expr: ts.Expression, depth = 0): boolean {
+  const e = unwrap(expr);
+  if (ts.isIdentifier(e)) {
+    if (/session/i.test(e.text)) return true;
+    const init = depth < 4 ? bindingInitializer(e) : undefined;
+    return init !== undefined && sessionDerived(init, depth + 1);
+  }
+  if (ts.isPropertyAccessExpression(e)) return /session/i.test(e.name.text) || sessionDerived(e.expression, depth);
+  if (ts.isCallExpression(e)) return sessionDerived(e.expression, depth);
+  return false;
+}
+
+function idValue(where: ts.ObjectLiteralExpression): ts.Expression | undefined {
+  for (const p of where.properties) {
+    if (propertyKeyName(p) !== "id") continue;
+    if (ts.isPropertyAssignment(p)) return p.initializer;
+    if (ts.isShorthandPropertyAssignment(p)) return p.name;
+  }
+  return undefined;
+}
+
+const USER_MODEL = /^users?$/i;
+
+// #1714: the tenant row itself, selected by its own tenant key (`prisma.project.findUnique({ where:
+// { id: input.projectId } })`, `organization.update({ where: { id: ctx.session.orgId } })`). It is as
+// scoped as `where: { id, projectId: input.projectId }`, which the column vocabulary already clears:
+// both rest on the same tenant key. It cleared 26 of the 41 reachable Langfuse @ 0ca8994 rows left
+// after the column, own-row and owner-check rules, all false (MEASURED 2026-11-08).
+const TENANT_ENTITY: Record<string, string> = {
+  project: "project", org: "org", organization: "org", organisation: "org", tenant: "tenant", workspace: "workspace", team: "team", account: "account", company: "company", customer: "customer",
+};
+function terminalName(expr: ts.Expression): string | undefined {
+  const e = unwrap(expr);
+  return ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : undefined;
+}
+function tenantRowByOwnKey(model: string, id: ts.Expression): boolean {
+  const entity = TENANT_ENTITY[model.toLowerCase().replace(/s$/, "")];
+  const key = /^(.+?)_?id$/i.exec(terminalName(id) ?? "");
+  return entity !== undefined && key !== null && TENANT_ENTITY[key[1]!.toLowerCase()] === entity;
+}
+const READ_VERBS = new Set(["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow"]);
+
+function endsFlow(statement: ts.Statement): boolean {
+  if (ts.isThrowStatement(statement) || ts.isReturnStatement(statement)) return true;
+  return ts.isBlock(statement) && statement.statements.some((s) => ts.isThrowStatement(s) || ts.isReturnStatement(s));
+}
+
+const isLiteral = (e: ts.Expression): boolean =>
+  ts.isLiteralExpression(e) || ts.isNoSubstitutionTemplateLiteral(e) || e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || (ts.isIdentifier(e) && e.text === "undefined");
+
+// `row.projectId !== projectId` (or `row?.projectId`), compared against a non-literal value.
+function ownerMismatch(e: ts.Expression, row: string): boolean {
+  if (!ts.isBinaryExpression(e) || ![ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(e.operatorToken.kind)) return false;
+  const side = (a: ts.Expression, b: ts.Expression): boolean => {
+    const left = unwrap(a);
+    return ts.isPropertyAccessExpression(left) && ts.isIdentifier(left.expression) && left.expression.text === row && TENANT_SCOPE_COLUMN.test(left.name.text) && !isLiteral(unwrap(b)) && !ownerAccess(unwrap(b), row);
+  };
+  return side(e.left, e.right) || side(e.right, e.left);
+}
+const ownerAccess = (e: ts.Expression, row: string): boolean => ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === row;
+
+// A guard condition the mismatch decides: the comparison alone, in a `||` (it alone still ends the
+// flow), or `&&`-joined only with a presence check of the row itself (`row && row.projectId !== p`).
+function guardCondition(expr: ts.Expression, row: string): boolean {
+  const e = unwrap(expr);
+  if (ownerMismatch(e, row)) return true;
+  if (!ts.isBinaryExpression(e)) return false;
+  if (e.operatorToken.kind === ts.SyntaxKind.BarBarToken) return guardCondition(e.left, row) || guardCondition(e.right, row);
+  if (e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+    const present = (x: ts.Expression) => { const u = unwrap(x); return ts.isIdentifier(u) && u.text === row; };
+    return (present(e.left) && guardCondition(e.right, row)) || (present(e.right) && guardCondition(e.left, row));
+  }
+  return false;
+}
+
+// #1714: `const row = await prisma.m.findUnique({ where: { id } })` followed within the next few
+// statements by `if (row.projectId !== projectId) throw ...` is the post-fetch ownership check the
+// finding's own fix text names as a remedy, so it clears the read.
+const OWNER_CHECK_WINDOW = 3;
+function ownerCheckedAfterFetch(call: ts.CallExpression): boolean {
+  let node: ts.Node = call;
+  while (ts.isAwaitExpression(node.parent) || ts.isParenthesizedExpression(node.parent) || ts.isAsExpression(node.parent)) node = node.parent;
+  const decl = node.parent;
+  if (!ts.isVariableDeclaration(decl) || decl.initializer !== node || !ts.isIdentifier(decl.name)) return false;
+  const statement = decl.parent.parent;
+  const block = statement.parent;
+  if (!ts.isVariableStatement(statement) || !(ts.isBlock(block) || ts.isSourceFile(block))) return false;
+  const row = decl.name.text;
+  const index = block.statements.indexOf(statement);
+  return block.statements.slice(index + 1, index + 1 + OWNER_CHECK_WINDOW).some((s) => ts.isIfStatement(s) && guardCondition(s.expression, row) && endsFlow(s.thenStatement));
+}
+
 // The `prisma.<model>.<verb>` shape: a call whose callee is `<clientAccess>.<model>.<verb>`, with a
 // client-named root. Returns the model and verb when it matches, else undefined. NO verb filter —
 // which verbs count is the caller's question: this detector wants the row-selecting ones
@@ -121,7 +239,10 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
         const whereProp = arg.properties.find((p) => propertyKeyName(p) === "where");
         if (whereProp && ts.isPropertyAssignment(whereProp) && ts.isObjectLiteralExpression(whereProp.initializer)) {
           const where = whereProp.initializer;
-          if (hasIdKey(where) && !hasTenantScopeKey(where)) {
+          const id = idValue(where);
+          const ownRow = id !== undefined && ((USER_MODEL.test(shape.model) && sessionDerived(id)) || tenantRowByOwnKey(shape.model, id));
+          const ownerChecked = READ_VERBS.has(shape.verb) && ownerCheckedAfterFetch(node);
+          if (hasIdKey(where) && !hasTenantScopeKey(where) && !ownRow && !ownerChecked) {
             findings.push(
               mechanicalFinding({
                 id: `AUTH-prisma-tenant-scope-${shape.model}-${path.replace(/[^a-zA-Z0-9]+/g, "-")}-${node.getStart(sf)}`,

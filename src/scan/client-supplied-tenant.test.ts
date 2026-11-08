@@ -194,3 +194,22 @@ describe("client-supplied-tenant — silent on the correct forms", () => {
     expect(scan(text, "src/api/route.test.ts")).toHaveLength(0);
   });
 });
+
+// GitLab #1714 admitted `project` to the shared tenant vocabulary for the absence passes. This pass
+// keeps it out until it can clear a post-fetch ownership check (3 of 3 Langfuse rows were false).
+describe("client-supplied-tenant — project-keyed predicates stay out of this pass (#1714)", () => {
+  const route = (column: string) => `
+    export async function handler(req, res) {
+      const id = req.query.id;
+      const row = await prisma.blobStorageIntegration.findUnique({ where: { ${column}: id } });
+      if (!row || row.project.orgId !== scope.orgId) throw new NotFound();
+    }
+  `;
+  it("does not report projectId / project_id from the request", () => {
+    expect(scan(route("projectId"))).toHaveLength(0);
+    expect(scan(route("project_id"))).toHaveLength(0);
+  });
+  it("still reports the same shape on a tenant column it does own", () => {
+    expect(scan(route("organizationId"))).toHaveLength(1);
+  });
+});

@@ -126,4 +126,102 @@ describe("prisma-tenant-scope (#760 — Prisma query filtered by primary key alo
       expect(detectPrismaTenantScopeFindings(files)).toHaveLength(1);
     });
   });
+
+  // GitLab #1714 (Langfuse @ 0ca8994, 0 real in 191 reachable leads): three shapes the detector read
+  // as unscoped. Each negative has a twin one gate away that must still fire.
+  describe("project-keyed, own-row and post-fetch-checked queries (#1714)", () => {
+    it("treats project / projectId / project_id as a tenant column", () => {
+      for (const key of ["projectId", "project_id", "project"]) {
+        const scoped = positive.replace("{ where: { id } }", `{ where: { id, ${key}: input.projectId } }`);
+        expect(detectPrismaTenantScopeFindings(file(scoped)), key).toHaveLength(0);
+      }
+      // A key that merely contains "project" is not the column.
+      const near = positive.replace("{ where: { id } }", "{ where: { id, projectName: input.name } }");
+      expect(detectPrismaTenantScopeFindings(file(near))).toHaveLength(1);
+    });
+
+    it("clears a user row selected by the caller's own session id, directly or through a binding", () => {
+      for (const body of [
+        "return ctx.prisma.user.findUnique({ where: { id: ctx.session.user.id } });",
+        "const userId = ctx.session.user.id;\n  return ctx.prisma.user.update({ where: { id: userId }, data: {} });",
+        "const { id } = session.user;\n  return prisma.user.findUnique({ where: { id } });",
+        "const session = await getServerSession();\n  return prisma.user.delete({ where: { id: session!.user.id } });",
+      ]) {
+        expect(detectPrismaTenantScopeFindings(file(`export async function me(ctx, session) {\n  ${body}\n}\n`)), body).toHaveLength(0);
+      }
+    });
+
+    it("still flags a session-id lookup on a non-user model, and a user lookup by a request id", () => {
+      const otherModel = "export async function f(ctx) { return ctx.prisma.project.findUnique({ where: { id: ctx.session.user.id } }); }";
+      expect(detectPrismaTenantScopeFindings(file(otherModel))).toHaveLength(1);
+      const requestId = "export async function f(ctx, input) { return ctx.prisma.user.findUnique({ where: { id: input.userId } }); }";
+      expect(detectPrismaTenantScopeFindings(file(requestId))).toHaveLength(1);
+      const paramBinding = "export async function f(ctx, userId) { return ctx.prisma.user.findUnique({ where: { id: userId } }); }";
+      expect(detectPrismaTenantScopeFindings(file(paramBinding))).toHaveLength(1);
+    });
+
+    it("clears the tenant row selected by its own key, and only by its own key", () => {
+      for (const call of [
+        "ctx.prisma.project.findUnique({ where: { id: input.projectId } })",
+        "prisma.project.update({ where: { id: projectId }, data: {} })",
+        "tx.organization.delete({ where: { id: ctx.session.orgId } })",
+        "prisma.organization.findFirst({ where: { id: input.organizationId } })",
+        "prisma.workspace.findUnique({ where: { id: params.workspace_id } })",
+      ]) {
+        expect(detectPrismaTenantScopeFindings(file(`export const f = () => ${call};`)), call).toHaveLength(0);
+      }
+      for (const call of [
+        "prisma.project.findUnique({ where: { id: input.datasetId } })",
+        "prisma.organization.findUnique({ where: { id: input.projectId } })",
+        "prisma.dataset.findUnique({ where: { id: input.projectId } })",
+        "prisma.project.findUnique({ where: { id: input.id } })",
+        "prisma.user.findUnique({ where: { id: input.userId } })",
+      ]) {
+        expect(detectPrismaTenantScopeFindings(file(`export const f = () => ${call};`)), call).toHaveLength(1);
+      }
+    });
+
+    const checked = (guard: string, verb = "findUnique") => `export async function upsert(tx, modelId: string, projectId: string) {
+  const existing = await tx.model.${verb}({ where: { id: modelId } });
+  ${guard}
+  return existing;
+}
+`;
+
+    it("clears a findUnique whose fetched row's tenant column is compared and rejected right after", () => {
+      for (const guard of [
+        'if (existing && existing.projectId !== projectId) { throw new Error("Not found"); }',
+        "if (existing.projectId !== projectId) throw new NotFound();",
+        "if (!existing || existing?.organizationId != ctx.session.orgId) return null;",
+        "if (projectId !== existing.projectId) { return undefined; }",
+      ]) {
+        expect(detectPrismaTenantScopeFindings(file(checked(guard))), guard).toHaveLength(0);
+      }
+      expect(detectPrismaTenantScopeFindings(file(checked("if (existing.projectId !== projectId) throw new NotFound();", "findFirstOrThrow")))).toHaveLength(0);
+    });
+
+    it("still flags the fetch when the check does not end the flow, compares a non-tenant column, a literal, or is conjoined with another condition", () => {
+      for (const guard of [
+        'if (existing.projectId !== projectId) { console.warn("mismatch"); }',
+        "if (existing.name !== projectId) throw new NotFound();",
+        'if (existing.projectId !== "p1") throw new NotFound();',
+        "if (existing.projectId !== projectId && isAdmin) throw new NotFound();",
+        "if (existing.projectId === projectId) throw new NotFound();",
+        "",
+      ]) {
+        expect(detectPrismaTenantScopeFindings(file(checked(guard))), guard).toHaveLength(1);
+      }
+    });
+
+    it("does not credit a check that sits beyond the window or follows a mutation", () => {
+      const late = checked("foo(); bar(); baz();\n  if (existing.projectId !== projectId) throw new NotFound();");
+      expect(detectPrismaTenantScopeFindings(file(late))).toHaveLength(1);
+      const mutation = `export async function rm(tx, id: string, projectId: string) {
+  const removed = await tx.model.delete({ where: { id } });
+  if (removed.projectId !== projectId) throw new NotFound();
+}
+`;
+      expect(detectPrismaTenantScopeFindings(file(mutation))).toHaveLength(1);
+    });
+  });
 });
