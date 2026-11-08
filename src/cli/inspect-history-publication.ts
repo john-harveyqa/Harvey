@@ -13,7 +13,7 @@ import { arg, assertKnownFlags } from "./args.js";
 import { inspectHistoryPublication, type Adjudication, type ProposedRef } from "../history-publication-inspection.js";
 
 const argv = process.argv.slice(2);
-assertKnownFlags(["--repo", "--ref", "--gitleaks", "--gitleaks-version", "--adjudications", "--out"], argv);
+assertKnownFlags(["--repo", "--ref", "--gitleaks", "--gitleaks-version", "--adjudications", "--out"], argv, { repeatable: ["--ref"] });
 const repo = arg("--repo");
 const scannerPath = arg("--gitleaks");
 const scannerVersion = arg("--gitleaks-version");

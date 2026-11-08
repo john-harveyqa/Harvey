@@ -61,7 +61,7 @@ function run(args: string[], options: { cli?: string; mode?: "lockfile" | "no-ar
 
 describe("secbench-tree preparation CLI (#2106)", () => {
   it.each([
-        ["empty", ["--concurrency", ""]],
+    ["empty",["--concurrency", ""]],
     ["nonnumeric", ["--concurrency", "not-a-number"]],
     ["zero", ["--concurrency", "0"]],
     ["negative", ["--concurrency", "-1"]],

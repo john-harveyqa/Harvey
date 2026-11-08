@@ -77,6 +77,17 @@ const childEnv = (): NodeJS.ProcessEnv => ({
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: "url.https://network-blocked.invalid/.insteadOf",
   GIT_CONFIG_VALUE_0: "https://",
+  // Other routes (Node 24 fetch, curl, osv-scanner) go through a proxy on a closed port: runtime-feed-staleness
+  // read four live HTTPS feeds while only the version-control transports were blocked.
+  HTTPS_PROXY: "http://127.0.0.1:9",
+  HTTP_PROXY: "http://127.0.0.1:9",
+  ALL_PROXY: "http://127.0.0.1:9",
+  https_proxy: "http://127.0.0.1:9",
+  http_proxy: "http://127.0.0.1:9",
+  all_proxy: "http://127.0.0.1:9",
+  NODE_USE_ENV_PROXY: "1",
+  NO_PROXY: "",
+  no_proxy: "",
 });
 const leakedClones = (): string[] => readNamesSafe(childTmp).filter((name) => /^harvey-(pathscope|real-source-recall)-/.test(name));
 const networkAttempts = (): string[] => (existsSync(shimLog) ? readFileSync(shimLog, "utf8").split("\n").filter(Boolean) : []);
@@ -109,6 +120,21 @@ afterAll(async () => {
   // fetch the shim had to refuse, or a temp clone left behind (#1645).
   expect(await porcelain()).toBe(before);
   expect({ attempts, leaked }).toEqual({ attempts: [], leaked: [] });
+});
+
+describe("the ratchet sandbox blocks network by every route, not only the clone transports (#1645)", () => {
+  it("a Node fetch under the child environment is refused by the closed proxy, not reached", async () => {
+    const program = 'fetch("https://example.com").then(() => process.exit(0), (e) => { console.error(String((e.cause && e.cause.code) || e)); process.exit(3); })';
+    const result = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
+      execFile(process.execPath, ["-e", program], { env: childEnv(), timeout: 25_000 }, (error, _out, stderr) => resolve({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stderr }));
+    });
+    expect(result).toEqual({ code: 3, stderr: expect.stringContaining("ECONNREFUSED") });
+  });
+
+  it("runtime-feed-staleness, which reads live HTTPS feeds, is refused before any fetch on a stray positional", async () => {
+    const { code, stderr } = await run("runtime-feed-staleness.ts", ["stray-positional-path"]);
+    expect({ code, refused: refusal(stderr, "stray-positional-path") }).toEqual({ code: 2, refused: true });
+  });
 });
 
 describe("every src/cli consumer of args.ts refuses a stray positional (#1567)", () => {
@@ -174,7 +200,7 @@ describe("every boolean flag an args.ts consumer probes with includes() is known
 // assertKnownFlags refuses both; this runs every consumer that takes a value flag to prove its call
 // reaches the shared check with that flag in its accepted list.
 const VALUED_OVERRIDE: Record<string, string> = { "heavy-shard.ts": "--shard", "dynamic-validate.ts": "--pin" };
-const valuedFlagOf = (name: string): string | undefined => VALUED_OVERRIDE[name] ?? /\barg\("(--[a-z0-9-]+)"/.exec(sourceOf(name))?.[1];
+const valuedFlagOf = (name: string): string | undefined => VALUED_OVERRIDE[name] ?? /\b(?:arg|flag|option)\("(--[a-z0-9-]+)"/.exec(sourceOf(name))?.[1];
 const valued = consumers.flatMap((name) => {
   const flag = valuedFlagOf(name);
   return flag ? [[name, flag] as const] : [];
