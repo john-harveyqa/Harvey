@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { classifyFindingCwe, enrichFindingsCwe } from "./cwe-map.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import type { ProductionProducerBinding } from "./effectiveness-schema.js";
@@ -41,6 +41,8 @@ function sourceFiles(dir: string): string[] {
     .filter((rel) => rel.endsWith(".ts") && !rel.endsWith(".test.ts"))
     .map((rel) => join(dir, rel));
 }
+
+const leavesSrc = (f: string): boolean => !f.startsWith("src/") || f.includes("node_modules") || f.includes("..");
 
 // GitLab #1411: the scan root is every registered producer — each implementation file the
 // production producer registry binds (AUDIT_RUNNERS + the mechanical registries, via
@@ -242,6 +244,22 @@ describe("#1411: the guard scans every registered producer and fails loud on a n
     expect(files).toContain("src/scan/pg-response-exposure.ts");
   });
 
+  // GitLab #1762: the scan holds one SourceFile per closure member while it walks, so a closure that
+  // escapes src/ (an import resolved into node_modules, a symlink the walk follows) is the memory
+  // exposure. Measured population below; the byte ceiling is ~3x it, so growth is noticed, not blocked.
+  it("keeps the producer closure inside src/ and bounded in size", () => {
+    const files = producerSourceFiles();
+    expect(files.filter(leavesSrc)).toEqual([]);
+    const bytes = files.reduce((sum, f) => sum + readFileSync(f).length, 0);
+    // MEASURED 2026-11-07: 327 files, 7,070,822 bytes.
+    expect(files.length).toBeLessThan(1000);
+    expect(bytes).toBeLessThan(20_000_000);
+    // Both directions: the predicate flags a closure member outside src/.
+    expect(leavesSrc("node_modules/x/index.ts")).toBe(true);
+    expect(leavesSrc("/tmp/planted-producer.ts")).toBe(true);
+    expect(leavesSrc("src/detectors/app-router.ts")).toBe(false);
+  });
+
   it("a planted producer file is reached through the registry and its undecided taxonomy fails", () => {
     const dir = mkdtempSync(join(tmpdir(), "cwe-plant-"));
     try {
@@ -328,6 +346,11 @@ describe("#1411: every app-route replay class carries its CWE to SARIF and the r
 // #1362: the decision must reach a consumer, not just the classifier. Each producer kind runs
 // through the real detector, the registered normalization engine and SARIF.
 describe("#1362: pg-response-exposure CWE decision reaches normalization and SARIF", () => {
+  // A tree of its own: process.cwd() is the whole checkout, which in the primary one holds every
+  // ignored worktree (GitLab #1762).
+  const FIXTURE_SCAN_DIR = mkdtempSync(join(tmpdir(), "cwe-scan-"));
+  writeFileSync(join(FIXTURE_SCAN_DIR, "users.js"), "export const noop = 1;\n");
+  afterAll(() => rmSync(FIXTURE_SCAN_DIR, { recursive: true, force: true }));
   const handlers = {
     direct: `export function getUser(req, res) {\n  const id = req.params.id;\n  res.json({ id, email: "a@example.com", passwordHash: "x" });\n}\n`,
     spread: `export function getUser(req, res) {\n  const user = { id: req.params.id, email: "a@example.com", refreshToken: "x" };\n  res.json({ ...user });\n}\n`,
@@ -344,7 +367,7 @@ describe("#1362: pg-response-exposure CWE decision reaches normalization and SAR
     const produced = detectPgResponseExposureFindings([{ path: "lib/users.js", text: handlers[kind] }]);
     expect(produced).toHaveLength(1);
     const before = structuredClone(produced[0]!);
-    const { findings } = runRegisteredNormalizationEngines({ findings: produced, scanDir: process.cwd(), directDeps: new Set() });
+    const { findings } = runRegisteredNormalizationEngines({ findings: produced, scanDir: FIXTURE_SCAN_DIR, directDeps: new Set() });
     expect(findings).toHaveLength(1);
     const [f] = findings;
     expect(f!.taxonomy).toMatch(new RegExp(`\\(pg-resjson-exposure-${kind}\\)$`));

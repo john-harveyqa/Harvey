@@ -27,6 +27,7 @@ export const ALWAYS_FULL: readonly PathPolicy[] = [
   { pattern: /^\.gitignore$/, reason: "defines git's file universe, which every listing and content receipt is computed over" },
   { pattern: /^vitest(?:\..*)?\.config\.ts$/, reason: "vitest configuration: collection, pools, timeouts" },
   { pattern: /^vitest\.[^/]+\.ts$/, reason: "root vitest setup or reporter loaded by every test file" },
+  { pattern: /^src\/vitest-event-loop-probe\.ts$/, reason: "setupFiles entry in vitest.config.ts: loaded by every light test file, so every row depends on it whether or not the trace recorded it (GitLab #1683)" },
   { pattern: /^tsconfig(?:\..*)?\.json$/, reason: "TypeScript configuration" },
   { pattern: /^\.gitlab-ci\.yml$/, reason: "CI configuration (GitLab #1105): 14 light tests read it" },
   { pattern: /^ci\/gitlab\//, reason: "CI scripts and contract (GitLab #1105)" },
