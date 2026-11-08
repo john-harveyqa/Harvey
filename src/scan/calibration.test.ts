@@ -918,6 +918,10 @@ describe("Batch B14 app-logic heuristics corpus (real leftover-auth greps → ti
     { path: "src/components/AdminGateStorage.tsx", content: "const role = localStorage.getItem(\"role\"); if (role === \"admin\") { return <AdminControls />; } return <p>Members only</p>;" },
     { path: "src/components/AdminGateUser.tsx", content: "const navigate = useNavigate(); if (user.user_metadata.role !== \"admin\") { return null; } navigate(\"/admin\");" },
     { path: "src/lib/requireAdmin.ts", content: "const { data: profile } = await admin.from(\"profiles\").select(\"role\").eq(\"id\", user.id).single(); if (profile.role !== \"admin\") return new Response(\"Forbidden\", { status: 403 });" },
+    // #1687 — the same role compare plus `return null`: a client gate in a "use client" component, a server-side denial in a route handler or a "use server" module.
+    { path: "components/RoleGateNull.tsx", content: "\"use client\";\nif (user.role !== \"admin\") return null;\nreturn children;" },
+    { path: "app/api/role-gate-null/route.ts", content: "function verifyHeader(t) { if (!t) return null; return JSON.parse(t); }\nconst session = verifyHeader(h);\nif (session?.role !== \"admin\") return new Response(\"Forbidden\", { status: 403 });" },
+    { path: "lib/role-gate-actions.ts", content: "\"use server\";\nif (session?.role !== \"admin\") return null;\nreturn settings;" },
   ];
   const findings = fixtures.flatMap((f) => classifyLeftoverAuth(f));
 
@@ -930,12 +934,12 @@ describe("Batch B14 app-logic heuristics corpus (real leftover-auth greps → ti
     }
   });
 
-  it("promotes none of the app-logic heuristics to the free count (0 high, 8 review)", () => {
+  it("promotes none of the app-logic heuristics to the free count (0 high, 9 review)", () => {
     const m = buildCoverageMatrix(findings, b14AppLogicEntries);
     const positives = b14AppLogicEntries.filter((e) => e.kind === "positive");
     expect(m.positivesCaught).toBe(positives.length);
     expect(m.positivesCaughtHigh).toBe(0);
-    expect(positives.filter((e) => e.expectedTier === "review")).toHaveLength(8);
+    expect(positives.filter((e) => e.expectedTier === "review")).toHaveLength(9);
     expect(m.negativesCleared).toBe(m.negativesTotal);
     expect(m.ok).toBe(true);
   });
