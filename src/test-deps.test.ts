@@ -8,6 +8,7 @@ import {
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
 import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
+import lightConfig from "../vitest.config.js";
 
 /** A fixture affects-nothing rule: the real list is empty, so the branch is exercised through injection. */
 const ALLOW_DOCS_X: readonly PathPolicy[] = [{ pattern: /^docs\/design\/x\.md$/, reason: "fixture: measured to be read by no test" }];
@@ -328,6 +329,23 @@ describe("policy", () => {
     expect(alwaysFullReason("src/testing-helpers.ts")).toBeNull();
     expect(affectsNothingReason("src/findings.ts")).toBeNull();
     expect(MANIFEST_PATH.startsWith(`${VERIFY_ARTIFACT_DIR}/`)).toBe(true);
+  });
+});
+
+// GitLab #1683: a setupFile runs in every worker, so it affects every test whether or not an old
+// manifest row recorded it. The list is read from the real config so a new entry cannot be forgotten.
+describe("setup files force the full suite", () => {
+  const test = lightConfig.test ?? {};
+  const entries = [test.setupFiles ?? [], test.globalSetup ?? []].flat().map((entry) => String(entry).replace(/^\.\//, ""));
+
+  it("reads a non-empty set of setup files from vitest.config.ts", () => {
+    expect(entries.length).toBeGreaterThan(0);
+  });
+
+  it.each(entries)("%s is an always-full trigger and selects FULL", (path) => {
+    expect(alwaysFullReason(path), `${path} is a vitest setup file but no ALWAYS_FULL rule matches it`).not.toBeNull();
+    const selection = selectTests(manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"] }) }), changed([path, "M"]), isSuite);
+    expect(selection.kind).toBe("full");
   });
 });
 
