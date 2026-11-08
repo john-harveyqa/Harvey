@@ -33,6 +33,7 @@ import { isTestSourcePath } from "../detectors/load-sources.js";
 import { statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
+import { gitProbeRefusal } from "./git-probe-failure.js";
 import { relativizeScanScope } from "./scan-scope.js";
 import { SourceBindings } from "./source-bindings.js";
 
@@ -576,21 +577,34 @@ function runTruffleHogFilesystem(dir: string): { results: TruffleHogResult[]; fa
 // trufflehog's git pass clones the target as a repo, so it only works when the scan target is a
 // git repo ROOT. A subdirectory of a repo (e.g. targets/calibration inside this repo) has no
 // clonable .git and would error — there's simply no separate history to scan, so skip it.
-export function isGitRepoRoot(dir: string): boolean {
+export type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "refused"; reason: string };
+
+// "Not a repository" and "a subdirectory of one" are answers; any other git failure (dubious
+// ownership, a corrupt .git) is git refusing to answer, which the caller must not report as
+// "an archive export or a subdirectory" (#1663).
+export function gitRepoRootStatus(dir: string): GitRepoRootStatus {
+  let top: string;
   try {
-    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    // Compare by filesystem identity (device + inode), not realpath string equality (#619): on a
-    // case-insensitive filesystem (macOS default) git reports the toplevel in the case it recorded
-    // for the work tree, which can differ from the caller's `dir` (e.g. .../atc vs .../ATC). Two
-    // realpath strings differing only in case then compare unequal and false-negative a valid repo
-    // root — silently skipping the git-history secret scan on a full checkout. dev+ino identity is
-    // case-insensitive and symlink-safe: the same file has one (dev, ino) regardless of path case.
-    const a = statSafe(top);
-    const b = statSafe(dir);
-    return a !== undefined && b !== undefined && a.dev === b.dev && a.ino === b.ino;
-  } catch {
-    return false;
+    top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } }).trim();
+  } catch (error) {
+    const refusal = gitProbeRefusal(error);
+    if (refusal === undefined) return { state: "not-root" };
+    process.stderr.write(`${refusal}\n`);
+    return { state: "refused", reason: refusal };
   }
+  // Compare by filesystem identity (device + inode), not realpath string equality (#619): on a
+  // case-insensitive filesystem (macOS default) git reports the toplevel in the case it recorded
+  // for the work tree, which can differ from the caller's `dir` (e.g. .../atc vs .../ATC). Two
+  // realpath strings differing only in case then compare unequal and false-negative a valid repo
+  // root — silently skipping the git-history secret scan on a full checkout. dev+ino identity is
+  // case-insensitive and symlink-safe: the same file has one (dev, ino) regardless of path case.
+  const a = statSafe(top);
+  const b = statSafe(dir);
+  return a !== undefined && b !== undefined && a.dev === b.dev && a.ino === b.ino ? { state: "root" } : { state: "not-root" };
+}
+
+export function isGitRepoRoot(dir: string): boolean {
+  return gitRepoRootStatus(dir).state === "root";
 }
 
 function runTruffleHogGitHistory(repoDir: string): { results: TruffleHogResult[]; failure?: string } {
@@ -848,7 +862,10 @@ export function scanSecrets(
   // target root (no signal beyond what location "(repo-wide)" already says), and on the
   // deterministic dry-run harness (src/cli/dry-run.ts) historyDir is a freshly minted scratch
   // path — embedding it would make the committed findings.json non-reproducible across runs.
-  if (liveProviderVerification && !isGitRepoRoot(historyDir)) {
+  const historyRoot = liveProviderVerification ? gitRepoRootStatus(historyDir) : undefined;
+  if (historyRoot?.state === "refused") {
+    findings.push(gitHistorySecretsUnavailableFinding(`git refused to report whether the target directory is a repository root, so its history was not scanned: ${historyRoot.reason}`));
+  } else if (historyRoot !== undefined && historyRoot.state !== "root") {
     findings.push(gitHistorySecretsUnavailableFinding("target directory is not a git repository root (an archive export or a subdirectory of a repo, not a full checkout)"));
   } else if (liveProviderVerification && !truffleHogFailure) {
     const ghScan = runTruffleHogGitHistory(historyDir);

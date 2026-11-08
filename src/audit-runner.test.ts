@@ -1286,14 +1286,31 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     expect(m10?.reason).toMatch(/classified 0 columns/);
   });
 
-  // GitLab #1717: pii-classify's failure line leads with the fixed advice and ends with the cause,
-  // because childOutputExcerpt keeps the TAIL of a long line. The line below is the shape the real
-  // CLI prints (tools/pii-classify.test.ts runs it); a cause at the head would be elided here.
-  it("M10 — the cause pii-classify prints reaches the not-assessed reason, not only 'exited non-zero'", async () => {
-    const line = "M10 assessment failed; no clean result is inferred. Check the selected schemas and read-only metadata prerequisites. Cause: EISDIR: illegal operation on a directory, read (at readSchemaSql (tools/pii-classify.mjs:1206:6))";
-    const failing: Partial<RunContext> = { exec: async (_c, argv) => (argv.includes("pii-classify") ? { ok: false, output: line } : cleanRun(argv)) };
-    const m10 = await status(AUDIT_RUNNERS, failing, "M10");
-    expect(m10?.reason).toMatch(/pii-classify --schema exited non-zero: .*Cause: EISDIR: illegal operation on a directory/);
+  // GitLab #1717: the REAL pii-classify CLI, run through the real probeExec (so its declared-artifact
+  // trailers and the absolute path sit in the output exactly as in run-audit), must leave its error
+  // code in the client-facing reason. The reason is a 200-character tail excerpt; before the
+  // structured M10-CAUSE line the code fell off the front of it.
+  it("M10 — the real pii-classify's error code reaches the not-assessed reason through the real exec", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m10-cause-"));
+    try {
+      const migrations = join(dir, "a-deliberately-long-directory-name-to-push-the-cause-out-of-a-short-tail", "migrations");
+      mkdirSync(migrations, { recursive: true });
+      writeFileSync(join(migrations, "locked.sql"), "create table t (id int);\n", { mode: 0o000 });
+      const root = join(import.meta.dirname, "..");
+      const real: Partial<RunContext> = {
+        schemaHint: migrations,
+        captureDir: join(dir, "capture"),
+        exec: (command, argv, options) => argv[0] === "pii-classify"
+          ? probeExec(join(root, "tools", "harvey-tsx"), [join(root, "tools", "pii-classify.mjs"), ...argv.slice(1)], options)
+          : Promise.resolve(cleanRun(argv)),
+      };
+      mkdirSync(join(dir, "capture"));
+      const m10 = await status(AUDIT_RUNNERS, real, "M10");
+      expect(m10?.status).toBe("requires-live-run");
+      expect(m10?.reason).toContain("(cause: EACCES in readSchemaSql on locked.sql)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("M10 — the classified column count rides onto the schema-tier row", async () => {

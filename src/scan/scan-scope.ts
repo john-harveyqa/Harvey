@@ -32,6 +32,7 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
+import { gitProbeRefusal } from "./git-probe-failure.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
@@ -42,11 +43,16 @@ interface ScanScope {
   cleanup: () => void;
 }
 
+// "Not a repository" is an answer; any other git failure is a refusal, which must not silently
+// widen the scan from tracked files to the whole tree (#1663), so it stops the scope loudly.
 function isGitWorkTree(dir: string): boolean {
   try {
-    return execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "true";
-  } catch {
-    return false;
+    return execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } }).trim() === "true";
+  } catch (error) {
+    const refusal = gitProbeRefusal(error);
+    if (refusal === undefined) return false;
+    process.stderr.write(`${refusal}\n`);
+    throw new Error(`git refused to say whether the scan target is a work tree, so which files to scan is unknown: ${refusal}`, { cause: error });
   }
 }
 

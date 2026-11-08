@@ -1254,19 +1254,36 @@ async function classifyFromSchema() {
   await classifyReportAndEmit(all, { tier: "schema", unknownType });
 }
 
-// #1717: the failure cause reaches stderr (and so run-audit's M10 not-assessed reason, which quotes
-// the child's output) — message plus the first stack frame, redacted, on one line so the excerpt keeps it.
-function assessmentFailureLine(error) {
+// #1717: the failure cause reaches stderr and, through run-audit, the client report. Two lines: the
+// full redacted message with the first non-node stack frame for the operator, and a SHORT structured
+// `M10-CAUSE:` line (error code, the failing function, the file's basename, never an absolute path)
+// that m10Schema lifts into the not-assessed reason. The reason is a 200-character tail excerpt that
+// the ledger's own trailers and a long path would otherwise push the cause out of.
+const CAUSE_TOKEN = /[^A-Za-z0-9_.-]/g;
+function assessmentFailureLines(error) {
   const message = error instanceof Error ? error.message : String(error);
-  const frame = error instanceof Error ? error.stack?.split("\n").find((l) => l.trim().startsWith("at ")) : undefined;
-  const cause = redactSecrets(`${message}${frame ? ` (${frame.trim()})` : ""}`).replace(/\s+/g, " ");
-  return `M10 assessment failed; no clean result is inferred. Check the selected schemas and read-only metadata prerequisites. Cause: ${cause}`;
+  // The first frame that is Harvey's own named code: not node:internal, not an anonymous callback,
+  // and shown with its file's basename so no machine-local checkout path reaches a client report.
+  const frame = error instanceof Error
+    ? error.stack?.split("\n").map((l) => /^\s*at (?:async )?([A-Za-z_$][\w$.]*) \((.+?):(\d+):\d+\)$/.exec(l)).find((m) => m && !m[2].startsWith("node:"))
+    : undefined;
+  const fn = frame?.[1];
+  const where = frame ? `${fn} ${basename(frame[2])}:${frame[3]}` : undefined;
+  const full = redactSecrets(`${message}${where ? ` (at ${where})` : ""}`).replace(/\s+/g, " ");
+  const code = error instanceof Error ? (error.code ?? error.name) : "Error";
+  const file = typeof error?.path === "string" ? basename(error.path) : undefined;
+  const token = (value) => redactSecrets(String(value)).replace(CAUSE_TOKEN, "?").slice(0, 80);
+  const cause = [token(code), fn ? `in ${token(fn)}` : "", file ? `on ${token(file)}` : ""].filter(Boolean).join(" ");
+  return [
+    `M10 assessment failed; no clean result is inferred. Check the selected schemas and read-only metadata prerequisites. Cause: ${full}`,
+    `M10-CAUSE: ${cause}`,
+  ];
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   if (process.argv.includes("--selftest")) selftest();
   else {
     const run = process.argv.includes("--schema") ? classifyFromSchema : inventory;
-    run().catch((error) => { console.error(assessmentFailureLine(error)); process.exitCode = 1; });
+    run().catch((error) => { console.error(assessmentFailureLines(error).join("\n")); process.exitCode = 1; });
   }
 }
