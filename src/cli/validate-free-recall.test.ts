@@ -55,11 +55,11 @@ describe("validate-free-recall refuses a scan whose scanner did not run (GitLab 
     expect(stderr).toContain("THE SCAN DID NOT RUN");
     expect(stderr).toContain(`${id}: registry fetch failed: http-503`);
     expect(stdout).not.toMatch(/FREE-COUNT|TOTAL over|RECALL —/);
-  }, 120_000);
+  });
 
   it("control: the same findings without the not-run row are scored", async () => {
     const { status, stdout, stderr } = await run([row("OTHER-1")]);
     expect(status, stdout + stderr).not.toBe(2);
     expect(stdout).toContain("TOTAL over");
-  }, 120_000);
+  });
 });

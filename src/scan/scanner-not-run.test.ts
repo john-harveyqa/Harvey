@@ -1,7 +1,8 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { haltIfScannerDidNotRun, SCANNER_NOT_RUN_IDS, scannerNotRunRows } from "./scanner-not-run.js";
 
@@ -49,7 +50,7 @@ describe("haltIfScannerDidNotRun", () => {
   });
 });
 
-// GitLab #1655 criterion 2: a discovery ratchet, so a new scored gate cannot repeat the #1475 shape
+// GitLab #1655 criterion 2: a discovery ratchet, so a new scored gate does not repeat the #1475 shape
 // (scoring a pass that never ran). Every CLI that runs the mechanical scan must be classified here;
 // a gate that SCORES must route through the shared helper, and a CLI that merely delivers must say why
 // it does not. An unclassified CLI fails, so adding one forces the question.
@@ -64,7 +65,7 @@ const OTHER_MECHANICAL_CLIS: Record<string, string> = {
 };
 const cliDir = join(REPO_ROOT, "src", "cli");
 const source = (name: string): string => readFileSync(join(cliDir, `${name}.ts`), "utf8");
-const cliNames = (): string[] => readdirSync(cliDir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")).map((f) => f.slice(0, -3));
+const cliNames = (): string[] => readNamesSafe(cliDir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")).map((f) => f.slice(0, -3));
 
 describe("every scored gate refuses a scanner that did not run (GitLab #1655)", () => {
   it.each(SCORED_GATES)("%s calls the shared helper", (name) => {

@@ -378,7 +378,7 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
   // dependency root in the main scan since GitLab #1542) by running the SAME detection functions offline
   // (no binaries), then scores the #71-deferred entries. GitLab #1625: the known-malicious-package row
   // (P-KNOWN-IOC-PKG) is no longer reconstructed here: the main scan delivers it from the nested root, and
-  // validate-calibration scores that live row, so this suite cannot pass on a harness-only one. Faithful to the live run: legacy-app (vulnerable, no lockfile) and
+  // validate-calibration scores that live row, so this suite does not pass on a harness-only one. Faithful to the live run: legacy-app (vulnerable, no lockfile) and
   // supported-app (clean, has a lockfile).
   const emptyDir = mkdtempSync(join(tmpdir(), "harvey-fixture-legacy-"));
   afterAll(() => rmSync(emptyDir, { recursive: true, force: true }));

@@ -463,7 +463,9 @@ const SECONDARY_MANIFEST = /^fixtures\/[^/]+\/package\.json$/;
 // GitLab #1542: the curated producers now run on every nested dependency root in the main scan, so
 // legacy-app's end-of-life row (P-NEXT-EOL) and b10-vuln-deps' jsonwebtoken severity-divergence row
 // (P-JSONWEBTOKEN-CVE) are in the artifact too, and scanManifestFixtures no longer produces them.
-const ARTIFACT_SCORED_SECONDARY_MANIFEST_ROWS = new Set(["P-REACT-DOM-CVE", "P-NEXT-RANGE-FLOOR", "P-DEP-CVE-CRITICAL", "P-NEXT-CVE-29927", "P-NEXT-EOL", "P-JSONWEBTOKEN-CVE"]);
+// GitLab #1625: the supply-chain producers now run on every nested dependency root too, so legacy-app's
+// known-malicious-package row (P-KNOWN-IOC-PKG) is in the artifact and scanManifestFixtures no longer produces it.
+const ARTIFACT_SCORED_SECONDARY_MANIFEST_ROWS = new Set(["P-REACT-DOM-CVE", "P-NEXT-RANGE-FLOOR", "P-DEP-CVE-CRITICAL", "P-NEXT-CVE-29927", "P-NEXT-EOL", "P-JSONWEBTOKEN-CVE", "P-KNOWN-IOC-PKG"]);
 
 export function liveVenueOnlyReason(entry: CorpusEntry): string | undefined {
   if (ARTIFACT_SCORED_SECONDARY_MANIFEST_ROWS.has(entry.id)) return undefined;

@@ -52,7 +52,7 @@ x-request-source: &request_source
             metavariable: $REQ
             regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
     # GitLab #1640: Koa, Hono, AWS Lambda and any other framework whose request object is a handler
-    # PARAMETER rather than a conventional name. The name regex above cannot reach them (`ctx`, `c`,
+    # PARAMETER rather than a conventional name. The name regex above does not reach them (`ctx`, `c`,
     # `event`, a one-letter `r`), and widening it to those names makes `article.body` off a CMS read a
     # request source again (the GitLab #1518 false positive). So the object is bound by the handler
     # that receives it, never by its name: the FIRST parameter of a callback registered on a route

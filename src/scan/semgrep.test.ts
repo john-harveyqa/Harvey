@@ -520,14 +520,16 @@ describe("Semgrep 1.173 SQL-template message identity (#1954)", () => {
       .toBe(SQL_TEMPLATE_DUPLICATE_LINEAGE_SHA256);
   });
 
-  it("keeps generated finding and report messages literal at all 23 locations", () => {
+  it("keeps generated finding and report messages literal at all 24 locations", () => {
     const findings = JSON.parse(readFileSync(join(REPO_ROOT, "dry-run/findings.json"), "utf8")) as Array<Record<string, unknown>>;
     const report = JSON.parse(readFileSync(join(REPO_ROOT, "dry-run/findings-report.json"), "utf8")) as { findings: Array<Record<string, unknown>> };
     const assertArtifact = (rows: Array<Record<string, unknown>>, label: string): void => {
       const sqlRows = rows.filter((row) => row.taxonomy === SQL_TEMPLATE_TAXONOMY);
-      expect(sqlRows, label).toHaveLength(23);
+      expect(sqlRows, label).toHaveLength(24);
       expect(new Set(sqlRows.map((row) => row.location)), label).toEqual(new Set([
         "app/api/ar-src-sql/route.ts:8",
+        // GitLab #1640: the Hono query-string read reaching db.query() in the planted fixture.
+        "framework-handlers/hono-sql.ts:11",
         ...SQL_TEMPLATE_DUPLICATE_LINEAGE.rows.map(([location]) => location),
       ]));
       for (const row of sqlRows) {
