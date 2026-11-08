@@ -89,6 +89,18 @@ function timeoutsIn(source: string): string[] {
     return declarations?.length === 1 && declarations[0] ? resolveNumeric(declarations[0], new Set([...seen, target.text])) : undefined;
   };
 
+  // #1689: `const myTest = test.extend({...})` (chained `.extend` too) builds a test function with the
+  // same timeout slots as its root, so the new name inherits the root's imported call name.
+  const trackExtended = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const path = expressionPath(unwrap(node.initializer));
+      const root = calls.get(path?.[0] ?? "");
+      if (path && root !== undefined && path.length > 1 && path[path.length - 1] === "extend") calls.set(node.name.text, root);
+    }
+    ts.forEachChild(node, trackExtended);
+  };
+  trackExtended(file);
+
   const findings: string[] = [];
   const addTimeout = (node: ts.Expression): void => {
     const resolved = resolveNumeric(node);
@@ -112,7 +124,8 @@ function timeoutsIn(source: string): string[] {
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
       const path = expressionPath(node.expression);
-      const importedCall = path && (calls.has(path[0] ?? "") || (namespaces.has(path[0] ?? "") && VITEST_TIMEOUT_CALLS.has(path[1] ?? "")));
+      // The `.extend(fixtures)` call itself builds a test function; its argument is a fixture table, not options.
+      const importedCall = path && path[path.length - 1] !== "extend" && (calls.has(path[0] ?? "") || (namespaces.has(path[0] ?? "") && VITEST_TIMEOUT_CALLS.has(path[1] ?? "")));
       if (importedCall) {
         const hook = /^(before|after)/.test(calls.get(path[0] ?? "") ?? path[1] ?? "");
         const args = node.arguments.map(unwrap);
@@ -278,6 +291,19 @@ describe("the light suite has one measured timeout, not a literal per incident (
     expect(timeoutsIn("import * as V from 'vitest';\nfunction fn() {}\nV.beforeEach(fn, X);\n")).toEqual(["unresolved(X)"]);
     // the test name and body are identifiers too, and are not timeouts
     expect(timeoutsIn(`${head}const name = 'n';\nit(name, body);\ndescribe(name, () => {});\n`)).toEqual([]);
+  });
+
+  it("NEGATIVE CONTROL: a test function built with test.extend carries the same timeout slots as test (#1689)", () => {
+    const head = "import { it, test, beforeAll } from 'vitest';\nfunction fn() {}\n";
+    expect(timeoutsIn(`${head}const myTest = test.extend({});\nmyTest('x', fn, 90_000);\n`)).toEqual(["90_000"]);
+    expect(timeoutsIn(`${head}const myIt = it.extend({}).extend({});\nmyIt('x', { timeout: 45_000 }, fn);\n`)).toEqual(["45_000"]);
+    expect(timeoutsIn(`${head}const T = 70_000;\nconst a = test.extend({});\nconst b = a.extend({});\nb('x', fn, T);\n`)).toEqual(["70_000"]);
+    expect(timeoutsIn(`${head}const myTest = test.extend({});\nmyTest('x', fn, X);\n`)).toEqual(["unresolved(X)"]);
+    expect(timeoutsIn(`${head}const myTest = test.extend({});\nmyTest.skip('x', fn, 90_000);\n`)).toEqual(["90_000"]);
+    expect(timeoutsIn("import { test } from 'vitest';\nconst a = test.extend({ timeout: 5 });\n")).toEqual([]);
+    // a name that is not derived from a vitest call stays out of scope
+    expect(timeoutsIn(`${head}const other = make.extend({});\nother('x', fn, 90_000);\n`)).toEqual([]);
+    expect(timeoutsIn(`${head}const myTest = test.extend({});\nmyTest('x', fn);\n`)).toEqual([]);
   });
 
   it("NEGATIVE CONTROL: the AST detector covers positional and object timeout literals without matching unrelated options", () => {
