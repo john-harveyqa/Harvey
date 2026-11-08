@@ -13,7 +13,7 @@ export function gitProbeRefusal(error: unknown): string | undefined {
   return stderr || failure.message || "git failed without a diagnostic";
 }
 
-export type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "refused"; reason: string };
+type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "refused"; reason: string };
 
 // "Not a repository" and "a subdirectory of one" are answers; any other git failure (dubious
 // ownership, a corrupt .git) is git refusing to answer, which the caller must not report as
