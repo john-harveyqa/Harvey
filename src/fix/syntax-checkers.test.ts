@@ -17,7 +17,8 @@ function stubToolDir(name: string, tool: string): string {
   const bin = join(root, `${name}-bin`);
   mkdirSync(bin, { recursive: true });
   const script = join(bin, tool);
-  writeFileSync(script, `#!/bin/sh\nfor last; do :; done\nbad=0\nwhile IFS= read -r l; do case "$l" in *INVALID*) bad=1;; esac; done < "$last"\nif [ "$bad" = 1 ]; then echo "$last:3:1: stub syntax error" >&2; echo "second line" >&2; exit 2; fi\nexit 0\n`);
+  // rustfmt is given its source on stdin, the others a path.
+  writeFileSync(script, `#!/bin/sh\nfor last; do :; done\nsrc=/dev/stdin; label=\\<stdin\\>\n[ -f "$last" ] && { src=$last; label=$last; }\nbad=0\nwhile IFS= read -r l; do case "$l" in *INVALID*) bad=1;; esac; done < "$src"\nif [ "$bad" = 1 ]; then echo "$label:3:1: stub syntax error" >&2; echo "second line" >&2; exit 2; fi\nexit 0\n`);
   chmodSync(script, 0o755);
   return bin;
 }
@@ -80,8 +81,19 @@ it("passes each checker only its fixed flags and the file path, never file conte
   expect(lines.match(/^ENV:$/gm)).toHaveLength(3);
   expect(lines).toContain(`${join(root, "argv-a.go")}\n`);
   expect(lines).toMatch(/gofmt\n-e\n-l\n--\n/);
-  expect(lines).toMatch(/rustfmt\n--edition\n2021\n--emit\nstdout\n--config\ndisable_all_formatting=false\n--\n/);
+  expect(lines).toMatch(/rustfmt\n--edition\n2021\n--emit\nstdout\n--config\ndisable_all_formatting=false\nENV:/);
   expect(lines).toMatch(/python3\n-I\n-B\n-c\n[^]*\n--\n/);
+});
+
+it.each([["gofmt", "a.go"], ["python3", "a.py"]])("puts -- before a file path that starts with a dash for %s", (tool, name) => {
+  const log = join(root, `dash-${tool}.log`);
+  const bin = join(root, `dash-${tool}-bin`);
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, tool), `#!/bin/sh\nfor a; do prev2=$prev; prev=$a; done\nprintf '%s|%s\\n' "$prev2" "$prev" > "${log}"\nexit 0\n`);
+  chmodSync(join(bin, tool), 0o755);
+  process.env.PATH = bin;
+  compilerCheck(name, "-dash-file");
+  expect(readFileSync(log, "utf8")).toBe("--|-dash-file\n");
 });
 
 it("has no checker for an extension it does not know", () => {
@@ -109,10 +121,13 @@ it("reports a rustup shim with no toolchain as unconfirmed, not as a file that d
   expect(compilerCheck("lib.rs", file("shim.rs", "pub fn f() {}\n"))).toMatchObject({ status: "unavailable" });
 });
 
-// A client's rustfmt.toml with `disable_all_formatting = true` makes the real rustfmt exit 0 without
-// parsing. This stub reproduces that rule so the pin is exercised on every host; the real-rustfmt
-// block below measures the same thing where rustfmt is installed.
-describe("a client rustfmt.toml cannot turn the Rust parse check off", () => {
+// A client's rustfmt.toml can make the real rustfmt exit 0 without parsing (`disable_all_formatting =
+// true`; on nightly also `ignore = [...]`, which --config does not override) or fail a valid file (invalid
+// TOML). This stub applies those rules to whatever config it can see from its working directory or
+// next to a file named on argv, and honours `ignore` only for a named path, so the isolation is
+// exercised on every host; the real-rustfmt block below measures the same where rustfmt is installed.
+describe("a client rustfmt.toml cannot change the Rust parse check", () => {
+  const cwdLog = join(root, "rust-pin-cwd.log");
   const stub = `#!/bin/sh
 pinned=0
 prev=
@@ -121,23 +136,54 @@ for a; do
   prev=$a
   last=$a
 done
-dir=\${last%/*}
-has() { [ -f "$1" ] || return 1; while IFS= read -r l; do case "$l" in $2) return 0;; esac; done < "$1"; return 1; }
-if [ "$pinned" = 0 ] && { has "$dir/rustfmt.toml" '*disable_all_formatting*=*true*' || has "$dir/.rustfmt.toml" '*disable_all_formatting*=*true*'; }; then exit 0; fi
-if has "$last" '*fn broken*'; then echo "error: this file contains an unclosed delimiter" >&2; exit 1; fi
+echo "$PWD" >> "${cwdLog}"
+named=0; src=/dev/stdin; dir=$PWD
+[ -f "$last" ] && { named=1; src=$last; dir=\${last%/*}; }
+has() { [ -r "$1" ] || return 1; while IFS= read -r l; do case "$l" in $2) return 0;; esac; done < "$1"; return 1; }
+for cfg in "$dir/rustfmt.toml" "$dir/.rustfmt.toml"; do
+  has "$cfg" '*not toml*' && { echo "Error: Could not parse TOML" >&2; exit 1; }
+  [ "$pinned" = 0 ] && has "$cfg" '*disable_all_formatting*=*true*' && exit 0
+  [ "$named" = 1 ] && has "$cfg" 'ignore*' && exit 0
+done
+if has "$src" '*fn broken*'; then echo "error: this file contains an unclosed delimiter" >&2; exit 1; fi
 exit 0
 `;
-  it.each(["rustfmt.toml", ".rustfmt.toml"])("still reports an unparsable file next to a client %s as invalid", (configName) => {
+  const plant = (configName: string, config: string, source: string): string => {
     const bin = join(root, "rust-pin-bin");
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "rustfmt"), stub);
     chmodSync(join(bin, "rustfmt"), 0o755);
     process.env.PATH = bin;
-    const dir = join(root, `client-${configName}`);
+    const dir = join(root, `client-${configName}-${Math.abs(config.length * 31 + source.length)}`);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, configName), "disable_all_formatting = true\n");
-    writeFileSync(join(dir, "lib.rs"), "fn broken( {\n");
-    expect(compilerCheck("lib.rs", join(dir, "lib.rs"))).toEqual({ status: "invalid", detail: "rustfmt: error: this file contains an unclosed delimiter" });
+    writeFileSync(join(dir, configName), config);
+    writeFileSync(join(dir, "lib.rs"), source);
+    return join(dir, "lib.rs");
+  };
+  const invalid = { status: "invalid", detail: "rustfmt: error: this file contains an unclosed delimiter" };
+
+  describe.each(["rustfmt.toml", ".rustfmt.toml"])("client %s", (configName) => {
+    it.each([
+      ["disable_all_formatting = true", "disable_all_formatting = true\n"],
+      ["ignore = [lib.rs]", 'ignore = ["lib.rs"]\n'],
+      ["ignore = [*]", 'unstable_features = true\nignore = ["*"]\n'],
+    ])("still reports an unparsable file as invalid despite %s", (_label, config) => {
+      expect(compilerCheck("lib.rs", plant(configName, config, "fn broken( {\n"))).toEqual(invalid);
+    });
+
+    it("still resolves a valid file next to an invalid-TOML config", () => {
+      expect(compilerCheck("lib.rs", plant(configName, "this is not toml [\n", "pub fn f() {}\n"))).toEqual({ status: "ok" });
+    });
+  });
+
+  it("runs the checker in an empty Harvey-owned directory, not the client's tree or the process directory", () => {
+    const abs = plant("rustfmt.toml", "ignore = []\n", "pub fn f() {}\n");
+    rmSync(cwdLog, { force: true });
+    compilerCheck("lib.rs", abs);
+    const [ran] = readFileSync(cwdLog, "utf8").trim().split("\n");
+    expect(ran).toMatch(/harvey-syntax-[^/]+$/);
+    expect(ran).not.toContain(join(root, "client"));
+    expect(ran).not.toBe(process.cwd());
   });
 });
 
@@ -164,10 +210,6 @@ describe.skipIf(!hasPython)("the real python3 on this host", () => {
     expect(compilerCheck("lib.py", file("real-valid.py", "def f():\n    return 1\n"))).toEqual({ status: "ok" });
   });
 
-  it("reads a file whose name starts with a dash as a path", () => {
-    expect(compilerCheck("-lib.py", file("-lib.py", "x = 1\n"))).toEqual({ status: "ok" });
-  });
-
   it("does not call a file that overflows the compiler stack compiled", () => {
     const result = compilerCheck("deep.py", file("deep.py", `x = ${"1+".repeat(200_000)}1\n`));
     expect(result).not.toEqual({ status: "ok" });
@@ -185,6 +227,29 @@ describe.skipIf(!hasRustfmt)("the real rustfmt on this host", () => {
     const result = compilerCheck("lib.rs", join(dir, "lib.rs"));
     expect(result).toMatchObject({ status: "invalid" });
     expect((result as { detail: string }).detail).toMatch(/^rustfmt: error: this file contains an unclosed delimiter/);
+  });
+
+  it.each([
+    ["ignore = [lib.rs]", 'unstable_features = true\nignore = ["lib.rs"]\n'],
+    ["ignore = [*]", 'unstable_features = true\nignore = ["*"]\n'],
+    ["ignore = [src]", 'unstable_features = true\nignore = ["src"]\n'],
+  ])("rejects a balanced but unparsable file despite a client %s (nightly honours it for a named path)", (label, config) => {
+    const dir = join(root, `real-rust-ignore-${label.replace(/\W/g, "")}`);
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "rustfmt.toml"), config);
+    writeFileSync(join(dir, "lib.rs"), "pub fn f() -> u32 { let = 1; }\n");
+    writeFileSync(join(dir, "src", "lib.rs"), "pub fn f() -> u32 { let = 1; }\n");
+    for (const rel of ["lib.rs", "src/lib.rs"]) expect(compilerCheck(rel, join(dir, rel))).toMatchObject({ status: "invalid" });
+  });
+
+  it("resolves a valid file next to an invalid-TOML or version-mismatched client config", () => {
+    const dir = join(root, "real-rust-badconfig");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "lib.rs"), "pub fn f() {}\n");
+    for (const config of ["this is = not toml [\n", 'required_version = "0.0.1"\n']) {
+      writeFileSync(join(dir, "rustfmt.toml"), config);
+      expect(compilerCheck("lib.rs", join(dir, "lib.rs"))).toEqual({ status: "ok" });
+    }
   });
 
   it("accepts valid Rust next to that same client config", () => {
