@@ -51,7 +51,7 @@ import ts from "typescript";
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
-import { OWNERSHIP_COLUMN, TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
+import { TENANT_KEY_RE, TENANT_SCOPE_COLUMN } from "./scan/scope-vocabulary.js";
 
 export const M4_DIVERGED_TAXONOMY = "M4 — Diverged security-path clone";
 // #809: the opt-in whole-repo extension's taxonomy — deliberately distinct from the taxonomy
@@ -497,13 +497,14 @@ function isOneProperty(fn: FnTokens, run: number[]): boolean {
 }
 
 // #1444: the row-filter key of the ORM option bags (Prisma, Drizzle, TypeORM and Sequelize spell it
-// `where`, Sequelize's aggregate one `having`) and the `filter` of a Supabase realtime subscription.
-const QUERY_SCOPE_KEYS = new Set(["where", "having", "filter"]);
+// `where`, Sequelize's aggregate one `having`), the `filter` of a Supabase realtime subscription,
+// and the MongoDB/Mongoose aggregation filter stage (`$match`, `match` in drivers that drop the `$`).
+const QUERY_SCOPE_KEYS = new Set(["where", "having", "filter", "match", "$match"]);
 // A name is scope when it is a query-filter key or a tenant/owner name in the vocabularies the
-// M1-side detectors already use: TENANT_KEY_RE (the #399 tenant-key admission) and OWNERSHIP_COLUMN
-// (the client-supplied-owner-id class), the latter with a camelCase `Id` read as `_id`.
-const isScopeName = (name: string): boolean =>
-  QUERY_SCOPE_KEYS.has(name) || TENANT_KEY_RE.test(name) || OWNERSHIP_COLUMN.test(name.replace(/Id$/, "_id"));
+// M1-side detectors already use: TENANT_KEY_RE (the #399 tenant-key admission, unanchored so it
+// also reads a key inside a string) and TENANT_SCOPE_COLUMN (the Prisma/Drizzle/client-supplied-
+// tenant column vocabulary: camelCase or `_id`, plus `team` and `company`).
+const isScopeName = (name: string): boolean => QUERY_SCOPE_KEYS.has(name) || TENANT_KEY_RE.test(name) || TENANT_SCOPE_COLUMN.test(name);
 
 // #1444: true when the argument list of one of the substituted calls, object and array literals
 // included, names scope anywhere: a key, a value or string content. Census over the 15 locally mirrored pins
@@ -511,6 +512,12 @@ const isScopeName = (name: string): boolean =>
 // literal, 19 were payloads (log fields, credentials, message and e-mail bodies, named arguments),
 // 1 was scoping (boxyhq `findMany({ where: { teamId } })` vs `findUnique({ where: { id } })`) and 1
 // formatter options. This keeps the scoping pair and one payload that carries `userId`.
+//
+// What this costs, stated because it is a recall trade: it is a NAME test. A copy that drops a scope
+// the vocabularies have no name for is spared as two callers of different things. That covers a
+// name outside both (`orgRef`, `workspaceSlug`, `accountUuid`, `project_id`), a scope carried
+// only through a spread (`...scope`), and a codebase's own tenant key (inbox-zero's
+// `emailAccountId`). All of these fired under #1400's rule. GitLab #1806 holds that gap.
 function carriesScope(fn: FnTokens, shape: CallShape, subs: Set<number>): boolean {
   for (let i = 0; i < fn.raw.length; i++) {
     if (fn.marks[i]! & NESTED_BODY) continue;

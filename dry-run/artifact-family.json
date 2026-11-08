@@ -4,7 +4,7 @@
   "producer": "src/cli/dry-run.ts",
   "source": {
     "target": "targets/calibration",
-    "targetTree": "fef0f2195252a1bee4757e847379a839f23b19e7",
+    "targetTree": "2447ebb19ff7922d9cbbd693c50bc24a83a69422",
     "semgrepRegistry": {
       "schema": 1,
       "identity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647",
@@ -114,10 +114,10 @@
       "sha256": "b70d4fb05a6682f10f1aed009b04e647cd276b1325abcfa8cb169b87ffee6e88"
     },
     "scorecard.json": {
-      "sha256": "be4839c89f93923b06d50f255307a4b601615360bc0a50f14e4c1137f8a32906"
+      "sha256": "a2c0f891007db26fb328703a9e388f97aab6af808ec3e91c7ef9e5d5ee9917d0"
     },
     "findings-report.json": {
-      "sha256": "162a0425b39a62b165533e924451d23205a1aad87acdc00bf4ad6c4dea1ace98"
+      "sha256": "a72d4041c5131bfbded6278b61d9b2378a1ef7c0f9ef52f216475a482349f351"
     }
   },
   "transformations": {

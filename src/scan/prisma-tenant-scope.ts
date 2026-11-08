@@ -24,6 +24,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { TENANT_SCOPE_COLUMN } from "./scope-vocabulary.js";
 
 // Shared with the Drizzle idiom of this same cross-tenant BOLA class (#901,
 // src/scan/drizzle-tenant-scope.ts): the source-extension gate, the tenant/owner column vocabulary,
@@ -50,13 +51,9 @@ const SCOPED_VERBS = new Set([
 // object (a plain data holder) from matching.
 const CLIENT_NAME = /^(prisma|prismaclient|db|tx|client)$/i;
 
-// A tenant/owner scoping column, in Prisma's idiom. The shared OWNERSHIP_COLUMN (owner-id.ts) only
-// admits snake_case/`_id`, but Prisma schemas are overwhelmingly camelCase (`organizationId`,
-// `tenantId`, `teamId`, `userId`) and Prisma also scopes through named RELATIONS (`where: { id,
-// organization: { members: { some: { userId } } } }`), so this admits camelCase, `Id`/`_id`
-// suffixes, and bare relation names, and adds `team`/`company` which the SaaS idiom uses.
-export const TENANT_SCOPE_COLUMN =
-  /^(user|owner|tenant|account|org|organisation|organization|customer|workspace|member|profile|team|company|createdby|created_by|author)(id|_id)?$/i;
+// The tenant/owner scoping column vocabulary moved, unchanged, to ./scope-vocabulary.ts (#1444) so
+// the M4 diverged-clone pass can share it; re-exported here for this module's existing importers.
+export { TENANT_SCOPE_COLUMN };
 
 function propertyKeyName(prop: ts.ObjectLiteralElementLike): string | undefined {
   if ((ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) && prop.name) {

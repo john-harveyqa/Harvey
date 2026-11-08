@@ -7,6 +7,11 @@
 // src/quality-scan.ts). Unanchored, so it also finds a key inside a longer string.
 export const TENANT_KEY_RE = /\b(tenant_id|tenantId|organisation_id|organizationId|organization_id|org_id|orgId|workspace_id|workspaceId)\b/;
 
-// #221/#465/#433: a column naming a row's owner or container, for the client-supplied-owner-id
-// class (src/detectors/owner-id.ts and the detectors that import it from there).
-export const OWNERSHIP_COLUMN = /^(user|owner|tenant|account|org|organisation|organization|customer|workspace|member|profile|created_by|author)(_id)?$/i;
+// A tenant/owner scoping column, in Prisma's idiom (src/scan/prisma-tenant-scope.ts, which
+// re-exports it to the Drizzle and client-supplied-tenant detectors). The shared OWNERSHIP_COLUMN
+// (owner-id.ts) only admits snake_case/`_id`, but Prisma schemas are overwhelmingly camelCase
+// (`organizationId`, `tenantId`, `teamId`, `userId`) and Prisma also scopes through named RELATIONS
+// (`where: { id, organization: { members: { some: { userId } } } }`), so this admits camelCase,
+// `Id`/`_id` suffixes, and bare relation names, and adds `team`/`company` which the SaaS idiom uses.
+export const TENANT_SCOPE_COLUMN =
+  /^(user|owner|tenant|account|org|organisation|organization|customer|workspace|member|profile|team|company|createdby|created_by|author)(id|_id)?$/i;

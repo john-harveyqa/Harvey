@@ -13,7 +13,7 @@ import { callChainNames } from "./common.js";
 export const AUTH_PATTERN =
   /auth\.(uid|getUser|getSession)|getServerSession|getCurrentUser|requireAuth|requireUser|requireSession|assertPermission|assertAuthorized|checkAuth|verifySession|auth\(\)/i;
 
-export { OWNERSHIP_COLUMN } from "../scan/scope-vocabulary.js";
+export const OWNERSHIP_COLUMN = /^(user|owner|tenant|account|org|organisation|organization|customer|workspace|member|profile|created_by|author)(_id)?$/i;
 
 // The subset that names a row's owning IDENTITY, for the INSERT-value shape (#465): a client
 // choosing `user_id` on a new row is claiming who owns it. The container columns (org/tenant/

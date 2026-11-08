@@ -328,10 +328,30 @@ export async function ${name}(db: Db, row: Row, session: Session) {
     it.each([
       ["a query-filter key (where)", "findMany", "{ where: { status: row.status, archived: false } }", "count", "{ where: { status: row.status } }"],
       ["a tenant key (TENANT_KEY_RE) inside string content", "upsert", '{ data: row, onConflict: "org_id,email" }', "insert", '{ data: row, onConflict: "email" }'],
-      ["an owner key (OWNERSHIP_COLUMN, camelCase Id)", "create", "{ data: row, authorId: session.sub }", "createDraft", "{ data: row }"],
+      ["an owner key (TENANT_SCOPE_COLUMN, camelCase Id)", "create", "{ data: row, authorId: session.sub }", "createDraft", "{ data: row }"],
       ["an owner column named by a whole string", "upsert", '{ data: row, onConflict: "author_id" }', "insert", "{ data: row }"],
     ])("flags a swapped call whose object names scope: %s", (_arm, callA, payloadA, callB, payloadB) => {
       expect(divergedCloneFindings([file(write("saveA", callA, payloadA) + write("saveB", callB, payloadB))])).toHaveLength(1);
+    });
+
+    // MR !192 verifier probes: the team/company columns the M1 tenant detectors already treat as
+    // scope (TENANT_SCOPE_COLUMN), across the ORM spellings, and a `$match` aggregation stage.
+    const read = (name: string, call: string): string => `
+export async function ${name}(req: Request, session: Session, id: string, t: string) {
+  const user = await requireSession(req);
+  const doc = await ${call};
+  if (!doc) throw new HttpError("invoice not found", 404);
+  return { doc, viewer: user.email, at: Date.now() };
+}`;
+    it.each([
+      ["Mongoose filter teamId", "Invoice.findOne({ _id: id, teamId: t })", "Invoice.find({ _id: id })"],
+      ["TypeORM findOneBy companyId", "repo.findOneBy({ id, companyId: t })", "repo.findBy({ id })"],
+      ["Supabase insert team_id", 'supabase.from("invoices").insert({ id, total: 1, team_id: t })', 'supabase.from("invoices").upsert({ id, total: 1 })'],
+      ["Supabase insert company_id", 'supabase.from("invoices").insert({ id, total: 1, company_id: t })', 'supabase.from("invoices").upsert({ id, total: 1 })'],
+      ["Prisma create data.teamId", "prisma.invoice.create({ data: { id, total: 1, teamId: t } })", "prisma.invoice.createMany({ data: { id, total: 1 } })"],
+      ["a $match aggregation stage", "Invoice.aggregate([{ $match: { status: t } }, { $limit: 1 }])", "Invoice.watch([{ $limit: 1 }])"],
+    ])("flags a dropped scope across a swapped call: %s", (_shape, callA, callB) => {
+      expect(divergedCloneFindings([file(read("readA", callA) + read("readB", callB))])).toHaveLength(1);
     });
   });
 
