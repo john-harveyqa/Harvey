@@ -23,7 +23,7 @@
 // rather than proving the guard fires.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,8 +44,16 @@ const PYTHON3 = hasBinary("python3");
 if (!PYTHON3) console.warn("⚠ vitals-seed-guard.test.ts SKIPPED: python3 is not on PATH, so seed.py's guard cannot be exercised here.");
 
 /** Run a snippet with seed.py importable as `seed`. Returns its exit code and combined output. */
-function py(snippet: string): { code: number; out: string } {
-  const r = spawnSync("python3", ["-c", `import sys\nsys.path.insert(0, ${JSON.stringify(SEED_DIR)})\nimport seed\n${snippet}`], { encoding: "utf8" });
+// #1626: `import seed` makes python write src/__fixtures__/vitals-recapture/__pycache__/ — inside the
+// engine tree that audit-replay fingerprints (src/audit-replay.ts createAuditReplayBinding). A
+// bundle written before that directory appeared and read after it is refused as "engine/producer
+// version mismatch", only ever in a whole-suite run. MEASURED 2026-11-08 with an fs watcher on
+// src/, report-template/ and briefs/ across a full run: the only lasting write was this directory.
+function py(snippet: string, bytecode = false, seedDir = SEED_DIR): { code: number; out: string } {
+  const r = spawnSync("python3", ["-c", `import sys\nsys.path.insert(0, ${JSON.stringify(seedDir)})\nimport seed\n${snippet}`], {
+    encoding: "utf8",
+    env: bytecode ? process.env : { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+  });
   return { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
@@ -77,6 +85,21 @@ afterEach(() => {
 // skip here in CI would mean the guard is unproven in the one venue that matters.
 it("python3 is present in CI, so the guard's controls below cannot be skipped into silence", () => {
   expect(PYTHON3 || !process.env.CI).toBe(true);
+});
+
+describe.skipIf(!PYTHON3)("importing seed.py never writes into the engine tree (#1626)", () => {
+  // The control runs on a copy under tmpdir: writing bytecode into the real tree, even briefly,
+  // is the hazard this block exists to remove.
+  it("py() leaves no __pycache__ beside seed.py, and the control proves python would write one", () => {
+    const copy = mkdtempSync(join(tmpdir(), "harvey-seed-bytecode-"));
+    dirs.push(copy);
+    copyFileSync(join(SEED_DIR, "seed.py"), join(copy, "seed.py"));
+    expect(py("pass", false, copy).code).toBe(0);
+    expect(existsSync(join(copy, "__pycache__"))).toBe(false);
+    expect(py("pass", true, copy).code).toBe(0);
+    expect(existsSync(join(copy, "__pycache__")), "control: without PYTHONDONTWRITEBYTECODE python writes the bytecode directory").toBe(true);
+    expect(existsSync(join(SEED_DIR, "__pycache__")), "the real engine tree must stay untouched by every py() call in this file").toBe(false);
+  });
 });
 
 describe.skipIf(!PYTHON3)("#1707 assert_no_background_gc() — the #1703 guard has a failing direction", () => {

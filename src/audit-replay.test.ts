@@ -212,6 +212,21 @@ describe("bound audit replay", () => {
     expect(JSON.parse(readFileSync(conservationOut, "utf8"))).toMatchObject({ ok: true, produced: 10, delivered: 10, deliveredFromProduced: 10, unaccounted: 0 });
   });
 
+  // GitLab #1626: a file appearing under the engine tree between the write and the read changes the
+  // engine digest, and the production refusal must fire. The producing engine's digest is simulated
+  // (a bundle written under a different engine digest, with a manifest hash that is itself valid), so
+  // the test never writes into the real src/ tree, which is the hazard #1626 removed from the suite.
+  it("refuses a bundle whose engine tree differs from the reader's, and accepts the producing engine", () => {
+    const f = fixture();
+    f.write();
+    expect(() => readAuditReplayBundle(f.bundle, f.target, { now: f.now })).not.toThrow();
+    const otherEngine = "0".repeat(64);
+    expect(otherEngine).not.toBe(f.binding.engine.sha256);
+    const foreign = join(f.root, "foreign-engine-bundle");
+    writeAuditReplayBundle(foreign, { binding: { ...f.binding, engine: { ...f.binding.engine, sha256: otherEngine } }, scopes: f.scopes, passes: f.passes, sbomPath: join(f.root, "sbom.json"), meta, now: f.now });
+    expect(() => readAuditReplayBundle(foreign, f.target, { now: f.now })).toThrow("Replay engine/producer version mismatch");
+  });
+
   it.each([null, {}, "not an array"])("rejects malformed unavailable M8 findings: %j", findings => {
     const f = fixture();
     f.passes[7]!.result = { kind: "not-assessed", reason: "no mutation measurements", provenance: "MEASURED", falsifier: "rerun", findings } as never;
