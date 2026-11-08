@@ -37,7 +37,7 @@ import { parseGitleaksFindings, type GitleaksResult } from "./secrets.js";
 import { checkPublicDirSensitive, parseSemgrepFindings, type SemgrepResult } from "./semgrep.js";
 import { checkEdgeFunctionVerifyJwt, checkMigrationDefinerAnonGrant, checkMigrationDefinerAuthz, checkMigrationDynamicSqlInjection, checkMigrationPolicySemantics, checkMigrationRlsInitplanStatic, checkMigrationRlsStatic, checkMigrationStorageBuckets, checkOpenSignupConfig } from "./supabase-static.js";
 import { m7InitplanStaticEntries } from "./calibration/m7-initplan-static.entries.js";
-import { checkKnownIoc, checkLockfilePresence } from "./supply-chain.js";
+import { checkLockfilePresence } from "./supply-chain.js";
 import { moduleMatches } from "./external-corpus.js";
 import type { Finding, PrecisionTier } from "../findings.js";
 
@@ -375,9 +375,10 @@ describe("Known-public/test-credential recognizer corpus (#225, recorded gitleak
 
 describe("Batch B2 deferred corpus (secondary manifest fixtures → real check output)", () => {
   // Reconstructs what the scan produces for the two fixture app-roots (the curated checks run per
-  // dependency root in the main scan since GitLab #1542; validate-calibration.ts's scanManifestFixtures
-  // adds the IOC check) by running the SAME detection functions offline (no binaries), then scores the seven
-  // #71-deferred entries. Faithful to the live run: legacy-app (vulnerable, no lockfile) and
+  // dependency root in the main scan since GitLab #1542) by running the SAME detection functions offline
+  // (no binaries), then scores the #71-deferred entries. GitLab #1625: the known-malicious-package row
+  // (P-KNOWN-IOC-PKG) is no longer reconstructed here: the main scan delivers it from the nested root, and
+  // validate-calibration scores that live row, so this suite cannot pass on a harness-only one. Faithful to the live run: legacy-app (vulnerable, no lockfile) and
   // supported-app (clean, has a lockfile).
   const emptyDir = mkdtempSync(join(tmpdir(), "harvey-fixture-legacy-"));
   afterAll(() => rmSync(emptyDir, { recursive: true, force: true }));
@@ -392,12 +393,10 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
     // legacy-app: EOL next, vulnerable react-dom, critical minimist, IOC flatmap-stream, no lockfile.
     ...checkNextVersionCVEs("12.3.5", legacyLabel),
     ...checkKnownDependencyCVEs(legacyDeps, legacyLabel),
-    ...checkKnownIoc(Object.keys(legacyDeps), legacyLabel),
     ...checkLockfilePresence(emptyDir, "fixtures/legacy-app"),
     // supported-app: everything clean; a real lockfile means checkLockfilePresence stays silent.
     ...checkNextVersionCVEs("15.5.28", supportedLabel),
     ...checkKnownDependencyCVEs(supportedDeps, supportedLabel),
-    ...checkKnownIoc(Object.keys(supportedDeps), supportedLabel),
   ];
   // GitLab #1503: legacy-app ships no lockfile, so the root scan also runs the declared-range OSV
   // query on it (replaying the committed snapshot, as the dry-run and validate-calibration do).
@@ -415,12 +414,12 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
 
   const deferredIds = new Set([
     "P-NEXT-EOL", "N-NEXT-SUPPORTED", "P-REACT-DOM-CVE",
-    "P-DEP-CVE-CRITICAL", "P-MISSING-LOCKFILE", "P-KNOWN-IOC-PKG", "N-POSTINSTALL-KNOWN", "N-NEXT-OCT2026-15X-PATCHED",
+    "P-DEP-CVE-CRITICAL", "P-MISSING-LOCKFILE", "N-POSTINSTALL-KNOWN", "N-NEXT-OCT2026-15X-PATCHED",
   ]);
   const deferred = b2DepsEntries.filter((e) => deferredIds.has(e.id));
 
-  it("covers all seven #71-deferred classes plus the #1499 patched-15.x negative", () => {
-    expect(deferred).toHaveLength(8);
+  it("covers the #71-deferred classes scored offline plus the #1499 patched-15.x negative", () => {
+    expect(deferred).toHaveLength(7);
   });
 
   it("catches every deferred positive at its declared tier and clears every deferred negative", () => {
@@ -432,10 +431,9 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
     }
   });
 
-  it("lands minimist, the IOC package, and the missing lockfile in the free (high) count", () => {
+  it("lands minimist and the missing lockfile in the free (high) count", () => {
     const high = new Set(findings.filter((f) => f.precisionTier === "high").map((f) => f.id));
     expect(high).toContain("DEP-OSVQ-GHSA-xvch-5gv4-984h-minimist#fixtures/legacy-app/package.json");
-    expect(high).toContain("SUP-IOC-flatmap-stream");
     expect(high).toContain("SUP-NO-LOCKFILE");
   });
 

@@ -1,9 +1,11 @@
 import type { Finding } from "../findings.js";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope } from "../sbom.js";
+import { realpathSync } from "node:fs";
+import { dirname, join, posix, sep } from "node:path";
+import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type DependencyRangeEdge, type LicenseScope } from "../sbom.js";
+import { collectWorkspaceManifests } from "../workspaces.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
+import { rootIdSuffix, checkKnownDependencyCVEs, checkNextVersionCVEs, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -117,6 +119,8 @@ interface DependencyState extends DependencyInput {
   lockfileLess: { manifests: DeclaredManifest[]; units: { manifest: string; name: string }[] };
   /** GitLab #1719: every direct dependency of a lockfile-covered manifest, and whether that lockfile records it. */
   lockfileSync: LockfileSyncUnit[];
+  /** GitLab #1625: the supply-chain populations of every nested dependency root (built for the "supply" stage only). */
+  nestedSupply: NestedSupply[];
 }
 
 interface DependencyDetectorDefinition {
@@ -157,9 +161,19 @@ function definition(input: Pick<DependencyDetectorDefinition, "id" | "order" | "
   } as DependencyDetectorDefinition);
 }
 
+// GitLab #1625: units of a nested dependency root, carried as ready identities (keyed by that root) so
+// two roots declaring the same name stay two examined units.
+const nestedNameUnits = (producer: string, nested: readonly NestedSupply[]): MechanicalExaminedUnitIdentity[] =>
+  nested.flatMap((root) => root.allNames.map((name) => ({ producer, kind: "dependency-name", identity: `${root.manifest}#${name}` })));
+const nestedResolvedUnits = (producer: string, nested: readonly NestedSupply[]): MechanicalExaminedUnitIdentity[] =>
+  nested.flatMap((root) => root.license.candidates.map((candidate) => ({ producer, kind: "resolved-dependency", identity: `${root.manifest}#${licenseCandidateIdentity(candidate)}` })));
+const readyIdentities = (producer: string) => (_state: DependencyState, selected: readonly unknown[]): MechanicalExaminedUnitIdentity[] =>
+  selected.flatMap((value) => value && typeof value === "object" && "producer" in value ? [value as MechanicalExaminedUnitIdentity] : dependencyExaminedUnits(producer, [value]));
+const anyRoot = ({ pkg, nestedSupply }: DependencyState): boolean => Boolean(pkg) || nestedSupply.length > 0;
+
 const population = (description: string, select: (state: DependencyState) => readonly unknown[]): DependencyDetectorDefinition["applicableFiles"] => ({ description, select });
-const manifests = population("root and declared workspace package manifests", ({ context }) => context.workspace.manifests);
-const declaredRanges = population("root/workspace manifest declarations and admitted npm lockfile declaration edges", ({ rangeDeclarations }) => rangeDeclarations);
+const manifests = population("root and declared workspace package manifests, and every nested dependency root's", ({ context, nestedSupply }) => [...context.workspace.manifests, ...nestedSupply.flatMap((root) => root.manifests)]);
+const declaredRanges = population("root/workspace manifest declarations and admitted npm lockfile declaration edges, per dependency root", ({ rangeDeclarations, nestedSupply }) => [...rangeDeclarations, ...nestedSupply.flatMap((root) => root.rangeDeclarations)]);
 const resolvedDependencies = population("resolved lockfile dependency candidates", ({ license }) => license.candidates);
 
 function targetPathExaminedUnits(producer: string, paths: readonly string[]): MechanicalExaminedUnitIdentity[] {
@@ -200,30 +214,80 @@ function dependencyExaminedUnits(producer: string, selected: readonly unknown[])
   });
 }
 
-function dependencyState(input: DependencyInput): DependencyState {
-  const workspace = input.context.workspace;
-  const declared = input.pkg ? workspace.manifests.flatMap((manifest) =>
+type WorkspaceManifests = MechanicalScanContext["workspace"]["manifests"];
+
+// The declared and resolved populations the supply-chain producers read, built the same way for the
+// scanned root and for each nested dependency root.
+function supplyPopulation(manifests: WorkspaceManifests, license: LicenseScope, hasPackage: boolean) {
+  const declared = hasPackage ? manifests.flatMap((manifest) =>
     (["dependencies", "devDependencies", "optionalDependencies"] as const).flatMap((section) => Object.entries(manifest[section] ?? {}).map(([name, range]) => ({
       manifest: manifest.label, name, range,
       edge: dependencyRangeEdge({ source: manifest.label, format: "package-json", sourceVersion: "unversioned",
         ownerPath: manifest.label, ownerName: manifest.name ?? manifest.label, name, range, section, direct: true }),
     })))) : [];
-  const workspaceOwnNames = new Set(workspace.manifests.map((manifest) => manifest.name).filter((name): name is string => typeof name === "string"));
+  const workspaceOwnNames = new Set(manifests.map((manifest) => manifest.name).filter((name): name is string => typeof name === "string"));
   const isWorkspaceInternal = (dependency: { name: string; range: string }): boolean =>
     workspaceOwnNames.has(dependency.name) || /^(workspace|link|portal):/.test(dependency.range.trim());
   const workspaceInternalNames = [...new Set(declared.filter(isWorkspaceInternal).map((dependency) => dependency.name))];
   const declaredNames = [...new Set(declared.filter((dependency) => !isWorkspaceInternal(dependency)).map((dependency) => dependency.name))];
-  const license = licenseScope(input.scanDir);
   const manifestKeys = new Set(declared.map(({ edge }) => `${edge.ownerPath}\0${edge.section}\0${edge.name}`));
   const rangeDeclarations = [...declared, ...license.rangeScopes.flatMap((scope) => scope.edges
     .filter((edge) => !edge.direct || !manifestKeys.has(`${edge.ownerPath}\0${edge.section}\0${edge.name}`))
     .map((edge) => ({ manifest: edge.source, name: edge.name, range: edge.range, edge })))];
   const allNames = [...new Set([...declaredNames, ...license.candidates.map((candidate) => candidate.name)])];
+  return { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames };
+}
+
+// GitLab #1625: the supply-chain producers' view of one nested dependency root, read from that root's
+// own directory the way the scanned root's is, with every path re-labelled relative to the scan.
+interface NestedSupply {
+  /** The nested root's package.json, relative to the scan; the key its row ids and locations carry. */
+  manifest: string;
+  manifests: WorkspaceManifests;
+  license: LicenseScope;
+  /** The resolved tree's source, relative to the scan. */
+  source: string;
+  declaredNames: string[];
+  allNames: string[];
+  rangeDeclarations: DeclaredDependency[];
+}
+
+function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[], rootLabels: ReadonlySet<string>): NestedSupply[] {
+  // A root reached through a symlink that leaves the scan is not the client's code: workspace discovery
+  // refuses the same shape (and discloses it in SUP-SCOPE-00), so it is not read here either.
+  const scanReal = realpathSync(input.scanDir);
+  const contained = (manifest: string): boolean => {
+    const real = realpathSync(join(input.scanDir, dirname(manifest)));
+    return real === scanReal || real.startsWith(`${scanReal}${sep}`);
+  };
+  return roots.filter((root) => contained(root.manifest)).map((root): NestedSupply => {
+    const prefix = dirname(root.manifest);
+    const at = (path: string): string => posix.join(prefix, path);
+    const dir = join(input.scanDir, prefix);
+    // A nested root that is itself a member of the scanned root's workspace was read with the root's.
+    const manifests = collectWorkspaceManifests(dir).manifests.map((manifest) => ({ ...manifest, label: at(manifest.label) })).filter((manifest) => !rootLabels.has(manifest.label));
+    const scope = licenseScope(dir);
+    const relabel = (edge: DependencyRangeEdge): DependencyRangeEdge => dependencyRangeEdge({
+      source: at(edge.source), format: edge.format, sourceVersion: edge.sourceVersion, ownerPath: edge.direct ? at(edge.ownerPath) : edge.ownerPath,
+      ownerName: edge.ownerName, ...(edge.ownerVersion === undefined ? {} : { ownerVersion: edge.ownerVersion }), name: edge.name, range: edge.range, section: edge.section, direct: edge.direct,
+    });
+    const license: LicenseScope = { ...scope, rangeScopes: scope.rangeScopes.map((range) => ({ ...range, source: at(range.source), edges: range.edges.map(relabel) })) };
+    const population = supplyPopulation(manifests, license, true);
+    return { manifest: root.manifest, manifests, license, source: scope.source === "(none)" ? root.manifest : at(scope.source), declaredNames: population.declaredNames, allNames: population.allNames, rangeDeclarations: population.rangeDeclarations };
+  });
+}
+
+function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
+  const workspace = input.context.workspace;
+  const license = licenseScope(input.scanDir);
+  const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
   const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.scanDir, input.context.paths);
   const lockfileLess = lockfileLessManifests(input.scanDir, inventory);
   const lockfileSync = lockfileSyncUnits(input.scanDir, inventory);
-  const curatedRoots = nestedCuratedRoots(input, lockfileLess.manifests, new Set(workspace.manifests.map((manifest) => manifest.label)));
-  return { ...input, emittedFindings: {}, curatedRoots, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync };
+  const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
+  const curatedRoots = nestedCuratedRoots(input, lockfileLess.manifests, rootLabels);
+  return { ...input, emittedFindings: {}, curatedRoots, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
+    nestedSupply: stage === "supply" ? buildNestedSupply(input, curatedRoots, rootLabels) : [] };
 }
 
 // The producers whose rows stand in for an OSV occurrence of the same advisory (curatedAdvisoryIds).
@@ -305,8 +369,14 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
       ];
     },
   }),
-  definition({ id: "dependency-typosquat", order: 30, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkTyposquat" }, taxonomies: ["Possible typosquat/slopsquat"], applicableFiles: population("declared and resolved dependency names", ({ allNames }) => allNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ allNames, license, declaredNames }) => checkTyposquat(allNames, { declared: new Set(declaredNames), source: license.source }) }),
-  definition({ id: "dependency-ioc", order: 40, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkKnownIoc" }, taxonomies: ["Known-malicious dependency"], applicableFiles: population("declared and resolved dependency names checked against the IOC catalog", ({ allNames }) => allNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ allNames, license, declaredNames }) => checkKnownIoc(allNames, "package.json", { declared: new Set(declaredNames), source: license.source }) }),
+  definition({ id: "dependency-typosquat", order: 30, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkTyposquat" }, taxonomies: ["Possible typosquat/slopsquat"], applicableFiles: population("declared and resolved dependency names, per dependency root", ({ allNames, pkg, nestedSupply }) => [...(pkg ? allNames : []), ...nestedNameUnits("dependency-typosquat", nestedSupply)]), examinedUnitIdentities: readyIdentities("dependency-typosquat"), enabled: anyRoot, invoke: ({ allNames, license, declaredNames, pkg, nestedSupply }) => [
+    ...(pkg ? checkTyposquat(allNames, { declared: new Set(declaredNames), source: license.source }) : []),
+    ...nestedSupply.flatMap((root) => checkTyposquat(root.allNames, { declared: new Set(root.declaredNames), source: root.source }, root.manifest)),
+  ] }),
+  definition({ id: "dependency-ioc", order: 40, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkKnownIoc" }, taxonomies: ["Known-malicious dependency"], applicableFiles: population("declared and resolved dependency names checked against the IOC catalog, per dependency root", ({ allNames, pkg, nestedSupply }) => [...(pkg ? allNames : []), ...nestedNameUnits("dependency-ioc", nestedSupply)]), examinedUnitIdentities: readyIdentities("dependency-ioc"), enabled: anyRoot, invoke: ({ allNames, license, declaredNames, pkg, nestedSupply }) => [
+    ...(pkg ? checkKnownIoc(allNames, "package.json", { declared: new Set(declaredNames), source: license.source }) : []),
+    ...nestedSupply.flatMap((root) => checkKnownIoc(root.allNames, root.manifest, { declared: new Set(root.declaredNames), source: root.source })),
+  ] }),
   definition({ id: "manifest-osv-advisories", order: 55, implementation: { file: "src/scan/manifest-osv.ts", exportName: "checkManifestOsvAdvisories" }, additionalImplementations: [{ file: "src/scan/manifest-osv.ts", exportName: "lockfileLessManifests" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — declared range not assessed"],
     applicableFiles: population("declared dependencies of lockfile-less manifests (OSV inventory missing-input)", ({ lockfileLess }) => lockfileLess.units),
     enabled: ({ lockfileLess }) => lockfileLess.manifests.length > 0,
@@ -318,10 +388,22 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
       curatedFindings: CURATED_PRODUCERS.flatMap((producer) => priorFindings?.[producer] ?? emittedFindings[producer] ?? []),
     }),
   }),
-  definition({ id: "dependency-pinning", order: 60, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkUnpinnedDependencies" }, additionalImplementations: [{ file: "src/sbom.ts", exportName: "dependencyRangeEdge" }], taxonomies: ["Unpinned dependency"], applicableFiles: declaredRanges, invoke: ({ rangeDeclarations }) => checkUnpinnedDependencies(rangeDeclarations) }),
-  definition({ id: "non-registry-dependency", order: 70, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkNonRegistryDependencies" }, taxonomies: ["Non-registry dependency source"], applicableFiles: declaredRanges, invoke: ({ rangeDeclarations }) => checkNonRegistryDependencies(rangeDeclarations) }),
-  definition({ id: "manifest-install-scripts", order: 80, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkInstallScripts" }, taxonomies: ["Install lifecycle script"], applicableFiles: manifests, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ context }) => checkInstallScripts(context.workspace.manifests) }),
-  definition({ id: "resolved-install-scripts", order: 90, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkDependencyInstallScripts" }, taxonomies: ["Install lifecycle script (dependency)"], applicableFiles: resolvedDependencies, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ license }) => checkDependencyInstallScripts(license.candidates) }),
+  definition({ id: "dependency-pinning", order: 60, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkUnpinnedDependencies" }, additionalImplementations: [{ file: "src/sbom.ts", exportName: "dependencyRangeEdge" }], taxonomies: ["Unpinned dependency"], applicableFiles: declaredRanges, invoke: ({ rangeDeclarations, nestedSupply }) => [
+    ...checkUnpinnedDependencies(rangeDeclarations),
+    ...nestedSupply.flatMap((root) => checkUnpinnedDependencies(root.rangeDeclarations, rootIdSuffix(root.manifest))),
+  ] }),
+  definition({ id: "non-registry-dependency", order: 70, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkNonRegistryDependencies" }, taxonomies: ["Non-registry dependency source"], applicableFiles: declaredRanges, invoke: ({ rangeDeclarations, nestedSupply }) => [
+    ...checkNonRegistryDependencies(rangeDeclarations),
+    ...nestedSupply.flatMap((root) => checkNonRegistryDependencies(root.rangeDeclarations, rootIdSuffix(root.manifest))),
+  ] }),
+  definition({ id: "manifest-install-scripts", order: 80, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkInstallScripts" }, taxonomies: ["Install lifecycle script"], applicableFiles: manifests, enabled: anyRoot, invoke: ({ context, pkg, nestedSupply }) => [
+    ...(pkg ? checkInstallScripts(context.workspace.manifests) : []),
+    ...nestedSupply.flatMap((root) => checkInstallScripts(root.manifests, rootIdSuffix(root.manifest))),
+  ] }),
+  definition({ id: "resolved-install-scripts", order: 90, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkDependencyInstallScripts" }, taxonomies: ["Install lifecycle script (dependency)"], applicableFiles: population("resolved lockfile dependency candidates, per dependency root", ({ license, pkg, nestedSupply }) => [...(pkg ? license.candidates : []), ...nestedResolvedUnits("resolved-install-scripts", nestedSupply)]), examinedUnitIdentities: readyIdentities("resolved-install-scripts"), enabled: anyRoot, invoke: ({ license, pkg, nestedSupply }) => [
+    ...(pkg ? checkDependencyInstallScripts(license.candidates) : []),
+    ...nestedSupply.flatMap((root) => checkDependencyInstallScripts(root.license.candidates, root.source)),
+  ] }),
   definition({ id: "dependency-slopsquat", order: 100, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkSlopsquat" }, additionalImplementations: [{ file: "src/scan/supply-chain.ts", exportName: "slopsquatCoverageFinding" }], taxonomies: ["Slopsquatted/hallucinated dependency", "Coverage — npm-registry existence check not assessed"], applicableFiles: population("declared external registry package names", ({ declaredNames }) => declaredNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ declaredNames, skipNetworkChecks }) => skipNetworkChecks ? [slopsquatCoverageFinding(declaredNames, NETWORK_SKIPPED_REASON)] : checkSlopsquat(declaredNames) }),
   definition({ id: "dependency-license", order: 110, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLicenseCompliance" }, taxonomies: ["Unknown/missing dependency license", "Copyleft license conflict", "Install lifecycle script (dependency)", "Coverage — dependency metadata assessment", "Coverage — dependency license not assessed"], applicableFiles: resolvedDependencies, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ license, skipNetworkChecks }) => checkLicenseCompliance(license, { skipRegistry: skipNetworkChecks, cacheDir: join(tmpdir(), "harvey-dependency-metadata-v1"), emitAssessment: true }) }),
   definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license }) => Boolean(pkg) || license.rangeScopes.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings }) => [supplyChainScopeFinding({ license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
@@ -338,7 +420,7 @@ export async function runRegisteredDependencyDetectors(input: DependencyInput, s
   records: MechanicalProducerRecord[];
 }> {
   if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, inventoryOsvInputs(input.scanDir, input.context.paths));
-  const state = dependencyState(input);
+  const state = dependencyState(input, stage);
   const findings: Finding[] = [];
   const findingsByDetector = state.emittedFindings;
   const records: MechanicalProducerRecord[] = [];

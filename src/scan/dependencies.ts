@@ -255,7 +255,7 @@ export function resolvedTree(dir: string): ResolvedTree | undefined {
 // GitLab #1542: a curated row from a dependency root other than the scanned root's carries that root's
 // manifest in its id, the way an OSV row carries its lockfile, so two roots matching the same advisory
 // stay two findings instead of colliding on one id.
-const rootIdSuffix = (manifestPath: string): string => manifestPath === "package.json" ? "" : `#${manifestPath}`;
+export const rootIdSuffix = (manifestPath: string): string => manifestPath === "package.json" ? "" : `#${manifestPath}`;
 
 export function checkNextVersionCVEs(declared: string, manifestPath = "package.json", resolved?: ResolvedTree): Finding[] {
   const claim = versionClaim(declared, resolved, "next");

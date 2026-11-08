@@ -40,6 +40,7 @@ export function relevantFindings(entry: CorpusEntry, findings: Finding[]): Findi
   const manifest = entry.manifest?.toLowerCase();
   return findings.filter((f) => {
     if (!f.location.toLowerCase().includes(loc)) return false;
+    if (entry.rootOnly && !normalizeLocation(f.location).toLowerCase().startsWith(loc)) return false;
     if (manifest !== undefined && manifestOf(f.location) !== manifest) return false;
     if (!keys) return true;
     const hay = haystack(f);

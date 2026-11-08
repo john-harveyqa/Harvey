@@ -19,7 +19,7 @@
 // the two measurements behind it.
 
 import "./sync-stdio.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { arg, assertKnownFlags } from "./args.js";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -44,7 +44,7 @@ import { requirePinnedSemgrep } from "../scan/semgrep-pin.js";
 import { committedScanFindings, freeCountCoverage, freeCountOutsideUnits, harveySemgrepRules, pairUnits, ruleCorpusPairings, TWIN_BACKLOG, TWIN_BACKLOG_REASONS, UNSCORED_OUTSIDE_UNITS } from "../scan/rule-corpus-pairing.js";
 import { observeDependencyCorpusPairs } from "../scan/calibration/dependency-pairings.js";
 import { observeRuntimeCorpusPairs } from "../scan/calibration/runtime-pairings.js";
-import { checkKnownIoc, checkLockfilePresence } from "../scan/supply-chain.js";
+import { checkLockfilePresence } from "../scan/supply-chain.js";
 
 const FLAGS = [
   "--dir",
@@ -73,7 +73,9 @@ const dir = arg("--dir") ?? arg("--target") ?? join(repoRoot, "targets", "calibr
 // GitLab #1542: neither are the curated advisory checks (checkNextVersionCVEs,
 // checkKnownDependencyCVEs). The main scan now runs them on every nested dependency root, so running
 // them here too scored a union no delivered artifact contains: b10-vuln-deps showed jsonwebtoken twice,
-// curated here and OSV's row from the main scan.
+// curated here and OSV's row from the main scan. GitLab #1625: nor is the known-malicious-package
+// check (checkKnownIoc) — the main scan's supply-chain producers now run on every nested root too, so
+// P-KNOWN-IOC-PKG is scored from the delivered row, not a harness-only one.
 function scanManifestFixtures(targetDir: string): Finding[] {
   const fixturesDir = join(targetDir, "fixtures");
   if (!existsSync(fixturesDir)) return [];
@@ -81,16 +83,6 @@ function scanManifestFixtures(targetDir: string): Finding[] {
   for (const entry of readEntriesSafe(fixturesDir).entries) {
     if (!entry.isDirectory) continue;
     const appDir = join(fixturesDir, entry.name);
-    const manifestFile = join(appDir, "package.json");
-    if (existsSync(manifestFile)) {
-      const label = `fixtures/${entry.name}/package.json`;
-      const pkg = JSON.parse(readFileSync(manifestFile, "utf8")) as {
-        dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
-      };
-      const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
-      findings.push(...checkKnownIoc(Object.keys(allDeps), label));
-    }
     findings.push(...checkLockfilePresence(appDir, `fixtures/${entry.name}`));
   }
   return findings;
