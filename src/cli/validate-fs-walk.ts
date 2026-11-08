@@ -16,6 +16,7 @@
 // src/fs-walk.test.ts; this CLI is the human-readable and negative-control face of it.
 
 import "./sync-stdio.js";
+import { assertKnownFlags } from "./args.js";
 import {
   BANNED,
   DISCOVERY_ROOTS,
@@ -42,6 +43,7 @@ const SEED = {
 };
 
 function main(): void {
+  assertKnownFlags(["--list", "--seed-unguarded"]);
   const seed = process.argv.includes("--seed-unguarded");
   const paths = discoverSourceFiles(REPO_ROOT);
   const files = readSourceFiles(REPO_ROOT, paths).map((f) => (seed && f.path === SEED.file ? { ...f, text: f.text + SEED.inject } : f));

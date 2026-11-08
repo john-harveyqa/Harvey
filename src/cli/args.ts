@@ -31,6 +31,8 @@ export function arg(flag: string, argv: string[] = process.argv): string | undef
 const VALUELESS_FLAGS = new Set([
   "--json", "--real", "--mechanical", "--list", "--update-baseline", "--print-pin", "--blind-spot", "--seed-loss",
   "--seed-dark-knip", "--seed-dark-review", "--seed-untiered-miss", "--seed-dark-m1-tagged",
+  "--seed-violation", "--seed-dead-arm", "--residual-count", "--ts-detector-surface", "--seed-omission", "--seed-unguarded",
+  "--update-residual", "--seed-drift", "--seed-unprovable", "--labels", "--seed-missing-label", "--seed-closed-tracking", "--corpus", "--execute",
   "--seed-missing-script", "--seed-broken-cadence", "--seed-unclassified", "--seed-dead-venue",
 ]);
 
@@ -41,20 +43,27 @@ export interface KnownFlagOptions {
    * `quick-scan <path>` scanned the cwd, exit 0, wrong tree (GitLab #1567).
    */
   positionals?: number;
+  /**
+   * Value-taking flags this CLI reads more than once (`--root a --root b`). Any other value flag that
+   * appears twice is refused: `arg()` keeps the FIRST occurrence, so `--dir A --dir nonexistent` ran
+   * against A with no warning (GitLab #1644).
+   */
+  repeatable?: readonly string[];
 }
 
-/**
- * Exit non-zero naming any `--flag` this CLI does not accept, and any positional argument it does
- * not document. Call BEFORE reading any argument, so a typo can never reach a `?? process.cwd()`
- * fallback and silently retarget the run.
- *
- * Values are skipped by position: a token is only checked when it is not consumed as the value of a
- * preceding known flag. A known flag directly after a value-taking flag is not swallowed as its value
- * (a boolean flag missing from VALUELESS_FLAGS must not turn the next `--dir x` into a stray `x`).
- */
-export function assertKnownFlags(known: readonly string[], argv: string[] = process.argv.slice(2), options: KnownFlagOptions = {}): void {
+interface ArgScan {
+  unknown: string[];
+  stray: string[];
+  repeated: string[];
+  valueless: string[];
+}
+
+function scanArgs(known: readonly string[], argv: readonly string[], repeatable: readonly string[]): ArgScan {
   const unknown: string[] = [];
   const stray: string[] = [];
+  const seen = new Set<string>();
+  const repeated: string[] = [];
+  const valueless: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === undefined) continue;
@@ -67,14 +76,49 @@ export function assertKnownFlags(known: readonly string[], argv: string[] = proc
       continue;
     }
     if (VALUELESS_FLAGS.has(token)) continue;
+    if (seen.has(token) && !repeatable.includes(token) && !repeated.includes(token)) repeated.push(token);
+    seen.add(token);
     const next = argv[i + 1];
-    if (next !== undefined && !known.includes(next)) i++; // consume this flag's value so it is not itself checked
+    // A value-taking flag at the end of argv, or directly followed by another known flag, has no value:
+    // `arg()` would read undefined and `targetDir` would fall back to the cwd (GitLab #1644).
+    if (next === undefined || known.includes(next)) valueless.push(token);
+    else i++; // consume this flag's value so it is not itself checked
   }
+  return { unknown, stray, repeated, valueless };
+}
+
+/**
+ * The positional arguments, with each value-taking flag's value skipped. `find(t => !t.startsWith("--"))`
+ * returns a flag's VALUE instead (`corpus-m8 --target <dir> plan` read `<dir>` as the mode word).
+ */
+export function positionalArgs(known: readonly string[], argv: readonly string[] = process.argv.slice(2)): string[] {
+  return scanArgs(known, argv, known).stray;
+}
+
+/**
+ * Exit non-zero naming any `--flag` this CLI does not accept, and any positional argument it does
+ * not document. Call BEFORE reading any argument, so a typo can never reach a `?? process.cwd()`
+ * fallback and silently retarget the run.
+ *
+ * Values are skipped by position: a token is only checked when it is not consumed as the value of a
+ * preceding known flag. A known flag directly after a value-taking flag is not swallowed as its value
+ * (a boolean flag missing from VALUELESS_FLAGS must not turn the next `--dir x` into a stray `x`).
+ */
+export function assertKnownFlags(known: readonly string[], argv: string[] = process.argv.slice(2), options: KnownFlagOptions = {}): void {
+  const { unknown, stray, repeated, valueless } = scanArgs(known, argv, options.repeatable ?? []);
   const accepted = `Accepted: ${[...known].sort().join(" ")}`;
   if (unknown.length > 0) {
     console.error(
       `Unrecognized ${unknown.length === 1 ? "flag" : "flags"}: ${unknown.join(", ")}\n${accepted}\n` +
         `Refusing to run — an ignored flag would silently scan the wrong directory.`,
+    );
+    process.exit(2);
+  }
+  if (repeated.length > 0 || valueless.length > 0) {
+    console.error(
+      `${repeated.length > 0 ? `Repeated value ${repeated.length === 1 ? "flag" : "flags"}: ${repeated.join(", ")} (the first would silently win; pass each once)\n` : ""}` +
+        `${valueless.length > 0 ? `Value ${valueless.length === 1 ? "flag" : "flags"} given no value: ${valueless.join(", ")}\n` : ""}${accepted}\n` +
+        `Refusing to run — a dropped or missing value would silently use a default target.`,
     );
     process.exit(2);
   }

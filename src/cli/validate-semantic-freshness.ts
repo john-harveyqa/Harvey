@@ -11,6 +11,7 @@
 // the negative control: move the clock past the window and the gate must go red.
 
 import "./sync-stdio.js";
+import { assertKnownFlags } from "./args.js";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DEFAULT_ARTIFACTS_DIR = join(REPO_ROOT, "reports", "semantic-recall");
 
 const args = process.argv.slice(2);
+assertKnownFlags(["--artifacts-dir", "--now", "--json"], args);
 const flag = (name: string): string | undefined => {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;

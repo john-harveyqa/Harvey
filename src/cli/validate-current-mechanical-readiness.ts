@@ -1,4 +1,5 @@
 import "./sync-stdio.js";
+import { assertKnownFlags } from "./args.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import {
   compareCurrentMechanicalExecutions,
@@ -7,6 +8,7 @@ import {
 } from "../corpus-mechanical-readiness.js";
 
 const args = process.argv.slice(2);
+assertKnownFlags(["--merge", "--out", "--producer", "--replay"], args);
 const flag = (name: string): string | undefined => {
   const index = args.indexOf(name);
   return index >= 0 ? args[index + 1] : undefined;

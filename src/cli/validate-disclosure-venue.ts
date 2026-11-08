@@ -16,6 +16,7 @@
 // The gate's own scope, and the 4b half that is not built, are stated in src/disclosure-venue.ts.
 
 import "./sync-stdio.js";
+import { assertKnownFlags } from "./args.js";
 import {
   BOUND_MARKERS,
   BOUND_TRIAGE,
@@ -80,6 +81,7 @@ export const SEEDED_RULES: readonly SemgrepRule[] = [
 ];
 
 function main(): void {
+  assertKnownFlags(["--list", "--seed-violation", "--seed-dead-arm", "--residual-count", "--ts-detector-surface"]);
   const seed = process.argv.includes("--seed-violation");
   const rules = [...loadSemgrepRules(), ...(seed ? SEEDED_RULES : [])];
   const bounded = rules.filter((r) => commentBounds(r).length > 0);

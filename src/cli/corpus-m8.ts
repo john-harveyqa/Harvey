@@ -2,7 +2,7 @@ import "./sync-stdio.js";
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { arg, assertKnownFlags } from "./args.js";
+import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 import { EXTERNAL_CORPUS } from "../scan/external-corpus.js";
 import {
   aggregateM8TargetResults,
@@ -16,9 +16,11 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import { createBoundedLineRedactor, redactSecrets } from "../secret-redact.js";
 
 try {
-  assertKnownFlags(["--github-output", "--target", "--out", "--artifacts"], process.argv.slice(2).map((value) => redactSecrets(value)), { positionals: 1 });
+  const flags = ["--github-output", "--target", "--out", "--artifacts"];
+  const redactedArgv = process.argv.slice(2).map((value) => redactSecrets(value));
+  assertKnownFlags(flags, redactedArgv, { positionals: 1 });
 
-  const mode = process.argv.slice(2).find((token) => !token.startsWith("--"));
+  const mode = positionalArgs(flags, process.argv.slice(2))[0];
   const plan = buildM8CorpusPlan(EXTERNAL_CORPUS, M8_CORPUS_CONFIGS);
 
   function required(flag: string): string {

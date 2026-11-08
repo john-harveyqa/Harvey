@@ -61,8 +61,7 @@ function run(args: string[], options: { cli?: string; mode?: "lockfile" | "no-ar
 
 describe("secbench-tree preparation CLI (#2106)", () => {
   it.each([
-    ["missing", ["--concurrency"]],
-    ["empty", ["--concurrency", ""]],
+    ["empty",["--concurrency", ""]],
     ["nonnumeric", ["--concurrency", "not-a-number"]],
     ["zero", ["--concurrency", "0"]],
     ["negative", ["--concurrency", "-1"]],
@@ -74,6 +73,14 @@ describe("secbench-tree preparation CLI (#2106)", () => {
     const { result, calls } = run(["--dir", corpus(), "--out", out, ...concurrency]);
     expect(result.status).toBe(2);
     expect(`${result.stdout}${result.stderr}`).toContain("--concurrency: expected a finite positive integer value");
+    expect(calls()).toEqual([]);
+  });
+
+  it("rejects a --concurrency with no value in the shared argument check, before preparation (#1644)", () => {
+    const out = temporary("harvey-secbench-tree-out-");
+    const { result, calls } = run(["--dir", corpus(), "--out", out, "--concurrency"]);
+    expect(result.status).toBe(2);
+    expect(`${result.stdout}${result.stderr}`).toContain("given no value: --concurrency");
     expect(calls()).toEqual([]);
   });
 

@@ -99,13 +99,24 @@ describe("dynamic-validate admits seed files before any clone or stand-up", () =
   it("refuses a seed flag given without a value instead of reading it as absent", () => {
     const r = run([supabaseTarget, "--webhook-contracts"]);
     expect(r.status).toBe(2);
-    expect(r.stderr).toMatch(/refusing --webhook-contracts: expects a file path/);
+    expect(r.stderr).toContain("given no value: --webhook-contracts");
   });
 
   // GitLab #1582 — a bare --retain-probe-outputs must not silently drop the retention it asked for.
   it("refuses --retain-probe-outputs given without a directory", () => {
     const r = run([supabaseTarget, "--retain-probe-outputs", "--execute"]);
     expect(r.status).toBe(2);
-    expect(r.stderr).toMatch(/refusing --retain-probe-outputs: expects a directory path/);
+    expect(r.stderr).toContain("given no value: --retain-probe-outputs");
+  });
+
+  // GitLab #1644 scope addition: the hand-rolled parser ignored all three of these and exited 0.
+  it("refuses an `=`-joined flag, a typo'd flag and a repeated value flag", () => {
+    const joined = run([prismaTarget, `--webhook-contracts=${validContracts}`]);
+    expect({ status: joined.status, named: joined.stderr.includes("--webhook-contracts=") }).toEqual({ status: 2, named: true });
+    const typo = run([supabaseTarget, "--webhook-contract", validContracts]);
+    expect({ status: typo.status, named: typo.stderr.includes("Unrecognized flag: --webhook-contract\n") }).toEqual({ status: 2, named: true });
+    const twice = run([supabaseTarget, "--webhook-contracts", validContracts, "--webhook-contracts", badContracts]);
+    expect(twice.status).toBe(2);
+    expect(twice.stderr).toContain("Repeated value flag: --webhook-contracts");
   });
 });

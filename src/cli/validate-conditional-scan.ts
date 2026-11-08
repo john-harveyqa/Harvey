@@ -17,6 +17,7 @@
 // The gate's own scope is stated in src/conditional-scan.ts.
 
 import "./sync-stdio.js";
+import { assertKnownFlags } from "./args.js";
 import {
   CONDITIONAL_SCANS,
   DISCOVERY_ROOTS,
@@ -43,6 +44,7 @@ function seededRead(entry: ConditionalScan): string {
 }
 
 function main(): void {
+  assertKnownFlags(["--list", "--seed-omission"]);
   const seed = process.argv.includes("--seed-omission");
   const violations = auditConditionalScans(CONDITIONAL_SCANS, seed ? seededRead : readConditionalScan);
 

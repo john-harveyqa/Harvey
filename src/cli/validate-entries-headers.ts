@@ -16,6 +16,7 @@
 // The gate's own scope and its two deliberate bounds are stated in src/entries-header-drift.ts.
 
 import "./sync-stdio.js";
+import { assertKnownFlags } from "./args.js";
 import { readFileSync } from "node:fs";
 import {
   auditEntriesHeaders,
@@ -31,6 +32,7 @@ import type { Violation } from "../entries-header-drift.js";
 const args = new Set(process.argv.slice(2));
 
 async function main(): Promise<number> {
+  assertKnownFlags(["--list", "--residual-count", "--update-residual", "--seed-drift"]);
   const reports = await auditEntriesHeaders();
   const ratchet = residualRatchet(reports);
 
