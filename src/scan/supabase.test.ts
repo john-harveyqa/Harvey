@@ -55,6 +55,7 @@ function mockFetch(responses: {
   buckets: unknown;
   policies: unknown;
   realtime?: unknown;
+  realtimeGrants?: unknown;
   postgrest?: unknown;
   defaultAcl?: unknown;
   columnGrants?: unknown;
@@ -71,6 +72,7 @@ function mockFetch(responses: {
     if (u.includes("/postgrest")) return new Response(JSON.stringify(responses.postgrest ?? { db_schema: "public,graphql_public" }));
     if (u.includes("/database/query")) {
       const body = JSON.parse(String(init?.body ?? "{}")) as { query: string };
+      if (body.query.includes("has_table_privilege")) return new Response(JSON.stringify(responses.realtimeGrants ?? []));
       if (body.query.includes("realtime")) return new Response(JSON.stringify(responses.realtime ?? [{ rlsEnabled: true }]));
       if (body.query.includes("extensionOwned")) return new Response(JSON.stringify(responses.driftTables ?? []));
       if (body.query.includes("policyname")) return new Response(JSON.stringify(responses.driftPolicies ?? []));
@@ -165,6 +167,18 @@ describe("runSupabaseScan", () => {
     expect(taxonomies).toContain("Realtime channel lacks authorization");
     expect(taxonomies).toContain("PostgREST schema exposure wider than intended");
     expect(taxonomies).toContain("pg_graphql introspection enabled in production");
+  });
+
+  // GitLab #1609: the grants the catalog reports must reach the finding through the real scan path.
+  it("carries the measured realtime.messages grants into the hosted finding", async () => {
+    const base = { advisors: { lints: [] }, authConfig: {}, tables: [], extensions: [], buckets: [], policies: [], realtime: [{ rlsEnabled: false }] };
+    const find = async (realtimeGrants: unknown) =>
+      (await runSupabaseScan({ projectRef: "abc123", managementApiToken: "t", fetchImpl: mockFetch({ ...base, realtimeGrants }) })).find((f) => f.id === "SB-REALTIME-NO-AUTHZ")!;
+    const granted = await find([{ role: "anon", select: true, insert: true }]);
+    expect(granted.evidence).toContain("anon holds SELECT/INSERT");
+    expect(granted.impact).toContain("Private-channel authorization is void");
+    const none = await find([{ role: "anon", select: false, insert: false }]);
+    expect(none.evidence).toContain("neither anon nor authenticated holds");
   });
 
   it("probes a self-hosted GoTrue endpoint for the vulnerable-version classes", async () => {
@@ -645,11 +659,12 @@ describe("runSupabaseScan", () => {
       expect(missing.row.fix).not.toMatch(/retry/);
       expect(missing.row.evidence).toContain("command -v psql");
       expect(missing.html).toContain(esc("No action is needed from you"));
-      expect(missing.html).toContain(esc("not assessed"));
+      expect(missing.html).toContain(esc("Cause class: the audit operator's environment, not your database"));
       expect(missing.html).not.toContain(esc("usually clears on retry"));
 
       const transient = await render("psql run did not complete (exited with code 2)");
       expect(transient.row.fix).toContain("usually clears on retry");
+      expect(transient.html).not.toContain(esc("Cause class: the audit operator's environment"));
       // A confidence:"N/A" row renders as title + evidence only, so `fix` never reaches the client
       // document; the cause class therefore has to live in the evidence, which is asserted above.
       expect(transient.html).not.toContain(esc("No action is needed from you"));

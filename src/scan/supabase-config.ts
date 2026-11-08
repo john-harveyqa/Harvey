@@ -286,16 +286,34 @@ export function checkEdgeFunctionSecrets(fns: EdgeFunctionSource[]): Finding[] {
     );
 }
 
+export interface RealtimeGrant {
+  role: string;
+  select: boolean;
+  insert: boolean;
+}
+
 export interface RealtimeMessagesInfo {
   exists: boolean; // false when the realtime schema / messages table isn't present at all
   rlsEnabled: boolean;
+  // GitLab #1609: anon/authenticated privileges on realtime.messages as read from the catalog.
+  // Absent = the grants were not read, which is stated rather than assumed either way.
+  grants?: RealtimeGrant[];
 }
 
-// Realtime Authorization uses RLS policies on realtime.messages. Actual channel privacy,
-// subscriber grants and the application's channel use depend on runtime context that this
-// check can't see, so it only fires on the unambiguous RLS-off case and stays "review".
+// Realtime Authorization uses RLS policies on realtime.messages. With RLS off there are no
+// policies to deny anyone, so whether private-channel authorization is void depends on the
+// table grants, which the check reads (MEASURED on a stock stack: anon and authenticated hold
+// SELECT/INSERT). Whether tenant data travels over private channels is application context
+// this check cannot see, so the finding stays "review".
 export function checkRealtimeAuthorization(realtime: RealtimeMessagesInfo): Finding[] {
   if (!realtime.exists || realtime.rlsEnabled) return [];
+  const open = (realtime.grants ?? []).filter((g) => g.select || g.insert);
+  const roles = open.map((g) => g.role).join(", ");
+  const [measured, impact] = realtime.grants === undefined
+    ? ["The grants on realtime.messages were not read on this pass.", "RLS is off, so no policy gates private-channel access. Whether the client roles can reach it depends on table grants this pass did not read; whether tenant data is sent over private channels is not established by this check."]
+    : open.length > 0
+      ? [`Measured grants: ${open.map((g) => `${g.role} holds ${[g.select ? "SELECT" : "", g.insert ? "INSERT" : ""].filter(Boolean).join("/")}`).join("; ")} on realtime.messages.`, `Private-channel authorization is void: with RLS off and those grants (${roles}), any anon-key holder can join any private topic. Whether tenant data is sent over private channels is not established by this check.`]
+      : ["Measured grants: neither anon nor authenticated holds SELECT or INSERT on realtime.messages.", "RLS is off but the client roles hold no SELECT or INSERT on realtime.messages, so private-channel access is not open to the anon key through the grants today; a later grant would open it with no policy to stop it. Whether tenant data is sent over private channels is not established by this check."];
   return [
     mechanicalFinding({
       id: "SB-REALTIME-NO-AUTHZ",
@@ -304,8 +322,8 @@ export function checkRealtimeAuthorization(realtime: RealtimeMessagesInfo): Find
       category: "Supabase config",
       taxonomy: "Realtime channel lacks authorization",
       location: "realtime.messages",
-      evidence: "realtime.messages has row-level security disabled.",
-      impact: "This is channel authorization posture. RLS state alone does not establish the subscriber's grants, channel configuration or a reachable broadcast/presence path; client access remains review.",
+      evidence: `realtime.messages has row-level security disabled. ${measured}`,
+      impact,
       fix: "Enable RLS on realtime.messages and add policies scoping channel access, and mark private channels with { config: { private: true } } on the client.",
       precisionTier: "review",
     }),
