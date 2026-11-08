@@ -291,6 +291,16 @@ describe("classifyLeftoverAuth", () => {
     expect(has(route("await AdminService.assertAdmin(req);\nres.json(1);"), SENSITIVE)).toBe(false);
   });
 
+  it("clears the Langfuse shape: object-literal options, and a side-effecting helper defined above the handler", () => {
+    const body = "const replay = async (q, jobs) => { await q.addBulk(jobs); jobsByQueue.set(q.name, jobs); };\nexport default async function handler(req, res) {\n  try {\n    if (req.method !== \"POST\") { res.status(405).json({ error: \"x\" }); return; }\n    if (\n      !AdminApiAuthService.handleAdminAuth(req, res, {\n        isAllowedOnLangfuseCloud: true,\n      })\n    ) {\n      return;\n    }\n    await replay(q, jobs);\n  } catch (e) { res.status(500).end(); }\n}";
+    expect(has(route(body), SENSITIVE)).toBe(false);
+  });
+
+  it("still flags a guard that follows a side effect inside the handler even with a helper above", () => {
+    const body = "const helper = async () => { await q.addBulk([]); };\nexport default async function handler(req, res) {\n  await prisma.apiKey.delete({ where: { id: 1 } });\n  if (!AdminApiAuthService.handleAdminAuth(req, res, { a: 1 })) return;\n  res.end();\n}";
+    expect(has(route(body), SENSITIVE)).toBe(true);
+  });
+
   it("still flags a service guard whose result is ignored", () => {
     expect(has(route("AdminApiAuthService.handleAdminAuth(req, res);\nres.json(1);"), SENSITIVE)).toBe(true);
   });

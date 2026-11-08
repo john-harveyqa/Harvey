@@ -41,10 +41,11 @@ const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 // guards nothing, so neither clears the route.
 const AUTH_WORD = String.raw`(?:auth|admin|permission)\w*`;
 const SERVICE_CALL = String.raw`(?:await\s+)?[\w$]+(?:\.[\w$]+)*\.\w*${AUTH_WORD}\s*\(`;
-const SERVICE_GUARD_DENY = new RegExp(String.raw`if\s*\(\s*!\s*${SERVICE_CALL}[^;{}]*?\)\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "i");
-const SERVICE_GUARD_BOUND = new RegExp(String.raw`\b(?:const|let)\s+([\w$]+)\s*=\s*${SERVICE_CALL}[^;{}]*?\)\s*;\s*if\s*\(\s*!\s*\1\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "i");
+const SERVICE_GUARD_DENY = new RegExp(String.raw`if\s*\(\s*!\s*${SERVICE_CALL}[^;]{0,400}?\)\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "i");
+const SERVICE_GUARD_BOUND = new RegExp(String.raw`\b(?:const|let)\s+([\w$]+)\s*=\s*${SERVICE_CALL}[^;]{0,400}?\)\s*;\s*if\s*\(\s*!\s*\1\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "i");
 const SERVICE_GUARD_THROWS = new RegExp(String.raw`(?:^|[;{}])\s*(?:await\s+)?[\w$]+(?:\.[\w$]+)*\.(?:assert|require|ensure|enforce|authorize)${AUTH_WORD}\s*\(`, "im");
-const SIDE_EFFECT = /\.\s*(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|send|fetch|post|put|patch)\w*\s*\(|\bfetch\s*\(/i;
+const SIDE_EFFECT = /\.\s*(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)\w*\s*\(|\bfetch\s*\(/i;
+const HANDLER_START = /export\s+default\b|export\s+(?:async\s+)?(?:function|const)\s+(?:GET|POST|PUT|PATCH|DELETE|handler)\b/g;
 
 function hasServiceCallGuard(content: string): boolean {
   const code = stripComments(content);
@@ -54,8 +55,11 @@ function hasServiceCallGuard(content: string): boolean {
     if (m !== null && (guardAt < 0 || m.index < guardAt)) guardAt = m.index;
   }
   if (guardAt < 0) return false;
-  const effect = SIDE_EFFECT.exec(code);
-  return effect === null || effect.index > guardAt;
+  // Only work done inside the handler before the guard counts: module-scope helpers defined above
+  // it (a queue.addBulk in a replay helper) run only when the handler calls them.
+  const before = code.slice(0, guardAt);
+  const handlerStart = Math.max(0, ...[...before.matchAll(HANDLER_START)].map((m) => m.index));
+  return !SIDE_EFFECT.test(before.slice(handlerStart));
 }
 
 function leftoverSensitiveRoutePath(path: string): boolean {
