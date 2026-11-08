@@ -25,8 +25,8 @@ export function maskLiterals(text: string, language: BraceLanguage): string {
   while (i < text.length) {
     const c = text[i];
     const next = text[i + 1];
-    const stringPrefix = language === "rust" && (c === "r" || c === "b") && !/\w/.test(text[i - 1] ?? "")
-      ? /^(?:br|b|r)(#*)"/.exec(text.slice(i, i + 40))
+    const stringPrefix = language === "rust" && (c === "r" || c === "b" || c === "c") && !/\w/.test(text[i - 1] ?? "")
+      ? /^(?:br|cr|b|c|r)(#*)"/.exec(text.slice(i, i + 40))
       : null;
     if (c === "/" && next === "/") {
       const end = text.indexOf("\n", i);

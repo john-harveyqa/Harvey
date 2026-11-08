@@ -13,7 +13,7 @@ describe("GitLab #1633 Rust unsafe-unwrap over nested blocks", () => {
   });
 
   it("still fires when a stray brace leaves the unsafe block unclosed", () => {
-    expect(unwrapRows("fn f() { unsafe { { let p = q(); p.unwrap() } }\n")).toBe(1);
+    expect(unwrapRows("fn f() { unsafe { { let p = q(); p.unwrap() }\n")).toBe(1);
   });
 
   it("reports an unsafe block that nests another once, not twice", () => {
@@ -24,6 +24,7 @@ describe("GitLab #1633 Rust unsafe-unwrap over nested blocks", () => {
     expect(unwrapRows("fn f() { unsafe { { read() } }; y.unwrap(); }\n")).toBe(0);
     expect(unwrapRows('fn f() { unsafe { let s = "}.unwrap("; /* .unwrap( */ read() } }\n')).toBe(0);
     expect(unwrapRows("fn f() { unsafe { read() } }\n")).toBe(0);
+    expect(unwrapRows('fn f() { unsafe { let s = ".unwrap("; read() } }\n')).toBe(0);
   });
 });
 
@@ -31,6 +32,10 @@ describe("delimiter balance over masked Go and Rust", () => {
   it("ignores delimiters inside strings, comments, raw strings, runes and lifetimes", () => {
     expect(delimiterProblem(maskLiterals('fn f<\'a>(x: &\'a str) { let c = \'{\'; let s = "}"; // (\n let r = r#"]"#; /* /* { */ */ }\n', "rust"))).toBeUndefined();
     expect(delimiterProblem(maskLiterals("func f() { s := `}`; r := '{'; _ = \"(\" // [\n}\n", "go"))).toBeUndefined();
+  });
+
+  it("masks Rust c-strings and raw c-strings, so a brace inside one does not unbalance the file", () => {
+    expect(delimiterProblem(maskLiterals('fn f() { let a = c"}"; let b = cr#"{" "#; let c = b"{"; }\n', "rust"))).toBeUndefined();
   });
 
   it("names the first delimiter that is never closed, mismatched or unmatched", () => {

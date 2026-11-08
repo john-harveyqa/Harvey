@@ -26,6 +26,7 @@ import ts from "typescript";
 import { parseFresh, type SourceInput } from "../detectors/common.js";
 import { isGeneratedSource, loadSources, NON_PRODUCT, SOURCE_FILE } from "../detectors/load-sources.js";
 import { pythonCode, pythonLexicalProblem } from "../detectors/m8-vacuous-assertion.js";
+import { compilerCheck } from "./syntax-checkers.js";
 import { delimiterProblem, maskLiterals } from "../scan/brace-scan.js";
 import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistrySnapshotOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
@@ -254,19 +255,23 @@ export class ProducerReplay {
 // turns the rest of a file into a template string), and the Python lexer the M8 classifier uses
 // blanks everything after an unclosed quote. Either way the detector walks a partial or empty tree
 // and reports nothing. Returns what the detector's own parser rejected, or undefined.
-function syntaxProblem(file: string, text: string): string | undefined {
+function syntaxProblem(file: string, text: string, abs: string): { invalid: string } | { unconfirmed: string } | undefined {
   if (SOURCE_FILE.test(file)) {
     const sf = parseFresh(file, text);
     const [first] = (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? [];
     if (first === undefined) return undefined;
     const line = first.start === undefined ? undefined : sf.getLineAndCharacterOfPosition(first.start).line + 1;
-    return `${line === undefined ? "" : `line ${line}: `}${ts.flattenDiagnosticMessageText(first.messageText, " ")}`;
+    return { invalid: `${line === undefined ? "" : `line ${line}: `}${ts.flattenDiagnosticMessageText(first.messageText, " ")}` };
   }
-  if (/\.py$/i.test(file)) return pythonLexicalProblem(text) ?? delimiterProblem(pythonCode(text));
   const language = /\.go$/i.test(file) ? "go" : /\.rs$/i.test(file) ? "rust" : undefined;
-  if (language === undefined) return undefined;
-  const problem = delimiterProblem(maskLiterals(text, language));
-  return problem === undefined ? undefined : `${problem}; no ${language} compiler runs in-process, so this is a delimiter-balance check only`;
+  // The in-process delimiter scan is the fast pre-check; the language's own checker decides the rest (#1621).
+  const quick = /\.py$/i.test(file)
+    ? pythonLexicalProblem(text) ?? delimiterProblem(pythonCode(text))
+    : language === undefined ? undefined : delimiterProblem(maskLiterals(text, language));
+  if (quick !== undefined) return { invalid: quick };
+  const checked = compilerCheck(file, abs);
+  if (checked?.status === "invalid") return { invalid: checked.detail };
+  return checked?.status === "unavailable" ? { unconfirmed: checked.detail } : undefined;
 }
 
 // "No finding at this file" is a clean verdict only for a file the detector actually looked at. An
@@ -280,10 +285,11 @@ function notExaminedReason(file: string, targetDir: string, examined: ReadonlySe
   const swallowed = unexamined.get(file);
   if (swallowed !== undefined) return `${file} was not examined: ${swallowed}`;
   if (examined.has(file)) {
-    const problem = syntaxProblem(file, readFileSync(abs, "utf8"));
-    return problem === undefined
-      ? undefined
-      : `${file} no longer parses (${problem}), so ${scope} read a partial or empty file and its silence is not evidence of a fix; an unparseable file is not a fixed file`;
+    const problem = syntaxProblem(file, readFileSync(abs, "utf8"), abs);
+    if (problem === undefined) return undefined;
+    return "unconfirmed" in problem
+      ? `${file} could not be confirmed to parse (${problem.unconfirmed}), so ${scope}'s silence is not evidence of a fix; an unconfirmed file is not a fixed file`
+      : `${file} no longer parses (${problem.invalid}), so ${scope} read a partial or empty file and its silence is not evidence of a fix; an unparseable file is not a fixed file`;
   }
   let why = `${file} is outside the files ${scope} examines under ${targetDir}`;
   try {
