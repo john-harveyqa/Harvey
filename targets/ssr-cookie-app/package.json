@@ -1,0 +1,17 @@
+{
+  "name": "ssr-cookie-app",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INTENTIONALLY VULNERABLE M2 fixture for the Harvey pen-test kit. Never deploy. A Next.js 14 App Router app whose route handler authenticates through @supabase/ssr cookies and ignores the Authorization header, so the live stand-up's app-route probes must present the session as cookies to reach it (GitLab #1540). Answer key: ANSWER-KEY.md.",
+  "scripts": {
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@supabase/ssr": "0.5.2",
+    "@supabase/supabase-js": "2.45.4",
+    "next": "^14.2.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}

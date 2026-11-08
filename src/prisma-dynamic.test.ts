@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { StandUpResult } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
+import { buildHtml } from "../report-template/render.mjs";
 import { detectOrm } from "./scan/framework-detect.js";
 import {
   assessPrismaStandUp,
@@ -277,6 +278,37 @@ describe("runPrismaDynamicValidation", () => {
     const r = run(fakeRunner({ pentest: () => ({ ok: true, findings: [finding], output: "1 proven" }) }));
     expect(r.findings.map((f) => f.id)).toContain("M2-APP-IDOR-OBJECT");
     expect(r.artifactPath).not.toBeNull();
+  });
+
+  // GitLab #1675 — the Prisma path's ledger named webhook replay but said nothing specific about active
+  // exploitation, and claimed the PostgREST-only data-residue probes ran. Rendered here from the
+  // M2.pass.json the run writes, through the client report renderer, so the rows are proven to reach
+  // the deliverable rather than only the in-memory finding.
+  it("delivers a not-probed row for every Supabase-path suite this path does not run, to M2.pass.json and the rendered report (GitLab #1675)", () => {
+    const anonRow = { surface: "identity: unauthenticated (anon)", status: "probed" as const, detail: "the anon key with no session, across every scoped table × verb" };
+    const r = run(fakeRunner({ standUpDb: () => okDb({ scopeRows: [anonRow] }) }));
+    const pass = JSON.parse(readFileSync(r.artifactPath!, "utf8")) as { findings: Finding[] };
+    const ledger = pass.findings.find((f) => f.id === "M2-SCOPE-RECONSTRUCTION")!.evidence;
+    const line = (surface: string) => ledger.split("\n").find((l) => l.includes(surface)) ?? "";
+
+    const exploit = line("active exploitation (SSRF");
+    expect(exploit).toMatch(/^ {2}\[not probed\] active exploitation/);
+    expect(exploit).toContain("the Prisma stand-up does not run the active-exploitation suite");
+    expect(exploit).toContain("Provenance: MEASURED");
+    expect(exploit).toContain("Falsifier: this row is wrong once src/pentest/prisma-standup.ts drives that pentest.ts mode (--mode=active-exploit)");
+    expect(ledger.split("\n").filter((l) => l.includes("active exploitation (SSRF")).length).toBe(1);
+    expect(line("authentication attacks and session lifecycle")).toMatch(/\[not probed\].*Provenance: MEASURED.*--mode=auth-attack/);
+    expect(line("Supabase service doors")).toMatch(/\[not probed\].*no Supabase service was started/);
+    expect(line("data residue after deletion")).toMatch(/\[not probed\]/);
+    expect(ledger).not.toContain("TENANT TEARDOWN was PROBED");
+    expect(line("identity: unauthenticated (anon)")).toContain("against the app's own HTTP routes");
+    expect(ledger).not.toContain("the anon key with no session");
+
+    const meta = { client: "Prisma ledger", subtitle: "GitLab #1675", date: "2026-11-07", commit: "abc", auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "M2 scope", scope: "M2", methodology: "Dynamic", outOfScope: "Other modules" };
+    const html = buildHtml({ meta, findings: pass.findings });
+    for (const text of ["the Prisma stand-up does not run the active-exploitation suite", "--mode=active-exploit", "a Prisma app runs its own authentication", "no Supabase service was started"]) {
+      expect(html, text).toContain(text);
+    }
   });
 
   // #1280 — the Prisma path builds the same M2 scope statement, so it reads the same engagement

@@ -121,8 +121,8 @@ if (isUrl) {
 // app's HTTP routes (the only tenancy gate). Supabase (and `unknown`) take the unchanged path below.
 if (detectOrm(targetDir) === "prisma") {
   // #1446 — the Prisma stand-up has no active-exploit seeding and no webhook-contract replay wired in
-  // (the scope ledger's webhook-replay row is a client-legible "[not probed]" on this path; there is
-  // no equivalent row for active exploitation, tracked as GitLab #1675). A supplied file is therefore not
+  // (the scope ledger carries a client-legible "[not probed]" row for each on this path, GitLab #1675:
+  // prismaPathRows in src/pentest/scope-ledger.ts). A supplied file is therefore not
   // consumed there: refuse it by name rather than accept it and drop it on the floor.
   for (const [name, path] of [["--upstream-findings", upstreamFindingsPath], ["--webhook-contracts", webhookContractsPath]] as const) {
     if (path) refuseFlag(`${name} ${path}`, "not supported on the Prisma path (the Prisma stand-up does not consume it, so it would be silently ignored); remove the flag or audit a Supabase target");
