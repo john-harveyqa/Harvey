@@ -365,29 +365,31 @@ describe("M4 calibration corpus — measured against a live jscpd + diverged-clo
     expect(sec?.severity).toBe("Medium");
     expect(sec?.impact).toContain("M1 authorization review");
 
-    // Same for #360/#399/#1095/#1068/#1400: exactly EIGHT diverged families exist in the
+    // Same for #360/#399/#1095/#1068/#1400/#1444: exactly NINE diverged families exist in the
     // security-path fixture set — the require-tenant guards (v1, path-scoped), the customer/order
     // stores (v2, content-scoped), the two workspace-guard copies inside ONE file (#1095), the NestJS
     // handler twin whose guard decorator was dropped (#1068), the refund twin whose route-named
     // strategy was downgraded jwt→anonymous (#1068), the small revocation guard whose copy lost
-    // a statement (#1400), and the two swapped-check twins the #1400 call-target rule must NOT
-    // spare: requireOrgMember→requireUser and a Supabase `.eq("org_id", …)`→`.limit(1)` — and
+    // a statement (#1400), the two swapped-check twins the #1400 call-target rule must NOT
+    // spare: requireOrgMember→requireUser and a Supabase `.eq("org_id", …)`→`.limit(1)`, and the
+    // membership write whose payload lost its `org_id` (#1444) — and
     // nothing else may pair (the session-check clones are a consistent
     // Type-2 rename; api-key-check.ts is structurally distinct; credential-login.controller.ts calls
-    // two different services inside one template (#1400) and oauth-sign-in.tsx is one call
-    // parameterised by OAuth provider (#1402)). Trailing hyphen distinguishes this narrow-pass id
+    // two different services inside one template (#1400), oauth-sign-in.tsx is one call
+    // parameterised by OAuth provider (#1402), and request-log-levels.ts / credential-sign-in.tsx
+    // pass different PAYLOADS to two different calls (#1444)). Trailing hyphen distinguishes this narrow-pass id
     // family ("M4-DIV-NN") from the wide-pass one ("M4-DIVW-NN") below — both start with "M4-DIV".
     const diverged = findings.filter((f) => f.id.startsWith("M4-DIV-"));
-    expect(diverged).toHaveLength(8);
+    expect(diverged).toHaveLength(9);
     const statementAdded = diverged.find((f) => f.location.includes("api-token-revoke.ts"));
     expect(statementAdded?.severity).toBe("High");
     expect(statementAdded?.evidence).toContain("% token-identical"); // the structural-edit branch, not a literal diff
-    for (const swapped of ["org-records-guard.ts", "invoice-tenant-filter.ts"]) {
+    for (const swapped of ["org-records-guard.ts", "invoice-tenant-filter.ts", "member-invite-tenant.ts"]) {
       const f = diverged.find((d) => d.location.includes(swapped));
       expect(f?.severity, swapped).toBe("High");
       expect(f?.location.match(new RegExp(swapped.replace(".", "\\."), "g")), swapped).toHaveLength(2);
     }
-    for (const negative of ["credential-login.controller.ts", "oauth-sign-in.tsx"]) {
+    for (const negative of ["credential-login.controller.ts", "oauth-sign-in.tsx", "request-log-levels.ts", "credential-sign-in.tsx"]) {
       expect(diverged.filter((f) => f.location.includes(negative))).toEqual([]);
     }
     expect(diverged.find((f) => f.location.includes("guarded-billing.controller.ts"))?.severity).toBe("High");

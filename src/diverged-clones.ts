@@ -50,6 +50,8 @@
 import ts from "typescript";
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
+import { OWNERSHIP_COLUMN } from "./detectors/owner-id.js";
+import { TENANT_KEY_RE } from "./quality-scan.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
 
 export const M4_DIVERGED_TAXONOMY = "M4 — Diverged security-path clone";
@@ -495,6 +497,33 @@ function isOneProperty(fn: FnTokens, run: number[]): boolean {
   return depth === 0;
 }
 
+// #1444: the row-filter key of the ORM option bags (Prisma, Drizzle, TypeORM and Sequelize spell it
+// `where`, Sequelize's aggregate one `having`) and the `filter` of a Supabase realtime subscription.
+const QUERY_SCOPE_KEYS = new Set(["where", "having", "filter"]);
+// A name is scope when it is a query-filter key or a tenant/owner name in the vocabularies the
+// M1-side detectors already use: TENANT_KEY_RE (the #399 tenant-key admission) and OWNERSHIP_COLUMN
+// (the client-supplied-owner-id class), the latter with a camelCase `Id` read as `_id`.
+const isScopeName = (name: string): boolean =>
+  QUERY_SCOPE_KEYS.has(name) || TENANT_KEY_RE.test(name) || OWNERSHIP_COLUMN.test(name.replace(/Id$/, "_id"));
+
+// #1444: true when the argument list of one of the substituted calls, object and array literals
+// included, names scope anywhere: a key, a value or string content. Census over the 15 locally mirrored pins
+// (2026-11-08): of the 21 same-file pairs whose only unexplained differences sat inside such a
+// literal, 19 were payloads (log fields, credentials, message and e-mail bodies, named arguments),
+// 1 was scoping (boxyhq `findMany({ where: { teamId } })` vs `findUnique({ where: { id } })`) and 1
+// formatter options. This keeps the scoping pair and one payload that carries `userId`.
+function carriesScope(fn: FnTokens, shape: CallShape, subs: Set<number>): boolean {
+  for (let i = 0; i < fn.raw.length; i++) {
+    if (fn.marks[i]! & NESTED_BODY) continue;
+    const text = fn.norm[i] === "LIT" ? stripQuotes(fn.raw[i]!) : fn.raw[i]!;
+    if (!(fn.norm[i] === "LIT" || WORD.test(text)) || !isScopeName(text)) continue;
+    let k = shape.enclosing[i]!;
+    while (k >= 0 && !subs.has(k) && (fn.raw[k] === "(" || fn.raw[k] === "{" || fn.raw[k] === "[")) k = shape.enclosing[k]!;
+    if (k >= 0 && subs.has(k)) return true;
+  }
+  return false;
+}
+
 // #1400 / #1402: a flagged pair is PARAMETERISATION, not drift, when every difference between the
 // two functions is explained by one of two measured families and nothing else differs:
 //
@@ -507,7 +536,11 @@ function isOneProperty(fn: FnTokens, run: number[]): boolean {
 //    through the aligned branch's bijection, so ONE call site switched while its siblings were not
 //    is still the inconsistent-mapping drift class, and any added statement is an unexplained gap.
 //    A different receiver alone (`prisma.customer.findMany` vs `prisma.order.findMany`) is not a
-//    different method, so a per-model copy that dropped a scoping filter still fires. A swap where
+//    different method, so a per-model copy that dropped a scoping filter still fires. #1444: an
+//    object/array literal passed to the swapped call is explained too, but only when no such
+//    literal on EITHER side names scope (carriesScope) — so `logger.info(msg, { durationMs })` vs
+//    `logger.warn(msg, { ...failureFields })` is two log calls, while `findMany({ where: { orgId } })`
+//    vs `findFirst({ where: {} })` still fires. A swap where
 //    EITHER method is a query filter or a guard (isCheckCallee) is never explained — which is why
 //    ghostfolio's own accessTokenLogin/verifyAuthentication pair, the shape this rule was filed for,
 //    still fires: `verifyAuthentication` is a guard name in harvey-route-noauth's vocabulary.
@@ -535,14 +568,15 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
       subB.add(pb);
     }
   }
-  // Only the substituted call's own argument list counts, reached through call parentheses alone:
-  // an object or array literal in between (`findFirst({ where: { orgId } })`) is where scoping and
-  // options live, so its contents stay compared — as does a callback body.
+  // Only the substituted call's own argument list counts, reached through call parentheses — and,
+  // when neither side's literals name scope (#1444), through the object/array literals passed to
+  // it. A callback body always stays compared.
+  const objectsExplained = !carriesScope(a, shapeA, subA) && !carriesScope(b, shapeB, subB);
   const inSubstitutedArgs = (fn: FnTokens, shape: CallShape, subs: Set<number>, i: number): boolean => {
     if (fn.marks[i]! & NESTED_BODY) return false;
     for (let k = shape.enclosing[i]!; k >= 0; k = shape.enclosing[k]!) {
       if (subs.has(k)) return true;
-      if (fn.raw[k] !== "(") return false;
+      if (fn.raw[k] !== "(" && !(objectsExplained && (fn.raw[k] === "{" || fn.raw[k] === "["))) return false;
     }
     return false;
   };

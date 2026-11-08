@@ -274,6 +274,67 @@ export async function ${name}(prisma: Db, session: Session, status: string) {
     expect(findings).toHaveLength(1);
   });
 
+  // #1444: a PAYLOAD object passed to a swapped call is that call's input, explained like a plain
+  // argument; an object that names scope anywhere stays compared (carriesScope).
+  describe("object literals passed to a swapped call (#1444)", () => {
+    const file = (source: string): SecurityPathFile => ({ path: "lib/auth/handlers.ts", source });
+    it("does not flag two log calls at different levels with different payloads (inbox-zero api-middleware.ts)", () => {
+      const log = (name: string, level: string, message: string, field: string): string => `
+function ${name}({ logger, response, error, startedAt }: { logger: Logger; response: Response; error: unknown; startedAt: number }) {
+  logger.${level}("${message}", {
+    durationMs: Date.now() - startedAt,
+    ${field},
+  });
+}`;
+      const findings = divergedCloneFindings([
+        file(log("logCompleted", "info", "External API request completed", "statusCode: response.status") + log("logFailed", "warn", "External API request failed", "...failureFields(error)")),
+      ]);
+      expect(findings).toEqual([]);
+    });
+
+    it("does not flag two sign-in mechanisms with different credential payloads (proposit login-form.tsx)", () => {
+      const submit = (name: string, busy: string, call: string, payload: string): string => `
+const ${name} = async (e: FormEvent) => {
+  e.preventDefault();
+  ${busy}(true);
+  setError("");
+  const supabase = createClient();
+  const { error } = await supabase.auth.${call}({ ${payload} });
+  if (error) {
+    setError(error.message);
+    ${busy}(false);
+  } else {
+    router.push("/dashboard");
+    router.refresh();
+  }
+};`;
+      const findings = divergedCloneFindings([
+        file(submit("handlePassword", "setLoading", "signInWithPassword", "email, password") + submit("handleOtp", "setVerifying", "verifyOtp", "email, token: otpCode, type: 'email'")),
+      ]);
+      expect(findings).toEqual([]);
+    });
+
+    // One case per arm of carriesScope, each with no other scope name in the pair, so dropping any
+    // one arm fails exactly its case.
+    const write = (name: string, call: string, payload: string): string => `
+export async function ${name}(db: Db, row: Row, session: Session) {
+  try {
+    const saved = await db.records.${call}(${payload});
+    return { saved, at: Date.now() };
+  } catch {
+    throw new HttpException("Forbidden", 403);
+  }
+}`;
+    it.each([
+      ["a query-filter key (where)", "findMany", "{ where: { status: row.status, archived: false } }", "count", "{ where: { status: row.status } }"],
+      ["a tenant key (TENANT_KEY_RE) inside string content", "upsert", '{ data: row, onConflict: "org_id,email" }', "insert", '{ data: row, onConflict: "email" }'],
+      ["an owner key (OWNERSHIP_COLUMN, camelCase Id)", "create", "{ data: row, authorId: session.sub }", "createDraft", "{ data: row }"],
+      ["an owner column named by a whole string", "upsert", '{ data: row, onConflict: "author_id" }', "insert", "{ data: row }"],
+    ])("flags a swapped call whose object names scope: %s", (_arm, callA, payloadA, callB, payloadB) => {
+      expect(divergedCloneFindings([file(write("saveA", callA, payloadA) + write("saveB", callB, payloadB))])).toHaveLength(1);
+    });
+  });
+
   it("flags an expression-bodied callback that lost an argument, even as the argument of a substituted call", () => {
     const read = (name: string, wrapper: string, args: string): string => `
   public async ${name}(@Body() body: { id: string }) {
