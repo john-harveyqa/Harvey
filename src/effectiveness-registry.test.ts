@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import type { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { serializeEffectivenessInventory } from "./effectiveness-registry.js";
+import { GroupCpuMeter } from "./process-group-cpu.js";
 import { ValidationWorker, type PendingValidation } from "./__fixtures__/effectiveness-delivery/validation-worker.mjs";
 import type { ScoredGate } from "./scored-gates.js";
 import { discoverEffectivenessRouteGraph } from "./effectiveness-route-graph.js";
@@ -24,9 +25,16 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 const EXPECTED_INVENTORY_SHA = (JSON.parse(readFileSync(new URL("./__fixtures__/effectiveness-delivery/inventory-digest.json", import.meta.url), "utf8")) as { sha256: string }).sha256;
 const CENSUS_SLICE_MS = 10_000;
 // Both input orders build and validate the complete source graph before emitting JSON.
-// Match the default census's finite 180s window (#2218), while preserving the
-// independent cold-validation budget and bounded 10s yields.
-const CENSUS_SLICE_COUNT = 18;
+// GitLab #1539: the census child is CPU-bound, so a wall window measured the host, not the child.
+// MEASURED 2026-11-08 (darwin arm64, `time -l`, load 31-43): 291.6 s wall for 166 s user + 13 s sys,
+// while the hosted heavy runner took 60.2 s (job 17797552580) and 62.7 s (job 17828747519) to close.
+// So the wall window is only a ceiling (CENSUS_SLICE_COUNT slices of 10 s, each returning at once
+// once the child has closed), and the child is judged by the CPU it consumes: killed when it gains
+// none for CENSUS_CPU_STALL_MS (hung, not starved) or spends CENSUS_CPU_BUDGET_MS (broken, not slow;
+// 3.4x the loaded 179 s above). Each slice stays far under vitest's 60 s worker acknowledgement.
+const CENSUS_SLICE_COUNT = 90;
+const CENSUS_CPU_BUDGET_MS = 600_000;
+const CENSUS_CPU_STALL_MS = 90_000;
 const COLD_SOURCE_SLICE_COUNT = 8;
 const PARENT_INVENTORY_GETTER = ["get", "Effectiveness", "Inventory"].join("");
 
@@ -45,6 +53,7 @@ type ManagedChild = {
   closedAt?: number;
   heartbeatTicks: number;
   heartbeatTicksAtClose?: number;
+  cpu?: { meter: GroupCpuMeter; progressAt: number; budgetMs: number; stallMs: number };
 };
 
 function startManagedChild(command: string, args: readonly string[]): ManagedChild {
@@ -109,6 +118,21 @@ async function waitForClose(run: ManagedChild, ms: number): Promise<boolean> {
   }
 }
 
+/** One-member CPU sample of `pid` for GroupCpuMeter; `ps` prints [[hh:]mm:]ss.cc on macOS and Linux. */
+function censusCpuBound(run: ManagedChild, budgetMs = CENSUS_CPU_BUDGET_MS, stallMs = CENSUS_CPU_STALL_MS): void {
+  const pid = run.child.pid ?? 0;
+  run.cpu = { meter: new GroupCpuMeter(pid, childCpuSample(pid)), progressAt: Date.now(), budgetMs, stallMs };
+}
+
+function childCpuSample(pid: number): () => Promise<Map<number, number>> {
+  return () => new Promise((resolve, reject) => {
+    execFile("ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 }, (error, stdout) => {
+      if (error) { if ((error as { code?: unknown }).code === 1) resolve(new Map()); else reject(error); return; }
+      resolve(new Map([[pid, Math.round(stdout.trim().split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000)]]));
+    });
+  });
+}
+
 async function terminateAndReap(run: ManagedChild): Promise<void> {
   if (run.closed) return;
   run.child.kill("SIGTERM");
@@ -119,16 +143,27 @@ async function terminateAndReap(run: ManagedChild): Promise<void> {
   }
 }
 
-async function waitForCensusSlice(run: ManagedChild): Promise<void> {
+async function waitForCensusSlice(run: ManagedChild, sliceMs = CENSUS_SLICE_MS): Promise<void> {
   const startedAt = Date.now();
   const beforeTicks = run.heartbeatTicks;
-  await waitForClose(run, CENSUS_SLICE_MS);
+  await waitForClose(run, sliceMs);
   if (Date.now() - startedAt >= 1_000 && run.heartbeatTicks === beforeTicks) {
     throw new Error("parent event loop did not service a heartbeat while the census child ran");
   }
   if (run.error !== undefined && !run.closed) {
     await terminateAndReap(run);
     throw run.error;
+  }
+  if (!run.closed && run.cpu !== undefined) {
+    // A failed sample is no evidence of a stall; the stall is judged on time since the last advance.
+    const gained = await run.cpu.meter.advance().catch(() => 0);
+    if (gained > 0) run.cpu.progressAt = Date.now();
+    const cause = run.cpu.meter.total >= run.cpu.budgetMs ? `used its ${run.cpu.budgetMs}ms CPU budget`
+      : Date.now() - run.cpu.progressAt >= run.cpu.stallMs ? `gained no CPU for ${run.cpu.stallMs}ms` : undefined;
+    if (cause !== undefined) {
+      await terminateAndReap(run);
+      throw new Error(`reversed detector-census ${cause}: ${Date.now() - run.startedAt}ms elapsed, ${run.cpu.meter.total}ms CPU, ${run.stdout.length} stdout characters; stderr: ${run.stderr}`);
+    }
   }
   if (run.closed && (run.error !== undefined || run.code !== 0)) {
     throw new Error(`detector-census exited ${run.code ?? run.signal ?? "before-spawn"}: ${run.error?.message ?? run.stderr}`);
@@ -168,6 +203,7 @@ beforeAll(() => {
     "--effectiveness-json",
     "--reverse-effectiveness-inputs",
   ]);
+  censusCpuBound(censusRun);
 });
 afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 afterAll(async () => {
@@ -368,6 +404,44 @@ describe("awaited reversed detector-census integration", () => {
         run.child.kill("SIGKILL");
         await waitForClose(run, 5_000);
       }
+    }
+  });
+
+  it("kills a census child that gains no CPU, however short the wall time", async () => {
+    const run = startManagedChild(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    censusCpuBound(run, 600_000, 1_500);
+    try {
+      let failure: unknown;
+      for (let slice = 0; slice < 20 && failure === undefined; slice++) await waitForCensusSlice(run, 500).catch((error: unknown) => { failure = error; });
+      expect(String(failure)).toMatch(/gained no CPU for 1500ms/);
+      expect(run.closed).toBe(true);
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  it("kills a census child that spends its CPU budget", async () => {
+    const run = startManagedChild(process.execPath, ["-e", "for (;;) {}"]);
+    censusCpuBound(run, 1_000, 90_000);
+    try {
+      let failure: unknown;
+      for (let slice = 0; slice < 40 && failure === undefined; slice++) await waitForCensusSlice(run, 500).catch((error: unknown) => { failure = error; });
+      expect(String(failure)).toMatch(/used its 1000ms CPU budget/);
+      expect(run.closed).toBe(true);
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  it("lets a census child that keeps gaining CPU outlast the stall window", async () => {
+    const run = startManagedChild(process.execPath, ["-e", "const end = Date.now() + 4000; while (Date.now() < end) {}"]);
+    censusCpuBound(run, 600_000, 1_500);
+    try {
+      for (let slice = 0; slice < 20 && !run.closed; slice++) await waitForCensusSlice(run, 500);
+      expect(run.closed).toBe(true);
+      expect(run.code).toBe(0);
+    } finally {
+      await terminateAndReap(run);
     }
   });
 
@@ -593,18 +667,20 @@ describe("effectiveness producer inventory (#1910)", () => {
     expect(await validateEffectivenessInventory(inventory)).toEqual([]);
     // 77: GitLab #1373 added configuration:path-identity-coverage (M1-PATH-00); #1498/#1499 added the runtime interpreter version producer; #1503 added dependency-advisory:manifest-osv-advisories.
     // 78: GitLab #1001 (6694dd318, 2026-11-04) added structural-ast:mw-sole-authz (M1 cross-file middleware-sole-authz).
+    // 79: GitLab #1719 (2d82c8b0d, 2026-11-07) added dependency-advisory:lockfile-sync.
     // 123 local Semgrep rules: GitLab #1517 added harvey-jsx-prop-allowlist-admits-type (xss.yml) = 119; 123d83fe3 (2026-10-30)
     // added harvey-secret-in-router-state, harvey-json-state-injection, harvey-unvalidated-resource-origin; 305c0b50a (2026-10-31)
     // added harvey-vite-config-env-exposure.
     expect(inventory.receipt).toMatchObject({
-      mechanicalDefinitions: 78,
+      mechanicalDefinitions: 79,
       localSemgrepFamilies: 10,
       localSemgrepRuleIds: 123,
       registrySemgrepPacks: 6,
     });
-    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(78);
+    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(79);
     expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:path-identity-coverage");
     expect(inventory.receipt.mechanicalProducerIds).toContain("structural-ast:mw-sole-authz");
+    expect(inventory.receipt.mechanicalProducerIds.some((id: string) => id.endsWith(":lockfile-sync"))).toBe(true);
     expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
     expect(inventory.receipt.localSemgrepRules).toHaveLength(123);
     expect(inventory.receipt.registrySemgrepPackIds).toEqual([
