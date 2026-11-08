@@ -6,6 +6,7 @@ import {
   type SourceLanguage,
 } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
+import { maskLiterals, matchingBrace } from "./brace-scan.js";
 import { mechanicalFinding } from "./common.js";
 
 export type SourcePopulationModule = "M5" | "M6";
@@ -175,29 +176,36 @@ function goFindings(file: SourceInput): Finding[] {
 }
 
 function rustFindings(file: SourceInput): Finding[] {
-  const rows: Finding[] = [];
-  const patterns = [
-    { pattern: /\b(?:todo|unimplemented)!\s*\(/g, detail: "A production Rust path contains a `todo!`/`unimplemented!` stub that panics when reached." },
-    { pattern: /\bunsafe\s*\{[^{}]*\.unwrap\s*\(/gs, detail: "An `unsafe` block also calls `.unwrap()`, combining unchecked invariants with a panic path." },
-  ];
-  for (const { pattern, detail } of patterns) {
-    for (const match of file.text.matchAll(pattern)) {
-      const offset = match.index ?? 0;
-      rows.push(mechanicalFinding({
-        id: stableId("M5-RUST-STUB", file, offset),
-        title: "Rust production path contains a panic-prone placeholder",
-        severity: "Low",
-        category: "Maintainability",
-        taxonomy: M5_RUST_STUB_TAXONOMY,
-        location: lineLocation(file, offset),
-        evidence: detail,
-        impact: "A reachable production path can panic instead of returning a typed failure.",
-        fix: "Implement the branch or return a typed error; inside unsafe code, validate the invariant before unwrapping.",
-        precisionTier: "review",
-      }));
+  const stubDetail = "A production Rust path contains a `todo!`/`unimplemented!` stub that panics when reached.";
+  const unsafeDetail = "An `unsafe` block also calls `.unwrap()`, combining unchecked invariants with a panic path.";
+  const hits = [...file.text.matchAll(/\b(?:todo|unimplemented)!\s*\(/g)].map((match) => ({ offset: match.index ?? 0, detail: stubDetail }));
+  // GitLab #1633: `[^{}]*` stopped at the first nested brace and went silent on a stray one. Scan to the
+  // matching brace of each `unsafe {` instead; an unclosed block runs to the end of the file.
+  const masked = maskLiterals(file.text, "rust");
+  let reachedUntil = -1;
+  for (const match of masked.matchAll(/\bunsafe\s*\{/g)) {
+    const start = match.index ?? 0;
+    if (start < reachedUntil) continue;
+    const open = start + match[0].length - 1;
+    const close = matchingBrace(masked, open);
+    const end = close === -1 ? masked.length : close;
+    if (/\.\s*unwrap\s*\(/.test(masked.slice(open, end))) {
+      hits.push({ offset: start, detail: unsafeDetail });
+      reachedUntil = end;
     }
   }
-  return rows;
+  return hits.map(({ offset, detail }) => mechanicalFinding({
+    id: stableId("M5-RUST-STUB", file, offset),
+    title: "Rust production path contains a panic-prone placeholder",
+    severity: "Low",
+    category: "Maintainability",
+    taxonomy: M5_RUST_STUB_TAXONOMY,
+    location: lineLocation(file, offset),
+    evidence: detail,
+    impact: "A reachable production path can panic instead of returning a typed failure.",
+    fix: "Implement the branch or return a typed error; inside unsafe code, validate the invariant before unwrapping.",
+    precisionTier: "review",
+  }));
 }
 
 // GitLab #1419: the ONE list of non-JS languages the M5 classifier examines. The M5 receipt set

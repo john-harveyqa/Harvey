@@ -349,6 +349,11 @@ export function pythonLexicalProblem(text: string): string | undefined {
   return maskPython(text).problem;
 }
 
+/** The file with every Python comment and string literal blanked, offsets and newlines kept. */
+export function pythonCode(text: string): string {
+  return maskPython(text).code;
+}
+
 function stripOuterParens(text: string): string {
   let current = text.trim();
   while (current.startsWith("(") && current.endsWith(")")) {

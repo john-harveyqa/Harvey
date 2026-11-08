@@ -25,7 +25,8 @@ import { loadValidatedSemgrepRegistryInput, materializeSemgrepRegistryExecution,
 import ts from "typescript";
 import { parseFresh, type SourceInput } from "../detectors/common.js";
 import { isGeneratedSource, loadSources, NON_PRODUCT, SOURCE_FILE } from "../detectors/load-sources.js";
-import { pythonLexicalProblem } from "../detectors/m8-vacuous-assertion.js";
+import { pythonCode, pythonLexicalProblem } from "../detectors/m8-vacuous-assertion.js";
+import { delimiterProblem, maskLiterals } from "../scan/brace-scan.js";
 import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistrySnapshotOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
@@ -261,7 +262,11 @@ function syntaxProblem(file: string, text: string): string | undefined {
     const line = first.start === undefined ? undefined : sf.getLineAndCharacterOfPosition(first.start).line + 1;
     return `${line === undefined ? "" : `line ${line}: `}${ts.flattenDiagnosticMessageText(first.messageText, " ")}`;
   }
-  return /\.py$/i.test(file) ? pythonLexicalProblem(text) : undefined;
+  if (/\.py$/i.test(file)) return pythonLexicalProblem(text) ?? delimiterProblem(pythonCode(text));
+  const language = /\.go$/i.test(file) ? "go" : /\.rs$/i.test(file) ? "rust" : undefined;
+  if (language === undefined) return undefined;
+  const problem = delimiterProblem(maskLiterals(text, language));
+  return problem === undefined ? undefined : `${problem}; no ${language} compiler runs in-process, so this is a delimiter-balance check only`;
 }
 
 // "No finding at this file" is a clean verdict only for a file the detector actually looked at. An

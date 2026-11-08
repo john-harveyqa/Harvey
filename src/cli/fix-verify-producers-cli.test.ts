@@ -359,6 +359,27 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     await expectNothingClosed(broken, findings, /no longer parses \((line \d+: |unterminated string literal opened at line 1)/);
   });
 
+  // GitLab #1621 / #1633: the Python/Go/Rust producers are regexes with no parser, so a "fix" that leaves
+  // the file uncompilable read as resolved. Each language is tested both ways: broken stays open, genuinely
+  // fixed still resolves.
+  const POLYGLOT = {
+    "pkg/lib.go": 'package lib\n\nfunc Load() error {\n\tpanic("bad")\n}\n',
+    "src/lib.rs": 'pub fn load(p: *const u8) {\n    unsafe { { let q = p.read(); Some(q).unwrap() } };\n    todo!("later");\n}\n',
+    "src/handler.py": "def run():\n    try:\n        work()\n    except ValueError:\n        pass\n",
+  };
+  it.each([
+    ["Go", "pkg/lib.go", /^M5 — Go library/, 'package lib\n\nfunc Load() error {\n\treturn errors.New("bad"\n', 'package lib\n\nimport "errors"\n\nfunc Load() error {\n\treturn errors.New("bad")\n}\n', /pkg\/lib\.go no longer parses \(line \d: `[({]` is never closed/],
+    ["Rust", "src/lib.rs", /^M5 — Rust/, 'pub fn load(p: *const u8) {\n    unsafe { { let q = p.read(); q.checked() } ;\n}\n', "pub fn load(p: *const u8) -> Option<u8> {\n    Some(unsafe { p.read() })\n}\n", /src\/lib\.rs no longer parses \(line \d: `\{` is never closed/],
+    ["Python", "src/handler.py", /^M5 — Python/, "def run():\n    try:\n        work(\n    except ValueError as error:\n        raise RuntimeError() from error\n", "def run():\n    try:\n        work()\n    except ValueError as error:\n        raise RuntimeError() from error\n", /src\/handler\.py no longer parses \(line \d: /],
+  ])("a %s regex-scored finding on a file that no longer parses is unverifiable, and resolves once genuinely fixed", async (name, file, taxonomy, broken, repaired, reason) => {
+    const slug = name.toLowerCase();
+    const findings = producerFindings(planted(`${slug}-poly-orig`, POLYGLOT), taxonomy).filter((f) => f.location.startsWith(`${file}:`));
+    expect(findings.length).toBeGreaterThan(0);
+    await expectNothingClosed(planted(`${slug}-poly-broken`, { ...POLYGLOT, [file]: broken }), findings, reason);
+    const { out, report } = await verify(planted(`${slug}-poly-fixed`, { ...POLYGLOT, [file]: repaired }), write(`${slug}-poly-fixed`, findings));
+    expect(report.results.map((r) => r.status), out).toEqual(findings.map(() => "resolved"));
+  });
+
   it("an engine finding (slop) in a file that no longer parses is unverifiable, not resolved", async () => {
     const handler = "export async function GET(request: Request) {\n  return new Response('x');\n}\n";
     const findings = detectSlopFindings(loadSources(planted("slop-parse-orig", { "src/handler.ts": handler }))).filter((f) => f.taxonomy === "M5 — Unused parameter");
