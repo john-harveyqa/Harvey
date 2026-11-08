@@ -25,12 +25,14 @@
 // the gate's failure fails the job. What it removes is the state #1288 found — a gate wired to
 // nothing at all — not every way a wired gate can fail to run.
 //
-// How the job STARTS is derived from its `rules`, not taken from the row (#1420, #1416, #1510): every
-// kind of pipeline is evaluated the way GitLab evaluates it, workflow:rules then the job's rules,
-// first match. A job whose rules admit no pipeline is a dead venue and fails, a row whose `when` says
-// automatic over an on-demand job (or the reverse) fails, and a rule outside what this reader evaluates
-// fails rather than being guessed. A manual job is a venue, not a cadence, so the CLI lists every
-// gate that runs only when a Maintainer starts it.
+// How the job STARTS is derived from its `rules`, not taken from the row (#1420, #1416, #1510). A
+// fixed set of pipeline kinds (merge-request, push, web, API, schedule) is evaluated with a model of
+// GitLab's first-match semantics: workflow:rules, then the job's rules. A job whose rules admit none
+// of them reads as a dead venue and fails; a row whose `when` says automatic over an on-demand job (or
+// the reverse) fails; and the rule shapes the reader knows it does not model are refused, not guessed.
+// That model is checked against the shapes jobStart's docstring lists, not against GitLab itself: a
+// rule shape nobody has measured may still misread (GitLab #1787 tracks further coverage). A manual
+// job is a venue, not a cadence, so the CLI lists every gate that runs only when a Maintainer starts it.
 //
 // #1480 moved every venue here from `.github/workflows/` to `.gitlab-ci.yml`. The GitHub tree no
 // longer exists; while it did, it executed nothing after the account was suspended (#1420).
@@ -460,7 +462,8 @@ type CiVars = Readonly<Record<string, string>>;
 /**
  * The `rules:if` subset .gitlab-ci.yml uses: `$A == "literal"`, `$A == $B`, `&&`, `||` and
  * parentheses, where a variable is `$` and word characters (`${A}` is not GitLab's lexeme and is
- * refused). An unset variable equals nothing. Undefined for any other shape, which firstMatch
+ * refused). An unset variable equals another unset variable, as in GitLab (nil == nil is true;
+ * MR !183 fix round 3), and no literal. Undefined for any other shape, which firstMatch
  * reports as unreadable and jobStartProblem as a violation: never guessed, never skipped.
  */
 function ruleIf(expression: string, vars: CiVars): boolean | undefined {
@@ -484,7 +487,7 @@ function ruleIf(expression: string, vars: CiVars): boolean | undefined {
     const left = operand(tokens[index++]);
     if (tokens[index++] !== "==") supported = false;
     const right = operand(tokens[index++]);
-    return left !== undefined && left === right;
+    return left === right;
   };
   const and = (): boolean => {
     let value = primary();
@@ -612,8 +615,9 @@ interface OwnJob {
 }
 
 /**
- * How a job starts in one pipeline: on its own, only once a person presses a manual job, not at all,
- * or `uncertain` because a `changes:`/`exists:` filter (on it or on a job it needs) decides it.
+ * How the reader classifies a job's start in one modelled pipeline: on its own, only once a person
+ * presses a manual job, not at all, or `uncertain` because a `changes:`/`exists:` filter (on it, or
+ * on a job it needs, optionally or not) decides it.
  */
 type Effective = "runs" | "manual" | "none" | "uncertain";
 
@@ -704,7 +708,10 @@ function jobGraph(config: Mapping, workflow: readonly unknown[]) {
       for (const need of needs) {
         const upstream = effective(need.target, pipeline, new Set([...seen, name]));
         if (typeof upstream !== "string") return upstream;
-        if ((upstream === "none" || upstream === "uncertain") && !need.optional) return upstream;
+        // An uncertain upstream may be in the pipeline (and may be manual), so even an optional
+        // `needs:` on it leaves this job's start uncertain (MR !183 fix round 3, F11/F12).
+        if (upstream === "uncertain") return "uncertain";
+        if (upstream === "none" && !need.optional) return "none";
         if (upstream === "manual") waits = true;
       }
     } else {
@@ -744,23 +751,27 @@ function jobGraph(config: Mapping, workflow: readonly unknown[]) {
 
 /**
  * #1420/#1416/#1510 — how the job a cadence names actually starts, derived from its rules rather
- * than taken from the row's hand-written `when`. Each pipeline that can exist is evaluated the way
- * GitLab evaluates it: `workflow:rules` first-match decide whether the pipeline is created at all,
- * then the job's `rules` first-match (or, with none, its job-level `when`) decide whether and how
- * the job runs in it. So a `when: manual` rule shadowing an automatic one, a rule-less manual job,
- * and a job admitted only by pipelines the workflow refuses all read as what they are. A job that
- * waits on a manual job (one it `needs:`, or a blocking manual job in an earlier stage when it has no
- * `needs:`) starts only when a person presses that job, so it reads as on demand, never automatic.
+ * than taken from the row's hand-written `when`. Each modelled pipeline kind (pipelines()) is
+ * evaluated with a model of GitLab's semantics: `workflow:rules` first-match decide whether the
+ * pipeline is created, then the job's `rules` first-match (or, with none, its job-level `when`)
+ * decide whether and how the job runs in it.
  *
- * The `needs:` in force is the matched rule's when it has one (GitLab replaces the job's with it).
+ * MEASURED against tests and the MR !183 reviewers' harnesses, these shapes read as GitLab runs them:
+ * a `when: manual` rule shadowing an automatic one; a rule-less manual job; a job admitted only by
+ * pipelines the workflow refuses; `extends` with merge keys and several parents; a job waiting on a
+ * manual job through the `needs:` in force (a matched rule's replaces the job's) or behind a blocking
+ * manual job in an earlier stage, which reads as on demand; and `$A == $B` with both unset, which is
+ * true as in GitLab.
  *
- * These shapes are outside the model, and each fails closed rather than reading as a start (MR !183
- * fix rounds 1 and 2; the first version said they under-claimed, and several over-claimed):
- * `only:`/`except:`; a `rules:if` that compares a variable the YAML itself sets (global, job,
- * `parallel:matrix`, or a rule's `variables:`); a `rules:if` outside ruleIf's subset, `${VAR}`
- * included. Each of those is unreadable, which is a violation. A matched `changes:`/`exists:` rule
- * claims no start where its outcome depends on files (pathFiltered), and jobStartProblem says so
- * in its own words. This is a list of the shapes measured, not a proof that no other shape exists.
+ * MEASURED to fail closed rather than read as a start: `only:`/`except:`; a `rules:if` that compares
+ * a variable the YAML itself sets (global, job, `parallel:matrix`, or a rule's `variables:`); a
+ * `rules:if` outside ruleIf's subset, `${VAR}` included (each unreadable, which is a violation); and a
+ * matched `changes:`/`exists:` rule on the job or on a job it needs, optionally or not, which claims
+ * no start (pathFiltered, with its own message).
+ *
+ * Any other rule shape is unmeasured and may misread, in either direction. GitLab #1787 tracks
+ * further coverage. Fix rounds 1 to 3 of MR !183 each found shapes an earlier version of this
+ * docstring wrongly said were handled.
  */
 function jobStart(venues: Readonly<Record<string, string>>, file: string, job: string): JobStart | JobProblem {
   const found = jobDefinition(venues, file, job);

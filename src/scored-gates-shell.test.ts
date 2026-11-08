@@ -236,7 +236,6 @@ const CASES: [string, boolean, boolean][] = [
   ["if then echo x; fi\npnpm validate:x", false, false],
   ["; pnpm validate:x", false, false],
   ["pnpm validate:x;; echo hi", false, false],
-  ["! \npnpm validate:x", false, false],
   ["( )\npnpm validate:x", false, false],
   ["{ }\npnpm validate:x", false, false],
   // A connector keeps its whole chain one element, which the checker refuses, newline or not.
@@ -267,13 +266,20 @@ const CASES: [string, boolean, boolean][] = [
   ["x=$(cat <<<\")\")\npnpm validate:x", true, true],
 ];
 
-// #1569 fix round 1: a heredoc inside a command substitution, whose body holds the substitution's own
-// close. Bash versions disagree (MEASURED 2026-11-07: /bin/bash 3.2.57 runs the gate, Homebrew bash
-// 5.3.15 does not; the CI image runs Bash 5), so no single oracle row is true on every runner. The
-// reader refuses the whole script instead, which is the fail-closed answer under either Bash.
+// Scripts on which Bash versions disagree, so no oracle row is true on every runner: CASES must hold
+// only rows on which Bash 3.2 (macOS /bin/bash) and Bash 5 (the CI image) agree. For these the
+// reader refuses the whole script, which is the fail-closed answer under either version, and no
+// Bash verdict is asserted. Audit, MEASURED 2026-11-08: every CASES row run under Homebrew Bash
+// 5.3.15 and /bin/bash 3.2.57; these are the only disagreements found
+// (~/.cache/claude-raw-logs/Harvey/2026-11-08-gates1420-bash5-audit.log).
 const VERSION_DEPENDENT = [
+  // A heredoc inside a command substitution whose body holds the substitution's own close: 3.2 runs
+  // the gate, 5.3 does not (#1569 fix round 1).
   "x=$(cat <<EOF\n)\npnpm validate:x\n(\nEOF\n)",
   "x=\"$(cat <<EOF\n)\npnpm validate:x\nEOF\n)\"",
+  // `!` alone before a newline: a syntax error to 3.2 (nothing runs), an empty negated pipeline to 5.x
+  // (the gate runs). CI light:verify job 17837830950 failed on this row when it pinned 3.2's answer.
+  "! \npnpm validate:x",
 ];
 
 // A compound-command keyword anywhere in the script makes every command in it ambiguous. Each of these

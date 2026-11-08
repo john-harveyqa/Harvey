@@ -560,6 +560,25 @@ describe("#1510 — a job's start is GitLab's first-match evaluation, not a per-
       expect(verdict(`  needs: [y]\n  rules:\n    - if: ${MR}\n      needs: []\n`, automaticRow, manualY)).toBe("");
     });
 
+    // Fix round 3 (MR !183 reviewer probes F11, F12, N1, N2).
+    it("F11/F12: a job that needs a path-filtered job, optionally or not, claims no automatic start", () => {
+      const filteredManualY = `y:\n  rules:\n    - if: ${MR}\n      changes: [src/**]\n      when: manual\n  script: [echo]\n`;
+      const filteredY = `y:\n  rules:\n    - if: ${MR}\n      changes: [src/**]\n  script: [echo]\n`;
+      expect(verdict(`  needs: [{job: y, optional: true}]\n  rules:\n    - if: ${MR}\n`, automaticRow, filteredManualY)).toMatch(notAutomatic);
+      expect(verdict(`  rules:\n    - if: ${MR}\n      needs: [y]\n`, automaticRow, filteredY)).toMatch(notAutomatic);
+      // Control: the same needs on an unfiltered automatic job leaves the start automatic.
+      expect(verdict(`  rules:\n    - if: ${MR}\n      needs: [y]\n`, automaticRow, filteredY.replace("      changes: [src/**]\n", ""))).toBe("");
+    });
+
+    it("N1/N2: two unset variables compare equal, as GitLab evaluates nil == nil", () => {
+      // N1: in an MR pipeline neither is set, so the never-rule matches and the job never starts there.
+      expect(verdict(`  rules:\n    - if: '$CI_COMMIT_BRANCH == $CI_COMMIT_TAG'\n      when: never\n    - if: ${MR}\n`, automaticRow)).toContain("has rules that admit no pipeline");
+      // N2: both unset in an MR pipeline, so the job runs there automatically.
+      expect(verdict(`  rules:\n    - if: '$CI_COMMIT_TAG == $CI_EXTERNAL_PULL_REQUEST_IID'\n`, automaticRow)).toBe("");
+      // A set variable still differs from an unset one.
+      expect(verdict(`  rules:\n    - if: '$CI_PIPELINE_SOURCE == $CI_COMMIT_TAG'\n`, automaticRow)).toContain("has rules that admit no pipeline");
+    });
+
     it("Z1: reads a rules:if comparing a `parallel:matrix` variable as unreadable", () => {
       const matrix = `  parallel:\n    matrix:\n      - A: ["1"]\n  rules:\n    - if: '$A == "1"'\n      when: never\n    - if: ${MR}\n`;
       expect(verdict(matrix, automaticRow)).toContain("which compares `$A`, a variable the YAML sets");
