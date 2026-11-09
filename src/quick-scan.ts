@@ -23,7 +23,7 @@ import type { DependencyReachability, Finding, Severity } from "./findings.js";
 import { SEVERITIES } from "./findings.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
-import { DOC_CONTEXT_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
+import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
 import { isDependencyAdvisoryRow, rollUpDependencyAdvisories, type DependencyAdvisoryRollup } from "./quick-scan-dependency-rollup.js";
 
 export type Grade = "A" | "B" | "C" | "D" | "F";
@@ -149,7 +149,8 @@ const NON_GRADING_CATEGORIES = new Set(["Dependency CVE", "License compliance", 
 // 7/7 of carbon's graded CORS Highs; wildcard+credentials and reflected-origin still grade), and
 // postMessage(data, "*") (a leak only if the data is sensitive — a semantic judgment reserved to
 // the paid LLM tier). Both stay fully reported with the reason stated on the finding.
-const NON_GRADING_TAXONOMIES = new Set([DOC_CONTEXT_CREDENTIAL_TAXONOMY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY]);
+// GitLab #1715 extends the #934 class to test, dev-tooling and marked-placeholder credentials.
+const NON_GRADING_TAXONOMIES = new Set([DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY]);
 
 const isNonGrading = (f: Finding): boolean =>
   (NON_GRADING_CATEGORIES.has(f.category) || NON_GRADING_TAXONOMIES.has(f.taxonomy)) && !f.exploitabilityVerified;

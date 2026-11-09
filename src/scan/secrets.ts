@@ -27,7 +27,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { statSafe } from "../fs-walk.js";
@@ -35,6 +35,7 @@ import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { gitRefusalSummary, gitRepoRootStatus } from "./git-probe.js";
 import { relativizeScanScope } from "./scan-scope.js";
+import { isNonShippingPath } from "./shipping-path.js";
 import { SourceBindings } from "./source-bindings.js";
 
 const GITLEAKS_CONFIG = new URL("./rules/gitleaks-supabase.toml", import.meta.url).pathname;
@@ -84,6 +85,45 @@ export function isDocExamplePath(file: string): boolean {
 // The taxonomy quick-scan's non-grading routing keys on — the finding-level marker that this is a
 // fact-precise format match whose exploitability prior is "placeholder until proven otherwise".
 export const DOC_CONTEXT_CREDENTIAL_TAXONOMY = "Committed credential — docs/example context";
+
+// GitLab #1715 extends the #934 rule to two more contexts with the same prior. (1) Non-shipping code
+// by the shared classifier (src/scan/shipping-path.ts): test files, fixtures, seed and dev scripts,
+// tooling dot-directories and patch files. On Langfuse @ 0ca8994 all 18 Critical secret rows were
+// here or in (2) (MEASURED 2026-11-03). (2) A line that marks its own value as a placeholder to
+// replace (`# CHANGEME`), as compose files and env templates do. Such a gitleaks hit is reported in
+// full at Low with the reason stated and routed non-grading, never dropped. TruffleHog VERIFIED hits
+// stay Critical in either context, on #934's reasoning: a live credential is a live credential.
+// A committed `private-key` match is not lowered by path context: GitLab #1300 (GitHub #2130) pins a
+// committed PEM in a test file at Critical unless its runtime generation is proved, and whether
+// path context alone may lower it is an operator question recorded on GitLab #1715.
+export const NON_SHIPPING_CREDENTIAL_TAXONOMY = "Committed credential — test, dev-tooling or marked-placeholder context";
+// Anchored (fix round of GitLab #1715): the marker is the FIRST word of the line's comment (`# CHANGEME`,
+// `// example`), not any word anywhere in it (`// see example in README`, an `example.com` host), or
+// the matched value itself is a replace-me token.
+const COMMENT_MARKER = /(?:^|\s)(?:#|\/\/)\s*(change[-_]?me|replace[-_]?me|placeholder|example)(?![\w.-])/i;
+const VALUE_MARKER = /\b(change[-_]?me|replace[-_]?me)\b/i;
+
+export function placeholderMarker(line: string | undefined, value?: string): string | undefined {
+  return (line === undefined ? undefined : COMMENT_MARKER.exec(line)?.[1]) ?? (value === undefined ? undefined : VALUE_MARKER.exec(value)?.[1]);
+}
+
+// The matched source line, read from the scanned tree: gitleaks' JSON report carries no line text.
+// A history finding's line belongs to another revision, and a line over 4 KiB (minified code) is no
+// hand-written placeholder, so neither is read.
+function matchedLine(r: GitleaksResult, lines: Map<string, string[] | undefined>): string | undefined {
+  if (r.Commit || !r.StartLine) return undefined;
+  if (!lines.has(r.File)) {
+    let text: string | undefined;
+    try {
+      text = readFileSync(r.File, "utf8");
+    } catch {
+      text = undefined;
+    }
+    lines.set(r.File, text?.split("\n"));
+  }
+  const line = lines.get(r.File)?.[r.StartLine - 1];
+  return line !== undefined && line.length <= 4096 ? line : undefined;
+}
 
 // DECISION (#308): findings render into a client-facing HTML/PDF report, so evidence must NOT
 // reproduce a matched credential verbatim — on a real engagement that string is a LIVE secret.
@@ -177,6 +217,8 @@ export function parseTruffleHogFindings(results: TruffleHogResult[], scope: stri
   return results
     .filter((r) => r.Verified)
     .map((r, i) => {
+      const file = r.SourceMetadata?.Data?.Filesystem?.file ?? r.SourceMetadata?.Data?.Git?.file;
+      const nonShipping = scope !== "bundle" && file !== undefined && isNonShippingPath(relativizeScanScope(file));
       // #1078: TruffleHog ships a per-provider rotation procedure with the result. Harvey's
       // generic "rotate the credential" sentence was replacing the exact instructions.
       const rotationGuide = r.ExtraData?.rotation_guide;
@@ -190,7 +232,7 @@ export function parseTruffleHogFindings(results: TruffleHogResult[], scope: stri
         // #1099: real trufflehog v3 emits `"Redacted": ""` for most detectors (only populated
         // where a detector implements redaction) — `?? "(redacted)"` never falls back on an empty
         // string, so a Critical finding's evidence rendered with a dangling "...provider: .".
-        evidence: `TruffleHog verified detector "${r.DetectorName ?? "unknown"}" against the live provider: ${r.Redacted || "(redacted)"}.${truffleHogProvenance(r)}`,
+        evidence: `TruffleHog verified detector "${r.DetectorName ?? "unknown"}" against the live provider: ${r.Redacted || "(redacted)"}.${truffleHogProvenance(r)}${nonShipping ? " The file is test, fixture or dev-tooling code, which is normally reported at Low (GitLab #1715); this one stays Critical because the credential was verified live." : ""}`,
         impact: "A verified, live credential is exposed; anyone with repo/bundle access can use it directly.",
         fix:
           "Rotate the credential immediately, then remove it from source (and git history if committed)." +
@@ -470,11 +512,13 @@ export function gitleaksAllowlistDisclosure(suppressed: GitleaksSuppression[]): 
   };
 }
 
-export function parseGitleaksFindings(results: GitleaksResult[], scope: string): Finding[] {
+// `root` is the directory gitleaks scanned; without it the path is read through relativizeScanScope.
+export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string): Finding[] {
   const demoKeyLocations = new Set(
     results.filter((r) => r.RuleID === "supabase-demo-key-marker").map((r) => `${r.File}:${r.StartLine ?? 0}`),
   );
   const testIdpFiles = new Set(results.filter((r) => r.RuleID === "harvey-test-idp-marker").map((r) => r.File));
+  const lines = new Map<string, string[] | undefined>();
 
   return results
     .filter((r) => !CORRELATION_MARKER_RULES.has(r.RuleID))
@@ -489,13 +533,22 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string):
       // #934: doc/example context only reclassifies a hit that would otherwise be a graded
       // Critical — review-tier matches are already out of the free grade and keep their tier.
       const docContext = high && isDocExamplePath(r.File);
+      // #1715: a built bundle ships by definition, so only the source tree is classified.
+      const relPath = root !== undefined ? relative(root, r.File) : relativizeScanScope(r.File);
+      // Docs and examples stay under #934 at every tier (its review-tier rows keep their taxonomy).
+      const nonShippingPath = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && isNonShippingPath(relPath);
+      const nonShipping = nonShippingPath && r.RuleID !== "private-key";
+      const committedKeyInTooling = nonShippingPath && high && r.RuleID === "private-key";
+      const marker = !generatedPrivateKeyFixture && !docContext && !nonShipping ? placeholderMarker(matchedLine(r, lines), r.Secret ?? r.Match) : undefined;
+      const contextual = nonShipping || marker !== undefined;
+      const was = high ? "Critical" : "High";
       const evidence = `gitleaks rule "${r.RuleID}" matched: ${gitleaksEvidenceMatch(r)}.`;
       return mechanicalFinding({
         id: `SEC-GL-${scope}-${i + 1}`,
         title: `${r.Description ?? r.RuleID} (${r.RuleID})`,
-        severity: generatedPrivateKeyFixture || docContext ? "Low" : high ? "Critical" : "High",
+        severity: generatedPrivateKeyFixture || docContext || contextual ? "Low" : high ? "Critical" : "High",
         category: "Secret exposure",
-        taxonomy: docContext ? DOC_CONTEXT_CREDENTIAL_TAXONOMY : high ? "Committed credential" : "Possible committed credential",
+        taxonomy: docContext ? DOC_CONTEXT_CREDENTIAL_TAXONOMY : contextual ? NON_SHIPPING_CREDENTIAL_TAXONOMY : high ? "Committed credential" : "Possible committed credential",
         location: `[${scope}] ${r.File}${r.StartLine ? `:${r.StartLine}` : ""}${r.Commit ? ` (commit ${r.Commit.slice(0, 12)})` : ""}`,
         evidence: generatedPrivateKeyFixture
           ? `${evidence} Down-ranked from Critical with source-bound provenance: ${generatedPrivateKeyFixture}. This is still reported for review; test paths alone never suppress a credential.`
@@ -503,19 +556,27 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string):
           ? `${evidence} Down-ranked from Critical: this file also carries a test/example SAML IdP marker (ENTITY_ID / *.example.com) in a CI workflow — treat as a test fixture, confirm before escalating.`
           : docContext
             ? `${evidence} Reclassified from Critical (GitLab #546): the file sits in documentation/example-deployment content (docs, contrib, an example/sample file, or a *.dev.yml compose), where a credential-format match is overwhelmingly a shipped placeholder/default, not an application secret.`
+            : nonShipping
+            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.`
+            : marker !== undefined
+            ? `${evidence} Reclassified from ${was} (GitLab #1715): the matched line marks the value as a placeholder to replace ("${marker}"), so it is a shipped default, not an application secret.`
             : unresolvedKeyTemplate
               ? `${evidence} The matched source contains template interpolation, but its exact generated-key provenance was not proved; retain exposure review and confirm whether any committed credential contributes to the value.`
+              : committedKeyInTooling
+              ? `${evidence} ${relPath} is test, fixture or dev-tooling code, but a committed private key keeps its severity unless it is proved to be generated at test time: confirm it is a throwaway test key and rotate it if it was ever used.`
               : evidence,
         impact: generatedPrivateKeyFixture
           ? "A private-key-shaped value generated at test runtime from an ephemeral keypair, not a committed deployable credential. Confirm the dataflow remains generated and nonproduction."
           : docContext
           ? "A default/placeholder-shaped credential in docs or an example deployment file. Not graded as a live secret — but a committed default does get deployed by whoever copies this file, so confirm it is a placeholder and that your own deployment rotated it."
+          : contextual
+          ? "A credential-shaped value in test or dev-tooling code, or one its own line marks as a placeholder. Not graded as a live secret. A real credential committed here is still readable by anyone with repository access, and a marked default is deployed by whoever does not replace it, so confirm which this is."
           : high
             ? (HIGH_PRECISION_IMPACT[r.RuleID] ?? DEFAULT_HIGH_IMPACT)
             : "Pattern match on a potential secret; confirm before treating as a live credential.",
         fix: generatedPrivateKeyFixture
           ? "No rotation is needed if the source-bound generation path is intact. Keep the fixture generated at runtime; if a static key replaces it, treat that new finding as a committed credential."
-          : docContext
+          : docContext || contextual
           ? "If this is a real credential, rotate it and remove it; if it is the intended placeholder, keep an obviously-fake value and a rotate-me instruction next to it."
           : "Rotate the credential if live, remove from source/history, and add to .gitignore.",
         precisionTier: high ? "high" : "review",
@@ -854,7 +915,7 @@ export function scanSecrets(
   if (glScan.failure) gitleaksFailure = glScan.failure;
   else {
     collectSuppressions(glScan.results);
-    findings.push(...parseGitleaksFindings(glScan.results, "source"));
+    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir));
   }
 
   if (bundleDir) {

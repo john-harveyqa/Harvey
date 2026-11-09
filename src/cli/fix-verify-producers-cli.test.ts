@@ -17,7 +17,8 @@ import type { GateReport } from "../fix/gate.js";
 import { detectSlopFindings } from "../detectors/slop.js";
 import { loadSources } from "../detectors/load-sources.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
-import { runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
+import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
+import { REPLAYED_M1_PRODUCERS, rerunOwner } from "../fix/rerun-engines.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const dir = mkdtempSync(join(tmpdir(), "harvey-fix-verify-producers-"));
@@ -440,13 +441,182 @@ describe("fix-verify never scores an unexamined file resolved", () => {
     expect(report.results.map((r) => r.status)).toEqual(findings.map(() => "resolved"));
   });
 
-  // GitLab #1493: an M1 registry row is withheld, so even a genuinely fixed copy plans no close. A
-  // file-scoped replay would also close it on a copy whose defect merely moved to another file.
-  it("an M1 registry finding stays unverifiable on a fixed copy, naming its producer and the #1620 ruling it waits on", async () => {
-    const app = 'import express from "express";\nconst app = express();\napp.get("/", (_q, r) => r.send("ok"));\nexport default app;\n';
-    const findings = producerFindings(planted("m1-orig", { "src/app.ts": app }), /X-Powered-By/);
+});
+
+// GitLab #1493, under the GitLab #1620 operator ruling (c): the M1 registry producers are replayed,
+// and an M1 row is judged against the whole producer output. Each producer has a measured pair (the
+// unfixed checkout scores `persistent`, a fixed one `resolved`), and a defect moved to another file,
+// or a file the producer's own disclosure says it did not judge, plans no close.
+describe("fix-verify replays the M1 registry producers (#1493, #1620 ruling (c))", () => {
+  const meta = (): unknown => JSON.parse(readFileSync(findingsPath, "utf8")).meta;
+  const writeFindings = (name: string, findings: Finding[]): string => {
+    const path = join(dir, `${name}-findings.json`);
+    writeFileSync(path, JSON.stringify({ meta: meta(), findings }));
+    return path;
+  };
+  const m1Rows = (root: string): Finding[] => {
+    const context = new MechanicalScanContext(root);
+    try {
+      return runRegisteredMechanicalDetectors(context).findings.filter((f) => {
+        const owner = rerunOwner(f);
+        return owner.kind === "producer" && owner.producer.module === "M1";
+      });
+    } finally {
+      context.dispose();
+    }
+  };
+  const producerOf = (f: Finding): string => {
+    const owner = rerunOwner(f);
+    return owner.kind === "producer" ? owner.producer.id : "";
+  };
+  const plantAt = (name: string, files: Record<string, string>): string => {
+    const root = join(dir, name);
+    plant(root, files);
+    return root;
+  };
+
+  describe("on targets/calibration and a copy with each finding's file emptied", () => {
+    const calibration = join(REPO_ROOT, "targets/calibration");
+    const emptied = join(dir, "m1-calibration-emptied");
+    let rows: Finding[] = [];
+    let rowsPath = "";
+
+    beforeAll(() => {
+      // The delivered rows come from the committed dry-run report (as in the #1482 block above), not a
+      // fresh registry run: that is seconds of synchronous CPU, which overran this hook's window under load.
+      const report = JSON.parse(readFileSync(join(REPO_ROOT, "dry-run/findings-report.json"), "utf8")) as { findings: Finding[] };
+      rows = report.findings.filter((f) => {
+        const owner = rerunOwner(f);
+        return owner.kind === "producer" && owner.producer.module === "M1";
+      });
+      rowsPath = writeFindings("m1-calibration", rows);
+      cpSync(calibration, emptied, { recursive: true, filter: (src) => !src.includes("node_modules") });
+      for (const file of new Set(rows.map((f) => f.location.replace(/:\d+$/, "")))) {
+        writeFileSync(join(emptied, file), /\.[cm]?[jt]sx?$/.test(file) ? "export {};\n" : "");
+      }
+    });
+
+    it("every replayed M1 producer but env-schema has a row here, and every row is persistent unfixed with no close planned", async () => {
+      const producers = new Set(rows.map(producerOf));
+      expect([...REPLAYED_M1_PRODUCERS].filter((id) => !producers.has(id))).toEqual(["env-schema"]);
+      const { out, report } = await verify(calibration, rowsPath);
+      for (const f of rows) {
+        const row = report.results.find((r) => r.findingId === f.id);
+        expect(row?.status, `${f.id} ${producerOf(f)} @ ${f.location}: ${row?.detail}`).toBe("persistent");
+      }
+      expect(out).not.toContain("close  ticket");
+    });
+
+    it("each producer's rows resolve once the file is emptied; only leftover-auth's path-keyed rows stay persistent, and none is unverifiable", async () => {
+      const { out, report } = await verify(emptied, rowsPath);
+      const resolvedBy = new Set<string>();
+      for (const f of rows) {
+        const row = report.results.find((r) => r.findingId === f.id);
+        const detail = `${f.id} ${producerOf(f)} @ ${f.location}: ${row?.detail}`;
+        expect(row?.status, detail).not.toBe("unverifiable");
+        if (row?.status === "persistent") {
+          expect(producerOf(f), detail).toBe("leftover-auth");
+          expect(row.detail, detail).toContain("still firing");
+        } else {
+          expect(row?.status, detail).toBe("resolved");
+          expect(out, detail).toContain(`close  ticket of ${f.id}`);
+          resolvedBy.add(producerOf(f));
+        }
+      }
+      expect([...REPLAYED_M1_PRODUCERS].filter((id) => !resolvedBy.has(id))).toEqual(["env-schema"]);
+    });
+  });
+
+  const app = 'import express from "express";\nconst app = express();\napp.get("/", (_q, r) => r.send("ok"));\nexport default app;\n';
+
+  it("express-powered-by: a genuine fix resolves and plans the close", async () => {
+    const findings = m1Rows(plantAt("m1-app-orig", { "src/app.ts": app })).filter((f) => producerOf(f) === "express-powered-by");
     expect(findings.map((f) => f.id)).toEqual([expect.stringMatching(/^SEC-POWERED-BY-/)]);
-    const fixedApp = planted("m1-fixed", { "src/app.ts": app.replace("const app = express();\n", 'const app = express();\napp.disable("x-powered-by");\n') });
-    await expectNothingClosed(fixedApp, findings, /producer express-powered-by .*GitLab #1620 decides whether a fix is judged by the finding's file/);
+    const fixedApp = plantAt("m1-app-fixed", { "src/app.ts": app.replace("const app = express();\n", 'const app = express();\napp.disable("x-powered-by");\n') });
+    const { out, report } = await verify(fixedApp, writeFindings("m1-app", findings));
+    expect(report.results.map((r) => r.status), out).toEqual(["resolved"]);
+    expect(out).toContain(`close  ticket of ${findings[0]!.id}`);
+  });
+
+  it("express-powered-by: the same defect moved to another file is unverifiable, naming where it now fires, and plans no close", async () => {
+    const findings = m1Rows(plantAt("m1-move-orig", { "src/app.ts": app })).filter((f) => producerOf(f) === "express-powered-by");
+    const moved = plantAt("m1-move-target", { "src/app.ts": 'export { default } from "./server";\n', "src/server.ts": app });
+    const { out, report } = await verify(moved, writeFindings("m1-move", findings));
+    expect(report.results.map((r) => r.status), out).toEqual(["unverifiable"]);
+    expect(report.results[0]?.detail).toMatch(/no longer fires at src\/app\.ts, but producer express-powered-by now reports this class at src\/server\.ts \(1 now, 0 delivered\)/);
+    expect(out).not.toContain("close  ticket");
+  });
+
+  // The whole-output comparison counts per file against what was DELIVERED there: another delivered
+  // row of the class still open elsewhere does not block a close, and a defect moved into a file that
+  // already had one does.
+  it("express-powered-by: with two delivered apps, fixing one closes it while the other stays open", async () => {
+    const admin = app.replace("const app", "const adminApp").replace(/app\.get/, "adminApp.get").replace("export default app", "export const adminServer = adminApp");
+    const original = { "src/app.ts": app, "src/admin.ts": admin };
+    const findings = m1Rows(plantAt("m1-two-orig", original)).filter((f) => producerOf(f) === "express-powered-by");
+    expect(findings.map((f) => f.location.replace(/:\d+$/, "")).sort()).toEqual(["src/admin.ts", "src/app.ts"]);
+    const fixedOne = await verify(plantAt("m1-two-fixed", { ...original, "src/app.ts": app.replace("const app = express();\n", 'const app = express();\napp.disable("x-powered-by");\n') }), writeFindings("m1-two", findings));
+    const status = (file: string) => fixedOne.report.results.find((r) => r.location.startsWith(file))?.status;
+    expect([status("src/app.ts"), status("src/admin.ts")], fixedOne.out).toEqual(["resolved", "persistent"]);
+  });
+
+  // A producer that reports each call (prisma-tenant-scope) shows a defect moved into a file that
+  // already had a delivered one as a higher count there. A producer that reports once per file
+  // (express-powered-by) shows the same count there, which is the bound of the ruling's own rule ("a file where no
+  // delivered finding of that taxonomy sits").
+  it("prisma-tenant-scope: a call moved into a file that already had a delivered one plans no close", async () => {
+    const call = (fn: string) => `export async function ${fn}(id: string) {\n  return prisma.task.findUnique({ where: { id } });\n}\n`;
+    const head = 'import { prisma } from "./client";\n';
+    const original = { "src/db/a.ts": head + call("getA"), "src/db/b.ts": head + call("getB") };
+    const findings = m1Rows(plantAt("m1-prisma-two-orig", original)).filter((f) => producerOf(f) === "prisma-tenant-scope");
+    expect(findings.map((f) => f.location.replace(/:\d+$/, "")).sort()).toEqual(["src/db/a.ts", "src/db/b.ts"]);
+    const movedIn = await verify(plantAt("m1-prisma-two-moved", { "src/db/a.ts": "export {};\n", "src/db/b.ts": head + call("getB") + call("getA") }), writeFindings("m1-prisma-two", findings));
+    const row = (file: string) => movedIn.report.results.find((r) => r.location.startsWith(file));
+    expect([row("src/db/a.ts")?.status, row("src/db/b.ts")?.status], movedIn.out).toEqual(["unverifiable", "persistent"]);
+    expect(row("src/db/a.ts")?.detail).toContain("src/db/b.ts (2 now, 1 delivered)");
+    expect(movedIn.out).not.toContain("close  ticket");
+  });
+
+  // env-schema has no row on the calibration target, so its pair is measured on a planted schema/read
+  // pair. Its fix sits in ANOTHER file (the schema), which the whole-tree replay scores correctly.
+  const schema = 'import { createEnv } from "@t3-oss/env-nextjs";\nimport { z } from "zod";\nexport const env = createEnv({\n  server: { DATABASE_URL: z.string().url() },\n  runtimeEnv: { DATABASE_URL: process.env.DATABASE_URL },\n});\n';
+  const reads = "export const config = () => ({ db: process.env.DATABASE_URL, mail: process.env.SENDGRID_API_KEY });\n";
+
+  it("env-schema: unfixed persistent, fixed in the schema file resolved, and a read moved to another file unverifiable", async () => {
+    const original = { "src/lib/env.ts": schema, "src/app/config.ts": reads };
+    const findings = m1Rows(plantAt("m1-env-orig", original)).filter((f) => producerOf(f) === "env-schema");
+    expect(findings.map((f) => f.id)).toEqual(["ENV-undeclared-read-SENDGRID_API_KEY"]);
+    const path = writeFindings("m1-env", findings);
+    expect((await verify(plantAt("m1-env-unfixed", original), path)).report.results.map((r) => r.status)).toEqual(["persistent"]);
+    const declared = plantAt("m1-env-fixed", { ...original, "src/lib/env.ts": schema.replace("DATABASE_URL: z.string().url() }", "DATABASE_URL: z.string().url(), SENDGRID_API_KEY: z.string() }").replace("runtimeEnv: { DATABASE_URL: process.env.DATABASE_URL }", "runtimeEnv: { DATABASE_URL: process.env.DATABASE_URL, SENDGRID_API_KEY: process.env.SENDGRID_API_KEY }") });
+    const fixed = await verify(declared, path);
+    expect(fixed.report.results.map((r) => r.status), fixed.out).toEqual(["resolved"]);
+    const moved = plantAt("m1-env-moved", { ...original, "src/app/config.ts": "export const config = () => ({ db: process.env.DATABASE_URL });\n", "src/app/mail.ts": "export const mailKey = () => process.env.SENDGRID_API_KEY;\n" });
+    const after = await verify(moved, path);
+    expect(after.report.results.map((r) => r.status), after.out).toEqual(["unverifiable"]);
+    expect(after.report.results[0]?.detail).toContain("now reports this class at src/app/mail.ts");
+    expect(after.out).not.toContain("close  ticket");
+  });
+
+  // prisma-tenant-scope is gated off wholesale by a tenant-scoping wrapper dependency, which turns every
+  // call site into a line of its M1-WRAPPER-00 disclosure. A manifest change alone is not a fix.
+  const repo = 'import { prisma } from "./client";\nexport async function getTask(id: string) {\n  return prisma.task.findUnique({ where: { id } });\n}\n';
+
+  it("prisma-tenant-scope: a wrapper dependency added to package.json is unverifiable (not judged), a scoped where resolves", async () => {
+    const original = { "package.json": '{"name":"app"}\n', "src/db/task-repo.ts": repo };
+    const findings = m1Rows(plantAt("m1-prisma-orig", original)).filter((f) => producerOf(f) === "prisma-tenant-scope");
+    expect(findings).toHaveLength(1);
+    const path = writeFindings("m1-prisma", findings);
+    const gated = await verify(plantAt("m1-prisma-gated", { ...original, "package.json": '{"name":"app","dependencies":{"prisma-rls":"^1.0.0"}}\n' }), path);
+    expect(gated.report.results.map((r) => r.status), gated.out).toEqual(["unverifiable"]);
+    expect(gated.report.results[0]?.detail).toMatch(/producer prisma-tenant-scope did not judge src\/db\/task-repo\.ts on this run \(M1-WRAPPER-00/);
+    expect(gated.out).not.toContain("close  ticket");
+    const scoped = await verify(plantAt("m1-prisma-fixed", { ...original, "src/db/task-repo.ts": repo.replace("getTask(id: string)", "getTask(id: string, organizationId: string)").replace("findUnique({ where: { id } })", "findFirst({ where: { id, organizationId } })") }), path);
+    expect(scoped.report.results.map((r) => r.status), scoped.out).toEqual(["resolved"]);
+  });
+
+  it("every M1 registry producer is in exactly one of the replayed and withheld tables", () => {
+    const m1 = MECHANICAL_DETECTORS.filter((d) => d.module === "M1").map((d) => d.id);
+    expect(m1.filter((id) => !REPLAYED_M1_PRODUCERS.has(id))).toEqual(["path-scope-disclosure"]);
   });
 });

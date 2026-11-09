@@ -78,7 +78,7 @@ export async function runGate(findings: Finding[], targetDir: string, opts: Gate
   const engagement = opts.engagement ?? "harvey";
   // #1482: registry producers are replayed over one shared scan context for the whole run.
   const replay = new ProducerReplay(targetDir);
-  const rerun = opts.rerun ?? ((f: Finding, dir: string, s?: SourceInput[]) => rerunDetector(f, dir, s, { registry: opts.registry, replay }));
+  const rerun = opts.rerun ?? ((f: Finding, dir: string, s?: SourceInput[]) => rerunDetector(f, dir, s, { registry: opts.registry, replay, delivered: findings }));
   const sources = opts.sources ?? loadSources(targetDir);
   const priorByIdentity = new Map<string, GateStatus>();
   for (const r of opts.prior?.results ?? []) priorByIdentity.set(r.identity, r.status);

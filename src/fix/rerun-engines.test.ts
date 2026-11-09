@@ -96,11 +96,11 @@ describe("mechanical producer registry ownership (#1482)", () => {
     }
   });
 
-  it("only M5, M6 and M8 producers are replayed; every M1 producer is withheld with its name", () => {
+  it("only M5, M6 and M8 producers and the classified M1 producers are replayed; a withheld M1 producer is named", () => {
     for (const definition of MECHANICAL_DETECTORS) {
       for (const pattern of definition.taxonomies) {
         const owner = rerunOwner({ taxonomy: sample(pattern), category: "Maintainability" });
-        if (owner.kind === "producer") expect(["M5", "M6", "M8"], definition.id).toContain(definition.module);
+        if (owner.kind === "producer") expect(["M5", "M6", "M8"].includes(definition.module) || REPLAYED_M1_PRODUCERS.has(definition.id), definition.id).toBe(true);
         if (definition.module === "M1" && owner.kind === "withheld") expect(owner.producer).toContain(definition.id);
       }
     }
@@ -117,7 +117,8 @@ describe("mechanical producer registry ownership (#1482)", () => {
     expect({ unclassified, both, stale }).toEqual({ unclassified: [], both: [], stale: [] });
   });
 
-  it("no M1 registry taxonomy resolves to an engine or another producer; a withheld one names its producer and the #1620 ruling it waits on", () => {
+  // GitLab #1620 was ruled (c) on 2026-10-31, so no withheld reason may still say it waits on that ruling.
+  it("no M1 registry taxonomy resolves to an engine or another producer; a withheld one names its producer and why", () => {
     for (const definition of MECHANICAL_DETECTORS.filter((d) => d.module === "M1")) {
       for (const pattern of definition.taxonomies) {
         const owner = rerunOwner({ taxonomy: sample(pattern), category: "Security" });
@@ -130,7 +131,8 @@ describe("mechanical producer registry ownership (#1482)", () => {
         if (owner.kind === "withheld") {
           expect(owner.producer, pattern).toContain(definition.id);
           // A `Coverage — …` row is withheld as a disclosure (and is also claimed by path-scope-disclosure).
-          if (!pattern.startsWith("Coverage — ")) expect(owner.why, pattern).toContain("GitLab #1620");
+          if (!pattern.startsWith("Coverage — ")) expect(owner.why, pattern).toMatch(/disclosure/);
+          expect(owner.why, pattern).not.toContain("GitLab #1620");
         }
       }
     }
@@ -177,6 +179,20 @@ describe("producer disclosure taxonomies are declared, not inferred from the cat
         expect(PRODUCER_DISCLOSURE_TAXONOMIES[definition.id] ?? [], `${definition.id}: ${pattern}`).toContain(pattern);
       }
     }
+  });
+
+  // GitLab #1493: a replayed M1 producer's scope rows (`Coverage — …`) must stay withheld, or a row
+  // that says "not judged" would become a closable defect.
+  it("every disclosure-shaped taxonomy of a replayed M1 producer is withheld, whatever category its row claims", () => {
+    const disclosureShaped = /^Coverage — |\bcoverage\b|not[- ]assessed|not judged/i;
+    const checked: string[] = [];
+    for (const definition of MECHANICAL_DETECTORS.filter((d) => REPLAYED_M1_PRODUCERS.has(d.id))) {
+      for (const pattern of definition.taxonomies.filter((t) => disclosureShaped.test(t))) {
+        checked.push(pattern);
+        expect(rerunOwner({ taxonomy: sample(pattern), category: "Security" }).kind, `${definition.id}: ${pattern}`).toBe("withheld");
+      }
+    }
+    expect(checked.length).toBeGreaterThan(0);
   });
 
   it("every Coverage row the real registry emits over the calibration target is withheld by declaration alone", () => {

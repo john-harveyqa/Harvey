@@ -13,5 +13,13 @@ export const TENANT_KEY_RE = /\b(tenant_id|tenantId|organisation_id|organization
 // (`organizationId`, `tenantId`, `teamId`, `userId`) and Prisma also scopes through named RELATIONS
 // (`where: { id, organization: { members: { some: { userId } } } }`), so this admits camelCase,
 // `Id`/`_id` suffixes, and bare relation names, and adds `team`/`company` which the SaaS idiom uses.
+// GitLab #1714 adds `project`: Langfuse, Sentry and PostHog key every tenant row by project, and
+// without it their `where: { id, projectId }` queries read as unscoped. With this and the three
+// prisma-tenant-scope rules of #1714, Langfuse @ 0ca8994's request-reachable rows fell from 191 to 28
+// (MEASURED 2026-11-08).
 export const TENANT_SCOPE_COLUMN =
-  /^(user|owner|tenant|account|org|organisation|organization|customer|workspace|member|profile|team|company|createdby|created_by|author)(id|_id)?$/i;
+  /^(user|owner|tenant|account|org|organisation|organization|customer|workspace|member|profile|team|company|project|createdby|created_by|author)(id|_id)?$/i;
+
+// The project-keyed subset of TENANT_SCOPE_COLUMN (GitLab #1714), for a consumer that admits it only
+// where a present predicate clears a finding, not where it raises one.
+export const PROJECT_SCOPE_COLUMN = /^project(id|_id)?$/i;

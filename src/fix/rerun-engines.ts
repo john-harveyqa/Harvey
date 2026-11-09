@@ -11,9 +11,10 @@
 //     declares the exact taxonomies it can emit (src/fix/rerun-engines.test.ts compares them with the
 //     taxonomy literals in the implementation file and with what the engine emits over the calibration
 //     target), and which of those are disclosure rows.
-//   • MECHANICAL_DETECTORS — the discovery-backed producer registry. Its M5/M6/M8 producers are
-//     replayed through the shared MechanicalScanContext, exactly as a scan runs them.
-// A taxonomy that neither owns, an M1 producer (not replayed here), and a disclosure row are all
+//   • MECHANICAL_DETECTORS — the discovery-backed producer registry. Its M5/M6/M8 producers and the
+//     M1 producers in REPLAYED_M1_PRODUCERS are replayed through the shared MechanicalScanContext,
+//     exactly as a scan runs them.
+// A taxonomy that neither owns, an M1 producer not yet classified as replayed, and a disclosure row are all
 // withheld with the producer named — `unverifiable`, never `resolved`.
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
@@ -86,42 +87,37 @@ export const AST_ENGINES: readonly AstEngine[] = [
 // either replayed (REPLAYED_M1_PRODUCERS) or withheld with what blocks it (M1_WITHHELD_SCOPE).
 const REPLAYED_REGISTRY_MODULES: ReadonlySet<string> = new Set(["M5", "M6", "M8"]);
 
-// GitLab #1493. Replaying ssrf-wrapper and express-powered-by through the real CLI scored the
-// unfixed copy `persistent` and a genuinely fixed copy `resolved`, a fix made in the wrapper file
-// included (the replay runs the whole tree). But a copy whose defect was MOVED to another file (the
-// route body split into a second route, the app constructed in server.ts) also scored `resolved`
-// with a planned close: the verdict looks only at the finding's own file.
-// REASON: no M1 registry producer is replayed by fix-verify, because a file-scoped verdict closes the ticket of a defect that moved to another file, and whether M1 rows must instead compare the whole producer output against the delivered findings is an unmade decision
-// KIND: decisional
-// PROVENANCE: MEASURED 2026-10-30 (ssrf-wrapper and express-powered-by forced into replay over unfixed, fixed and defect-moved copies; raw log ~/.cache/claude-raw-logs/Harvey/2026-10-30-sweep-1493-m1-replay-attempt.log)
-// OWNER: operator
-// DECISION: GitLab #1620 (operator ruling for GitLab #1493) — file-scoped verdict (accepting moved-defect closes, as the M5/M6/M8 replay and the harvey-* semgrep replay already do) or a whole-output comparison for M1
-export const REPLAYED_M1_PRODUCERS: ReadonlySet<string> = new Set<string>();
+// GitLab #1493, unblocked by the GitLab #1620 operator ruling (c) of 2026-10-31: an M1 replay is
+// judged against the whole producer output (src/fix/detector-rerun.ts possibleMoves), so a defect
+// moved to another file, or a file the producer's own disclosure says it did not judge, is
+// `unverifiable`, never `resolved`. MEASURED 2026-11-08 over targets/calibration with every M1
+// producer forced into replay (src/cli/fix-verify-producers-cli.test.ts holds the pair): the 131 rows
+// of the 31 producers below that have a calibration row all scored `persistent` unfixed, and each
+// producer's rows scored `resolved` on a copy with the finding's file emptied, except 12 leftover-auth
+// rows that stay `persistent` because that producer keys on the route path and an emptied admin route
+// is still an unguarded one. env-schema has no calibration row; its pair is a planted schema/read pair
+// in the same test, fixed in the schema file.
+export const REPLAYED_M1_PRODUCERS: ReadonlySet<string> = new Set<string>([
+  "leftover-auth", "counter-race", "bola-owner", "ssrf-wrapper", "pg-idor", "pg-response-exposure", "prisma-tenant-scope",
+  "drizzle-tenant-scope", "client-supplied-tenant", "tenant-guc-scope", "cache-tenant-scope", "storage-tenant-scope",
+  "audit-log-tenant", "webhook-signature", "migration-column-drift", "idempotency", "stale-quota-read", "service-role-literal",
+  "emitter-error", "express-powered-by", "express-security-headers", "raw-body-limit", "ssr-sanitizer", "prop-overshare",
+  "dedup-unique", "bola-cross-file", "mw-sole-authz", "job-tenant-scope", "secret-rotation", "env-schema", "m1-exception-flow",
+  "m1-hardcoded-tenant",
+]);
 
 const M1_SCOPE_NOTES = {
-  "same-file": "declared with no cross-file prerequisite in the producer registry, so its fix normally sits in the reported file, but a defect moved to another file would still read as fixed",
-  "import-graph": "decided across files through the shared import graph, so both the fix and a moved defect can sit outside the reported file",
-  schema: "decided against the SQL migration and schema inventory, so the fix can be a migration rather than an edit to the reported file",
-  "env-schema": "compares env reads with an env schema declared in another file, so the fix can sit outside the reported file",
-  "manifest-gate": "gated on the root manifest's data-access wrapper detection, so a manifest change alone can silence it",
   disclosure: "a disclosure-only producer whose rows state a scope limit no code change clears",
 } as const;
 
 export const M1_WITHHELD_SCOPE: Readonly<Record<string, keyof typeof M1_SCOPE_NOTES>> = {
-  "leftover-auth": "same-file", "counter-race": "same-file", "bola-owner": "same-file", "ssrf-wrapper": "import-graph",
-  "pg-idor": "same-file", "pg-response-exposure": "same-file", "prisma-tenant-scope": "manifest-gate", "drizzle-tenant-scope": "same-file",
-  "client-supplied-tenant": "same-file", "tenant-guc-scope": "same-file", "cache-tenant-scope": "same-file", "storage-tenant-scope": "same-file",
-  "audit-log-tenant": "same-file", "webhook-signature": "same-file", "migration-column-drift": "schema", idempotency: "same-file",
-  "stale-quota-read": "same-file", "service-role-literal": "import-graph", "emitter-error": "same-file", "express-powered-by": "same-file",
-  "express-security-headers": "same-file", "raw-body-limit": "same-file", "ssr-sanitizer": "same-file", "prop-overshare": "same-file",
-  "dedup-unique": "schema", "bola-cross-file": "import-graph", "mw-sole-authz": "import-graph", "job-tenant-scope": "same-file", "path-scope-disclosure": "disclosure",
-  "secret-rotation": "same-file", "env-schema": "env-schema", "m1-exception-flow": "same-file", "m1-hardcoded-tenant": "same-file",
+  "path-scope-disclosure": "disclosure",
 };
 
 function m1WithheldReason(producerId: string): string {
   const scope = M1_WITHHELD_SCOPE[producerId];
   if (scope === undefined) return "an M1 producer fix-verify has not classified (src/fix/rerun-engines.ts#M1_WITHHELD_SCOPE), so nothing shows a replay can score it";
-  return `M1 producers are not replayed by fix-verify until the operator ruling on GitLab #1620 decides whether a fix is judged by the finding's file or by the whole producer output; this one is ${M1_SCOPE_NOTES[scope]}`;
+  return `this M1 producer is not replayed by fix-verify: it is ${M1_SCOPE_NOTES[scope]}`;
 }
 
 // Disclosure taxonomies of registry producers that are otherwise true-finding producers: rows that

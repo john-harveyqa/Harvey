@@ -49,6 +49,14 @@ import {
   TENANT_SCOPE_COLUMN,
   prismaModelCall,
 } from "./prisma-tenant-scope.js";
+import { PROJECT_SCOPE_COLUMN } from "./scope-vocabulary.js";
+
+// GitLab #1714 admitted `project` to TENANT_SCOPE_COLUMN, which clears an ABSENCE finding in the
+// Prisma/Drizzle passes. Here a present key REPORTS at high tier, and on Langfuse @ 0ca8994 the
+// admission produced 3 rows, all false (blob-storage/[id].ts reads `where: { projectId: req.query.id }`
+// and then rejects a row whose project.orgId differs from the API key's org). This pass has no
+// post-fetch ownership clearing, so project-keyed predicates stay out of it until it does (GitLab #1813).
+const isClientTenantColumn = (name: string): boolean => TENANT_SCOPE_COLUMN.test(name) && !PROJECT_SCOPE_COLUMN.test(name);
 
 // The request object, by conventional name. Node/Express and the Next.js Request/NextRequest
 // handler signatures all bind it to one of these.
@@ -277,7 +285,7 @@ function prismaHits(call: ts.CallExpression, tainted: Map<string, string>): Hit[
       for (const prop of n.properties) {
         const key = propertyKeyName(prop);
         const value = propertyValue(prop);
-        if (!key || !value || !TENANT_SCOPE_COLUMN.test(key)) continue;
+        if (!key || !value || !isClientTenantColumn(key)) continue;
         const taint = taintOf(value, tainted);
         if (taint) hits.push({ node: prop, column: key, source: taint.source, root: taint.root, sink: `prisma.${shape.model}.${shape.verb}` });
       }
@@ -296,7 +304,7 @@ function builderHits(whereCall: ts.CallExpression, tainted: Map<string, string>)
     if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && COMPARISON_OPS.has(n.expression.text.toLowerCase())) {
       const col = n.arguments[0];
       const value = n.arguments[1];
-      if (col && value && ts.isPropertyAccessExpression(col) && TENANT_SCOPE_COLUMN.test(col.name.text)) {
+      if (col && value && ts.isPropertyAccessExpression(col) && isClientTenantColumn(col.name.text)) {
         const taint = taintOf(value, tainted);
         if (taint) {
           hits.push({ node: n, column: col.name.text, source: taint.source, root: taint.root, sink: `.where(${n.expression.text}(…))` });
@@ -338,7 +346,7 @@ function supabaseHits(call: ts.CallExpression, tainted: Map<string, string>): Hi
   const hits: Hit[] = [];
 
   const record = (col: string, value: ts.Expression) => {
-    if (!TENANT_SCOPE_COLUMN.test(col)) return;
+    if (!isClientTenantColumn(col)) return;
     const taint = taintOf(value, tainted);
     if (taint) hits.push({ node: call, column: col, source: taint.source, root: taint.root, sink: `.${method}("${col}", …)` });
   };
