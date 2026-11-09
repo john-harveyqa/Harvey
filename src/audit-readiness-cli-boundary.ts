@@ -42,7 +42,7 @@ function redactCliText(text: string, values: readonly string[]): string {
   return redacted;
 }
 
-// Names whose VALUE in process.env is a credential. The boundary cannot know which run-audit read,
+// Names whose VALUE in process.env is a credential. The boundary does not know which of them run-audit read,
 // so any such value present in the process is redacted wherever it appears in an exception message.
 const SECRET_ENV_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|API_?KEY|SERVICE_ROLE|DB_URL|DATABASE_URL|CREDENTIAL|ACCESS_KEY|AUTH)/i;
 
