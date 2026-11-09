@@ -243,14 +243,14 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
   return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), (match, key: string, sep: string, value: string) => {
     if (/^bearer$/i.test(key)) return `${key}${sep}[REDACTED]`;
     // A child's excerpt lands in client-rendered coverage rows, where `[REDACTED]` reads as "a secret was
-    // here". So the key redacts only an assignment-shaped value (`=` or `:` after the key) that looks like a
+    // here". So a suffixed key redacts only an assignment-shaped value (`=` or `:` after the key) that looks like a
     // credential: quoted, or holding a digit or a symbol. `secret-scanning: gitleaks` is prose and stays.
     const assignment = /[=:]/.test(sep);
     const looksLikeCredential = /["']/.test(sep) || /[^A-Za-z-]/.test(value);
-    // The bare words keep their older whitespace-separated form (`token\nabc12345`, the bounded line
-    // redactor's contract); a word with a suffix (`secret-scanning`, `secrets`) needs the assignment.
+    // The bare words redact as they always did, whatever the value's shape (`password=letterswork`, the bounded
+    // line redactor's contract); only a word with a suffix (`secret-scanning`, `secrets`) is held to the credential shape.
     const bareWord = /^(?:token|api[_-]?key|password|secret)$/i.test(key);
-    return looksLikeCredential && (assignment || bareWord) ? `${key}${sep}[REDACTED]` : match;
+    return bareWord || (looksLikeCredential && assignment) ? `${key}${sep}[REDACTED]` : match;
   });
 }
 

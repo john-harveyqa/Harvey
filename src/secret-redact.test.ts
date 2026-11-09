@@ -202,6 +202,17 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
   });
 
   it.each([
+    "password=CorrectHorseBatteryStaple", "password: correct-horse-battery-staple", "PASSWORD=supersecretpassword", "DB_PASSWORD=lettersonlypassword",
+    "token: abcdefghijklmnopqrst", "token=abcdefghijklmnopqrst", "api_key=abcdefghijklmnopqrstuv", "api_key: abcdefghijklmnopqrstuv",
+    "secret: abcdefghij", "secret=abcdefghij", "client_secret=abcdefghijklmnopqrstuvwx",
+  ])("redacts a letters-only value after a bare credential word, as before the suffix widening: %s", (text) => {
+    const value = text.split(/[=:]\s*/)[1]!;
+    const out = redactSecrets(text);
+    expect(out).not.toContain(value);
+    expect(out).toContain("[REDACTED]");
+  });
+
+  it.each([
     "M1 secret-scanning: gitleaks unavailable on PATH",
     "secrets: unavailable-tool",
     "the secretary: Johnathan",
