@@ -76,7 +76,7 @@ export function describeBoundaryFailure(
   const rawCode = (error as { code?: unknown } | null)?.code;
   const raw = error instanceof Error ? error.message : String(error);
   // Code and message are redacted as one string: a connection string split across them is still one.
-  // If redaction consumed the join, the pieces cannot be told apart and the code is not shown.
+  // If redaction consumed the join, the two pieces are no longer separable and the code is not shown.
   const joined = redact(`${typeof rawCode === "string" ? rawCode : ""}${FIELD_JOIN}${raw}`).split(FIELD_JOIN);
   const [codeText, messageText] = joined.length === 2 ? joined as [string, string] : ["", joined.join("")];
   const clean = (text: string): string => text.replace(UNFINISHED_USERINFO, "$1[REDACTED]").replace(/\s+/g, " ").trim();
