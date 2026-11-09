@@ -134,7 +134,7 @@ esac
     expect(receipt.teardown.interrupted).toBe(true);
     expect(receipt.teardown.leftover).toEqual([]);
     expect(receipt.teardown.removed.some((x) => x.status === null)).toBe(true);
-  }, 60_000);
+  });
 
   it("leaves the container behind when the harness retries nothing (the failing direction)", async () => {
     const copy = join(work, "single-attempt");
@@ -145,5 +145,5 @@ esac
     const r = await runHarness(join(copy, "postgrest-delete-probe.mjs"));
     expect(r.containers).not.toBe("");
     expect(r.code).toBe(127);
-  }, 60_000);
+  });
 });
