@@ -242,7 +242,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     note: "Sheet, SSR Security: 'Shape Data Explicitly at the Server/Client Boundary' — the sheet calls this the most critical architectural concern in SSR. CORRECTION TO THE RECORD (#1238, 2026-07-27): #1238 was filed saying 'nothing scores the server-to-client component boundary'. That was FALSE — detectServerClientLeak has scored exactly this class since #848 (M9C-LEAK-POS, live in validate-source-recall). What was real is narrower and was still worth closing: the check recognised a raw row ONLY through a Supabase/Drizzle `.from().select()` chain, so the repo/DAO and Prisma model reads every non-Supabase app uses were invisible, and the fixture ALSO had no Client Component to import (the boundary was not expressible). #1238 widened the row-read shape and planted client-profile.tsx. MEASURED 2026-07-27: caught at review tier. Scored under M9, where the detector lives — calibration.test.ts's '#1238 OWASP React RSC boundary' block, since runMechanicalScan is not that detector's pipeline.",
   },
   {
-    id: "P-OWASP-REACT-SSR-SANITIZER",
+    id: "P-OWASP-REACT-SSR-SANITIZER", producerIds: ["mechanical:structural-ast:ssr-sanitizer"],
     kind: "positive",
     cls: "Browser-only sanitizer (DOMPurify) called in a server-rendered component",
     location: "src/owasp-react/ssr-browser-sanitizer.tsx",
@@ -306,7 +306,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     note: "Sheet, Sensitive Data Exposure: 'Keep Sensitive Data Out of URLs'. `navigate(`/reset?token=${passwordResetToken}`)` writes the token to browser history, to the Referer header of every subsequent third-party request, and to any proxy or analytics log on the path. CLOSED by #1237, and NOT with a new rule: harvey-secret-in-url-param already scored this class and was simply anchored on OUTBOUND HTTP sinks (fetch/axios), so #1237 added the client-side navigation sinks to it — the second facet gap of the same shape as #1240's, found in the same corpus. MEASURED 2026-07-27, caught at review tier, which is where this honestly belongs: deciding a query-parameter NAME carries a secret is a naming heuristic. The allowlist stays narrow and deliberately omits `session` and `code` — a conference `?session=` and an OAuth `?code=` are routine. The useResetRedirectSafe form in the same fixture stays silent. The merged sheet (GitLab #707) extends the subsection to router location state, which this row does not reach: P-OWASP-REACT-ROUTER-STATE-SECRET.",
   },
   {
-    id: "P-OWASP-REACT-PROP-OVERSHARE",
+    id: "P-OWASP-REACT-PROP-OVERSHARE", producerIds: ["mechanical:structural-ast:prop-overshare"],
     kind: "positive",
     cls: "Whole account object passed as a prop to a component that needs two fields of it",
     location: "src/owasp-react/oversharing-props.tsx",
@@ -316,7 +316,7 @@ export const owaspReactEntries: CorpusEntry[] = [
     note: "Sheet, Sensitive Data Exposure: 'Minimize Sensitive Data in Component State and Props'. The SSN and session token reach React's Fiber tree, which session-recording scripts and browser extensions read, even though neither is rendered. KEPT AFTER THE MERGE (GitLab #707, 2026-10-22): the subsection survives verbatim, but the merged sheet dropped the Fiber-tree sentence and instead says component internals have been exposed through DOM node properties and that omitting a value from rendered HTML does not make it private from scripts in the same page — the same exposure, described by a different mechanism, so the row stands and no longer leans on the Fiber wording. CLOSED by #1252 (src/scan/prop-overshare.ts); MEASURED 2026-07-31, caught at review tier. CORRECTION TO THE RECORD: this row was left as a measured gap on 2026-07-27 with the reason 'scoring it needs to know which fields of an app's own types are sensitive, which is a per-app judgment rather than a syntactic shape'. Half of that is true and it is not the half that blocks a rule — WHICH names are sensitive is a naming heuristic, which is why this is review tier and not free-count, but WHETHER the whole object was passed is purely syntactic, and it is that conjunct that makes the heuristic usable. Its own bounds are stated in the finding's impact text: the type must be declared in the same file, only declared types are read, and the vocabulary is a fixed list.",
   },
   {
-    id: "P-OWASP-REACT-PROP-OVERSHARE-SPREAD",
+    id: "P-OWASP-REACT-PROP-OVERSHARE-SPREAD", producerIds: ["mechanical:structural-ast:prop-overshare"],
     kind: "positive",
     cls: "Whole object with a sensitive field spread into a component's props",
     location: "src/owasp-react/oversharing-props-spread.tsx",
@@ -1126,6 +1126,20 @@ export const owaspReactEntries: CorpusEntry[] = [
     cls: "Server-side DOMPurify instance from createDOMPurify(jsdom) under a name other than DOMPurify",
     location: "src/owasp-react/ssr-dompurify-jsdom-alias.tsx",
     note: "GitLab #1518. The merged sheet's jsdom recipe with the instance named `purify`, rendered from a CMS body and from the query string. MEASURED 2026-10-22: the CMS form drew the HIGH-tier harvey-dangerously-set-inner-html and the review-tier -prop rule, a false positive on the recipe the sheet recommends. The five XSS rules that list DOMPurify.sanitize (base.yml harvey-dangerously-set-inner-html, xss.yml harvey-dom-innerhtml, -stored and -prop, injection.yml harvey-html-template-literal) now clear `$P.sanitize(...)` where `$P` is a const initialised by calling the default export of \"dompurify\" and its `.sanitize` is never reassigned. MEASURED 2026-10-30 (semgrep 1.173.0): fully silent. The query-string component is what makes this row able to fail at HIGH tier when the instance arm is removed; its twin is P-OWASP-REACT-SSR-DOMPURIFY-FAKE-INSTANCE. The file also carries one sink for each of the other three rules (a DOM innerHTML assignment from location.hash, a Supabase-read body, an Express res.send of an HTML template literal), each drawing its rule on main's rules and silent with the bound instance arm; their fake twins are P-OWASP-REACT-SSR-DOMPURIFY-FAKE-DOM, -FAKE-STORED and -FAKE-SEND.",
+  },
+  {
+    id: "N-OWASP-REACT-SSR-DOMPURIFY-DEFAULT-ALIAS",
+    kind: "negative",
+    cls: "The default export of dompurify under a name other than DOMPurify, called as an instance",
+    location: "src/owasp-react/ssr-dompurify-default-alias.tsx",
+    note: "GitLab #1639, the second shape left after #1518. `import DP from \"dompurify\"; DP.sanitize(x)`: the default export is itself a DOMPurify instance, and only an instance BUILT by calling it was cleared. MEASURED 2026-11-09 (semgrep 1.173.0, `validate-calibration`): with the binding arm the row is cleared and the gate exits 0; with base.yml, xss.yml and injection.yml reverted to main the row is a high-tier FALSE POSITIVE in the free count and the gate exits 1. The fixture is a client module because the same import in an async Server Component is P-OWASP-REACT-SSR-SANITIZER's defect. The arm clears `$P.sanitize(...)` when `$P` is the default import (or require) of \"dompurify\" or \"isomorphic-dompurify\" and its `.sanitize` is never reassigned, so a local object with a `sanitize` method stays reported: P-OWASP-REACT-SSR-DOMPURIFY-FAKE-INSTANCE and its -DOM, -STORED and -SEND siblings are the failing direction.",
+  },
+  {
+    id: "N-OWASP-REACT-SSR-DOMPURIFY-ISOMORPHIC",
+    kind: "negative",
+    cls: "The default export of isomorphic-dompurify under a name other than DOMPurify, called as an instance",
+    location: "src/owasp-react/ssr-dompurify-isomorphic.tsx",
+    note: "GitLab #1639. `import purify from \"isomorphic-dompurify\"; purify.sanitize(x)`. The issue asked for `createDOMPurify` imported from isomorphic-dompurify, but MEASURED 2026-11-09 (npm pack isomorphic-dompurify 4.7.0, dist/index.d.ts): the package exports a DOMPurify instance as its default and has no createDOMPurify, so the real shape is the default export under an alias, the same shape as N-OWASP-REACT-SSR-DOMPURIFY-DEFAULT-ALIAS with a different module. MEASURED 2026-11-09 (semgrep 1.173.0, `validate-calibration`): with the binding arm the row is cleared and the gate exits 0; with base.yml, xss.yml and injection.yml reverted to main it is a high-tier FALSE POSITIVE in the free count and the gate exits 1. The twins that keep firing are the P-OWASP-REACT-SSR-DOMPURIFY-FAKE-* rows.",
   },
   {
     id: "P-OWASP-REACT-SSR-DOMPURIFY-FAKE-INSTANCE",

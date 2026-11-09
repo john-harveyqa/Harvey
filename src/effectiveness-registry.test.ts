@@ -6,12 +6,13 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
-import { serializeEffectivenessInventory } from "./effectiveness-registry.js";
+import { CORPUS } from "./scan/calibration.js";
+import { buildEffectivenessInventory, serializeEffectivenessInventory } from "./effectiveness-registry.js";
 import { ownGroupUntilExit } from "./cli/cpu-bound-child-test-support.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
 import { createCpuBoundJudge, GroupCpuMeter, type CpuBoundJudge, type CpuBoundKind } from "./process-group-cpu.js";
 import { ValidationWorker, type PendingValidation } from "./__fixtures__/effectiveness-delivery/validation-worker.mjs";
-import type { ScoredGate } from "./scored-gates.js";
+import { SCORED_GATES, type ScoredGate } from "./scored-gates.js";
 import { discoverEffectivenessRouteGraph } from "./effectiveness-route-graph.js";
 import type { EffectivenessInventory, EffectivenessProducer } from "./effectiveness-schema.js";
 import { HEAVY_CLI_TESTS, shardHeavyTests } from "./heavy-cli-tests.js";
@@ -639,6 +640,57 @@ describe("literal taxonomy source facts", () => {
   });
 });
 
+describe("a failed inventory build names a symlinked node_modules (#1508, seam of #1606)", () => {
+  // The helper has its own unit test (effectiveness-route-graph.test.ts); this drives the one production use, the
+  // throw in buildEffectivenessInventory. An unknown-producer receipt makes validation fail whatever the install looks like.
+  function failingBuild(linkModules: boolean): string {
+    const root = mkdtempSync(join(tmpdir(), "harvey-symlink-note-"));
+    const install = mkdtempSync(join(tmpdir(), "harvey-symlink-note-install-"));
+    try {
+      cpSync(join(REPO_ROOT, "src"), join(root, "src"), { recursive: true });
+      cpSync(join(REPO_ROOT, "tools"), join(root, "tools"), { recursive: true });
+      cpSync(join(REPO_ROOT, ".gitlab-ci.yml"), join(root, ".gitlab-ci.yml"));
+      cpSync(join(REPO_ROOT, "ci", "gitlab"), join(root, "ci", "gitlab"), { recursive: true });
+      // scoredGates: [] leaves these CLIs unclassified, so the scored-venue registry check would throw first.
+      for (const id of ["run-audit", ...SCORED_GATES.map((gate) => gate.id)]) rmSync(join(root, "src", "cli", `${id}.ts`), { force: true });
+      const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { packageManager?: string };
+      delete manifest.packageManager;
+      writeFileSync(join(root, "package.json"), JSON.stringify(manifest));
+      if (linkModules) symlinkSync(install, join(root, "node_modules"));
+      const unknown = createProducerExecutionReceipt({
+        executionId: "symlink-note:unknown",
+        producerId: "unknown",
+        implementationId: "src/unknown.ts#unknown",
+        module: "M1",
+        tier: "free",
+        findingFamilyIds: ["UNKNOWN"],
+        findingIds: [],
+        edges: [{ kind: "conservation-consume", from: "unknown", to: "symlink-note:unknown" }],
+      });
+      try {
+        buildEffectivenessInventory({ root, scoredGates: [], producerExecutionReceipts: [unknown] });
+      } catch (error) {
+        return (error as Error).message;
+      }
+      throw new Error("the inventory build accepted a receipt for an unknown producer");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(install, { recursive: true, force: true });
+    }
+  }
+
+  it("appends the symlink note to the thrown message, and only when node_modules is a symlink", () => {
+    const linked = failingBuild(true);
+    expect(linked).toContain("effectiveness inventory is invalid:");
+    expect(linked).toContain("unknown producer unknown");
+    expect(linked).toContain("is a symlink to");
+    expect(linked).toContain("environment problem, not a source defect");
+    const plain = failingBuild(false);
+    expect(plain).toContain("unknown producer unknown");
+    expect(plain).not.toContain("is a symlink to");
+  }, 120_000);
+});
+
 describe("effectiveness producer inventory (#1910)", () => {
   beforeAll(() => {
     if (censusInventory === undefined) throw new Error("unit inventory unavailable after reversed census failure");
@@ -895,6 +947,80 @@ describe("effectiveness producer inventory (#1910)", () => {
       venueIds: [],
       exemptionId: "exemption:not-a-producer:disclosure-only",
     });
+  });
+
+  // GitLab #1731 / #1605. The linkage rule is documented once, on familyCorpusIds in effectiveness-registry.ts. Each producer
+  // below has calibration rows validate-calibration scores, and gained its venue (and lost exemption:unscored) when the
+  // rule learned to read them. MEASURED 2026-11-09: the census inventory built before and after the rule change.
+  const NOW_SCORED: Readonly<Record<string, readonly string[]>> = {
+    "mechanical:structural-ast:bola-cross-file": ["validate-calibration"],
+    "mechanical:structural-ast:bola-owner": ["validate-calibration", "validate-source-recall"],
+    "mechanical:structural-ast:cache-tenant-scope": ["validate-calibration"],
+    "mechanical:structural-ast:counter-race": ["validate-calibration"],
+    "mechanical:structural-ast:dedup-unique": ["validate-calibration"],
+    "mechanical:structural-ast:drizzle-tenant-scope": ["validate-calibration"],
+    "mechanical:structural-ast:emitter-error": ["validate-calibration"],
+    "mechanical:structural-ast:express-powered-by": ["validate-calibration"],
+    "mechanical:structural-ast:express-security-headers": ["validate-calibration"],
+    "mechanical:structural-ast:handrolled-indicators": ["validate-calibration"],
+    "mechanical:structural-ast:job-tenant-scope": ["validate-calibration"],
+    "mechanical:structural-ast:mw-sole-authz": ["validate-calibration"],
+    "mechanical:structural-ast:pg-idor": ["validate-calibration", "validate-source-recall"],
+    "mechanical:structural-ast:pg-response-exposure": ["validate-calibration"],
+    "mechanical:structural-ast:prisma-tenant-scope": ["validate-calibration", "validate-precision"],
+    "mechanical:structural-ast:prop-overshare": ["validate-calibration"],
+    "mechanical:structural-ast:service-role-literal": ["validate-calibration"],
+    "mechanical:structural-ast:ssr-sanitizer": ["validate-calibration"],
+    "mechanical:structural-ast:ssrf-wrapper": ["validate-calibration"],
+    "mechanical:structural-ast:webhook-signature": ["validate-calibration"],
+    "quality:knip": ["validate-calibration"],
+  };
+
+  it("pins the producers whose calibration rows link to validate-calibration, and fails if a venue is removed", () => {
+    const inventory = freshInventory();
+    for (const [id, venues] of Object.entries(NOW_SCORED)) {
+      const row = producer(inventory, id);
+      expect(row.venueIds, id).toEqual(venues);
+      expect(row.exemptionId, id).toBeUndefined();
+    }
+    // Exact-name linkage, never substring: no calibration row names these producers, so they stay exempt rather than
+    // inherit another producer's row through a generic keyword.
+    for (const id of [
+      "mechanical:structural-ast:client-supplied-tenant",
+      "mechanical:structural-ast:leftover-auth",
+      "mechanical:structural-ast:raw-body-limit",
+      "mechanical:structural-ast:secret-rotation",
+      "mechanical:structural-ast:stale-quota-read",
+    ]) {
+      expect(producer(inventory, id), id).toMatchObject({ venueIds: [], exemptionId: expect.stringMatching(/^exemption:unscored:/) });
+    }
+  });
+
+  it("binds the five M5 knip rows and the quality:knip producer to the validate-calibration venue (#1605)", () => {
+    const inventory = freshInventory();
+    const venue = inventory.venues.find((row) => row.id === "validate-calibration");
+    expect(venue?.corpusIds).toEqual(expect.arrayContaining(["M5-P-DEAD-EXPORT", "M5-P-DEAD-FILE", "M5-N-NEXT-MAGIC", "M5-N-DYNAMIC-REF", "M5-N-PUBLIC-API"]));
+    const knip = producer(inventory, "quality:knip");
+    expect(knip.venueIds).toEqual(["validate-calibration"]);
+    const coverage = inventory.receipt.familyCoverage.filter((row) => row.producerId === "quality:knip");
+    expect(coverage.length).toBeGreaterThan(0);
+    for (const row of coverage) {
+      expect(row.kind).toBe("scored-family-binding");
+      expect(row.scoredBindings.flatMap((binding) => binding.corpusIds)).toEqual(expect.arrayContaining(["M5-P-DEAD-EXPORT", "M5-P-DEAD-FILE"]));
+    }
+  });
+
+  it("every corpus row that declares producerIds names a producer the inventory holds, linked to a venue", () => {
+    const inventory = freshInventory();
+    const declared = CORPUS.filter((row) => (row.producerIds ?? []).length > 0);
+    expect(declared.length).toBeGreaterThan(0);
+    for (const row of declared) {
+      for (const id of row.producerIds ?? []) {
+        const owner = inventory.producers.find((candidate) => candidate.id === id);
+        expect(owner, `${row.id} names ${id}`).toBeDefined();
+        expect(owner?.venueIds, `${row.id} names ${id}`).toContain("validate-calibration");
+      }
+    }
   });
 
   it("does not infer hardcoded-tenant runtime liveness from scored-corpus registration", () => {

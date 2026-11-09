@@ -646,10 +646,15 @@ rules:
       # required), and never re-pointed by assigning its `.sanitize`. A local object with a
       # `sanitize` method (`const fakePurify = { sanitize: (x) => x }`) is not cleared.
       # MEASURED 2026-10-30 (semgrep 1.173.0): `purify.sanitize(x)` drew this rule before the arm.
+      # GitLab #1639: the same binding, one more shape. The default export of "dompurify" or
+      # "isomorphic-dompurify" is itself an instance, so `import DP from "dompurify"` clears
+      # `DP.sanitize(...)` under any local name. MEASURED 2026-11-09 (npm pack isomorphic-dompurify
+      # 4.7.0): its default export is the instance and it has no `createDOMPurify` export, so that
+      # package needs only this direct arm.
       - &dompurify_instance
         patterns:
           - pattern: $PURIFY.sanitize(...)
-          - pattern-either:
+          - pattern-either: &dompurify_instance_binding
               - pattern-inside: |
                   import $CREATE from "dompurify";
                   ...
@@ -659,6 +664,18 @@ rules:
                   const $CREATE = require("dompurify");
                   ...
                   const $PURIFY = $CREATE(...);
+                  ...
+              - pattern-inside: |
+                  import $PURIFY from "dompurify";
+                  ...
+              - pattern-inside: |
+                  import $PURIFY from "isomorphic-dompurify";
+                  ...
+              - pattern-inside: |
+                  const $PURIFY = require("dompurify");
+                  ...
+              - pattern-inside: |
+                  const $PURIFY = require("isomorphic-dompurify");
                   ...
           - pattern-not-inside: |
               $PURIFY.sanitize = $F;
@@ -1057,17 +1074,7 @@ rules:
             - pattern-either:
                 - pattern: "<$EL dangerouslySetInnerHTML={{ __html: $PURIFY.sanitize(...) }} />"
                 - pattern: "<$EL dangerouslySetInnerHTML={{ __html: $PURIFY.sanitize(...) }}>...</$EL>"
-            - pattern-either: &dompurify_instance_binding
-                - pattern-inside: |
-                    import $CREATE from "dompurify";
-                    ...
-                    const $PURIFY = $CREATE(...);
-                    ...
-                - pattern-inside: |
-                    const $CREATE = require("dompurify");
-                    ...
-                    const $PURIFY = $CREATE(...);
-                    ...
+            - pattern-either: *dompurify_instance_binding
             - pattern-not-inside: |
                 $PURIFY.sanitize = $F;
                 ...

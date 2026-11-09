@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -860,6 +860,40 @@ export function unrelatedOuter(command: string, args: string[]) {
     const edges = PRODUCER_ROUTE_EDGE_KINDS.map((kind, ordinal) => ({ kind, from: `n${ordinal}`, to: `n${ordinal + 1}` }));
     const receipt = createProducerExecutionReceipt({ executionId: "all-edges", producerId: "one", implementationId: "src/producer.ts#produce", module: "M1", tier: "free", findingFamilyIds: ["ONE"], findingIds: [], edges });
     expect(receipt.edges.map((edge) => edge.kind)).toEqual(PRODUCER_ROUTE_EDGE_KINDS);
+  });
+});
+
+describe("the M5 knip calibration venue reaches quality:knip (#1605)", () => {
+  // The REAL src/scan/knip-calibration.ts is copied into a fixture root beside stubs for everything it imports, so the
+  // spawn that binds quality:knip to validate-calibration is read from production text, not re-typed here.
+  const knipSource = readFileSync(new URL("./scan/knip-calibration.ts", import.meta.url), "utf8");
+  const LITERAL_SPAWN = 'execFileSync("tools/harvey-tsx", ["src/cli/quality-scan.ts", target, "--out", out], { cwd: repoRoot,';
+  const COMPUTED_SPAWN = 'execFileSync(join(repoRoot, "tools", "harvey-tsx"), [join(repoRoot, "src", "cli", "quality-scan.ts"), target, "--out", out], {';
+  const knip = { producerId: "quality:knip", file: "src/quality-scan.ts", symbol: "knipToFindings", kind: "function" as const, deliveryKind: "registry-dispatch" as const };
+
+  function knipFixture(calibrationSource: string, validateSource: string): string {
+    const root = fixture("export {};\n");
+    symlinkSync(join(process.cwd(), "node_modules"), join(root, "node_modules"), "dir");
+    for (const dir of ["cli", "scan"]) mkdirSync(join(root, "src", dir));
+    writeFileSync(join(root, "src", "quality-scan.ts"), "export interface Finding { id: string; taxonomy: string }\nexport function knipToFindings(): Finding[] { return [] }\n");
+    writeFileSync(join(root, "src", "cli", "quality-scan.ts"), 'import { knipToFindings } from "../quality-scan.ts"; knipToFindings();\n');
+    writeFileSync(join(root, "src", "findings.ts"), "export interface Finding { id: string }\n");
+    writeFileSync(join(root, "src", "scan", "calibration.ts"), "export interface CorpusEntry { id: string }\nexport interface CoverageMatrix { rows: unknown[] }\nexport function buildCoverageMatrix(_f: unknown[], _r: unknown[]): CoverageMatrix { return { rows: [] } }\n");
+    writeFileSync(join(root, "src", "scan", "knip-calibration.ts"), calibrationSource);
+    writeFileSync(join(root, "src", "cli", "validate-calibration.ts"), validateSource);
+    return root;
+  }
+
+  const CALLS_KNIP_BLOCK = 'import { scoreKnipCalibration } from "../scan/knip-calibration.js"; scoreKnipCalibration(process.cwd(), [], false);\n';
+  const routedProducers = (root: string): string[] => discoverEffectivenessVenueRouteGraphs(root, [knip], ["src/cli/validate-calibration.ts"])[0]!.routes.map((route) => route.producerId);
+
+  it("routes validate-calibration to quality:knip through the literal quality-scan spawn, and loses the route in both failing directions", () => {
+    expect(knipSource, "production source no longer spawns the literal launcher, so the venue route would vanish").toContain(LITERAL_SPAWN);
+    expect(routedProducers(knipFixture(knipSource, CALLS_KNIP_BLOCK))).toEqual(["quality:knip"]);
+    // The knip block removed from validate-calibration.
+    expect(routedProducers(knipFixture(knipSource, "export {};\n"))).toEqual([]);
+    // The spawn rewritten to the computed form the route graph does not follow.
+    expect(routedProducers(knipFixture(knipSource.replace(LITERAL_SPAWN, COMPUTED_SPAWN), CALLS_KNIP_BLOCK))).toEqual([]);
   });
 });
 

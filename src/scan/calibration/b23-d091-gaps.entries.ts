@@ -16,7 +16,7 @@ import type { CorpusEntry } from "./types.js";
 
 export const b23D091GapEntries: CorpusEntry[] = [
   {
-    id: "P-D091-SIG-ENCODING",
+    id: "P-D091-SIG-ENCODING", producerIds: ["mechanical:structural-ast:webhook-signature"],
     kind: "positive",
     cls: "Webhook signature decoded as hex when the provider sends base64",
     location: "src/d091/webhook-sig-encoding.ts",
@@ -26,7 +26,7 @@ export const b23D091GapEntries: CorpusEntry[] = [
     note: "D-091 item 12. `svix-signature` (Svix/Resend, base64) verified through `Buffer.from(sig, \"hex\")` — every genuine delivery fails and the handler is silently inoperative. #1230 recorded this as blocked on 'a per-provider expected-encoding table Harvey doesn't have'; re-checked and shipped, because the signature HEADER NAME carries the provider and the table is five documented rows. High tier: the mismatch is a fact about two string literals, not a judgement.",
   },
   {
-    id: "N-D091-SIG-ENCODING-CORRECT",
+    id: "N-D091-SIG-ENCODING-CORRECT", producerIds: ["mechanical:structural-ast:webhook-signature"],
     kind: "negative",
     cls: "Signatures decoded with each provider's documented encoding, plus an SDK-owned verification",
     location: "src/d091/webhook-sig-encoding-safe.ts",
@@ -136,7 +136,7 @@ export const b23D091GapEntries: CorpusEntry[] = [
     note: "D-091 item 23. MEASURED 2026-07-27: zero findings for this class. BOUNDARY, not a backlog item — two inserts in one function is not a defect, and whether they form ONE invariant is a judgement about what the rows mean. A rule keyed on 'two writes, no RPC wrapper' fires on every multi-entity create handler in every codebase, which is the same unshippability that keeps item 20 (WEBHOOK-REPLAY) at LLM tier. Belongs to the M1 semantic pass. Both writes in the fixture check their error, so the only thing left in it is the atomicity class.",
   },
   {
-    id: "P-D091-DEDUP-NO-UNIQUE",
+    id: "P-D091-DEDUP-NO-UNIQUE", producerIds: ["mechanical:structural-ast:dedup-unique"],
     kind: "positive",
     cls: "SELECT-then-INSERT dedup with no UNIQUE constraint behind it",
     location: "src/d091/dedup-without-unique.ts",

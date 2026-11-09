@@ -186,7 +186,7 @@ export const owaspNodejsEntries: CorpusEntry[] = [
     note: "#1200 negative: the script text is a hardcoded literal, not a dynamic expression, so it clears the non-literal-argument rule.",
   },
   {
-    id: "P-OWASP-NODE-EMITTER-ERROR",
+    id: "P-OWASP-NODE-EMITTER-ERROR", producerIds: ["mechanical:structural-ast:emitter-error"],
     kind: "positive",
     cls: "EventEmitter emits 'error' with no error listener registered",
     location: "src/owasp-node/unhandled-rejection.ts",
@@ -195,7 +195,7 @@ export const owaspNodejsEntries: CorpusEntry[] = [
     note: "Sheet, Error & Exception Handling: 'Always listen to error events when using EventEmitter objects' and 'Bind to uncaughtException event and clean up resources before exit.' An emitted 'error' with no listener terminates the process — a remote crash if the emit is reachable from a request. Was MEASURED zero findings (2026-07-26); src/scan/emitter-error.ts (#1202) now catches an `$E.emit(\"error\", ...)` with no same-file `$E.on(\"error\", ...)`/`.once(\"error\", ...)`, re-measured caught at review tier. DISCLOSED, chosen deliberately over declining: this is SAME-FILE ONLY — proving no listener exists ANYWHERE needs cross-file reasoning (a listener attached by whatever module imports this emitter is invisible to it), which is exactly the weaker-candidate caveat this entry originally recorded; review tier accounts for that blind spot rather than asserting certainty.",
   },
   {
-    id: "N-OWASP-NODE-EMITTER-ERROR-HANDLED",
+    id: "N-OWASP-NODE-EMITTER-ERROR-HANDLED", producerIds: ["mechanical:structural-ast:emitter-error"],
     kind: "negative",
     cls: "EventEmitter emits 'error' with a same-file listener registered",
     location: "src/owasp-node/emitter-error-handled.ts",
@@ -203,7 +203,7 @@ export const owaspNodejsEntries: CorpusEntry[] = [
     note: "#1202 negative: same emit shape as the positive, but a same-file `jobs.on(\"error\", ...)` listener clears it.",
   },
   {
-    id: "P-OWASP-NODE-POWERED-BY",
+    id: "P-OWASP-NODE-POWERED-BY", producerIds: ["mechanical:structural-ast:express-powered-by"],
     kind: "positive",
     cls: "Express app whose constructing module never disables X-Powered-By",
     location: "src/owasp-node/x-powered-by-exposed.ts",
@@ -215,7 +215,7 @@ export const owaspNodejsEntries: CorpusEntry[] = [
     note: "Sheet, Server Security: 'Remove or obfuscate X-Powered-By header.' Was MEASURED zero findings (2026-07-26). #1204 ruled DETECT: src/scan/express-powered-by.ts flags an Express app whose constructing module has no `disable(\"x-powered-by\")` / `set(\"x-powered-by\", false)` / `removeHeader` / helmet use, re-measured caught at review tier 2026-07-27. Review tier is the honest tier and the finding says why: a disable in a module this pass did not read, or a strip at a reverse proxy/CDN/ingress, is invisible to it — that bound is in the emitted evidence, not only here. The 'use helmet middleware' half of the same sheet line is a separate entry (P-OWASP-NODE-HELMET) and is declined by design.",
   },
   {
-    id: "N-OWASP-NODE-POWERED-BY-DISABLED",
+    id: "N-OWASP-NODE-POWERED-BY-DISABLED", producerIds: ["mechanical:structural-ast:express-powered-by"],
     kind: "negative",
     cls: "Express app that disables X-Powered-By in the same module",
     location: "src/owasp-node/x-powered-by-disabled.ts",
@@ -233,7 +233,7 @@ export const owaspNodejsEntries: CorpusEntry[] = [
     note: "Sheet, Server Security: 'Use helmet middleware to set appropriate security headers.' DECLINED by the #1204 operator ruling, and by-design rather than a measured gap: 'helmet is not imported' is a library-adoption check, not a defect. This fixture is the case that proves it — it sets HSTS, nosniff and X-Frame-Options by hand and is CORRECT, so a helmet-adoption rule would be a false positive on working code. The headers helmet would have set are checked by their EFFECT instead, which is agnostic to which package set them: on Express by src/scan/express-security-headers.ts (#1350) and on a next.config.js headers() route by b5-headers. #1350 CORRECTION — this note used to cite b5-headers alone, which was false for exactly the app class this sheet line is about: MEASURED 2026-07-27, a bare Express app produced ZERO findings from Harvey's rules while the same omission in a next.config.js produced three, because harvey-missing-hsts/-frame-options/-nosniff match `{ source: $S, headers: $ARR }` and read next.config.js only. The decline stands; the coverage it claimed had to be built. The reason block is recorded in src/scan/express-powered-by.ts (KIND: decisional, OWNER: operator, DECISION: #1204). Any rule that ever fires on this fixture fails the gate loud — that is the point of scoring a declined boundary rather than deleting the row.",
   },
   {
-    id: "N-OWASP-NODE-EXPRESS-HEADERS-BY-HAND",
+    id: "N-OWASP-NODE-EXPRESS-HEADERS-BY-HAND", producerIds: ["mechanical:structural-ast:express-security-headers"],
     kind: "negative",
     cls: "Express app that sets the security headers by hand and adopts no middleware",
     location: "src/owasp-node/security-headers-by-hand.ts",
@@ -245,7 +245,7 @@ export const owaspNodejsEntries: CorpusEntry[] = [
     note: "#1350: the load-bearing control on #1204's ruling. This app is CORRECT — HSTS, nosniff and X-Frame-Options set by hand, no header middleware anywhere — so the effect check must clear it. A firing here means the effect check has degenerated into the adoption check the operator declined, i.e. a false positive on working code.",
   },
   {
-    id: "P-OWASP-NODE-EXPRESS-HEADERS",
+    id: "P-OWASP-NODE-EXPRESS-HEADERS", producerIds: ["mechanical:structural-ast:express-security-headers"],
     kind: "positive",
     cls: "Express app that sets none of the four security response headers by any means",
     location: "src/owasp-node/x-powered-by-exposed.ts",

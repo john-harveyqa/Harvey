@@ -17,6 +17,7 @@ import {
 import { HEURISTIC_CORPUS } from "./scan/heuristic-precision.js";
 import { CORPUS, m1TaggedMechanicalCorpus, mechanicalCorpus } from "./scan/calibration.js";
 import { m6HandrolledEntries } from "./scan/calibration/m6-handrolled.entries.js";
+import { KNIP_FINDING_TAXONOMY, knipCalibrationRows } from "./scan/knip-calibration.js";
 import { sourceTierCorpus } from "./scan/source-recall.js";
 import { FREE_RECALL_CORPUS } from "./scan/free-recall-corpus.js";
 import {
@@ -371,19 +372,25 @@ interface ScorerCorpusRow {
   readonly findingIds: readonly string[];
   /** Exact finding taxonomies consumed by scorers that declare one. */
   readonly taxonomies: readonly string[];
+  /** Full producer ids a row declares it scores (`CorpusEntry.producerIds`). */
+  readonly producerIds: readonly string[];
 }
 
-function corpusRow(value: { id: string; module?: string; cls?: string; taxonomy?: string; match?: readonly string[] }): ScorerCorpusRow {
+function corpusRow(value: { id: string; module?: string; cls?: string; taxonomy?: string; match?: readonly string[]; producerIds?: readonly string[] }): ScorerCorpusRow {
   return {
     id: value.id,
     module: AUDIT_MODULES.includes(value.module as AuditModule) ? value.module as AuditModule : "M1",
     findingIds: unique([value.id, ...(value.match ?? [])].filter(nonEmpty)).sort(byText),
     taxonomies: unique([value.taxonomy ?? ""].filter(nonEmpty)).sort(byText),
+    producerIds: unique([...(value.producerIds ?? [])]).sort(byText),
   };
 }
 
+/** The M6 indicator rows are scored by validate-calibration's live detectHandrolledFindings block, so they all score this one producer (#1731). */
+const HANDROLLED_INDICATORS_PRODUCER = "mechanical:structural-ast:handrolled-indicators";
+
 function scorerCorpus(gateId: string): ScorerCorpusRow[] {
-  if (gateId === "validate-calibration") return [...mechanicalCorpus(CORPUS), ...m1TaggedMechanicalCorpus(CORPUS), ...m6HandrolledEntries].map(corpusRow).sort((a, b) => a.id.localeCompare(b.id));
+  if (gateId === "validate-calibration") return [...mechanicalCorpus(CORPUS), ...m1TaggedMechanicalCorpus(CORPUS), ...knipCalibrationRows(CORPUS).map((row) => ({ ...row, taxonomy: KNIP_FINDING_TAXONOMY })), ...m6HandrolledEntries.map((row) => ({ ...row, producerIds: [HANDROLLED_INDICATORS_PRODUCER] }))].map(corpusRow).sort((a, b) => a.id.localeCompare(b.id));
   if (gateId === "validate-precision") return HEURISTIC_CORPUS.map(corpusRow).sort((a, b) => a.id.localeCompare(b.id));
   if (gateId === "validate-source-recall") return sourceTierCorpus().map(corpusRow).sort((a, b) => a.id.localeCompare(b.id));
   if (gateId === "validate-free-recall") return FREE_RECALL_CORPUS.flatMap((target) => target.entries.map(corpusRow)).sort((a, b) => a.id.localeCompare(b.id));
@@ -396,9 +403,33 @@ function patternMatches(pattern: string, value: string): boolean {
   return new RegExp(`^(?:${source})$`, "i").test(value);
 }
 
-function familyCorpusIds(entry: ProducerFindingFamily, rows: readonly ScorerCorpusRow[]): string[] {
+/**
+ * The one linkage rule (GitLab #1731): which field of a scorer corpus row binds it to a producer family.
+ * A row links to a family of the same module when ANY of these holds:
+ *   1. a finding id it keys on (its `id`, or a `match` entry) full-matches the family's `idPattern`;
+ *   2. its `taxonomy` full-matches the family's `taxonomyPattern`;
+ *   3. (`mechanical:` producers only) a `match` entry IS, or extends by a dash-separated suffix, a name the
+ *      producer owns: its detector short name, the last segment of its id (`mw-sole-authz` for
+ *      `mechanical:structural-ast:mw-sole-authz`), or the slug of an `idPattern` alternative, the text between
+ *      its category prefix and trailing wildcard (`pg-idor` for `SEC-PG-IDOR-*`, which `pg-idor-repo-fn` extends);
+ *   4. the row names the producer in `producerIds`, for a row whose `match` does not carry the detector's name.
+ * Rule 3 compares whole dash-separated names, never substrings, so a generic keyword such as `ssrf` never binds a
+ * row scored against another producer. A new graduated detector therefore gets its venue by putting its detector
+ * name in the row's `match`, with no registry edit.
+ */
+function familyCorpusIds(entry: ProducerFindingFamily, rows: readonly ScorerCorpusRow[], producerId: string): string[] {
+  const names: string[] = [];
+  if (producerId.startsWith("mechanical:")) {
+    names.push(producerId.slice(producerId.lastIndexOf(":") + 1).toLowerCase());
+    for (const alternative of entry.idPattern.split("|")) {
+      const slug = /^[A-Z0-9]+-(.+)-\*$/.exec(alternative)?.[1];
+      if (slug !== undefined && !slug.includes("*")) names.push(slug.toLowerCase());
+    }
+  }
+  const ownsKey = (key: string): boolean => names.some((name) => key === name || key.startsWith(`${name}-`));
   return rows.filter((row) => row.module === entry.module && (
-    row.findingIds.some((id) => patternMatches(entry.idPattern, id))
+    row.findingIds.some((id) => patternMatches(entry.idPattern, id) || ownsKey(id.toLowerCase()))
+    || row.producerIds.includes(producerId)
     || row.taxonomies.some((taxonomy) => patternMatches(entry.taxonomyPattern, taxonomy))
   )).map((row) => row.id).sort(byText);
 }
@@ -768,7 +799,7 @@ export function effectivenessRegistryProjection(inputs: RegistryInputs = {}): Ef
     if (binding.populationClass !== "true-finding-producer") continue;
     for (const entry of binding.findingFamilies) {
       for (const venue of semanticVenues) {
-        const corpusIds = familyCorpusIds(entry, venue.corpusRows);
+        const corpusIds = familyCorpusIds(entry, venue.corpusRows, binding.id);
         if (corpusIds.length > 0) familyCorpusBindings[`${familyIdentity(binding.id, entry)}=>${venue.gate.id}`] = corpusIds;
       }
     }
@@ -881,7 +912,7 @@ export function buildEffectivenessInventory(inputs: RegistryInputs = {}): Effect
       const venueIds = binding.populationClass === "true-finding-producer"
         ? semanticVenues.filter((venue) => {
             if (!venue.producerIds.has(binding.id)) return false;
-            const corpusIds = familyCorpusIds(entry, venue.corpusRows);
+            const corpusIds = familyCorpusIds(entry, venue.corpusRows, binding.id);
             if (corpusIds.length === 0) return false;
             familyCorpusByVenue.set(`${id}=>${venue.gate.id}`, corpusIds);
             return true;

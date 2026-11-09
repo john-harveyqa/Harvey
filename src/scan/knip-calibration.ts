@@ -11,13 +11,15 @@ import { join } from "node:path";
 import { buildCoverageMatrix, type CorpusEntry, type CoverageMatrix } from "./calibration.js";
 import type { Finding } from "../findings.js";
 
+/** The taxonomy knipToFindings stamps on every finding these rows score; the effectiveness inventory binds the rows to quality:knip through it (#1605). */
+export const KNIP_FINDING_TAXONOMY = "M5 — Slop / dead code";
 const KNIP_ROW_IDS: readonly string[] = ["M5-P-DEAD-EXPORT", "M5-P-DEAD-FILE", "M5-N-NEXT-MAGIC", "M5-N-DYNAMIC-REF", "M5-N-PUBLIC-API"];
 // The subtree knip needs to reproduce the rows: its own config, the package.json whose `exports` makes
 // dead/index.ts a public entry, the dead/ fixtures, and the Next pages/ convention file.
 const FIXTURE_ENTRIES = ["dead", "pages", "knip.json", "package.json"] as const;
 const PLANTED_EXPORT = /\n\/\/ PLANTED \(M5-P-DEAD-EXPORT\)[\s\S]*$/;
 
-function knipCalibrationRows(corpus: readonly CorpusEntry[]): CorpusEntry[] {
+export function knipCalibrationRows(corpus: readonly CorpusEntry[]): CorpusEntry[] {
   return corpus.filter((e) => KNIP_ROW_IDS.includes(e.id));
 }
 
@@ -35,7 +37,9 @@ export function scoreKnipCalibration(repoRoot: string, corpus: readonly CorpusEn
       writeFileSync(orphan, source.replace(PLANTED_EXPORT, "\n"));
     }
     const out = join(scratch, "quality.json");
-    execFileSync(join(repoRoot, "tools", "harvey-tsx"), [join(repoRoot, "src", "cli", "quality-scan.ts"), target, "--out", out], { stdio: ["ignore", "ignore", "pipe"], timeout: 10 * 60_000 });
+    // Literal launcher and entry, run from repoRoot: the effectiveness route graph follows a spawn only when the
+    // executable and the entry script are literals, and that is what binds quality:knip to this venue (#1605).
+    execFileSync("tools/harvey-tsx", ["src/cli/quality-scan.ts", target, "--out", out], { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe"], timeout: 10 * 60_000 });
     const scanned = JSON.parse(readFileSync(out, "utf8")) as Finding[];
     return buildCoverageMatrix(scanned, rows);
   } finally {
