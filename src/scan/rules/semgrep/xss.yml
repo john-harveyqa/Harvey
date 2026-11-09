@@ -1249,12 +1249,12 @@ rules:
       is not read, so a correctly restricted value can still appear here; a URL arriving as a
       component prop from a caller is not treated as untrusted, so that case is not assessed.
       The page address is recognised as: location.search / location.hash (also through window. or
-      document., a local copy of the location object, or `search`/`hash` destructured from it), a
-      parameter typed `Location`, useSearchParams(), a pages-router `query` on a useRouter() result,
-      destructured from useRouter(), or on a router-named variable, and new URL(...) over the page's
-      href (also through a local copy or a destructured `href`). Two spellings are not followed: a
-      `query` destructured from a router variable in a second step, and a Location received inside a
-      destructured props object (GitLab #1755).
+      document., a local copy of the location object, or `search`/`hash` destructured from it and read
+      under the same name), a parameter typed `Location` (also a key typed `Location` in a destructured
+      props object), useSearchParams(), a pages-router `query` on a useRouter() result, destructured
+      from useRouter() (directly or from a variable assigned useRouter()), or on a router-named
+      variable, and new URL(...) over the page's href (also through a local copy or a destructured
+      `href`). A props type declared elsewhere (`{ loc }: Props`) is not followed (GitLab #1755).
     # GitLab #1595: NOT *dom_source. That block's bare `$SP.get(...)` read ANY `.get()` as the page
     # address, so a `new Map(...).get(name)` or a `settings.get("dashboardUrl")` reaching iframe src
     # fired with a message saying the URL came from the query string. MEASURED 2026-11-05 (semgrep
@@ -1390,6 +1390,12 @@ rules:
               - metavariable-regex:
                   metavariable: $RODSB
                   regex: ^(?:search|hash)$
+              # GitLab #1755: the read must BE the name the destructure bound. The regexes above
+              # accept any `search`/`hash` read beside any destructure that bound one of them, so
+              # `const { pathname, search } = window.location; const hash = settings.get("u")`
+              # carried the page-address message to a settings value named `hash`.
+              - metavariable-comparison:
+                  comparison: str($RODS) == str($RODSB)
               - metavariable-regex:
                   metavariable: $RODSSRC
                   regex: ^(?:window\.)?(?:document\.)?location$
@@ -1416,6 +1422,40 @@ rules:
               - metavariable-regex:
                   metavariable: $RORQB
                   regex: ^query$
+          # GitLab #1755, spelling 1: `query` taken from a router VARIABLE in a second step
+          # (`const nav = useRouter(); const { query } = nav;`). The variable is bound by what was
+          # assigned to it (`useRouter()`), not by its name.
+          - patterns:
+              - pattern: $RORQ2.$RORQ2K
+              - metavariable-regex:
+                  metavariable: $RORQ2
+                  regex: ^query$
+              - pattern-inside: |
+                  const { ..., $RORQ2B, ... } = $RORNAV;
+                  ...
+              - metavariable-regex:
+                  metavariable: $RORQ2B
+                  regex: ^query$
+              - pattern-either:
+                  - pattern-inside: |
+                      const $RORNAV = useRouter();
+                      ...
+                  - pattern-inside: |
+                      let $RORNAV = useRouter();
+                      ...
+          # GitLab #1755, spelling 2: a `Location` received inside a destructured props object,
+          # bound by the `Location` annotation on the same key in the props type.
+          - patterns:
+              - pattern-either:
+                  - pattern: $ROLQ.search
+                  - pattern: $ROLQ.hash
+              - pattern-either:
+                  - pattern-inside: |
+                      function $ROLQFN({ ..., $ROLQ, ... }: { $ROLQ: Location }) { ... }
+                  - pattern-inside: |
+                      ({ ..., $ROLQ, ... }: { $ROLQ: Location }) => ...
+                  - pattern-inside: |
+                      ({ ..., $ROLQ, ... }: { $ROLQ: Location }) => { ... }
     pattern-sanitizers:
       - patterns:
           - pattern-either:
@@ -1697,10 +1737,11 @@ rules:
       rendered anywhere inside a switch statement whose default clause is not its last clause is
       not reached by this check at all, whichever clause renders it (GitLab #1549). An object-rest
       copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest
-      (GitLab #1547), with two bounds: when rest is the only member (const { ...rest } = obj), obj
+      (GitLab #1547), with three bounds: when rest is the only member (const { ...rest } = obj), obj
       is followed only if it is a const defined in scope, a rest object destructured again
       from a rest object is not followed, and a read of the rest name inside a function that has a
-      parameter of the same name is taken to be that parameter and not followed.
+      parameter of the same name is taken to be that parameter and not followed, unless that function
+      declares the rest copy itself in a block, which it then reads (GitLab #1648).
     pattern-sources:
       - *dom_source
       - *request_source
@@ -1752,6 +1793,33 @@ rules:
                 - pattern: $SHADOWED
                 - metavariable-comparison:
                     comparison: str($SHADOWED) == str($SHADOW)
+                # GitLab #1648: the parameter wins only when the rest copy lives OUTSIDE the function
+                # that owns it. A function that declares the rest binding itself (a block-scoped
+                # `const { id, ...rest } = raw` that shadows the parameter) reads that binding, so
+                # the exclusion stands down. The block must sit inside the parameter's function:
+                # the outer function of a shadowing callback also declares the rest, but it encloses
+                # the callback and is not inside it, so the callback stays excluded. MEASURED
+                # 2026-11-09 (semgrep 1.173.0): probes s2 and s8 of the MR !107 verifier fired once
+                # the exclusion was stripped and were silent with it; both fire with this arm.
+                - pattern-not-inside:
+                    patterns:
+                      - pattern-either:
+                          - pattern-inside: "(..., $SHADOW, ...) => $SHADOWBODY"
+                          - pattern-inside: "function $SHADOWFN(..., $SHADOW, ...) { ... }"
+                          - pattern-inside: "function (..., $SHADOW, ...) { ... }"
+                      - pattern-either:
+                          - pattern: |
+                              {
+                                ...
+                                const {..., ...$SHADOW} = $SRC;
+                                ...
+                              }
+                          - pattern: |
+                              {
+                                ...
+                                let {..., ...$SHADOW} = $SRC;
+                                ...
+                              }
         from: $FROM
         to: $USE
       - patterns:
@@ -2052,7 +2120,10 @@ rules:
       default clause is not its last clause is not reached by this check at all. An object-rest
       copy of the allow-listed object (const { placeholder, ...rest } = safe) is followed onto the
       input unless the destructure takes type out of rest (const { type: t, ...rest } = safe), with
-      harvey-jsx-prop-spread-injection's two object-rest bounds; and any delete, assignment, if or
+      harvey-jsx-prop-spread-injection's three object-rest bounds (an only-member rest follows a const
+      source alone, a rest destructured from a rest is not followed, and a read inside a function
+      with a parameter of the same name is that parameter unless the function declares the rest
+      copy itself, GitLab #1648); and any delete, assignment, if or
       switch that reads rest.type between the destructure and the input stops it, even one that
       does not actually constrain the value (GitLab #1547). Only a native
       lowercase <input> is a sink; a custom component that renders an input is not followed.
