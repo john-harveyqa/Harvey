@@ -1,25 +1,34 @@
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { pathWithPinnedSemgrep, pinnedSemgrepBinDirs, pinnedSemgrepVersion, semgrepEngineMismatch } from "./semgrep-pin.js";
 
 const INSTALLER = fileURLToPath(new URL("../../ci/gitlab/install-mechanical-binaries.sh", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const MODULE_URL = new URL("./semgrep-pin.ts", import.meta.url).href;
+// Captured before any test points TMPDIR at its own sandbox, so fixtures never land inside it.
+const REAL_TMP = tmpdir();
 const directories: string[] = [];
 const originalPath = process.env.PATH;
+const originalTmpdir = process.env.TMPDIR;
 
 afterEach(() => {
   process.env.PATH = originalPath;
+  if (originalTmpdir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = originalTmpdir;
   while (directories.length) rmSync(directories.pop()!, { recursive: true, force: true });
 });
 
 function temporary(): string {
-  const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-pin-"));
+  const dir = mkdtempSync(join(REAL_TMP, "harvey-semgrep-pin-"));
   directories.push(dir);
   return dir;
 }
+
+const shimDirsIn = (root: string): string[] => readdirSync(root).filter((name) => name.startsWith("harvey-semgrep-shim-"));
 
 function fakeSemgrepOnPath(version: string): void {
   const bin = temporary();
@@ -119,5 +128,76 @@ describe("pathWithPinnedSemgrep (#1525)", () => {
     expect(pathWithPinnedSemgrep(hostPath, "9.9.9", {}, temporary())).toBe(hostPath);
     const right = venv(join(temporary(), "ok"), "9.9.9");
     expect(pathWithPinnedSemgrep(hostPath, "9.9.9", { HARVEY_SEMGREP_BIN_DIR: right }, home)).not.toBe(hostPath);
+  });
+
+  // GitLab #1677 item 1. A shim directory removed on `exit` leaked on every signal and every vitest fork;
+  // the directory is now keyed on the venv path and reused, so repeated killed runs add none.
+  it("leaves no extra shim directory behind a process killed by SIGTERM, however often it runs", () => {
+    const sandbox = temporary();
+    const bin = venv(join(temporary(), "v"), "9.9.9");
+    const code = `const { pathWithPinnedSemgrep } = await import(${JSON.stringify(MODULE_URL)});
+      pathWithPinnedSemgrep("/usr/bin:/bin", "9.9.9", { HARVEY_SEMGREP_BIN_DIR: ${JSON.stringify(bin)} }, ${JSON.stringify(sandbox)});
+      process.kill(process.pid, "SIGTERM");
+      await new Promise(() => {});`;
+    for (let run = 1; run <= 3; run++) {
+      const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], { cwd: REPO_ROOT, env: { PATH: originalPath, TMPDIR: sandbox }, encoding: "utf8" });
+      expect(child.signal, `run ${run}: ${child.stderr}`).toBe("SIGTERM");
+      expect(shimDirsIn(sandbox), `after killed run ${run}`).toHaveLength(1);
+    }
+    expect(readdirSync(join(sandbox, shimDirsIn(sandbox)[0]!)).sort()).toEqual(["pysemgrep", "semgrep"]);
+  }, 60_000);
+
+  it("reuses one shim directory per venv in a process, and does not create one for a candidate it rejects", () => {
+    const sandbox = temporary();
+    process.env.TMPDIR = sandbox;
+    const home = temporary();
+    venv(join(home, ".cache", "harvey-tools", "semgrep-9.9.9"), "1.0.0");
+    expect(pathWithPinnedSemgrep(hostPath, "9.9.9", {}, home)).toBe(hostPath);
+    expect(shimDirsIn(sandbox)).toEqual([]);
+    const good = venv(join(temporary(), "good"), "9.9.9");
+    const first = pathWithPinnedSemgrep(hostPath, "9.9.9", { HARVEY_SEMGREP_BIN_DIR: good }, home);
+    const second = pathWithPinnedSemgrep(`${hostPath}:/opt/other`, "9.9.9", { HARVEY_SEMGREP_BIN_DIR: good }, home);
+    expect(first).not.toBe(hostPath);
+    expect(second!.split(":")[0]).toBe(first!.split(":")[0]);
+    expect(shimDirsIn(sandbox)).toHaveLength(1);
+  });
+
+  it("does not trust a shim directory another user could write", () => {
+    const sandbox = temporary();
+    process.env.TMPDIR = sandbox;
+    const good = venv(join(temporary(), "good"), "9.9.9");
+    const first = pathWithPinnedSemgrep(hostPath, "9.9.9", { HARVEY_SEMGREP_BIN_DIR: good }, temporary())!;
+    chmodSync(first.split(":")[0]!, 0o777);
+    expect(pathWithPinnedSemgrep(hostPath, "9.9.9", { HARVEY_SEMGREP_BIN_DIR: good }, temporary())).toBe(hostPath);
+  });
+
+  // GitLab #1677 item 2. Three hung candidates used to cost 3 x 120 s; each is asked once, briefly.
+  it("gives up on a candidate whose --version hangs, and asks each candidate only once", () => {
+    const hung = join(temporary(), "hung");
+    mkdirSync(join(hung, "bin"), { recursive: true });
+    const log = join(temporary(), "calls.log");
+    writeFileSync(join(hung, "bin", "semgrep"), `#!/bin/sh\necho call >> ${JSON.stringify(log)}\nexec sleep 30\n`, { mode: 0o755 });
+    const env = { HARVEY_SEMGREP_BIN_DIR: join(hung, "bin") };
+    expect(pathWithPinnedSemgrep(hostPath, "9.9.9", env, temporary(), 300)).toBe(hostPath);
+    expect(pathWithPinnedSemgrep(`${hostPath}:/opt/other`, "9.9.9", env, temporary(), 300)).toBe(`${hostPath}:/opt/other`);
+    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+
+  // GitLab #1677 item 4.
+  it("resolves a relative override to an absolute path, and honours the CI installer's default location", () => {
+    expect(pinnedSemgrepBinDirs("9.9.9", { HARVEY_SEMGREP_BIN_DIR: "rel/bin" }, "/home/u")[0]).toBe(resolve("rel/bin"));
+    expect(pinnedSemgrepBinDirs("9.9.9", { CI_PROJECT_DIR: "/builds/p" }, "/home/u")[0]).toBe("/builds/p/.harvey-tools/semgrep-venv/bin");
+    expect(pinnedSemgrepBinDirs("9.9.9", { CI_PROJECT_DIR: "/builds/p", HARVEY_TOOL_BIN: "/t/bin" }, "/home/u")[0]).toBe("/t/semgrep-venv/bin");
+  });
+
+  it("writes a shim that does not expand a dollar sign or a backtick in the venv path", () => {
+    const sandbox = temporary();
+    process.env.TMPDIR = sandbox;
+    const bin = venv(join(temporary(), "we$ird`dir'"), "9.9.9");
+    const path = pathWithPinnedSemgrep(hostPath, "9.9.9", { HARVEY_SEMGREP_BIN_DIR: bin }, temporary())!;
+    expect(path).not.toBe(hostPath);
+    expect(readFileSync(join(path.split(":")[0]!, "semgrep"), "utf8")).toContain("'");
+    expect(execFileSync("semgrep", ["--version"], { encoding: "utf8", env: { PATH: path } }).trim()).toBe("9.9.9");
+    expect(existsSync(join(path.split(":")[0]!, "semgrep"))).toBe(true);
   });
 });
