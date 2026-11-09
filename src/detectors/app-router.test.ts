@@ -1706,6 +1706,62 @@ describe("monorepo workspaces reach their shipped boundary adapters (#1577)", ()
   });
 });
 
+// #1682: workspaces nest (pnpm globs `libs/*` plus `libs/*/*`), and a repo root can itself be a Remix
+// app. Every file belongs to ONE adapter: the deepest workspace containing it.
+describe("nested workspaces and a root app with workspaces (#1682)", () => {
+  const nested = () => [
+    ...prefixPaths(loadFixtureDir("remix/leak/positive"), "libs/a"),
+    ...prefixPaths(loadFixtureDir("remix/leak/positive"), "libs/a/b"),
+  ];
+  const nestedWorkspaces: WorkspaceFramework[] = [
+    { rel: "libs/a", framework: "remix" },
+    { rel: "libs/a/b", framework: "react-router" },
+  ];
+
+  it("reports a nested workspace's leak once, under the deepest workspace, whatever the list order", () => {
+    for (const workspaces of [nestedWorkspaces, [...nestedWorkspaces].reverse()]) {
+      const leaks = detectAppRouterFindings(nested(), "other", workspaces).filter((f) => f.taxonomy === LEAK);
+      expect(leaks.map((f) => f.location).sort()).toEqual(["libs/a/app/routes/dashboard.tsx:7", "libs/a/b/app/routes/dashboard.tsx:7"]);
+    }
+  });
+
+  it("never gives one source line to two findings of the same class", () => {
+    const findings = detectAppRouterFindings(nested(), "other", nestedWorkspaces);
+    const keys = findings.map((f) => `${f.taxonomy}|${f.location}`);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("runs a workspace's own adapter under a root that is itself a Remix app, over only that workspace's files", () => {
+    const files = [
+      ...prefixPaths(loadFixtureDir("remix/leak/positive"), "."),
+      ...prefixPaths(loadFixtureDir("tanstack/leak/positive"), "apps/t"),
+    ].map((f) => ({ ...f, path: f.path.replace(/^\.\//, "") }));
+    const findings = detectAppRouterFindings(files, "remix", [{ rel: "apps/t", framework: "tanstack-start" }]);
+    const leaks = findings.filter((f) => f.taxonomy === LEAK);
+    expect(leaks.filter((f) => f.location.startsWith("apps/t/"))).toHaveLength(1);
+    expect(leaks.filter((f) => !f.location.startsWith("apps/t/"))).toHaveLength(1);
+    expect(findings.some((f) => f.location === "apps/t" && f.taxonomy.includes("not assessed"))).toBe(true);
+    // The root adapter alone would have analysed apps/t's files too, and TanStack's server functions
+    // are invisible to it: with no workspace list the root adapter owns every file.
+    const rootOnly = detectAppRouterFindings(files, "remix").filter((f) => f.taxonomy === LEAK);
+    expect(rootOnly.filter((f) => f.location.startsWith("apps/t/"))).toHaveLength(0);
+  });
+
+  it("uses a workspace's own data layer, not the root's", () => {
+    const files = [
+      ...prefixPaths(loadFixtureDir("remix/leak/positive"), "apps/prisma"),
+      ...prefixPaths(loadFixtureDir("remix/leak/positive"), "apps/plain"),
+    ];
+    const findings = detectAppRouterFindings(files, "other", [
+      { rel: "apps/prisma", framework: "remix", orm: "prisma" },
+      { rel: "apps/plain", framework: "remix" },
+    ], "supabase");
+    const leaks = findings.filter((f) => f.taxonomy === LEAK);
+    expect(leaks.map((f) => f.location)).toEqual(["apps/plain/app/routes/dashboard.tsx:7"]);
+    expect(findings.some((f) => f.taxonomy === `${LEAK} — not assessed` && f.title.includes("Prisma"))).toBe(true);
+  });
+});
+
 // #627: a Vite/SPA has no framework-level error boundary (no Next error.tsx), so an entry that
 // mounts the root with no error boundary anywhere blanks the whole app on an unhandled render
 // error. This runs ONLY on the Vite/SPA scope the rest of the M9 pass is suppressed on.

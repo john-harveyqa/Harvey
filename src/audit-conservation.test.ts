@@ -4,7 +4,7 @@
 // evidence that it can — #350's guard was true of the code and could never fire for nine months.
 
 import { describe, expect, it } from "vitest";
-import { CALIBRATION_PLANTS, checkConservation, formatConservation, UNEXERCISED } from "./audit-conservation.js";
+import { CALIBRATION_PLANTS, checkConservation, conservationRunProblems, formatConservation, UNEXERCISED } from "./audit-conservation.js";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import type { Finding } from "./findings.js";
 
@@ -136,5 +136,33 @@ describe("conservation gate — seeded violations", () => {
     const missing = healthy();
     missing.findingsByModule.M7 = [];
     expect(checkConservation(missing).producerExecutionReceipts.some((receipt) => receipt.producerId === "plant:M7")).toBe(false);
+  });
+});
+
+// GitLab #1649: in a worktree whose node_modules is a symlink, `pnpm <script>` refused to start, every
+// probe failed to launch, the run produced one finding, and the ledger printed LEDGER PASS over it.
+describe("conservation gate — probes that never launched cannot read as a pass (#1649)", () => {
+  it("has no problem on a healthy run", () => {
+    const { recorded, findingsByModule } = healthy();
+    expect(conservationRunProblems({ recorded, findingsByModule })).toEqual([]);
+  });
+
+  it("names every planted module whose probe failed to launch, with the probe's own reason", () => {
+    const { recorded, findingsByModule } = healthy();
+    const failed = recorded.map((r) => (r.module === "M5" || r.module === "M9" ? { ...r, status: "requires-live-run" as const, reason: "ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY" } : r));
+    const problems = conservationRunProblems({ recorded: failed, findingsByModule });
+    expect(problems).toHaveLength(2);
+    expect(problems.join("\n")).toMatch(/M5 probe did not run.*ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY/);
+    expect(problems.join("\n")).toMatch(/M9 probe did not run/);
+  });
+
+  it("flags each planted module whose probe launched but produced nothing, however many findings the others produced", () => {
+    const { recorded, findingsByModule } = healthy();
+    findingsByModule.M7 = [];
+    findingsByModule.M4 = [planted(CALIBRATION_PLANTS[0]!, "x1"), planted(CALIBRATION_PLANTS[0]!, "x2")];
+    const problems = conservationRunProblems({ recorded, findingsByModule });
+    expect(problems).toEqual([expect.stringContaining("M7 probe launched but produced no findings")]);
+    const alone = conservationRunProblems({ recorded, findingsByModule: { M1: [planted(CALIBRATION_PLANTS[0]!)] } });
+    expect(alone).toHaveLength(CALIBRATION_PLANTS.length - 1);
   });
 });

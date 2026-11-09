@@ -476,6 +476,35 @@ describe("monorepo-aware framework resolution (#597)", () => {
     }
   });
 
+  // #1682 through the real CLI entry: a Remix ROOT app must still discover its TanStack Start workspace.
+  // Reverting static-detect's `isVite ? [] : nonNextWorkspaces(...)` loses the workspace's own leak.
+  it("static-detect on a Remix root runs the TanStack workspace's adapter over its files (#1682)", async () => {
+    const fixture = (rel: string) => readFileSync(new URL(`../detectors/__fixtures__/${rel}`, import.meta.url), "utf8");
+    const root = makeTarget({
+      "package.json": JSON.stringify({ name: "root", dependencies: { "@remix-run/react": "^2.0.0" }, workspaces: ["apps/*"] }),
+      "app/routes/dashboard.tsx": fixture("remix/leak/positive/app/routes/dashboard.tsx.txt"),
+      "apps/t/package.json": JSON.stringify({ name: "t", dependencies: { "@tanstack/react-start": "^1.0.0" } }),
+      "apps/t/app/user.tsx": fixture("tanstack/leak/positive/app/user.tsx.txt"),
+    });
+    execFileSync("git", ["init", "-q", root]);
+    execFileSync("git", ["-C", root, "add", "."]);
+    const output = makeTarget({});
+    const findingsPath = join(output, "findings.json");
+    const argv = process.argv;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    process.argv = [process.execPath, "static-detect.ts", root, "--out", findingsPath, "--scope-out", join(output, "scope.json")];
+    try {
+      vi.resetModules();
+      await import("../cli/static-detect.js");
+      const findings = JSON.parse(readFileSync(findingsPath, "utf8")) as { taxonomy: string; location: string }[];
+      const leaks = findings.filter((f) => f.taxonomy === "M9 — Server→client data leak").map((f) => f.location.split("/")[0]!).sort();
+      expect(leaks).toEqual(["app", "apps"]);
+    } finally {
+      process.argv = argv;
+      log.mockRestore();
+    }
+  });
+
   it("lists only the non-Next workspaces, with their framework (workspace-relative, POSIX-separated)", () => {
     expect(nonNextWorkspaces(monorepo())).toEqual([{ rel: "apps/web", framework: "vite" }]);
   });
@@ -522,6 +551,47 @@ describe("monorepo-aware framework resolution (#597)", () => {
     expect(leaks.sort()).toEqual(["apps/remix", "apps/rr7", "apps/tan"]);
     const unsupported = findings.filter((f) => f.taxonomy === "M9 — Not assessed (framework unsupported)");
     expect(unsupported.map((f) => f.location)).toEqual(["apps/site"]);
+  });
+
+  // #1682 production seam: real workspace discovery of NESTED workspaces and of a Remix ROOT app
+  // that has workspaces of its own, carried through to the delivered M9 findings.
+  it("reports one finding per defect for nested workspaces, and runs a Remix root's workspace adapter (#1682)", () => {
+    const fixture = (rel: string) => readFileSync(new URL(`../detectors/__fixtures__/${rel}`, import.meta.url), "utf8");
+    const remixLoader = fixture("remix/leak/positive/app/routes/dashboard.tsx.txt");
+    const nestedDir = makeTarget({
+      "package.json": JSON.stringify({ name: "root", private: true }),
+      "pnpm-workspace.yaml": `packages:\n  - "libs/*"\n  - "libs/*/*"\n`,
+      "libs/a/package.json": JSON.stringify({ name: "a", dependencies: { "@remix-run/react": "^2.0.0" } }),
+      "libs/a/app/routes/dashboard.tsx": remixLoader,
+      "libs/a/b/package.json": JSON.stringify({ name: "b", devDependencies: { "@react-router/dev": "^7.0.0" }, dependencies: { "@prisma/client": "^5.0.0" } }),
+      "libs/a/b/app/routes/dashboard.tsx": remixLoader,
+    });
+    const nested = nonNextWorkspaces(nestedDir);
+    expect(nested.map((w) => `${w.rel}:${w.framework}:${w.orm ?? "none"}`).sort()).toEqual(["libs/a/b:react-router:prisma", "libs/a:remix:none"]);
+    const sourcesOf = (dir: string, paths: string[]) => paths.map((path) => ({ path, text: readFileSync(join(dir, path), "utf8") }));
+    const nestedFindings = detectAppRouterFindings(
+      sourcesOf(nestedDir, ["libs/a/app/routes/dashboard.tsx", "libs/a/b/app/routes/dashboard.tsx"]),
+      detectTargetFramework(nestedDir),
+      nested,
+      detectOrm(nestedDir),
+    );
+    const leakLocations = nestedFindings.filter((f) => f.taxonomy === "M9 — Server→client data leak").map((f) => f.location);
+    // libs/a is Remix with no ORM: it leaks once. libs/a/b declares Prisma: its leak check is
+    // disclosed as not assessed under ITS data layer, not run with the root's (Supabase-shaped) one.
+    expect(leakLocations).toEqual(["libs/a/app/routes/dashboard.tsx:7"]);
+    expect(nestedFindings.filter((f) => f.taxonomy === "M9 — Server→client data leak — not assessed" && f.title.includes("Prisma"))).toHaveLength(1);
+
+    const rootDir = makeTarget({
+      "package.json": JSON.stringify({ name: "root", dependencies: { "@remix-run/react": "^2.0.0" }, workspaces: ["apps/*"] }),
+      "app/routes/dashboard.tsx": remixLoader,
+      "apps/t/package.json": JSON.stringify({ name: "t", dependencies: { "@tanstack/react-start": "^1.0.0" } }),
+      "apps/t/app/user.tsx": fixture("tanstack/leak/positive/app/user.tsx.txt"),
+    });
+    expect(detectTargetFramework(rootDir)).toBe("remix");
+    const rootWorkspaces = nonNextWorkspaces(rootDir);
+    expect(rootWorkspaces.map((w) => `${w.rel}:${w.framework}`)).toEqual(["apps/t:tanstack-start"]);
+    const rootFindings = detectAppRouterFindings(sourcesOf(rootDir, ["app/routes/dashboard.tsx", "apps/t/app/user.tsx"]), "remix", rootWorkspaces);
+    expect(rootFindings.filter((f) => f.taxonomy === "M9 — Server→client data leak").map((f) => f.location.split("/")[0]).sort()).toEqual(["app", "apps"]);
   });
 
   it("returns [] for a single-app repo (root verdict handles it, no workspace prefixes)", () => {

@@ -327,6 +327,11 @@ export interface WorkspaceFramework {
   /** Workspace directory relative to `root`, POSIX-separated ("" for the root itself). */
   rel: string;
   framework: TargetFramework;
+  /**
+   * #1682: the workspace's OWN data layer, present only when it declares one. Absent means "no ORM
+   * of its own", and the caller falls back to the repository root's (a hoisted dependency).
+   */
+  orm?: TargetOrm;
 }
 
 export function detectWorkspaceFrameworks(root: string, scope?: SourceInventoryScope): WorkspaceFramework[] {
@@ -342,7 +347,8 @@ export function detectWorkspaceFrameworks(root: string, scope?: SourceInventoryS
       root: memberRoot,
       inventory: productSourceInventoryForScope(scope.root, memberRoot, scope.inventory),
     } : undefined;
-    return { rel, framework: detectTargetFramework(app.path, memberScope) };
+    const orm = rel === "" ? "unknown" : detectOrm(app.path, memberScope);
+    return { rel, framework: detectTargetFramework(app.path, memberScope), ...(orm === "unknown" ? {} : { orm }) };
   });
 }
 

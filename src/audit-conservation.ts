@@ -260,3 +260,28 @@ export function formatConservation(report: ConservationReport): string {
   if (report.ok) notes.push("CONSERVATION PASS — every exercised module's planted finding reached the deliverable.");
   return ["Conservation of findings — per-module plant → deliverable (#1064)", "", ...table, "", ...notes.filter(Boolean)].join("\n");
 }
+
+/**
+ * GitLab #1649: checked BEFORE the ledger prints. The ledger is arithmetic over whatever the probes
+ * produced, so a run whose probes never launched (`pnpm` refusing a symlinked node_modules) produced
+ * 1 finding, balanced it against 1 delivered, and printed LEDGER PASS: a true statement about a
+ * population that was never the fixture. The expected producer set is the plant registry, not a
+ * hand-kept number: every planted module must have launched its probe and produced a finding.
+ */
+export function conservationRunProblems(input: {
+  recorded: readonly ModuleCoverage[];
+  findingsByModule: Partial<Record<AuditModule, readonly Finding[]>>;
+}): string[] {
+  const problems: string[] = [];
+  const expected = CALIBRATION_PLANTS.map((p) => p.module);
+  for (const module of expected) {
+    const row = input.recorded.find((r) => r.module === module);
+    if (row?.status === "requires-live-run") {
+      problems.push(`${module} probe did not run here (requires-live-run${row.reason ? `: ${row.reason}` : ""}) — its plant could not be produced`);
+    } else if ((input.findingsByModule[module]?.length ?? 0) === 0) {
+      // Per plant, not a total: nine modules do not make up for a tenth that examined nothing.
+      problems.push(`${module} probe launched but produced no findings; the fixture plants a defect for it — it did not examine the fixture`);
+    }
+  }
+  return problems;
+}
