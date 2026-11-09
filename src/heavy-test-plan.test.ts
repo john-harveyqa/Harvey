@@ -147,7 +147,7 @@ describe("heavy PR impact planner", () => {
       ...censusOwners,
       "corpus-cache-preflight",
     ]);
-    expect(selectHeavyWorkloads(registry, ["src/audit-report.ts"]).selected).toEqual(["run-audit", ...censusOwners]);
+    expect(selectHeavyWorkloads(registry, ["src/audit-report.ts"]).selected).toEqual(["run-audit", "quick-scan-inventory", "mutation-scan", ...censusOwners]);
     expect(selectHeavyWorkloads(registry, ["src/health-scorecard.ts"]).selected).toEqual(["run-audit", ...quickScanOwners, ...censusOwners]);
     expect(selectHeavyWorkloads(registry, ["src/fix/schedule.ts"]).selected).toEqual([
       "fix-calibration-acceptance",
@@ -441,7 +441,7 @@ describe("heavy PR impact planner", () => {
         "src/scan/supply-chain.ts", "src/unstructured-claims-baseline.ts", "targets/calibration/GROUND-TRUTH.md",
         "targets/calibration/package-lock.json",
       ],
-      selected: ["validate-calibration", ...censusOwners, "corpus-cache-preflight"],
+      selected: ["quick-scan-inventory", "validate-calibration", ...censusOwners, "corpus-cache-preflight"],
     },
     { name: "unrelated documentation", paths: ["docs/design/operator-notes.md"], selected: [] },
   ])("the shipped CLI routes $name from git into GITHUB_OUTPUT", ({ paths, selected }) => {

@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { discoverReadinessPlan, serializeReadinessPlanV1 } from "../audit-readiness.js";
 import { bindReadinessPlanV1 } from "../audit-readiness-authority.js";
 import { createReadinessArtifactsV1 } from "../audit-readiness-artifacts.js";
@@ -31,6 +32,22 @@ function run(args: string[], cwd: string): Promise<{ code: number | null; signal
     child.once("error", reject);
     child.once("close", (code, signal) => resolve({ code, signal, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() }));
   });
+}
+// Each spawn is a tsx cold start (about 4 s unloaded, #1698), and a test that chains several of them
+// measures the machine against vitest's 30 s window. Only the entry-point test spawns; every other
+// case re-evaluates the CLI module in this process, so it reads argv, files and the exit code exactly
+// as the entry point does, without a cold start. The query string makes each import a fresh evaluation.
+let evaluations = 0;
+async function runInProcess(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const stdout: string[] = [], stderr: string[] = [];
+  const argv = process.argv, exitCode = process.exitCode;
+  const log = vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => { stdout.push(parts.join(" ")); });
+  const error = vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => { stderr.push(parts.join(" ")); });
+  process.argv = [process.execPath, cli, ...args]; process.exitCode = undefined;
+  try {
+    await import(`${pathToFileURL(cli).href}?evaluation=${++evaluations}`);
+    return { code: typeof process.exitCode === "number" ? process.exitCode : 0, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+  } finally { process.argv = argv; process.exitCode = exitCode; log.mockRestore(); error.mockRestore(); }
 }
 function fixture(root: string) {
   writeFileSync(join(root, "package.json"), '{"packageManager":"npm@10.9.2","scripts":{"build":"node build.cjs"}}');
@@ -83,28 +100,28 @@ describe("readiness corpus CLI file boundary", () => {
   it("collects real input files, measures every attempt, and independently validates the emitted result", async () => {
     const root = temporary(); const f = fixture(root);
     const attemptFile = join(root, "attempt.json");
-    const collect = await run(["collect", "--manifest", join(root, "manifest.json"), "--manifest-sha256", f.manifestSha256,
-      "--capture", join(root, "capture.json"), "--capture-sha256", f.captureSha256, ...f.sourceFlags, "--out", attemptFile], root);
+    const collect = await runInProcess(["collect", "--manifest", join(root, "manifest.json"), "--manifest-sha256", f.manifestSha256,
+      "--capture", join(root, "capture.json"), "--capture-sha256", f.captureSha256, ...f.sourceFlags, "--out", attemptFile]);
     expect(collect.code, collect.stderr).toBe(0);
     f.observations.attempts[0] = JSON.parse(readFileSync(attemptFile, "utf8"));
     const observationsJson = JSON.stringify(f.observations, null, 2) + "\n";
     writeFileSync(join(root, "observations.json"), observationsJson);
     const out = join(root, "result.json"), observationsSha256 = hash(observationsJson);
-    const measured = await run(["measure", "--manifest", join(root, "manifest.json"), "--manifest-sha256", f.manifestSha256,
-      "--observations", join(root, "observations.json"), "--observations-sha256", observationsSha256, "--out", out], root);
+    const measured = await runInProcess(["measure", "--manifest", join(root, "manifest.json"), "--manifest-sha256", f.manifestSha256,
+      "--observations", join(root, "observations.json"), "--observations-sha256", observationsSha256, "--out", out]);
     expect(measured.code, measured.stderr).toBe(0);
     const actual = JSON.parse(readFileSync(out, "utf8"));
     expect(actual.summary.attemptedTargets).toBe(f.manifest.targets.length);
     expect(actual.summary.targets["not-assessed"]).toBe(f.manifest.targets.length);
     expect(actual.summary.planCoverage).toEqual({ numerator: 1, denominator: f.manifest.targets.length });
     const validated = join(root, "validated.json");
-    const checked = await run(["validate", "--result", out, "--manifest-sha256", f.manifestSha256, "--observations-sha256", observationsSha256, "--out", validated], root);
+    const checked = await runInProcess(["validate", "--result", out, "--manifest-sha256", f.manifestSha256, "--observations-sha256", observationsSha256, "--out", validated]);
     expect(checked.code, checked.stderr).toBe(0);
     expect(readFileSync(validated)).toEqual(readFileSync(out));
     f.observations.attempts.pop();
     const omitted = JSON.stringify(f.observations); writeFileSync(join(root, "observations.json"), omitted);
-    const failed = await run(["measure", "--manifest", join(root, "manifest.json"), "--manifest-sha256", f.manifestSha256,
-      "--observations", join(root, "observations.json"), "--observations-sha256", hash(omitted), "--out", join(root, "missing-result.json")], root);
+    const failed = await runInProcess(["measure", "--manifest", join(root, "manifest.json"), "--manifest-sha256", f.manifestSha256,
+      "--observations", join(root, "observations.json"), "--observations-sha256", hash(omitted), "--out", join(root, "missing-result.json")]);
     expect(failed.code).not.toBe(0); expect(failed.stderr).toMatch(/omitted/); expect(existsSync(join(root, "missing-result.json"))).toBe(false);
   });
 
@@ -116,12 +133,12 @@ describe("readiness corpus CLI file boundary", () => {
       ["prepare", "--target", "successful-only", "--out", out],
       ["prepare", "--out", out, "--out", out],
       ["freeze", "--input", join(root, "missing.json"), "--input-sha256", f.manifestSha256, "--out", out],
-    ]) { const result = await run(args, root); expect(result.code).not.toBe(0); expect(existsSync(out)).toBe(false); }
+    ]) { const result = await runInProcess(args); expect(result.code).not.toBe(0); expect(existsSync(out)).toBe(false); }
     writeFileSync(out, "original bytes");
-    expect((await run(["prepare", "--out", out], root)).code).not.toBe(0);
+    expect((await runInProcess(["prepare", "--out", out])).code).not.toBe(0);
     expect(readFileSync(out, "utf8")).toBe("original bytes");
     const alias = join(root, "alias.json"); symlinkSync(out, alias);
-    expect((await run(["prepare", "--out", alias], root)).code).not.toBe(0);
+    expect((await runInProcess(["prepare", "--out", alias])).code).not.toBe(0);
     expect(readFileSync(out, "utf8")).toBe("original bytes");
   });
 });
