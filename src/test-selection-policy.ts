@@ -41,6 +41,10 @@ export const ALWAYS_FULL: readonly PathPolicy[] = [
   { pattern: /^src\/heavy-test-workloads\.json$/, reason: "heavy/light split registry" },
 ];
 
+// Deliberately NOT listed (GitLab #1730): `.gitlab/merge_request_templates/**`. It was uncovered, so
+// every template edit ran the full suite, but src/acceptance-grammar-drift.test.ts now reads the
+// template, so it has a measured dependent and an edit selects that test. Listing it here would skip
+// the one test that guards it.
 export const AFFECTS_NOTHING: readonly PathPolicy[] = [
 ];
 

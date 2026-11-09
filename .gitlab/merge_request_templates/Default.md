@@ -30,6 +30,9 @@ evidence. Do not name a criterion the issue does not state, and do not skip one.
 
 ONE VENUE PER CRITERION: a criterion takes exactly one disposition across this description and
 every comment on the issue. Put the lines here only; do not repeat them as an issue comment.
+A relayed question is the one exception to "nothing on the issue": the QUESTION goes on the issue
+as a comment, the ACCEPTANCE line does not. Post the question, not the ACCEPTANCE line, so the
+criterion is never mapped twice.
 -->
 
 ## What changed
