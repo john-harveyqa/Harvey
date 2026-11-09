@@ -264,8 +264,26 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
     expect(out).toContain(CHECK_PASSED);
     expect(out).not.toContain("BRIEF STALE");
     // It went ON past the check rather than refusing: run-audit reached the line after the verdict.
-    expect(status).toBe(0);
+    expect(status).toBe(3);
     expect(out).toContain(STOPPED_AFTER_CHECK);
+  });
+
+  // The seam ends a run before any module, so outside vitest it must refuse rather than exit as if the audit finished.
+  it("refuses HARVEY_STOP_AFTER outside vitest: exit 2, stderr names the variable, no seam line", async () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, HARVEY_STOP_AFTER: "brief-check" };
+    delete env.VITEST;
+    const child = spawn(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "run-audit.ts"), targetShippingCatalog("")], { cwd: REPO_ROOT, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    if (child.pid !== undefined) startedGroups.add(child.pid);
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => (out += chunk));
+    let err = "";
+    child.stderr.on("data", (chunk: string) => (err += chunk));
+    const [status] = (await once(child, "close")) as [number | null];
+    expect(status, err).toBe(2);
+    expect(err).toContain("HARVEY_STOP_AFTER");
+    expect(out).not.toContain(STOPPED_AFTER_CHECK);
   });
 
   it("escalates an owned TERM-resistant child before its pipe-holding close event", async () => {

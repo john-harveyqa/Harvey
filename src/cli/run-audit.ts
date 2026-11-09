@@ -515,10 +515,16 @@ if (freshness.behind.length > 0) {
 }
 console.log("");
 // Test seam (#1670): src/cli/brief-freshness.test.ts needs "run-audit got past the brief check" at a point that
-// does not depend on how far a real audit gets before it is signalled. Nothing else sets this.
-if (process.env.HARVEY_STOP_AFTER === "brief-check") {
+// does not depend on how far a real audit gets before it is signalled. It runs no module and writes no ledger or
+// artifact, so it is refused outside vitest (exit 2), and under vitest it stops with exit 3: never 0, which a
+// caller would read as a completed audit.
+if (process.env.HARVEY_STOP_AFTER) {
+  if (!process.env.VITEST || process.env.HARVEY_STOP_AFTER !== "brief-check") {
+    console.error("HARVEY_STOP_AFTER is a test seam that ends the run before any module; refusing to run it outside vitest or with a value other than brief-check.");
+    process.exit(2);
+  }
   console.log("run-audit: stopping after the brief check (HARVEY_STOP_AFTER=brief-check)");
-  process.exit(0);
+  process.exit(3);
 }
 
 boundaryPhase = "modules";
