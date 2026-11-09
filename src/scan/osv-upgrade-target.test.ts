@@ -15,7 +15,6 @@ const rowFor = (affected: OsvAffectedPackage[], installed = "14.2.35"): Remediat
   const { fix, affectedRange } = osvRemediation("next", installed, "GHSA-test", affected, "npm");
   return { fix, ...(affectedRange ? { affectedRange } : {}) };
 };
-const fixFor = (affected: OsvAffectedPackage[], installed = "14.2.35"): string => rowFor(affected, installed).fix;
 const withRange = (row: RemediationRow, affectedRange: AffectedRange): RemediationRow => ({ fix: row.fix, affectedRange });
 const noRange = (row: RemediationRow): RemediationRow => ({ fix: row.fix });
 

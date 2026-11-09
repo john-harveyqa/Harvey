@@ -39,7 +39,6 @@ import { validateFindings } from "./findings.js";
 import { createReadinessDisclosureV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { diffReadiness } from "./audit-diff.js";
 import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
-import { BUILT_BUNDLE_POPULATION_NAMES } from "./audit-built-bundle-delivery.js";
 
 describe("built client asset disclosures (#2140, #1660)", () => {
   it.each(["source-only", "companion-absent", "companion-withheld"] as const)("renders %s as one legible sentence group with provenance and falsifier, no machine dump", (reasonCode) => {
