@@ -82,6 +82,28 @@ async function privateReadinessPdfFixture(testCommand?: string): Promise<Readine
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
+// GitLab #1660: a fresh document that carries neither readiness nor built-bundle evidence discloses both
+// as legible not-assessed paragraphs, and that disclosure is what the last-seam reconcilers check.
+describe("absent readiness and built-bundle evidence render legibly (#1660)", () => {
+  const html = buildHtml({ meta: META, findings: [] });
+  const paragraph = (attribute: string) => new RegExp(`<p ${attribute}>([^<]*)</p>`).exec(html)?.[1];
+
+  it("states each tier was not assessed, with reason, provenance and falsifier, and no machine dump", () => {
+    const readiness = paragraph("data-readiness-not-assessed");
+    const bundle = paragraph("data-built-bundle-not-assessed");
+    expect(readiness).toMatch(/^Audit Readiness was not assessed\. .*not requested for this fresh audit.* Provenance: .* What would change this: /);
+    expect(bundle).toMatch(/^Built client assets was not assessed\. .* Provenance: .* What would change this: /);
+    expect(html).not.toContain("imported historical evidence");
+    for (const machine of ["harvey-audit-readiness-delivery", "legacy-evidence-unavailable", "candidate Occurrences", "data-readiness-field", "data-built-bundle-field"]) expect(html).not.toContain(machine);
+  });
+
+  it("the reconcilers fail when the disclosure is removed from the HTML", () => {
+    expect(reconcileReadinessHtml(undefined, html).ok).toBe(true);
+    const readiness = paragraph("data-readiness-not-assessed")!;
+    expect(reconcileReadinessHtml(undefined, html.replace(readiness, "")).ok).toBe(false);
+  });
+});
+
 describe("readiness reaches the shipping HTML/PDF consumer (#1898)", () => {
   it("checks a reason in its own workspace edge and catches generic replacement and missing rows", async () => {
     const readiness = await privateReadinessPdfFixture();
