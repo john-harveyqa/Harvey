@@ -294,6 +294,13 @@ describe("#1450: transformed request input and a same-function options object", 
     expect(prod(axiosRoute(`req.nextUrl.searchParams.get("u")`), AXIOS).state).toBe("proven-reachable");
   });
 
+  // The calibration fixture app/api/admin/users-jwt/route.ts is exactly this shape: a transformation only
+  // defeats a trigger that is a value's START. A forged token survives `.replace("Bearer ", "")`.
+  it("a content trigger survives a string method: jwt.verify(header.replace('Bearer ', '')) stays proven reachable", () => {
+    const verdict = prod(jwtRoute(`  const token = req.headers.get("authorization")?.replace("Bearer ", "") ?? "";\n  return jwt.verify(token, "k");`), JWT);
+    expect(verdict.state).toBe("proven-reachable");
+  });
+
   it("a request branch that is not transformed still proves reachability", () => {
     expect(prod(axiosRoute(`req.query.a ? req.query.a.replace("x", "") : req.query.b`), AXIOS).state).toBe("proven-reachable");
   });

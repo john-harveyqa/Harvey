@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyBaseline, diffAgainstBaseline as rawDiff, diffReadiness, validateReadinessDiffV1, findingIdentity, normalizeLocation } from "./audit-diff.js";
+import { applyBaseline, diffAgainstBaseline as rawDiff, diffReadiness, semanticFindingIdentity, validateReadinessDiffV1, findingIdentity, normalizeLocation } from "./audit-diff.js";
 import { type AuditContext, type Finding, type FindingsDocument, type ReportMeta, validateFindings } from "./findings.js";
 import { verifyResultToFinding } from "./pentest/live-standup.js";
 import { discoverReadinessPlan } from "./audit-readiness.js";
@@ -463,5 +463,25 @@ describe("applyBaseline into the deliverable (#457)", () => {
   it("produces a document that still passes findings validation", () => {
     const out = applyBaseline(doc, [finding({ id: "B-1", taxonomy: "Dead code", location: "old.ts" })]);
     expect(validateFindings(out)).toEqual({ ok: true, errors: [] });
+  });
+});
+
+// GitLab #1576 item 5, a recorded DECISION: advice text (`fix`) stays in the semantic identity hash.
+// Every field of a finding's own words (title, evidence, impact, fix) is hashed alike, so a changed
+// remediation is a changed finding rather than a "persistent" one over different advice. The cost is
+// churn when OSV edits a boundary or the advice is reworded (the 439 rows !86 moved); it is a reviewable
+// cost, because an unmatched row is reported as `unresolved` with a possible-prior pointer, never as a
+// false `resolved` or `new` claim. This test pins both halves; dropping `fix` from the hash fails it.
+describe("fix text in the semantic identity (#1576 decision)", () => {
+  const dep = (fix: string): Finding => finding({ id: "DEP-1", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "package-lock.json (axios@1.7.0)", dependency: "axios", evidence: "e", fix });
+
+  it("changes identity when the advice changes, and reports the unmatched row as unresolved with a possible prior", () => {
+    const before = dep("Upgrade axios from 1.7.0 to 1.8.2.");
+    const after = dep("Upgrade axios from 1.7.0 to 1.9.0.");
+    expect(semanticFindingIdentity(after)).not.toBe(semanticFindingIdentity(before));
+    expect(semanticFindingIdentity(dep("Upgrade axios from 1.7.0 to 1.8.2."))).toBe(semanticFindingIdentity(before));
+    const [row] = rawDiff([before], [after]).findings;
+    expect(["new", "persistent", "resolved"]).not.toContain(row?.baselineStatus);
+    expect(row?.lowConfidenceMatch).toBe("DEP-1");
   });
 });

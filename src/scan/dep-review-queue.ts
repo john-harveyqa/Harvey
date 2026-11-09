@@ -316,18 +316,20 @@ function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefine
 // through unchanged (member reads, method calls on a derived value, templates, concatenation, `??`,
 // conditionals, `await`, casts, `new URL(...)`) and follows same-function `const` bindings
 // (including destructuring) a few hops. A call to any other function is a transformation this pass
-// does not model, so it is "other", never "request". A method call on a request value that is not an
-// identity read (`.replace`, `.split`, `.slice`: it may strip the very prefix the advisory needs, GitLab
-// #1450) is "transformed", which can never prove reachability. A function parameter is reported as such,
+// does not model, so it is "other", never "request". When the advisory's trigger is a value's START
+// (`transformsMatter`: an absolute URL), a method call on a request value that is not an identity read
+// (`.replace`, `.split`, `.slice`: it may strip the scheme, GitLab #1450) is "transformed", which can
+// never prove reachability. A trigger that is the value's CONTENT (a forged token) survives such a
+// method, so `req.headers.get("authorization")?.replace("Bearer ", "")` stays request-derived. A function parameter is reported as such,
 // because whether a caller passes request input through it is exactly what a wrapper leaves
 // unresolved.
 // Methods that hand back the same value (a different case or whitespace cannot remove a scheme) or read a
 // named entry out of a request container (`searchParams.get`, `headers.get`).
 const IDENTITY_METHODS = new Set(["get", "getAll", "toString", "valueOf", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase"]);
 
-function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefined, sf: ts.SourceFile, depth = 0, via: { method?: string } = {}): CallSite["input"] {
+function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefined, sf: ts.SourceFile, depth = 0, via: { method?: string } = {}, transformsMatter = false): CallSite["input"] {
   const either = (...kinds: CallSite["input"][]): CallSite["input"] => kinds.includes("request") ? "request" : kinds.includes("transformed") ? "transformed" : kinds.includes("parameter") ? "parameter" : "other";
-  const recur = (e: ts.Expression) => inputKind(e, fn, sf, depth, via);
+  const recur = (e: ts.Expression) => inputKind(e, fn, sf, depth, via, transformsMatter);
   if (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isTypeAssertionExpression(expr)) return recur(expr.expression);
   if (ts.isPropertyAccessExpression(expr)) {
     if (ts.isIdentifier(expr.expression) && REQUEST_OBJECT.has(expr.expression.text) && REQUEST_FIELDS.has(expr.name.text)) return "request";
@@ -340,7 +342,7 @@ function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefin
     if (!ts.isPropertyAccessExpression(callee)) return "other";
     if (ts.isIdentifier(callee.expression) && REQUEST_OBJECT.has(callee.expression.text) && REQUEST_FIELDS.has(callee.name.text)) return "request";
     const receiver = recur(callee.expression);
-    if (receiver === "request" && !IDENTITY_METHODS.has(callee.name.text)) {
+    if (transformsMatter && receiver === "request" && !IDENTITY_METHODS.has(callee.name.text)) {
       via.method ??= callee.name.text;
       return "transformed";
     }
@@ -365,7 +367,7 @@ function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefin
         else for (const el of b.elements) if (!ts.isOmittedExpression(el)) bind(el.name);
       };
       bind(n.name);
-      if (bound.has(name)) kind = either(kind, inputKind(n.initializer, fn, sf, depth + 1, via));
+      if (bound.has(name)) kind = either(kind, inputKind(n.initializer, fn, sf, depth + 1, via, transformsMatter));
     }
     ts.forEachChild(n, visit);
   };
@@ -467,7 +469,7 @@ function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
           file: file.path,
           line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
           call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120),
-          input: value && !note ? inputKind(value, fn, sf, 0, via) : "other",
+          input: value && !note ? inputKind(value, fn, sf, 0, via, spec.leading === true) : "other",
           ...(via.method ? { transformedBy: via.method } : {}),
           mitigation: mitigationState(node, spec, fn),
           ...(note ? { note } : {}),
