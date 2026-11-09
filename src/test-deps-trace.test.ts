@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -57,5 +57,44 @@ describe("test-deps tracer import URL under a cold tsx cache", () => {
     const result = loadTypeScript({ TRIP_OWN_CHILD: "1" });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("REPLAY TRIPWIRE");
+  });
+});
+
+// GitLab #1857. Main's full run traces the suite and injects this tracer into every child. A test
+// that itself runs a traced vitest (src/cli/test-deps.test.ts on a fixture) starts children that
+// carry the OUTER `--import` and the INNER trace file in HARVEY_TEST_DEPS_OUT. The outer tracer must
+// stand down in those, or the inner setup file re-points the outer state's attribution at the
+// fixture tests and their records reach main's manifest as rows (`a.test.ts`, `b.test.ts`).
+describe("test-deps tracer in a child that carries its own trace target", () => {
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-nested-")); });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const importFor = (out: string, test: string) => `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(repo)}&test=${encodeURIComponent(test)}&end=1`;
+  // Every case names its own HARVEY_TEST_DEPS_OUT: under main's traced run the worker's environment
+  // carries main's trace file, and a child that inherited it would count every other tracer as
+  // nested. (A child whose environment lacks the variable is traced by whichever tracer loads first;
+  // that case is only observable outside a traced run, so it is not asserted here.)
+  const traced = (imports: string[], out: string) => spawnSync(process.execPath, [...imports.flatMap((i) => ["--import", i]), "-e", "require('node:fs').readFileSync(process.argv[1])", join(repo, "package.json")], {
+    cwd: repo, encoding: "utf8", timeout: 20_000, env: { ...process.env, HARVEY_TEST_DEPS_OUT: out },
+  });
+
+  it("records into the outer trace when the environment names that same trace", () => {
+    const outer = join(dir, "same.jsonl");
+    writeFileSync(outer, "");
+    const run = traced([importFor(outer, "src/outer.test.ts")], outer);
+    expect(run.status, run.stderr).toBe(0);
+    expect(readFileSync(outer, "utf8")).toContain('"path":"package.json"');
+  });
+
+  it("stands down when the environment names a different trace: nothing reaches the outer one, the inner one records", () => {
+    const outer = join(dir, "outer.jsonl");
+    const inner = join(dir, "inner.jsonl");
+    writeFileSync(outer, "");
+    writeFileSync(inner, "");
+    const run = traced([importFor(outer, "src/outer.test.ts"), importFor(inner, "a.test.ts")], inner);
+    expect(run.status, run.stderr).toBe(0);
+    expect(readFileSync(outer, "utf8")).toBe("");
+    expect(readFileSync(inner, "utf8")).toContain('"test":"a.test.ts","kind":"read","path":"package.json"');
   });
 });

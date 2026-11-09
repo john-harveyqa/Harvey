@@ -326,7 +326,12 @@ export function recordModule(id) {
 // an absent pnpmfile as absent (3 launcher-diagnostics tests red under trace, green without).
 const query = new URL(SELF_URL).searchParams;
 const childConfig = query.get("out") && query.get("root") && query.get("test") ? { out: query.get("out"), root: query.get("root"), test: query.get("test") } : null;
-if (childConfig && !globalThis[INSTALLED]) {
+// A process whose environment names a different trace file is the subject of its own trace: an
+// inner test-deps run started by a traced test (GitLab #1857). Installing the outer tracer here
+// would let the inner setup file re-point the outer state's attribution at the inner tests, and
+// their records (`a.test.ts`, `b.test.ts` from a fixture) would reach the outer manifest.
+const nested = childConfig !== null && process.env.HARVEY_TEST_DEPS_OUT !== undefined && process.env.HARVEY_TEST_DEPS_OUT !== childConfig.out;
+if (childConfig && !nested && !globalThis[INSTALLED]) {
   installTestDepsTrace({ root: childConfig.root, out: childConfig.out, test: () => childConfig.test, child: true });
   module.registerHooks({
     resolve(specifier, context, nextResolve) {
