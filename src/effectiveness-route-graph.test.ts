@@ -903,7 +903,7 @@ describe("the M5 knip calibration venue reaches quality:knip (#1605)", () => {
     expect(validateSource).toMatch(/scoreKnipCalibration\(repoRoot, CORPUS,/);
     const graph = discoverEffectivenessVenueRouteGraphs(repoRoot, [knip], ["src/cli/validate-calibration.ts"])[0]!;
     expect(graph.routes.map((route) => route.producerId)).toContain("quality:knip");
-  }, 120_000);
+  });
 });
 
 describe("symlinked node_modules is named as the cause of unresolved dispatches (#1508)", () => {
