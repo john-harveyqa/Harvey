@@ -198,6 +198,43 @@ function lightSuiteTestFiles(): string[] {
     .filter((f) => f.length > 0 && !heavy.has(f));
 }
 
+/**
+ * The seed hooks and CLI-running tests of the corpus-cache-preflight file, with the budget each names (#1757).
+ * A test is CLI-running when its body reaches `invoke(`, directly or through a function declared in the
+ * file that does; the test forms are `it`/`test` with any modifier chain (`.concurrent`, `.skip`, `.each(rows)(...)`).
+ */
+function preflightShape(source: string): { hooks: Array<string | undefined>; cliTests: Array<string | undefined> } {
+  const file = ts.createSourceFile("preflight.test.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const functions = new Map<string, string>();
+  const collect = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) functions.set(node.name.text, node.body.getText(file));
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) functions.set(node.name.text, node.initializer.body.getText(file));
+    ts.forEachChild(node, collect);
+  };
+  collect(file);
+  const reaches = new Set(["invoke"]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [name, body] of functions) {
+      if (!reaches.has(name) && [...reaches].some((target) => new RegExp(`\\b${target}\\(`).test(body))) { reaches.add(name); grew = true; }
+    }
+  }
+  const reachesInvoke = (text: string): boolean => [...reaches].some((target) => new RegExp(`\\b${target}\\(`).test(text));
+  const hooks: Array<string | undefined> = [];
+  const cliTests: Array<string | undefined> = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const path = expressionPath(node.expression);
+      if (path?.length === 1 && path[0] === "beforeAll") hooks.push(node.arguments[1]?.getText(file));
+      const body = node.arguments.findIndex((argument) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument));
+      if (path && (path[0] === "it" || path[0] === "test") && body >= 0 && reachesInvoke(node.arguments[body]!.getText(file))) cliTests.push(node.arguments[body + 1]?.getText(file));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return { hooks, cliTests };
+}
+
 describe("the light suite has one measured timeout, not a literal per incident (#1715)", () => {
   it("no light-suite file carries an unlisted per-test or per-hook timeout literal", () => {
     const files = lightSuiteTestFiles();
@@ -235,17 +272,7 @@ describe("the light suite has one measured timeout, not a literal per incident (
   // constant, and the constants stay inside the measured window (see the measurement beside them).
   it("the corpus-cache-preflight hooks and CLI tests all carry the measured backstop and a CPU bound (#1533, #1599)", () => {
     const source = readFileSync(join(REPO_ROOT, "src/corpus-cache-preflight.test.ts"), "utf8");
-    const file = ts.createSourceFile("preflight.test.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const hooks: Array<string | undefined> = [];
-    const cliTests: Array<string | undefined> = [];
-    const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "beforeAll") hooks.push(node.arguments[1]?.getText(file));
-      // `it(...)` and the table form `it.each(rows)(...)`, which an identifier-only match skipped.
-      const callee = ts.isCallExpression(node) && ts.isCallExpression(node.expression) ? node.expression.expression : ts.isCallExpression(node) ? node.expression : undefined;
-      if (ts.isCallExpression(node) && callee && ["it", "it.each"].includes(callee.getText(file)) && node.arguments[1]?.getText(file).includes("invoke(")) cliTests.push(node.arguments[2]?.getText(file));
-      ts.forEachChild(node, visit);
-    };
-    visit(file);
+    const { hooks, cliTests } = preflightShape(source);
     expect(hooks.length, "the preflight file no longer has its three seed hooks - update this guard with it").toBe(3);
     expect(hooks.filter((budget) => budget !== "WALL_BACKSTOP_MS"), "a seed hook lost its explicit backstop and is back on the 30s default").toEqual([]);
     expect(cliTests.length, "the guard found too few CLI-running tests - its discovery is broken, not the file").toBeGreaterThan(15);
@@ -258,6 +285,27 @@ describe("the light suite has one measured timeout, not a literal per incident (
     expect(constant("CPU_BUDGET_MS")).toBeLessThan(constant("WALL_BACKSTOP_MS"));
     expect(constant("CPU_STALL_MS")).toBeGreaterThan(0);
     expect(constant("CPU_STALL_MS")).toBeLessThan(constant("WALL_BACKSTOP_MS"));
+    // #1757: the sampler's resolution is a whole second under `ps`, so a stall window near it kills healthy children.
+    expect(constant("CPU_STALL_MS")).toBeGreaterThanOrEqual(30_000);
+    // #1757: a hang-every-invocation regression must fail test by test inside the shard timeout, not die at job level.
+    const shardTimeoutMinutes = Number(/^heavy:cli:\n(?:.*\n)*?  timeout: (\d+)m$/m.exec(readFileSync(join(REPO_ROOT, ".gitlab-ci.yml"), "utf8"))?.[1]);
+    expect(Number.isFinite(shardTimeoutMinutes), "the heavy:cli timeout could not be read from .gitlab-ci.yml").toBe(true);
+    expect(constant("MAX_BOUND_HITS") * constant("WALL_BACKSTOP_MS"), "the hang-cost cap no longer fits half the heavy:cli shard timeout").toBeLessThanOrEqual(shardTimeoutMinutes * 60_000 / 2);
+    expect(source, "invoke() no longer consults the hang-cost cap").toMatch(/async function invoke\([^)]*\) \{\n\s+boundHitCap\.assertRoom\(\);/);
+    expect(source, "an ended invocation no longer counts toward the hang-cost cap").toContain("boundHitCap.hit();");
+  });
+
+  it("NEGATIVE CONTROL: the preflight guard finds CLI tests through test(), it.concurrent and a helper, and reports an unbacked one (#1757)", () => {
+    const head = "function invoke() {}\nconst WALL_BACKSTOP_MS = 1;\n";
+    expect(preflightShape(`${head}it('a', async () => { await invoke(); }, WALL_BACKSTOP_MS);`).cliTests).toEqual(["WALL_BACKSTOP_MS"]);
+    expect(preflightShape(`${head}it.each([1])('a', async () => { await invoke(); }, WALL_BACKSTOP_MS);`).cliTests).toEqual(["WALL_BACKSTOP_MS"]);
+    expect(preflightShape(`${head}test('a', async () => { await invoke(); });`).cliTests).toEqual([undefined]);
+    expect(preflightShape(`${head}it.concurrent('a', async () => { await invoke(); }, 30_000);`).cliTests).toEqual(["30_000"]);
+    expect(preflightShape(`${head}test.concurrent.each([1])('a', async () => { await invoke(); });`).cliTests).toEqual([undefined]);
+    expect(preflightShape(`${head}async function viaHelper() { return invoke(); }\nit('a', async () => { await viaHelper(); });`).cliTests).toEqual([undefined]);
+    expect(preflightShape(`${head}const inner = async () => invoke();\nconst outer = async () => inner();\ntest('a', async () => { await outer(); }, 5_000);`).cliTests).toEqual(["5_000"]);
+    expect(preflightShape(`${head}it('does not run the CLI', () => { expect(1).toBe(1); });`).cliTests).toEqual([]);
+    expect(preflightShape(`${head}beforeAll(async () => { await invoke(); }, WALL_BACKSTOP_MS);`).hooks).toEqual(["WALL_BACKSTOP_MS"]);
   });
 
   it("NEGATIVE CONTROL: a timeout passed by name is resolved, and one that cannot be resolved is reported (#1437)", () => {

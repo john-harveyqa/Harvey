@@ -10,6 +10,7 @@ import { signalOwnedInvocation, terminateAndReap } from "./cli/corpus-preflight-
 import { assertPreparedTargetUnchanged, prepareCurrentMechanicalTarget, semgrepPackReceipt } from "./corpus-mechanical-readiness.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { mechanicalPhasePayloadDigest } from "./scan/mechanical-phase-cache.js";
+import { createBoundHitCap, watchCpuBound } from "./cli/corpus-preflight-cpu-bound-test-support.js";
 import { GroupCpuMeter } from "./process-group-cpu.js";
 import { runOsvScanner } from "./scan/dependencies.js";
 import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
@@ -44,6 +45,14 @@ const WALL_BACKSTOP_MS = 300_000;
 const CPU_BUDGET_MS = 120_000;
 // An invocation whose whole process group gains no CPU for this long is hung, not starved.
 const CPU_STALL_MS = 90_000;
+// HANG COST (GitLab #1757), against the 30 m `timeout:` of heavy:cli in .gitlab-ci.yml. A regression that
+// hangs every invocation would cost one bound each: 24 invoke() call sites (grep, before any it.each fan-out) x 90-300 s = 36-120 min, past the
+// shard timeout, so the job would die with no per-test report. After MAX_BOUND_HITS invocations ended by a
+// bound, every later invoke() throws at once naming them, so each remaining test fails individually.
+// Worst case is then MAX_BOUND_HITS x WALL_BACKSTOP_MS = 3 x 300 s = 15 min, half the shard timeout, which
+// leaves the other half for the files that share the shard (src/vitest-timeout-budget.test.ts holds the product).
+const MAX_BOUND_HITS = 3;
+const boundHitCap = createBoundHitCap(MAX_BOUND_HITS);
 const directories: string[] = [];
 const activeInvocations = new Set<TrackedInvocation>();
 
@@ -142,6 +151,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
   let targetRepository: string;
 
   async function invoke(cache: string, flags: string[] = [], extraEnvironment: NodeJS.ProcessEnv = {}, install = true, cpuBudgetMs = CPU_BUDGET_MS) {
+    boundHitCap.assertRoom();
     const observation = temporary("harvey-preflight-observation-");
     const trace = join(observation, "children.jsonl");
     const cliRoot = extraEnvironment.HARVEY_PREFLIGHT_CLI_ROOT ?? root;
@@ -198,25 +208,18 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     child.once("error", (error) => finish(null, `\n${error.message}\n`));
     child.once("close", (code) => finish(code));
     activeInvocations.add(invocation);
-    const meter = new GroupCpuMeter(child.pid ?? 0);
-    let progressAt = Date.now();
-    let sampling = false;
-    const sampler = setInterval(() => {
-      if (invocation.finished) return;
-      const bound = (cause: string) => {
+    // GitLab #1757: the bound's decisions (a failed or empty sample is never a stall) live in the
+    // support module, where a light test drives them.
+    const stopWatching = watchCpuBound({
+      limits: { budgetMs: cpuBudgetMs, stallMs: CPU_STALL_MS, wallBackstopMs: WALL_BACKSTOP_MS },
+      meter: new GroupCpuMeter(child.pid ?? 0),
+      onBound: (_kind, cause) => {
+        boundHitCap.hit();
         void signalOwnedInvocation(invocation, "SIGKILL").catch(() => undefined);
         finish(null, `\npreflight CLI ${cause}\n`);
-      };
-      // Judged on every tick so a sampler that keeps failing observes no progress and fails closed.
-      if (Date.now() - progressAt >= CPU_STALL_MS) return bound(`made no CPU progress for ${CPU_STALL_MS} ms`);
-      if (sampling) return;
-      sampling = true;
-      meter.advance().then((gained) => {
-        if (gained > 0) progressAt = Date.now();
-        if (!invocation.finished && meter.total >= cpuBudgetMs) bound(`used its ${cpuBudgetMs} ms CPU budget`);
-      }, () => undefined).finally(() => { sampling = false; });
-    }, 1_000);
-    const completed = await result.finally(() => clearInterval(sampler));
+      },
+    });
+    const completed = await result.finally(stopWatching);
     await terminateAndReap(invocation);
     activeInvocations.delete(invocation);
     return {
