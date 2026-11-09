@@ -75,7 +75,23 @@ populations for a deterministic comparison.
   `extra.validation_state`, `extra.engine_kind`, `extra.message`, `extra.severity`, and the complete
   `extra.metadata` block. Every per-path error and skip remains client-facing drift evidence.
 
-The committed 1.173.0 fixture canonically contains 309 executed rule IDs and 0 fixpoint timeouts.
+## The corpus tracks the shipped rules (GitLab #1676, decided 2026-11-09)
+
+This fixture is NOT a frozen capture: it carries the executed-rule list and the message, severity and
+metadata of every Harvey rule that fires, so a rule edit moves it. MEASURED 2026-11-09 (pinned 1.173.0,
+rebuilt twice with byte-identical output): the committed copy had drifted from a rebuild by five
+custom rule ids absent from its executed list (`harvey-json-state-injection`,
+`harvey-jsx-prop-allowlist-admits-type`, `harvey-secret-in-router-state`,
+`harvey-unvalidated-resource-origin`, `harvey-vite-config-env-exposure`) and by the text of
+`harvey-open-redirect` and `harvey-dangerously-set-inner-html-prop`; the 12 findings were unchanged.
+Two checks keep it from drifting again. `src/scan/semgrep-corpus-rules.test.ts` (light suite, offline)
+compares every custom rule's id, message, severity and metadata against the YAML under
+`src/scan/rules/semgrep/`. `pnpm semgrep-fixture-drift` is the full live comparison including the
+registry packs; it exits 1 on the pre-#1676 copy and 0 on this one (it needs the network and the pinned
+binary, and no GitLab schedule runs it yet).
+
+The committed 1.173.0 fixture canonically contains 314 executed rule IDs and 0 fixpoint timeouts
+(re-measured 2026-11-09; it moves with any rule or registry-pack change).
 No secret-shaped strings are present — the `.npmrc` uses `${NPM_TOKEN}`, not a literal token.
 
 ## Fiction the historical 1.164.0 capture corrected (revalidated at 1.173.0)
