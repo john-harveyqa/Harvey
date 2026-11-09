@@ -11,8 +11,8 @@ import { discoverReadinessPlan } from "./audit-readiness.js";
 import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
 import { createReadinessReceiptContext, readinessStageConfigurationSha256 } from "./audit-readiness-receipts.js";
 import { discloseReadinessSetupFailure, executeBoundReadinessPlan } from "./audit-readiness-run.js";
-import { captureSourceSentinel } from "./disposable-target.js";
-import { countListings } from "./directory-race-test-support.js";
+import { captureSourceSentinel, createDisposableTarget } from "./disposable-target.js";
+import { countListings, raceOnListing } from "./directory-race-test-support.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { openOwnedMechanicalScanSession, withOwnedMechanicalSourceScan, type OwnedMechanicalScanSession } from "./scan/mechanical-session.js";
 import type { ReadinessContainmentConfig } from "./readiness-process-containment.js";
@@ -21,6 +21,13 @@ import {
   readinessBuiltBundleSelectionSha256, type ReadinessBuiltBundleAssessmentV1, type ReadinessBuiltBundleExpectationsV1,
   type ReadinessBuiltBundleSelectionV1,
 } from "./audit-readiness-bundles.js";
+
+// Only the #1602 test below sets this. The default is the real parser, so every other test in the file is untouched.
+let artifactPair: ((real: typeof import("./audit-readiness-artifacts.js").parseReadinessArtifactsV1, ...args: Parameters<typeof import("./audit-readiness-artifacts.js").parseReadinessArtifactsV1>) => ReturnType<typeof import("./audit-readiness-artifacts.js").parseReadinessArtifactsV1>) | null = null;
+vi.mock("./audit-readiness-artifacts.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./audit-readiness-artifacts.js")>();
+  return { ...actual, parseReadinessArtifactsV1: (...args: Parameters<typeof actual.parseReadinessArtifactsV1>) => artifactPair ? artifactPair(actual.parseReadinessArtifactsV1, ...args) : actual.parseReadinessArtifactsV1(...args) };
+});
 
 const CANARY = `sb_secret_${"J7pQ9zL2".repeat(5)}`;
 const STALE = `sb_secret_${"R3tV8xN4".repeat(5)}`;
@@ -347,6 +354,63 @@ describe("private owned projection admission for bundle capture", () => {
     expect(() => parseReadinessBuiltBundleAssessmentV1(input, { ...expected, mechanicalContextSha256: "0".repeat(64) })).toThrow(/source\/plan binding/);
     expect(scan).not.toHaveBeenCalled();
     expect(owner.context.workspace.manifests.map((manifest) => manifest.label)).not.toContain("apps/two/package.json");
+  });
+});
+
+describe("capture enumeration bound without a container (#1602)", () => {
+  // #1442 criterion 3 / #1602: the selection bound (READINESS_BUNDLE_LIMITS.maxEntries, 10000) is far above the
+  // target's own per-directory bound here, so only directoryEntryLimit(target) can stop this listing early. A
+  // directory that is already wider than that bound never gets that far: the run-root verification at the top of
+  // snapshot() lists the whole tree under the same bound and refuses first. The capture's own listing is therefore
+  // reached only by a directory that grew after that verification, which raceOnListing reproduces (verifyRunRoot lists
+  // each directory twice, a walk and a revalidation, so the capture's own listing is the third). The production
+  // seam is driven directly (a real disposable target, a hand-built eligible build receipt) because the
+  // Docker-contained build is not needed to exercise the capture's own enumeration.
+  it("stops capture at the target's own per-directory bound when it is smaller than the selection's maxEntries", async () => {
+    const BOUND = 20;
+    const WIDE = 60;
+    const state = await fixture();
+    const entry = state.selection.entries[0]!;
+    if (entry.status !== "selected") throw new Error("fixture selection must be selected");
+    entry.outputRoots = ["fresh"];
+    expect(state.selection.limits.maxEntries).toBeGreaterThan(WIDE);
+    const created = await createDisposableTarget(state.source, { tempParent: state.root, limits: { maxDirectoryEntries: BOUND } });
+    if (created.status !== "ready") throw new Error(JSON.stringify(created));
+    const target = created.target;
+    const evidence = createReadinessReceiptContext(state.plan, { approvedEnvNames: [], environment: {} });
+    const scan = vi.fn(async () => { throw new Error("A refused capture must not reach the scanner."); });
+    const session = await createReadinessBuiltBundleSession({ ...state, evidence, scan });
+    await session.beforeBuild(target, state.build.id);
+    await mkdir(join(target.targetRoot, "fresh"), { recursive: true });
+    for (let i = 0; i < BOUND; i++) await writeFile(join(target.targetRoot, "fresh", `w${i}.js`), "x");
+    const receipt = {
+      stageId: state.build.id, kind: "build", status: "passed",
+      execution: { kind: "process", process: { succeeded: true, containment: { kind: "docker-pid-namespace", namespace: "terminated", targetWork: "begun", metadata: "verified", cleanup: "removed", terminalObservation: { running: false, pid: 0 } } } },
+    } as unknown as Parameters<typeof session.afterBuild>[1];
+    const race = raceOnListing(join(target.targetRoot, "fresh"), 3, WIDE - BOUND);
+    await session.afterBuild(target, receipt, true);
+    const readiness = discloseReadinessSetupFailure(state.plan, state.binding);
+    // Without a container no real passed-build execution artifact exists, so the parsed pair the session reads back
+    // is the setup-failure pair with its build stage replaced by the receipt the capture was driven with.
+    artifactPair = (real, ...args) => {
+      const pair = structuredClone(real(...args));
+      pair.execution.stages = pair.execution.stages.map((stage) => stage.stageId === state.build.id ? receipt as never : stage);
+      return pair;
+    };
+    let result: ReturnType<typeof session.finish>;
+    try { result = session.finish({ descriptorJson: readiness.descriptorJson, executionJson: readiness.json }); }
+    finally { artifactPair = null; }
+    expect(result.status).toBe("ready");
+    if (result.status !== "ready") return;
+    expect(result.assessment.captures).toEqual([]);
+    expect(result.assessment.gaps).toEqual([expect.objectContaining({ targetRelativeOutputRoot: "fresh", reasonCode: "capture-resource-limit" })]);
+    expect(result.assessment.summary).toMatchObject({ examinedFiles: 0, capturedFiles: 0 });
+    expect(scan).not.toHaveBeenCalled();
+    // The client-visible disclosure carries the per-directory wording, not only the code.
+    expect(result.json).toContain("per-directory enumeration");
+    // The capture listing (the third) stopped at BOUND + 1 reads; without the target's bound it would read all WIDE names.
+    expect(race.injected()).toBe(true);
+    expect(race.listings).toEqual([BOUND + 1, BOUND + 1, BOUND + 1]);
   });
 });
 

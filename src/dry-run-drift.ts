@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, extname, join, normalize, relative, resolve } from "node:path";
 import ts from "typescript";
@@ -20,12 +21,55 @@ interface RelevanceDecision {
   unresolved: string[];
 }
 
+type ProbeKind = "exists" | "dir" | "real" | "read";
+
+/** The one place the walk touches the filesystem: a probe's value is a string so it can be recorded and replayed. */
+function probe(kind: ProbeKind, path: string): string {
+  switch (kind) {
+    case "exists": return existsSync(path) ? "1" : "0";
+    case "dir": return isDirectorySafe(path) ? "1" : "0";
+    case "real": try { return realpathSync(path); } catch { return "!"; }
+    case "read": return createHash("sha256").update(readFileSync(path)).digest("hex");
+  }
+}
+
+// Every probe the walk makes, with the value it saw. A memoized closure is reused only while replaying all of them
+// returns the same values, so an edited, added, removed or relinked input is never served from the memo.
+let witness: Map<string, string> | undefined;
+function observe(kind: ProbeKind, path: string): string {
+  const value = probe(kind, path);
+  witness?.set(`${kind}\0${path}`, value);
+  return value;
+}
+const fileExists = (path: string): boolean => observe("exists", path) === "1";
+const directoryExists = (path: string): boolean => observe("dir", path) === "1";
+function realPath(path: string): string {
+  const value = observe("real", path);
+  return value === "!" ? realpathSync(path) : value;
+}
+function readSource(path: string): string {
+  observe("read", path);
+  return readFileSync(path, "utf8");
+}
+
+function witnessHolds(recorded: ReadonlyMap<string, string>): boolean {
+  for (const [key, value] of recorded) {
+    const [kind, path] = key.split("\0") as [ProbeKind, string];
+    let now: string;
+    try { now = probe(kind, path); } catch { return false; }
+    if (now !== value) return false;
+  }
+  return true;
+}
+
+const memo = new Map<string, { witness: ReadonlyMap<string, string>; closure: DryRunDependencyClosure }>();
+
 function repoPath(repoRoot: string, absolute: string): string {
   return relative(repoRoot, absolute).split("\\").join("/");
 }
 
 function crossesLink(repoRoot: string, absolute: string): boolean {
-  return realpathSync(absolute) !== resolve(realpathSync(repoRoot), repoPath(repoRoot, absolute));
+  return realPath(absolute) !== resolve(realPath(repoRoot), repoPath(repoRoot, absolute));
 }
 
 function resolveLocalSpecifier(repoRoot: string, importer: string, specifier: string): string | undefined {
@@ -34,15 +78,15 @@ function resolveLocalSpecifier(repoRoot: string, importer: string, specifier: st
   const candidates = extname(base)
     ? [base, base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".mjs")]
     : [base, `${base}.ts`, `${base}.mjs`, `${base}.js`, join(base, "index.ts"), join(base, "index.mjs")];
-  return candidates.find((candidate) => existsSync(candidate));
+  return candidates.find((candidate) => fileExists(candidate));
 }
 
 function registerUrlInput(repoRoot: string, importer: string, specifier: string, closure: DryRunDependencyClosure): void {
   const absolute = resolve(repoRoot, dirname(importer), specifier);
   const path = repoPath(repoRoot, absolute).replace(/\/$/, "");
-  if (existsSync(absolute) && crossesLink(repoRoot, absolute)) closure.unresolved.push(`${importer} -> linked input: ${specifier}`);
-  if (specifier.endsWith("/") || isDirectorySafe(absolute)) closure.trees.add(path);
-  else if (existsSync(absolute)) closure.files.add(path);
+  if (fileExists(absolute) && crossesLink(repoRoot, absolute)) closure.unresolved.push(`${importer} -> linked input: ${specifier}`);
+  if (specifier.endsWith("/") || directoryExists(absolute)) closure.trees.add(path);
+  else if (fileExists(absolute)) closure.files.add(path);
   else closure.unresolved.push(`${importer} -> ${specifier}`);
 }
 
@@ -55,7 +99,7 @@ function literal(node: ts.Node | undefined): string | undefined {
 }
 
 /** Derive the producer's local module graph and literal file/directory inputs from its real entrypoint. */
-function discoverDryRunDependencies(repoRoot: string): DryRunDependencyClosure {
+function walkDryRunDependencies(repoRoot: string): DryRunDependencyClosure {
   const closure: DryRunDependencyClosure = { files: new Set(), trees: new Set(), unresolved: [] };
   const pending: string[] = [...ENTRYPOINTS];
   const visited = new Set<string>();
@@ -64,13 +108,13 @@ function discoverDryRunDependencies(repoRoot: string): DryRunDependencyClosure {
     if (visited.has(file)) continue;
     visited.add(file);
     const absolute = resolve(repoRoot, file);
-    if (!existsSync(absolute)) {
+    if (!fileExists(absolute)) {
       closure.unresolved.push(file);
       continue;
     }
     closure.files.add(file);
     if (crossesLink(repoRoot, absolute)) closure.unresolved.push(`${file}: linked source inputs are not statically closed`);
-    const source = readFileSync(absolute, "utf8");
+    const source = readSource(absolute);
     const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
     const imports: string[] = [];
     const urlInputs: string[] = [];
@@ -101,11 +145,11 @@ function discoverDryRunDependencies(repoRoot: string): DryRunDependencyClosure {
       const path = repoPath(repoRoot, absoluteInput);
       if (path === ".." || path.startsWith("../")) {
         unresolved(node, `input outside repository: ${value}`);
-      } else if (!existsSync(absoluteInput)) {
+      } else if (!fileExists(absoluteInput)) {
         unresolved(node, `missing input: ${value}`);
       } else {
         if (crossesLink(repoRoot, absoluteInput)) unresolved(node, `linked input: ${value}`);
-        if (isDirectorySafe(absoluteInput)) closure.trees.add(path);
+        if (directoryExists(absoluteInput)) closure.trees.add(path);
         else closure.files.add(path);
         if (executable && SOURCE_EXTENSION.test(path)) pending.push(path);
       }
@@ -209,6 +253,23 @@ function discoverDryRunDependencies(repoRoot: string): DryRunDependencyClosure {
   return closure;
 }
 
+/**
+ * Memoized per repo root. The walk costs seconds (it parses every module of the producer graph), and every
+ * caller of classifyDryRunChanges paid it again; a hit here costs one pass of cheap probes over what the walk read.
+ */
+function discoverDryRunDependencies(repoRoot: string): DryRunDependencyClosure {
+  const key = resolve(repoRoot);
+  const hit = memo.get(key);
+  if (hit && witnessHolds(hit.witness)) return hit.closure;
+  const recorded = new Map<string, string>();
+  witness = recorded;
+  try {
+    const closure = walkDryRunDependencies(repoRoot);
+    memo.set(key, { witness: recorded, closure });
+    return closure;
+  } finally { witness = undefined; }
+}
+
 function isProvedUnrelatedDocs(path: string): boolean {
   return path === "README.md" || path === "AGENTS.md" || path === "CLAUDE.md" || path === "MODULES.md" || path === "SESSION.md" || /^docs\/.*\.md$/i.test(path);
 }
@@ -217,14 +278,14 @@ export function classifyDryRunChanges(repoRoot: string, changedPaths: readonly s
   const closure = discoverDryRunDependencies(repoRoot);
   const normalized = changedPaths.map((path) => normalize(path).split("\\").join("/").replace(/^\.\//, ""));
   const moduleMatches = normalized.filter((path) => closure.files.has(path));
-  if (moduleMatches.length > 0) return { relevant: true, reason: "producer-dependency", matches: moduleMatches, dependencyCount: closure.files.size, unresolved: closure.unresolved };
+  if (moduleMatches.length > 0) return { relevant: true, reason: "producer-dependency", matches: moduleMatches, dependencyCount: closure.files.size, unresolved: [...closure.unresolved] };
   const dataMatches = normalized.filter((path) => [...closure.trees].some((tree) => path === tree || path.startsWith(`${tree}/`)));
-  if (dataMatches.length > 0) return { relevant: true, reason: "producer-data", matches: dataMatches, dependencyCount: closure.files.size, unresolved: closure.unresolved };
+  if (dataMatches.length > 0) return { relevant: true, reason: "producer-data", matches: dataMatches, dependencyCount: closure.files.size, unresolved: [...closure.unresolved] };
   if (normalized.length > 0 && normalized.every(isProvedUnrelatedDocs) && closure.unresolved.length === 0) {
     return { relevant: false, reason: "proved-unrelated-docs", matches: normalized, dependencyCount: closure.files.size, unresolved: [] };
   }
   // Regenerate when an unclassified path or unresolved edge leaves the effect on output uncertain.
-  return { relevant: true, reason: "unknown", matches: normalized, dependencyCount: closure.files.size, unresolved: closure.unresolved };
+  return { relevant: true, reason: "unknown", matches: normalized, dependencyCount: closure.files.size, unresolved: [...closure.unresolved] };
 }
 
 function canonical(value: unknown): string {
