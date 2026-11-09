@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readNamesSafe } from "./fs-walk.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 // GitLab #1616. The tracer reaches a traced child through an `--import` URL in NODE_OPTIONS. tsx
@@ -106,7 +107,7 @@ describe("test-deps tracer in a child that carries its own trace target", () => 
 // matches either makes tsx abandon in-thread hooks.
 function installedTsxTypeScriptImport(): RegExp {
   const dist = join(repo, "node_modules", "tsx", "dist");
-  for (const name of readdirSync(dist)) {
+  for (const name of readNamesSafe(dist)) {
     if (!/^register-.*\.mjs$/.test(name)) continue;
     const found = /=>(\/(?:[^/\\\n]|\\.)+\/)\.test\(\w+\),"isTypeScriptImport"/.exec(readFileSync(join(dist, name), "utf8"));
     if (found) return new RegExp(found[1]!.slice(1, -1));
