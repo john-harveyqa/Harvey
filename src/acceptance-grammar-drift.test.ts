@@ -48,7 +48,7 @@ function dispositionSection(text: string): string {
 // (a comment block) and the profiles (bullets); each pattern names the rule, not the sentence.
 const RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
   { rule: "criteria are numbered positionally by the Acceptance bullets", pattern: /positionally.*## acceptance/ },
-  { rule: "one line per disposition", pattern: /one line/ },
+  { rule: "one line per disposition", pattern: /disposition on one line|one line each/ },
   { rule: "a colon, not an em-dash, after the verdict", pattern: /colon \(not an em-dash\)/ },
   { rule: "no parenthetical before the colon", pattern: /nothing in parentheses before it|no parenthetical before it/ },
   { rule: "evidence needs a backticked command, path, identifier or test name", pattern: /backticked command, path, identifier,? or test name/ },
@@ -56,7 +56,7 @@ const RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
   { rule: "do not skip a criterion", pattern: /skip(?:ping)? one/ },
   { rule: "one disposition per criterion across the MR body and every comment", pattern: /exactly one disposition across (?:the mr body|this description) and every (?:issue )?comment/ },
   { rule: "refs #N, never a closing keyword", pattern: /refs #n/ },
-  { rule: "follow-up lines are written as `follow-up: #N`", pattern: /follow-up: #/ },
+  { rule: "follow-up lines are written as `follow-up: #N`", pattern: /follow-up: #<issue/ },
   { rule: "Gate 2 lives in src/acceptance-conservation.ts", pattern: /src\/acceptance-conservation\.ts/ },
   { rule: "pnpm validate-acceptance is not run", pattern: /do not run (?:it|pnpm validate-acceptance)/ },
 ];
