@@ -4,7 +4,7 @@
   "producer": "src/cli/dry-run.ts",
   "source": {
     "target": "targets/calibration",
-    "targetTree": "99fe7c982cfe9f8aa99a2d64d334f10b9f4428cf",
+    "targetTree": "1a46fa827812a883e638c2532cc952142aac7f45",
     "semgrepRegistry": {
       "schema": 1,
       "identity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647",
@@ -58,9 +58,9 @@
       }
     },
     "advisorySnapshot": {
-      "digest": "3c57ff2d08dd665eb227fa78869092b7eb0eae88ccbae2911dbd733f513a41e4",
-      "capturedAt": "2026-11-03T23:30:06.535Z",
-      "expiresAt": "2026-12-03T23:30:06.535Z",
+      "digest": "d0964807759c87bb0841411842f93336f82c3af8ed56e57c21a8bfda59a91098",
+      "capturedAt": "2026-11-09T15:06:01.922Z",
+      "expiresAt": "2026-12-09T15:06:01.922Z",
       "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
     }
   },
@@ -108,24 +108,24 @@
   },
   "artifacts": {
     "findings.json": {
-      "sha256": "32bae99af7f9cdfc362116ffe384054166dab99a450cc5814efbfd440698efc6"
+      "sha256": "f0ed9e09cd631b646d1e4041f8742dfb5e114517261b6777aaebf6e0a61053ea"
     },
     "pii-data-map.json": {
       "sha256": "b70d4fb05a6682f10f1aed009b04e647cd276b1325abcfa8cb169b87ffee6e88"
     },
     "scorecard.json": {
-      "sha256": "1f14585b980318d67300f71982cefa5da51d640de25925ed8e4e8b45b7718006"
+      "sha256": "c1d9093a3dbf6c939db8d232577eecb23e656b789f0de9ae5f448647ccc32a0f"
     },
     "findings-report.json": {
-      "sha256": "d7ce6335727c149cd044c4d5db41990fa1d4ba98404215d710dd7a6dc163488b"
+      "sha256": "44a299bab75e826224e1052857616094282eba79dd9df14d27b273f30baaebee"
     }
   },
   "transformations": {
     "report": {
       "kind": "findings-envelope-v1",
       "reason": "Add report metadata and source linkage; preserve every raw finding occurrence and field. Rendering rollups remain downstream of this artifact seam.",
-      "produced": 1542,
-      "delivered": 1542,
+      "produced": 1586,
+      "delivered": 1586,
       "deduped": 0,
       "suppressed": 0,
       "capped": 0,
