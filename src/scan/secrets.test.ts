@@ -592,13 +592,29 @@ describe("test, dev-tooling and marked-placeholder credential reclassification (
     }
   });
 
-  it("recognises the placeholder markers, and an example host is not one", () => {
+  it("recognises a marker only as the comment's first word or as the value itself", () => {
     expect(placeholderMarker("PASSWORD=hunter2 # changeme")).toBe("changeme");
-    expect(placeholderMarker("KEY: replace-me")).toBe("replace-me");
+    expect(placeholderMarker("  SALT: ${SALT:-mysalt} # CHANGEME: generate via openssl")).toBe("CHANGEME");
+    expect(placeholderMarker("KEY: replace-me", "replace-me")).toBe("replace-me");
     expect(placeholderMarker("TOKEN=abc // example value")).toBe("example");
     expect(placeholderMarker("SECRET=abc # placeholder")).toBe("placeholder");
-    expect(placeholderMarker("URL=postgres://u:p@db.example.com/x")).toBeUndefined();
-    expect(placeholderMarker("PASSWORD=changemenow")).toBeUndefined();
+    expect(placeholderMarker("URL=postgres://u:p@db.example.com/x", "postgres://u:p@db.example.com")).toBeUndefined();
+    expect(placeholderMarker("PASSWORD=changemenow", "changemenow")).toBeUndefined();
+    // Fix round of GitLab #1715: the verifier's two probe shapes, both real credentials.
+    expect(placeholderMarker('const db = "postgres://app:Pr0dPw@prod-db.internal/app"; // see example in README')).toBeUndefined();
+    expect(placeholderMarker("DATABASE_URL=postgres://app:Pr0dPw@db.example.com/app # example.com mirror")).toBeUndefined();
+  });
+
+  it("keeps a prod URI Critical when its comment merely mentions an example", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-placeholder-probe-"));
+    try {
+      const file = join(dir, "db.ts");
+      writeFileSync(file, 'export const db = "postgres://app:Pr0dPw@prod-db.internal/app"; // see example in README\n');
+      const f = parseGitleaksFindings([{ RuleID: "harvey-db-uri-credentials", File: file, StartLine: 1, Match: "postgres://app:Pr0dPw@prod-db.internal" }], "source", dir)[0];
+      expect(f?.severity).toBe("Critical");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("keeps a TruffleHog live-verified secret in a test file Critical, and says why", () => {

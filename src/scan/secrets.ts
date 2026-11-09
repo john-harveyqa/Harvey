@@ -97,11 +97,14 @@ export const DOC_CONTEXT_CREDENTIAL_TAXONOMY = "Committed credential — docs/ex
 // committed PEM in a test file at Critical unless its runtime generation is proved, and whether
 // path context alone may lower it is an operator question recorded on GitLab #1715.
 export const NON_SHIPPING_CREDENTIAL_TAXONOMY = "Committed credential — test, dev-tooling or marked-placeholder context";
-const PLACEHOLDER_MARKER = /\b(change[-_]?me|replace[-_]?me)\b|(?:^|\s)(?:#|\/\/).*\b(placeholder|example)\b/i;
+// Anchored (fix round of GitLab #1715): the marker is the FIRST word of the line's comment (`# CHANGEME`,
+// `// example`), not any word anywhere in it (`// see example in README`, an `example.com` host), or
+// the matched value itself is a replace-me token.
+const COMMENT_MARKER = /(?:^|\s)(?:#|\/\/)\s*(change[-_]?me|replace[-_]?me|placeholder|example)(?![\w.-])/i;
+const VALUE_MARKER = /\b(change[-_]?me|replace[-_]?me)\b/i;
 
-export function placeholderMarker(line: string | undefined): string | undefined {
-  const m = line === undefined ? null : PLACEHOLDER_MARKER.exec(line);
-  return m ? (m[1] ?? m[2]) : undefined;
+export function placeholderMarker(line: string | undefined, value?: string): string | undefined {
+  return (line === undefined ? undefined : COMMENT_MARKER.exec(line)?.[1]) ?? (value === undefined ? undefined : VALUE_MARKER.exec(value)?.[1]);
 }
 
 // The matched source line, read from the scanned tree: gitleaks' JSON report carries no line text.
@@ -536,7 +539,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       const nonShippingPath = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && isNonShippingPath(relPath);
       const nonShipping = nonShippingPath && r.RuleID !== "private-key";
       const committedKeyInTooling = nonShippingPath && high && r.RuleID === "private-key";
-      const marker = !generatedPrivateKeyFixture && !docContext && !nonShipping ? placeholderMarker(matchedLine(r, lines)) : undefined;
+      const marker = !generatedPrivateKeyFixture && !docContext && !nonShipping ? placeholderMarker(matchedLine(r, lines), r.Secret ?? r.Match) : undefined;
       const contextual = nonShipping || marker !== undefined;
       const was = high ? "Critical" : "High";
       const evidence = `gitleaks rule "${r.RuleID}" matched: ${gitleaksEvidenceMatch(r)}.`;
