@@ -399,6 +399,9 @@ export interface StandUpResult {
   // #875 — the target checkout's commit, so the scope disclosure names WHICH schema was replayed.
   // Absent ⇒ the disclosure says the revision was not captured, never that it does not matter.
   revision?: string;
+  // #1743 — facts about the stand-up itself that the scope statement must state (e.g. an extension
+  // Harvey enabled to mirror the hosted default), so a verdict is read against the stack as built.
+  reconstructionNotes?: string[];
   // #876/#877 — surface + identity-class rows the runner observed (which access paths and which API
   // surfaces this stand-up could exercise, and which it could not). Folded into the scope ledger.
   scopeRows?: ScopeRow[];
@@ -541,6 +544,7 @@ function probeOneProject(opts: {
     revision: db.revision ?? null,
     coverage,
     rows: [...(db.scopeRows ?? []), ...(pt.scopeRows ?? [])],
+    standUpNotes: db.reconstructionNotes,
     softDeleteProbed: db.softDeleteTables,
     driftPass,
     appBehaviorProbed: pt.appBehaviorProbed, // #1686 — flips the race/business-logic/upload rows when probed
