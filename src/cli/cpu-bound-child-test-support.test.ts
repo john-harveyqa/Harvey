@@ -66,5 +66,5 @@ describe("the runner owns the child's whole process group (#1831)", () => {
     } finally {
       if (spinner > 1) { try { process.kill(-spinner, "SIGKILL"); } catch { /* already gone */ } }
     }
-  }, 30_000);
+  });
 });
