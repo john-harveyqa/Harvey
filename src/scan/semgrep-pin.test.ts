@@ -1,9 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { readNamesSafe } from "../fs-walk.js";
 import { pathWithPinnedSemgrep, pinnedSemgrepBinDirs, pinnedSemgrepVersion, semgrepEngineMismatch } from "./semgrep-pin.js";
 
 const INSTALLER = fileURLToPath(new URL("../../ci/gitlab/install-mechanical-binaries.sh", import.meta.url));
@@ -28,7 +29,7 @@ function temporary(): string {
   return dir;
 }
 
-const shimDirsIn = (root: string): string[] => readdirSync(root).filter((name) => name.startsWith("harvey-semgrep-shim-"));
+const shimDirsIn = (root: string): string[] => readNamesSafe(root).filter((name) => name.startsWith("harvey-semgrep-shim-"));
 
 function fakeSemgrepOnPath(version: string): void {
   const bin = temporary();
@@ -144,8 +145,8 @@ describe("pathWithPinnedSemgrep (#1525)", () => {
       expect(child.signal, `run ${run}: ${child.stderr}`).toBe("SIGTERM");
       expect(shimDirsIn(sandbox), `after killed run ${run}`).toHaveLength(1);
     }
-    expect(readdirSync(join(sandbox, shimDirsIn(sandbox)[0]!)).sort()).toEqual(["pysemgrep", "semgrep"]);
-  }, 60_000);
+    expect(readNamesSafe(join(sandbox, shimDirsIn(sandbox)[0]!)).sort()).toEqual(["pysemgrep", "semgrep"]);
+  });
 
   it("reuses one shim directory per venv in a process, and does not create one for a candidate it rejects", () => {
     const sandbox = temporary();

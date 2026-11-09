@@ -6,10 +6,12 @@
 // changes a captured message, severity or metadata, or adds or removes a rule id the corpus's
 // languages reach, fails the light suite until the corpus is re-captured
 // (`node src/scan/__fixtures__/semgrep/build-corpus.mjs`, see its PROVENANCE.md).
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { readNamesSafe } from "../fs-walk.js";
 
 const RULES_DIR = new URL("./rules/semgrep/", import.meta.url);
 const CORPUS_PATH = new URL("./__fixtures__/semgrep/semgrep-1.173.0-corpus.json", import.meta.url);
@@ -32,7 +34,7 @@ interface Corpus {
 }
 
 function loadShippedRules(dir: URL = RULES_DIR): YamlRule[] {
-  return readdirSync(dir)
+  return readNamesSafe(fileURLToPath(dir))
     .filter((f) => f.endsWith(".yml"))
     .flatMap((f) => (parse(readFileSync(new URL(f, dir), "utf8")) as { rules: YamlRule[] }).rules);
 }
