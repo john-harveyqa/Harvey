@@ -151,7 +151,7 @@ export default defineConfig({
     expect(repeated.repetition).toEqual({ requested: 3, mechanism: "repeat-each", applied: 3 });
     const shuffled = plan(target(), 1, 42).plan.tasks[0]!;
     expect(shuffled.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json"]);
-    expect(shuffled.shuffle).toMatchObject({ requested: true, mechanism: "unsupported", seed: 42, falsifier: expect.stringContaining("--shuffle") });
+    expect(shuffled.shuffle).toMatchObject({ requested: true, mechanism: "unsupported", seed: 42, falsifier: expect.stringContaining("executionOrder") });
     expect(() => planJourneyRun(discoverJourneyInventory(target()), { root: "/", repeatEach: 0 })).toThrow(/repeatEach/);
   });
 });

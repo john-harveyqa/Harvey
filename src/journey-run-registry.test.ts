@@ -22,7 +22,7 @@ describe("journey execution profile registry", () => {
     const playwright = executionProfileFor("playwright");
     expect(playwright.repetition(3)).toEqual({ mechanism: "repeat-each", applied: 3, args: ["--repeat-each", "3"] });
     expect(playwright.repetition(1)).toEqual({ mechanism: "not-requested", applied: 1, args: [] });
-    expect(playwright.shuffle(7)).toMatchObject({ mechanism: "unsupported", args: [], falsifier: expect.stringContaining("--shuffle") });
+    expect(playwright.shuffle(7)).toMatchObject({ mechanism: "unsupported", args: [], falsifier: expect.stringContaining("executionOrder") });
     const vitest = executionProfileFor("vitest-browser");
     expect(vitest.shuffle(7)).toEqual({ mechanism: "sequence-shuffle", args: ["--reporter=verbose", "--sequence.shuffle", "--sequence.seed", "7"] });
     expect(vitest.repetition(2)).toMatchObject({ mechanism: "unsupported", applied: 1, args: [], falsifier: expect.stringContaining("--repeat") });

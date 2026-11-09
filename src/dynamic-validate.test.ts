@@ -371,6 +371,14 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(r.limitations.join("\n")).toMatch(/RECONSTRUCTION/);
   });
 
+  // #1743 — what Harvey itself changed on the stack reaches the delivered scope statement, so the verdicts
+  // are read against the stack as built (pg_graphql enabled to mirror the hosted default).
+  it("carries the stand-up's own notes into the emitted scope disclosure", () => {
+    const r = run({ runner: runner({ standUpDb: () => ({ ok: true, output: "", reconstructionNotes: ["pg_graphql was enabled by Harvey to mirror the hosted Supabase default"] }) }) });
+    const written = JSON.parse(readFileSync(r.artifactPath as string, "utf8")) as { findings: Finding[] };
+    expect(written.findings.find((f) => f.id === "M2-SCOPE-RECONSTRUCTION")!.evidence).toContain("stand-up:   pg_graphql was enabled by Harvey to mirror the hosted Supabase default");
+  });
+
   it("a no-go target writes NO artifact and says why — never a silent clean ran", () => {
     const r = run({ layout: layout({ migrationDirs: [] }) });
     expect(r.standUp).toBe(false);
