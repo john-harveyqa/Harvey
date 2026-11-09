@@ -33,7 +33,7 @@ export interface JourneyExecutionProfile {
   };
 }
 
-const PLAYWRIGHT_SHUFFLE_FALSIFIER = "test -x node_modules/.bin/playwright || exit 127; node_modules/.bin/playwright test --help 2>/dev/null | grep -q -- '--shuffle'";
+const PLAYWRIGHT_SHUFFLE_FALSIFIER = "test -f src/journey-run-registry.ts || exit 127; awk '/^const playwright: JourneyExecutionProfile/{f=1} f&&/^};/{exit} f' src/journey-run-registry.ts | grep -q 'executionOrder'";
 const WDIO_REPEAT_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" @wdio/config 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -f "$d/package/build/node/index.js" || exit 127; grep -q 'requires that either the --spec or --suite flag' "$d/package/build/node/index.js"; r=$?; rm -rf "$d"; test "$r" -le 1 || exit 127; test "$r" -eq 1`;
 const VITEST_REPEAT_FALSIFIER = "test -x node_modules/.bin/vitest || exit 127; node_modules/.bin/vitest --help 2>/dev/null | grep -qiE -- '--repeat'";
 const CYPRESS_CONTROL_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" cypress 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -d "$d/package/dist" || exit 127; grep -rqiE -- '--(repeat|shuffle)' "$d/package/dist"; r=$?; rm -rf "$d"; exit $r`;
@@ -48,10 +48,10 @@ function unsupportedShuffle(seed: number | undefined, falsifier: string): Return
   return seed === undefined ? { mechanism: "not-requested", args: [] } : { mechanism: "unsupported", falsifier, args: [] };
 }
 
-// REASON: Playwright Test exposes no order-shuffle flag, so Harvey records shuffle as unsupported for Playwright suites instead of inventing one.
+// REASON: Harvey does not pass Playwright's --shuffle, because no Playwright run-order reader is bound (no `executionOrder` on this profile), so a requested seed could not be confirmed to have changed the order and shuffle is recorded as unsupported for Playwright suites instead of claimed.
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-10-20 — `pnpm exec playwright test --help` (playwright 1.61.1) lists --repeat-each, --retries, --reporter, --workers and no --shuffle.
-// FALSIFIER: test -x node_modules/.bin/playwright || exit 127; node_modules/.bin/playwright test --help 2>/dev/null | grep -q -- '--shuffle'
+// PROVENANCE: MEASURED 2026-11-08 — `node_modules/.bin/playwright test --help` (playwright 1.64.1) lists `--shuffle [seed]` ("Schedule test files, and tests in parallel mode, in a random order; pass a seed to reproduce a previous order"), which corrects the 2026-10-20 reading (1.61.1) that it did not exist. The absence of an order reader is read from this profile. ASSUMED: that the JSON report keeps declaration order under a seed, as Vitest's does; no shuffled Playwright run was executed (issue #1425).
+// FALSIFIER: test -f src/journey-run-registry.ts || exit 127; awk '/^const playwright: JourneyExecutionProfile/{f=1} f&&/^};/{exit} f' src/journey-run-registry.ts | grep -q 'executionOrder'
 // TOUCHES: src/journey-run-registry.ts package.json
 const playwright: JourneyExecutionProfile = {
   adapterId: "playwright",
