@@ -52,6 +52,7 @@ export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
   row("baselineReason", "open", "string"),
   row("baselineStatus", "closed", "one of BASELINE_STATUSES"),
   row("category", "open", "string"),
+  row("affectedRange", "structured", "{ package, intervals, versions }"),
   row("confidence", "closed", "one of CONFIDENCES"),
   row("cwe", "structured", "string[]"),
   row("dataClass", "structured", "DataClassMatch with a stated reason"),

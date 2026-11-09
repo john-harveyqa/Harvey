@@ -25,6 +25,7 @@ import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
 import { builtBundleSection, draftTermsBadge, esc, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, populationSummary, prepareFindings } from "./dispositions.mjs";
+const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
 
 const SEV = {
@@ -165,6 +166,7 @@ function findingCard(f) {
     ${f.note ? `<div class="kv"><b>Note</b> ${esc(f.note)}</div>` : ""}
     <div class="kv"><b>Impact</b> ${esc(f.impact)}</div>
     <div class="kv"><b>Fix</b> ${esc(f.fix)}</div>
+    ${f.affectedRange ? `<div class="kv">${esc(affectedRangeSentence(f))}</div>` : ""}
     ${suggestedFixBlock(f)}
     ${referencesLine(f)}
     ${f.lowConfidenceMatch ? `<div class="crit"><div class="cu">⚠ Possible carry-over — confirm manually:</div>

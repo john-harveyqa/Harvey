@@ -37,6 +37,7 @@ import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityO
 import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 import { relativizeScanScope } from "./scan/scan-scope.js";
+import { affectedRangeSentence } from "./affected-range.js";
 
 const SARIF_VERSION = "2.1.0";
 const SCHEMA = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json";
@@ -322,7 +323,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
         name: ruleId,
         shortDescription: { text: notAssessed ? `Not assessed: ${f.title}` : f.title },
         ...(f.impact ? { fullDescription: { text: f.impact } } : {}),
-        ...(f.fix ? { help: { text: f.fix } } : {}),
+        ...(f.fix ? { help: { text: [f.fix, affectedRangeSentence(f)].filter(Boolean).join(" ") } } : {}),
         defaultConfiguration: { level },
         properties: {
           // #975: alongside the human-readable CWE/OWASP strings, emit the machine tag GitHub code

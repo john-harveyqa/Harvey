@@ -87,7 +87,7 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
     const severityCounts: Partial<Record<Severity, number>> = {};
     for (const f of members) severityCounts[f.severity] = (severityCounts[f.severity] ?? 0) + 1;
     const statuses = members.map((f) => devOnly.get(f.id) ?? "unknown");
-    const upgrade = upgradeTarget(members.map((f) => f.fix));
+    const upgrade = upgradeTarget(members);
     const lockfileDev = statuses.every((s) => s === true);
     // A lockfile-less pin has no graph proof, so the row's own sentence says what the manifest declares;
     // dependencies/optionalDependencies win over devDependencies at the producer, never here.

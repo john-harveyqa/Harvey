@@ -361,6 +361,19 @@ interface FixedBoundary {
   version: string;
 }
 
+/**
+ * GitLab #1576: the SEMVER range an advisory marks affected, for the package a Dependency CVE row names,
+ * as the emitter evaluated it. Carried as data so the report, SARIF and tickets render it in ONE notation
+ * (`describeAffectedRange`) and the free-report rollup tests a release against it without parsing prose.
+ */
+export interface AffectedRange {
+  package: string;
+  /** Half-open or closed version intervals; an absent `from` starts at the first release. */
+  intervals: { from?: string; to?: string; inclusive?: boolean }[];
+  /** Versions the advisory lists as affected that no interval covers. */
+  versions: string[];
+}
+
 export interface Finding {
   module?: string;
   assessment?: FindingAssessment;
@@ -419,6 +432,8 @@ export interface Finding {
   // reads this field, never the free-text `fix`: a `>= x.y.z` in prose that names ANOTHER package's
   // version (the CVE-2026-96889 workaround naming `sharp`) used to land in this package's boundaries.
   fixedBoundaries?: FixedBoundary[];
+  // GitLab #1576: the advisory's affected range for `dependency`, when the emitter evaluated it.
+  affectedRange?: AffectedRange;
   // GitLab #1449: vulnerable functions the advisory RECORD names for this dependency (OSV
   // `affected[].ecosystem_specific.imports[].symbols` / `affected_functions`), carried so the review
   // queue can use them; the raw OSV record is otherwise dropped once the row is built.
@@ -1070,6 +1085,15 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     }
     if (f.fixedBoundaries !== undefined && (!Array.isArray(f.fixedBoundaries) || f.fixedBoundaries.some((b) => !isRecord(b) || typeof b.package !== "string" || !b.package || typeof b.version !== "string" || !b.version || Object.keys(b).length !== 2))) {
       errors.push(`${at}.fixedBoundaries: expected an array of { package, version } with non-empty strings`);
+    }
+    if (f.affectedRange !== undefined) {
+      const r = f.affectedRange as unknown;
+      const text = (v: unknown): boolean => typeof v === "string" && v !== "";
+      if (!isRecord(r) || !text(r.package) || !Array.isArray(r.intervals) || !Array.isArray(r.versions) || Object.keys(r).length !== 3
+        || r.intervals.some((i) => !isRecord(i) || (i.from !== undefined && !text(i.from)) || (i.to !== undefined && !text(i.to)) || (i.inclusive !== undefined && typeof i.inclusive !== "boolean") || (i.inclusive === true && i.to === undefined) || Object.keys(i).some((k) => !["from", "to", "inclusive"].includes(k)))
+        || r.versions.some((v) => !text(v)) || r.intervals.length + r.versions.length === 0) {
+        errors.push(`${at}.affectedRange: expected { package, intervals: { from?, to?, inclusive? }[], versions: string[] } with at least one interval or version`);
+      }
     }
     if (f.exploitabilityVerified !== undefined && typeof f.exploitabilityVerified !== "boolean") {
       errors.push(`${at}.exploitabilityVerified: expected boolean`);

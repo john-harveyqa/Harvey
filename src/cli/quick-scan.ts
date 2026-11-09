@@ -298,13 +298,17 @@ function renderEvidence(d: HealthDimension): string[] {
 // line stays on every case because an advisory published after this scan can still reach the release.
 function upgradeSentence(r: DependencyAdvisoryRollup): string {
   const many = r.advisoryCount > 1;
+  const every = r.advisoryCount === 2 ? "both advisories" : `all ${r.advisoryCount} advisories`;
   const rescan = "Re-scan after upgrading: an advisory published after this scan can still affect that release.";
   if (!r.upgrade) return `No upgrade release is stated for ${many ? `these ${r.advisoryCount} advisories` : "this advisory"}; the fix${many ? " for each" : ""} is in the paid report.`;
-  if (r.upgrade.basis === "every-advisory") return `Upgrade to ${r.upgrade.release}${many ? `, a published fix every one of the ${r.advisoryCount} advisories names` : ""}. ${rescan}`;
-  const { release, outside } = r.upgrade;
-  if (outside === r.advisoryCount) return `Upgrade to ${release}: it is outside the affected range of all ${r.advisoryCount} advisories. ${rescan}`;
-  const others = r.advisoryCount - outside;
-  return `Upgrade to ${release}, the highest of the nearest fixes the ${r.advisoryCount} advisories name. It is outside the affected range of ${outside} of them; for the other ${others} it is not shown to be outside ${others === 1 ? "its" : "their"} affected range, and a later release can be affected too, so do not read it as "this version or later". Re-scan after upgrading: a release one advisory names as fixed can still sit inside another's affected range.`;
+  if (r.upgrade.basis === "every-advisory") return `Upgrade to ${r.upgrade.release}${many ? `, a published fix ${every} name${r.advisoryCount === 2 ? "" : "s"}` : ""}. ${rescan}`;
+  const { release, outside, inside } = r.upgrade;
+  if (outside === r.advisoryCount) return `Upgrade to ${release}: it is outside the affected range of ${every}. ${rescan}`;
+  const unread = r.advisoryCount - outside - inside;
+  // GitLab #1576: a release an advisory's own range contains is stated as affected, never as "not shown".
+  const insideText = inside > 0 ? `, but INSIDE the affected range of ${inside} of them, so ${inside === 1 ? "that advisory still affects" : "those advisories still affect"} it` : "";
+  const unreadText = unread > 0 ? `; for the other ${unread} it is not shown to be outside ${unread === 1 ? "its" : "their"} affected range` : "";
+  return `Upgrade to ${release}, the best of the fixes the ${r.advisoryCount} advisories name. It is outside the affected range of ${outside} of them${insideText}${unreadText}, and a later release can be affected too, so do not read it as "this version or later". Re-scan after upgrading: a release one advisory names as fixed can still sit inside another's affected range.`;
 }
 
 // #1543: the dependency advisories, one block per package. The label is the worst advisory's OWN

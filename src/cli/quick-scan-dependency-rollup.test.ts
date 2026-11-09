@@ -117,7 +117,7 @@ describe("dependency advisories in the free report (#1543)", () => {
     });
 
     it("names an upgrade release the advisories' own fixes support, or says none is stated", () => {
-      const named = report.dependencyRollups.find((r) => r.upgrade?.basis === "highest-nearest");
+      const named = report.dependencyRollups.find((r) => r.upgrade?.basis === "ranges");
       expect(named).toBeDefined();
       const block = renderDependencyRollups([named!]).join("\n").replace(/\s+/g, " ");
       expect(block).toContain(`Upgrade to ${named!.upgrade!.release}`);
@@ -143,7 +143,7 @@ describe("dependency advisories in the free report (#1543)", () => {
       ranges: [{ type: "SEMVER", events: fixes.flatMap(([introduced, fixed]) => [{ introduced }, { fixed }]) }],
     }];
     const rollupOf = (...ranges: [string, string][][]) => {
-      const rows: Finding[] = ranges.map((r, i) => ({ ...base, id: `TEST-1565-${i}`, fix: osvRemediation(dependency, "14.2.5", `GHSA-${i}`, affected(...r), "npm").fix }));
+      const rows: Finding[] = ranges.map((r, i) => ({ ...base, id: `TEST-1565-${i}`, ...osvRemediation(dependency, "14.2.5", `GHSA-${i}`, affected(...r), "npm") }));
       return buildQuickScanReport(rows).dependencyRollups.find((r) => r.package === dependency && r.version === version)!;
     };
     const text = (rollup: ReturnType<typeof rollupOf>): string => renderDependencyRollups([rollup]).join("\n").replace(/\s+/g, " ");
@@ -151,17 +151,29 @@ describe("dependency advisories in the free report (#1543)", () => {
     it("says the release is outside every advisory's affected range when each range proves it, and keeps the re-scan line", () => {
       const rollup = rollupOf([["0", "15.5.16"], ["16.0.0", "16.2.5"]], [["0", "15.5.28"], ["16.0.0", "16.4.1"]]);
       expect(rollup.advisoryCount).toBe(2);
-      expect(rollup.upgrade).toEqual({ release: "15.5.28", basis: "highest-nearest", outside: 2 });
-      expect(text(rollup)).toContain("Upgrade to 15.5.28: it is outside the affected range of all 2 advisories. Re-scan after upgrading");
+      expect(rollup.upgrade).toEqual({ release: "15.5.28", basis: "ranges", outside: 2, inside: 0 });
+      expect(text(rollup)).toContain("Upgrade to 15.5.28: it is outside the affected range of both advisories. Re-scan after upgrading");
       expect(text(rollup)).not.toMatch(/at least|not shown to be/i);
     });
 
-    it("hedges, naming how many are established, when the release sits inside another advisory's affected range", () => {
+    it("names the later fix every range excludes, and says 'all 3' for three advisories (#1576)", () => {
       const rollup = rollupOf([["0", "15.5.16"], ["15.5.20", "15.5.30"]], [["0", "15.5.28"]], [["0", "15.5.28"]]);
-      expect(rollup.upgrade).toEqual({ release: "15.5.28", basis: "highest-nearest", outside: 2 });
-      expect(text(rollup)).toContain("It is outside the affected range of 2 of them; for the other 1 it is not shown to be outside its affected range");
+      expect(rollup.upgrade).toEqual({ release: "15.5.30", basis: "ranges", outside: 3, inside: 0 });
+      expect(text(rollup)).toContain("Upgrade to 15.5.30: it is outside the affected range of all 3 advisories. Re-scan after upgrading");
+    });
+
+    it("hedges, naming the advisory whose range contains the release, when no fix is outside every range (#1576)", () => {
+      const open: OsvAffectedPackage[] = [{ package: { name: dependency, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "15.5.16" }, { introduced: "15.5.20" }] }] }];
+      const rows: Finding[] = [
+        { ...base, id: "TEST-1576-0", ...osvRemediation(dependency, "14.2.5", "GHSA-0", open, "npm") },
+        { ...base, id: "TEST-1576-1", ...osvRemediation(dependency, "14.2.5", "GHSA-1", affected(["0", "15.5.28"]), "npm") },
+        { ...base, id: "TEST-1576-2", ...osvRemediation(dependency, "14.2.5", "GHSA-2", affected(["0", "15.5.28"]), "npm") },
+      ];
+      const rollup = buildQuickScanReport(rows).dependencyRollups.find((r) => r.package === dependency && r.version === version)!;
+      expect(rollup.upgrade).toEqual({ release: "15.5.28", basis: "ranges", outside: 2, inside: 1 });
+      expect(text(rollup)).toContain("It is outside the affected range of 2 of them, but INSIDE the affected range of 1 of them, so that advisory still affects it");
       expect(text(rollup)).toContain("do not read it as \"this version or later\"");
-      expect(text(rollup)).not.toMatch(/at least/i);
+      expect(text(rollup)).not.toMatch(/at least|not shown to be/i);
     });
   });
 

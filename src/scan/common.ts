@@ -64,6 +64,8 @@ interface MechanicalFindingInput {
   dependency?: Finding["dependency"];
   // GitLab #1504 — the advisory's fixed releases, structured, so no consumer parses them from prose.
   fixedBoundaries?: Finding["fixedBoundaries"];
+  // GitLab #1576 — the advisory's affected range, structured, rendered in one notation downstream.
+  affectedRange?: Finding["affectedRange"];
   // GitLab #1449 — the vulnerable functions the advisory record names, for the review queue.
   vulnerableFunctions?: Finding["vulnerableFunctions"];
 }
@@ -92,6 +94,7 @@ export function mechanicalFinding(input: MechanicalFindingInput): Finding {
     ...(input.references ? { references: input.references } : {}),
     ...(input.dependency ? { dependency: input.dependency } : {}),
     ...(input.fixedBoundaries?.length ? { fixedBoundaries: input.fixedBoundaries } : {}),
+    ...(input.affectedRange ? { affectedRange: input.affectedRange } : {}),
     ...(input.vulnerableFunctions?.length ? { vulnerableFunctions: input.vulnerableFunctions } : {}),
   };
 }
