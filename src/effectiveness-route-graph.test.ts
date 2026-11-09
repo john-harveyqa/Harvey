@@ -895,6 +895,15 @@ describe("the M5 knip calibration venue reaches quality:knip (#1605)", () => {
     // The spawn rewritten to the computed form the route graph does not follow.
     expect(routedProducers(knipFixture(knipSource.replace(LITERAL_SPAWN, COMPUTED_SPAWN), CALLS_KNIP_BLOCK))).toEqual([]);
   });
+
+  it("the REAL src/cli/validate-calibration.ts reaches quality:knip, so removing its import or call turns this red", () => {
+    const repoRoot = new URL("..", import.meta.url).pathname;
+    const validateSource = readFileSync(join(repoRoot, "src", "cli", "validate-calibration.ts"), "utf8");
+    expect(validateSource).toContain('import { scoreKnipCalibration } from "../scan/knip-calibration.js";');
+    expect(validateSource).toMatch(/scoreKnipCalibration\(repoRoot, CORPUS,/);
+    const graph = discoverEffectivenessVenueRouteGraphs(repoRoot, [knip], ["src/cli/validate-calibration.ts"])[0]!;
+    expect(graph.routes.map((route) => route.producerId)).toContain("quality:knip");
+  }, 120_000);
 });
 
 describe("symlinked node_modules is named as the cause of unresolved dispatches (#1508)", () => {
