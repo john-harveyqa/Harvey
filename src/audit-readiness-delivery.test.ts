@@ -143,7 +143,7 @@ describe("versioned readiness delivery", () => {
   });
 
   it("distinguishes a fresh unrequested audit from unknown legacy evidence without invented populations", () => {
-    for (const code of ["not-requested", "legacy-evidence-unavailable", "execution-evidence-unavailable", "integrity-refused"] as const) {
+    for (const code of ["not-requested", "readiness-field-absent", "legacy-evidence-unavailable", "execution-evidence-unavailable", "integrity-refused"] as const) {
       const disclosure = createReadinessDisclosureV1(code);
       expect(disclosure.state).toBe("not-assessed");
       expect(disclosure).not.toHaveProperty("unitsExamined");

@@ -489,7 +489,10 @@ describe("readiness SARIF client delivery (#1898)", () => {
   it("exports fresh not-requested and historical absence as distinct warning disclosures", () => {
     const legacy = run(toSarif([], { coverage: RAN }));
     const fresh = run(toSarif([], { coverage: RAN }, { readiness: createReadinessDisclosureV1("not-requested") }));
-    expect(legacy.properties.harveyReadiness.reasonCode).toBe("legacy-evidence-unavailable");
+    expect(legacy.properties.harveyReadiness.reasonCode).toBe("readiness-field-absent");
+    const sarifText = JSON.stringify(legacy.properties.harveyReadiness);
+    for (const claim of ["fresh audit", "run-audit fresh invocation", "imported historical evidence"]) expect(sarifText).not.toContain(claim);
+    expect(legacy.properties.harveyReadiness.reason).toBe(createReadinessDisclosureV1("readiness-field-absent").reason);
     expect(fresh.properties.harveyReadiness.reasonCode).toBe("not-requested");
     for (const result of [legacy, fresh]) expect(result.invocations[0].toolExecutionNotifications[0].level).toBe("warning");
   });

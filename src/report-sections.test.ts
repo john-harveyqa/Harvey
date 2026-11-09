@@ -46,7 +46,7 @@ describe("built client asset disclosures (#2140, #1660)", () => {
     const html = builtBundleSection(member);
     if (member.delivery.availability !== "not-assessed") throw new Error("fixture disclosure expected");
     for (const value of [member.delivery.reason, member.delivery.falsifier, ...member.delivery.provenance]) expect(html).toContain(value);
-    expect(html).toContain("Built client assets was not assessed.");
+    expect(html).toContain("Built client asset evidence was not assessed.");
     for (const machine of ["reason Code", "reasonCode", "harvey-readiness-built-bundle-delivery", "data-built-bundle-group", "data-built-bundle-field", "Schema Version", "candidate Occurrences"]) expect(html).not.toContain(machine);
     expect(reconcileBuiltBundleHtml(member, undefined, html)).toMatchObject({ ok: true, errors: [], ledger: member.delivery.ledger });
     // Legibility must not cost the disclosure: each of reason, provenance and falsifier is required in the HTML.
@@ -105,15 +105,17 @@ describe("Audit Readiness absence disclosures (#1898)", () => {
     expect(legacy).not.toContain(fresh.reason);
   });
 
-  // GitLab #1660: a document with no readiness field is a fresh one. It must not claim imported history.
-  it("a fresh document with no readiness field says it was not requested, never that historical evidence was imported", () => {
+  // GitLab #1660: a document with no readiness field is neither a known fresh run nor a known import.
+  it("a document with no readiness field gets the neutral wording, claiming neither a fresh run nor imported history", () => {
     const html = readinessSection();
-    const fresh = createReadinessDisclosureV1("not-requested");
-    expect(html).toContain(fresh.reason);
-    expect(html).not.toContain("imported historical evidence");
-    expect(html).not.toContain("Whether readiness was requested or executed is unknown.");
+    const neutral = createReadinessDisclosureV1("readiness-field-absent");
+    expect(html).toContain(neutral.reason);
+    expect(html).toContain("carries no Audit Readiness evidence");
+    for (const claim of ["fresh audit", "run-audit fresh invocation", "imported historical evidence", "not requested"]) expect(html).not.toContain(claim);
     expect(reconcileReadinessHtml(undefined, html).ok).toBe(true);
-    expect(reconcileReadinessHtml(undefined, html.replace(fresh.reason, "Readiness passed.")).ok).toBe(false);
+    expect(reconcileReadinessHtml(undefined, html.replace(neutral.reason, "Readiness passed.")).ok).toBe(false);
+    // The explicit fresh-invocation record keeps its own wording.
+    expect(readinessSection(createReadinessDisclosureV1("not-requested"))).toContain("not requested for this fresh audit");
   });
 
   it("renders the not-assessed readiness tier as one legible paragraph, not a key/value dump", () => {
@@ -125,7 +127,7 @@ describe("Audit Readiness absence disclosures (#1898)", () => {
   });
 
   it("preserves every declared unavailability reason and refuses changed/unknown carriers", () => {
-    for (const code of ["legacy-evidence-unavailable", "execution-evidence-unavailable", "integrity-refused"] as const) {
+    for (const code of ["readiness-field-absent", "legacy-evidence-unavailable", "execution-evidence-unavailable", "integrity-refused"] as const) {
       const disclosure = createReadinessDisclosureV1(code);
       const html = readinessSection(disclosure);
       expect(html).toContain(disclosure.reason);
@@ -149,7 +151,7 @@ describe("Audit Readiness comparison absence disclosures (#1898)", () => {
     const current = createReadinessDisclosureV1("not-requested");
     const diff = diffReadiness(undefined, current);
     const html = readinessDiffSection(diff, current);
-    expect(html).toContain("legacy-evidence-unavailable");
+    expect(html).toContain("readiness-field-absent");
     expect(html).toContain("Whether readiness was requested or executed is unknown.");
     expect(html).toContain(current.reason);
     expect(html).toContain(current.falsifier);

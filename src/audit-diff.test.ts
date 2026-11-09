@@ -168,7 +168,7 @@ describe("readiness evidence comparison (#1898)", () => {
         expect(result.entries.every((entry) => entry.status === "unknown" && entry.outcomeDrift === "unknown" && entry.configurationDrift === "unknown")).toBe(true);
       }
     }
-    expect(diffReadiness(undefined, undefined)).toMatchObject({ status: "unknown", entries: [], previous: { reasonCode: "legacy-evidence-unavailable" } });
+    expect(diffReadiness(undefined, undefined)).toMatchObject({ status: "unknown", entries: [], previous: { reasonCode: "readiness-field-absent" } });
   });
 
   it("recomputes serialized comparison from the full retained prior and current evidence", async () => {

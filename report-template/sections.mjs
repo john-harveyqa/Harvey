@@ -28,9 +28,10 @@ export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp
 const readinessAttr = (value) => esc(value).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const readinessText = (value) => value.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[entity]);
 const readinessStatus = (status) => ({ passed: "Passed", failed: "Failed", "not-assessed": "Not assessed" })[status];
-// GitLab #1660: a document with no readiness field is a fresh one that never requested it. The
-// "imported historical evidence" wording belongs only to a delivery a replay marked that way explicitly.
-const readinessInput = (input) => input === undefined ? createReadinessDisclosureV1("not-requested") : validateReadinessDeliveryV1(input);
+// GitLab #1660: a document with no readiness field is neither a known fresh run nor a known import, so it
+// gets the neutral code. "not-requested" belongs to run-audit's own explicit record, and the "imported
+// historical evidence" wording to a delivery a replay marked that way.
+const readinessInput = (input) => input === undefined ? createReadinessDisclosureV1("readiness-field-absent") : validateReadinessDeliveryV1(input);
 
 /** One client-legible sentence group for a tier that was not assessed: reason, provenance, falsifier. */
 const notAssessedText = (subject, { reason, provenance, falsifier }) => `${subject} was not assessed. ${reason} Provenance: ${provenance.join("; ")}. What would change this: ${falsifier}`;
@@ -256,7 +257,7 @@ function configuredBundleBounds(member, readiness) {
 export function builtBundleSection(input, readiness) {
   const member = bundleInput(input, readiness);
   const { delivery } = member;
-  if (delivery.availability === "not-assessed") return `<section class="readiness built-bundle" data-built-bundle-version="1"><h2>Built client assets</h2><p data-built-bundle-not-assessed>${esc(notAssessedText("Built client assets", delivery))}</p></section>`;
+  if (delivery.availability === "not-assessed") return `<section class="readiness built-bundle" data-built-bundle-version="1"><h2>Built client assets</h2><p data-built-bundle-not-assessed>${esc(notAssessedText("Built client asset evidence", delivery))}</p></section>`;
   const { populations, ledger, ...metadata } = delivery;
   const rows = BUILT_BUNDLE_POPULATION_NAMES.map((population) => `<details open data-built-bundle-group="${population}"><summary>${esc(bundleLabel(population))} (<span data-built-bundle-count>${populations[population].length}</span>)</summary>${populations[population].map((value, index) => `<article data-built-bundle-population="${population}" data-built-bundle-index="${index}"><h4>${esc(bundleLabel(population))} ${index + 1}</h4><dl data-built-bundle-unit>${readinessFields(value, "built-bundle")}</dl></article>`).join("")}</details>`).join("");
   const bounds = `<article data-built-bundle-bounds><h3>Configured bounds (not examined counts)</h3><dl data-built-bundle-unit>${readinessFields(configuredBundleBounds(member, readiness), "built-bundle")}</dl></article>`;

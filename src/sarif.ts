@@ -426,7 +426,7 @@ export function reconcileBuiltBundleSarif(
   opts: Pick<SarifOptions, "baseUri" | "caseSensitive"> = {},
 ): { ok: boolean; errors: string[] } {
   const member = validateReadinessBuiltBundleDocumentV1(original, readiness);
-  const expectedReadiness = validateReadinessDeliveryV1(readiness ?? createReadinessDisclosureV1("legacy-evidence-unavailable"));
+  const expectedReadiness = validateReadinessDeliveryV1(readiness ?? createReadinessDisclosureV1("readiness-field-absent"));
   const associations = reconcileReadinessBuiltBundleFindingsV1(member, findings, readiness);
   const errors: string[] = [];
   const runs = record(serializedLog).runs;
@@ -478,7 +478,7 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
     results[findingIndex] = { ...result, properties: { ...result.properties, harveyBuiltBundleCandidate: association } };
   }
 
-  const readiness = validateReadinessDeliveryV1(opts.readiness === undefined ? createReadinessDisclosureV1("legacy-evidence-unavailable") : opts.readiness);
+  const readiness = validateReadinessDeliveryV1(opts.readiness === undefined ? createReadinessDisclosureV1("readiness-field-absent") : opts.readiness);
   const notifications = [...coverageNotifications(coverage), ...readinessNotifications(readiness), ...builtBundleNotifications(builtBundle.delivery)];
   if (nonFileLocations.length > 0) {
     notifications.push({
