@@ -453,7 +453,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
   it("kills an invocation that spends more CPU than its budget and names the budget (#1599)", async () => {
     const bounded = await invoke(copyCache(), ["--force-cold-cache"], {}, true, 1_000);
     expect(bounded.status, bounded.output).toBeNull();
-    expect(bounded.output).toContain("used its 1000 ms CPU budget");
+    expect(bounded.output).toContain("used its 1000ms CPU budget");
   }, WALL_BACKSTOP_MS);
 
   it("rejects absent seeds before any family or provider scan", async () => {
