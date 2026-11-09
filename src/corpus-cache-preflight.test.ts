@@ -21,21 +21,58 @@ const fixtures = join(root, "src", "__fixtures__", "corpus-cache-preflight");
 // BACKSTOP, and each invocation is bounded by the CPU it consumes, not by the clock. Neither is a
 // change to the suite-wide 30 s timeouts (src/vitest-timeout-budget.test.ts holds those to one number).
 //
-// MEASURED 2026-11-05 (darwin arm64, 10 cores; raw logs ~/.cache/claude-raw-logs/Harvey/
-// 2026-11-05-sweep-1533-baseline-contended.log and ...-idle.log), per CLI invocation, group CPU from
-// GroupCpuMeter against wall time; the idle run started at load 4 and rose to 38 as other sessions ran:
-//                                 CPU      wall, run 2 (load 13-38)   wall, load 29-107
-//   main seed (hook)              27.3 s   39.1 s            124.0 s (load 107)
-//   snapshot seed (hook)          15.9 s   40.4 s            38.4 s
-//   no-install seed (hook)        19.1 s   21.9 s            26.7 s
-//   fixture-later comparison      26.1 s   68.0 s            64.8 s
-//   fixture-first snapshot cmp    22.9 s   84.5 s            46.5 s
-// CPU is steady across runs (the cheap rejection controls are 4.7-9.6 s of it) while wall moves 1.4x to
-// 4.5x with host load, so a wall limit measures the machine and the CPU bound below measures the CLI.
+// MEASURED 2026-11-08 (darwin arm64, 10 cores, GitLab #1763), whole file passing both times. CPU is the
+// group CPU GroupCpuMeter sampled per test (all of a test's invocations summed): a LOWER BOUND on macOS (#1744).
+// Wall is the invocation wall (seconds), the figure the backstop must outlast. The `[preflight-measure]` line
+// each invocation prints is the source; raw logs in ~/.cache/claude-raw-logs/Harvey/:
+//   a = 2026-11-08-1763-attempt1-start3.79-end15.7.log. NOT a sustained near-idle run: the 1-minute load
+//       average read 3.79 (5-minute 7.52) when it started and 15.68 when it ended, other sessions' work
+//       included; no load sample was taken in between. The host never held a 1-minute load under 4 again
+//       in about an hour spent waiting for one (6.27 and 18.93 were the last readings at two gave-ups).
+//   b = 2026-11-08-1763-loaded.log (+ .load, 10 s samples). 1-minute load 28.8 at start, 28.8-76.3 across
+//       the run: 24 busy loops this run added plus other sessions' work, so it is contention, not a
+//       natural day. Wall 604 s for the file.
+// A figure of the same invocation moves 1.5-4x in wall between a and b while its CPU moves little (and some
+// sampled CPU is LOWER under load, which is the macOS lower bound, not less work).
+//
+//   test (seed hooks first)                                          CPU a  wall a   CPU b  wall b
+//   main seed hook                                                  11.0   20.6   21.5   62.5
+//   snapshot seed hook                                               7.4    9.4   11.7   29.6
+//   no-install seed hook                                            18.7   37.7   18.1   46.5
+//   emits completion only at the real scorer's successful exit and   7.8    9.7    9.2   21.4
+//   compares every eligible family, phase and scanner for fixture-   8.3   12.1   14.1   38.0
+//   compares every eligible family, phase and scanner for fixture-   8.0   13.5   15.4   43.1
+//   kills an invocation that spends more CPU than its budget and n   3.0    2.0    1.3    3.0
+//   rejects absent seeds before any family or provider scan          3.2    2.1    3.9    7.7
+//   snapshot phase consumers compares the additional reproducible    9.1   13.4   12.5   36.5
+//   snapshot phase consumers rejects a missing snapshot advisory s   3.0    2.5    4.3    8.1
+//   checks a later target before scanning any earlier target         3.3    2.7    4.3    9.8
+//   rejects physically changed Harvey source through the productio   4.5    3.4    5.2    8.5
+//   rejects a changed observed tool version before execution         2.9    2.9    3.9    7.7
+//   rejects changed materialized configuration and planned ownersh   3.0    2.9    3.7    8.0
+//   rejects a changed later target pin/tree before scanning the ea   4.3    3.6    4.5    9.6
+//   rejects a changed snapshot mode with the exact mismatching opt   3.9    4.8    4.1    8.5
+//   rejects a changed live-verify mode with the exact mismatching    2.8    4.9    3.8    7.9
+//   rejects a malformed exact-address family artifact before expen   3.1    2.6    4.0    8.7
+//   rejects a missing eligible quality seed after real preparation   5.0    5.9    6.6   16.5
+//   checks the scoped quality consumer at its own real preparation  13.6   22.4   13.4   43.4
+//   source scanner population without dependency installation plan  19.9   34.6   20.6   57.7
+//   source scanner population without dependency installation reje   5.3    5.3    4.6    9.6
+//   keeps physically changed fresh family output red after a valid   7.0    9.7    6.3   16.0
+//   reaps a cancelled CLI group before its disposable tool fixture   4.2    3.7    4.1    8.3
+//   compares phase semantic output rather than accepting a validat   8.0   13.2    8.3   35.4
+//   compares scanner semantic output rather than accepting a valid   9.0   14.1   11.1   43.3
+//
+// Columns: CPU a, wall a, CPU b, wall b (seconds). The two tests with no CLI invocation take 0.0 s.
+// Largest figures: sampled CPU 21.5 s (b, main seed hook), wall 62.5 s (b, same hook), against the 120 s CPU
+// budget and 300 s backstop, so nothing approaches either bound. The older 2026-11-05 runs (load up to 107)
+// recorded a 124.0 s main-seed wall; that is the figure WALL_BACKSTOP_MS was set above, and it stands.
+// CPU is steady across runs (the cheap rejection controls are 3-5 s of it) while wall moves with host load, so
+// a wall limit measures the machine and the CPU bound below measures the CLI.
 //
 // WHY THE BACKSTOP IS ABOVE 60 s: the 60 s limit is vitest's worker RPC acknowledgement (#1120), and it
 // binds a worker whose event loop is blocked. These hooks and tests await asynchronous children, so the
-// loop stays free. MEASURED: the 124.0 s hook and the 84.5 s test above completed with 0 occurrences of
+// loop stays free. MEASURED: the 124.0 s hook and the 84.5 s test (2026-11-05, raw logs 2026-11-05-sweep-1533-baseline-*.log) completed with 0 occurrences of
 // `Timeout calling "onTaskUpdate"` in either log. The previous 50 s hook budget therefore protected
 // nothing and failed the seed at load 24-41. The backstop only has to outlast the worst measured wall.
 // FALSIFIER (exit 0 once the 60 s ack is shown to bind here): a run of this file with this backstop
@@ -52,6 +89,9 @@ const CPU_STALL_MS = 90_000;
 // Worst case is then MAX_BOUND_HITS x WALL_BACKSTOP_MS = 3 x 300 s = 15 min, half the shard timeout, which
 // leaves the other half for the files that share the shard (src/vitest-timeout-budget.test.ts holds the product).
 const MAX_BOUND_HITS = 3;
+let measuredInvocations = 0;
+// The seed hooks run outside any test, where vitest still reports the previous test's name.
+let measureLabel: string | undefined;
 const boundHitCap = createBoundHitCap(MAX_BOUND_HITS);
 const directories: string[] = [];
 const activeInvocations = new Set<TrackedInvocation>();
@@ -210,9 +250,10 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     activeInvocations.add(invocation);
     // GitLab #1757: the bound's decisions (a failed or empty sample is never a stall) live in the
     // support module, where a light test drives them.
+    const meter = new GroupCpuMeter(child.pid ?? 0);
     const stopWatching = watchCpuBound({
       limits: { budgetMs: cpuBudgetMs, stallMs: CPU_STALL_MS, wallBackstopMs: WALL_BACKSTOP_MS },
-      meter: new GroupCpuMeter(child.pid ?? 0),
+      meter,
       onBound: (_kind, cause) => {
         boundHitCap.hit();
         void signalOwnedInvocation(invocation, "SIGKILL").catch(() => undefined);
@@ -220,6 +261,9 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       },
     });
     const completed = await result.finally(stopWatching);
+    // The figures the MEASURED table above is built from (GitLab #1763); sampled CPU is a lower bound on macOS (#1744).
+    measuredInvocations += 1;
+    console.info(`[preflight-measure] #${measuredInvocations} ${(measureLabel ?? expect.getState().currentTestName ?? "(hook)").replaceAll(" > ", " / ")} :: ${[...flags, ...(install ? [] : ["(no install)"]), ...(extraEnvironment.HARVEY_CORPUS_EXTERNAL_STATE_MODE ? [`mode=${extraEnvironment.HARVEY_CORPUS_EXTERNAL_STATE_MODE}`] : [])].join(" ") || "(no flags)"} | cpu_ms=${meter.total} wall_ms=${Date.now() - startedAt}`);
     await terminateAndReap(invocation);
     activeInvocations.delete(invocation);
     return {
@@ -328,7 +372,9 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       GIT_CONFIG_VALUE_0: "https://github.com/fixture/cache-target",
     };
     seedCache = temporary("harvey-preflight-seed-");
+    measureLabel = "main seed hook";
     const seeded = await invoke(seedCache);
+    measureLabel = undefined;
     seedOutput = seeded.output;
     expect(seeded.status, seeded.output).toBe(0);
     expect(targetScans(seeded.children).some((child) => child.binary === "semgrep")).toBe(true);
@@ -427,7 +473,9 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
 
     beforeAll(async () => {
       snapshotSeed = temporary("harvey-preflight-snapshot-cache-");
+      measureLabel = "snapshot seed hook";
       const seeded = await invoke(snapshotSeed, flags, snapshot);
+      measureLabel = undefined;
       expect(seeded.status, seeded.output).toBe(0);
     }, WALL_BACKSTOP_MS);
 
@@ -567,7 +615,9 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
 
     beforeAll(async () => {
       sourceSeed = temporary("harvey-preflight-without-install-");
+      measureLabel = "no-install seed hook";
       const seeded = await invoke(sourceSeed, [], {}, false);
+      measureLabel = undefined;
       expect(seeded.status, seeded.output).toBe(0);
     }, WALL_BACKSTOP_MS);
 
