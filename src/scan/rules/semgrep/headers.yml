@@ -45,6 +45,112 @@ x-request-source: &request_source
         - metavariable-regex:
             metavariable: $REQ
             regex: ^_?(?:req|request|nextReq|nextRequest|httpReq|incoming)$
+    # GitLab #1640: Koa, Hono, AWS Lambda and any other framework whose request object is a handler
+    # PARAMETER rather than a conventional name. The name regex above does not reach them (`ctx`, `c`,
+    # `event`, a one-letter `r`), and widening it to those names makes `article.body` off a CMS read a
+    # request source again (the GitLab #1518 false positive). So the object is bound by the handler
+    # that receives it, never by its name: the FIRST parameter of a callback registered on a route
+    # method (`app.post("/x", async (c) => ...)`, Express/Koa/Hono alike), or of a function named
+    # `handler` (the Lambda entry point). `articles.map((article) => article.body)` and a CMS value
+    # read inside a handler are neither, so they stay out (shared-sources.test.ts probes both).
+    # Limit: a handler declared separately and passed by name (`app.post("/x", h)`) is not seen.
+    - patterns:
+        - pattern-either:
+            - pattern: $C.request.body
+            - pattern: $C.request.query
+            - pattern: $C.request.headers
+            - pattern: $C.body
+            - pattern: $C.query
+            - pattern: $C.params
+            - pattern: $C.headers
+            - pattern: $C.cookies
+            - pattern: $C.req.query(...)
+            - pattern: $C.req.queries(...)
+            - pattern: $C.req.param(...)
+            - pattern: $C.req.header(...)
+            - pattern: $C.req.json()
+            - pattern: $C.req.text()
+            - pattern: $C.req.parseBody()
+            - pattern: $C.req.formData()
+        - pattern-either:
+            - pattern-inside: |
+                $APP.$M($P, ..., ($C, ...) => { ... })
+            - pattern-inside: |
+                $APP.$M($P, ..., ($C, ...) => ...)
+            - pattern-inside: |
+                $APP.$M($P, ..., function ($C, ...) { ... })
+        - metavariable-regex:
+            metavariable: $M
+            regex: ^(?:get|post|put|patch|delete|all|use|options|head)$
+        # A route PATH literal (`"/x"`, `"/u/:id"`, Hono's `"*"`), so `cms.get("slug", (a) => ...)`,
+        # `https.get(url, (res) => ...)` and `cache.get("k", (item) => ...)` are not routes.
+        - metavariable-regex:
+            metavariable: $P
+            regex: ^["'`][/*]
+        - metavariable-regex:
+            metavariable: $APP
+            regex: ^(?:app|router|server|api|route|routes|koa|hono|[a-z][A-Za-z0-9]*(?:App|Router|Routes?|Server))$
+    - patterns:
+        - pattern-either:
+            - pattern: $C.request.body
+            - pattern: $C.request.query
+            - pattern: $C.request.headers
+            - pattern: $C.body
+            - pattern: $C.query
+            - pattern: $C.params
+            - pattern: $C.headers
+            - pattern: $C.cookies
+            - pattern: $C.req.query(...)
+            - pattern: $C.req.queries(...)
+            - pattern: $C.req.param(...)
+            - pattern: $C.req.header(...)
+            - pattern: $C.req.json()
+            - pattern: $C.req.text()
+            - pattern: $C.req.parseBody()
+            - pattern: $C.req.formData()
+        - pattern-either:
+            - pattern-inside: |
+                $APP.use(($C, ...) => { ... })
+            - pattern-inside: |
+                $APP.use(($C, ...) => ...)
+            - pattern-inside: |
+                $APP.use(function ($C, ...) { ... })
+        # Path-less middleware (`app.use(async (ctx, next) => ...)`) is evidenced by the receiver name, since
+        # `axios.interceptors.request.use((config) => ...)` has the same shape.
+        - metavariable-regex:
+            metavariable: $APP
+            regex: ^(?:app|router|server|api|route|routes|koa|hono|[a-z][A-Za-z0-9]*(?:App|Router|Routes?|Server))$
+    - patterns:
+        - pattern-either:
+            - pattern: $EV.body
+            - pattern: $EV.queryStringParameters
+            - pattern: $EV.multiValueQueryStringParameters
+            - pattern: $EV.pathParameters
+            - pattern: $EV.headers
+            - pattern: $EV.rawQueryString
+        - pattern-either:
+            - pattern-inside: |
+                export const handler = ($EV, ...) => { ... }
+            - pattern-inside: |
+                export const handler: $T = ($EV, ...) => { ... }
+            - pattern-inside: |
+                const handler = ($EV, ...) => { ... }
+            - pattern-inside: |
+                const handler: $T = ($EV, ...) => { ... }
+            - pattern-inside: |
+                export async function handler($EV, ...) { ... }
+            - pattern-inside: |
+                export function handler($EV, ...) { ... }
+            - pattern-inside: |
+                function handler($EV, ...) { ... }
+            - pattern-inside: |
+                exports.handler = ($EV, ...) => { ... }
+            - pattern-inside: |
+                exports.handler = function ($EV, ...) { ... }
+            - pattern-inside: |
+                module.exports.handler = ($EV, ...) => { ... }
+            - pattern-inside: |
+                export const handler = ($EV: $T, ...) => { ... }
     # #1221: the App Router query string. `$U.searchParams` subsumes `req.nextUrl.searchParams`
     # AND the split `const u = new URL(req.url); u.searchParams.get(…)` form, so neither needs its
     # own pattern; the `.get(...)` arm carries the inline `new URL(req.url).searchParams.get(…)`

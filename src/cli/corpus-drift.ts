@@ -59,6 +59,7 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { SEVERITIES, type Finding } from "../findings.js";
 import { buildQuickScanReport } from "../quick-scan.js";
+import { haltIfScannerDidNotRun } from "../scan/scanner-not-run.js";
 import { runMechanicalScanDetailed } from "../scan/mechanical.js";
 import type { DetectorExecutionRecord } from "../scan/mechanical-detector-registry.js";
 import type { MechanicalContextMetrics } from "../scan/mechanical-context.js";
@@ -882,6 +883,8 @@ for (const target of targets) {
       phaseCache,
     }) : undefined;
     if (mechanicalRun) {
+      // #1655: scored below as drift; a pass that never ran would read as a detector regression.
+      haltIfScannerDidNotRun(mechanicalRun.findings, "corpus-drift", target.slug);
       assertPreparedTargetUnchanged(prepared!);
       detectorRecordsBySlug[target.slug] = mechanicalRun.detectors;
       mechanicalContextBySlug[target.slug] = mechanicalRun.context;

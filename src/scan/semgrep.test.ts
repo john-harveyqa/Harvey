@@ -25,7 +25,6 @@ import {
   runRegistrySnapshotOnFile,
   runSemgrep,
   runSemgrepPartitioned,
-  scanDidNotRun,
   semgrepExecutionPlanReceipt,
   semgrepErrorFinding,
   semgrepScopeFinding,
@@ -521,14 +520,16 @@ describe("Semgrep 1.173 SQL-template message identity (#1954)", () => {
       .toBe(SQL_TEMPLATE_DUPLICATE_LINEAGE_SHA256);
   });
 
-  it("keeps generated finding and report messages literal at all 23 locations", () => {
+  it("keeps generated finding and report messages literal at all 24 locations", () => {
     const findings = JSON.parse(readFileSync(join(REPO_ROOT, "dry-run/findings.json"), "utf8")) as Array<Record<string, unknown>>;
     const report = JSON.parse(readFileSync(join(REPO_ROOT, "dry-run/findings-report.json"), "utf8")) as { findings: Array<Record<string, unknown>> };
     const assertArtifact = (rows: Array<Record<string, unknown>>, label: string): void => {
       const sqlRows = rows.filter((row) => row.taxonomy === SQL_TEMPLATE_TAXONOMY);
-      expect(sqlRows, label).toHaveLength(23);
+      expect(sqlRows, label).toHaveLength(24);
       expect(new Set(sqlRows.map((row) => row.location)), label).toEqual(new Set([
         "app/api/ar-src-sql/route.ts:8",
+        // GitLab #1640: the Hono query-string read reaching db.query() in the planted fixture.
+        "framework-handlers/hono-sql.ts:11",
         ...SQL_TEMPLATE_DUPLICATE_LINEAGE.rows.map(([location]) => location),
       ]));
       for (const row of sqlRows) {
@@ -2253,24 +2254,6 @@ describe("semgrepUnavailableFinding (#950)", () => {
     expect(finding.confidence).toBe("N/A");
     expect(finding.evidence).toContain("semgrep not found on PATH");
     expect(finding.impact).toContain("not a finding of zero footguns");
-  });
-});
-
-// #1664: the predicate validate-calibration halts on — a scoring gate that sees SEM-00 must say THE
-// SCAN DID NOT RUN instead of rendering a recall table over zero results. Both directions: reverting
-// the predicate to always-empty makes the first test fail.
-describe("scanDidNotRun (#1664)", () => {
-  it("returns the SEM-00 row so a scoring gate can halt on it", () => {
-    const sem = semgrepUnavailableFinding("semgrep run did not complete (killed by signal SIGBUS)");
-    const rows = scanDidNotRun([sem]);
-    expect(rows.map((f) => f.id)).toEqual(["SEM-00"]);
-    expect(rows[0]?.evidence).toContain("SIGBUS");
-  });
-
-  it("returns nothing on a scan that ran — real findings and other disclosure rows do not halt the gate", () => {
-    const real = { ...semgrepUnavailableFinding("unused"), id: "SEM-ERR-00" };
-    expect(scanDidNotRun([real])).toEqual([]);
-    expect(scanDidNotRun([])).toEqual([]);
   });
 });
 

@@ -32,6 +32,7 @@ import type { Finding } from "../findings.js";
 import { classifyNoPolicyTables, grantFindings, type NoPolicyTable } from "../grant-classifier.js";
 import { parseDefinerFunctions, parseRlsState } from "../migration-sql-parse.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
+import { scannerNotRunRows } from "../scan/scanner-not-run.js";
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, committedManifestAdvisorySource, type ManifestAdvisorySource } from "../scan/manifest-osv.js";
 import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource, type RegistryIntegritySource } from "../scan/registry-integrity.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
@@ -280,7 +281,7 @@ export async function generateDryRun(targetDir: string, outDir: string, dynamic?
     enrichFindingsCwe(allFindings);
     // findings.json is committed, so it must be diffable across runs and machines (issue #285).
     const portableFindings = allFindings.map((f) => ({ ...f, location: relativizeScanScope(f.location) }));
-    const unavailable = portableFindings.filter((f) => ["SEM-00", "SEC-TH-00", "SEC-GL-00"].includes(f.id));
+    const unavailable = scannerNotRunRows(portableFindings);
     if (unavailable.length > 0) throw new Error(`Dry-run generation refused an incomplete mechanical run: ${unavailable.map((f) => `${f.id}: ${f.evidence}`).join("; ")}. Previous artifacts were not updated.`);
     publishDryRunFamily(outDir, buildDryRunFamily(portableFindings, dataMap, source, dynamic), phases);
 

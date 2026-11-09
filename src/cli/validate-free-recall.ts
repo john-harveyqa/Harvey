@@ -39,6 +39,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Finding } from "../findings.js";
+import { haltIfScannerDidNotRun } from "../scan/scanner-not-run.js";
 import {
   FREE_RECALL_CORPUS,
   scoreFreeRecall,
@@ -146,6 +147,10 @@ function scoreOne(target: FreeRecallTarget): FreeRecallResult {
   if (findings.length === 0) {
     return unscoredFreeTarget(target, `the mechanical scan of ${scanDir} produced ZERO findings of any kind — that is a scan that read nothing, not a recall of 0. Check the clone is git-tracked and non-empty.`);
   }
+  // #1655: a SEM-00 / SEC-TH-00 / SEC-GL-00 row among otherwise-real findings means a pass this target
+  // is scored on never ran. Halting (exit 2, no score) rather than reporting NOT SCORED for this
+  // target: a not-run scanner is a property of the machine, so it applies to every target alike.
+  haltIfScannerDidNotRun(findings, "validate-free-recall", target.slug);
   return scoreFreeRecall(target, findings);
 }
 

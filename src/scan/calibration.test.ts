@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
+import { AUDIT_MODULES, buildCoverageMatrix, relevantFindings, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
 import { b2DepsEntries } from "./calibration/b2-deps.entries.js";
 import { b9SecretsEntries } from "./calibration/b9-secrets.entries.js";
 import { b10DepsEntries } from "./calibration/b10-deps.entries.js";
@@ -37,7 +37,7 @@ import { parseGitleaksFindings, type GitleaksResult } from "./secrets.js";
 import { checkPublicDirSensitive, parseSemgrepFindings, type SemgrepResult } from "./semgrep.js";
 import { checkEdgeFunctionVerifyJwt, checkMigrationDefinerAnonGrant, checkMigrationDefinerAuthz, checkMigrationDynamicSqlInjection, checkMigrationPolicySemantics, checkMigrationRlsInitplanStatic, checkMigrationRlsStatic, checkMigrationStorageBuckets, checkOpenSignupConfig } from "./supabase-static.js";
 import { m7InitplanStaticEntries } from "./calibration/m7-initplan-static.entries.js";
-import { checkKnownIoc, checkLockfilePresence } from "./supply-chain.js";
+import { checkLockfilePresence } from "./supply-chain.js";
 import { moduleMatches } from "./external-corpus.js";
 import type { Finding, PrecisionTier } from "../findings.js";
 
@@ -373,11 +373,32 @@ describe("Known-public/test-credential recognizer corpus (#225, recorded gitleak
   });
 });
 
+// GitLab #1625: the supply-chain producers now draw rows at every nested dependency root, located
+// "fixtures/<app>/package.json ...", which a bare "package.json" entry location substring-matches. A
+// rootOnly entry must score only the scanned root's own rows. Both directions: the nested twin of a
+// matching root row is excluded, and the root row itself still scores, so removing `rootOnly` from an
+// entry (nested rows then match) or inverting the rule (the root row stops matching) fails here.
+describe("rootOnly calibration entries match the scanned root only (#1625)", () => {
+  const rootOnly = b2DepsEntries.filter((e) => e.rootOnly === true);
+  it("is set on the root-anchored dependency entries", () => {
+    expect(rootOnly.length).toBeGreaterThanOrEqual(13);
+  });
+  it.each(rootOnly.map((e) => [e.id, e] as const))("%s ignores a nested root's row and keeps its own", (_id, entry) => {
+    const row = (location: string): Finding => ({
+      id: "X", title: entry.match?.join(" ") ?? "x", severity: "Low", confidence: "Confirmed", category: "c", taxonomy: "t", location,
+      status: "Open", evidence: entry.match?.join(" ") ?? "x", impact: "", fix: "", value: 1, ease: 1, safety: 1, precisionTier: "high",
+    });
+    expect(relevantFindings(entry, [row(entry.location)])).toHaveLength(1);
+    expect(relevantFindings(entry, [row(`fixtures/some-app/${entry.location}`)])).toHaveLength(0);
+  });
+});
+
 describe("Batch B2 deferred corpus (secondary manifest fixtures → real check output)", () => {
   // Reconstructs what the scan produces for the two fixture app-roots (the curated checks run per
-  // dependency root in the main scan since GitLab #1542; validate-calibration.ts's scanManifestFixtures
-  // adds the IOC check) by running the SAME detection functions offline (no binaries), then scores the seven
-  // #71-deferred entries. Faithful to the live run: legacy-app (vulnerable, no lockfile) and
+  // dependency root in the main scan since GitLab #1542) by running the SAME detection functions offline
+  // (no binaries), then scores the #71-deferred entries. GitLab #1625: the known-malicious-package row
+  // (P-KNOWN-IOC-PKG) is no longer reconstructed here: the main scan delivers it from the nested root, and
+  // validate-calibration scores that live row, so this suite does not pass on a harness-only one. Faithful to the live run: legacy-app (vulnerable, no lockfile) and
   // supported-app (clean, has a lockfile).
   const emptyDir = mkdtempSync(join(tmpdir(), "harvey-fixture-legacy-"));
   afterAll(() => rmSync(emptyDir, { recursive: true, force: true }));
@@ -392,12 +413,10 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
     // legacy-app: EOL next, vulnerable react-dom, critical minimist, IOC flatmap-stream, no lockfile.
     ...checkNextVersionCVEs("12.3.5", legacyLabel),
     ...checkKnownDependencyCVEs(legacyDeps, legacyLabel),
-    ...checkKnownIoc(Object.keys(legacyDeps), legacyLabel),
     ...checkLockfilePresence(emptyDir, "fixtures/legacy-app"),
     // supported-app: everything clean; a real lockfile means checkLockfilePresence stays silent.
     ...checkNextVersionCVEs("15.5.28", supportedLabel),
     ...checkKnownDependencyCVEs(supportedDeps, supportedLabel),
-    ...checkKnownIoc(Object.keys(supportedDeps), supportedLabel),
   ];
   // GitLab #1503: legacy-app ships no lockfile, so the root scan also runs the declared-range OSV
   // query on it (replaying the committed snapshot, as the dry-run and validate-calibration do).
@@ -415,12 +434,12 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
 
   const deferredIds = new Set([
     "P-NEXT-EOL", "N-NEXT-SUPPORTED", "P-REACT-DOM-CVE",
-    "P-DEP-CVE-CRITICAL", "P-MISSING-LOCKFILE", "P-KNOWN-IOC-PKG", "N-POSTINSTALL-KNOWN", "N-NEXT-OCT2026-15X-PATCHED",
+    "P-DEP-CVE-CRITICAL", "P-MISSING-LOCKFILE", "N-POSTINSTALL-KNOWN", "N-NEXT-OCT2026-15X-PATCHED",
   ]);
   const deferred = b2DepsEntries.filter((e) => deferredIds.has(e.id));
 
-  it("covers all seven #71-deferred classes plus the #1499 patched-15.x negative", () => {
-    expect(deferred).toHaveLength(8);
+  it("covers the #71-deferred classes scored offline plus the #1499 patched-15.x negative", () => {
+    expect(deferred).toHaveLength(7);
   });
 
   it("catches every deferred positive at its declared tier and clears every deferred negative", () => {
@@ -432,10 +451,9 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
     }
   });
 
-  it("lands minimist, the IOC package, and the missing lockfile in the free (high) count", () => {
+  it("lands minimist and the missing lockfile in the free (high) count", () => {
     const high = new Set(findings.filter((f) => f.precisionTier === "high").map((f) => f.id));
     expect(high).toContain("DEP-OSVQ-GHSA-xvch-5gv4-984h-minimist#fixtures/legacy-app/package.json");
-    expect(high).toContain("SUP-IOC-flatmap-stream");
     expect(high).toContain("SUP-NO-LOCKFILE");
   });
 

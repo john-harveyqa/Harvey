@@ -56,6 +56,12 @@ export interface CorpusEntry {
   // intended one, which is how #212's bad P-NEXT-CVE-RSC row appeared to pass (#253). When set,
   // a finding is relevant only if its manifest segment equals this exactly.
   manifest?: string;
+  // GitLab #1625: the supply-chain producers now run on every nested dependency root, so a nested
+  // root's row is located "fixtures/<app>/package.json (...)" and a bare "package.json" substring
+  // matches it too. A root-anchored entry that sets this requires the finding's location to START
+  // WITH `location`, so a nested root's row neither scores a root positive (masking a root producer
+  // that went silent) nor trips a root negative.
+  rootOnly?: true;
   // Optional keywords; a finding is relevant only if one appears in its id/title/taxonomy/
   // evidence. Disambiguates fixtures that share a file (e.g. the anon key vs. the mis-prefixed
   // secret, both in .env.local).

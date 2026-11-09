@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { normalizeDependencyUrlInput, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { dependencyRangeEdge, licenseCandidateIdentity, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { mechanicalFinding } from "./common.js";
-import { inventoryOsvInputs, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
+import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 
 // High-traffic npm packages a typosquat/slopsquat target would mimic. Not exhaustive.
 const POPULAR_PACKAGES = [
@@ -59,7 +59,7 @@ function reachedThroughTree(name: string, tree: TreeScope | undefined): string |
 // 44-package popular corpus is simply rare. The declared/transitive distinction is carried into the
 // finding anyway, because a typosquat a client can fix by editing their own manifest and one buried
 // in someone else's dependency are different remediations.
-export function checkTyposquat(depNames: readonly string[], tree?: TreeScope): Finding[] {
+export function checkTyposquat(depNames: readonly string[], tree?: TreeScope, manifestPath = "package.json"): Finding[] {
   const findings: Finding[] = [];
   const popularSet = new Set(POPULAR_PACKAGES);
   for (const name of depNames) {
@@ -69,12 +69,12 @@ export function checkTyposquat(depNames: readonly string[], tree?: TreeScope): F
       const via = reachedThroughTree(name, tree);
       findings.push(
         mechanicalFinding({
-          id: `SUP-TYPO-${name}`,
+          id: `SUP-TYPO-${name}${rootIdSuffix(manifestPath)}`,
           title: `Dependency "${name}" is one edit from popular package "${closest}"`,
           severity: "High",
           category: "Supply chain",
           taxonomy: "Possible typosquat/slopsquat",
-          location: via ? `${via} (${name})` : "package.json",
+          location: via ? `${via} (${name})` : manifestPath,
           evidence:
             `"${name}" has Levenshtein distance 1 from "${closest}" (offline corpus match, not a live-registry lookup).` +
             (via ? ` It is reached only through the resolved dependency tree in ${via}, not declared in any manifest.` : ""),
@@ -207,6 +207,8 @@ export function supplyChainScopeFinding(s: {
   osvRan?: boolean;
   osvAssessment?: OsvAssessment;
   dependencyMetadataEvidence?: DependencyMetadataEvidence;
+  /** GitLab #1625: nested dependency roots not read because they leave the scan through a symlink. */
+  skippedNestedRoots?: readonly string[];
 }): Finding {
   const treeWide = ["SUP-TYPO-* (typosquat)", "SUP-IOC-* (known-malicious names)", "SUP-LICENSE-* (license compliance)"];
   const manifestOnly = [
@@ -246,6 +248,9 @@ export function supplyChainScopeFinding(s: {
       `Resolved tree: ${s.treeNames} package name${s.treeNames === 1 ? "" : "s"} from ${s.license.source}. ` +
       `Read the whole resolved tree: ${treeWide.join("; ")}. ` +
       `Limited to the declared manifests: ${manifestOnly.join("; ")}.` +
+      ((s.skippedNestedRoots?.length ?? 0) > 0
+        ? ` NOT ASSESSED: ${s.skippedNestedRoots!.length} nested dependency root(s) (${s.skippedNestedRoots!.join(", ")}) resolve through a symlink that leaves the scanned tree, so SUP-IOC-*, SUP-TYPO-*, SUP-UNPINNED*, SUP-NON-REGISTRY*, SUP-INSTALL-SCRIPT and SUP-INSTALL-SCRIPT-DEP did not read them; this is a disclosed scope boundary, not a verdict that those roots are clean.`
+        : "") +
       ` SUP-UNPINNED and SUP-NON-REGISTRY examine ${s.manifestDeclarations === undefined ? "root/workspace manifest" : s.manifestDeclarations + " manifest"} declarations plus admitted npm v2/v3 transitive edges and validated pnpm importer declarations. ${rangeDescription} ` +
       "Falsifier for an unread-format limit: a parser/registry replay of the named file that emits validated owner-path declaration edges and reports zero unread/unsupported units. Peer ranges are intentionally excluded compatibility constraints; the peer-only control in src/scan/mechanical.test.ts guards that boundary." +
       (s.workspaceInternalNames.length > 0
@@ -411,7 +416,7 @@ function rangeEvidence(deps: readonly DeclaredDependency[], matched: readonly De
 // Peer ranges remain excluded compatibility constraints; their observed population is disclosed.
 // Falsifier for the widening: `pnpm exec vitest run src/scan/mechanical.test.ts -t "npm lockfile range edges"`
 // fails when the shipping registry is reverted to manifest-only input.
-export function checkUnpinnedDependencies(deps: readonly DeclaredDependency[]): Finding[] {
+export function checkUnpinnedDependencies(deps: readonly DeclaredDependency[], idSuffix = ""): Finding[] {
   return declarationPopulations(deps).flatMap(({ direct, declarations }) => {
     const unpinned = declarations.filter(({ range }) => {
       const r = range.trim();
@@ -420,7 +425,7 @@ export function checkUnpinnedDependencies(deps: readonly DeclaredDependency[]): 
     if (unpinned.length === 0) return [];
     const report = rangeEvidence(declarations, unpinned, direct ? "Unpinned" : "Third-party unpinned");
     return [{ ...mechanicalFinding({
-      id: direct ? "SUP-UNPINNED" : "SUP-UNPINNED-TREE",
+      id: `${direct ? "SUP-UNPINNED" : "SUP-UNPINNED-TREE"}${idSuffix}`,
       title: `${unpinned.length} ${direct ? "direct" : "third-party"} dependency declarations use an unpinned version range`,
       severity: "Low",
       category: "Supply chain",
@@ -445,13 +450,13 @@ const NON_REGISTRY_RANGE = /^(git\+|git:|git@|ssh:|https?:|file:|github:|gitlab:
 
 // The same declared-range population and widening falsifier as checkUnpinnedDependencies apply;
 // a resolved version is never substituted for the parent's raw protocol/range declaration.
-export function checkNonRegistryDependencies(deps: readonly DeclaredDependency[]): Finding[] {
+export function checkNonRegistryDependencies(deps: readonly DeclaredDependency[], idSuffix = ""): Finding[] {
   return declarationPopulations(deps).flatMap(({ direct, declarations }) => {
     const nonRegistry = declarations.filter(({ range }) => NON_REGISTRY_RANGE.test(normalizeDependencyUrlInput(range)));
     if (nonRegistry.length === 0) return [];
     const report = rangeEvidence(declarations, nonRegistry, direct ? "Non-registry" : "Third-party non-registry");
     return [{ ...mechanicalFinding({
-      id: direct ? "SUP-NON-REGISTRY" : "SUP-NON-REGISTRY-TREE",
+      id: `${direct ? "SUP-NON-REGISTRY" : "SUP-NON-REGISTRY-TREE"}${idSuffix}`,
       title: `${nonRegistry.length} ${direct ? "direct" : "third-party"} dependency declarations use a non-registry source (git/url/file)`,
       severity: "Medium",
       category: "Supply chain",
@@ -476,14 +481,14 @@ const INSTALL_SCRIPT_HOOKS = ["preinstall", "install", "postinstall"];
 // #1231: a lifecycle script only ever exists in a manifest, so there is no tree to widen to — but a
 // workspace member's postinstall runs on the same `pnpm install` as the root's, and the root-only
 // read never saw it. Aggregated into the one row because the id is fixed.
-export function checkInstallScripts(manifests: readonly { label: string; scripts?: Record<string, string> }[]): Finding[] {
+export function checkInstallScripts(manifests: readonly { label: string; scripts?: Record<string, string> }[], idSuffix = ""): Finding[] {
   const present = manifests.flatMap((m) => INSTALL_SCRIPT_HOOKS.filter((h) => typeof m.scripts?.[h] === "string").map((h) => ({ manifest: m.label, hook: h, cmd: m.scripts![h]! })));
   if (present.length === 0) return [];
   const hooks = [...new Set(present.map((p) => p.hook))];
   const declaring = [...new Set(present.map((p) => p.manifest))];
   return [
     mechanicalFinding({
-      id: "SUP-INSTALL-SCRIPT",
+      id: `SUP-INSTALL-SCRIPT${idSuffix}`,
       title: `package.json defines install lifecycle script(s): ${hooks.join(", ")}`,
       severity: "Medium",
       category: "Supply chain",
@@ -507,18 +512,18 @@ export function checkInstallScripts(manifests: readonly { label: string; scripts
 // script during install is common and mostly benign (esbuild, fsevents, sharp, …), so presence alone
 // is not evidence of compromise — matching checkInstallScripts' own posture and how mainstream SCA
 // tools report this class.
-export function checkDependencyInstallScripts(candidates: readonly LicenseCandidate[]): Finding[] {
+export function checkDependencyInstallScripts(candidates: readonly LicenseCandidate[], lockfile = "package-lock.json"): Finding[] {
   const flagged = candidates.filter((c) => c.hasInstallScript === true);
   if (flagged.length === 0) return [];
   const names = flagged.map((c) => (c.version ? `${c.name}@${c.version}` : c.name)).sort();
   return [
     mechanicalFinding({
-      id: "SUP-INSTALL-SCRIPT-DEP",
+      id: `SUP-INSTALL-SCRIPT-DEP${lockfile === "package-lock.json" ? "" : `#${lockfile}`}`,
       title: `${flagged.length} resolved dependenc${flagged.length === 1 ? "y" : "ies"} declare an install-time lifecycle script`,
       severity: "Medium",
       category: "Supply chain",
       taxonomy: "Install lifecycle script (dependency)",
-      location: "package-lock.json (resolved tree)",
+      location: `${lockfile} (resolved tree)`,
       evidence: names.join(", "),
       impact: "Install-time scripts run on every `npm install` before any code review — the standard execution foothold for supply-chain worms (Shai-Hulud). This reads the RESOLVED tree, so a transitive dependency's own postinstall is included, not just this project's. Confirm each is expected.",
       fix: "Audit each listed package's install script; install with --ignore-scripts in CI and allowlist only the packages whose build genuinely needs one.",
@@ -561,7 +566,7 @@ export function checkKnownIoc(depNames: readonly string[], manifestPath = "packa
     const via = reachedThroughTree(name, tree);
     findings.push(
       mechanicalFinding({
-        id: `SUP-IOC-${name}`,
+        id: `SUP-IOC-${name}${rootIdSuffix(manifestPath)}`,
         title: `Dependency "${name}" is a known-malicious package (IOC feed match)`,
         severity: "Critical",
         category: "Supply chain",
