@@ -98,3 +98,40 @@ describe("test-deps tracer in a child that carries its own trace target", () => 
     expect(readFileSync(inner, "utf8")).toContain('"test":"a.test.ts","kind":"read","path":"package.json"');
   });
 });
+
+// GitLab #1670 criterion 3. tsx's own test, copied from its distribution (`isTypeScriptImport`,
+// node_modules/tsx/dist/register-*.mjs): the NODE_OPTIONS path scans every `--import` specifier with it, and
+// `hasCliTypeScriptPreload` applies it to the execArgv entries ahead of tsx's own `--import`, which is the
+// path the tracer's argv prepend takes. A flag that matches either makes tsx abandon in-thread hooks.
+const TSX_TYPESCRIPT_IMPORT = /\.(?:[cm]?ts|tsx)(?:[?#].*)?$/;
+
+describe("tracerImportFlag never looks like a TypeScript preload to tsx (#1670)", () => {
+  const suiteNames = spawnSync("git", ["ls-files", "--", "*.test.ts", "*.test.tsx", "*.test.mts"], { cwd: repo, encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+
+  it("holds for every tracked test file name, and for every TypeScript suffix", async () => {
+    const { tracerImportFlag } = (await import(pathToFileURL(join(repo, "tools/test-deps-trace.mjs")).href)) as { tracerImportFlag: (config: { out: string; root: string; test: string }) => string };
+    expect(suiteNames.length).toBeGreaterThan(100);
+    const names = [...suiteNames, "a.ts", "a.mts", "a.cts", "a.tsx", "a.test.cts", "dir/b.ts?x=1"];
+    const matching = names.filter((test) => TSX_TYPESCRIPT_IMPORT.test(tracerImportFlag({ out: "/tmp/out.jsonl", root: repo, test })));
+    expect(matching).toEqual([]);
+    // The regex is not vacuous: it does match a flag whose query ends in the test name.
+    expect(TSX_TYPESCRIPT_IMPORT.test("--import=file:///t.mjs?out=o&root=r&test=src/a.test.ts")).toBe(true);
+  });
+
+  it("holds on the argv-prepend path too: the flag a traced `node` child is really handed", () => {
+    const out = mkdtempSync(join(tmpdir(), "harvey-test-deps-trace-argv-"));
+    try {
+      const config = `?out=${encodeURIComponent(join(out, "out.jsonl"))}&root=${encodeURIComponent(repo)}&test=${encodeURIComponent("src/some.test.ts")}`;
+      // The traced parent runs a plain `node` child; the tracer prepends its flag to that child's argv, so the child
+      // reports it in its own execArgv.
+      const asked = spawnSync(process.execPath, ["--import", tracer + config, "-e", "process.stdout.write(require('node:child_process').execFileSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(process.execArgv))'], { encoding: 'utf8' }))"], { cwd: repo, encoding: "utf8", timeout: 20_000 });
+      expect(asked.status, asked.stderr).toBe(0);
+      const execArgv = JSON.parse(asked.stdout) as string[];
+      const injected = execArgv.filter((entry) => entry.startsWith("--import=") && entry.includes("test-deps-trace.mjs"));
+      expect(injected, asked.stdout).toHaveLength(1);
+      expect(injected.filter((entry) => TSX_TYPESCRIPT_IMPORT.test(entry))).toEqual([]);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+});
