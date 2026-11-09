@@ -49,7 +49,8 @@ function inventorySourceInputs(): string[] {
     const source = readFileSync(file, "utf8");
     const commands = (node: ts.Node): void => {
       if (ts.isStringLiteralLike(node) && (ts.isCallExpression(node.parent) || ts.isArrayLiteralExpression(node.parent))) {
-        const command = manifest.scripts[node.text];
+        // Own keys only: a string literal such as "toString" must not resolve to Object.prototype's method.
+        const command = Object.hasOwn(manifest.scripts, node.text) ? manifest.scripts[node.text] : undefined;
         // A command that hands off to another pnpm script contributes only its WRAPPER path, which
         // is not part of the inventory closure — see the note on `delegates` below. #1429.
         const handsOff = command !== undefined && /(?:^|\s)pnpm\s+[A-Za-z0-9:._-]+/.test(command);

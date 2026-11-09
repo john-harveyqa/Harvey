@@ -323,7 +323,7 @@ function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefine
 // method, so `req.headers.get("authorization")?.replace("Bearer ", "")` stays request-derived. A function parameter is reported as such,
 // because whether a caller passes request input through it is exactly what a wrapper leaves
 // unresolved.
-// Methods that hand back the same value (a different case or whitespace cannot remove a scheme) or read a
+// Methods that hand back the same value (a different case or whitespace leaves a scheme in place) or read a
 // named entry out of a request container (`searchParams.get`, `headers.get`).
 const IDENTITY_METHODS = new Set(["get", "getAll", "toString", "valueOf", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase"]);
 

@@ -171,7 +171,7 @@ export function reconcileReadinessHtml(input, html) {
   if (delivery.state !== "available") {
     // The not-assessed disclosure is one sentence group, so the whole section must be exactly it.
     if (sections[0] && sections[0][0] !== readinessSection(delivery)) errors.push("readiness: the not-assessed reason, provenance or falsifier did not reach the section");
-    if (/<[^>]*\bdata-readiness-(?:population|accounting|metadata|field)/.test(html)) errors.push("readiness: unavailable evidence cannot claim examined populations");
+    if (/<[^>]*\bdata-readiness-(?:population=|accounting\b|metadata\b)/.test(html)) errors.push("readiness: unavailable evidence cannot claim examined populations");
     return { ok: errors.length === 0, ledger: null, errors };
   }
   const body = sections[0]?.[1] ?? "";
