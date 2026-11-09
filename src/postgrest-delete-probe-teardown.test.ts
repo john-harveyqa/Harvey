@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +68,25 @@ describe("teardown retries an interrupted removal and reads docker back (#1750)"
     expect(t.leftover).toEqual([]);
   });
 
+  // The daemon is down: every rm, network rm, ps and network ls exits 1. Nothing was confirmed, so the
+  // read-back is null (unconfirmed), never an empty list that reads as "nothing left".
+  it("is unconfirmed, not clean, when docker is down and every removal and read-back fails", () => {
+    const down = (): FakeResult => ({ status: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" });
+    const t = teardown({ docker: down, run: "run", created: created(), attempts: 2 });
+    expect(t.leftover).toBeNull();
+    expect(t.interrupted).toBe(false);
+    expect(teardownIncomplete(t)).toBe(true);
+    expect(teardownProblem(t)).toMatch(/could not read docker back/);
+    for (const probeExit of [0, 1]) expect(exitCodeAfterTeardown(probeExit, t, 127)).toBe(127);
+  });
+
+  it("counts a name that was never removed as left over even when the read-back lists nothing", () => {
+    const lying = (argv: string[]): FakeResult => (argv[0] === "ps" || argv[1] === "ls" ? { status: 0, stdout: "" } : { status: 1, stderr: "removal in progress" });
+    const t = teardown({ docker: lying, run: "run", created: created(), attempts: 2 });
+    expect(t.leftover).toEqual(["container run-rest", "container run-pg", "network run"]);
+    expect(teardownIncomplete(t)).toBe(true);
+  });
+
   it("is NOT CHECKED (127) whenever a signal interrupted teardown, left a name behind, or could not read docker back, whatever the probe measured", () => {
     const clean = { removed: [], interrupted: false, leftover: [] as string[] };
     for (const probeExit of [0, 1]) expect(exitCodeAfterTeardown(probeExit, clean, 127)).toBe(probeExit);
@@ -93,8 +113,17 @@ case "$cmd" in
       ls) cat "$S/networks" ;;
     esac ;;
   run) name=""; while [ $# -gt 0 ]; do [ "$1" = "--name" ] && name="$2"; shift; done; echo "$name" >> "$S/containers"; echo cid ;;
-  exec) case "$*" in *pg_isready*) exit 0 ;; *"select 1"*) exit 0 ;; *) echo "boom" >&2; exit 1 ;; esac ;;
+  exec)
+    case "$*" in *pg_isready*) exit 0 ;; *"select 1"*) exit 0 ;; esac
+    if [ "$SHIM_MODE" != full ]; then echo "boom" >&2; exit 1; fi
+    sql=$(cat)
+    case "$sql" in
+      *"UNION ALL"*) printf 'arm_nogrant|2\narm_permissive|2\narm_restrictive|2\narm_stmt_trigger|2\narm_rollback|3\naudit_log|0\n' ;;
+      *"select version()"*) echo "PostgreSQL stub" ;;
+    esac
+    exit 0 ;;
   ps) cat "$S/containers" ;;
+  port) echo "127.0.0.1:$SHIM_PORT" ;;
   rm)
     name=""; for a in "$@"; do name="$a"; done
     n=$(cat "$S/rmcount" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$S/rmcount"
@@ -103,7 +132,15 @@ case "$cmd" in
 esac
 `;
 
-  const runHarness = async (harness: string): Promise<{ code: number | null; stdout: string; containers: string; networks: string }> => {
+  // full: the shim lets the whole probe run against a local HTTP stub that answers every DELETE the same
+  // way, so the probe itself measures "reason holds" (exit 1) and only the teardown rule can make it 127.
+  const runHarness = async (harness: string, full = false): Promise<{ code: number | null; stdout: string; containers: string; networks: string }> => {
+    const server = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(req.url === "/" ? '{"info":{"version":"stub"}}' : "[]");
+    });
+    if (full) await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = full ? String((server.address() as { port: number }).port) : "0";
     const dir = mkdtempSync(join(work, "case-"));
     const bin = join(dir, "bin");
     const state = join(dir, "state");
@@ -113,7 +150,7 @@ esac
     writeFileSync(join(bin, "docker"), shim);
     chmodSync(join(bin, "docker"), 0o755);
     // detached => its own process group, so kill(-pid) is the Ctrl-C shape without touching the runner.
-    const child = spawn(process.execPath, [harness], { detached: true, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SHIM_STATE: state }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [harness], { detached: true, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SHIM_STATE: state, SHIM_PORT: port, ...(full ? { SHIM_MODE: "full" } : {}) }, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     child.stdout.on("data", (d) => { stdout += d; });
     const started = join(state, "rm-started");
@@ -122,6 +159,7 @@ esac
     expect(existsSync(started), "the harness never reached teardown").toBe(true);
     process.kill(-child.pid!, "SIGINT");
     const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    server.close();
     return { code, stdout, containers: readFileSync(join(state, "containers"), "utf8").trim(), networks: readFileSync(join(state, "networks"), "utf8").trim() };
   };
 
@@ -134,6 +172,28 @@ esac
     expect(receipt.teardown.interrupted).toBe(true);
     expect(receipt.teardown.leftover).toEqual([]);
     expect(receipt.teardown.removed.some((x) => x.status === null)).toBe(true);
+  });
+
+  it("with a probe that measures 'reason holds' (exit 1 alone), an interrupted teardown still exits 127", async () => {
+    const r = await runHarness(join(tools, "postgrest-delete-probe.mjs"), true);
+    const receipt = JSON.parse(r.stdout) as { reasonHolds?: boolean; notChecked?: boolean; teardown: { interrupted: boolean; leftover: string[] } };
+    expect(receipt.reasonHolds, "the probe itself must have completed and measured an answer").toBe(true);
+    expect(receipt.notChecked).toBeUndefined();
+    expect(receipt.teardown.interrupted).toBe(true);
+    expect(r.code).toBe(127);
+    expect(r.containers).toBe("");
+    expect(r.networks).toBe("");
+  });
+
+  it("exits 1 for the same run when the exit-code rule is removed (so only the rule produces 127)", async () => {
+    const dir = join(work, "no-rule");
+    mkdirSync(dir);
+    for (const f of ["postgrest-delete-probe.mjs", "postgrest-delete-probe-harness.mjs", "postgrest-delete-probe-teardown.mjs"]) {
+      const text = readFileSync(join(tools, f), "utf8");
+      writeFileSync(join(dir, f), text.replace("(teardownIncomplete(t) ? notChecked : exitCode)", "exitCode"));
+    }
+    const r = await runHarness(join(dir, "postgrest-delete-probe.mjs"), true);
+    expect(r.code).toBe(1);
   });
 
   it("leaves the container behind when the harness retries nothing (the failing direction)", async () => {

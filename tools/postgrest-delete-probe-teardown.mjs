@@ -12,7 +12,7 @@ const alreadyGone = (r) => /No such (container|network)/i.test(r.stderr ?? "");
 
 /**
  * @param {{ docker: (argv: string[]) => { status: number | null, signal?: string | null, stdout?: string, stderr?: string }, run: string, created: { network: string | null, containers: string[] }, attempts?: number }} deps
- * @returns {{ removed: object[], interrupted: boolean, leftover: string[] }}
+ * @returns {{ removed: object[], interrupted: boolean, leftover: string[] | null }}
  */
 export function teardown({ docker, run, created, attempts = TEARDOWN_ATTEMPTS }) {
   const removed = [];
@@ -30,11 +30,19 @@ export function teardown({ docker, run, created, attempts = TEARDOWN_ATTEMPTS })
   }
   created.containers.length = 0;
   created.network = null;
-  const names = (argv) => (docker(argv).stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-  const leftover = [
-    ...names(["ps", "-a", "--filter", `name=${run}`, "--format", "{{.Names}}"]).map((n) => `container ${n}`),
-    ...names(["network", "ls", "--filter", `name=${run}`, "--format", "{{.Name}}"]).map((n) => `network ${n}`),
-  ];
+  // A read-back that exits non-zero tells us nothing about what is left (daemon down), so it is
+  // unconfirmed (null), never an empty list. Names still pending after the retries are left over
+  // whatever the read-back says.
+  const names = (argv) => {
+    const r = docker(argv);
+    return r.status === 0 ? (r.stdout ?? "").split("\n").map((l) => l.trim()).filter(Boolean) : null;
+  };
+  const containers = names(["ps", "-a", "--filter", `name=${run}`, "--format", "{{.Names}}"]);
+  const networks = names(["network", "ls", "--filter", `name=${run}`, "--format", "{{.Name}}"]);
+  const stillPending = [...pending.containers.map((n) => `container ${n}`), ...(pending.network ? [`network ${pending.network}`] : [])];
+  const leftover = containers === null || networks === null
+    ? null
+    : [...new Set([...containers.map((n) => `container ${n}`), ...networks.map((n) => `network ${n}`), ...stillPending])];
   return { removed, interrupted, leftover };
 }
 
