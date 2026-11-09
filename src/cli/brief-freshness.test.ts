@@ -135,8 +135,6 @@ describe("engagement bootstrap: freshness banner and catalog provenance (#678)",
 // child process, not a ten-module audit.
 describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wiring)", () => {
   const GROUP_GRACE_MS = 1_000;
-  // The banner's first line, printed whatever the verdict, immediately before the check decides.
-  const CHECK_RAN = "M1 semantic brief (D-091):";
   const CHECK_PASSED = "vendored brief covers every class the target catalogues";
   const STOPPED_AFTER_CHECK = "run-audit: stopping after the brief check";
 
