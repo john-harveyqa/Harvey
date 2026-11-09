@@ -1,8 +1,9 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readRecursiveSafe } from "../fs-walk.js";
 import { walkSourceFiles } from "./common.js";
 import { resolvedTree } from "./dependencies.js";
 import { analyzeMiddlewareSoleAuthz, detectMiddlewareSoleAuthzFindings, matcherToRegExp, middlewareCoverage, rootLockedNext, routeShape } from "./mw-sole-authz.js";
@@ -1069,7 +1070,7 @@ describe("mw-sole-authz over targets/calibration", () => {
   // The production seam passes every package manifest and tsconfig in the target (a sub-app's own
   // package.json decides its Next version, GitLab #1712) and the root lockfile's versions (the
   // registry's `mw-sole-authz` invoke); read the same files here.
-  const manifests = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((p) => !p.split("/").includes("node_modules") && /(?:^|\/)(?:package|(?:tsconfig|jsconfig)(?:\.[\w.-]+)?)\.json$/.test(p));
+  const manifests = readRecursiveSafe(root).filter((p) => !p.split("/").includes("node_modules") && /(?:^|\/)(?:package|(?:tsconfig|jsconfig)(?:\.[\w.-]+)?)\.json$/.test(p));
   const configs = [...manifests, "package-lock.json"].flatMap((name) => {
     try {
       return [{ path: name, text: readFileSync(join(root, name), "utf8") }];
