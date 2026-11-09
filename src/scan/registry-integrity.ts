@@ -71,16 +71,17 @@ export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch, lim
       if (deadlineHit || remaining <= 0) throw new Error(`the ${deadlineMs / 1000}s registry lookup deadline had passed before ${name}@${version} was asked for`);
       const url = `${NPM_REGISTRY}/${name.replace("/", "%2F")}/${encodeURIComponent(version)}`;
       const deadlineBound = remaining <= requestTimeoutMs;
-      let res: Response;
+      let body: unknown;
       try {
-        res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.min(requestTimeoutMs, remaining)) });
+        const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.min(requestTimeoutMs, remaining)) });
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(`${NPM_REGISTRY} returned HTTP ${res.status} for ${name}@${version}`);
+        // The same signal covers reading the body, so its timer can fire here too.
+        body = await res.json();
       } catch (err) {
         if (deadlineBound && err instanceof Error && err.name === "TimeoutError") deadlineHit = true;
         throw err;
       }
-      if (res.status === 404) return null;
-      if (!res.ok) throw new Error(`${NPM_REGISTRY} returned HTTP ${res.status} for ${name}@${version}`);
-      const body: unknown = await res.json();
       // The version endpoint also answers dist-tags, so the body must name the version asked for.
       if (!record(body) || body.version !== version || !record(body.dist) || typeof body.dist.integrity !== "string" || !body.dist.integrity) {
         throw new Error(`${NPM_REGISTRY} returned no dist.integrity for ${name}@${version}`);

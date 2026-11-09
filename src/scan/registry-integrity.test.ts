@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { inventoryOsvInputs } from "./dependencies.js";
 import { lockfileArtifactSources, registryArtifactProvenance } from "./lockfile-artifact-source.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
@@ -142,6 +142,38 @@ describe("liveRegistryIntegritySource", () => {
     await expect(source.publishedIntegrity("acme", "1.0.0")).resolves.toBe("sha512-x");
     await expect(source.publishedIntegrity("other", "2.0.0")).rejects.toThrow("registry lookup deadline had passed before other@2.0.0 was asked for");
     expect(urls).toHaveLength(1);
+  });
+
+  it("a body read cut off by the deadline timer also closes the deadline for later lookups", async () => {
+    const clock = { t: 0 };
+    const urls: string[] = [];
+    const impl = (async (input: string | URL | Request) => {
+      urls.push(String(input));
+      clock.t = 29;
+      return { status: 200, ok: true, json: async () => { throw timeoutError(); } } as unknown as Response;
+    }) as typeof fetch;
+    const source = liveRegistryIntegritySource(impl, { requestTimeoutMs: 5_000, deadlineMs: 30, now: () => clock.t });
+    await expect(source.publishedIntegrity("acme", "1.0.0")).rejects.toMatchObject({ name: "TimeoutError" });
+    await expect(source.publishedIntegrity("other", "2.0.0")).rejects.toThrow("registry lookup deadline had passed before other@2.0.0 was asked for");
+    expect(urls).toHaveLength(1);
+  });
+
+  it("measures the deadline on performance.now() when no clock is injected", async () => {
+    const reads = [0, 0, 31, 31];
+    const spy = vi.spyOn(performance, "now").mockImplementation(() => reads.shift() ?? 31);
+    try {
+      const urls: string[] = [];
+      const impl = (async (input: string | URL | Request) => {
+        urls.push(String(input));
+        return new Response(JSON.stringify({ name: "acme", version: "1.0.0", dist: { integrity: "sha512-x" } }), { status: 200 });
+      }) as typeof fetch;
+      const source = liveRegistryIntegritySource(impl, { requestTimeoutMs: 5_000, deadlineMs: 30 });
+      await expect(source.publishedIntegrity("acme", "1.0.0")).resolves.toBe("sha512-x");
+      await expect(source.publishedIntegrity("other", "2.0.0")).rejects.toThrow("registry lookup deadline had passed before other@2.0.0 was asked for");
+      expect(urls).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("does not treat a request's own timeout as the deadline when the deadline is far off", async () => {
