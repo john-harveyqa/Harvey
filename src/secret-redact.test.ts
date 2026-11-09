@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { credentialSecretsFromUrl, redactConfiguredSecrets, redactJsonStrings, spilledBaseSecrets } from "./secret-redact.js";
+import { credentialSecretsFromUrl, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -169,5 +169,50 @@ describe("credentialSecretsFromUrl", () => {
     const out = JSON.stringify(redactJsonStrings(lhr, secrets));
     expect(out).not.toContain("TOKSECRET");
     expect(out).toContain('"ms":5');
+  });
+});
+
+// GitLab #1711: the CLI boundary prints exception text, so redactSecrets must hold every common credential
+// shape with no configured value to help. Each planted secret fails when its pattern is removed.
+describe("redactSecrets: credential shapes with no configured value (GitLab #1711)", () => {
+  it.each([
+    ["Authorization Basic header", "request failed: Authorization: Basic dXNlcjpodW50ZXIycHc=", "dXNlcjpodW50ZXIycHc="],
+    ["Authorization Bearer header", 'headers {"Authorization": "Bearer abcDEF123456789xyz"}', "abcDEF123456789xyz"],
+    ["aws_secret_access_key", "env aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"],
+    ["AKIA access key id", "key AKIAIOSFODNN7EXAMPLE rejected", "AKIAIOSFODNN7EXAMPLE"],
+    ["Slack bot token", "slack xoxb-123456789012-abcdefghijklmn", "xoxb-123456789012"],
+    ["Slack user token", "slack xoxp-123456789012-abcdefghijklmn", "xoxp-123456789012"],
+    ["Slack app token", "slack xapp-1-A0123456789-abcdefghij", "xapp-1-A0123456789"],
+    ["redis userinfo whose password holds an @", "redis://default:p@ssw0rdX@cache.internal:6379", "ssw0rdX"],
+    ["mysql userinfo", "mysql://root:rootpw99@db/app", "rootpw99"],
+  ])("redacts %s", (_label, text, secret) => {
+    const out = redactSecrets(text);
+    expect(out).not.toContain(secret);
+    expect(out).toContain("[REDACTED]");
+  });
+
+  it.each([
+    ["a bare 32-hex value after =", "digest=5f4dcc3b5aa765d61d8327deb882cf99", "5f4dcc3b5aa765d61d8327deb882cf99"],
+    ["a quoted 40-hex value", 'key: "da39a3ee5e6b4b0d3255bfef95601890afd80709"', "da39a3ee5e6b4b0d3255bfef95601890afd80709"],
+    ["a 64-hex value after a colon", "secretish: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"],
+  ])("redactAdjacentHexTokens removes %s", (_label, text, secret) => {
+    expect(redactAdjacentHexTokens(text)).not.toContain(secret);
+  });
+
+  it("leaves what is not a credential: a git sha in a sentence, scp and file and jdbc and s3 and mailto forms, public keys and certificates", () => {
+    const keep = [
+      "reverted commit da39a3ee5e6b4b0d3255bfef95601890afd80709 on main",
+      "clone git@github.com:acme/repo.git failed",
+      "open file:///var/log/app.log",
+      "jdbc:postgresql://h:5432/db refused",
+      "s3://bucket/key@v2 not found",
+      "mailto:ops@example.com",
+      "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQ\n-----END PUBLIC KEY-----",
+      "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgI\n-----END CERTIFICATE-----",
+    ];
+    for (const text of keep) {
+      expect(redactSecrets(text), text).toBe(text);
+      expect(redactAdjacentHexTokens(text), text).toBe(text);
+    }
   });
 });

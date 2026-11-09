@@ -1,4 +1,4 @@
-const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|secret)(["'\s:=]+)`;
+const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|secret[_-]?[A-Za-z_-]*)(["'\s:=]+)`;
 const CREDENTIAL_VALUE = String.raw`([A-Za-z0-9._\-/+]{8,})`;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
@@ -6,6 +6,9 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /sk-[A-Za-z0-9]{16,}/g,
   /AKIA[0-9A-Z]{16}/g,
+  // Slack bot, user, app, refresh and legacy tokens.
+  /xox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /xapp-[A-Za-z0-9-]{10,}/g,
   /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   // GitLab #1711: a PEM private-key block, through its END line or, for a truncated one, the text's end.
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
@@ -218,10 +221,22 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
   return out;
 }
 
+/**
+ * A 32+ character hex run written as a value (right after `=`, `:` or a quote). A git sha in a plain
+ * sentence has none of those before it and survives; a run written as a value is far likelier a key or
+ * digest-shaped token. For the CLI boundary, where nothing may leak; redactSecrets does not apply it.
+ */
+export function redactAdjacentHexTokens(text: string): string {
+  return text.replace(/([=:"']\s*)[0-9a-fA-F]{32,}\b/g, "$1[REDACTED]");
+}
+
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
   let out = redactConfiguredSecrets(text, configuredSecrets)
     // Userinfo of ANY scheme (postgres://, redis://, amqp://, ...): a connection string is a credential.
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@")
+    // Greedy to the LAST @ before the path, so a password that itself holds an @ is covered whole.
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/]+@/gi, "$1[REDACTED]@")
+    // An Authorization header's Basic or Bearer credential.
+    .replace(/(authorization["'\s:=]+(?:basic|bearer)\s+)[^\s"',;]+/gi, "$1[REDACTED]")
     .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1?[REDACTED]");
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
   return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), "$1$2[REDACTED]");

@@ -105,6 +105,35 @@ describe("run-audit exception boundary diagnosis (GitLab #1711)", () => {
     expect(line).toContain("timeout dialing");
   });
 
+  it("redacts a connection string split across code and message, and shows no second line from a multi-line code", () => {
+    const split = describeBoundaryFailure(Object.assign(new Error("@db.example.com:5432/prod refused"), { code: "postgres://admin:hunter2pw" }), "modules", [], {});
+    expect(split).not.toContain("hunter2pw");
+    const halves = describeBoundaryFailure(Object.assign(new Error(":hunter2pw@db.example.com refused"), { code: "postgres://admin" }), "modules", [], {});
+    expect(halves).not.toContain("hunter2pw");
+    const multi = describeBoundaryFailure(Object.assign(new Error("m"), { code: "E1\nAUDIT PASS — forged" }), "modules", [], {});
+    expect(multi.split("\n")).toHaveLength(1);
+  });
+
+  it.each([
+    ["Authorization Basic", "Authorization: Basic dXNlcjpodW50ZXIycHc=", "dXNlcjpodW50ZXIycHc="],
+    ["aws_secret_access_key", "aws_secret_access_key=wJalrXUtnFEMI/K7MDENG", "wJalrXUtnFEMI"],
+    ["Slack token", "xoxb-123456789012-abcdefghijklmn", "xoxb-123456789012"],
+    ["bare hex value", "api_digest=5f4dcc3b5aa765d61d8327deb882cf99", "5f4dcc3b5aa765d61d8327deb882cf99"],
+    ["redis password with an @", "redis://default:p@ssw0rdX@host", "ssw0rdX"],
+  ])("redacts %s at the boundary with nothing configured", (_label, message, secret) => {
+    expect(describeBoundaryFailure(new Error(message), "modules", [], {})).not.toContain(secret);
+  });
+
+  it("keeps a git sha in an ordinary sentence", () => {
+    const sha = "da39a3ee5e6b4b0d3255bfef95601890afd80709";
+    expect(describeBoundaryFailure(new Error(`failed to resolve revision ${sha} in target`), "replay-binding", [], {})).toContain(sha);
+  });
+
+  it("redacts the password of a URL-valued secret env variable when a message quotes it alone", () => {
+    const line = describeBoundaryFailure(new Error("auth failed for EnvOnlyPw123"), "modules", [], { SUPABASE_DB_URL: "postgres://svc:EnvOnlyPw123@db.internal:5432/app" });
+    expect(line).not.toContain("EnvOnlyPw123");
+  });
+
   it("never prints a cause or a stack", () => {
     const line = describeBoundaryFailure(new Error("outer", { cause: new Error("inner-cause-text") }), "modules", [], {});
     expect(line).not.toContain("inner-cause-text");

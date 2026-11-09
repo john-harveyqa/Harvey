@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { redactSecrets } from "./secret-redact.js";
+import { credentialSecretsFromUrl, redactAdjacentHexTokens, redactSecrets } from "./secret-redact.js";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
 
 interface CapturedReadinessAuthorization {
@@ -47,9 +47,16 @@ function redactCliText(text: string, values: readonly string[]): string {
 const SECRET_ENV_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|API_?KEY|SERVICE_ROLE|DB_URL|DATABASE_URL|CREDENTIAL|ACCESS_KEY|AUTH)/i;
 
 function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>): string {
-  const envValues = Object.entries(environment).flatMap(([name, value]) => SECRET_ENV_NAME.test(name) && typeof value === "string" && value.length >= 8 ? [value] : []);
-  return redactSecrets(redactCliText(text, redactionValues), [...redactionValues, ...envValues]);
+  // A URL-valued variable also contributes its password alone, which a message may quote without the URL.
+  const envValues = Object.entries(environment).flatMap(([name, value]) => SECRET_ENV_NAME.test(name) && typeof value === "string" && value.length >= 8
+    ? [value, ...(value.includes("://") ? credentialSecretsFromUrl(value) : [])]
+    : []);
+  return redactAdjacentHexTokens(redactSecrets(redactCliText(text, redactionValues), [...redactionValues, ...envValues]));
 }
+
+// A field that ends inside a connection string's userinfo (`postgres://admin:pw`) is the first half of one.
+const UNFINISHED_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@]*$/i;
+const FIELD_JOIN = "\u0001";
 
 /**
  * GitLab #1711: the line an unexpected exception becomes at the CLI boundary. It names the error class,
@@ -67,9 +74,14 @@ export function describeBoundaryFailure(
   const redact = (text: string): string => boundaryRedact(text, redactionValues, environment);
   const name = error instanceof Error ? error.name : typeof error;
   const rawCode = (error as { code?: unknown } | null)?.code;
-  const code = typeof rawCode === "string" ? ` [${redact(rawCode)}]` : "";
   const raw = error instanceof Error ? error.message : String(error);
-  const message = redact(raw).replace(/\s+/g, " ").trim();
+  // Code and message are redacted as one string: a connection string split across them is still one.
+  // If redaction consumed the join, the pieces cannot be told apart and the code is not shown.
+  const joined = redact(`${typeof rawCode === "string" ? rawCode : ""}${FIELD_JOIN}${raw}`).split(FIELD_JOIN);
+  const [codeText, messageText] = joined.length === 2 ? joined as [string, string] : ["", joined.join("")];
+  const clean = (text: string): string => text.replace(UNFINISHED_USERINFO, "$1[REDACTED]").replace(/\s+/g, " ").trim();
+  const code = typeof rawCode === "string" && clean(codeText) ? ` [${clean(codeText)}]` : "";
+  const message = clean(messageText);
   const shown = message.length > 600 ? `${message.slice(0, 600)}…` : message;
   return `AUDIT FAIL — ${redact(name)}${code} during ${phase}${shown ? `: ${shown}` : ""}`;
 }

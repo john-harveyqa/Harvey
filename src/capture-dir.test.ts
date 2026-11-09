@@ -30,7 +30,11 @@ describe("mkdtempRemovedOnExit", () => {
     const child = spawn(process.execPath, childArgs("setInterval(() => {}, 1000);"), { cwd: root, env: { ...process.env, TMPDIR: home }, stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
     child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
-    while (!out.includes("\n")) await new Promise((resolve) => setTimeout(resolve, 25));
+    const deadline = Date.now() + 30_000;
+    while (!out.includes("\n")) {
+      if (Date.now() > deadline) { child.kill("SIGKILL"); throw new Error("child never printed its capture directory within 30 s"); }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     const dir = out.trim();
     expect(existsSync(dir)).toBe(true);
     child.kill(signal);
