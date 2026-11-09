@@ -116,8 +116,8 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "3e4b9d22db9d26cb5c95c19b721660076b5c01fac395ebfcecaeff2d1fa2ec3c",
-    "targetTree": "7bb04d26569540399dd6b365a4a44a06cf38a59b",
+    "rawSha256": "cb30726708e6d8ad877d466c335cf25e5b8bebc2961bde9dbdc6406ac386d056",
+    "targetTree": "eb7b36ac0ad3b0339bbf64f1789151554ae83095",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
   }
