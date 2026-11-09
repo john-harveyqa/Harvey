@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { redactSecrets } from "./secret-redact.js";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
 
 interface CapturedReadinessAuthorization {
@@ -41,18 +42,36 @@ function redactCliText(text: string, values: readonly string[]): string {
   return redacted;
 }
 
+// Names whose VALUE in process.env is a credential. The boundary cannot know which run-audit read,
+// so any such value present in the process is redacted wherever it appears in an exception message.
+const SECRET_ENV_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|API_?KEY|SERVICE_ROLE|DB_URL|DATABASE_URL|CREDENTIAL|ACCESS_KEY|AUTH)/i;
+
+function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>): string {
+  const envValues = Object.entries(environment).flatMap(([name, value]) => SECRET_ENV_NAME.test(name) && typeof value === "string" && value.length >= 8 ? [value] : []);
+  return redactSecrets(redactCliText(text, redactionValues), [...redactionValues, ...envValues]);
+}
+
 /**
  * GitLab #1711: the line an unexpected exception becomes at the CLI boundary. It names the error class,
- * its `code`, the phase that was running and the message, all passed through the same redaction the
- * console uses, so a secret in a message is replaced rather than the whole diagnosis being dropped.
+ * its `code`, the phase that was running and the message. The message and code pass through the
+ * readiness redaction values, the repository's pattern redactor (URL userinfo of any scheme, PEM keys,
+ * JWTs, provider tokens) and the values of secret-bearing environment variables, because an exception
+ * message can quote a connection string or a child's stderr. `cause` and the stack are never printed.
  */
-export function describeBoundaryFailure(error: unknown, phase: string, redactionValues: readonly string[]): string {
+export function describeBoundaryFailure(
+  error: unknown,
+  phase: string,
+  redactionValues: readonly string[],
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const redact = (text: string): string => boundaryRedact(text, redactionValues, environment);
   const name = error instanceof Error ? error.name : typeof error;
-  const code = typeof (error as { code?: unknown } | null)?.code === "string" ? ` [${(error as { code: string }).code}]` : "";
+  const rawCode = (error as { code?: unknown } | null)?.code;
+  const code = typeof rawCode === "string" ? ` [${redact(rawCode)}]` : "";
   const raw = error instanceof Error ? error.message : String(error);
-  const message = redactCliText(raw.replace(/\s+/g, " ").trim(), redactionValues);
+  const message = redact(raw).replace(/\s+/g, " ").trim();
   const shown = message.length > 600 ? `${message.slice(0, 600)}…` : message;
-  return redactCliText(`AUDIT FAIL — ${name}${code} during ${phase}${shown ? `: ${shown}` : ""}`, redactionValues);
+  return `AUDIT FAIL — ${redact(name)}${code} during ${phase}${shown ? `: ${shown}` : ""}`;
 }
 
 /** The CLI is the public terminal boundary; downstream findings/artifacts remain byte-for-byte unchanged. */

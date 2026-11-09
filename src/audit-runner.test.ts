@@ -2737,9 +2737,33 @@ describe("every probe child failure is described by childFailure, not by quoting
     expect(bare.map((chunk) => chunk.slice(0, 90))).toEqual([]);
   });
 
+  // A child's output reaches a reason only through trimOut/childFailure. These are the raw shapes: a
+  // `.trim()`/`.slice(`/`.substring(` of it, a template or concatenation holding it, a bare `.output}`.
+  const RAW_OUTPUT_QUOTE = /\b(?:output|stderr)\.(?:trim|slice|substring|substr)\(|\$\{\s*(?:\w+\.)?(?:output|stderr)\s*\}|\.output\}|\+\s*(?:\w+\.)?(?:output|stderr)\b|\b(?:output|stderr)\s*\+/;
   it("no coverage reason quotes a child's raw output", () => {
     const raw = source.split("\n").map((line, index) => ({ line, number: index + 1 }))
-      .filter(({ line }) => /\boutput\.trim\(\)|\$\{\s*(?:\w+\.)?(?:output|stderr)\s*\}/.test(line));
+      .filter(({ line }) => RAW_OUTPUT_QUOTE.test(line));
     expect(raw.map(({ number, line }) => `${number}: ${line.trim()}`)).toEqual([]);
+  });
+
+  it("the raw-output guard recognises each raw shape and passes the wrapped ones", () => {
+    for (const planted of ["reason: `x ${run.output.slice(0, 400)}`", "reason: `x ${run.output.substring(2)}`", "reason: `x ${run.output}`", 'reason: "x: " + run.output', "reason: `x ${output}`", "return advisors.output.trim();", "const a = output + tail;"]) {
+      expect(RAW_OUTPUT_QUOTE.test(planted), planted).toBe(true);
+    }
+    for (const wrapped of ["reason: `x ${trimOut(run.output)}`", "childFailure(output, receipt)", "const { ok, output, receipt } = await ctx.exec(a);", "return { ok, output, receipt, command };"]) {
+      expect(RAW_OUTPUT_QUOTE.test(wrapped), wrapped).toBe(false);
+    }
+  });
+
+  it("a token planted in a failing advisors child's stderr does not reach the row", async () => {
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const conn = "postgres://svc:conn-pw-77@db.internal/prod";
+    const script = `process.stderr.write("auth failed for ${token} via ${conn}\\n"); process.exit(1);`;
+    const result = await runAudit(AUDIT_RUNNERS, ctx({ env: { connected: true, dynamic: false, llm: false }, supabaseRefs: ["proj-main"], ...failing(script, "perf-scan") }));
+    const reason = result.recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""))?.reason ?? "";
+    expect(reason).toContain("advisors failed for proj-main");
+    expect(reason).not.toContain(token);
+    expect(reason).not.toContain("conn-pw-77");
+    expect(reason).toContain("[REDACTED]");
   });
 });

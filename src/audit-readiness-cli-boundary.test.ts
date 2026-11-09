@@ -80,6 +80,37 @@ describe("run-audit exception boundary diagnosis (GitLab #1711)", () => {
     expect(line).not.toContain("s3cret-canary-1711");
   });
 
+  // The readiness value list is empty unless --readiness-authorizations is passed, so these secrets are
+  // NOT on it: only the pattern redactor and the environment's secret-bearing values can catch them.
+  const PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAxxxxsecretbodyxxxx\n-----END RSA PRIVATE KEY-----";
+  const PLANTED: [string, string, string][] = [
+    ["postgres userinfo", "connect failed: postgres://admin:hunter2pw@db.example.com:5432/prod", "hunter2pw"],
+    ["redis userinfo", "redis://:rpass-9876543@cache.internal:6379", "rpass-9876543"],
+    ["amqp userinfo", "amqp://svc:amqpSecretPw1@mq.internal/vhost", "amqpSecretPw1"],
+    ["JWT", "bad token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36", "SflKxwRJSMeKKF2QT4fwpMeJf36"],
+    ["GitHub token", "push rejected with ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
+    ["PEM block", `key material ${PEM} end`, "secretbody"],
+    ["execSync-style message", "Command failed: psql postgres://u:pw-not-listed@h/db\npsql: error: password authentication failed", "pw-not-listed"],
+  ];
+  it.each(PLANTED)("redacts a planted %s that is not on the readiness list", (_label, message, secret) => {
+    const line = describeBoundaryFailure(new Error(message), "modules", [], {});
+    expect(line).not.toContain(secret);
+    expect(line).toContain("[REDACTED]");
+    expect(describeBoundaryFailure(Object.assign(new Error("x"), { code: message }), "modules", [], {})).not.toContain(secret);
+  });
+
+  it("redacts the value of a secret-bearing environment variable that appears bare in a message", () => {
+    const line = describeBoundaryFailure(new Error("timeout dialing host=db user=u pass=Zx9-bare-env-value"), "modules", [], { SUPABASE_DB_URL_main: "Zx9-bare-env-value", HOME: "/Users/someone" });
+    expect(line).not.toContain("Zx9-bare-env-value");
+    expect(line).toContain("timeout dialing");
+  });
+
+  it("never prints a cause or a stack", () => {
+    const line = describeBoundaryFailure(new Error("outer", { cause: new Error("inner-cause-text") }), "modules", [], {});
+    expect(line).not.toContain("inner-cause-text");
+    expect(line).not.toContain("    at ");
+  });
+
   it("shows a deliberate operator-guidance error verbatim, as one line", () => {
     const guidance = "Replay refuses symlink ESCAPE.md -> ../outside.md: it resolves outside the target root, so the snapshot cannot cover its content.";
     expect(describeBoundaryFailure(new Error(`${guidance}\n  at stack`), "replay-binding", [])).toBe(`AUDIT FAIL — Error during replay-binding: ${guidance} at stack`);

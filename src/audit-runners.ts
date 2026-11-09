@@ -32,7 +32,8 @@ import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { childOutputExcerpt } from "./terminal-text.js";
+import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
+import { redactSecrets } from "./secret-redact.js";
 
 const impl = (
   file: string,
@@ -346,7 +347,8 @@ const M9_STATIC_PRODUCERS = Object.freeze(STATIC_DETECT_PRODUCERS.filter((produc
 const withRejectedPass = (base: string, reason: string | undefined): string =>
   reason ? `${base} A pass artifact was found but rejected: ${reason}` : base;
 
-const trimOut = (output: string): string => childOutputExcerpt(output);
+// A child's output is quoted into a client-rendered row, so the excerpt is also pattern-redacted (GitLab #1699).
+const trimOut = (output: string, limit?: number): string => childOutputExcerpt(redactSecrets(stripTerminalControls(output)), limit);
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was
@@ -386,7 +388,7 @@ const m10CauseLine = (output: string): string | undefined => /^M10-CAUSE: ([A-Za
  *  so it is not quoted. */
 const childFailure = (output: string, receipt: CommandExecutionReceipt | undefined, cause?: string, excerptLimit?: number): string => {
   const phrase = cause ? `${failurePhrase(receipt)} (cause: ${cause})` : failurePhrase(receipt);
-  const excerpt = receipt?.outcome.state === "output-limit-exceeded" ? "" : childOutputExcerpt(output, excerptLimit);
+  const excerpt = receipt?.outcome.state === "output-limit-exceeded" ? "" : trimOut(output, excerptLimit);
   return excerpt ? `${phrase}: ${excerpt}` : phrase;
 };
 

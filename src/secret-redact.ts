@@ -7,6 +7,8 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /sk-[A-Za-z0-9]{16,}/g,
   /AKIA[0-9A-Z]{16}/g,
   /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  // GitLab #1711: a PEM private-key block, through its END line or, for a truncated one, the text's end.
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
 ];
 
 function addSecretVariant(values: Set<string>, value: string): void {
@@ -218,7 +220,8 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
 
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
   let out = redactConfiguredSecrets(text, configuredSecrets)
-    .replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@")
+    // Userinfo of ANY scheme (postgres://, redis://, amqp://, ...): a connection string is a credential.
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@")
     .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1?[REDACTED]");
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
   return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), "$1$2[REDACTED]");
