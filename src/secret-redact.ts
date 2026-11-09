@@ -247,7 +247,10 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
     // credential: quoted, or holding a digit or a symbol. `secret-scanning: gitleaks` is prose and stays.
     const assignment = /[=:]/.test(sep);
     const looksLikeCredential = /["']/.test(sep) || /[^A-Za-z-]/.test(value);
-    return assignment && looksLikeCredential ? `${key}${sep}[REDACTED]` : match;
+    // The bare words keep their older whitespace-separated form (`token\nabc12345`, the bounded line
+    // redactor's contract); a word with a suffix (`secret-scanning`, `secrets`) needs the assignment.
+    const bareWord = /^(?:token|api[_-]?key|password|secret)$/i.test(key);
+    return looksLikeCredential && (assignment || bareWord) ? `${key}${sep}[REDACTED]` : match;
   });
 }
 
