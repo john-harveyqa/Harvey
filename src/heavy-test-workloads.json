@@ -535,7 +535,8 @@
         "src/mutation-scan.test.ts",
         "src/cli/corpus-preflight-teardown-test-support.ts",
         "src/fs-walk.ts",
-        "src/process-group-cpu.ts"
+        "src/process-group-cpu.ts",
+        "src/cli/corpus-preflight-cpu-bound-test-support.ts"
       ]
     }
   ],
