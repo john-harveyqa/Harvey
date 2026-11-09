@@ -229,7 +229,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
   });
 });
 
-const alive =(pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** A fixture repo reached through its realpath: vitest resolves its root through /var -> /private/var, so a file filter spelled with the unresolved path matches nothing. */

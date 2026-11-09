@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -99,11 +99,21 @@ describe("test-deps tracer in a child that carries its own trace target", () => 
   });
 });
 
-// GitLab #1670 criterion 3. tsx's own test, copied from its distribution (`isTypeScriptImport`,
-// node_modules/tsx/dist/register-*.mjs): the NODE_OPTIONS path scans every `--import` specifier with it, and
-// `hasCliTypeScriptPreload` applies it to the execArgv entries ahead of tsx's own `--import`, which is the
-// path the tracer's argv prepend takes. A flag that matches either makes tsx abandon in-thread hooks.
-const TSX_TYPESCRIPT_IMPORT = /\.(?:[cm]?ts|tsx)(?:[?#].*)?$/;
+// GitLab #1670 criterion 3. tsx's own test, read from the installed distribution (`isTypeScriptImport` in
+// node_modules/tsx/dist/register-*.mjs) so a tsx upgrade that changes it changes this test with it: the
+// NODE_OPTIONS path scans every `--import` specifier with it, and `hasCliTypeScriptPreload` applies it to the
+// execArgv entries ahead of tsx's own `--import`, which is the path the tracer's argv prepend takes. A flag that
+// matches either makes tsx abandon in-thread hooks.
+function installedTsxTypeScriptImport(): RegExp {
+  const dist = join(repo, "node_modules", "tsx", "dist");
+  for (const name of readdirSync(dist)) {
+    if (!/^register-.*\.mjs$/.test(name)) continue;
+    const found = /=>(\/(?:[^/\\\n]|\\.)+\/)\.test\(\w+\),"isTypeScriptImport"/.exec(readFileSync(join(dist, name), "utf8"));
+    if (found) return new RegExp(found[1]!.slice(1, -1));
+  }
+  throw new Error("tsx's isTypeScriptImport was not found in node_modules/tsx/dist/register-*.mjs: the installed tsx changed shape, so re-read how it detects a TypeScript preload");
+}
+const TSX_TYPESCRIPT_IMPORT = installedTsxTypeScriptImport();
 
 describe("tracerImportFlag never looks like a TypeScript preload to tsx (#1670)", () => {
   const suiteNames = spawnSync("git", ["ls-files", "--", "*.test.ts", "*.test.tsx", "*.test.mts"], { cwd: repo, encoding: "utf8" }).stdout.split("\n").filter(Boolean);

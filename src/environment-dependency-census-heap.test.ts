@@ -8,6 +8,10 @@ import { CENSUS_BASE_INVENTORY_PATH } from "./verify-artifacts.js";
 // the working tree exceeds a 1.5 GB V8 heap, so `--check --base` generates the base in a process of its own
 // (`generateInOwnProcess`). The fixture tests only see the base file's bytes; this runs the real tree.
 //
+// WARNING: running this overwrites the generated files under `.harvey-verify/` (the census inventory, its base
+// copy and the diff report) in the checkout it runs in; the test deletes the base copy first so its presence
+// proves the own-process generation wrote it.
+//
 // Heavy, not light: the real-tree run costs about a gigabyte of RSS and tens of seconds. It is skipped
 // unless HARVEY_HEAVY_CLI_TESTS=1, like the files in src/heavy-test-workloads.json. It compares the tree with
 // HEAD, so it expects a clean checkout (a hosted job's): an uncommitted file that adds a census row makes the

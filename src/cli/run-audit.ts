@@ -514,6 +514,12 @@ if (freshness.behind.length > 0) {
   process.exit(1);
 }
 console.log("");
+// Test seam (#1670): src/cli/brief-freshness.test.ts needs "run-audit got past the brief check" at a point that
+// does not depend on how far a real audit gets before it is signalled. Nothing else sets this.
+if (process.env.HARVEY_STOP_AFTER === "brief-check") {
+  console.log("run-audit: stopping after the brief check (HARVEY_STOP_AFTER=brief-check)");
+  process.exit(0);
+}
 
 boundaryPhase = "modules";
 const { recorded, failures, findings, findingsByModule, hotspots, dataMap, testQuality, idCollisions, producerExecutionReceipts } = await runAudit(AUDIT_RUNNERS, ctx);
