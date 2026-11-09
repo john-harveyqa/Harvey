@@ -14,7 +14,7 @@ import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
 import { recordM2NotAssessed, type Coverage, type DynamicValidationResult, type StandUpResult } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { buildScopeLedger, prismaIdentityRows, prismaPathRows } from "./pentest/scope-ledger.js";
+import { buildScopeLedger, prismaIdentityRows, prismaPathRows, type ScopeRow } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence } from "./scan/supabase-drift.js";
 
 // The facts about a Prisma repo that decide whether — and how — we stand it up for M2.
@@ -181,7 +181,7 @@ export function assessPrismaStandUp(layout: PrismaLayout): PrismaStandUpVerdict 
 export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
   runApp: (targetDir: string) => { ok: boolean; output: string }; // build + boot; DATABASE_URL → the local Postgres
-  pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string }; // app-route probes (RLS matrix N/A)
+  pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[] }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786
 }
 
 // A Prisma schema that won't reproduce on a fresh Postgres is a real M2 finding (the app is not
@@ -296,7 +296,7 @@ function prismaOutcome(opts: {
       revision: db.revision ?? null,
       coverage,
       // GitLab #1675 — every Supabase-path suite this path does not run gets its own row.
-      rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows()],
+      rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? [])],
       dataResidueProbed: false,
       driftPass: readDriftPassEvidence(artifactsDir, targetDir, Date.parse(now())),
     });

@@ -264,8 +264,8 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   artifactBinding({ id: "adapter:m2-finding-shape", modules: ["M2"], tiers: ["dynamic"], populationClass: "adapter", implementations: [impl("src/pentest/report.ts", "pentestFinding", "adapter")] }),
   artifactBinding({
     id: "disclosure:m2-scope-reporting", modules: ["M2"], tiers: ["dynamic"], populationClass: "disclosure-only",
-    implementations: [impl("src/pentest/report.ts", "appRouteCoverageFinding"), impl("src/pentest/report.ts", "controlRouteCoverageFinding"), impl("src/pentest/report.ts", "appBehaviorCoverageFinding"), impl("src/pentest/exploit-seed-derivation.ts", "seedDerivationScope"), impl("src/pentest/scope-ledger.ts", "buildScopeLedger"), impl("src/pentest/discovery.ts", "routeDiscoveryUnreadableFinding")],
-    findingFamilies: [family("M2", "M2-APP-ROUTE-COVERAGE|M2-CONTROL-PROBED-00|M2-*-COVERAGE|M2-SEED-SCOPE|M2-SCOPE-RECONSTRUCTION", "M2 — Scope disclosure", "coverage-disclosure"), family("M2", "M2-ROUTE-DISCOVERY-00", "M2 — Route discovery / read failure", "coverage-disclosure")],
+    implementations: [impl("src/pentest/report.ts", "appRouteCoverageFinding"), impl("src/pentest/report.ts", "controlRouteCoverageFinding"), impl("src/pentest/report.ts", "appBehaviorCoverageFinding"), impl("src/pentest/exploit-seed-derivation.ts", "seedDerivationScope"), impl("src/pentest/scope-ledger.ts", "buildScopeLedger"), impl("src/pentest/discovery.ts", "routeDiscoveryUnreadableFinding"), impl("src/pentest/discovery.ts", "routeDiscoveryNotRoutedFinding")],
+    findingFamilies: [family("M2", "M2-APP-ROUTE-COVERAGE|M2-CONTROL-PROBED-00|M2-*-COVERAGE|M2-SEED-SCOPE|M2-SCOPE-RECONSTRUCTION|M2-ROUTE-DISCOVERY-01", "M2 — Scope disclosure", "coverage-disclosure"), family("M2", "M2-ROUTE-DISCOVERY-00", "M2 — Route discovery / read failure", "coverage-disclosure")],
   }),
 ]);
 

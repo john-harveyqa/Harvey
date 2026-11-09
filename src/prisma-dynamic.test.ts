@@ -280,6 +280,13 @@ describe("runPrismaDynamicValidation", () => {
     expect(r.artifactPath).not.toBeNull();
   });
 
+  it("folds the pentest step's app-route scope row into the ledger written to M2.pass.json (GitLab #1786)", () => {
+    const row = { surface: "app HTTP routes (Next.js route handlers discovered from the source tree)", status: "probed" as const, detail: "route-group folders are dropped from the path" };
+    const r = run(fakeRunner({ pentest: () => ({ ok: true, findings: [], output: "", scopeRows: [row] }) }));
+    const pass = JSON.parse(readFileSync(r.artifactPath!, "utf8")) as { findings: Finding[] };
+    expect(pass.findings.find((f) => f.id === "M2-SCOPE-RECONSTRUCTION")!.evidence).toContain("[probed] app HTTP routes (Next.js route handlers discovered from the source tree) — route-group folders are dropped from the path");
+  });
+
   // GitLab #1675 — the Prisma path's ledger named webhook replay but said nothing specific about active
   // exploitation, and claimed the PostgREST-only data-residue probes ran. Rendered here from the
   // M2.pass.json the run writes, through the client report renderer, so the rows are proven to reach
