@@ -668,6 +668,30 @@ describe("parseSemgrepFindings", () => {
     }
   });
 
+  // GitLab #1715 fix round: a file-routed handler never calls createServer or listen, so a `docs`,
+  // `examples`, `seed` or `samples` segment inside a route tree must not lower it. These four shapes
+  // dropped to Low on the first version of the downgrade.
+  it("#1715: a path-traversal row in a framework route tree keeps its severity whatever segment the route has", () => {
+    const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    try {
+      const route = 'import { readFileSync } from "node:fs";\nexport default function Page({ params }) { return readFileSync(`content/${params.slug}.mdx`, "utf8"); }\n';
+      const rows = ["app/docs/[slug]/page.tsx", "app/api/seed/route.ts", "pages/api/examples/download.ts", "src/app/[group]/samples/[f]/route.ts", "apps/web/server/api/fixtures/[f].ts"].map((rel) => {
+        mkdirSync(join(scope, rel, ".."), { recursive: true });
+        writeFileSync(join(scope, rel), route);
+        return {
+          check_id: "src.scan.rules.semgrep.harvey-path-traversal", path: join(scope, rel), start: { line: 2, col: 1 }, end: { line: 2, col: 9 },
+          extra: { message: "Request input is joined into a filesystem path", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+        } satisfies SemgrepResult;
+      });
+      for (const f of parseSemgrepFindings({ results: rows })) {
+        expect(f.severity, f.location).toBe("High");
+        expect(f.impact, f.location).not.toContain("GitLab #1715");
+      }
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  });
+
   it("#996: a real non-workflow finding (harvey-permissive-cors) keeps the app category untouched", () => {
     expect(parseSemgrepFindings({ results: [captured("harvey-permissive-cors")] })[0]?.category).toBe("Next.js/web footgun");
   });

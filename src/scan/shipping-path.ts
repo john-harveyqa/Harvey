@@ -35,3 +35,11 @@ export const NON_SHIPPING_FILE =
 export function isNonShippingPath(path: string): boolean {
   return NON_SHIPPING_PATH.test(path) || NON_SHIPPING_FILE.test(path);
 }
+
+// A file-routed request handler tree, at any depth (a monorepo app's too): Next.js `app/` and
+// `pages/` (and `src/app`, `src/pages`), Remix `app/routes/`, SvelteKit `src/routes/`, Nuxt
+// `server/api/` and `server/routes/`, Astro `src/pages/`, generic `api/` and `routes/` trees, and
+// serverless `functions/` (Netlify, Firebase, Supabase Edge). Such a file is served by its path and
+// never calls createServer or listen, so a `docs/`, `examples/` or `seed` segment inside it does
+// not make it non-shipping: `app/docs/[slug]/page.tsx` is a deployed route (GitLab #1715 fix round).
+export const FRAMEWORK_ROUTE_PATH = /(^|\/)(app|pages|routes|api|functions)\//;
