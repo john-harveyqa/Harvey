@@ -17,6 +17,17 @@
 // path at some past tree; it does not prove either is current for such an edit. Those changes still
 // need the heavy pair (effectiveness-registry.test.ts, effectiveness-delivery.test.ts).
 // Anyone can recompute the seal, so it stops accidents, not a deliberate forgery.
+//
+// Why the full `sha256` is not compared here (GitLab #1661). MEASURED 2026-11-08 at d1f9966c7: the full
+// build (`detector-census --effectiveness-json`) took 210 s user + 39 s system CPU (10 min wall under
+// load average ~16-24); that does not fit the light suite. It is compared in the heavy
+// `src/effectiveness-delivery.test.ts` ("preserves the exact default schema-v4 inventory bytes"), run by
+// `heavy:cli` on main from the nightly schedule (#1323), NOT in merge-request pipelines. So between
+// nightlies main's pin can sit stale, and a run where heavy:cli dies before its tests (a runner timeout
+// or cache-restore failure) leaves it unchecked. That is the limit this file has, disclosed here and in
+// the failure message below. Falsifier, exits 0 when the full build fits a light budget (under 20 s),
+// 1 when it is still too slow, 127 when node is missing:
+//   command -v node >/dev/null || exit 127; s=$(date +%s); node --import tsx src/cli/detector-census.ts --effectiveness-json >/dev/null; [ $(( $(date +%s) - s )) -lt 20 ]
 
 import { readFileSync } from "node:fs";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -64,7 +75,8 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
       pinProblems(pin, measured).join("\n"),
       `${PIN_FILE} is not a valid pin. Re-pin it, in this MR, with the one supported path: ${REPIN}. `
       + "It runs the full build and its equivalence check, then writes sha256, registryProjectionSha256 and the seal together. "
-      + "Do not edit the digests by hand. Record the row-level diff in movedBy.",
+      + "Do not edit the digests by hand. Record the row-level diff in movedBy. "
+      + "This light check does not compare the full sha256 (too slow for the light suite): only heavy:cli on main does, so run the re-pin even when this passes if you changed a route, consumer, receipt or venue.",
     ).toBe("");
   });
 

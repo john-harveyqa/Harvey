@@ -11,41 +11,16 @@
 // substitute, a vanished venue); 2 bad flags.
 
 import "./sync-stdio.js";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
 import { buildEffectivenessResult, formatEffectivenessCells, serializeEffectivenessResult, type EffectivenessObservation } from "../effectiveness-result.js";
+import { readSourceRevision } from "../source-revision.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
 
 const FLAGS = ["--json", "--revision"] as const;
 assertKnownFlags(FLAGS);
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-
-/**
- * The checked-out revision, read from the git metadata on disk rather than by spawning git — this
- * CLI runs inside `pnpm verify` paths and spawns nothing. Resolves worktrees (`.git` is a file
- * naming the gitdir, whose `commondir` holds the shared refs) and packed refs; undefined when the
- * tree is not a git checkout, which the artifact then says rather than inventing a value.
- */
-function readSourceRevision(root: string): string | undefined {
-  const dotGit = join(root, ".git");
-  if (!existsSync(dotGit)) return undefined;
-  const raw = readFileSync(dotGit, "utf8");
-  const gitDir = raw.startsWith("gitdir:") ? resolve(root, raw.slice("gitdir:".length).trim()) : dotGit;
-  if (!existsSync(join(gitDir, "HEAD"))) return undefined;
-  const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
-  if (!head.startsWith("ref:")) return head;
-  const ref = head.slice("ref:".length).trim();
-  const commonDirFile = join(gitDir, "commondir");
-  const commonDir = existsSync(commonDirFile) ? resolve(gitDir, readFileSync(commonDirFile, "utf8").trim()) : gitDir;
-  const loose = join(commonDir, ref);
-  if (existsSync(loose)) return readFileSync(loose, "utf8").trim();
-  const packed = join(commonDir, "packed-refs");
-  if (!existsSync(packed)) return undefined;
-  const line = readFileSync(packed, "utf8").split("\n").find((l) => l.endsWith(` ${ref}`));
-  return line?.split(" ")[0];
-}
 
 const sourceRevision = arg("--revision") ?? process.env.CI_COMMIT_SHA ?? readSourceRevision(repoRoot);
 const result = buildEffectivenessResult({ root: repoRoot, ...(sourceRevision ? { sourceRevision } : {}) });
