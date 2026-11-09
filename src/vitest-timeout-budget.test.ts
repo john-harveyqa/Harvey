@@ -288,7 +288,7 @@ describe("the light suite has one measured timeout, not a literal per incident (
     // #1757: the sampler's resolution is a whole second under `ps`, so a stall window near it kills healthy children.
     expect(constant("CPU_STALL_MS")).toBeGreaterThanOrEqual(30_000);
     // #1757: a hang-every-invocation regression must fail test by test inside the shard timeout, not die at job level.
-    const shardTimeoutMinutes = Number(/^heavy:cli:\n(?:.*\n)*?  timeout: (\d+)m$/m.exec(readFileSync(join(REPO_ROOT, ".gitlab-ci.yml"), "utf8"))?.[1]);
+    const shardTimeoutMinutes = Number(/^heavy:cli:\n(?:.*\n)*? {2}timeout: (\d+)m$/m.exec(readFileSync(join(REPO_ROOT, ".gitlab-ci.yml"), "utf8"))?.[1]);
     expect(Number.isFinite(shardTimeoutMinutes), "the heavy:cli timeout could not be read from .gitlab-ci.yml").toBe(true);
     expect(constant("MAX_BOUND_HITS") * constant("WALL_BACKSTOP_MS"), "the hang-cost cap no longer fits half the heavy:cli shard timeout").toBeLessThanOrEqual(shardTimeoutMinutes * 60_000 / 2);
     expect(source, "invoke() no longer consults the hang-cost cap").toMatch(/async function invoke\([^)]*\) \{\n\s+boundHitCap\.assertRoom\(\);/);
