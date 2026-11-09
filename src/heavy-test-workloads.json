@@ -17,6 +17,7 @@
       "paths": [
         "src/audit-",
         "src/cli/run-audit.ts",
+        "src/capture-dir.ts",
         "src/cli/run-audit.test.ts",
         "src/audit-runners.ts",
         "src/cli/quick-scan.ts",
@@ -325,6 +326,7 @@
         "src/bounded-child-termination.ts",
         "src/brief-freshness.ts",
         "src/calibration-verdict.ts",
+        "src/capture-dir.ts",
         "src/ci-liveness.ts",
         "src/cli/",
         "src/conservation-ledger.ts",
@@ -421,6 +423,7 @@
         "src/bounded-child-termination.ts",
         "src/brief-freshness.ts",
         "src/calibration-verdict.ts",
+        "src/capture-dir.ts",
         "src/ci-liveness.ts",
         "src/cli/",
         "src/conservation-ledger.ts",

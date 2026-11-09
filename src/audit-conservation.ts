@@ -143,6 +143,14 @@ export function writeM2ConservationPlant(artifactsDir: string, target: string, g
 // it did not assess the target (`requires-live-run`): a probe stopped at the output cap, a tool that
 // could not start. Reporting that as GONE ("produced NOTHING here") claims a scan ran and found
 // nothing; it fails the gate all the same, under the probe's own reason.
+// GitLab #1699: a module's row can read `partial` because one tier ran, while another tier's child was
+// stopped by the probe (output cap, deadline) and so produced nothing for its plant. That reason carries
+// failurePhrase's "did not run to completion (output-limit-exceeded|timed-out)"; a stopped child is
+// not-run, never GONE. src/audit-runner.test.ts holds this pattern to the phrase the runner really writes.
+export const STOPPED_CHILD_REASON = /did not run to completion \((?:output-limit-exceeded|timed-out)\)/;
+const probeDidNotRun = (row: ModuleCoverage | undefined): boolean =>
+  row?.status === "requires-live-run" || (row?.status === "partial" && STOPPED_CHILD_REASON.test(row.reason ?? ""));
+
 type ConservationVerdict = "delivered" | "lost-in-assembly" | "not-produced" | "not-run" | "unexercised";
 
 interface ConservationRow {
@@ -208,7 +216,7 @@ export function checkConservation(input: ConservationInput): ConservationReport 
     const producedIds = new Set(producedFindings.map((f) => f.id));
     const delivered = plant ? input.delivered.filter(hit).length : input.delivered.filter((f) => producedIds.has(f.id)).length;
     const verdict: ConservationVerdict = producedFindings.length === 0
-      ? probeRow?.status === "requires-live-run" ? "not-run" : "not-produced"
+      ? probeDidNotRun(probeRow) ? "not-run" : "not-produced"
       : delivered === 0 ? "lost-in-assembly" : "delivered";
     rows.push({ module, verdict, detail, produced: producedFindings.length, delivered, ...probeStatus });
     if (plant && producedFindings.length > 0) {
@@ -249,7 +257,7 @@ export function formatConservation(report: ConservationReport): string {
       return `GATE FAIL — ${r.module} produced NOTHING here: ${r.detail}. Zero findings is a legitimate field answer and never a legitimate fixture answer — either the detector regressed or the probe stopped capturing. The probe recorded ${r.probeStatus ?? "no row"}${r.probeReason ? `: ${r.probeReason}` : ""}`;
     }
     if (r.verdict === "not-run") {
-      return `GATE FAIL — ${r.module} DID NOT RUN here, so its plant (${r.detail}) could not be produced. This is not a zero-finding result: the probe recorded requires-live-run${r.probeReason ? `: ${r.probeReason}` : ""}`;
+      return `GATE FAIL — ${r.module} DID NOT RUN here, so its plant (${r.detail}) could not be produced. This is not a zero-finding result: the probe recorded ${r.probeStatus ?? "requires-live-run"}${r.probeReason ? `: ${r.probeReason}` : ""}`;
     }
     if (r.verdict === "lost-in-assembly") {
       return `GATE FAIL — ${r.module} produced ${r.produced} finding(s) for its planted defect (${r.detail}) and the assembled deliverable carries NONE. This is a producer→consumer break — the #1040/#1061/#1062 class — not a detection gap.`;
@@ -276,8 +284,8 @@ export function conservationRunProblems(input: {
   const expected = CALIBRATION_PLANTS.map((p) => p.module);
   for (const module of expected) {
     const row = input.recorded.find((r) => r.module === module);
-    if (row?.status === "requires-live-run") {
-      problems.push(`${module} probe did not run here (requires-live-run${row.reason ? `: ${row.reason}` : ""}) — its plant could not be produced`);
+    if (probeDidNotRun(row) && (row?.status === "requires-live-run" || (input.findingsByModule[module]?.length ?? 0) === 0)) {
+      problems.push(`${module} probe did not run here (${row!.status}${row!.reason ? `: ${row!.reason}` : ""}) — its plant could not be produced`);
     } else if ((input.findingsByModule[module]?.length ?? 0) === 0) {
       // Per plant, not a total: nine modules do not make up for a tenth that examined nothing.
       problems.push(`${module} probe launched but produced no findings; the fixture plants a defect for it — it did not examine the fixture`);

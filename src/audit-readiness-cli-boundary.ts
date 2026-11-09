@@ -41,6 +41,20 @@ function redactCliText(text: string, values: readonly string[]): string {
   return redacted;
 }
 
+/**
+ * GitLab #1711: the line an unexpected exception becomes at the CLI boundary. It names the error class,
+ * its `code`, the phase that was running and the message, all passed through the same redaction the
+ * console uses, so a secret in a message is replaced rather than the whole diagnosis being dropped.
+ */
+export function describeBoundaryFailure(error: unknown, phase: string, redactionValues: readonly string[]): string {
+  const name = error instanceof Error ? error.name : typeof error;
+  const code = typeof (error as { code?: unknown } | null)?.code === "string" ? ` [${(error as { code: string }).code}]` : "";
+  const raw = error instanceof Error ? error.message : String(error);
+  const message = redactCliText(raw.replace(/\s+/g, " ").trim(), redactionValues);
+  const shown = message.length > 600 ? `${message.slice(0, 600)}…` : message;
+  return redactCliText(`AUDIT FAIL — ${name}${code} during ${phase}${shown ? `: ${shown}` : ""}`, redactionValues);
+}
+
 /** The CLI is the public terminal boundary; downstream findings/artifacts remain byte-for-byte unchanged. */
 export function installCliConsoleRedaction(values: readonly string[]): void {
   if (values.length === 0) return;

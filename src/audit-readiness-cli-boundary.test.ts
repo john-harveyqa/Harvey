@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   assertDistinctArtifactDestinations,
   captureReadinessAuthorization,
+  describeBoundaryFailure,
   isCurrentArtifact,
   writeCurrentArtifact,
 } from "./audit-readiness-cli-boundary.js";
@@ -67,5 +68,24 @@ describe("readiness CLI public boundary (#1897)", () => {
       { flag: "--out", path: join(physical, "new.json") },
       { flag: "--findings-out", path: join(linked, "new.json") },
     ])).toThrow(/destinations alias/);
+  });
+});
+
+// GitLab #1711: the boundary used to print one fixed line for every unexpected failure.
+describe("run-audit exception boundary diagnosis (GitLab #1711)", () => {
+  it("names the error class, code and phase, and redacts a planted secret out of the message", () => {
+    const error = Object.assign(new Error("request to https://h.example failed with token s3cret-canary-1711"), { code: "ECONNRESET" });
+    const line = describeBoundaryFailure(error, "module:M5", ["s3cret-canary-1711"]);
+    expect(line).toBe("AUDIT FAIL — Error [ECONNRESET] during module:M5: request to https://h.example failed with token [REDACTED]");
+    expect(line).not.toContain("s3cret-canary-1711");
+  });
+
+  it("shows a deliberate operator-guidance error verbatim, as one line", () => {
+    const guidance = "Replay refuses symlink ESCAPE.md -> ../outside.md: it resolves outside the target root, so the snapshot cannot cover its content.";
+    expect(describeBoundaryFailure(new Error(`${guidance}\n  at stack`), "replay-binding", [])).toBe(`AUDIT FAIL — Error during replay-binding: ${guidance} at stack`);
+  });
+
+  it("describes a non-Error rejection by type", () => {
+    expect(describeBoundaryFailure("plain string reason", "modules", [])).toBe("AUDIT FAIL — string during modules: plain string reason");
   });
 });

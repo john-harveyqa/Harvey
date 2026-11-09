@@ -90,6 +90,27 @@ describe("conservation gate — seeded violations", () => {
     expect(text).not.toContain("M1 produced NOTHING");
   });
 
+  // GitLab #1699: the row read `partial` because another tier ran, while the tier that carried the plant
+  // was stopped at the cap. That is not-run too, and the same words that make it so are not-produced
+  // when the reason names no stopped child.
+  it("reads a PARTIAL row whose reason names a child stopped by the probe as NOT RUN, and an ordinary partial as GONE (GitLab #1699)", () => {
+    const run = (reason: string) => {
+      const input = healthy();
+      input.findingsByModule.M5 = [];
+      input.delivered = input.delivered.filter((f) => f.id !== "M5-plant");
+      input.recorded = input.recorded.map((r) => (r.module === "M5" ? { module: "M5", status: "partial", detail: "knip ran", reason } : r));
+      return { report: checkConservation(input), problems: conservationRunProblems({ recorded: input.recorded, findingsByModule: input.findingsByModule }) };
+    };
+    const stopped = run("M5 source tier: pnpm detect-static did not run to completion (output-limit-exceeded): the probe stopped it");
+    expect(stopped.report.rows.find((r) => r.module === "M5")?.verdict).toBe("not-run");
+    expect(formatConservation(stopped.report)).toMatch(/NRUN {2}M5 /);
+    expect(formatConservation(stopped.report)).toContain("the probe recorded partial");
+    expect(stopped.problems.join("\n")).toMatch(/M5 probe did not run here \(partial: M5 source tier/);
+    const ordinary = run("no node_modules");
+    expect(ordinary.report.rows.find((r) => r.module === "M5")?.verdict).toBe("not-produced");
+    expect(ordinary.problems.join("\n")).toMatch(/M5 probe launched but produced no findings/);
+  });
+
   it("FAILS a module that produced nothing even when another probe's unfiltered capture delivers the identical row (#1062)", () => {
     // The exact shape that hid #1062: M9 captures detect-static unfiltered, so M7's rows are in the
     // deliverable whether or not M7 itself captured anything. A deliverable-only check passes here.

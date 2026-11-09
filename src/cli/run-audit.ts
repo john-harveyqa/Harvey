@@ -94,6 +94,7 @@ import "./sync-stdio.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { mkdtempRemovedOnExit } from "../capture-dir.js";
 import { basename, delimiter, join, resolve } from "node:path";
 import { assembleEngagementDocument, coverageLedger } from "../audit-report.js";
 import { rewriteCapturedOutputPaths } from "../captured-output-paths.js";
@@ -108,6 +109,7 @@ import {
   assertDistinctArtifactDestinations,
   captureReadinessAuthorization,
   installCliConsoleRedaction,
+  describeBoundaryFailure,
   isCurrentArtifact,
   writeCurrentArtifact,
   type RequestedArtifactDestination,
@@ -193,12 +195,14 @@ const requestedArtifactDestinations: RequestedArtifactDestination[] = [
 // execution authority or public approved/present observations.
 const capturedReadinessAuthorization = captureReadinessAuthorization(readinessAuthorizations, process.env);
 installCliConsoleRedaction(capturedReadinessAuthorization.redactionValues);
-process.once("uncaughtException", () => {
-  console.error("AUDIT FAIL — an operation failed at the public CLI boundary.");
+// #1711: the phase the boundary reports; set at each stage below, read only when something throws.
+let boundaryPhase = "startup";
+process.once("uncaughtException", (error) => {
+  console.error(describeBoundaryFailure(error, boundaryPhase, capturedReadinessAuthorization.redactionValues));
   process.exit(1);
 });
-process.once("unhandledRejection", () => {
-  console.error("AUDIT FAIL — an operation failed at the public CLI boundary.");
+process.once("unhandledRejection", (reason) => {
+  console.error(describeBoundaryFailure(reason, boundaryPhase, capturedReadinessAuthorization.redactionValues));
   process.exit(1);
 });
 try { assertDistinctArtifactDestinations(requestedArtifactDestinations); }
@@ -340,7 +344,9 @@ const env: EngagementEnv = {
 // Falsifier: run with --sarif-out alone and with both flags, and diff the printed result counts.
 // A coverage-only run (no findings-consuming export) keeps its prior behaviour and never asks the
 // module CLIs for their --out artifacts.
-const captureDir = findingsOut || sarifOut || retainDir ? mkdtempSync(join(tmpdir(), "harvey-audit-")) : undefined;
+// #1700: a non-retained capture dir is scratch and goes when the process does; a retained run keeps its evidence.
+const captureDir = findingsOut || sarifOut || retainDir ? (retainDir ? mkdtempSync(join(tmpdir(), "harvey-audit-")) : mkdtempRemovedOnExit("harvey-audit-")) : undefined;
+boundaryPhase = "replay-binding";
 const replayBinding = retainDir ? createAuditReplayBinding(targetDir, { env, schemaHint: schemaHint ?? null, schemaHints, apps: appList, supabaseRefs: supabaseRefsArg, allowTargetInstall: args.includes("--allow-target-install"), readinessAllowTargetInstall, ...(semgrepRegistry ? { semgrepRegistryIdentity: semgrepRegistry.identity } : {}), runtime: { node: process.version, platform: process.platform, arch: process.arch }, environmentSha256: createHash("sha256").update(JSON.stringify(Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)))).digest("hex") }) : undefined;
 const freshCapture = captureDir ? beginFreshAuditContext({
   target: targetDir,
@@ -509,6 +515,7 @@ if (freshness.behind.length > 0) {
 }
 console.log("");
 
+boundaryPhase = "modules";
 const { recorded, failures, findings, findingsByModule, hotspots, dataMap, testQuality, idCollisions, producerExecutionReceipts } = await runAudit(AUDIT_RUNNERS, ctx);
 const auditContext = freshCapture?.finish(producerExecutionReceipts);
 let readinessExecutionJson: string | undefined;
@@ -649,6 +656,7 @@ let exportDocument: FindingsDocument | undefined;
 
 if (findingsOut || sarifOut) {
   const meta: ReportMeta = metaPath ? (JSON.parse(readFileSync(metaPath, "utf8")) as ReportMeta) : placeholderMeta(targetDir);
+  boundaryPhase = "assembly";
   let doc = assembleEngagementDocument(recorded, env, findings, meta, hotspots, dataMap, testQuality, auditContext, readinessDelivery);
 
   // #1096 invariant (1): every finding the probes produced is delivered, or the pipeline says why.
@@ -768,6 +776,7 @@ if (sbomOut) {
 
 if (retainDir && replayBinding) {
   if (failures.length) { console.error("RETENTION FAIL — a runner crashed; repair that failure before retaining reusable execution evidence"); process.exit(1); }
+  boundaryPhase = "retention";
   const after = createAuditReplayBinding(targetDir, replayBinding.effectiveConfig);
   if (JSON.stringify(after.target) !== JSON.stringify(replayBinding.target)) { console.error("RETENTION FAIL — target changed during execution; do not reuse these passes"); process.exit(1); }
   const retainedSbom = sbomOut ?? join(captureDir!, "sbom.json");
