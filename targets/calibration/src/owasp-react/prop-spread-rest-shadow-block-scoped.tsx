@@ -20,7 +20,10 @@ export function BlockShadowsParameter(rest: unknown, search: URLSearchParams) {
 export function ArrowDeclaresItsOwnRest(search: URLSearchParams) {
   const raw = JSON.parse(search.get("fieldProps") ?? "{}");
   return (rest: unknown) => {
-    const { dangerouslySetInnerHTML, ...rest } = raw;
-    return <Field {...rest} data-rest={String(Boolean(dangerouslySetInnerHTML))} />;
+    if (rest) {
+      const { dangerouslySetInnerHTML, ...rest } = raw;
+      return <Field {...rest} data-rest={String(Boolean(dangerouslySetInnerHTML))} />;
+    }
+    return null;
   };
 }

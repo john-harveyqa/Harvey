@@ -274,7 +274,8 @@ describe("validate-reasons CLI", () => {
       const home = fakeHome(venvVersion, semgrepBody);
       const dir = plant({ "semgrep-reason.md": reason });
       try {
-        return await gate(dir, ["--revalidate"], { HOME: home, HARVEY_SEMGREP_BIN_DIR: "", HARVEY_TOOL_BIN: "", PATH: `${join(home, "decoy")}:${process.env.PATH ?? ""}`, ...extraEnv });
+        // TMPDIR inside `home`: the resolver's shim directory is never removed by the CLI (#1677), so it must live under what this test removes.
+        return await gate(dir, ["--revalidate"], { HOME: home, TMPDIR: home, HARVEY_SEMGREP_BIN_DIR: "", HARVEY_TOOL_BIN: "", PATH: `${join(home, "decoy")}:${process.env.PATH ?? ""}`, ...extraEnv });
       } finally {
         rmSync(dir, { recursive: true, force: true });
         rmSync(home, { recursive: true, force: true });

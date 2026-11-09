@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readNamesSafe } from "../fs-walk.js";
 import { pathWithPinnedSemgrep, pinnedSemgrepBinDirs, pinnedSemgrepVersion, semgrepEngineMismatch } from "./semgrep-pin.js";
 
@@ -81,6 +81,11 @@ describe("semgrepEngineMismatch", () => {
 // #1525: one resolver finds an installed pin wherever this host or CI put it, accepts a candidate only
 // if the engine it yields prints exactly the pin, and shadows nothing but semgrep.
 describe("pathWithPinnedSemgrep (#1525)", () => {
+  // The shim directory lives under os.tmpdir() and is deliberately never removed by the module (#1677),
+  // so every test here points TMPDIR at a sandbox the afterEach removes, or each run would leak one.
+  beforeEach(() => {
+    process.env.TMPDIR = temporary();
+  });
   function venv(root: string, version: string): string {
     const bin = join(root, "bin");
     mkdirSync(bin, { recursive: true });
