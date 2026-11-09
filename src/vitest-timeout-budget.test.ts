@@ -176,6 +176,8 @@ const AD_HOC_TIMEOUT_BACKLOG: Record<string, string> = {
   "src/cli/dry-run-observe-cli.test.ts": "CPU-progress bound with a 180 s wall backstop (#1668)",
   "src/cli/fix-execute.test.ts":
     "60-120s per test: each one builds a corpus and spawns the CLIENT's own suites concurrently, so its wall time tracks a spawned toolchain, not this repo's. Measured 20.5s for the whole file on an idle machine.",
+  "src/environment-dependency-census-heap.test.ts":
+    "#1692: 240_000 on the one test: the real-tree census run under a 1536 MB heap cap. Measured 33-40 s for the CLI alone and 67 s for the test at load average 12 on a 10-core host (2026-11-09); the 30s default is below the measured time. Skipped in the light suite (describe.skipIf); the row goes when #1849 registers it as a heavy workload.",
   "src/cli/sync-stdio.test.ts":
     "60s: spawns real children and asserts on reader backpressure, so its clock is the child's, and #1768 records that a timing-anchored assertion here is exactly what went flaky.",
   "src/cli/validate-conservation.test.ts":

@@ -208,7 +208,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     }
   });
 
-  // GitLab #1641 criterion 2. A fixture repo cannot satisfy the real repository's manifest controls, so the
+  // GitLab #1641 criterion 2. A fixture repo does not meet the real repository's manifest controls, so the
   // "not blocked" direction is a trace that gets PAST the failed-alone gate and stops at the controls
   // (a later stage, with its own message); the blocked direction stops at the gate. The two runs differ
   // only in whether a.test.ts throws.
