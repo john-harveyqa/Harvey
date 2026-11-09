@@ -23,7 +23,7 @@ import { execFileSync } from "node:child_process";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { loadSources } from "../detectors/load-sources.js";
-import { findingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
+import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
 import { findingMarker } from "../trackers/findings-to-tickets.js";
 import { ProducerReplay, rerunDetector, type RegistryReplay } from "./detector-rerun.js";
 import type { DetectorRun, RegistryReplayReceipt } from "./verify.js";
@@ -89,7 +89,11 @@ export async function runGate(findings: Finding[], targetDir: string, opts: Gate
   for (const f of findings) {
     const identityOptions = { root: targetDir, caseSensitive: opts.caseSensitive };
     const identity = findingIdentity(f, identityOptions);
-    const previousStatus = priorByIdentity.get(identity);
+    // GitLab #1751: a prior gate report stores the identity text the code of its day computed. A
+    // per-class M2 row (#1411) therefore misses its pre-rename record, so the legacy identity is the
+    // second lookup, as the ticket tracker does for its stored markers (#1464).
+    const legacyIdentity = legacyFindingIdentity(f, identityOptions);
+    const previousStatus = priorByIdentity.get(identity) ?? (legacyIdentity ? priorByIdentity.get(legacyIdentity) : undefined);
     const run = await rerun(f, targetDir, sources);
 
     let status: GateStatus;
