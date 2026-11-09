@@ -896,13 +896,17 @@ describe("the M5 knip calibration venue reaches quality:knip (#1605)", () => {
     expect(routedProducers(knipFixture(knipSource.replace(LITERAL_SPAWN, COMPUTED_SPAWN), CALLS_KNIP_BLOCK))).toEqual([]);
   });
 
-  it("the REAL src/cli/validate-calibration.ts reaches quality:knip, so removing its import or call turns this red", () => {
-    const repoRoot = new URL("..", import.meta.url).pathname;
-    const validateSource = readFileSync(join(repoRoot, "src", "cli", "validate-calibration.ts"), "utf8");
-    expect(validateSource).toContain('import { scoreKnipCalibration } from "../scan/knip-calibration.js";');
-    expect(validateSource).toMatch(/scoreKnipCalibration\(repoRoot, CORPUS,/);
-    const graph = discoverEffectivenessVenueRouteGraphs(repoRoot, [knip], ["src/cli/validate-calibration.ts"])[0]!;
-    expect(graph.routes.map((route) => route.producerId)).toContain("quality:knip");
+  it("the REAL src/cli/validate-calibration.ts text reaches quality:knip, and loses the route without its import", () => {
+    // The real file is copied into the small fixture beside the real knip-calibration.ts; its other imports are left
+    // unresolved, which the route graph tolerates, so the graph covers a handful of files instead of the repository.
+    const validateSource = readFileSync(new URL("./cli/validate-calibration.ts", import.meta.url), "utf8");
+    const IMPORT = 'import { scoreKnipCalibration } from "../scan/knip-calibration.js";\n';
+    const CALL = "scoreKnipCalibration(repoRoot, CORPUS, seedDarkKnip)";
+    expect(validateSource).toContain(IMPORT);
+    expect(validateSource).toContain(CALL);
+    expect(routedProducers(knipFixture(knipSource, validateSource))).toEqual(["quality:knip"]);
+    // The graph follows the import, so the call itself is held by the text assertion above.
+    expect(routedProducers(knipFixture(knipSource, validateSource.replace(IMPORT, "")))).toEqual([]);
   });
 });
 
