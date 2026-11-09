@@ -192,6 +192,24 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
   });
 
   it.each([
+    ["password: Hunt3rPassw0rd!", "login failed password: Hunt3rPassw0rd! for user", "Hunt3rPassw0rd!"],
+    ["password=ab!cdefgh", "password=ab!cdefgh", "ab!cdefgh"],
+    ["secret_key=wJalr...", "secret_key=wJalrXUtnFEMI/K7MDENG", "wJalrXUtnFEMI"],
+    ["aws_secret_access_key = ...", "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG", "wJalrXUtnFEMI"],
+    ["quoted secret", 'secret: "plainlowercase"', "plainlowercase"],
+  ])("redacts an assignment-shaped %s whole", (_label, text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+  });
+
+  it.each([
+    "M1 secret-scanning: gitleaks unavailable on PATH",
+    "secrets: unavailable-tool",
+    "the secretary: Johnathan",
+  ])("leaves credential-word prose untouched in a client row: %s", (prose) => {
+    expect(redactSecrets(prose)).toBe(prose);
+  });
+
+  it.each([
     ["a bare 32-hex value after =", "digest=5f4dcc3b5aa765d61d8327deb882cf99", "5f4dcc3b5aa765d61d8327deb882cf99"],
     ["a quoted 40-hex value", 'key: "da39a3ee5e6b4b0d3255bfef95601890afd80709"', "da39a3ee5e6b4b0d3255bfef95601890afd80709"],
     ["a 64-hex value after a colon", "secretish: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"],

@@ -1,5 +1,6 @@
 const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|secret[_-]?[A-Za-z_-]*)(["'\s:=]+)`;
-const CREDENTIAL_VALUE = String.raw`([A-Za-z0-9._\-/+]{8,})`;
+// Runs to the next whitespace or quote, so a password holding punctuation is covered whole.
+const CREDENTIAL_VALUE = String.raw`([^\s"']{8,})`;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   /gh[pousr]_[A-Za-z0-9]{16,}/g,
@@ -239,7 +240,15 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
     .replace(/(authorization["'\s:=]+(?:basic|bearer)\s+)[^\s"',;]+/gi, "$1[REDACTED]")
     .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1?[REDACTED]");
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
-  return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), "$1$2[REDACTED]");
+  return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), (match, key: string, sep: string, value: string) => {
+    if (/^bearer$/i.test(key)) return `${key}${sep}[REDACTED]`;
+    // A child's excerpt lands in client-rendered coverage rows, where `[REDACTED]` reads as "a secret was
+    // here". So the key redacts only an assignment-shaped value (`=` or `:` after the key) that looks like a
+    // credential: quoted, or holding a digit or a symbol. `secret-scanning: gitleaks` is prose and stays.
+    const assignment = /[=:]/.test(sep);
+    const looksLikeCredential = /["']/.test(sep) || /[^A-Za-z-]/.test(value);
+    return assignment && looksLikeCredential ? `${key}${sep}[REDACTED]` : match;
+  });
 }
 
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into
