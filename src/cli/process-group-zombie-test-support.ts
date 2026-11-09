@@ -24,6 +24,11 @@ export async function zombieGroup(leaders: number[], launch: typeof spawn): Prom
 // darwin exposes no /proc; there the group's raw answer leaves OK once its only member has exited.
 function exited(pid: number): boolean {
   if (process.platform !== "linux") return rawProbe(pid) !== "OK";
+  return isZombie(pid);
+}
+
+/** Linux only: true when `pid` is a zombie (dead, not yet reaped). Throws if /proc/<pid> is gone. */
+export function isZombie(pid: number): boolean {
   return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]!.startsWith("Z");
 }
 

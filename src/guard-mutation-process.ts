@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { GroupCpuMeter } from "./process-group-cpu.js";
+import { createCpuBoundJudge, GroupCpuMeter, type CpuBoundJudge } from "./process-group-cpu.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
 
 export interface GuardCommandResult {
@@ -17,7 +17,9 @@ export interface GuardCommandResult {
   exitCode: number | null;
   signal: string | null;
   state: "exited" | "timed-out" | "aborted" | "spawn-error" | "output-limited";
-  /** Which bound ended a `timed-out` group; null for every other state. */
+  /** Which bound ended a `timed-out` group; null for a group that exited by itself or spawn-errored.
+   * A wall deadline that fires inside the kill-grace window of an earlier abort or output-limit stop still sets `wall-deadline`
+   * while `state` keeps the first reason (#1748); `cpuBound` callers have no deadline, so there it is null for those states. */
   boundReached: "wall-deadline" | "cpu-budget" | "cpu-stall" | "wall-ceiling" | null;
   /** The CPU bound's record; null without `cpuBound`. */
   cpu: GuardCpuRecord | null;
@@ -147,55 +149,20 @@ export async function runGuardCommand(options: {
   const deadline = timeoutMs === undefined ? undefined : setTimeout(() => { boundReached = "wall-deadline"; terminate("timed-out"); }, timeoutMs);
   let cpuSampler: NodeJS.Timeout | undefined;
   let cpu: GuardCpuRecord | null = null;
+  let judge: CpuBoundJudge | undefined;
   if (cpuBound !== undefined && child.pid !== undefined) {
-    const record: GuardCpuRecord = cpu = {
-      budgetMs: cpuBound.budgetMs, stallMs: cpuBound.stallMs, wallCeilingMs: cpuBound.wallCeilingMs ?? WALL_CEILING_PER_CPU_BUDGET * cpuBound.budgetMs,
-      usedMs: 0, samples: { read: 0, "sampler-unavailable": 0 }, lastSamplerError: null,
-    };
-    const meter = new GroupCpuMeter(child.pid);
-    // When a read last saw the group's CPU advance (spawn, before the first read). A stall is the
-    // span from there to a later read that saw no advance: the counters are cumulative, so two reads
-    // bracket every unit a live member used between them, however many samples failed in between.
-    let progressAt = started;
-    let samplingSince: number | null = null;
-    const end = (bound: "cpu-budget" | "cpu-stall" | "wall-ceiling", why: string) => {
-      const unavailable = record.samples["sampler-unavailable"];
-      const inFlight = samplingSince === null ? "" : `; a CPU sample has been in flight for ${Math.round(performance.now() - samplingSince)}ms`;
-      error ??= `${bound}: ${why}${unavailable === 0 ? "" : `; ${unavailable} CPU sample(s) sampler-unavailable, last: ${record.lastSamplerError}`}${inFlight}`;
-      boundReached = bound;
-      terminate("timed-out");
-    };
-    cpuSampler = setInterval(() => {
-      if (state !== "exited") return;
-      // Judged on every tick, so a sampler that hangs or keeps failing still meets this bound.
-      const wallMs = performance.now() - started;
-      if (wallMs >= record.wallCeilingMs) {
-        end("wall-ceiling", `process group ran ${Math.round(wallMs)}ms of wall time, past its ${record.wallCeilingMs}ms ceiling, having used ${record.usedMs}ms of its ${cpuBound.budgetMs}ms CPU budget`);
-        return;
-      }
-      if (samplingSince !== null) return;
-      samplingSince = performance.now();
-      meter.advance().then((gained) => {
-        samplingSince = null;
-        const readAt = performance.now();
-        if (meter.members === 0) {
-          // The leader is live until "close", so a sample without it did not see the group.
-          record.samples["sampler-unavailable"]++;
-          record.lastSamplerError = "the sample listed no member of the process group";
-          return;
-        }
-        record.samples.read++;
-        record.usedMs = meter.total;
-        if (gained > 0) progressAt = readAt;
-        if (state !== "exited") return;
-        if (meter.total >= cpuBound.budgetMs) end("cpu-budget", `process group used its ${cpuBound.budgetMs}ms CPU budget`);
-        else if (readAt - progressAt >= cpuBound.stallMs) end("cpu-stall", `process group made no CPU progress for ${Math.round(readAt - progressAt)}ms (stall bound ${cpuBound.stallMs}ms)`);
-      }, (cause: unknown) => {
-        samplingSince = null;
-        record.samples["sampler-unavailable"]++;
-        record.lastSamplerError = String(cause);
-      });
-    }, CPU_SAMPLE_MS);
+    const limits = { budgetMs: cpuBound.budgetMs, stallMs: cpuBound.stallMs, wallCeilingMs: cpuBound.wallCeilingMs ?? WALL_CEILING_PER_CPU_BUDGET * cpuBound.budgetMs };
+    // The decisions (a failed or empty sample is never a stall, the wall ceiling, the stall window) live
+    // in process-group-cpu.ts, shared with the tests that bound a child the same way (#1684). The leader is
+    // listed until Node reaps it on "exit", which can precede "close": a descendant outside the group that
+    // still holds the stdio pipes leaves every later sample empty (sampler-unavailable), so that run ends
+    // at the wall ceiling (100 s for the policy child), not at the stall bound (#1748).
+    judge = createCpuBoundJudge({
+      limits, meter: new GroupCpuMeter(child.pid), live: () => state === "exited",
+      onBound: (bound, cause) => { error ??= `${bound}: ${cause}`; boundReached = bound; terminate("timed-out"); },
+    });
+    cpu = { ...limits, usedMs: 0, samples: judge.samples, lastSamplerError: null };
+    cpuSampler = setInterval(() => { void judge!.tick(); }, CPU_SAMPLE_MS);
   }
   const abort = () => terminate("aborted");
   signal?.addEventListener("abort", abort, { once: true });
@@ -245,6 +212,7 @@ export async function runGuardCommand(options: {
   await new Promise<void>((done) => setTimeout(done, HEARTBEAT_MS));
   sample(); clearInterval(heartbeat);
   const finished = performance.now();
+  if (cpu !== null && judge !== undefined) { cpu.usedMs = judge.usedMs; cpu.lastSamplerError = judge.lastSamplerError; }
   const outputReceipt = (output: typeof outputs[number]): GuardOutput => ({
     path: output.path, sha256: output.hash.digest("hex"), bytes: output.bytes,
     retainedBytes: output.retainedBytes, truncatedBytes: output.bytes - output.retainedBytes,

@@ -1,17 +1,15 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { createCpuBoundJudge, GroupCpuMeter } from "../process-group-cpu.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
 import { REGISTRY_PACKS, registryPackIdentity } from "../scan/semgrep.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const execFileAsync = promisify(execFile);
 const ARTIFACTS = ["findings.json", "pii-data-map.json", "scorecard.json", "findings-report.json", "artifact-family.json"] as const;
 const temporary: string[] = [];
 const invocations = new Map<() => void, Promise<ChildResult>>();
@@ -104,7 +102,7 @@ const fs = require("node:fs"); const args = process.argv.slice(2); fs.appendFile
 interface ChildResult {
   pid: number | undefined; code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; heartbeats: number;
   readyAfterMs: number | null; elapsedMs: number; timeoutPhase: "startup" | "work" | "cleanup" | null;
-  importedAfterMs: number | null; cpuMs: number | null; maxStallMs: number | null;
+  importedAfterMs: number | null; cpuMs: number | null;
 }
 
 // #1395: a fixed post-readiness window measured host contention, not the CLI. On the GitLab runner
@@ -125,31 +123,10 @@ interface ChildResult {
 // terminates it and logs its receipt. Fixed mode stays for the boundary controls below.
 interface ChildBounds {
   startupMs: number; workMs: number; cpuProgress?: boolean;
-  /** Injected only by the late-sample control below; production runs read the real child CPU. */
-  cpuSample?: (pid: number) => Promise<number | null>; acknowledgeMs?: number;
+  /** Injected only by the late-sample control below; production runs read the child's process group. */
+  cpuSample?: ConstructorParameters<typeof GroupCpuMeter>[1]; acknowledgeMs?: number;
 }
 const CPU_SAMPLE_MS = 250;
-
-/** The child's own user+system CPU in ms, or null once it has exited. */
-async function childCpuMs(pid: number): Promise<number | null> {
-  if (process.platform === "linux") {
-    const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" || error.code === "ESRCH") return null;
-      throw error;
-    });
-    if (stat === null) return null;
-    // Fields 14-17 (utime, stime, cutime, cstime) follow the parenthesised command name, in
-    // USER_HZ ticks, which Linux fixes at 100 for userspace.
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ").slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) * 10;
-  }
-  const time = await execFileAsync("ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).catch((error: { code?: unknown }) => {
-    if (error.code === 1) return null; // no such process
-    throw error;
-  });
-  if (time === null) return null;
-  // [[hh:]mm:]ss.cc
-  return Math.round(time.stdout.trim().split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000);
-}
 
 function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: ChildBounds = { startupMs: 15_000, workMs: 8_000 }): Promise<ChildResult> {
   if (process.platform === "win32") throw new Error("dry-run fixture process groups require Linux or macOS");
@@ -158,8 +135,8 @@ function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: C
   let stdout = "", stderr = "", heartbeats = 0;
   let firstStdoutAt: number | null = null;
   let readyAt: number | null = null;
-  let importedAt: number | null = null, cpuMs: number | null = null, lastProgressAt: number | null = null, maxStallMs: number | null = null;
-  let sampler: NodeJS.Timeout | undefined, sampling = false;
+  let importedAt: number | null = null, meter: GroupCpuMeter | null = null;
+  let sampler: NodeJS.Timeout | undefined;
   let timeoutPhase: ChildResult["timeoutPhase"] = null;
   let force: NodeJS.Timeout | undefined, acknowledgement: NodeJS.Timeout | undefined;
   // #1333: a signal that fails is a failed receipt, never an exception thrown out of a timer or the
@@ -194,19 +171,6 @@ function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: C
     await signalGroup("SIGKILL");
     invocations.delete(abort);
   };
-  const sample = async (): Promise<void> => {
-    if (sampling || timeoutPhase !== null || !child.pid) return;
-    sampling = true;
-    try {
-      const now = await (bounds.cpuSample ?? childCpuMs)(child.pid);
-      if (settled || now === null || timeoutPhase !== null || lastProgressAt === null || (cpuMs !== null && now <= cpuMs)) return;
-      const at = performance.now();
-      maxStallMs = Math.max(maxStallMs ?? 0, at - lastProgressAt);
-      cpuMs = now; lastProgressAt = at;
-      clearTimeout(deadline);
-      deadline = setTimeout(() => terminate("work"), bounds.workMs);
-    } finally { sampling = false; }
-  };
   const result = new Promise<ChildResult>((resolveRun, reject) => {
     rejectRun = reject;
     child.stdout.on("data", (chunk: Buffer) => {
@@ -214,10 +178,17 @@ function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: C
       stdout += chunk;
       if (readyAt === null && timeoutPhase === null && stdout.startsWith(READY)) {
         readyAt = firstStdoutAt;
-        lastProgressAt = readyAt;
         clearTimeout(deadline);
-        deadline = setTimeout(() => terminate("work"), Math.max(0, bounds.workMs - (performance.now() - readyAt)));
-        if (bounds.cpuProgress) sampler = setInterval(() => { sample().catch(rejectRun); }, CPU_SAMPLE_MS);
+        if (bounds.cpuProgress) {
+          // The group's CPU bounds the work (GitLab #1684): a stall of workMs, called only at a successful read,
+          // replaces the wall deadline. The judge is the one shared with runGuardCommand.
+          const groupMeter = meter = new GroupCpuMeter(child.pid ?? 0, bounds.cpuSample);
+          const judge = createCpuBoundJudge({
+            limits: { budgetMs: Number.POSITIVE_INFINITY, stallMs: bounds.workMs, wallCeilingMs: Number.POSITIVE_INFINITY }, meter: groupMeter,
+            live: () => !settled && timeoutPhase === null, onBound: () => terminate("work"),
+          });
+          sampler = setInterval(() => { void judge.tick(); }, CPU_SAMPLE_MS);
+        } else deadline = setTimeout(() => terminate("work"), Math.max(0, bounds.workMs - (performance.now() - readyAt)));
       }
     });
     child.stderr.on("data", (chunk: Buffer) => {
@@ -230,7 +201,7 @@ function runChild(args: string[], cwd: string, env: NodeJS.ProcessEnv, bounds: C
       if (signalFailure) { reject(signalFailure); return; }
       const receipt = {
         pid: child.pid, code, signal, heartbeats, readyAfterMs: readyAt === null ? null : readyAt - started,
-        importedAfterMs: importedAt === null ? null : importedAt - started, cpuMs, maxStallMs, elapsedMs: performance.now() - started, timeoutPhase,
+        importedAfterMs: importedAt === null ? null : importedAt - started, cpuMs: meter === null ? null : meter.total, elapsedMs: performance.now() - started, timeoutPhase,
       };
       console.info(`dry-run child ${JSON.stringify(receipt)}`);
       resolveRun({ ...receipt, stdout: stdout.startsWith(READY) ? stdout.slice(READY.length) : stdout, stderr: stderr.replaceAll(IMPORTED, "") });
@@ -344,10 +315,10 @@ describe("dry-run child startup and work boundaries", () => {
   it("ignores a CPU read that resolves after the child has closed", async () => {
     const root = temp("harvey-dry-run-late-sample-"); const go = join(root, "exit-now");
     let calls = 0; let release!: (cpu: number) => void;
-    const cpuSample = (): Promise<number | null> => {
+    const cpuSample = (pgid: number): Promise<Map<number, number>> => {
       calls += 1;
       writeFileSync(go, "");
-      return new Promise((done) => { release = done; });
+      return new Promise((done) => { release = (cpu) => done(new Map([[pgid, cpu]])); });
     };
     const exitWhenTold = `process.stdout.write(${JSON.stringify(READY)}); setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(go)})) process.exit(0); }, 10);`;
     // workMs must outlast the first sample (CPU_SAMPLE_MS) plus the child's exit; it is also how

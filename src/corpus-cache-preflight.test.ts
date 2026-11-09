@@ -10,7 +10,8 @@ import { signalOwnedInvocation, terminateAndReap } from "./cli/corpus-preflight-
 import { assertPreparedTargetUnchanged, prepareCurrentMechanicalTarget, semgrepPackReceipt } from "./corpus-mechanical-readiness.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { mechanicalPhasePayloadDigest } from "./scan/mechanical-phase-cache.js";
-import { createBoundHitCap, watchCpuBound } from "./cli/corpus-preflight-cpu-bound-test-support.js";
+import { watchCpuBound } from "./cli/cpu-bound-child-test-support.js";
+import { createBoundHitCap } from "./cli/corpus-preflight-cpu-bound-test-support.js";
 import { GroupCpuMeter } from "./process-group-cpu.js";
 import { runOsvScanner } from "./scan/dependencies.js";
 import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
@@ -252,7 +253,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     // support module, where a light test drives them.
     const meter = new GroupCpuMeter(child.pid ?? 0);
     const stopWatching = watchCpuBound({
-      limits: { budgetMs: cpuBudgetMs, stallMs: CPU_STALL_MS, wallBackstopMs: WALL_BACKSTOP_MS },
+      limits: { budgetMs: cpuBudgetMs, stallMs: CPU_STALL_MS, wallCeilingMs: WALL_BACKSTOP_MS },
       meter,
       onBound: (_kind, cause) => {
         boundHitCap.hit();
@@ -452,7 +453,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
   it("kills an invocation that spends more CPU than its budget and names the budget (#1599)", async () => {
     const bounded = await invoke(copyCache(), ["--force-cold-cache"], {}, true, 1_000);
     expect(bounded.status, bounded.output).toBeNull();
-    expect(bounded.output).toContain("used its 1000 ms CPU budget");
+    expect(bounded.output).toContain("used its 1000ms CPU budget");
   }, WALL_BACKSTOP_MS);
 
   it("rejects absent seeds before any family or provider scan", async () => {

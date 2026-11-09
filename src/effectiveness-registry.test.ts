@@ -7,7 +7,9 @@ import type { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { serializeEffectivenessInventory } from "./effectiveness-registry.js";
-import { GroupCpuMeter } from "./process-group-cpu.js";
+import { ownGroupUntilExit } from "./cli/cpu-bound-child-test-support.js";
+import { signalOwnedGroup } from "./process-group-signal.js";
+import { createCpuBoundJudge, GroupCpuMeter, type CpuBoundJudge, type CpuBoundKind } from "./process-group-cpu.js";
 import { ValidationWorker, type PendingValidation } from "./__fixtures__/effectiveness-delivery/validation-worker.mjs";
 import type { ScoredGate } from "./scored-gates.js";
 import { discoverEffectivenessRouteGraph } from "./effectiveness-route-graph.js";
@@ -53,7 +55,7 @@ type ManagedChild = {
   closedAt?: number;
   heartbeatTicks: number;
   heartbeatTicksAtClose?: number;
-  cpu?: { meter: GroupCpuMeter; progressAt: number; budgetMs: number; stallMs: number };
+  cpu?: { meter: GroupCpuMeter; judge: CpuBoundJudge; bound: { kind: CpuBoundKind; cause: string } | undefined };
 };
 
 function startManagedChild(command: string, args: readonly string[]): ManagedChild {
@@ -64,6 +66,7 @@ function startManagedChild(command: string, args: readonly string[]): ManagedChi
     stdio: ["ignore", "pipe", "pipe"],
   });
   let resolveClose!: () => void;
+  const untrack = ownGroupUntilExit(child.pid ?? 0);
   const run: ManagedChild = {
     child,
     close: new Promise<void>((resolve) => { resolveClose = resolve; }),
@@ -85,7 +88,7 @@ function startManagedChild(command: string, args: readonly string[]): ManagedChi
   child.once("error", (error) => {
     run.error = error;
     if (child.pid === undefined) {
-      clearInterval(heartbeat);
+      clearInterval(heartbeat); untrack();
       run.closed = true;
       run.closedAt = Date.now();
       run.heartbeatTicksAtClose = run.heartbeatTicks;
@@ -93,7 +96,7 @@ function startManagedChild(command: string, args: readonly string[]): ManagedChi
     }
   });
   child.once("close", (code, signal) => {
-    clearInterval(heartbeat);
+    clearInterval(heartbeat); untrack();
     run.closed = true;
     run.code = code;
     run.signal = signal;
@@ -122,15 +125,23 @@ async function waitForClose(run: ManagedChild, ms: number): Promise<boolean> {
 // Detached so the child leads its own process group: GroupCpuMeter's default sampler reads /proc on
 // Linux (10 ms ticks) and `ps` on macOS, and `ps -o time=` alone prints whole seconds on Linux, which
 // made a 1.5 s stall window a wall-time bound in disguise (MEASURED in node:24.19.0-bookworm).
-function censusCpuBound(run: ManagedChild, budgetMs = CENSUS_CPU_BUDGET_MS, stallMs = CENSUS_CPU_STALL_MS): void {
-  run.cpu = { meter: new GroupCpuMeter(run.child.pid ?? 0), progressAt: Date.now(), budgetMs, stallMs };
+function censusCpuBound(run: ManagedChild, budgetMs = CENSUS_CPU_BUDGET_MS, stallMs = CENSUS_CPU_STALL_MS, sample?: ConstructorParameters<typeof GroupCpuMeter>[1]): void {
+  const meter = new GroupCpuMeter(run.child.pid ?? 0, sample);
+  // The wall bound here is the slice count, so the judge has no ceiling of its own. Its decisions (a failed
+  // or empty sample is never a stall, the budget, the stall window) are the shared ones (GitLab #1684).
+  const cpu: NonNullable<ManagedChild["cpu"]> = { meter, bound: undefined, judge: createCpuBoundJudge({
+    limits: { budgetMs, stallMs, wallCeilingMs: Number.POSITIVE_INFINITY }, meter, live: () => cpu.bound === undefined,
+    onBound: (kind, cause) => { cpu.bound = { kind, cause }; },
+  }) };
+  run.cpu = cpu;
 }
 
 async function terminateAndReap(run: ManagedChild): Promise<void> {
   if (run.closed) return;
   run.child.kill("SIGTERM");
   if (await waitForClose(run, 2_000)) return;
-  run.child.kill("SIGKILL");
+  // The group, not only the leader: a detached descendant would otherwise outlive it (#1831).
+  await signalOwnedGroup(run.child.pid ?? 0, "SIGKILL").catch(() => undefined);
   if (!await waitForClose(run, 5_000)) {
     throw new Error(`failed to reap child process ${run.child.pid ?? "without-pid"}`);
   }
@@ -148,16 +159,10 @@ async function waitForCensusSlice(run: ManagedChild, sliceMs = CENSUS_SLICE_MS):
     throw run.error;
   }
   if (!run.closed && run.cpu !== undefined) {
-    // A stall is called only at a successful read that lists the child and finds no CPU advance for
-    // stallMs; a sample that fails or lists no member is no evidence either way (process-group-cpu.ts, #1497).
-    const gained = await run.cpu.meter.advance().catch(() => undefined);
-    const observed = gained !== undefined && run.cpu.meter.members > 0;
-    if (gained !== undefined && gained > 0) run.cpu.progressAt = Date.now();
-    const cause = run.cpu.meter.total >= run.cpu.budgetMs ? `used its ${run.cpu.budgetMs}ms CPU budget`
-      : observed && gained === 0 && Date.now() - run.cpu.progressAt >= run.cpu.stallMs ? `gained no CPU for ${run.cpu.stallMs}ms` : undefined;
-    if (cause !== undefined) {
+    await run.cpu.judge.tick();
+    if (run.cpu.bound !== undefined) {
       await terminateAndReap(run);
-      throw new Error(`reversed detector-census ${cause}: ${Date.now() - run.startedAt}ms elapsed, ${run.cpu.meter.total}ms CPU, ${run.stdout.length} stdout characters; stderr: ${run.stderr}`);
+      throw new Error(`reversed detector-census ${run.cpu.bound.cause}: ${Date.now() - run.startedAt}ms elapsed, ${run.cpu.meter.total}ms CPU, ${run.stdout.length} stdout characters; stderr: ${run.stderr}`);
     }
   }
   if (run.closed && (run.error !== undefined || run.code !== 0)) {
@@ -412,8 +417,24 @@ describe("awaited reversed detector-census integration", () => {
     try {
       let failure: unknown;
       for (let slice = 0; slice < 20 && failure === undefined; slice++) await waitForCensusSlice(run, 500).catch((error: unknown) => { failure = error; });
-      expect(String(failure)).toMatch(/gained no CPU for 1500ms/);
+      expect(String(failure)).toMatch(/made no CPU progress for \d+ms \(stall bound 1500ms\)/);
       expect(run.closed).toBe(true);
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  // #1830: the rule that a failed or empty sample is no evidence of a stall, held at this call site too.
+  it.each([
+    ["throws", async (): Promise<Map<number, number>> => { throw new Error("ps timed out"); }],
+    ["lists no member of the group", async (): Promise<Map<number, number>> => new Map()],
+  ])("does not kill a census child that keeps working while its CPU sample %s", async (_name, sample) => {
+    const run = startManagedChild(process.execPath, ["-e", "const end = process.cpuUsage().user + 3_000_000; while (process.cpuUsage().user < end) {}"]);
+    censusCpuBound(run, 600_000, 1_000, sample);
+    try {
+      for (let slice = 0; slice < 60 && !run.closed; slice++) await waitForCensusSlice(run, 500);
+      expect(run.closed).toBe(true);
+      expect(run.code).toBe(0);
     } finally {
       await terminateAndReap(run);
     }

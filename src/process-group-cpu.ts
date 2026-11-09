@@ -137,3 +137,81 @@ export class GroupCpuMeter {
     }
   }
 }
+
+export type CpuBoundKind = "cpu-budget" | "cpu-stall" | "wall-ceiling";
+interface CpuBoundLimits { budgetMs: number; stallMs: number; wallCeilingMs: number }
+export type CpuMeterReading = Pick<GroupCpuMeter, "advance" | "total" | "members">;
+
+export interface CpuBoundJudge {
+  /** Takes at most one sample at a time, then reports a bound through `onBound` the first time one is reached. Never rejects. */
+  tick(): Promise<void>;
+  /** A sample that failed, or that listed no member of the group, is `sampler-unavailable`: evidence of nothing, never a stall. */
+  readonly samples: { read: number; "sampler-unavailable": number };
+  readonly lastSamplerError: string | null;
+  /** The meter's total at the latest successful read. */
+  readonly usedMs: number;
+}
+
+/**
+ * The one decision procedure for bounding a process group by its CPU (#1684): a budget of CPU, a stall
+ * (no CPU advance across `stallMs`), and a wall ceiling for a group that trickles CPU or whose every
+ * sample fails. Used by runGuardCommand and by every test that bounds a child the same way, so the rules
+ * live in one place. Meter and clock are injectable; the meter must read the child's PROCESS
+ * GROUP (spawn detached), never the leader alone.
+ *
+ * A stall is called only at a SUCCESSFUL read that finds no CPU advance. The counters are cumulative, so
+ * two reads bracket every unit used between them, however many samples failed in between. The window is
+ * measured to the moment the read was REQUESTED, not to when its result landed: a slow sampler (`ps` up
+ * to its 5 s timeout under load) can only lengthen the unobserved no-progress window, never shorten it
+ * below `stallMs` (#1748). Progress is stamped at landing time, the latest moment it could have happened.
+ */
+export function createCpuBoundJudge(options: {
+  limits: CpuBoundLimits;
+  meter: CpuMeterReading;
+  onBound: (kind: CpuBoundKind, cause: string) => void;
+  now?: () => number;
+  /** False once the owner has stopped caring (the child is already being ended): the judge then decides nothing. */
+  live?: () => boolean;
+}): CpuBoundJudge {
+  const { limits, meter, onBound } = options;
+  const now = options.now ?? (() => performance.now());
+  const live = options.live ?? (() => true);
+  const startedAt = now();
+  let progressAt = startedAt;
+  let samplingSince: number | null = null;
+  let ended = false;
+  let lastSamplerError: string | null = null;
+  let usedMs = 0;
+  const samples = { read: 0, "sampler-unavailable": 0 };
+  const end = (kind: CpuBoundKind, why: string): void => {
+    ended = true;
+    const unavailable = samples["sampler-unavailable"];
+    const inFlight = samplingSince === null ? "" : `; a CPU sample has been in flight for ${Math.round(now() - samplingSince)}ms`;
+    onBound(kind, `${why}${unavailable === 0 ? "" : `; ${unavailable} CPU sample(s) sampler-unavailable, last: ${lastSamplerError}`}${inFlight}`);
+  };
+  const unavailable = (why: string): void => { samples["sampler-unavailable"]++; lastSamplerError = why; };
+  return {
+    samples,
+    get lastSamplerError() { return lastSamplerError; },
+    get usedMs() { return usedMs; },
+    async tick() {
+      if (ended || !live()) return;
+      // Judged on every tick, so a sampler that hangs or keeps failing still meets this bound.
+      const wallMs = now() - startedAt;
+      if (wallMs >= limits.wallCeilingMs) return end("wall-ceiling", `process group ran ${Math.round(wallMs)}ms of wall time, past its ${limits.wallCeilingMs}ms ceiling, having used ${usedMs}ms of its ${limits.budgetMs}ms CPU budget`);
+      if (samplingSince !== null) return;
+      const requestedAt = samplingSince = now();
+      let gained: number;
+      try { gained = await meter.advance(); } catch (cause) { samplingSince = null; return unavailable(String(cause)); }
+      samplingSince = null;
+      const readAt = now();
+      if (meter.members === 0) return unavailable("the sample listed no member of the process group");
+      samples.read++;
+      usedMs = meter.total;
+      if (gained > 0) progressAt = readAt;
+      if (ended || !live()) return;
+      if (meter.total >= limits.budgetMs) end("cpu-budget", `process group used its ${limits.budgetMs}ms CPU budget`);
+      else if (requestedAt - progressAt >= limits.stallMs) end("cpu-stall", `process group made no CPU progress for ${Math.round(requestedAt - progressAt)}ms (stall bound ${limits.stallMs}ms)`);
+    },
+  };
+}

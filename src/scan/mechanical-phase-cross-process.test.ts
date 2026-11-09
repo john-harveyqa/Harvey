@@ -1,11 +1,10 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { GroupCpuMeter } from "../process-group-cpu.js";
-import { signalOwnedGroup } from "../process-group-signal.js";
+import { startCpuBoundedChild } from "../cli/cpu-bound-child-test-support.js";
 
 interface ProcessResult {
   phases: Record<string, string>;
@@ -29,42 +28,19 @@ const live = new Set<{ cancel: () => Promise<void>; closed: Promise<unknown> }>(
 
 interface OwnedOptions { cwd: string; env: NodeJS.ProcessEnv; maxBuffer: number; stallMs?: number; wallCeilingMs?: number; sampleMs?: number }
 
-function runOwned(command: string, args: string[], options: OwnedOptions): Promise<string> {
-  const { stallMs = STALL_MS, wallCeilingMs = WALL_CEILING_MS, sampleMs = CPU_SAMPLE_MS } = options;
-  const child = spawn(command, args, { cwd: options.cwd, env: options.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-  let stdout = "", stderr = "", failure: Error | undefined;
-  const cancel = async (): Promise<void> => {
-    if (child.pid) await signalOwnedGroup(child.pid, "SIGKILL");
-  };
-  const fail = (error: Error): void => { failure ??= error; void cancel(); };
-  const meter = new GroupCpuMeter(child.pid ?? 0);
-  const started = performance.now();
-  let lastProgress = started, sampling = false;
-  const sampler = setInterval(() => {
-    if (sampling || child.pid === undefined || failure) return;
-    sampling = true;
-    meter.advance().then((gained) => {
-      const now = performance.now();
-      if (gained > 0) lastProgress = now;
-      if (now - started > wallCeilingMs) fail(new Error(`${command} exceeded its ${wallCeilingMs}ms wall ceiling`));
-      else if (now - lastProgress > stallMs) fail(new Error(`${command} made no CPU progress for ${stallMs}ms`));
-    }, fail).finally(() => { sampling = false; });
-  }, sampleMs);
-  child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; if (stdout.length > options.maxBuffer) fail(new Error(`${command} stdout exceeded ${options.maxBuffer} bytes`)); });
-  child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
-  const closed = new Promise<string>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("close", (code, signal) => {
-      clearInterval(sampler);
-      // A normally exiting leader must not leave descendants behind either.
-      cancel().then(() => {
-        if (failure) reject(failure);
-        else if (code !== 0) reject(new Error(`${command} exited ${code ?? signal}: ${stderr}`));
-        else resolve(stdout);
-      }, reject);
-    });
+async function runOwned(command: string, args: string[], options: OwnedOptions): Promise<string> {
+  const owned = startCpuBoundedChild({
+    command, args, cwd: options.cwd, env: options.env, maxBuffer: options.maxBuffer,
+    stallMs: options.stallMs ?? STALL_MS, wallCeilingMs: options.wallCeilingMs ?? WALL_CEILING_MS, sampleMs: options.sampleMs ?? CPU_SAMPLE_MS,
   });
-  const entry = { cancel, closed };
+  const closed = owned.result.then((result) => {
+    if (result.killed === "wall-ceiling") throw new Error(`${command} exceeded its ${options.wallCeilingMs ?? WALL_CEILING_MS}ms wall ceiling`);
+    if (result.killed !== null) throw new Error(`${command} made no CPU progress for ${options.stallMs ?? STALL_MS}ms (${result.cause})`);
+    if (result.outputExceeded) throw new Error(`${command} stdout exceeded ${options.maxBuffer} bytes`);
+    if (result.code !== 0) throw new Error(`${command} exited ${result.code ?? result.signal}: ${result.stderr}`);
+    return result.stdout;
+  });
+  const entry = { cancel: owned.cancel, closed };
   live.add(entry);
   void closed.finally(() => live.delete(entry)).catch(() => undefined);
   return closed;
