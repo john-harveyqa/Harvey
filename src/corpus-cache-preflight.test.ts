@@ -10,7 +10,8 @@ import { signalOwnedInvocation, terminateAndReap } from "./cli/corpus-preflight-
 import { assertPreparedTargetUnchanged, prepareCurrentMechanicalTarget, semgrepPackReceipt } from "./corpus-mechanical-readiness.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { mechanicalPhasePayloadDigest } from "./scan/mechanical-phase-cache.js";
-import { createBoundHitCap, watchCpuBound } from "./cli/corpus-preflight-cpu-bound-test-support.js";
+import { watchCpuBound } from "./cli/cpu-bound-child-test-support.js";
+import { createBoundHitCap } from "./cli/corpus-preflight-cpu-bound-test-support.js";
 import { GroupCpuMeter } from "./process-group-cpu.js";
 import { runOsvScanner } from "./scan/dependencies.js";
 import { REGISTRY_PACKS, registryPackIdentity } from "./scan/semgrep.js";
@@ -252,7 +253,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
     // support module, where a light test drives them.
     const meter = new GroupCpuMeter(child.pid ?? 0);
     const stopWatching = watchCpuBound({
-      limits: { budgetMs: cpuBudgetMs, stallMs: CPU_STALL_MS, wallBackstopMs: WALL_BACKSTOP_MS },
+      limits: { budgetMs: cpuBudgetMs, stallMs: CPU_STALL_MS, wallCeilingMs: WALL_BACKSTOP_MS },
       meter,
       onBound: (_kind, cause) => {
         boundHitCap.hit();

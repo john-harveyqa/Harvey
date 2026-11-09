@@ -4,13 +4,12 @@
 // which never exits, so the exit decision in main() had no test). The real CLI is spawned with the
 // four scanner binaries replaced by scripts on PATH, as src/cli/dry-run-registry-input-cli.test.ts
 // does; the fake osv-scanner answers from FAKE_OSV_ADVISORY, so "the database moved" is one env change.
-import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { GroupCpuMeter } from "../process-group-cpu.js";
-import { signalOwnedGroup } from "../process-group-signal.js";
+import type { CpuBoundKind } from "../process-group-cpu.js";
+import { isProcessRunning as alive, startCpuBoundedChild } from "./cpu-bound-child-test-support.js";
 
 const REPO = realpathSync(resolve(import.meta.dirname, "../.."));
 const SNAPSHOT_CLI = join(REPO, "src/cli/dry-run-advisory-snapshot.ts");
@@ -55,7 +54,7 @@ function fixtureTarget(dir: string): string {
   return target;
 }
 
-interface ChildResult { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; killed: "stall" | "wall-ceiling" | null }
+interface ChildResult { code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; killed: CpuBoundKind | null; cpuMs: number }
 
 // GitLab #1668 (#1408 class): a fixed 12 s wall deadline measured the host, not the child. Both CLIs
 // spend their time loading the tsx module graph, so a loaded host stretches them several-fold. A child
@@ -71,31 +70,9 @@ const TEST_MS = WALL_CEILING_MS + 60_000;
 
 function runBounded(nodeArgs: string[], env: Record<string, string>, bounds: { stallMs?: number; wallCeilingMs?: number } = {}): Promise<ChildResult> {
   const { stallMs = STALL_MS, wallCeilingMs = WALL_CEILING_MS } = bounds;
-  return new Promise((done, fail) => {
-    const child = spawn(process.execPath, nodeArgs, { cwd: REPO, env: { ...process.env, ...env }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    const meter = new GroupCpuMeter(child.pid ?? 0);
-    const started = performance.now();
-    let stdout = "", stderr = "", killed: ChildResult["killed"] = null, lastProgress = started, sampling = false;
-    child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
-    child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-    const stop = (reason: NonNullable<ChildResult["killed"]>): void => { killed ??= reason; void signalOwnedGroup(child.pid ?? 0, "SIGKILL").catch(fail); };
-    const sampler = setInterval(() => {
-      if (sampling || killed) return;
-      sampling = true;
-      meter.advance().then((gained) => {
-        const now = performance.now();
-        if (gained > 0) lastProgress = now;
-        if (now - started > wallCeilingMs) stop("wall-ceiling");
-        else if (now - lastProgress > stallMs) stop("stall");
-      }, fail).finally(() => { sampling = false; });
-    }, CPU_SAMPLE_MS);
-    child.once("error", (error) => { clearInterval(sampler); fail(error); });
-    child.once("close", (code, signal) => {
-      clearInterval(sampler);
-      // A leader that exits normally must not leave descendants behind either.
-      signalOwnedGroup(child.pid ?? 0, "SIGKILL").then(() => undefined, () => undefined).then(() => done({ code, signal, stdout, stderr, killed }));
-    });
-  });
+  return startCpuBoundedChild({
+    command: process.execPath, args: nodeArgs, cwd: REPO, env: { ...process.env, ...env }, stallMs, wallCeilingMs, sampleMs: CPU_SAMPLE_MS,
+  }).result;
 }
 
 const run = (cli: string, args: string[], env: Record<string, string>): Promise<ChildResult> => runBounded(["--import", "tsx", cli, ...args], env);
@@ -155,13 +132,28 @@ describe("dry-run --observe-live-osv exit code (GitLab #1036)", () => {
 describe("child bound (GitLab #1668)", () => {
   it("kills a child that stops making CPU progress, naming the stall", async () => {
     const hung = await runBounded(["-e", "setInterval(() => {}, 1000)"], {}, { stallMs: 1_500 });
-    expect(hung.killed).toBe("stall");
+    expect(hung.killed).toBe("cpu-stall");
     expect(hung.signal).toBe("SIGKILL");
   }, TEST_MS);
 
-  it("kills a child hung inside a grandchild, because the group is what is measured", async () => {
-    const hung = await runBounded(["-e", "require('node:child_process').spawn('sleep', ['600'], { stdio: 'ignore' }); setInterval(() => {}, 1000)"], {}, { stallMs: 1_500 });
-    expect(hung.killed).toBe("stall");
+  // A leader that starts one grandchild running `body`, reports its pid on stdout, then idles.
+  const withGrandchild = (body: string): string => `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(body)}], { stdio: 'ignore' }); process.stdout.write(String(child.pid) + '\\n'); setInterval(() => {}, 1000)`;
+  const grandchildPid = (result: ChildResult): number => Number(result.stdout.split("\n")[0]);
+
+  it("kills a child hung inside a grandchild, because the group is what is measured, and the grandchild is gone", async () => {
+    const hung = await runBounded(["-e", withGrandchild("setInterval(() => {}, 1000)")], {}, { stallMs: 1_500 });
+    expect(hung.killed).toBe("cpu-stall");
+    expect(alive(grandchildPid(hung))).toBe(false);
+  }, TEST_MS);
+
+  // #1684: both processes of the control above idle, so a meter that read the leader alone passed it too.
+  // Here the leader idles and ONLY the grandchild spins: leader-only measurement sees no progress and
+  // calls a stall; the group's measurement sees the grandchild, so only the wall ceiling can end it.
+  it("does not call an idle leader with a CPU-spinning grandchild stalled", async () => {
+    const spinning = await runBounded(["-e", withGrandchild("for (;;);")], {}, { stallMs: 1_500, wallCeilingMs: 6_000 });
+    expect(spinning.killed).toBe("wall-ceiling");
+    expect(spinning.cpuMs).toBeGreaterThan(1_500);
+    expect(alive(grandchildPid(spinning))).toBe(false);
   }, TEST_MS);
 
   it("kills a child that spins forever at the wall backstop", async () => {
