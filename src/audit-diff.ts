@@ -159,7 +159,7 @@ function readinessComparisonUnits(delivery: ReadinessEvidenceDeliveryV1): Record
 /** Compare complete upstream populations. A disappearance is evidence removal, never remediation. */
 export function diffReadiness(previousInput: ReadinessDeliveryV1 | undefined, currentInput: ReadinessDeliveryV1 | undefined, continuityInput: ReadinessTargetContinuity = { status: "caller-supplied", reason: "The caller requested comparison of these retained evidence populations. Target continuity is a caller declaration, not authenticated execution.", provenance: ["diffReadiness inputs"] }): ReadinessDiff {
   const continuity = validateReadinessContinuity(continuityInput);
-  const read = (input: ReadinessDeliveryV1 | undefined) => input === undefined ? createReadinessDisclosureV1("legacy-evidence-unavailable") : validateReadinessDeliveryV1(input);
+  const read = (input: ReadinessDeliveryV1 | undefined) => input === undefined ? createReadinessDisclosureV1("readiness-field-absent") : validateReadinessDeliveryV1(input);
   const previous = read(previousInput);
   const current = read(currentInput);
   const available = previous.state === "available" && current.state === "available" && continuity.status === "caller-supplied";

@@ -263,6 +263,82 @@ describe("#1301: proven reachable needs the trigger argument and no mitigation",
   });
 });
 
+// GitLab #1450: a method on request input is only proof when it hands the same value back; and an
+// options object bound in the same function is read, not reported as "not visible".
+describe("#1450: transformed request input and a same-function options object", () => {
+  const withRoute = (path: string, text: string) => ({ ...FILES, "app/api/proxy/route.ts": `export {};\n`, [path]: text });
+  const prod = (files: Record<string, string>, key: string) => group(queue(target(LOCK, files)), key).scopes.production;
+  const AXIOS = "GHSA-jr5f-v2jv-69x6";
+  const JWT = "CVE-2022-23540";
+  const axiosRoute = (arg: string) => withRoute("app/api/t/route.ts", `import axios from "axios";\nexport async function GET(req: any) {\n  return axios.get(${arg});\n}\n`);
+  const jwtRoute = (body: string) => ({ ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nexport async function GET(req: Request) {\n${body}\n}\n` });
+
+  it("request input through .replace(...) is not proven reachable and the reason names the transformation", () => {
+    const verdict = prod(axiosRoute(`req.query.p.replace(/^\\w+:\\/\\//, "")`), AXIOS);
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("first passes through `.replace(...)`");
+    expect(verdict.reason).not.toContain("none with request-derived input");
+    expect(verdict.missingEvidence).toContain("`.replace(...)`");
+  });
+
+  it("a transformation reached through a same-function binding is still named", () => {
+    const verdict = prod(withRoute("app/api/t/route.ts", `import axios from "axios";\nexport async function GET(req: any) {\n  const stripped = req.query.p.split("//").pop();\n  return axios.get(stripped);\n}\n`), AXIOS);
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("`.split(...)`");
+  });
+
+  it("paired: the untransformed value and identity reads stay proven reachable", () => {
+    expect(prod(axiosRoute("req.query.p"), AXIOS).state).toBe("proven-reachable");
+    expect(prod(axiosRoute("req.query.p.trim().toLowerCase()"), AXIOS).state).toBe("proven-reachable");
+    expect(prod(axiosRoute(`new URL(req.url).searchParams.get("u")!`), AXIOS).state).toBe("proven-reachable");
+    expect(prod(axiosRoute(`req.nextUrl.searchParams.get("u")`), AXIOS).state).toBe("proven-reachable");
+  });
+
+  // The calibration fixture app/api/admin/users-jwt/route.ts is exactly this shape: a transformation only
+  // defeats a trigger that is a value's START. A forged token survives `.replace("Bearer ", "")`.
+  it("a content trigger survives a string method: jwt.verify(header.replace('Bearer ', '')) stays proven reachable", () => {
+    const verdict = prod(jwtRoute(`  const token = req.headers.get("authorization")?.replace("Bearer ", "") ?? "";\n  return jwt.verify(token, "k");`), JWT);
+    expect(verdict.state).toBe("proven-reachable");
+  });
+
+  it("a request branch that is not transformed still proves reachability", () => {
+    expect(prod(axiosRoute(`req.query.a ? req.query.a.replace("x", "") : req.query.b`), AXIOS).state).toBe("proven-reachable");
+  });
+
+  it("the transformation reason reaches DEP-REVIEW-00 and the rendered report", () => {
+    const root = target(LOCK, axiosRoute(`req.query.p.replace(/^\\w+:\\/\\//, "")`));
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const row = findings.find((f) => f.id === "DEP-REVIEW-00")!;
+    expect(row.evidence).toContain("first passes through `.replace(...)`");
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    expect(buildHtml(document)).toContain("first passes through `.replace(...)`");
+  });
+
+  it("jwt.verify with a same-function const options object lacking `algorithms` is mitigation-absent, so reachable", () => {
+    const verdict = prod(jwtRoute(`  const opts = { complete: true };\n  return jwt.verify(req.headers.get("authorization")!, "k", opts);`), JWT);
+    expect(verdict.state).toBe("proven-reachable");
+    expect(verdict.reason).toContain("without the mitigating `algorithms` option");
+  });
+
+  it("with `algorithms` on the same-function options object it is mitigation-present", () => {
+    const verdict = prod(jwtRoute(`  const opts = { algorithms: ["HS256"] as const };\n  return jwt.verify(req.headers.get("authorization")!, "k", opts);`), JWT);
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("passes the `algorithms` option");
+  });
+
+  it.each([
+    ["a spread", `  const opts = { ...base };\n  return jwt.verify(req.headers.get("authorization")!, "k", opts);`],
+    ["a later property write", `  const opts: any = { complete: true };\n  opts.algorithms = pick();\n  return jwt.verify(req.headers.get("authorization")!, "k", opts);`],
+    ["a pass to another function", `  const opts: any = { complete: true };\n  widen(opts);\n  return jwt.verify(req.headers.get("authorization")!, "k", opts);`],
+    ["a let binding", `  let opts: any = { complete: true };\n  opts = other;\n  return jwt.verify(req.headers.get("authorization")!, "k", opts);`],
+    ["a computed key", `  const opts = { [name]: ["HS256"] };\n  return jwt.verify(req.headers.get("authorization")!, "k", opts);`],
+  ])("an options object with %s stays unknown, not proven", (_label, body) => {
+    const verdict = prod(jwtRoute(body), JWT);
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("is not visible at the call");
+  });
+});
+
 describe("#1301: lockfile dev-only proof", () => {
   it("pnpm v9: walks the snapshot graph from importers' non-dev dependencies", () => {
     const lock = `lockfileVersion: '9.0'

@@ -263,7 +263,9 @@ interface CallSite {
   file: string;
   line: number;
   call: string;
-  input: "request" | "parameter" | "other";
+  input: "request" | "parameter" | "transformed" | "other";
+  /** The string-transforming method a request value passed through, when `input` is "transformed". */
+  transformedBy?: string;
   /** Whether the advisory's mitigating option is on the call: absent, present, or not determinable. */
   mitigation: "absent" | "present" | "unknown";
   /** Why the trigger argument does not carry the trigger, when that is the reason. */
@@ -314,12 +316,20 @@ function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefine
 // through unchanged (member reads, method calls on a derived value, templates, concatenation, `??`,
 // conditionals, `await`, casts, `new URL(...)`) and follows same-function `const` bindings
 // (including destructuring) a few hops. A call to any other function is a transformation this pass
-// does not model, so it is "other", never "request". A function parameter is reported as such,
+// does not model, so it is "other", never "request". When the advisory's trigger is a value's START
+// (`transformsMatter`: an absolute URL), a method call on a request value that is not an identity read
+// (`.replace`, `.split`, `.slice`: it may strip the scheme, GitLab #1450) is "transformed", which can
+// never prove reachability. A trigger that is the value's CONTENT (a forged token) survives such a
+// method, so `req.headers.get("authorization")?.replace("Bearer ", "")` stays request-derived. A function parameter is reported as such,
 // because whether a caller passes request input through it is exactly what a wrapper leaves
 // unresolved.
-function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefined, sf: ts.SourceFile, depth = 0): CallSite["input"] {
-  const either = (...kinds: CallSite["input"][]): CallSite["input"] => kinds.includes("request") ? "request" : kinds.includes("parameter") ? "parameter" : "other";
-  const recur = (e: ts.Expression) => inputKind(e, fn, sf, depth);
+// Methods that hand back the same value (a different case or whitespace leaves a scheme in place) or read a
+// named entry out of a request container (`searchParams.get`, `headers.get`).
+const IDENTITY_METHODS = new Set(["get", "getAll", "toString", "valueOf", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase"]);
+
+function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefined, sf: ts.SourceFile, depth = 0, via: { method?: string } = {}, transformsMatter = false): CallSite["input"] {
+  const either = (...kinds: CallSite["input"][]): CallSite["input"] => kinds.includes("request") ? "request" : kinds.includes("transformed") ? "transformed" : kinds.includes("parameter") ? "parameter" : "other";
+  const recur = (e: ts.Expression) => inputKind(e, fn, sf, depth, via, transformsMatter);
   if (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isTypeAssertionExpression(expr)) return recur(expr.expression);
   if (ts.isPropertyAccessExpression(expr)) {
     if (ts.isIdentifier(expr.expression) && REQUEST_OBJECT.has(expr.expression.text) && REQUEST_FIELDS.has(expr.name.text)) return "request";
@@ -329,7 +339,14 @@ function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefin
   if (ts.isCallExpression(expr)) {
     const callee = expr.expression;
     if (ts.isPropertyAccessExpression(callee) && callee.name.text === "get" && ts.isIdentifier(callee.expression) && FORM_READERS.has(callee.expression.text)) return "request";
-    return ts.isPropertyAccessExpression(callee) ? recur(callee) : "other";
+    if (!ts.isPropertyAccessExpression(callee)) return "other";
+    if (ts.isIdentifier(callee.expression) && REQUEST_OBJECT.has(callee.expression.text) && REQUEST_FIELDS.has(callee.name.text)) return "request";
+    const receiver = recur(callee.expression);
+    if (transformsMatter && receiver === "request" && !IDENTITY_METHODS.has(callee.name.text)) {
+      via.method ??= callee.name.text;
+      return "transformed";
+    }
+    return receiver;
   }
   if (ts.isNewExpression(expr)) return ts.isIdentifier(expr.expression) && expr.expression.text === "URL" && expr.arguments?.[0] ? recur(expr.arguments[0]) : "other";
   if (ts.isTemplateExpression(expr)) return either(...expr.templateSpans.map((span) => recur(span.expression)));
@@ -350,7 +367,7 @@ function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefin
         else for (const el of b.elements) if (!ts.isOmittedExpression(el)) bind(el.name);
       };
       bind(n.name);
-      if (bound.has(name)) kind = either(kind, inputKind(n.initializer, fn, sf, depth + 1));
+      if (bound.has(name)) kind = either(kind, inputKind(n.initializer, fn, sf, depth + 1, via, transformsMatter));
     }
     ts.forEachChild(n, visit);
   };
@@ -392,13 +409,43 @@ function triggerValue(call: ts.CallExpression, spec: TriggerSpec): { value?: ts.
   return { value: arg };
 }
 
-function mitigationState(call: ts.CallExpression, spec: TriggerSpec): CallSite["mitigation"] {
+// GitLab #1450: an options argument that is an identifier resolves to its object literal only when that
+// is the one `const` binding of the name in the call's own function (or file, at module level) and
+// nothing else touches the name: an assignment into it, a pass to another function or a shadowing
+// declaration could add the mitigating option, and a false "absent" is the unsafe direction.
+function resolveOptionsLiteral(id: ts.Identifier, call: ts.CallExpression, fn: ts.FunctionLikeDeclaration | undefined): ts.ObjectLiteralExpression | undefined {
+  const root: ts.Node = fn?.body ?? call.getSourceFile();
+  if (fn?.parameters.some((p) => p.name.getText().split(/\W+/).includes(id.text))) return undefined;
+  const declarations: ts.VariableDeclaration[] = [];
+  const references: ts.Identifier[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && n.name.getText().split(/\W+/).includes(id.text)) declarations.push(n);
+    else if (ts.isIdentifier(n) && n.text === id.text && n !== id) {
+      const parent = n.parent;
+      const isKey = (ts.isPropertyAccessExpression(parent) && parent.name === n) || (ts.isPropertyAssignment(parent) && parent.name === n);
+      if (!isKey) references.push(n);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(root);
+  const [only] = declarations;
+  if (declarations.length !== 1 || !only || !ts.isIdentifier(only.name) || only.name.text !== id.text) return undefined;
+  const list = only.parent;
+  if (!ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const) || !only.initializer) return undefined;
+  if (references.some((r) => r !== only.name)) return undefined;
+  let init: ts.Expression = only.initializer;
+  while (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression;
+  return ts.isObjectLiteralExpression(init) ? init : undefined;
+}
+
+function mitigationState(call: ts.CallExpression, spec: TriggerSpec, fn: ts.FunctionLikeDeclaration | undefined): CallSite["mitigation"] {
   if (!spec.mitigation) return "absent";
-  const options = call.arguments[spec.mitigation.argument];
-  if (!options || ts.isFunctionLike(options)) return "absent";
-  if (!ts.isObjectLiteralExpression(options)) return "unknown";
+  const argument = call.arguments[spec.mitigation.argument];
+  if (!argument || ts.isFunctionLike(argument)) return "absent";
+  const options = ts.isObjectLiteralExpression(argument) ? argument : ts.isIdentifier(argument) ? resolveOptionsLiteral(argument, call, fn) : undefined;
+  if (!options) return "unknown";
   if (objectProperty(options, [spec.mitigation.option])) return "present";
-  return options.properties.some(ts.isSpreadAssignment) ? "unknown" : "absent";
+  return options.properties.some((p) => ts.isSpreadAssignment(p) || (p.name !== undefined && ts.isComputedPropertyName(p.name))) ? "unknown" : "absent";
 }
 
 function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
@@ -415,14 +462,16 @@ function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
         const { value, note: missing } = triggerValue(node, spec);
         const prefix = value && spec.leading ? constantPrefix(value) : "";
         const note = missing ?? (prefix ? `the trigger argument starts with the constant ${JSON.stringify(prefix.slice(0, 40))}, so the input does not choose the URL's start` : undefined);
+        const via: { method?: string } = {};
         const name = fn && "name" in fn && fn.name && ts.isIdentifier(fn.name) ? fn.name.text
           : fn && ts.isVariableDeclaration(fn.parent) && ts.isIdentifier(fn.parent.name) ? fn.parent.name.text : undefined;
         sites.push({
           file: file.path,
           line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
           call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120),
-          input: value && !note ? inputKind(value, fn, sf) : "other",
-          mitigation: mitigationState(node, spec),
+          input: value && !note ? inputKind(value, fn, sf, 0, via, spec.leading === true) : "other",
+          ...(via.method ? { transformedBy: via.method } : {}),
+          mitigation: mitigationState(node, spec, fn),
           ...(note ? { note } : {}),
           ...(name ? { enclosing: name } : {}),
         });
@@ -517,6 +566,15 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
         ? `whether the \`${option}\` list at ${guarded.file}:${guarded.line} excludes \`none\` and every algorithm the key type does not use`
         : `the contents of the options object passed at ${guarded.file}:${guarded.line} and whether it sets \`${option}\``,
       test: `Add a test that drives ${guarded.file} with ${symbolsFor.trigger} and asserts it is rejected; re-run on the fixed boundary.`,
+    };
+  }
+  const transformed = calls.find((c) => c.input === "transformed");
+  if (transformed) {
+    return {
+      state: "unresolved", importers,
+      reason: `${transformed.file}:${transformed.line} calls \`${transformed.call}\` with request-derived input in the trigger position that first passes through \`.${transformed.transformedBy}(...)\`, a transformation Harvey does not model and which can remove the very prefix ${advisory} needs; it is not proven reachable.`,
+      missingEvidence: `whether the value \`.${transformed.transformedBy}(...)\` returns at ${transformed.file}:${transformed.line} can still carry ${symbolsFor.trigger}`,
+      test: `Add a test that drives ${transformed.file} with ${symbolsFor.trigger} and asserts the request is safe after the \`.${transformed.transformedBy}(...)\` step; re-run on the fixed boundary.`,
     };
   }
   const wrapper = calls.find((c) => c.input === "parameter");

@@ -25,6 +25,7 @@ import type { Confidence, Finding, Severity } from "../findings.js";
 import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
 import { renderFixSection } from "./fix-diff.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
+import { affectedRangeSentence } from "../affected-range.js";
 import type { CreatedRef, ItemInput, Tracker } from "./types.js";
 
 export type Grouping = "flat" | "grouped";
@@ -163,6 +164,7 @@ function ticketBody(f: Finding, marker: string, paid: boolean): string {
   lines.push(`**Location:** \`${f.location}\``, "");
   if (f.evidence) lines.push("**Evidence:**", "", f.evidence, "");
   if (f.fix) lines.push("**Fix:** " + f.fix, "");
+  if (f.affectedRange) lines.push(affectedRangeSentence(f), "");
   // #825: on a paid engagement, surface the applicable diff under the prose fix — but only if it was
   // mechanically verified (applies cleanly + effect confirmed). An unverified proposal is never filed.
   if (paid && f.suggestedFix?.verified && f.suggestedFix.diff.trim()) lines.push(...renderFixSection(f.suggestedFix));

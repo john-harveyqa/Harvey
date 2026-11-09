@@ -1,4 +1,4 @@
-import type { PrecisionTier } from "../findings.js";
+import type { AffectedRange, PrecisionTier } from "../findings.js";
 import type { ArtifactProvenance } from "./lockfile-artifact-source.js";
 
 interface OsvRangeEvent {
@@ -24,6 +24,8 @@ interface OsvRemediation {
   fix: string;
   /** True when `fix` names releases the record proves outside every affected interval of the advisory. */
   establishedSafe: boolean;
+  /** The affected range the verdict was reached against; absent when no safe upgrade was established. */
+  affectedRange?: AffectedRange;
 }
 
 interface Semver {
@@ -190,16 +192,20 @@ function parseAffected(pkg: string, affected: OsvAffectedPackage[] | undefined, 
   return { intervals, candidates, explicitlyAffected };
 }
 
-// What the rollup reads back to decide whether a release is outside one advisory's affected range
-// (GitLab #1565). Written onto every advisory's fix sentence so the check needs no OSV record at
-// rollup time: the intervals the code above evaluated, and any explicitly listed affected version no
-// interval already covers. The braces make each term unambiguous, since version strings hold dots.
-function affectedRangeSentence(intervals: readonly Interval[], explicitlyAffected: readonly Semver[]): string {
-  const uncovered = [...new Map(explicitlyAffected
+// What the rollup tests a release against (GitLab #1565, structured since #1576): the intervals the code
+// above evaluated, and any explicitly listed affected version no interval already covers.
+function affectedRangeFor(pkg: string, intervals: readonly Interval[], explicitlyAffected: readonly Semver[]): AffectedRange {
+  const uncovered = [...new Set(explicitlyAffected
     .filter((version) => !intervals.some((interval) => inInterval(version, interval)))
-    .map((version) => [version.original, version])).values()];
-  const terms = [...intervals.map(describeInterval), ...uncovered.map((version) => `exactly ${version.original}`)];
-  return `Affected SEMVER range: ${terms.map((term) => `{${term}}`).join(" ")}.`;
+    .map((version) => version.original))];
+  return {
+    package: pkg,
+    intervals: intervals.map((interval) => ({
+      ...(interval.start ? { from: interval.start.original } : {}),
+      ...(interval.end ? { to: interval.end.original, ...(interval.endInclusive ? { inclusive: true } : {}) } : {}),
+    })),
+    versions: uncovered,
+  };
 }
 
 function describeInterval(interval: Interval): string {
@@ -256,6 +262,7 @@ export function osvRemediation(pkg: string, installed: string, advisory: string,
       ? "no affected interval has a published fixed boundary"
       : "no published fixed boundary is newer than the installed version and outside every affected interval");
   }
+  const affectedRange = affectedRangeFor(pkg, intervals, explicitlyAffected);
   // A manifest with no lockfile has nothing to "resolve" the release; the install does, and a lockfile is what would record it.
   const verify = (release: string): string => resolution === "lockfile"
     ? `Verify that the lockfile resolves ${release} after updating.`
@@ -264,14 +271,16 @@ export function osvRemediation(pkg: string, installed: string, advisory: string,
     return {
       fixedVersions,
       establishedSafe: true,
-      fix: `Upgrade ${pkg} from ${installed} to ${safe[0]!.original}, a published fix outside every affected SEMVER interval in ${advisory}. ${affectedRangeSentence(intervals, explicitlyAffected)} ${verify(safe[0]!.original)}`,
+      affectedRange,
+      fix: `Upgrade ${pkg} from ${installed} to ${safe[0]!.original}, a published fix outside every affected SEMVER interval in ${advisory}. ${verify(safe[0]!.original)}`,
     };
   }
   const [nearest, ...later] = lineLabels(safe);
   return {
     fixedVersions,
     establishedSafe: true,
-    fix: `Upgrade ${pkg} from ${installed} to ${nearest}, or to a later line's fix: ${later.join(", ")}. Each is a published fix outside every affected SEMVER interval in ${advisory}; a release between them can sit inside a later affected range, so do not read any one of them as "this version or later". ${affectedRangeSentence(intervals, explicitlyAffected)} ${verify("the chosen release")}`,
+    affectedRange,
+    fix: `Upgrade ${pkg} from ${installed} to ${nearest}, or to a later line's fix: ${later.join(", ")}. Each is a published fix outside every affected SEMVER interval in ${advisory}; a release between them can sit inside a later affected range, so do not read any one of them as "this version or later". ${verify("the chosen release")}`,
   };
 }
 
@@ -285,67 +294,69 @@ function fixTargets(fix: string): Semver[] | undefined {
   return named.every((version) => version) ? (named as Semver[]) : undefined;
 }
 
-// The advisory's affected range, read back from the sentence affectedRangeSentence wrote, as a test
-// of whether a release lies inside it. Undefined when the sentence is absent or any term does not
-// parse, so a release is never counted outside a range this function could not read in full.
-function affectedRangeOf(fix: string): ((release: Semver) => boolean) | undefined {
-  const sentence = /Affected SEMVER range: ((?:\{[^}]*\} ?)+)\./.exec(fix);
-  if (!sentence) return undefined;
+/** The release a per-package summary of several advisories names, and what the advisories' own data
+ *  establish about it. `ranges` counts, per advisory, whether the release lies `outside` the affected
+ *  range that advisory states (or is one of its published fixes), `inside` it, or whether no range was
+ *  read at all (`outside + inside` is less than the advisory count): GitLab #1565 and #1576, where a bare
+ *  "at least X" claimed what the data did not show. */
+export type UpgradeTarget =
+  | { release: string; basis: "every-advisory" }
+  | { release: string; basis: "ranges"; outside: number; inside: number };
+
+/** One advisory row's remediation as the rollup reads it: the fix sentence and the range it was derived from. */
+export interface RemediationRow {
+  fix: string;
+  affectedRange?: AffectedRange;
+}
+
+function rangeTest(range: AffectedRange): ((release: Semver) => boolean) | undefined {
   const tests: ((release: Semver) => boolean)[] = [];
-  for (const term of [...sentence[1]!.matchAll(/\{([^}]*)\}/g)].map((m) => m[1]!)) {
-    const exact = /^exactly (\S+)$/.exec(term);
-    if (exact) {
-      const version = parseSemver(exact[1]!);
-      if (!version) return undefined;
-      tests.push((release) => compare(release, version) === 0);
-      continue;
-    }
-    if (term === "every version") {
-      tests.push(() => true);
-      continue;
-    }
-    const bounds = /^(?:>= (\S+))?(?: )?(?:(<=?) (\S+))?$/.exec(term);
-    if (!bounds || (!bounds[1] && !bounds[3])) return undefined;
-    const start = bounds[1] ? parseSemver(bounds[1]) : undefined;
-    const end = bounds[3] ? parseSemver(bounds[3]) : undefined;
-    if ((bounds[1] && !start) || (bounds[3] && !end)) return undefined;
-    const interval: Interval = { ...(start ? { start } : {}), ...(end ? { end } : {}), endInclusive: bounds[2] === "<=" };
-    tests.push((release) => inInterval(release, interval));
+  for (const interval of range.intervals) {
+    const start = interval.from ? parseSemver(interval.from) : undefined;
+    const end = interval.to ? parseSemver(interval.to) : undefined;
+    if ((interval.from && !start) || (interval.to && !end)) return undefined;
+    const bounds: Interval = { ...(start ? { start } : {}), ...(end ? { end } : {}), endInclusive: interval.inclusive === true };
+    tests.push((release) => inInterval(release, bounds));
+  }
+  for (const version of range.versions) {
+    const exact = parseSemver(version);
+    if (!exact) return undefined;
+    tests.push((release) => compare(release, exact) === 0);
   }
   return (release) => tests.some((test) => test(release));
 }
 
-/** The release a per-package summary of several advisories names, and what the advisories' own fix
- *  sentences establish about it. `highest-nearest` carries `outside`, the number of advisories whose
- *  affected range the release is established to lie outside; for every other advisory it is not
- *  shown to (GitLab #1565: a bare "at least X" claimed it was). */
-export type UpgradeTarget =
-  | { release: string; basis: "every-advisory" }
-  | { release: string; basis: "highest-nearest"; outside: number };
-
 /**
  * The release to name in a per-package summary of several advisories, read from each advisory's own
- * fix sentence. `every-advisory`: the lowest release that appears in EVERY advisory's list of published
- * fixes, so each one is established safe. Otherwise `highest-nearest`: the highest of the advisories'
- * nearest fixes, which clears every advisory's first fix. Whether it also clears the rest is decided
- * per advisory, from what that advisory's sentence proves: the release is one of its published fixes,
- * or lies outside every interval of the affected range the sentence states. `outside` counts those
- * advisories; for the others a release between fixes can sit inside a later affected range, so the
- * summary must say so rather than read as "this version or later". Undefined when any row names no
- * concrete fix.
+ * remediation. `every-advisory`: the lowest release that appears in EVERY advisory's list of published
+ * fixes, so each one is established safe. Otherwise `ranges`: among the published fixes at or above the
+ * highest of the advisories' nearest fixes, the lowest release every advisory's own evidence puts outside
+ * its affected range (it is one of that advisory's published fixes, or lies outside the range it states).
+ * When none is established for all of them, the release inside the fewest stated ranges, then outside
+ * the most, so a release known to be affected is not named while an established one exists. Undefined
+ * when any row names no concrete fix.
  */
-export function upgradeTarget(fixes: readonly string[]): UpgradeTarget | undefined {
-  const lists = fixes.map(fixTargets);
+export function upgradeTarget(rows: readonly RemediationRow[]): UpgradeTarget | undefined {
+  const lists = rows.map((row) => fixTargets(row.fix));
   if (lists.length === 0 || lists.some((list) => !list)) return undefined;
   const [first, ...rest] = lists as Semver[][];
   const shared = first!.filter((candidate) => rest.every((list) => list.some((other) => compare(other, candidate) === 0))).sort(compare)[0];
   if (shared) return { release: shared.original, basis: "every-advisory" };
   const highest = (lists as Semver[][]).map((list) => list[0]!).sort(compare).at(-1)!;
-  const outside = fixes.filter((fix, index) => {
-    const range = affectedRangeOf(fix);
-    return (lists[index] as Semver[]).some((other) => compare(other, highest) === 0) || (range !== undefined && !range(highest));
-  }).length;
-  return { release: highest.original, basis: "highest-nearest", outside };
+  const tests = rows.map((row) => row.affectedRange ? rangeTest(row.affectedRange) : undefined);
+  const candidates = [...new Map((lists as Semver[][]).flat().filter((release) => compare(release, highest) >= 0).map((release) => [release.original, release])).values()].sort(compare);
+  const scored = candidates.map((release) => {
+    let outside = 0;
+    let inside = 0;
+    rows.forEach((_, index) => {
+      if ((lists[index] as Semver[]).some((fix) => compare(fix, release) === 0)) outside++;
+      else if (tests[index]) { if (tests[index]!(release)) inside++; else outside++; }
+    });
+    return { release, outside, inside };
+  });
+  const best = scored.find((entry) => entry.outside === rows.length)
+    ?? [...scored].sort((a, b) => a.inside - b.inside || b.outside - a.outside || compare(a.release, b.release))[0]!;
+  return { release: best.release.original, basis: "ranges", outside: best.outside, inside: best.inside };
 }
 
 /** Why an advisory's affected ranges for `pkg` are not plain SEMVER, or undefined when they are —

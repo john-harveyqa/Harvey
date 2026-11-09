@@ -28,7 +28,13 @@ export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp
 const readinessAttr = (value) => esc(value).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 const readinessText = (value) => value.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[entity]);
 const readinessStatus = (status) => ({ passed: "Passed", failed: "Failed", "not-assessed": "Not assessed" })[status];
-const readinessInput = (input) => input === undefined ? createReadinessDisclosureV1("legacy-evidence-unavailable") : validateReadinessDeliveryV1(input);
+// GitLab #1660: a document with no readiness field is neither a known fresh run nor a known import, so it
+// gets the neutral code. "not-requested" belongs to run-audit's own explicit record, and the "imported
+// historical evidence" wording to a delivery a replay marked that way.
+const readinessInput = (input) => input === undefined ? createReadinessDisclosureV1("readiness-field-absent") : validateReadinessDeliveryV1(input);
+
+/** One client-legible sentence group for a tier that was not assessed: reason, provenance, falsifier. */
+const notAssessedText = (subject, { reason, provenance, falsifier }) => `${subject} was not assessed. ${reason} Provenance: ${provenance.join("; ")}. What would change this: ${falsifier}`;
 
 function canonicalReadiness(value) {
   if (Array.isArray(value)) return value.map(canonicalReadiness);
@@ -85,9 +91,9 @@ function readinessUnitRow(population, id, title, value, summary) {
 /** Preserve every unique unit and every workspace edge; shared install is one receipt. */
 export function readinessSection(input) {
   const delivery = readinessInput(input);
-  const metadata = `<article data-readiness-metadata><h3>${delivery.state === "available" ? "Source, execution bounds and declared export decisions" : "Not assessed"}</h3><dl data-readiness-unit>${readinessFields(readinessMetadata(delivery))}</dl></article>`;
+  if (delivery.state !== "available") return `<section class="readiness" data-readiness-version="1"><h2>Audit Readiness</h2><p data-readiness-not-assessed>${esc(notAssessedText("Audit Readiness", delivery))}</p></section>`;
+  const metadata = `<article data-readiness-metadata><h3>Source, execution bounds and declared export decisions</h3><dl data-readiness-unit>${readinessFields(readinessMetadata(delivery))}</dl></article>`;
   const intro = `<h2>Audit Readiness</h2><p>Stage evidence is separate from the ten audit modules. A passed process does not establish target test assertion counts. Imported artifacts establish schema and declared bindings; execution authenticity and execution authority are not established by this report. Raw plan export is the producer's declared decision.</p>`;
-  if (delivery.state !== "available") return `<section class="readiness" data-readiness-version="1">${intro}${metadata}</section>`;
   const stages = new Map(delivery.descriptor.stages.map((stage) => [stage.id, stage]));
   const receipts = new Map(delivery.execution.stages.map((receipt) => [receipt.stageId, receipt]));
   const workspaces = delivery.descriptor.workspaces.map((workspace) => {
@@ -163,6 +169,12 @@ export function reconcileReadinessHtml(input, html) {
   const errors = [];
   const sections = [...html.matchAll(/<section class="readiness" data-readiness-version="1">([\s\S]*?)<\/section>/g)];
   if (sections.length !== 1) errors.push("readiness: missing or duplicated section");
+  if (delivery.state !== "available") {
+    // The not-assessed disclosure is one sentence group, so the whole section must be exactly it.
+    if (sections[0] && sections[0][0] !== readinessSection(delivery)) errors.push("readiness: the not-assessed reason, provenance or falsifier did not reach the section");
+    if (/<[^>]*\bdata-readiness-(?:population=|accounting\b|metadata\b)/.test(html)) errors.push("readiness: unavailable evidence cannot claim examined populations");
+    return { ok: errors.length === 0, ledger: null, errors };
+  }
   const body = sections[0]?.[1] ?? "";
   const metadata = [...body.matchAll(/<article data-readiness-metadata>([\s\S]*?)<\/article>/g)];
   if (metadata.length !== 1 || (html.match(/<article data-readiness-metadata>/g) ?? []).length !== 1) errors.push("readiness metadata: missing or duplicated region");
@@ -245,6 +257,7 @@ function configuredBundleBounds(member, readiness) {
 export function builtBundleSection(input, readiness) {
   const member = bundleInput(input, readiness);
   const { delivery } = member;
+  if (delivery.availability === "not-assessed") return `<section class="readiness built-bundle" data-built-bundle-version="1"><h2>Built client assets</h2><p data-built-bundle-not-assessed>${esc(notAssessedText("Built client asset evidence", delivery))}</p></section>`;
   const { populations, ledger, ...metadata } = delivery;
   const rows = BUILT_BUNDLE_POPULATION_NAMES.map((population) => `<details open data-built-bundle-group="${population}"><summary>${esc(bundleLabel(population))} (<span data-built-bundle-count>${populations[population].length}</span>)</summary>${populations[population].map((value, index) => `<article data-built-bundle-population="${population}" data-built-bundle-index="${index}"><h4>${esc(bundleLabel(population))} ${index + 1}</h4><dl data-built-bundle-unit>${readinessFields(value, "built-bundle")}</dl></article>`).join("")}</details>`).join("");
   const bounds = `<article data-built-bundle-bounds><h3>Configured bounds (not examined counts)</h3><dl data-built-bundle-unit>${readinessFields(configuredBundleBounds(member, readiness), "built-bundle")}</dl></article>`;
@@ -261,6 +274,11 @@ export function reconcileBuiltBundleHtml(original, readiness, html) {
   const section = sections[0]?.[0] ?? "";
   const body = sections[0]?.[1] ?? "";
   if (/<[^>]*\bdata-built-bundle-/.test(html.replace(section, ""))) errors.push("built bundle: malformed or out-of-section evidence");
+  if (member.delivery.availability === "not-assessed") {
+    if (section !== builtBundleSection(member, readiness)) errors.push("built bundle: the not-assessed reason, provenance or falsifier did not reach the section");
+    const empty = BUILT_BUNDLE_POPULATION_NAMES.map((population) => ({ population, produced: 0, delivered: 0, unaccounted: 0 }));
+    return { ok: errors.length === 0, ledger: empty, errors };
+  }
   const metadata = [...body.matchAll(/<article data-built-bundle-metadata>([\s\S]*?)<\/article>/g)];
   if (metadata.length !== 1) errors.push("built bundle: missing or duplicated metadata");
   const actualMetadata = readinessRegion(metadata[0]?.[1] ?? "", "data-built-bundle-unit", errors, "built bundle metadata", "built-bundle");

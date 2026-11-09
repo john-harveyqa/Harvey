@@ -87,7 +87,7 @@ describe("checkManifestOsvAdvisories — what a declared range allows (#1503 par
   // release with the no-lockfile closing; a declared range never takes the single-version upgrade sentence.
   it("words an exact pin's fix as an upgrade with the no-lockfile closing, never the lockfile one", async () => {
     const [row] = rows(await run({ axios: "1.7.2" }, source({ axios: [AXIOS] })));
-    expect(row?.fix).toBe("Upgrade axios from 1.7.2 to 1.8.2, a published fix outside every affected SEMVER interval in GHSA-jr5f-v2jv-69x6. Affected SEMVER range: {>= 1.0.0 < 1.8.2}. Verify that an install resolves 1.8.2 after updating, and commit a lockfile so the version that resolves is auditable.");
+    expect(row?.fix).toBe("Upgrade axios from 1.7.2 to 1.8.2, a published fix outside every affected SEMVER interval in GHSA-jr5f-v2jv-69x6. Verify that an install resolves 1.8.2 after updating, and commit a lockfile so the version that resolves is auditable.");
     expect(row?.fix).not.toContain("the lockfile resolves");
   });
 

@@ -44,7 +44,7 @@ describe("atomic built-bundle report context (#2140)", () => {
     for (const builtBundle of [undefined, null, {}, { delivery: {} }, { source: {} }]) {
       expect(() => buildHtml({ meta: meta(), findings: [], builtBundle: builtBundle as unknown as ReadinessBuiltBundleDocumentV1 })).toThrow();
     }
-    expect(buildHtml({ meta: meta(), findings: [] })).toContain("companion-absent");
+    expect(buildHtml({ meta: meta(), findings: [] })).toContain("No built-bundle companion was retained for this audit; client assets were not assessed.");
   });
 });
 

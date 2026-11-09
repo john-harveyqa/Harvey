@@ -1255,6 +1255,7 @@ export async function parseOsvFindings(result: OsvScanResult, lockfiles: OsvLock
             location: `${src.source?.path ?? "lockfile"} (${name}@${version})`,
             dependency: name,
             fixedBoundaries: fixedVersions.map((fixed) => ({ package: name, version: fixed })),
+            ...(remediation.affectedRange ? { affectedRange: remediation.affectedRange } : {}),
             vulnerableFunctions: osvVulnerableFunctions(vuln, name),
             ...(cwe?.length ? { cwe } : {}),
             evidence:

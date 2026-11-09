@@ -677,6 +677,7 @@ function declaredRow(dep: { manifest: string; declaredAs: string; name: string; 
     location: `${dep.manifest} (${dep.declaredAs})`,
     dependency: dep.name,
     fixedBoundaries: fixed.map((version) => ({ package: dep.name, version })),
+    ...(pinned && remediation.establishedSafe && remediation.affectedRange ? { affectedRange: remediation.affectedRange } : {}),
     vulnerableFunctions: osvVulnerableFunctions(vuln, dep.name),
     ...(vuln.database_specific?.cwe_ids?.length ? { cwe: vuln.database_specific.cwe_ids } : {}),
     evidence: `OSV query matched ${vuln.id}${aliasText(vuln)} against the declared ${dep.name}@${dep.range.spec}. ${subjectText} ${pinned ? PINNED_CAVEAT : DECLARED_CAVEAT}${dep.devOnly ? ` ${DEV_ONLY_DECLARED}` : ""}${sentence} OSV data was ${provenance}.${tier.sentence}${links(vuln)}`,

@@ -35,10 +35,16 @@ const ADVISORIES: Record<string, OsvVulnerability[]> = {
     advisory("GHSA-ml-0002", "multi-line-pkg", [{ introduced: "0" }, { fixed: "15.5.28" }], [{ introduced: "16.0.0" }, { fixed: "16.4.1" }]),
   ],
   // The same shape, but the first advisory is affected AGAIN across 15.5.20 to 15.5.30, so the highest
-  // nearest fix (15.5.28) is inside that advisory's affected range and only the second one clears it.
+  // nearest fix (15.5.28) is inside that advisory's affected range: the rollup names 15.5.30 instead (#1576).
   "reaffected-pkg": [
     advisory("GHSA-re-0001", "reaffected-pkg", [{ introduced: "0" }, { fixed: "15.5.16" }], [{ introduced: "15.5.20" }, { fixed: "15.5.30" }]),
     advisory("GHSA-re-0002", "reaffected-pkg", [{ introduced: "0" }, { fixed: "15.5.28" }]),
+  ],
+  // GitLab #1576: the first advisory is affected again from 15.5.20 with no fix, so no release the two
+  // advisories name is outside both ranges and the line must say 15.5.28 is still affected by one of them.
+  "still-affected-pkg": [
+    advisory("GHSA-sa-0001", "still-affected-pkg", [{ introduced: "0" }, { fixed: "15.5.16" }], [{ introduced: "15.5.20" }]),
+    advisory("GHSA-sa-0002", "still-affected-pkg", [{ introduced: "0" }, { fixed: "15.5.28" }]),
   ],
   "unfixed-pkg": [advisory("GHSA-unf-0001", "unfixed-pkg", [{ introduced: "0" }])],
 };
@@ -133,23 +139,39 @@ describe("lockfile-less exact pins in the free report", () => {
 
   it("never calls a fix 'the highest' unless it is the highest of several advisories' nearest fixes (#1559)", async () => {
     const { rollups } = await render({ dependencies: { "two-line-pkg": "0.2.2" } });
-    const wording = (advisoryCount: number): string => renderDependencyRollups([{ ...rollups[0]!, advisoryCount, upgrade: { release: "0.2.4", basis: "highest-nearest", outside: 1 } }]).join(" ").replace(/\s+/g, " ");
-    expect(wording(3)).toContain("Upgrade to 0.2.4, the highest of the nearest fixes the 3 advisories name. It is outside the affected range of 1 of them; for the other 2 it is not shown to be outside their affected range");
+    const wording = (advisoryCount: number): string => renderDependencyRollups([{ ...rollups[0]!, advisoryCount, upgrade: { release: "0.2.4", basis: "ranges", outside: 1, inside: 0 } }]).join(" ").replace(/\s+/g, " ");
+    expect(wording(3)).toContain("Upgrade to 0.2.4, the best of the fixes the 3 advisories name. It is outside the affected range of 1 of them; for the other 2 it is not shown to be outside their affected range");
     expect(wording(3)).not.toMatch(/at least/i);
   });
 
   it("says the release is outside the affected range of every advisory when each advisory's own range proves it, and still says to re-scan (#1565)", async () => {
     const { text, rollups } = await render({ dependencies: { "multi-line-pkg": "14.2.5" } });
-    expect(rollups[0]?.upgrade).toEqual({ release: "15.5.28", basis: "highest-nearest", outside: 2 });
-    expect(text).toContain("Upgrade to 15.5.28: it is outside the affected range of all 2 advisories. Re-scan after upgrading");
+    expect(rollups[0]?.upgrade).toEqual({ release: "15.5.28", basis: "ranges", outside: 2, inside: 0 });
+    expect(text).toContain("Upgrade to 15.5.28: it is outside the affected range of both advisories. Re-scan after upgrading");
     expect(text).not.toMatch(/at least|not shown to be/i);
   });
 
-  it("counts the advisories that establish the release and hedges only for the rest, in the singular for one (#1565)", async () => {
+  it("names a later fix both advisories' ranges exclude rather than a nearest fix one of them still affects (#1565, #1576)", async () => {
     const { text, rollups } = await render({ dependencies: { "reaffected-pkg": "14.2.5" } });
-    expect(rollups[0]?.upgrade).toEqual({ release: "15.5.28", basis: "highest-nearest", outside: 1 });
-    expect(text).toContain("Upgrade to 15.5.28, the highest of the nearest fixes the 2 advisories name. It is outside the affected range of 1 of them; for the other 1 it is not shown to be outside its affected range");
-    expect(text).not.toContain("their affected range");
+    expect(rollups[0]?.upgrade).toEqual({ release: "15.5.30", basis: "ranges", outside: 2, inside: 0 });
+    expect(text).toContain("Upgrade to 15.5.30: it is outside the affected range of both advisories. Re-scan after upgrading");
+    expect(text).not.toContain("15.5.28");
+  });
+
+  it("says a release is inside an advisory's affected range when the range was read and contains it (#1576)", async () => {
+    const { text, rollups } = await render({ dependencies: { "still-affected-pkg": "14.2.5" } });
+    expect(rollups[0]?.upgrade).toEqual({ release: "15.5.28", basis: "ranges", outside: 1, inside: 1 });
+    expect(text).toContain("Upgrade to 15.5.28, the best of the fixes the 2 advisories name. It is outside the affected range of 1 of them, but INSIDE the affected range of 1 of them, so that advisory still affects it, and a later release");
+    expect(text).not.toContain("not shown to be outside");
+  });
+
+  it("keeps 'not shown' for an advisory whose range was not read, in the singular for one (#1565)", async () => {
+    const { text, rollups } = await render({ dependencies: { "multi-line-pkg": "14.2.5" } });
+    const [row] = rollups;
+    // Strip the structured range the way an older document would lack it: the claim must weaken, not stay.
+    const weakened = renderDependencyRollups([{ ...row!, upgrade: { release: "15.5.28", basis: "ranges", outside: 1, inside: 0 } }]).join(" ").replace(/\s+/g, " ");
+    expect(weakened).toContain("It is outside the affected range of 1 of them; for the other 1 it is not shown to be outside its affected range");
+    expect(weakened).not.toContain("their affected range");
     expect(text).toContain("Re-scan after upgrading");
   });
 

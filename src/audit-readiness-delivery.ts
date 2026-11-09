@@ -72,7 +72,7 @@ export interface ReadinessEvidenceDeliveryV1 extends DeliveryBaseV1 {
   conservation: ReadinessConservationLedger;
 }
 
-type ReadinessDisclosureCode = "not-requested" | "legacy-evidence-unavailable" | "execution-evidence-unavailable" | "integrity-refused";
+type ReadinessDisclosureCode = "not-requested" | "readiness-field-absent" | "legacy-evidence-unavailable" | "execution-evidence-unavailable" | "integrity-refused";
 export interface ReadinessDisclosureV1 extends DeliveryBaseV1, Diagnostic {
   state: "not-assessed";
   status: "not-assessed";
@@ -91,6 +91,11 @@ const DISCLOSURES: Record<ReadinessDisclosureCode, Diagnostic> = {
     reasonCode: "not-requested", reason: "Audit Readiness discovery and execution were not requested for this fresh audit. No workspace or stage population was examined.",
     provenance: ["run-audit fresh invocation without readiness flags"],
     falsifier: "Request a readiness plan or explicitly authorized readiness execution and retain its validated evidence.",
+  },
+  "readiness-field-absent": {
+    reasonCode: "readiness-field-absent", reason: "This findings document carries no Audit Readiness evidence. Whether readiness was requested or executed is unknown. No workspace or stage population was examined.",
+    provenance: ["findings document without a readiness field"],
+    falsifier: "Regenerate the findings document with run-audit, which records its readiness delivery in the document, or supply the retained readiness delivery for this engagement.",
   },
   "legacy-evidence-unavailable": {
     reasonCode: "legacy-evidence-unavailable", reason: "The imported historical evidence contains no Audit Readiness delivery. Whether readiness was requested or executed is unknown.",
@@ -188,7 +193,7 @@ export function assembleReadinessDelivery(input: ReadinessDeliveryAssemblyV1): R
   });
 }
 
-/** Only a known fresh invocation may assert not-requested; historical absence has its own code. */
+/** Only an explicit fresh-invocation record may assert not-requested; a document that merely lacks the field uses readiness-field-absent, and replayed history uses legacy-evidence-unavailable. */
 export function createReadinessDisclosureV1(reasonCode: ReadinessDisclosureCode): ReadinessDisclosureV1 {
   if (!Object.hasOwn(DISCLOSURES, reasonCode)) invalid("disclosure code");
   return immutable({ schemaVersion: 1, kind: "harvey-audit-readiness-delivery", state: "not-assessed", status: "not-assessed", interpretation: { ...INTERPRETATION }, ...structuredClone(DISCLOSURES[reasonCode]), reasonCode });

@@ -12,7 +12,7 @@ import type { Finding } from "../findings.js";
 import { findingMarker } from "../trackers/findings-to-tickets.js";
 import { planWriteback } from "../trackers/verify-writeback.js";
 import type { DetectorRun } from "./verify.js";
-import { runGate } from "./gate.js";
+import { runGate, type GateReport } from "./gate.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const PLANTED = "app/api/ar-cors-reflected-safe/route.ts";
@@ -195,5 +195,43 @@ describe("runGate — prior-run deltas (the accumulated re-audit)", async () => 
     const prior = await runGate([f], dir, { rerun: () => firedRun() }); // persistent, never resolved
     const next = await runGate([f], dir, { prior, rerun: () => firedRun() });
     expect(next.results[0]?.status).toBe("persistent");
+  });
+});
+
+// GitLab #1751. The prior record below is FROZEN text, as a gate report written before the per-class M2
+// taxonomy (#1411) stored it; computing it with current code would hide the drift this guards.
+describe("runGate: a prior record stored under a pre-#1411 identity (#1751)", () => {
+  const url = "http://127.0.0.1:3000/api/coupon/redeem";
+  const perClass = (): Finding => finding({
+    id: "M2-APP-NO-RATE-LIMIT", category: "Dynamic pen-test (M2)", taxonomy: "M2 \u2014 App-route / NO-RATE-LIMIT", location: url, status: "Proven",
+  });
+  const frozenPrior = (status: "resolved" | "persistent"): GateReport => ({
+    engagement: "harvey", targetDir: "/t", commit: "abc", generatedAt: "2026-10-01T00:00:00.000Z",
+    counts: { resolved: 0, persistent: 0, regressed: 0, unverifiable: 0 },
+    results: [{
+      findingId: "M2-APP-NO-RATE-LIMIT", identity: "m2 \u2014 app-route / seam probe::http:/127.0.0.1/api/coupon/redeem", marker: "<!-- harvey-finding:ac2e6459a8e2 -->",
+      title: "NO-RATE-LIMIT: proven by live app-route probe", taxonomy: "M2 \u2014 App-route / seam probe", location: url, status, detail: "d",
+    }],
+  });
+
+  it("applies the recorded decision to the per-class successor: resolved then firing is regressed", async () => {
+    const dir = scratch(PLANTED, "export {}\n");
+    const next = await runGate([perClass()], dir, { prior: frozenPrior("resolved"), rerun: () => firedRun(), sources: [] });
+    expect(next.results[0]?.previousStatus).toBe("resolved");
+    expect(next.results[0]?.status).toBe("regressed");
+  });
+
+  it("a current-identity record still wins over the legacy one", async () => {
+    const dir = scratch(PLANTED, "export {}\n");
+    const first = await runGate([perClass()], dir, { rerun: () => firedRun(), sources: [] });
+    const both: GateReport = { ...first, results: [...frozenPrior("resolved").results, ...first.results] };
+    const next = await runGate([perClass()], dir, { prior: both, rerun: () => firedRun(), sources: [] });
+    expect(next.results[0]?.previousStatus).toBe("persistent");
+  });
+
+  it("a finding with no legacy identity is unaffected by an unrelated legacy-shaped record", async () => {
+    const dir = scratch(PLANTED, "export {}\n");
+    const next = await runGate([finding({ location: url })], dir, { prior: frozenPrior("resolved"), rerun: () => firedRun(), sources: [] });
+    expect(next.results[0]?.previousStatus).toBeUndefined();
   });
 });

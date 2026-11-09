@@ -37,6 +37,7 @@ import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityO
 import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 import { relativizeScanScope } from "./scan/scan-scope.js";
+import { affectedRangeSentence } from "./affected-range.js";
 
 const SARIF_VERSION = "2.1.0";
 const SCHEMA = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json";
@@ -322,7 +323,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
         name: ruleId,
         shortDescription: { text: notAssessed ? `Not assessed: ${f.title}` : f.title },
         ...(f.impact ? { fullDescription: { text: f.impact } } : {}),
-        ...(f.fix ? { help: { text: f.fix } } : {}),
+        ...(f.fix ? { help: { text: [f.fix, affectedRangeSentence(f)].filter(Boolean).join(" ") } } : {}),
         defaultConfiguration: { level },
         properties: {
           // #975: alongside the human-readable CWE/OWASP strings, emit the machine tag GitHub code
@@ -425,7 +426,7 @@ export function reconcileBuiltBundleSarif(
   opts: Pick<SarifOptions, "baseUri" | "caseSensitive"> = {},
 ): { ok: boolean; errors: string[] } {
   const member = validateReadinessBuiltBundleDocumentV1(original, readiness);
-  const expectedReadiness = validateReadinessDeliveryV1(readiness ?? createReadinessDisclosureV1("legacy-evidence-unavailable"));
+  const expectedReadiness = validateReadinessDeliveryV1(readiness ?? createReadinessDisclosureV1("readiness-field-absent"));
   const associations = reconcileReadinessBuiltBundleFindingsV1(member, findings, readiness);
   const errors: string[] = [];
   const runs = record(serializedLog).runs;
@@ -477,7 +478,7 @@ export function toSarif(findings: Finding[], coverage: CoverageInput, opts: Sari
     results[findingIndex] = { ...result, properties: { ...result.properties, harveyBuiltBundleCandidate: association } };
   }
 
-  const readiness = validateReadinessDeliveryV1(opts.readiness === undefined ? createReadinessDisclosureV1("legacy-evidence-unavailable") : opts.readiness);
+  const readiness = validateReadinessDeliveryV1(opts.readiness === undefined ? createReadinessDisclosureV1("readiness-field-absent") : opts.readiness);
   const notifications = [...coverageNotifications(coverage), ...readinessNotifications(readiness), ...builtBundleNotifications(builtBundle.delivery)];
   if (nonFileLocations.length > 0) {
     notifications.push({

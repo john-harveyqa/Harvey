@@ -612,7 +612,7 @@ describe("OSV remediation names every safe fix on a later line (#1509, from #150
   const vuln = (id: string): OsvVulnerability => october.osvQuery.vulns.find((v) => v.id === id)!;
 
   it("names the 15.x and the 16.x fix for an advisory whose ranges span majors", async () => {
-    expect(await fixAt(c4j6, "14.2.35")).toBe("Upgrade next from 14.2.35 to 15.5.16 (15.x line), or to a later line's fix: 16.2.5 (16.x line). Each is a published fix outside every affected SEMVER interval in GHSA-c4j6-fc7j-m34r; a release between them can sit inside a later affected range, so do not read any one of them as \"this version or later\". Affected SEMVER range: {>= 13.4.13 < 15.5.16} {>= 16.0.0 < 16.2.5}. Verify that the lockfile resolves the chosen release after updating.");
+    expect(await fixAt(c4j6, "14.2.35")).toBe("Upgrade next from 14.2.35 to 15.5.16 (15.x line), or to a later line's fix: 16.2.5 (16.x line). Each is a published fix outside every affected SEMVER interval in GHSA-c4j6-fc7j-m34r; a release between them can sit inside a later affected range, so do not read any one of them as \"this version or later\". Verify that the lockfile resolves the chosen release after updating.");
     for (const id of ["GHSA-2464-fhr4-w9xw", "GHSA-p3m5-59mp-jv5r"]) {
       const fix = await fixAt(vuln(id), "15.4.0");
       expect(fix, id).toContain("Upgrade next from 15.4.0 to 15.5.28 (15.x line), or to a later line's fix: 16.4.1 (16.x line).");
@@ -620,7 +620,7 @@ describe("OSV remediation names every safe fix on a later line (#1509, from #150
   });
 
   it("names only the matched line's fix once nothing later can be landed on", async () => {
-    expect(await fixAt(c4j6, "16.1.0")).toBe("Upgrade next from 16.1.0 to 16.2.5, a published fix outside every affected SEMVER interval in GHSA-c4j6-fc7j-m34r. Affected SEMVER range: {>= 13.4.13 < 15.5.16} {>= 16.0.0 < 16.2.5}. Verify that the lockfile resolves 16.2.5 after updating.");
+    expect(await fixAt(c4j6, "16.1.0")).toBe("Upgrade next from 16.1.0 to 16.2.5, a published fix outside every affected SEMVER interval in GHSA-c4j6-fc7j-m34r. Verify that the lockfile resolves 16.2.5 after updating.");
     expect(await fixAt(vuln("GHSA-673q-mjm6-r5xr"), "16.0.5")).toContain("Upgrade next from 16.0.5 to 16.4.1, a published fix");
   });
 
