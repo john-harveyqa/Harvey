@@ -15,7 +15,7 @@ export const TENANT_KEY_RE = /\b(tenant_id|tenantId|organisation_id|organization
 // `Id`/`_id` suffixes, and bare relation names, and adds `team`/`company` which the SaaS idiom uses.
 // GitLab #1714 adds `project`: Langfuse, Sentry and PostHog key every tenant row by project, and
 // without it their `where: { id, projectId }` queries read as unscoped. With this and the three
-// prisma-tenant-scope rules of #1714, Langfuse @ 0ca8994's request-reachable rows fell from 191 to 15
+// prisma-tenant-scope rules of #1714, Langfuse @ 0ca8994's request-reachable rows fell from 191 to 28
 // (MEASURED 2026-11-08).
 export const TENANT_SCOPE_COLUMN =
   /^(user|owner|tenant|account|org|organisation|organization|customer|workspace|member|profile|team|company|project|createdby|created_by|author)(id|_id)?$/i;

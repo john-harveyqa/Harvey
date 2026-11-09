@@ -160,25 +160,49 @@ describe("prisma-tenant-scope (#760 — Prisma query filtered by primary key alo
       expect(detectPrismaTenantScopeFindings(file(paramBinding))).toHaveLength(1);
     });
 
-    it("clears the tenant row selected by its own key, and only by its own key", () => {
-      for (const call of [
-        "ctx.prisma.project.findUnique({ where: { id: input.projectId } })",
-        "prisma.project.update({ where: { id: projectId }, data: {} })",
-        "tx.organization.delete({ where: { id: ctx.session.orgId } })",
-        "prisma.organization.findFirst({ where: { id: input.organizationId } })",
-        "prisma.workspace.findUnique({ where: { id: params.workspace_id } })",
+    // Fix round of GitLab #1714: a tenant row selected by its own key clears only where the key is
+    // proven to be the caller's. A request-supplied own key is the canonical cross-tenant IDOR.
+    it("clears the tenant row selected by its own key only when the key is session-derived or gated by its procedure", () => {
+      const gated = (procedure: string, call: string) => `export const r = ${procedure}.input(schema).query(async ({ ctx, input }) => ${call});`;
+      for (const text of [
+        gated("protectedProjectProcedure", "ctx.prisma.project.findUnique({ where: { id: input.projectId } })"),
+        gated("protectedOrganizationProcedure", "ctx.prisma.organization.update({ where: { id: input.orgId }, data: {} })"),
+        "export const f = (ctx) => ctx.prisma.organization.delete({ where: { id: ctx.session.orgId } });",
+        "export async function f() { const session = await getServerSession(authOptions); return prisma.organization.findFirst({ where: { id: session.user.organizationId } }); }",
       ]) {
-        expect(detectPrismaTenantScopeFindings(file(`export const f = () => ${call};`)), call).toHaveLength(0);
+        expect(detectPrismaTenantScopeFindings(file(text)), text).toHaveLength(0);
       }
-      for (const call of [
-        "prisma.project.findUnique({ where: { id: input.datasetId } })",
-        "prisma.organization.findUnique({ where: { id: input.projectId } })",
-        "prisma.dataset.findUnique({ where: { id: input.projectId } })",
-        "prisma.project.findUnique({ where: { id: input.id } })",
-        "prisma.user.findUnique({ where: { id: input.userId } })",
+      for (const text of [
+        "export default async function handler(req, res) { return prisma.organization.findUnique({ where: { id: req.query.orgId } }); }",
+        "export default async function handler(req, res) { const { orgId } = req.body; return prisma.organization.update({ where: { id: orgId }, data: {} }); }",
+        "export const f = (projectId: string) => prisma.project.findUnique({ where: { id: projectId } });",
+        gated("protectedOrganizationProcedure", "ctx.prisma.project.findUnique({ where: { id: input.projectId } })"),
+        gated("publicProcedure", "ctx.prisma.project.findUnique({ where: { id: input.projectId } })"),
+        gated("publicProjectProcedure", "ctx.prisma.project.findUnique({ where: { id: input.projectId } })"),
+        gated("protectedProjectProcedure", "ctx.prisma.project.findUnique({ where: { id: input.datasetId } })"),
+        gated("protectedProjectProcedure", "ctx.prisma.organization.findUnique({ where: { id: input.projectId } })"),
+        "export const f = (input) => prisma.project.findUnique({ where: { id: input.projectId } });",
+        // A session-derived key of ANOTHER entity, and a session tenant key on a non-tenant model.
+        "export const f = (ctx) => ctx.prisma.organization.update({ where: { id: ctx.session.projectId }, data: {} });",
+        "export const f = (ctx) => ctx.prisma.dataset.delete({ where: { id: ctx.session.projectId } });",
       ]) {
-        expect(detectPrismaTenantScopeFindings(file(`export const f = () => ${call};`)), call).toHaveLength(1);
+        expect(detectPrismaTenantScopeFindings(file(text)), text).toHaveLength(1);
       }
+    });
+
+    it("judges a session id by the chain's root, never by a name containing 'session'", () => {
+      for (const body of [
+        "return prisma.user.findUnique({ where: { id: req.body.sessionUserId } });",
+        "return prisma.user.findUnique({ where: { id: lookupSessionUser(req.query.id) } });",
+        "const sessionUserId = req.body.userId;\n  return prisma.user.update({ where: { id: sessionUserId }, data: {} });",
+        "return prisma.user.findUnique({ where: { id: req.query.session } });",
+        "const session = await getServerSession(req.query.token);\n  return prisma.user.findUnique({ where: { id: session.user.id } });",
+      ]) {
+        expect(detectPrismaTenantScopeFindings(file(`export async function handler(req, res) {\n  ${body}\n}\n`)), body).toHaveLength(1);
+      }
+      expect(detectPrismaTenantScopeFindings(file("export async function handler(req, res) {\n  return prisma.user.findUnique({ where: { id: req.session.userId } });\n}\n"))).toHaveLength(0);
+      // A session-named root still refuses a request bag on its chain.
+      expect(detectPrismaTenantScopeFindings(file("export const h = (userSession) => prisma.user.findUnique({ where: { id: userSession.body.userId } });"))).toHaveLength(1);
     });
 
     const checked = (guard: string, verb = "findUnique") => `export async function upsert(tx, modelId: string, projectId: string) {
@@ -194,6 +218,7 @@ describe("prisma-tenant-scope (#760 — Prisma query filtered by primary key alo
         "if (existing.projectId !== projectId) throw new NotFound();",
         "if (!existing || existing?.organizationId != ctx.session.orgId) return null;",
         "if (projectId !== existing.projectId) { return undefined; }",
+        'if (existing.ownerId !== user.id) return res.status(404).json({ error: "not found" });',
       ]) {
         expect(detectPrismaTenantScopeFindings(file(checked(guard))), guard).toHaveLength(0);
       }
@@ -207,6 +232,8 @@ describe("prisma-tenant-scope (#760 — Prisma query filtered by primary key alo
         'if (existing.projectId !== "p1") throw new NotFound();',
         "if (existing.projectId !== projectId && isAdmin) throw new NotFound();",
         "if (existing.projectId === projectId) throw new NotFound();",
+        "if (existing.ownerId !== user.id) return res.json(existing);",
+        "if (existing.projectId !== projectId) { log(); return { data: existing }; }",
         "",
       ]) {
         expect(detectPrismaTenantScopeFindings(file(checked(guard))), guard).toHaveLength(1);

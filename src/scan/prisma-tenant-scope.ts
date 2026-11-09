@@ -114,16 +114,56 @@ function bindingInitializer(name: ts.Identifier): ts.Expression | undefined {
 
 // #1714: a value read off the caller's session (`ctx.session.user.id`, `session.user.id`,
 // `req.session.userId`), directly or through same-function bindings. A user row selected by that id
-// is the caller's own, so it needs no further tenant scope.
-function sessionDerived(expr: ts.Expression, depth = 0): boolean {
-  const e = unwrap(expr);
-  if (ts.isIdentifier(e)) {
-    if (/session/i.test(e.text)) return true;
-    const init = depth < 4 ? bindingInitializer(e) : undefined;
-    return init !== undefined && sessionDerived(init, depth + 1);
+// is the caller's own, so it needs no further tenant scope. Judged by the access chain's ROOT, never by
+// a name merely containing "session" (fix round of GitLab #1714): `req.body.sessionUserId` and
+// `lookupSessionUser(req.query.id)` are request values. The root is a session binding (`session`,
+// `authSession`, a parameter or a same-function binding whose initializer is session-derived), a
+// context or request object read through its `.session` member, or a `get…Session(...)`/`auth()` call
+// given no request value. Any request bag on the chain (body, query, params, input, …) refuses it.
+const REQUEST_BAG = /^(body|query|params|input|searchParams|headers|cookies|nextUrl|url)$/i;
+const SESSION_ROOT = /^(session|\w+Session)$/;
+const CONTEXT_ROOT = /^(ctx|context|req|request|event|locals)$/;
+const SESSION_CALL = /^(get\w*Session|auth)$/;
+
+function accessChain(expr: ts.Expression): { root: ts.Expression; members: string[] } {
+  const members: string[] = [];
+  let e = unwrap(expr);
+  for (;;) {
+    if (ts.isPropertyAccessExpression(e)) {
+      members.unshift(e.name.text);
+      e = unwrap(e.expression);
+    } else if (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression)) {
+      members.unshift(e.argumentExpression.text);
+      e = unwrap(e.expression);
+    } else return { root: e, members };
   }
-  if (ts.isPropertyAccessExpression(e)) return /session/i.test(e.name.text) || sessionDerived(e.expression, depth);
-  if (ts.isCallExpression(e)) return sessionDerived(e.expression, depth);
+}
+
+function readsRequest(expr: ts.Expression): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isPropertyAccessExpression(n) && REQUEST_BAG.test(n.name.text)) found = true;
+    else if (ts.isIdentifier(n) && /^(req|request|input)$/.test(n.text)) found = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(expr);
+  return found;
+}
+
+function sessionDerived(expr: ts.Expression, depth = 0): boolean {
+  const { root, members } = accessChain(expr);
+  if (members.some((m) => REQUEST_BAG.test(m))) return false;
+  if (ts.isIdentifier(root)) {
+    const init = depth < 4 ? bindingInitializer(root) : undefined;
+    if (init !== undefined) return sessionDerived(init, depth + 1);
+    if (SESSION_ROOT.test(root.text)) return true;
+    return CONTEXT_ROOT.test(root.text) && /^session$/i.test(members[0] ?? "");
+  }
+  if (ts.isCallExpression(root)) {
+    const callee = unwrap(root.expression);
+    return ts.isIdentifier(callee) && SESSION_CALL.test(callee.text) && !root.arguments.some(readsRequest);
+  }
   return false;
 }
 
@@ -138,11 +178,13 @@ function idValue(where: ts.ObjectLiteralExpression): ts.Expression | undefined {
 
 const USER_MODEL = /^users?$/i;
 
-// #1714: the tenant row itself, selected by its own tenant key (`prisma.project.findUnique({ where:
-// { id: input.projectId } })`, `organization.update({ where: { id: ctx.session.orgId } })`). It is as
-// scoped as `where: { id, projectId: input.projectId }`, which the column vocabulary already clears:
-// both rest on the same tenant key. It cleared 26 of the 41 reachable Langfuse @ 0ca8994 rows left
-// after the column, own-row and owner-check rules, all false (MEASURED 2026-11-08).
+// #1714: the tenant row itself, selected by its own tenant key, ONLY where that key is proven to be
+// the caller's: read off the session (`organization.update({ where: { id: ctx.session.orgId } })`),
+// or the `input.<key>` of a tRPC procedure whose name gates that entity's membership
+// (`protectedProjectProcedure` for `input.projectId`, Langfuse's shape). A key from a request bag or
+// an unknown parameter (`prisma.organization.findUnique({ where: { id: req.query.orgId } })`) is the
+// cross-tenant IDOR itself and keeps the finding (fix round of GitLab #1714: the first version
+// cleared every own-key lookup whatever the key's source).
 const TENANT_ENTITY: Record<string, string> = {
   project: "project", org: "org", organization: "org", organisation: "org", tenant: "tenant", workspace: "workspace", team: "team", account: "account", company: "company", customer: "customer",
 };
@@ -150,16 +192,48 @@ function terminalName(expr: ts.Expression): string | undefined {
   const e = unwrap(expr);
   return ts.isIdentifier(e) ? e.text : ts.isPropertyAccessExpression(e) ? e.name.text : undefined;
 }
-function tenantRowByOwnKey(model: string, id: ts.Expression): boolean {
+const PROCEDURE_ENTITY: Record<string, RegExp> = { project: /Project/, org: /Org/, tenant: /Tenant/, workspace: /Workspace/, team: /Team/, account: /Account/, company: /Company/, customer: /Customer/ };
+
+// The resolver of `<procedure>.input(...).query(({ input }) => ...)` encloses `node`, and the
+// procedure's name says it gates membership of `entity` (`protectedProjectProcedure`).
+function gatedByProcedure(node: ts.Node, entity: string): boolean {
+  for (let n: ts.Node | undefined = node.parent; n && !ts.isSourceFile(n); n = n.parent) {
+    if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || !/^(query|mutation|subscription)$/.test(n.expression.name.text)) continue;
+    let receiver: ts.Expression = n.expression.expression;
+    while (ts.isCallExpression(receiver) || ts.isPropertyAccessExpression(receiver)) receiver = ts.isCallExpression(receiver) ? receiver.expression : receiver.expression;
+    if (ts.isIdentifier(receiver) && /^protected\w*Procedure$/.test(receiver.text) && (PROCEDURE_ENTITY[entity]?.test(receiver.text) ?? false)) return true;
+  }
+  return false;
+}
+
+function tenantRowByOwnKey(model: string, id: ts.Expression, call: ts.Node): boolean {
   const entity = TENANT_ENTITY[model.toLowerCase().replace(/s$/, "")];
   const key = /^(.+?)_?id$/i.exec(terminalName(id) ?? "");
-  return entity !== undefined && key !== null && TENANT_ENTITY[key[1]!.toLowerCase()] === entity;
+  if (entity === undefined || key === null || TENANT_ENTITY[key[1]!.toLowerCase()] !== entity) return false;
+  if (sessionDerived(id)) return true;
+  const { root, members } = accessChain(id);
+  return ts.isIdentifier(root) && root.text === "input" && members.length === 1 && gatedByProcedure(call, entity);
 }
 const READ_VERBS = new Set(["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow"]);
 
-function endsFlow(statement: ts.Statement): boolean {
-  if (ts.isThrowStatement(statement) || ts.isReturnStatement(statement)) return true;
-  return ts.isBlock(statement) && statement.statements.some((s) => ts.isThrowStatement(s) || ts.isReturnStatement(s));
+// The guard's branch rejects: it throws, or returns something that does not carry the fetched row
+// (fix round of GitLab #1714: `if (row.ownerId !== user.id) return res.json(row)` hands the row out).
+function mentions(node: ts.Node, row: string): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isIdentifier(n) && n.text === row) found = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return found;
+}
+function rejects(statement: ts.Statement, row: string): boolean {
+  if (ts.isThrowStatement(statement)) return true;
+  if (ts.isReturnStatement(statement)) return statement.expression === undefined || !mentions(statement.expression, row);
+  if (!ts.isBlock(statement)) return false;
+  const exit = statement.statements.find((s) => ts.isThrowStatement(s) || ts.isReturnStatement(s));
+  return exit !== undefined && rejects(exit, row);
 }
 
 const isLiteral = (e: ts.Expression): boolean =>
@@ -204,7 +278,7 @@ function ownerCheckedAfterFetch(call: ts.CallExpression): boolean {
   if (!ts.isVariableStatement(statement) || !(ts.isBlock(block) || ts.isSourceFile(block))) return false;
   const row = decl.name.text;
   const index = block.statements.indexOf(statement);
-  return block.statements.slice(index + 1, index + 1 + OWNER_CHECK_WINDOW).some((s) => ts.isIfStatement(s) && guardCondition(s.expression, row) && endsFlow(s.thenStatement));
+  return block.statements.slice(index + 1, index + 1 + OWNER_CHECK_WINDOW).some((s) => ts.isIfStatement(s) && guardCondition(s.expression, row) && rejects(s.thenStatement, row));
 }
 
 // The `prisma.<model>.<verb>` shape: a call whose callee is `<clientAccess>.<model>.<verb>`, with a
@@ -241,7 +315,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
         if (whereProp && ts.isPropertyAssignment(whereProp) && ts.isObjectLiteralExpression(whereProp.initializer)) {
           const where = whereProp.initializer;
           const id = idValue(where);
-          const ownRow = id !== undefined && ((USER_MODEL.test(shape.model) && sessionDerived(id)) || tenantRowByOwnKey(shape.model, id));
+          const ownRow = id !== undefined && ((USER_MODEL.test(shape.model) && sessionDerived(id)) || tenantRowByOwnKey(shape.model, id, node));
           const ownerChecked = READ_VERBS.has(shape.verb) && ownerCheckedAfterFetch(node);
           if (hasIdKey(where) && !hasTenantScopeKey(where) && !ownRow && !ownerChecked) {
             findings.push(

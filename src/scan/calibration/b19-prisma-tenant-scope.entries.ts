@@ -54,9 +54,18 @@ export const b19PrismaTenantScopeEntries: CorpusEntry[] = [
   {
     id: "N-PRISMA-TENANT-ROW",
     kind: "negative",
-    cls: "the tenant row itself (project, organization) selected by its own tenant key",
+    cls: "the tenant row itself selected by its own key, where the key is proven to be the caller's",
     location: "src/db/tenant-row-repo.ts",
     match: ["prisma-tenant-scope"],
-    note: "GitLab #1714: prisma.project.findUnique({ where: { id: projectId } }) and prisma.organization.update({ where: { id: input.orgId } }). The tenant row selected by its own key is as scoped as { id, projectId }; tenantRowByOwnKey() in src/scan/prisma-tenant-scope.ts clears it only when the key names the model's own tenant entity. It cleared 26 of the 41 reachable Langfuse @ 0ca8994 rows left after the column, own-row and owner-check rules (MEASURED 2026-11-08).",
+    note: "GitLab #1714 (fix round): prisma.project.findUnique({ where: { id: input.projectId } }) inside a protectedProjectProcedure resolver, and prisma.organization.update({ where: { id: ctx.session.orgId } }). tenantRowByOwnKey() in src/scan/prisma-tenant-scope.ts clears an own-key tenant-row lookup only when the key is session-derived or the input of a procedure that gates that entity's membership (the Langfuse tRPC shape). Twin of P-PRISMA-TENANT-ROW-REQUEST.",
+  },
+  {
+    id: "P-PRISMA-TENANT-ROW-REQUEST",
+    kind: "positive",
+    cls: "the tenant row selected by its own key taken from the request (cross-tenant IDOR)",
+    location: "src/db/tenant-row-request.ts",
+    match: ["prisma-tenant-scope"],
+    expectedTier: "review",
+    note: "GitLab #1714 fix round: prisma.organization.findUnique({ where: { id: req.query.orgId } }) reads whichever organization the caller names. The first #1714 version cleared every own-key tenant-row lookup whatever the key's source and went silent here (measured by the verifier: 1 finding on main, 0 at b0202182). It must report at review tier.",
   },
 ];
