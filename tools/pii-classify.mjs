@@ -47,6 +47,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
@@ -1260,15 +1261,18 @@ async function classifyFromSchema() {
 // that m10Schema lifts into the not-assessed reason. The reason is a 200-character tail excerpt that
 // the ledger's own trailers and a long path would otherwise push the cause out of.
 const CAUSE_TOKEN = /[^A-Za-z0-9_.-]/g;
+const STACK_FRAME = /^\s*at (?:async )?([A-Za-z_$][\w$.]*) \((.+?):(\d+):\d+\)$/;
 function assessmentFailureLines(error) {
   const message = error instanceof Error ? error.message : String(error);
-  // The first frame that is Harvey's own named code: not node:internal, not an anonymous callback,
-  // and shown with its file's basename so no machine-local checkout path reaches a client report.
-  const frame = error instanceof Error
-    ? error.stack?.split("\n").map((l) => /^\s*at (?:async )?([A-Za-z_$][\w$.]*) \((.+?):(\d+):\d+\)$/.exec(l)).find((m) => m && !m[2].startsWith("node:"))
-    : undefined;
+  const ownFile = basename(fileURLToPath(import.meta.url));
+  // The frame that is Harvey's own named code, shown with its file's basename so no machine-local
+  // checkout path reaches a client report. Instrumentation that patches fs (the test-deps tracer on
+  // main's full run, GitLab #1856) sits above the caller as a named `wrapper` frame, so the first
+  // frame in this file is preferred and the first non-node frame is only the fallback.
+  const frames = error instanceof Error ? (error.stack?.split("\n") ?? []).map((l) => STACK_FRAME.exec(l)).filter(Boolean) : [];
+  const frame = frames.find((m) => basename(m[2]) === ownFile) ?? frames.find((m) => !m[2].startsWith("node:"));
   const fn = frame?.[1];
-  const where = frame ? `${fn} ${basename(frame[2])}:${frame[3]}` : undefined;
+  const where = frame ? `${fn} ${basename(frame[2]).replace(/[?#].*$/, "")}:${frame[3]}` : undefined;
   const full = redactSecrets(`${message}${where ? ` (at ${where})` : ""}`).replace(/\s+/g, " ");
   const code = error instanceof Error ? (error.code ?? error.name) : "Error";
   const file = typeof error?.path === "string" ? basename(error.path) : undefined;

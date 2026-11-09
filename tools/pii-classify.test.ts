@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { validateFindings } from "../src/findings.js";
 import {
@@ -1068,6 +1068,38 @@ describe("pii-classify --schema CLI — multiple targets (#770)", () => {
     expect(failure?.stderr).toMatch(/ \(at readSchemaSql pii-classify\.mjs:\d+\)/);
     expect(failure?.stderr).toMatch(/^M10-CAUSE: EACCES in readSchemaSql on locked\.sql$/m);
     expect(failure?.stderr).not.toContain(REPO_ROOT);
+  });
+
+  // Main's light:verify runs the suite under the test-deps tracer (GitLab #1688), which patches every
+  // fs read with a function named `wrapper` and injects itself into each child through NODE_OPTIONS.
+  // The first non-node frame of an fs error is then the wrapper, and the cause read "EACCES in
+  // wrapper" on main only: a merge-request pipeline does not trace, so !188 was green there (GitLab #1856).
+  it("names readSchemaSql, not the fs wrapper, when the test-deps tracer has patched fs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-pii-traced-"));
+    dirs.push(dir);
+    mkdirSync(join(dir, "migrations"));
+    writeFileSync(join(dir, "migrations", "locked.sql"), "create table t (id int);\n", { mode: 0o000 });
+    const tracer = pathToFileURL(join(REPO_ROOT, "tools", "test-deps-trace.mjs"));
+    tracer.searchParams.set("out", join(dir, "trace.jsonl"));
+    tracer.searchParams.set("root", REPO_ROOT);
+    tracer.searchParams.set("test", "tools/pii-classify.test.ts");
+    tracer.searchParams.set("end", "1");
+    // The child's own trace target too: under main's traced run every process inherits main's
+    // HARVEY_TEST_DEPS_OUT, and a tracer whose query names a different file stands down (#1857).
+    const env = { ...process.env, HARVEY_TEST_DEPS_OUT: join(dir, "trace.jsonl"), NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${tracer.href}`].filter(Boolean).join(" ") };
+
+    let failure: { status: number; stderr: string } | undefined;
+    try {
+      execFileSync("node_modules/.bin/tsx", [CLI, "--schema", join(dir, "migrations")], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
+    } catch (error) {
+      failure = error as { status: number; stderr: string };
+    }
+    // The tracer was live in the child: it recorded the CLI module it loaded.
+    expect(readFileSync(join(dir, "trace.jsonl"), "utf8")).toContain("tools/pii-classify.mjs");
+    expect(failure?.status).toBe(1);
+    expect(failure?.stderr).toMatch(/ \(at readSchemaSql pii-classify\.mjs:\d+\)/);
+    expect(failure?.stderr).toMatch(/^M10-CAUSE: EACCES in readSchemaSql on locked\.sql$/m);
+    expect(failure?.stderr).not.toContain("wrapper");
   });
 
   // The cause is built from a file name a target controls, so it must pass the secret redactor.
