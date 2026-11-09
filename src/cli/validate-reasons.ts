@@ -65,6 +65,14 @@ import {
 } from "../recorded-reasons.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+// DECISION (GitLab #1750): on this timeout only the `sh` is killed, so a falsifier's own children are
+// orphaned and run on. Orphans are accepted rather than killed as a group. MEASURED by the #1750
+// verifier on macOS: /bin/sh forks instead of exec'ing under `eval`, the delete-probe harness is
+// orphaned, runs to completion and removes its containers, and the reason reads UNVERIFIABLE. A group
+// kill would need `detached: true`, which also takes every falsifier out of the terminal's foreground
+// group, so a Ctrl-C on this command would stop reaching them: that cost has not been weighed against
+// the leak, which the harness's own retrying teardown (tools/postgrest-delete-probe-teardown.mjs)
+// already closes. Falsifier for this decision: a falsifier that leaves state behind when orphaned.
 const FALSIFIER_TIMEOUT_MS = 120_000;
 
 function renderBaseline(claims: { file: string; text: string }[]): string {

@@ -23,8 +23,9 @@
 //     Exit 1:   the reason still holds (the receipt names which limits were observed).
 //     Exit 127: nothing was checked: the stack could not be stood up (no Docker, image missing,
 //               readiness timeout), the harness itself crashed (any unexpected throw, an unwritable
-//               --out, a syntax error), or SIGINT/SIGTERM interrupted it (containers are removed
-//               first). Exit 1 is also Node's crash code and validate-reasons reads every non-127
+//               --out, a syntax error), SIGINT/SIGTERM interrupted it (containers are removed
+//               first), or teardown was itself interrupted or left a container or network behind
+//               (removals are retried, then read back from docker; GitLab #1750). Exit 1 is also Node's crash code and validate-reasons reads every non-127
 //               non-zero exit as "holds", so a crash must never be allowed to exit 1.
 //
 // Negative controls (each perturbs exactly one arm; prove the harness can see the difference):
@@ -44,6 +45,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { exitCodeAfterTeardown, teardown as runTeardown, teardownIncomplete, teardownProblem } from "./postgrest-delete-probe-teardown.mjs";
 import { URL } from "node:url";
 
 const POSTGRES_IMAGE = "postgres@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab"; // postgres:16-alpine
@@ -274,31 +276,29 @@ async function main() {
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 
-function teardown() {
-  const removed = [];
-  for (const name of created.containers.splice(0).reverse()) removed.push({ container: name, status: docker(["rm", "-f", "-v", name]).status });
-  if (created.network) removed.push({ network: created.network, status: docker(["network", "rm", created.network]).status });
-  created.network = null;
-  return removed;
-}
+const teardown = () => runTeardown({ docker, run, created });
 
 function safeTeardown() {
   try {
     return teardown();
   } catch (error) {
-    return [{ error: String(error.message ?? error) }];
+    return { removed: [{ error: String(error.message ?? error) }], interrupted: false, leftover: null };
   }
 }
+
+const teardownReceipt = (t) => ({ removed: t.removed, interrupted: t.interrupted, leftover: t.leftover });
 
 // Any exit path other than a genuine probe result is 127. validate-reasons kills a falsifier after
 // 120 s and reads a signal death, a crash (Node exits 1) and exit 1 alike as a reason that holds.
 function fatal(why) {
   const receipt = { harness: "tools/postgrest-delete-probe.mjs", run, error: why, notChecked: true };
   receipt.digest = sha256(JSON.stringify(receipt));
-  receipt.teardown = safeTeardown();
+  const t = safeTeardown();
+  receipt.teardown = teardownReceipt(t);
   try {
     process.stdout.write(JSON.stringify(receipt, null, 2) + "\n");
     process.stderr.write(`NOT CHECKED: ${why}\n`);
+    if (teardownIncomplete(t)) process.stderr.write(`NOT CLEAN: ${teardownProblem(t)}\n`);
   } catch {
     // stdout already gone; the exit code is the signal that matters
   }
@@ -310,6 +310,7 @@ process.on("unhandledRejection", (error) => fatal(`unhandled rejection ${String(
 
 let exitCode;
 let receipt;
+let td;
 try {
   try {
     receipt = await main();
@@ -320,8 +321,11 @@ try {
     exitCode = NOT_CHECKED;
   } finally {
     receipt ??= { harness: "tools/postgrest-delete-probe.mjs", run, notChecked: true };
-    receipt.teardown = safeTeardown();
+    td = safeTeardown();
+    receipt.teardown = teardownReceipt(td);
   }
+  const unclean = teardownIncomplete(td);
+  exitCode = exitCodeAfterTeardown(exitCode, td, NOT_CHECKED);
   const text = JSON.stringify(receipt, null, 2) + "\n";
   if (outDir) {
     mkdirSync(outDir, { recursive: true });
@@ -329,7 +333,9 @@ try {
   }
   process.stdout.write(text);
   process.stderr.write(
-    exitCode === NOT_CHECKED
+    unclean
+      ? `NOT CHECKED: ${teardownProblem(td)}, so this result cannot be trusted as a measurement and is not reported as either answer.\n`
+      : exitCode === NOT_CHECKED
       ? "NOT CHECKED: the disposable stack did not come up; nothing was measured.\n"
       : exitCode === 1
         ? "REASON HOLDS: the browser checker must keep not sending DELETE.\n"
