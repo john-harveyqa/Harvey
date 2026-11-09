@@ -1,4 +1,4 @@
-// #300: the per-target Stryker setup the M8 corpus job (.github/workflows/corpus-m8.yml) needs to
+// #300: the per-target Stryker setup the M8 corpus job (GitHub workflow removed in #1480; no GitLab job exists yet, `blocked` in ci/gitlab/migration-map.json) needs to
 // score the corpus targets that have a real test suite.
 //
 // WHY THIS IS VENDORED PER TARGET AND NOT GENERATED. src/cli/mutation-scan.ts deliberately does not

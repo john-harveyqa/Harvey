@@ -46,6 +46,21 @@ function toPathString(value) {
   return null;
 }
 
+/** This module as an `--import` flag that carries its own configuration in the URL query. */
+export function tracerImportFlag({ out, root, test }) {
+  const url = new URL(SELF_URL);
+  url.search = "";
+  url.searchParams.set("out", out);
+  url.searchParams.set("root", root);
+  url.searchParams.set("test", test);
+  // Must stay last, and must not end in a TypeScript-looking suffix. tsx scans NODE_OPTIONS
+  // `--import` specifiers with /\.(?:[cm]?ts|tsx)(?:[?#].*)?$/ and, on a match, decides a TypeScript
+  // preload is present and abandons its in-thread registerHooks path for the loader-worker thread,
+  // where esbuild starts a service child process. A `test=...x.test.ts` query tail matched (#1616).
+  url.searchParams.set("end", "1");
+  return `--import=${url.href}`;
+}
+
 export function installTestDepsTrace({ root, out, test, child = false }) {
   const existing = globalThis[INSTALLED];
   if (existing) { existing.test = test; return existing; }
@@ -108,20 +123,7 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   // ---- child_process ---------------------------------------------------------------------------
   const currentTest = () => { try { return state.test() || null; } catch { return null; } };
 
-  /** This module as an `--import` target that carries its own configuration in the URL query. */
-  function tracerImport(testFile) {
-    const url = new URL(SELF_URL);
-    url.search = "";
-    url.searchParams.set("out", out);
-    url.searchParams.set("root", root);
-    url.searchParams.set("test", testFile);
-    // Must stay last, and must not end in a TypeScript-looking suffix. tsx scans NODE_OPTIONS
-    // `--import` specifiers with /\.(?:[cm]?ts|tsx)(?:[?#].*)?$/ and, on a match, decides a TypeScript
-    // preload is present and abandons its in-thread registerHooks path for the loader-worker thread,
-    // where esbuild starts a service child process. A `test=...x.test.ts` query tail matched (#1616).
-    url.searchParams.set("end", "1");
-    return `--import=${url.href}`;
-  }
+  const tracerImport = (testFile) => tracerImportFlag({ out, root, test: testFile });
 
   /**
    * Environment a non-Node launcher (tsx, pnpm, bash, ...) hands on: the caller's choice plus this

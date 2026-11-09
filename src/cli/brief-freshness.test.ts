@@ -135,9 +135,8 @@ describe("engagement bootstrap: freshness banner and catalog provenance (#678)",
 // child process, not a ten-module audit.
 describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wiring)", () => {
   const GROUP_GRACE_MS = 1_000;
-  // The banner's first line, printed whatever the verdict, immediately before the check decides.
-  const CHECK_RAN = "M1 semantic brief (D-091):";
   const CHECK_PASSED = "vendored brief covers every class the target catalogues";
+  const STOPPED_AFTER_CHECK = "run-audit: stopping after the brief check";
 
   function targetShippingCatalog(extra: string): string {
     const target = mkdtempSync(join(tmpdir(), "harvey-runaudit-brief-"));
@@ -215,104 +214,76 @@ describe("run-audit refuses to start on a stale brief (#678 criterion 1, CLI wir
     }
   });
 
-  // Ended by evidence, never by a wall-clock cap (#1497). Two fixed caps used to decide the outcome
-  // here, 15 s to the first byte and 4 s after it. On a contended host run-audit's module load alone
-  // outlasted the first, and BOTH directions failed with empty output (`expected 143 to be 1`,
-  // ~/.cache/claude-raw-logs/Harvey/2026-10-21-reasons-decisions-verify.log).
+  // Ended by evidence, never by a wall-clock cap (#1497), and at a point that does not depend on timing (#1670).
   //
   // A stale brief ends the run by itself: run-audit prints BRIEF STALE and exits 1 before any module.
-  // A fresh one goes on into the ten-module audit, whose modules start scanner children in run-audit's
-  // own process group. So "got past the check" is observed rather than timed: the banner arrived AND
-  // a descendant joined the group after it. Only then is the group terminated. Watching starts on
-  // the banner whatever its verdict, so a stale run that failed to stop is caught the same way
-  // instead of running a whole audit. A run that does neither fails on vitest's test timeout, and
-  // afterEach reaps it.
-  function runAudit(target: string): Promise<{ status: number | null; out: string; ranOn: boolean; cleanup: { pgid: number | undefined; termSent: boolean; killSent: boolean; settled: boolean } | null }> {
+  // A fresh one used to go on into the ten-module audit and was SIGTERMed once a scanner descendant
+  // joined its process group, so how far the audit got, and therefore which files and children the
+  // test touched, varied from run to run (557 vs 537 distinct trace records over three traces of this
+  // file, GitLab #1670). Now both runs ask for HARVEY_STOP_AFTER=brief-check: run-audit stops, status 0,
+  // right after the check has decided and passed. A run that never stops fails on vitest's test
+  // timeout, and afterEach reaps its group.
+  function runAudit(target: string): Promise<{ status: number | null; out: string }> {
     return new Promise((resolveRun, rejectRun) => {
       // node --import tsx, not node_modules/.bin/tsx: that CLI driver is a second Node process in
       // front of the real one, startup cost this test does not need.
       const child = spawn(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "run-audit.ts"), target], {
         cwd: REPO_ROOT,
-        // run-audit starts real scanner descendants after the fresh-brief banner. It must own a
-        // distinct group so they can be observed, and reaped before the fixture teardown runs.
+        env: { ...process.env, HARVEY_STOP_AFTER: "brief-check" },
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
       if (child.pid !== undefined) startedGroups.add(child.pid);
       let stdout = "";
       let stderr = "";
-      let closed = false;
-      let watching = false;
-      let ranOn = false;
-      let cleanup: Promise<{ pgid: number | undefined; termSent: boolean; killSent: boolean; settled: boolean }> | null = null;
-      const watchForDescendant = async (): Promise<void> => {
-        // A member already present at the banner is not evidence: on a cold tsx cache the loader's
-        // esbuild service joins the group during module load (seen while mutating run-audit.ts).
-        const atBanner = new Set(await actualOwnedGroupMembers(child.pid));
-        while (!closed) {
-          if ((await actualOwnedGroupMembers(child.pid)).some((member) => !atBanner.has(member))) {
-            ranOn = true;
-            cleanup = terminateAndReapOwnedGroup(child.pid);
-            return;
-          }
-          await new Promise((resolveWait) => setTimeout(resolveWait, 25));
-        }
-      };
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (chunk: string) => {
-        stdout += chunk;
-        if (watching || !stdout.includes(CHECK_RAN)) return;
-        watching = true;
-        watchForDescendant().catch(rejectRun);
-      });
+      child.stdout.on("data", (chunk: string) => (stdout += chunk));
       child.stderr.on("data", (chunk: string) => (stderr += chunk));
       child.once("error", rejectRun);
-      child.once("close", (code) => {
-        closed = true;
-        void (async () => {
-          const completedCleanup = cleanup === null ? null : await cleanup;
-          if (completedCleanup !== null && !completedCleanup.settled) {
-            rejectRun(new Error("run-audit cleanup left its owned process group running"));
-            return;
-          }
-          resolveRun({ status: code, out: `${stdout}${stderr}`, ranOn, cleanup: completedCleanup });
-        })().catch(rejectRun);
-      });
+      child.once("close", (code) => resolveRun({ status: code, out: `${stdout}${stderr}` }));
     });
   }
 
   it("exits 1 and names the class before a single module runs", async () => {
-    const { status, out, ranOn, cleanup } = await runAudit(targetShippingCatalog("\n### 99. Brand-new class the vendored brief lacks\n"));
+    const { status, out } = await runAudit(targetShippingCatalog("\n### 99. Brand-new class the vendored brief lacks\n"));
     expect(status).toBe(1);
     expect(out).toContain("BRIEF STALE");
     expect(out).toContain("brand-new class the vendored brief lacks");
     // The refusal has to precede the audit, or a stale brief costs a full ten-module run first.
     expect(out).not.toContain("COVERAGE PASS");
     expect(out).not.toContain("Hotspot analysis");
-    expect(ranOn).toBe(false);
-    expect(cleanup).toBeNull();
+    expect(out).not.toContain(STOPPED_AFTER_CHECK);
   });
 
   // Both directions on the SAME target shape: the identical tree with a catalog the vendored copy
   // does cover must get past the check. Without this the test above passes for a bad reason
   // (anything that makes run-audit exit 1) instead of for the stale brief.
   it("gets past the check on the same tree when the catalog holds no new class", async () => {
-    const { status, out, ranOn, cleanup } = await runAudit(targetShippingCatalog(""));
+    const { status, out } = await runAudit(targetShippingCatalog(""));
     expect(out).toContain(CHECK_PASSED);
     expect(out).not.toContain("BRIEF STALE");
-    // It ran ON past the check rather than refusing: the audit started a scanner child after the
-    // verdict, and only then was the group terminated.
-    expect(status).not.toBe(1);
-    expect(ranOn).toBe(true);
-    expect(cleanup).toMatchObject({ termSent: true, settled: true });
-    if (cleanup === null) throw new Error("fresh audit did not retain its cleanup receipt");
-    try {
-      expect(await actualOwnedGroupMembers(cleanup.pgid)).toEqual([]);
-    } finally {
-      // Reap the observed group after a failing root-only-signal control.
-      await forceReapObservedGroup(cleanup.pgid);
-    }
+    // It went ON past the check rather than refusing: run-audit reached the line after the verdict.
+    expect(status).toBe(3);
+    expect(out).toContain(STOPPED_AFTER_CHECK);
+  });
+
+  // The seam ends a run before any module, so outside vitest it must refuse rather than exit as if the audit finished.
+  it("refuses HARVEY_STOP_AFTER outside vitest: exit 2, stderr names the variable, no seam line", async () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, HARVEY_STOP_AFTER: "brief-check" };
+    delete env.VITEST;
+    const child = spawn(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "run-audit.ts"), targetShippingCatalog("")], { cwd: REPO_ROOT, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    if (child.pid !== undefined) startedGroups.add(child.pid);
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => (out += chunk));
+    let err = "";
+    child.stderr.on("data", (chunk: string) => (err += chunk));
+    const [status] = (await once(child, "close")) as [number | null];
+    expect(status, err).toBe(2);
+    expect(err).toContain("HARVEY_STOP_AFTER");
+    expect(out).not.toContain(STOPPED_AFTER_CHECK);
   });
 
   it("escalates an owned TERM-resistant child before its pipe-holding close event", async () => {

@@ -207,6 +207,26 @@ describe("test-deps CLI (GitLab #1603)", () => {
       run.cleanUp();
     }
   });
+
+  // GitLab #1641 criterion 2. A fixture repo does not meet the real repository's manifest controls, so the
+  // "not blocked" direction is a trace that gets PAST the failed-alone gate and stops at the controls
+  // (a later stage, with its own message); the blocked direction stops at the gate. The two runs differ
+  // only in whether a.test.ts throws.
+  it.each([
+    { name: "a test that fails alone too", body: 'it("fails", () => { throw new Error("always"); });', stage: "failed alone too; a failing test's edge set is partial, so nothing was written", other: "fails its controls" },
+    { name: "a passing test", body: 'it("passes", () => {});', stage: "fails its controls, so nothing was written", other: "failed alone too" },
+  ])("a trace over $name stops at the expected stage", ({ body, stage, other }) => {
+    const fixture = signalFixture();
+    writeFileSync(join(fixture.root, "a.test.ts"), `import { it } from "vitest";\n${body}\n`);
+    mkdirSync(join(fixture.root, "tools"));
+    writeFileSync(join(fixture.root, "tools", "test-deps.vitest.config.ts"), `export default { test: { setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };\n`);
+    const manifest = join(fixture.root, "fresh-manifest.json");
+    const run = cli(["--full", "--root", fixture.root, "--manifest", manifest]);
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(run.stderr).toContain(stage);
+    expect(run.stderr).not.toContain(other);
+    expect(existsSync(manifest)).toBe(false);
+  });
 });
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };

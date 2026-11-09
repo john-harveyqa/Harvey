@@ -24,7 +24,8 @@
 // its `monero/patches/**` fork-mirror).
 //
 // LAYER 2 NOW EXISTS (#263): `pnpm corpus-drift` (src/cli/corpus-drift.ts, scheduled in
-// .github/workflows/corpus-drift.yml) clones each pin and scores these baselines for real. Its
+// the GitHub-era corpus-drift workflow, removed in #1480; no GitLab job runs it yet, see the
+// `blocked` entry in ci/gitlab/migration-map.json) clones each pin and scores these baselines for real. Its
 // first run corrected several numbers that had never been through the scorer: the M4 baselines
 // were jscpd's raw CLUSTER counts (203/13/90/11/28) where the scorer counts FINDINGS (68/6/39/4/
 // 14), the M8 baselines were test-FILE counts, and two M5 modules recorded as needs-install turned
@@ -347,7 +348,7 @@ export function isNotRun(m: ModuleBaseline | ModuleNotRun | MutationBaseline): m
 // two M5-knip baselines that already scored without deps (subscription-payments 8,
 // multi-tenant-starter 2) were re-measured WITH deps and did not move.
 
-// #300: M8 on the targets WITH a real suite now runs for real, in .github/workflows/corpus-m8.yml —
+// #300: M8 on the targets WITH a real suite now runs for real, in a corpus-m8 job (the GitHub workflow was removed in #1480 and no GitLab job exists yet; `blocked` in ci/gitlab/migration-map.json) —
 // a per-target install (npm until #1268, the target's own lockfile-implied package manager since),
 // a vendored Stryker config (src/scan/m8-corpus.ts), and a timeout that matches the actual cost.
 // RE-DERIVED 2026-07-31 (#1693) from this file's own 17 entries, because the sentence here counted
