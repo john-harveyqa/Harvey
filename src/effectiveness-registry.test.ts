@@ -66,7 +66,7 @@ function startManagedChild(command: string, args: readonly string[]): ManagedChi
     stdio: ["ignore", "pipe", "pipe"],
   });
   let resolveClose!: () => void;
-  ownGroupUntilExit(child.pid ?? 0);
+  const untrack = ownGroupUntilExit(child.pid ?? 0);
   const run: ManagedChild = {
     child,
     close: new Promise<void>((resolve) => { resolveClose = resolve; }),
@@ -88,7 +88,7 @@ function startManagedChild(command: string, args: readonly string[]): ManagedChi
   child.once("error", (error) => {
     run.error = error;
     if (child.pid === undefined) {
-      clearInterval(heartbeat);
+      clearInterval(heartbeat); untrack();
       run.closed = true;
       run.closedAt = Date.now();
       run.heartbeatTicksAtClose = run.heartbeatTicks;
@@ -96,7 +96,7 @@ function startManagedChild(command: string, args: readonly string[]): ManagedChi
     }
   });
   child.once("close", (code, signal) => {
-    clearInterval(heartbeat);
+    clearInterval(heartbeat); untrack();
     run.closed = true;
     run.code = code;
     run.signal = signal;

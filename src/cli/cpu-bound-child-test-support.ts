@@ -6,9 +6,9 @@
 // never the leader alone; every group it starts is killed when the child closes, on cancel, and when the
 // vitest worker itself exits, so a dead worker does not leave a detached spinner behind (#1831).
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { createCpuBoundJudge, GroupCpuMeter, type CpuBoundKind } from "../process-group-cpu.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
+import { isZombie } from "./process-group-zombie-test-support.js";
 
 export interface CpuBoundedResult {
   pid: number;
@@ -28,16 +28,29 @@ export interface CpuBoundedResult {
 export interface OwnedChild { pid: number; cancel(): Promise<void>; result: Promise<CpuBoundedResult> }
 
 const liveGroups = new Set<number>();
-let exitHookArmed = false;
+let hooksArmed = false;
 function killLiveGroups(): void {
   for (const pid of liveGroups) { try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } }
 }
 
-/** Kills the detached group led by `pid` if this process exits while it is still tracked. Returns the untrack function. */
+/**
+ * Kills the detached group led by `pid` if this process exits, or is told to stop by SIGTERM, SIGINT or
+ * SIGHUP, while it is still tracked ('exit' alone does not run on signal termination, which is how a
+ * vitest worker is stopped). A signal handler kills the groups, removes itself and re-raises the signal
+ * so the process still ends the way it was told to. Returns the untrack function: call it once the group
+ * is gone, so a reused pid is never signalled.
+ */
 export function ownGroupUntilExit(pid: number): () => void {
   if (pid > 0) {
     liveGroups.add(pid);
-    if (!exitHookArmed) { exitHookArmed = true; process.once("exit", killLiveGroups); }
+    if (!hooksArmed) {
+      hooksArmed = true;
+      process.once("exit", killLiveGroups);
+      for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+        const handler = (): void => { killLiveGroups(); process.removeListener(signal, handler); process.kill(process.pid, signal); };
+        process.on(signal, handler);
+      }
+    }
   }
   return () => { liveGroups.delete(pid); };
 }
@@ -84,10 +97,7 @@ export function startCpuBoundedChild(options: {
 export function isProcessRunning(pid: number): boolean {
   try { process.kill(pid, 0); } catch { return false; }
   if (process.platform !== "linux") return true;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
-  } catch { return false; }
+  try { return !isZombie(pid); } catch { return false; }
 }
 
 /** Runs a judge on a timer for a child the caller spawned itself; returns the function that stops it. */

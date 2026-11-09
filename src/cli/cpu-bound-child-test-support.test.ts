@@ -68,3 +68,36 @@ describe("the runner owns the child's whole process group (#1831)", () => {
     }
   });
 });
+
+// A vitest worker is stopped by a signal (the pool's teardown, Ctrl-C to the harness's group), and the
+// 'exit' event does not run for a process a signal terminates, so the runner also handles these.
+describe.each(["SIGTERM", "SIGINT", "SIGHUP"] as const)("a worker stopped by %s (#1831)", (signal) => {
+  it("kills the detached spinner it started, and still dies of the signal", async () => {
+    const support = join(import.meta.dirname, "cpu-bound-child-test-support.ts");
+    const worker = spawn(process.execPath, ["--import", "tsx", "-e", `
+      const { startCpuBoundedChild } = await import(${JSON.stringify(support)});
+      const owned = startCpuBoundedChild({ command: process.execPath, args: ["-e", "for (;;);"], stallMs: 60_000, wallCeilingMs: 120_000 });
+      owned.result.catch(() => {});
+      process.stdout.write(String(owned.pid) + "\\n");
+      setInterval(() => {}, 1000);
+    `], { stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    worker.stdout.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
+    const closed = new Promise<NodeJS.Signals | null>((done) => worker.once("close", (_code, ended) => done(ended)));
+    const deadline = Date.now() + 20_000;
+    while (!out.includes("\n") && Date.now() < deadline) await new Promise((done) => setTimeout(done, 25));
+    const spinner = Number(out.trim());
+    try {
+      expect(spinner).toBeGreaterThan(1);
+      expect(alive(spinner)).toBe(true);
+      worker.kill(signal);
+      expect(await closed).toBe(signal);
+      const gone = Date.now() + 5_000;
+      while (alive(spinner) && Date.now() < gone) await new Promise((done) => setTimeout(done, 25));
+      expect(alive(spinner)).toBe(false);
+    } finally {
+      if (spinner > 1) { try { process.kill(-spinner, "SIGKILL"); } catch { /* already gone */ } }
+      worker.kill("SIGKILL");
+    }
+  });
+});
