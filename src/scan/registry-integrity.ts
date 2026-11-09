@@ -43,9 +43,14 @@ function record(value: unknown): value is Record<string, unknown> {
 /** Query registry.npmjs.org at engagement time: one request per name@version, at most eight in flight.
  *  A request that outlives `requestTimeoutMs`, and every lookup begun or still running once
  *  `deadlineMs` has passed since the first one, rejects: the caller keeps those rows at review. */
-export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch, limits: { requestTimeoutMs?: number; deadlineMs?: number } = {}): RegistryIntegritySource {
+export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch, limits: { requestTimeoutMs?: number; deadlineMs?: number; now?: () => number } = {}): RegistryIntegritySource {
   const requestTimeoutMs = limits.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   const deadlineMs = limits.deadlineMs ?? LOOKUP_DEADLINE_MS;
+  // Monotonic: a wall-clock step does not move the window.
+  const now = limits.now ?? (() => performance.now());
+  // A request cut off by a timer that was set from the deadline proves the deadline has passed, even
+  // when this clock reads a hair earlier than the timer did: no request may start after that.
+  let deadlineHit = false;
   let firstLookupAt: number | undefined;
   const answers = new Map<string, Promise<string | null>>();
   const waiting: (() => void)[] = [];
@@ -61,11 +66,18 @@ export function liveRegistryIntegritySource(fetchImpl: typeof fetch = fetch, lim
   const lookup = async (name: string, version: string): Promise<string | null> => {
     await slot();
     try {
-      firstLookupAt ??= Date.now();
-      const remaining = firstLookupAt + deadlineMs - Date.now();
-      if (remaining <= 0) throw new Error(`the ${deadlineMs / 1000}s registry lookup deadline had passed before ${name}@${version} was asked for`);
+      firstLookupAt ??= now();
+      const remaining = firstLookupAt + deadlineMs - now();
+      if (deadlineHit || remaining <= 0) throw new Error(`the ${deadlineMs / 1000}s registry lookup deadline had passed before ${name}@${version} was asked for`);
       const url = `${NPM_REGISTRY}/${name.replace("/", "%2F")}/${encodeURIComponent(version)}`;
-      const res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.min(requestTimeoutMs, remaining)) });
+      const deadlineBound = remaining <= requestTimeoutMs;
+      let res: Response;
+      try {
+        res = await fetchImpl(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(Math.min(requestTimeoutMs, remaining)) });
+      } catch (err) {
+        if (deadlineBound && err instanceof Error && err.name === "TimeoutError") deadlineHit = true;
+        throw err;
+      }
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`${NPM_REGISTRY} returned HTTP ${res.status} for ${name}@${version}`);
       const body: unknown = await res.json();

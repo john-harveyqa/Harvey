@@ -105,19 +105,58 @@ describe("liveRegistryIntegritySource", () => {
     await expect(withinOneSecond(liveRegistryIntegritySource(hanging.impl, { requestTimeoutMs: 20 }).publishedIntegrity("acme", "1.0.0"))).rejects.toMatchObject({ name: "TimeoutError" });
   });
 
-  it("stops asking once the overall deadline has passed, and answers the lookups it refuses with a failure", async () => {
-    const hanging = hangingFetch();
-    const source = liveRegistryIntegritySource(hanging.impl, { requestTimeoutMs: 5_000, deadlineMs: 30 });
-    // The first lookup is cut off by the deadline, not by its own 5s request timeout.
-    await expect(withinOneSecond(source.publishedIntegrity("acme", "1.0.0"))).rejects.toMatchObject({ name: "TimeoutError" });
-    // Every later lookup is refused without a request.
+  // The deadline is driven by an injected clock and a fetch that rejects the way an expired timer
+  // does, so no wall-clock race decides the outcome.
+  const timeoutError = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  const expiringFetch = (clock: { t: number }, expiresAt: number) => {
+    const urls: string[] = [];
+    const impl = (async (input: string | URL | Request) => {
+      urls.push(String(input));
+      clock.t = expiresAt;
+      throw timeoutError();
+    }) as typeof fetch;
+    return { impl, urls };
+  };
+
+  it.each([
+    ["the clock reads past the deadline", 31],
+    ["the clock reads a hair before the deadline the timer already fired for", 29],
+  ])("stops asking once the overall deadline has passed (%s), refusing later lookups with a failure and no request", async (_case, readsAt) => {
+    const clock = { t: 0 };
+    const fetch = expiringFetch(clock, readsAt);
+    const source = liveRegistryIntegritySource(fetch.impl, { requestTimeoutMs: 5_000, deadlineMs: 30, now: () => clock.t });
+    await expect(source.publishedIntegrity("acme", "1.0.0")).rejects.toMatchObject({ name: "TimeoutError" });
     await expect(source.publishedIntegrity("other", "2.0.0")).rejects.toThrow("registry lookup deadline had passed before other@2.0.0 was asked for");
-    expect(hanging.urls).toEqual(["https://registry.npmjs.org/acme/1.0.0"]);
+    expect(fetch.urls).toEqual(["https://registry.npmjs.org/acme/1.0.0"]);
+  });
+
+  it("refuses a lookup the clock says is past the deadline even when the earlier request succeeded", async () => {
+    const clock = { t: 0 };
+    const urls: string[] = [];
+    const impl = (async (input: string | URL | Request) => {
+      urls.push(String(input));
+      clock.t = 31;
+      return new Response(JSON.stringify({ name: "acme", version: "1.0.0", dist: { integrity: "sha512-x" } }), { status: 200 });
+    }) as typeof fetch;
+    const source = liveRegistryIntegritySource(impl, { requestTimeoutMs: 5_000, deadlineMs: 30, now: () => clock.t });
+    await expect(source.publishedIntegrity("acme", "1.0.0")).resolves.toBe("sha512-x");
+    await expect(source.publishedIntegrity("other", "2.0.0")).rejects.toThrow("registry lookup deadline had passed before other@2.0.0 was asked for");
+    expect(urls).toHaveLength(1);
+  });
+
+  it("does not treat a request's own timeout as the deadline when the deadline is far off", async () => {
+    const clock = { t: 0 };
+    const fetch = expiringFetch(clock, 10);
+    const source = liveRegistryIntegritySource(fetch.impl, { requestTimeoutMs: 20, deadlineMs: 300_000, now: () => clock.t });
+    await expect(source.publishedIntegrity("acme", "1.0.0")).rejects.toMatchObject({ name: "TimeoutError" });
+    await expect(source.publishedIntegrity("other", "2.0.0")).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(fetch.urls).toHaveLength(2);
   });
 
   it("a lookup that hit the deadline keeps its row at review: the entry's provenance is a gap, never a match", async () => {
-    const source = liveRegistryIntegritySource(hangingFetch().impl, { requestTimeoutMs: 5_000, deadlineMs: 20 });
-    const first = await withinOneSecond(registryArtifactProvenance([{ kind: "integrity", integrity: "sha512-x" }], "acme", "1.0.0", source));
+    const clock = { t: 0 };
+    const source = liveRegistryIntegritySource(expiringFetch(clock, 21).impl, { requestTimeoutMs: 5_000, deadlineMs: 20, now: () => clock.t });
+    const first = await registryArtifactProvenance([{ kind: "integrity", integrity: "sha512-x" }], "acme", "1.0.0", source);
     const later = await registryArtifactProvenance([{ kind: "integrity", integrity: "sha512-x" }], "other", "2.0.0", source);
     for (const provenance of [first, later]) {
       expect(provenance).toHaveProperty("gap");
