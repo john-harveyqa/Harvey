@@ -11,6 +11,13 @@ import { isDirectorySafe } from "./fs-walk.js";
  * CI's `CI_COMMIT_SHA` (#1707).
  */
 export function readSourceRevision(root: string): string | undefined {
+  const revision = readRevisionText(root);
+  if (revision === undefined) return undefined;
+  if (!/^[0-9a-f]{40}$/.test(revision)) throw new Error(`source revision read from ${root}/.git is not a 40-character hex sha: ${JSON.stringify(revision.slice(0, 80))}`);
+  return revision;
+}
+
+function readRevisionText(root: string): string | undefined {
   const dotGit = join(root, ".git");
   if (!existsSync(dotGit)) return undefined;
   const gitDir = isDirectorySafe(dotGit) ? dotGit : resolveGitDirFile(root, readFileSync(dotGit, "utf8"));

@@ -23,11 +23,11 @@
 // load average ~16-24); that does not fit the light suite. It is compared in the heavy
 // `src/effectiveness-delivery.test.ts` ("preserves the exact default schema-v4 inventory bytes"), run by
 // `heavy:cli` on main from the nightly schedule (#1323), NOT in merge-request pipelines. So between
-// nightlies main's pin can sit stale, and a run where heavy:cli dies before its tests (a runner timeout
-// or cache-restore failure) leaves it unchecked. That is the limit this file has, disclosed here and in
-// the failure message below. Falsifier, exits 0 when the full build fits a light budget (under 20 s),
-// 1 when it is still too slow, 127 when node is missing:
-//   command -v node >/dev/null || exit 127; s=$(date +%s); node --import tsx src/cli/detector-census.ts --effectiveness-json >/dev/null; [ $(( $(date +%s) - s )) -lt 20 ]
+// nightlies main's pin can sit stale, and a run where heavy:cli dies before its tests (the 2026-11-08
+// nightly: a `curl` 504 downloading a mechanical binary, #1809) leaves it unchecked. That is the limit this file has, disclosed here and in
+// the failure message below. Falsifier: exits 0 only when node and tsx start AND the full build succeeds in
+// under 20 s; 127 when node or tsx fails to start (nothing was measured); 1 when the build fails or is too slow:
+//   command -v node >/dev/null || exit 127; node --import tsx -e 0 >/dev/null 2>&1 || exit 127; s=$(date +%s); node --import tsx src/cli/detector-census.ts --effectiveness-json >/dev/null 2>&1 || exit 1; [ $(( $(date +%s) - s )) -lt 20 ]
 
 import { readFileSync } from "node:fs";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
