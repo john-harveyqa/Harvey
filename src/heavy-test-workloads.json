@@ -41,7 +41,11 @@
         "src/stub-worktree.ts",
         "src/stub-worktree.test.ts",
         "src/corpus-scanner-scope.ts",
-        "src/corpus-scanner-scope.test.ts"
+        "src/corpus-scanner-scope.test.ts",
+        "src/corpus-mechanical-readiness.ts",
+        "src/disposable-target.ts",
+        "src/scan/semgrep.ts",
+        "src/semgrep-registry-input.ts"
       ]
     },
     {
@@ -98,7 +102,14 @@
         "src/cli/quick-scan-",
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
-        "src/process-group-cpu.ts"
+        "src/process-group-cpu.ts",
+        "report-template/render.mjs",
+        "src/audit-report.ts",
+        "src/audit-runner.ts",
+        "src/audit-runners.ts",
+        "src/conservation-ledger.ts",
+        "src/findings.ts",
+        "src/sarif.ts"
       ]
     },
     {
@@ -179,7 +190,8 @@
       "weightSeconds": 50,
       "paths": [
         "src/fix/",
-        "src/cli/fix-"
+        "src/cli/fix-",
+        "src/scan/semgrep.ts"
       ]
     },
     {
@@ -203,7 +215,12 @@
         "src/corpus-scanner-scope.test.ts",
         "src/__tests__/mutation-runner-validity.ts",
         "src/__fixtures__/mutation-runner-validity/",
-        "src/producer-execution-receipt.ts"
+        "src/producer-execution-receipt.ts",
+        "report-template/render.mjs",
+        "src/audit-report.ts",
+        "src/audit-runner.ts",
+        "src/audit-runners.ts",
+        "src/fs-walk.ts"
       ]
     },
     {
@@ -218,7 +235,9 @@
         "src/diverged-clones.ts",
         "src/diverged-clones.test.ts",
         "src/corpus-scanner-scope.ts",
-        "src/corpus-scanner-scope.test.ts"
+        "src/corpus-scanner-scope.test.ts",
+        "src/audit-runners.ts",
+        "src/cli/quality-scan-test-support.ts"
       ]
     },
     {
@@ -233,7 +252,8 @@
         "src/lighthouse.test.ts",
         "src/lighthouse-provenance.test.ts",
         "src/lighthouse-chrome-candidates.ts",
-        "src/lighthouse-chrome-candidates.test.ts"
+        "src/lighthouse-chrome-candidates.test.ts",
+        "src/fs-walk.ts"
       ]
     },
     {
@@ -256,7 +276,8 @@
         "src/scan/match-keyed-corpora.ts",
         "src/scan/match-keyed-corpora.test.ts",
         "src/scan/rule-corpus-pairing.ts",
-        "src/scan/rule-corpus-pairing.test.ts"
+        "src/scan/rule-corpus-pairing.test.ts",
+        "src/scan/semgrep-pin.ts"
       ]
     },
     {
@@ -283,7 +304,12 @@
         "src/cli/quality-scan.ts",
         "src/cli/quality-scan.test.ts",
         "src/quality-scan.ts",
-        "src/quality-scan.test.ts"
+        "src/quality-scan.test.ts",
+        "report-template/render.mjs",
+        "src/fs-walk.ts",
+        "src/package-manager.ts",
+        "src/scan/m8-corpus.ts",
+        "src/secret-argv.ts"
       ]
     },
     {
@@ -506,7 +532,10 @@
         "src/cli/mutation-scan.ts",
         "src/cli/mutation-scan.test.ts",
         "src/mutation-scan.ts",
-        "src/mutation-scan.test.ts"
+        "src/mutation-scan.test.ts",
+        "src/cli/corpus-preflight-teardown-test-support.ts",
+        "src/fs-walk.ts",
+        "src/process-group-cpu.ts"
       ]
     }
   ],

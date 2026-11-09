@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +43,20 @@ async function observeExit(pid: number): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
+// Blocks this thread, so this event loop does not reap the child, until the kernel shows the
+// child as a zombie (exited, not yet collected). A fixed sleep guessed how long the child needs and lost
+// that race under load (#1706). The deadline only bounds a child that never exits; it is not the wait.
+function blockUntilExitedUnreaped(pid: number): void {
+  const deadline = performance.now() + 20_000;
+  while (performance.now() < deadline) {
+    const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+    if (state.startsWith("Z")) return;
+    if (state === "") throw new Error(`child ${pid} was reaped before the parent could observe it exiting`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+  throw new Error(`child ${pid} did not exit within the bounded wait`);
+}
+
 afterEach(async () => {
   for (const { directory, worker } of owned.splice(0)) {
     await worker.stop().catch(() => undefined);
@@ -78,7 +93,7 @@ describe("validation worker final-response teardown", () => {
     const { worker, trigger } = await controlledWorker(action);
     await expect(worker.validate({ kind: "inventory", inventory: {} as never })).resolves.toEqual([]);
     writeFileSync(trigger, "exit while the parent callback is blocked");
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    blockUntilExitedUnreaped(worker.pid!);
     await expect(worker.stop()).rejects.toThrow("validation worker exited");
     expect(alive(worker.pid!)).toBe(false);
   });
