@@ -1,0 +1,10 @@
+{
+  "name": "calibration-bypass",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INTENTIONALLY VULNERABLE calibration sub-app (N-MW-SOLE-AUTHZ-CVE-2025-29927). Never deploy. Never `npm install`.",
+  "dependencies": {
+    "jsonwebtoken": "^9.0.2",
+    "next": "15.1.0"
+  }
+}

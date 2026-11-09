@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readRecursiveSafe } from "../fs-walk.js";
 import { walkSourceFiles } from "./common.js";
 import { resolvedTree } from "./dependencies.js";
 import { analyzeMiddlewareSoleAuthz, detectMiddlewareSoleAuthzFindings, matcherToRegExp, middlewareCoverage, rootLockedNext, routeShape } from "./mw-sole-authz.js";
@@ -1066,9 +1067,11 @@ describe("routeShape", () => {
 // unresolved, and every other middleware is disclosed by name.
 describe("mw-sole-authz over targets/calibration", () => {
   const root = fileURLToPath(new URL("../../targets/calibration", import.meta.url));
-  // The production seam passes the package manifests and the root lockfile's versions (the
+  // The production seam passes every package manifest and tsconfig in the target (a sub-app's own
+  // package.json decides its Next version, GitLab #1712) and the root lockfile's versions (the
   // registry's `mw-sole-authz` invoke); read the same files here.
-  const configs = ["tsconfig.json", "jsconfig.json", "package.json", "package-lock.json"].flatMap((name) => {
+  const manifests = readRecursiveSafe(root).filter((p) => !p.split("/").includes("node_modules") && /(?:^|\/)(?:package|(?:tsconfig|jsconfig)(?:\.[\w.-]+)?)\.json$/.test(p));
+  const configs = [...manifests, "package-lock.json"].flatMap((name) => {
     try {
       return [{ path: name, text: readFileSync(join(root, name), "utf8") }];
     } catch {
@@ -1081,14 +1084,16 @@ describe("mw-sole-authz over targets/calibration", () => {
     expect(ids(result.findings)).toEqual(["AUTH-mw-sole-authz-apps-console-app-admin-metrics-page-tsx", "M1-MWSOLE-00", "M1-MWSOLE-01", "M1-MWSOLE-SCOPE-00"]);
   });
   it("keeps the staged population legible", () => {
-    expect(result.census).toMatchObject({ middlewares: 18, gatingMiddlewares: 6, unrecognizedMiddlewares: 12, routes: 7, privilegedRoutes: 7, covered: 2, selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 1, unresolved: 5, excluded: 1 });
+    expect(result.census).toMatchObject({ middlewares: 19, gatingMiddlewares: 6, unrecognizedMiddlewares: 13, routes: 7, privilegedRoutes: 7, covered: 2, selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 1, unresolved: 5, excluded: 1 });
   });
   it("names every unconfirmed middleware, uncapped: root, portal, kiosk, ledger, the round-7 forge, patched, relay, legacy and rewired controls, the round-8 beacon and remapped ones, and the round-10 unlisted one", () => {
     const row = result.findings.find((f) => f.id === "M1-MWSOLE-01");
-    for (const mw of ["apps/beacon/middleware.ts", "apps/forge/middleware.ts", "apps/kiosk/middleware.ts", "apps/legacy/proxy.ts", "apps/ledger/middleware.ts", "apps/patched/middleware.ts", "apps/portal/middleware.ts", "apps/relay/middleware.ts", "apps/remapped/middleware.ts", "apps/rewired/middleware.ts", "apps/unlisted/middleware.ts", "; middleware.ts"]) expect(row?.evidence).toContain(`${mw} (not confirmed to block a caller with no session`);
-    expect(result.findings.some((f) => /^apps\/(?:portal|kiosk|ledger|prefetch|vault|relay|forge|patched|legacy|rewired|remapped|archive|dupe|beacon|gallery|unlisted)\//.test(f.location))).toBe(false);
+    for (const mw of ["apps/beacon/middleware.ts", "apps/bypass/middleware.ts", "apps/forge/middleware.ts", "apps/kiosk/middleware.ts", "apps/legacy/proxy.ts", "apps/ledger/middleware.ts", "apps/patched/middleware.ts", "apps/portal/middleware.ts", "apps/relay/middleware.ts", "apps/remapped/middleware.ts", "apps/rewired/middleware.ts", "apps/unlisted/middleware.ts", "; middleware.ts"]) expect(row?.evidence).toContain(`${mw} (not confirmed to block a caller with no session`);
+    expect(result.findings.some((f) => /^apps\/(?:portal|kiosk|ledger|prefetch|vault|relay|forge|patched|legacy|rewired|remapped|archive|dupe|beacon|gallery|unlisted|bypass)\//.test(f.location))).toBe(false);
     // Round 10 (operator ruling 2026-11-03): apps/unlisted's jose is listed by no package.json at or above it.
     expect(row?.evidence).toContain("apps/unlisted/middleware.ts (not confirmed to block a caller with no session: it imports jose, which no package.json at or above the app declares");
+    // GitLab #1712: apps/bypass pins next 15.1.0 in its own package.json, below the CVE-2025-29927 fix.
+    expect(row?.evidence).toContain('apps/bypass/middleware.ts (not confirmed to block a caller with no session: CVE-2025-29927 let a request carrying `x-middleware-subrequest` skip middleware entirely');
     // The prefetch exemption (D1), the numeric-only matcher over a dynamic route (D3), the `(.*)`
     // matcher over an optional catch-all (P1), the duplicate matcher (M11) and the intercepting route
     // (P6) leave their routes not judged: they reach the client as M1-MWSOLE-00, never as a claim.
