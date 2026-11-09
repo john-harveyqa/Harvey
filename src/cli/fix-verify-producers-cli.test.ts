@@ -482,7 +482,13 @@ describe("fix-verify replays the M1 registry producers (#1493, #1620 ruling (c))
     let rowsPath = "";
 
     beforeAll(() => {
-      rows = m1Rows(calibration);
+      // The delivered rows come from the committed dry-run report (as in the #1482 block above), not a
+      // fresh registry run: that is seconds of synchronous CPU, which overran this hook's window under load.
+      const report = JSON.parse(readFileSync(join(REPO_ROOT, "dry-run/findings-report.json"), "utf8")) as { findings: Finding[] };
+      rows = report.findings.filter((f) => {
+        const owner = rerunOwner(f);
+        return owner.kind === "producer" && owner.producer.module === "M1";
+      });
       rowsPath = writeFindings("m1-calibration", rows);
       cpSync(calibration, emptied, { recursive: true, filter: (src) => !src.includes("node_modules") });
       for (const file of new Set(rows.map((f) => f.location.replace(/:\d+$/, "")))) {
