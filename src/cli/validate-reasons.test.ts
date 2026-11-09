@@ -258,11 +258,11 @@ describe("validate-reasons CLI", () => {
       chmodSync(join(dir, name), 0o755);
     }
     /** A host with a decoy semgrep and the host's python first on PATH, and optionally a venv holding `venvVersion`. */
-    function fakeHome(venvVersion?: string): string {
+    function fakeHome(venvVersion?: string, semgrepBody?: string): string {
       const home = mkdtempSync(join(tmpdir(), "harvey-pinhome-"));
       if (venvVersion) {
         const bin = join(home, ".cache", "harvey-tools", `semgrep-${pin}`, "bin");
-        exe(bin, "semgrep", `echo ${venvVersion}`);
+        exe(bin, "semgrep", semgrepBody ?? `echo ${venvVersion}`);
         exe(bin, "pysemgrep", `echo ${venvVersion}`);
         exe(bin, "python3", "echo venv-python");
       }
@@ -270,11 +270,12 @@ describe("validate-reasons CLI", () => {
       exe(join(home, "decoy"), "python3", "echo host-python");
       return home;
     }
-    async function revalidate(venvVersion?: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<ChildResult> {
-      const home = fakeHome(venvVersion);
+    async function revalidate(venvVersion?: string, extraEnv: NodeJS.ProcessEnv = {}, semgrepBody?: string): Promise<ChildResult> {
+      const home = fakeHome(venvVersion, semgrepBody);
       const dir = plant({ "semgrep-reason.md": reason });
       try {
-        return await gate(dir, ["--revalidate"], { HOME: home, HARVEY_SEMGREP_BIN_DIR: "", HARVEY_TOOL_BIN: "", PATH: `${join(home, "decoy")}:${process.env.PATH ?? ""}`, ...extraEnv });
+        // TMPDIR inside `home`: the resolver's shim directory is never removed by the CLI (#1677), so it must live under what this test removes.
+        return await gate(dir, ["--revalidate"], { HOME: home, TMPDIR: home, HARVEY_SEMGREP_BIN_DIR: "", HARVEY_TOOL_BIN: "", PATH: `${join(home, "decoy")}:${process.env.PATH ?? ""}`, ...extraEnv });
       } finally {
         rmSync(dir, { recursive: true, force: true });
         rmSync(home, { recursive: true, force: true });
@@ -296,6 +297,18 @@ describe("validate-reasons CLI", () => {
     it("does not accept an installed engine whose version is not the pin", async () => {
       const result = await revalidate("0.0.1");
       expect(result.out).toContain("UNVERIFIABLE");
+      expect(result.code).toBe(1);
+    });
+
+    // GitLab #1677 item 3. The test above stays green with the resolver's version check deleted: a venv
+    // that reports 0.0.1 fails the falsifier's own `= pin` test too. This engine answers the resolver's
+    // question (asked from the CLI's own environment) with 0.0.1, and the falsifier's (asked inside the
+    // recorded-falsifier child, the only place HARVEY_RECORDED_FALSIFIER_PROGRAM is set) with the pin,
+    // so only the resolver's check keeps it off PATH.
+    it("keeps an engine off PATH when only the resolver's own version check can tell it is not the pin", async () => {
+      const result = await revalidate(pin, {}, `if [ -n "$HARVEY_RECORDED_FALSIFIER_PROGRAM" ]; then echo ${pin}; else echo 0.0.1; fi`);
+      expect(result.out).toContain("UNVERIFIABLE");
+      expect(result.out).not.toContain("reason still holds");
       expect(result.code).toBe(1);
     });
 

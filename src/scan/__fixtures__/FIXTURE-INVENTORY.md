@@ -180,7 +180,7 @@ reproduces the specific per-branch assertions, or a tool this environment does n
   purpose-built corpus lives at `__fixtures__/semgrep/semgrep-1.173.0-corpus.json` (+
   `PROVENANCE.md`, + reproducible `build-corpus.mjs`); `semgrep.test.ts`'s
   `parseSemgrepFindings` block loads it. The builder passes `--timeout 0 --time`. Its canonical
-  `time` envelope proves 309 executed rule IDs and 0 fixpoint timeouts; the shared canonicalizer
+  `time` envelope proves 314 executed rule IDs and 0 fixpoint timeouts (re-measured 2026-11-09 with `jq ".time.rules|length"`; it moves whenever a rule or registry pack changes, so re-measure it rather than quote it); the shared canonicalizer
   removes only enumerated profiling telemetry and fails closed on any unclassified `time` child.
   The two shapes corrected by the original capture remain settled: the old `#455` no-cwe literal
   omitted cwe from `harvey-service-role-in-client`, although the captured Harvey rules carry cwe;

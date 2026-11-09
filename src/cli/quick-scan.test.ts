@@ -166,6 +166,11 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
   // destructure takes `type` out of the rest object or the rest's type is constrained first.
   it("follows an object-rest copy, and stays silent where the destructure takes type out", async () => {
     expect((await byFile("prop-spread-injection")).get("prop-spread-rest-unfiltered.tsx")).toBe(2);
+    // GitLab #1648: a block that declares the rest itself shadows a same-named parameter, so the
+    // spread reads the copy (reported); a callback parameter over a static list stays silent.
+    expect((await byFile("prop-spread-injection")).get("prop-spread-rest-shadow-block-scoped.tsx")).toBe(2);
+    expect((await byFile("allowlist-admits-type")).get("prop-spread-allowlist-input-type-rest-shadow-block-scoped.tsx")).toBe(1);
+    expect((await byFile("prop-spread-injection")).get("prop-spread-rest-shadowed.tsx")).toBeUndefined();
     expect((await byFile("allowlist-admits-type")).get("prop-spread-allowlist-input-type-rest-bound.tsx")).toBeUndefined();
     expect((await byFile("prop-spread-injection")).get("prop-spread-allowlist-input-type-rest-bound.tsx")).toBeUndefined();
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
