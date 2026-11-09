@@ -14,6 +14,7 @@ import type { TargetOrm } from "./scan/framework-detect.js";
 import { runAudit } from "./audit-runner.js";
 import { probeExec } from "./probe-exec.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { checkConservation, STOPPED_CHILD_REASON } from "./audit-conservation.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
 import { MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
@@ -2660,5 +2661,109 @@ describe("a failed probe child is described by what happened to it, in words fit
     expect(m1?.reason).toContain("fatal: the osv-scanner stage failed");
     expect(m1?.reason).not.toContain("gitleaks");
     expect(terminalResidue(m1?.reason)).toEqual([]);
+  });
+});
+
+// GitLab #1699: every probe child failure goes through the receipt-based helpers, so a banner or an
+// output-limit prefix never reaches a client-facing row. Real probeExec children, rendered to report.html.
+describe("every probe child failure is described by childFailure, not by quoting raw output (GitLab #1699)", () => {
+  const BANNER = "\\n    ○\\n    │╲\\n    │ ○\\n    ○ ░\\n    ░    gitleaks\\n\\n";
+  const exitingChild = `process.stderr.write("${BANNER}\\x1b[32mINF\\x1b[0m advisors banner-line\\n"); process.exit(3);`;
+  const limitedChild = (marker: string) => `process.stderr.write("${marker}\\n"); process.stdout.write("x".repeat(2 * 1024 * 1024));`;
+  const failing = (script: string, tool: string): Partial<RunContext> => ({
+    exec: async (_command, argv, opts) => (argv.includes(tool) ? probeExec(process.execPath, ["-e", script], opts) : cleanRun(argv)),
+  });
+  // eslint-disable-next-line no-control-regex -- the assertion is that no escape byte survives
+  const residue = (text: string) => [/\x1b/, /\[3\dm/, /[│╲░○]/, /gitleaks/].filter((pattern) => pattern.test(text));
+
+  it("an M7 advisors failure carrying a banner reaches report.html without a banner line", async () => {
+    const context = ctx({ env: { connected: true, dynamic: false, llm: false }, supabaseRefs: ["proj-main"], ...failing(exitingChild, "perf-scan") });
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const row = result.recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""));
+    expect(row?.reason).toContain("advisors failed for proj-main: pnpm perf-scan exited non-zero (exit code 3)");
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    const dir = mkdtempSync(join(tmpdir(), "advisors-banner-"));
+    try {
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("advisors failed for proj-main");
+      expect(residue(html)).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("an M7 advisors child stopped at the output cap is named as such and quotes none of its output", async () => {
+    const m7 = await runAudit(AUDIT_RUNNERS, ctx({ env: { connected: true, dynamic: false, llm: false }, supabaseRefs: ["proj-main"], ...failing(limitedChild("ADVISOR-PREFIX-MARKER"), "perf-scan") }));
+    const reason = m7.recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""))?.reason ?? "";
+    expect(reason).toContain("perf-scan did not run to completion (output-limit-exceeded)");
+    expect(reason).not.toContain("ADVISOR-PREFIX-MARKER");
+  });
+
+  it("M10 live stopped at the output cap quotes none of the stopped output", async () => {
+    const row = await status(AUDIT_RUNNERS, { env: { connected: true, dynamic: false, llm: false }, ...failing(limitedChild("M10-PREFIX-MARKER"), "pii-classify") }, "M10");
+    expect(row?.reason).toContain("output-limit-exceeded");
+    expect(row?.reason).not.toContain("M10-PREFIX-MARKER");
+  });
+
+  it.each([["M5", "source tier"], ["M6", "indicator tier"], ["M8", "test-intent tier"]] as const)("%s names a detect-static sub-tier stopped at the output cap, not a missing receipt", async (module, tier) => {
+    const row = await status(AUDIT_RUNNERS, failing(limitedChild("STATIC-PREFIX-MARKER"), "detect-static"), module);
+    expect(row?.reason).toContain(`${module} ${tier}: pnpm detect-static did not run to completion (output-limit-exceeded)`);
+    expect(row?.reason).not.toContain("STATIC-PREFIX-MARKER");
+  });
+
+  it("the row the runner writes for a stopped M5 sub-tier is the one the gate reads as NOT RUN (GitLab #1699)", async () => {
+    const context = ctx(failing(limitedChild("M5-GATE-MARKER"), "detect-static"));
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const m5 = result.recorded.find((r) => r.module === "M5");
+    expect(STOPPED_CHILD_REASON.test(m5?.reason ?? "")).toBe(true);
+    const report = checkConservation({ findingsByModule: { ...result.findingsByModule, M5: [] }, recorded: result.recorded, delivered: [] });
+    expect(report.rows.find((r) => r.module === "M5")?.verdict).toBe("not-run");
+  });
+
+  it("the M1 not-run falsifier names the report path quick-scan really writes", async () => {
+    const m1 = await status(AUDIT_RUNNERS, failing("process.exit(3)", "quick-scan"), "M1");
+    expect(m1?.reason).toMatch(/^pnpm quick-scan exited non-zero/);
+    expect(m1?.reason ?? "").not.toContain("--out m1-quick-scan-report.json");
+    expect(m1?.reason ?? "").toContain("--out <capture dir>/M1.quick-scan-report.json");
+  });
+
+  // Discovery-backed: a new exec call site, or a new template that quotes `output` raw, fails here.
+  const source = readFileSync(join(import.meta.dirname, "audit-runners.ts"), "utf8");
+  it("every exec call site names its failure through childFailure/failurePhrase/noReceiptReason", () => {
+    const chunks = source.split(/(?=await (?:ctx\.exec|runCli)\()/).slice(1);
+    expect(chunks.length).toBeGreaterThanOrEqual(15);
+    // runCli is the one wrapper: it forwards the receipt, and each of its callers is a call site below.
+    const bare = chunks.filter((chunk) => !chunk.startsWith('await ctx.exec("pnpm", [script, ...argv])') && !/\b(?:childFailure|failurePhrase|noReceiptReason)\(/.test(chunk));
+    expect(bare.map((chunk) => chunk.slice(0, 90))).toEqual([]);
+  });
+
+  // A child's output reaches a reason only through trimOut/childFailure. These are the raw shapes: a
+  // `.trim()`/`.slice(`/`.substring(` of it, a template or concatenation holding it, a bare `.output}`.
+  const RAW_OUTPUT_QUOTE = /\b(?:output|stderr)\.(?:trim|slice|substring|substr)\(|\$\{\s*(?:\w+\.)?(?:output|stderr)\s*\}|\.output\}|\+\s*(?:\w+\.)?(?:output|stderr)\b|\b(?:output|stderr)\s*\+/;
+  it("no coverage reason quotes a child's raw output", () => {
+    const raw = source.split("\n").map((line, index) => ({ line, number: index + 1 }))
+      .filter(({ line }) => RAW_OUTPUT_QUOTE.test(line));
+    expect(raw.map(({ number, line }) => `${number}: ${line.trim()}`)).toEqual([]);
+  });
+
+  it("the raw-output guard recognises each raw shape and passes the wrapped ones", () => {
+    for (const planted of ["reason: `x ${run.output.slice(0, 400)}`", "reason: `x ${run.output.substring(2)}`", "reason: `x ${run.output}`", 'reason: "x: " + run.output', "reason: `x ${output}`", "return advisors.output.trim();", "const a = output + tail;"]) {
+      expect(RAW_OUTPUT_QUOTE.test(planted), planted).toBe(true);
+    }
+    for (const wrapped of ["reason: `x ${trimOut(run.output)}`", "childFailure(output, receipt)", "const { ok, output, receipt } = await ctx.exec(a);", "return { ok, output, receipt, command };"]) {
+      expect(RAW_OUTPUT_QUOTE.test(wrapped), wrapped).toBe(false);
+    }
+  });
+
+  it("a token planted in a failing advisors child's stderr does not reach the row", async () => {
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const conn = "postgres://svc:conn-pw-77@db.internal/prod";
+    const script = `process.stderr.write("auth failed for ${token} via ${conn}\\n"); process.exit(1);`;
+    const result = await runAudit(AUDIT_RUNNERS, ctx({ env: { connected: true, dynamic: false, llm: false }, supabaseRefs: ["proj-main"], ...failing(script, "perf-scan") }));
+    const reason = result.recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""))?.reason ?? "";
+    expect(reason).toContain("advisors failed for proj-main");
+    expect(reason).not.toContain(token);
+    expect(reason).not.toContain("conn-pw-77");
+    expect(reason).toContain("[REDACTED]");
   });
 });

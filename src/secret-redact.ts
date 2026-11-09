@@ -1,12 +1,18 @@
-const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|secret)(["'\s:=]+)`;
-const CREDENTIAL_VALUE = String.raw`([A-Za-z0-9._\-/+]{8,})`;
+const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|secret[_-]?[A-Za-z_-]*)(["'\s:=]+)`;
+// Runs to the next whitespace or quote, so a password holding punctuation is covered whole.
+const CREDENTIAL_VALUE = String.raw`([^\s"']{8,})`;
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   /gh[pousr]_[A-Za-z0-9]{16,}/g,
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /sk-[A-Za-z0-9]{16,}/g,
   /AKIA[0-9A-Z]{16}/g,
+  // Slack bot, user, app, refresh and legacy tokens.
+  /xox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /xapp-[A-Za-z0-9-]{10,}/g,
   /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  // GitLab #1711: a PEM private-key block, through its END line or, for a truncated one, the text's end.
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
 ];
 
 function addSecretVariant(values: Set<string>, value: string): void {
@@ -216,12 +222,36 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
   return out;
 }
 
+/**
+ * A 32+ character hex run written as a value (right after `=`, `:` or a quote). A git sha in a plain
+ * sentence has none of those before it and survives; a run written as a value is far likelier a key or
+ * digest-shaped token. For the CLI boundary, where nothing may leak; redactSecrets does not apply it.
+ */
+export function redactAdjacentHexTokens(text: string): string {
+  return text.replace(/([=:"']\s*)[0-9a-fA-F]{32,}\b/g, "$1[REDACTED]");
+}
+
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
   let out = redactConfiguredSecrets(text, configuredSecrets)
-    .replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@")
+    // Userinfo of ANY scheme (postgres://, redis://, amqp://, ...): a connection string is a credential.
+    // Greedy to the LAST @ before the path, so a password that itself holds an @ is covered whole.
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/]+@/gi, "$1[REDACTED]@")
+    // An Authorization header's Basic or Bearer credential.
+    .replace(/(authorization["'\s:=]+(?:basic|bearer)\s+)[^\s"',;]+/gi, "$1[REDACTED]")
     .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1?[REDACTED]");
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
-  return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), "$1$2[REDACTED]");
+  return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), (match, key: string, sep: string, value: string) => {
+    if (/^bearer$/i.test(key)) return `${key}${sep}[REDACTED]`;
+    // A child's excerpt lands in client-rendered coverage rows, where `[REDACTED]` reads as "a secret was
+    // here". So a suffixed key redacts only an assignment-shaped value (`=` or `:` after the key) that looks like a
+    // credential: quoted, or holding a digit or a symbol. `secret-scanning: gitleaks` is prose and stays.
+    const assignment = /[=:]/.test(sep);
+    const looksLikeCredential = /["']/.test(sep) || /[^A-Za-z-]/.test(value);
+    // The bare words redact as they always did, whatever the value's shape (`password=letterswork`, the bounded
+    // line redactor's contract); only a word with a suffix (`secret-scanning`, `secrets`) is held to the credential shape.
+    const bareWord = /^(?:token|api[_-]?key|password|secret)$/i.test(key);
+    return bareWord || (looksLikeCredential && assignment) ? `${key}${sep}[REDACTED]` : match;
+  });
 }
 
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into

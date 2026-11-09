@@ -28,6 +28,7 @@ import { bindReadinessPlanV1 } from "../audit-readiness-authority.js";
 import { parseReadinessArtifactsV1 } from "../audit-readiness-artifacts.js";
 import { validateReadinessDeliveryV1 } from "../audit-readiness-delivery.js";
 import { captureSourceSentinel } from "../disposable-target.js";
+import { readNamesSafe } from "../fs-walk.js";
 import { createReadinessReceiptContext, validateReadinessExecutionV1, type ReadinessExecutionV1 } from "../audit-readiness-receipts.js";
 import { createAuditReplayBinding, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
@@ -909,4 +910,46 @@ $$;`;
     expect(existsSync(join(dupScratch, "never.json"))).toBe(false);
     expect(existsSync(join(dupScratch, "never.sarif"))).toBe(false);
   });
+});
+
+// GitLab #1699/#1700/#1710/#1711 at the real CLI: each assertion reads what run-audit printed or left behind.
+describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", () => {
+  let base: string;
+  const tinyTarget = (name: string): string => {
+    const dir = join(base, name);
+    mkdirSync(join(dir, ".agents"), { recursive: true });
+    writeFileSync(join(dir, "index.ts"), "export const answer = 42;\n");
+    writeFileSync(join(dir, ".agents", "AGENTS.md"), "instructions\n");
+    return dir;
+  };
+  beforeAll(() => { base = mkdtempSync(join(tmpdir(), "harvey-run-audit-symlink-")); });
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+  it("--retain-artifacts completes on a target whose only symlink resolves inside it (#1710)", async () => {
+    const dir = tinyTarget("internal");
+    symlinkSync(".agents/AGENTS.md", join(dir, "AGENTS.md"));
+    const bundle = join(base, "internal-bundle");
+    const result = await runCapturing([dir, "--findings-out", join(base, "internal.json"), "--retain-artifacts", bundle]);
+    expect(result.code, result.out).toBe(0);
+    expect(result.out).toContain("Bound module evidence retained");
+  }, CASE_TIMEOUT_MS);
+
+  it("a symlink leaving the target is refused with a line that names the path and the phase, not the generic boundary text (#1710/#1711)", async () => {
+    const dir = tinyTarget("escaping");
+    writeFileSync(join(base, "outside.md"), "elsewhere\n");
+    symlinkSync("../outside.md", join(dir, "ESCAPE.md"));
+    const result = await runCapturing([dir, "--findings-out", join(base, "escaping.json"), "--retain-artifacts", join(base, "escaping-bundle")]);
+    expect(result.code, result.out).toBe(1);
+    expect(result.out).toContain("during replay-binding: Replay refuses symlink ESCAPE.md -> ../outside.md");
+    expect(result.out).not.toContain("an operation failed at the public CLI boundary");
+  }, CASE_TIMEOUT_MS);
+
+  it("a non-retained --findings-out run removes the capture directory it created (#1700)", async () => {
+    const dir = tinyTarget("cleanup");
+    const tmp = join(base, "tmp"); mkdirSync(tmp);
+    const result = await runCapturing([dir, "--findings-out", join(base, "cleanup.json")], { TMPDIR: tmp });
+    expect(result.code, result.out).toBe(0);
+    expect(existsSync(join(base, "cleanup.json"))).toBe(true);
+    expect(readNamesSafe(tmp).filter((name) => name.startsWith("harvey-audit-"))).toEqual([]);
+  }, CASE_TIMEOUT_MS);
 });

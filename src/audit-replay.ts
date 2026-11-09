@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual, TextDecoder } from "node:util";
 import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryBindingsV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, writeFileSync, type Stats } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv } from "./audit-coverage.js";
 import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
@@ -137,25 +137,40 @@ function revision(root: string): string {
   return value;
 }
 
+// GitLab #1710: a symlink whose destination resolves inside the tree is digested by the destination's
+// content, with the link path and its text in the digest, so a changed destination changes the digest
+// (hashing only the link text would miss it). One that dangles, loops or leaves the tree is refused by
+// name: its content is not part of the snapshot the binding claims to describe.
 function treeDigest(root: string, paths = ["."]): string {
-  const files: [string, string, number][] = [];
-  const walk = (path: string): void => {
+  const realRoot = realpathSync(root);
+  const walk = (path: string, files: [string, string, number][], through: readonly string[]): void => {
     const stat = lstatSync(path);
     const rel = relative(root, path).replaceAll("\\", "/");
     if (stat.isSymbolicLink()) {
-      // Source symlinks need an explicit materialized snapshot; hashing only the link text would
-      // miss changed source at its destination. Dependency links are excluded before this point.
-      throw new Error(`Replay requires a materialized source snapshot; symlink: ${rel} -> ${readlinkSync(path)}`);
+      const link = readlinkSync(path);
+      let destination: string;
+      try { destination = realpathSync(path); }
+      catch { throw new Error(`Replay refuses symlink ${rel} -> ${link}: it dangles or loops, so its content cannot be part of the snapshot. Remove it or point it at a file inside the target.`); }
+      const inside = relative(realRoot, destination);
+      if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+        throw new Error(`Replay refuses symlink ${rel} -> ${link}: it resolves outside the target root, so the snapshot cannot cover its content. Replace it with a copy inside the target.`);
+      }
+      if (through.includes(destination)) throw new Error(`Replay refuses symlink ${rel} -> ${link}: it points back into a directory that contains it.`);
+      const content: [string, string, number][] = [];
+      walk(destination, content, [...through, destination]);
+      files.push([rel, objectDigest({ symlink: link, content }), 0]);
+      return;
     }
     if (stat.isDirectory()) {
       for (const { name } of readEntriesLstatSafe(path).sort((a, b) => a.name.localeCompare(b.name))) {
         if ([".git", "node_modules", ".pnpm-store"].includes(name)) continue;
-        walk(join(path, name));
+        walk(join(path, name), files, through);
       }
     } else if (stat.isFile()) files.push([rel, digest(readFileSync(path)), stat.mode & 0o111]);
     else throw new Error(`Unsupported source object in replay snapshot: ${rel}`);
   };
-  for (const path of paths) if (existsSync(join(root, path))) walk(join(root, path));
+  const files: [string, string, number][] = [];
+  for (const path of paths) if (existsSync(join(root, path))) walk(join(root, path), files, []);
   return objectDigest(files);
 }
 

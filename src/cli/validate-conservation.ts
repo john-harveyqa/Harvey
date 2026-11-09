@@ -48,10 +48,10 @@
 //                 the batch. Exits 2 (not 1) when no captured finding carries a receipt to drop.
 
 import "./sync-stdio.js";
+import { mkdtempRemovedOnExit } from "../capture-dir.js";
 import { probeExec } from "../probe-exec.js";
 import { recordMeasured } from "../ci-liveness.js";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkConservation, conservationRunProblems, formatConservation, writeM2ConservationPlant } from "../audit-conservation.js";
@@ -74,14 +74,14 @@ const targetDir = resolve(flagValues("--target")[0] ?? join(REPO_ROOT, "targets"
 const required = flagValues("--require") as AuditModule[];
 const seedLoss = new Set(flagValues("--seed-loss") as AuditModule[]);
 
-const captureDir = mkdtempSync(join(tmpdir(), "harvey-conservation-"));
+const captureDir = mkdtempRemovedOnExit("harvey-conservation-");
 
 // #1155 — the M2 plant. M2 has no offline detector: its findings reach the deliverable through the
 // #416 dynamic-pass artifact a live pen-test writes, which run-audit's m2 probe reads via
 // findFreshPass. Injecting that artifact (fresh, target-matched) makes the gate span the offline
 // consume→assemble half of the M2 delivery path — the seam #1042 silently dropped. The LIVE
 // pentest→artifact half needs a stood-up stack and stays out of this offline gate (#1155).
-const artifactsDir = mkdtempSync(join(tmpdir(), "harvey-conservation-artifacts-"));
+const artifactsDir = mkdtempRemovedOnExit("harvey-conservation-artifacts-");
 writeM2ConservationPlant(artifactsDir, targetDir, new Date().toISOString());
 
 const ctx: RunContext = {
