@@ -6,6 +6,22 @@ and search this file only when a relevant index line points here.
 
 ---
 
+## D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship
+
+**Decision.** Build the OWASP Next.js Security Cheat Sheet corpus at pin 995524d4 and treat it as an independent answer key like the other OWASP corpora: its 30 rows count in independent-coverage figures and client-facing independence claims. Each row carries `operatorAuthored: true` as disclosed provenance only; `independentAnswerKeyRows` does not exclude them.
+
+**Why.**
+- OWASP maintainers reviewed, merged (057627b3) and later edited (995524d4) the sheet, so the list of what to check carries OWASP's review even though the operator wrote the draft (MEASURED 2026-11-10 through the GitHub API).
+- Thirteen measured gaps (GitLab #1877 to #1889) show the planted items expose real detector gaps, so the corpus measures coverage.
+
+**Rejected.**
+- *Exclude the rows from independence claims (option 2 of the 2026-11-10 ruling on #1519).* Reversed the same day on #1893 question 3: OWASP's merge and later edits make the checklist theirs; authorship is disclosed instead of excluded.
+- *Do not build it.* The measured gaps show its value.
+
+**Related artifacts.** `src/scan/calibration/owasp-nextjs.entries.ts`, `src/scan/calibration/registry.ts` (`independentAnswerKeyRows`), `src/scan/owasp-nextjs-corpus.test.ts`, `targets/calibration/GROUND-TRUTH.md`, GitLab #1519, #1893.
+
+---
+
 ## D-004 — 2026-10-27 — Registry provenance is decided by content, not by host
 
 **Decision.** A lockfile-resolved npm entry counts as the registry artifact, and so can reach high tier, when the lockfile's recorded integrity hash equals the npm registry's published `dist.integrity` for that name@version, whichever server delivered it. A mismatch (a fork or an internally patched build) stays review, with a reason naming the mismatch. A registry lookup that fails, a run with no network, or an entry with no integrity stays review. Yarn Berry checksums are a different format and are never compared: they keep the registry-style-resolution rule, and every such row says the bytes were not compared. Exact pins without a lockfile stay high tier with no provenance check, and their rows say so. This supersedes the host check described in D-003.

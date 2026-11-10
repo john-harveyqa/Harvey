@@ -25,8 +25,7 @@ the live OSV submission, and run `tools/harvey-tsx src/cli/corpus-advisory-snaps
 from a fresh worktree, then `tools/harvey-tsx src/cli/corpus-registry-integrity-snapshot.ts`
 (GitLab #1556): a pin bump needs both recaptured. The second captures every pin by default
 (`--target <slug>` for one). A pin that does not clone is reported and skipped, keeps its
-committed capture, and makes the run exit 1. The flori-web and effective pins do not clone until
-GitLab #1399 is resolved, so they have no registry-integrity capture. The scanner is the only writer of compressed payloads and manifest
+committed capture, and makes the run exit 1. The flori-web and effective pins did not clone (their repositories sat under a suspended GitHub account and the upstreams are gone), so both targets were retired from the corpus on 2026-11-10 (GitLab #1399) and every remaining pin has a registry-integrity capture. The scanner is the only writer of compressed payloads and manifest
 epochs. Run `pnpm validate:env-census` after committing changed source or inputs and review the
 changed rows in `.harvey-verify/environment-dependency-census-diff.txt`; the inventory is generated,
 not committed, and an added or changed dependency row needs a `Census-Ack:` trailer on the branch

@@ -11,6 +11,7 @@ as an exact move, keeping this startup view bounded.
 
 ## Entries
 
+- D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship
 - D-004 — 2026-10-27 — Registry provenance is decided by content, not by host
 - D-003 — 2026-10-24 — Crisp OSV matches reach the free report
 - D-002 — 2026-10-23 — Decline a GitLab port of the macOS Seatbelt preflight
