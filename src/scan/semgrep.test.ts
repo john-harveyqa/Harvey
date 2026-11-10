@@ -26,6 +26,7 @@ import {
   runSemgrep,
   crossFileGuardListUnreadFinding,
   runCrossFileGuardListPass,
+  runCrossFilePathBuilderPass,
   runSemgrepPartitioned,
   runViteConfigExplicitPass,
   withExplicitPassResults,
@@ -2727,6 +2728,96 @@ describe("runCrossFileGuardListPass (#1678)", () => {
     expect(row).toMatchObject({ id: "SEM-SCOPE-01", confidence: "N/A", category: "Coverage", taxonomy: "Coverage — source files semgrep did not scan" });
     expect(row?.evidence).toContain("list.tsx");
     expect(crossFileGuardListUnreadFinding([])).toEqual([]);
+  }));
+});
+
+// GitLab #1746: semgrep is faked here; the generated sanitizers' real reading is proven by the calibration
+// scan in src/cli/quick-scan.test.ts (each N-REDIRECT-BUILDER-* twin cleared, each P-REDIRECT-BUILDER-* kept).
+describe("runCrossFilePathBuilderPass (#1746)", () => {
+  const RULE = "src.scan.rules.semgrep.harvey-open-redirect";
+  const BUILDERS = 'export const path = { to: { a: (id: string) => `/x/${id}`, b: (t: string) => t } };\n';
+  const row = (dir: string, file: string, line: number): SemgrepResult => ({ check_id: RULE, path: join(dir, file), start: { line, col: 9 }, end: { line, col: 30 } });
+  function tree(files: Record<string, string>, body: (dir: string) => void): void {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-cross-file-builder-"));
+    try {
+      for (const [file, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, file)), { recursive: true });
+        writeFileSync(join(dir, file), text);
+      }
+      body(dir);
+    } finally {
+      semgrepMock.handler = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const USE = 'import { path } from "./paths";\nexport const go = (v: string) => [path.to.a(v), path.to.b(v)];\n';
+
+  it("re-runs the rule with a sanitizer for each same-origin builder only, and clears what the re-run no longer reports", () => tree({ "paths.ts": BUILDERS, "use.ts": USE }, (dir) => {
+    let config = "";
+    let argv: string[] = [];
+    semgrepMock.handler = (args) => {
+      argv = args;
+      config = readFileSync(args[args.indexOf("--config") + 1]!, "utf8");
+      return JSON.stringify({ results: [{ check_id: "tmp.harvey-open-redirect", path: join(dir, "use.ts"), start: { line: 2, col: 9 }, end: { line: 2, col: 30 } }] });
+    };
+    const output = { results: [row(dir, "use.ts", 1), row(dir, "use.ts", 2), { check_id: "src.scan.rules.semgrep.harvey-other", path: join(dir, "use.ts"), start: { line: 1, col: 9 } }] };
+    const pass = runCrossFilePathBuilderPass(dir, output);
+    const [rule] = (parseYaml(config) as { rules: { id: string; "pattern-sanitizers": unknown[] }[] }).rules;
+    expect(rule?.id).toBe("harvey-open-redirect");
+    expect(JSON.stringify(rule?.["pattern-sanitizers"])).toContain('"path.to.a(...)"');
+    expect(JSON.stringify(rule?.["pattern-sanitizers"])).toContain('"path.to.a(...) + $HARVEYBUILDERREST0"');
+    expect(JSON.stringify(rule?.["pattern-sanitizers"])).not.toContain("path.to.b");
+    expect(argv).toEqual(expect.arrayContaining(["--x-parmap", "-j", "1", join(dir, "use.ts")]));
+    expect(argv).not.toContain(join(dir, "paths.ts"));
+    expect(pass.cleared?.map((r) => r.start?.line)).toEqual([1]);
+    // The cleared row leaves the envelope; the row the re-run still reports and the other rule's row stay.
+    expect(withExplicitPassResults(output, pass).results?.map((r) => [r.check_id, r.start?.line])).toEqual([[RULE, 2], ["src.scan.rules.semgrep.harvey-other", 1]]);
+  }));
+
+  it("does not run semgrep when the scan reported no open redirect, or none in a file naming a same-origin builder", () => tree({ "paths.ts": BUILDERS, "use.ts": USE, "other.ts": 'import { path } from "./paths";\nexport const go = (v: string) => path.to.b(v);\n' }, (dir) => {
+    semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
+    expect(runCrossFilePathBuilderPass(dir, { results: [] })).toEqual({ results: [], scanned: [] });
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "other.ts", 2)] })).toEqual({ results: [], scanned: [] });
+  }));
+
+  it("clears nothing when the re-run fails or errors on the file, so the rows stay reported", () => tree({ "paths.ts": BUILDERS, "use.ts": USE }, (dir) => {
+    semgrepMock.handler = () => undefined;
+    semgrepMock.outputs.length = 0;
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }).cleared).toEqual([]);
+    semgrepMock.handler = () => JSON.stringify({ results: [], errors: [{ path: join(dir, "use.ts"), message: "parse" }] });
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }).cleared).toEqual([]);
+  }));
+
+  it("runs files apart when a chain is a same-origin builder in one and something else in the other", () => tree({
+    "paths.ts": BUILDERS,
+    "use.ts": USE,
+    "local.ts": 'import { path } from "./paths";\nexport function go(v: string) { const path = { to: { a: (t: string) => t } }; return path.to.a(v); }\n',
+  }, (dir) => {
+    const runs: { files: string[]; config: string }[] = [];
+    semgrepMock.handler = (args) => {
+      runs.push({ files: args.filter((arg) => arg.endsWith(".ts")), config: readFileSync(args[args.indexOf("--config") + 1]!, "utf8") });
+      return JSON.stringify({ results: [] });
+    };
+    const pass = runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2), row(dir, "local.ts", 2)] });
+    // local.ts rebinds `path`, so none of its chains is a sanitizer and it is not re-run at all.
+    expect(runs.map((run) => run.files.map((file) => relative(dir, file)))).toEqual([["use.ts"]]);
+    expect(pass.cleared?.map((r) => relative(dir, r.path))).toEqual(["use.ts"]);
+  }));
+
+  it("pools files only when no chain conflicts", () => tree({
+    "erp/utils/path.ts": BUILDERS,
+    "mes/utils/path.ts": 'export const path = { to: { a: (t: string) => t, c: (id: string) => `/m/${id}` } };\n',
+    "erp/routes/a.ts": 'import { path } from "../utils/path";\nexport const go = (v: string) => path.to.a(v);\n',
+    "erp/routes/b.ts": 'import { path } from "../utils/path";\nexport const go = (v: string) => path.to.a(v);\n',
+    "mes/routes/c.ts": 'import { path } from "../utils/path";\nexport const go = (v: string) => [path.to.a(v), path.to.c(v)];\n',
+  }, (dir) => {
+    const runs: string[][] = [];
+    semgrepMock.handler = (args) => {
+      runs.push(args.filter((arg) => arg.endsWith(".ts")).map((file) => relative(dir, file)));
+      return JSON.stringify({ results: [] });
+    };
+    runCrossFilePathBuilderPass(dir, { results: [row(dir, "erp/routes/a.ts", 2), row(dir, "erp/routes/b.ts", 2), row(dir, "mes/routes/c.ts", 2)] });
+    expect(runs).toEqual([["erp/routes/a.ts", "erp/routes/b.ts"], ["mes/routes/c.ts"]]);
   }));
 });
 
