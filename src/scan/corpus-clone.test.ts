@@ -3,14 +3,14 @@
 // path is proven to skip the network entirely by pointing its "repo" at one that does not exist —
 // a real fetch attempt would throw, so a clean copy proves the network was never touched.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
-import { cloneAtPin, cloneAtPinCached, ensureCorpusCloneCache, isFreshClone } from "./corpus-clone.js";
+import { CorpusCloneError, cloneAtPin, cloneAtPinCached, ensureCorpusCloneCache, isFreshClone } from "./corpus-clone.js";
 
 // Passthrough spy so one test can make the final slot swap fail (GitLab #1739).
 vi.mock("node:fs", async (importOriginal) => {
@@ -485,5 +485,56 @@ describe("helper-owned fetch maintenance policy (#1870)", () => {
     const into = tmp("missing-pin-");
     expect(() => cloneAtPinCached(repo, "0".repeat(40), into, cache ? tmp("missing-pin-cache-") : undefined)).toThrow();
     expect(isFreshClone(into, pin)).toBe(false);
+  });
+});
+
+// GitLab #1399: an unreachable pin used to reach the operator as a byte dump of git's stderr. The
+// message now names the host-side cause and says it is a setup failure, not drift in the target.
+describe("an unfetchable pin names its cause (#1399)", () => {
+  /** Puts a `git` ahead of the real one that answers every fetch with `stderr` and exit 128. */
+  function refusingGit(stderr: string): void {
+    const bin = tmp("refusing-git-");
+    const script = join(bin, "git");
+    writeFileSync(script, `#!/bin/sh\nfor a in "$@"; do if [ "$a" = fetch ]; then printf '%s\\n' ${JSON.stringify(stderr)} >&2; exit 128; fi; done\nexec /usr/bin/git "$@"\n`);
+    chmodSync(script, 0o755);
+    vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
+  }
+  const SUSPENDED = "remote: Your account is suspended. Please visit https://support.github.com for more information.\nfatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403";
+  const failureOf = (run: () => void): Error => {
+    try {
+      run();
+    } catch (error) {
+      return error as Error;
+    }
+    throw new Error("expected the clone to fail");
+  };
+
+  it("says the owning account is suspended, and that it is a setup failure", () => {
+    refusingGit(SUSPENDED);
+    const failure = failureOf(() => cloneAtPin("o/r", "a".repeat(40), tmp("refused-")));
+    expect(failure).toBeInstanceOf(CorpusCloneError);
+    expect(failure.message).toContain("o/r@aaaaaaaa is not fetchable from https://github.com/o/r");
+    expect(failure.message).toContain("the account that owns this repository is suspended");
+    expect(failure.message).toContain("setup failure of the pin, not drift");
+    expect(failure.message).not.toMatch(/\d+, \d+, \d+/);
+  });
+
+  it("tells a bare 403, a missing repository and a missing commit apart", () => {
+    const cause = (stderr: string): string => {
+      refusingGit(stderr);
+      return failureOf(() => cloneAtPin("o/r", "b".repeat(40), tmp("refused-"))).message;
+    };
+    expect(cause("fatal: unable to access 'x': The requested URL returned error: 403")).toContain("refused access (HTTP 403)");
+    expect(cause("remote: Repository not found.\nfatal: repository 'x' not found")).toContain("no such repository, or it is private");
+    expect(cause("fatal: remote error: upload-pack: not our ref bbbb")).toContain("no longer serves this commit");
+    expect(cause("fatal: something unforeseen")).toContain("git fetch failed (git said: fatal: something unforeseen)");
+  });
+
+  it("names the same cause when the cache is warm and only the remote verification is refused", () => {
+    const { repo, pin } = offlineOrigin();
+    const cache = tmp("verify-cache-");
+    ensureCorpusCloneCache(repo, pin, cache);
+    refusingGit(SUSPENDED);
+    expect(() => cloneAtPinCached(repo, pin, tmp("verify-into-"), cache, true)).toThrow(/suspended.*setup failure of the pin/);
   });
 });

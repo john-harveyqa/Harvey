@@ -24,12 +24,33 @@ function assertCorpusRepoSlug(repo: string): void {
   }
 }
 
+/** A pin that could not be fetched: a setup failure naming the host-side cause, not target drift. */
+export class CorpusCloneError extends Error {}
+
+// GitLab #1399: execFileSync's own error carries the git stderr only as a Buffer, so an unreachable
+// pin (a suspended account, a deleted repository) used to surface as a byte dump. Say which cause it
+// was, so a counted-baseline diagnostic reads it as setup, not as drift.
+function pinnedFetchFailure(repo: string, commit: string, error: unknown): CorpusCloneError {
+  const raw = (error as { stderr?: Buffer | string } | null)?.stderr;
+  const stderr = (raw === undefined ? "" : raw.toString()).trim().replace(/\s+/g, " ");
+  const cause = /account is suspended/i.test(stderr) ? "the host reports the account that owns this repository is suspended"
+    : /\b403\b/.test(stderr) ? "the host refused access (HTTP 403)"
+      : /couldn't find remote ref|not our ref|did not match any/i.test(stderr) ? "the repository no longer serves this commit"
+        : /\b404\b|not found/i.test(stderr) ? "the host has no such repository, or it is private (not found)"
+          : "git fetch failed";
+  return new CorpusCloneError(`corpus pin ${repo}@${commit.slice(0, 8)} is not fetchable from https://github.com/${repo}: ${cause}${stderr ? ` (git said: ${stderr})` : ""}. This is a setup failure of the pin, not drift in the target.`, { cause: error });
+}
+
 export function cloneAtPin(repo: string, commit: string, into: string): void {
   assertCorpusRepoSlug(repo);
   const git = (...a: string[]): void => void execFileSync("git", ["-C", into, ...a], { stdio: ["ignore", "ignore", "pipe"] });
   execFileSync("git", ["init", "-q", into], { stdio: "inherit" });
   git("remote", "add", "origin", `https://github.com/${repo}`);
-  git(...PINNED_FETCH_ARGS, "origin", commit);
+  try {
+    git(...PINNED_FETCH_ARGS, "origin", commit);
+  } catch (error) {
+    throw pinnedFetchFailure(repo, commit, error);
+  }
   git("checkout", "-q", "FETCH_HEAD");
 }
 
@@ -58,7 +79,11 @@ export function cloneAtPinCached(repo: string, commit: string, into: string, cac
     // A cache proves only that we fetched this commit once. Corpus drift must also prove the
     // declared origin still serves it, otherwise a deleted/private upstream can look healthy.
     // Fetch in the disposable copy to keep the shared cache read-only during scoring.
-    execFileSync("git", ["-C", into, ...PINNED_FETCH_ARGS, `https://github.com/${repo}`, commit], { stdio: ["ignore", "ignore", "pipe"] });
+    try {
+      execFileSync("git", ["-C", into, ...PINNED_FETCH_ARGS, `https://github.com/${repo}`, commit], { stdio: ["ignore", "ignore", "pipe"] });
+    } catch (error) {
+      throw pinnedFetchFailure(repo, commit, error);
+    }
   }
 }
 
