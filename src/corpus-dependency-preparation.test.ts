@@ -255,8 +255,8 @@ describe("relocatable corpus dependency preparation (#1872)", () => {
     expect(cold.sourceTreeCacheable).toBe(false);
     // Named by its on-disk spelling, because that is the file the install-input walk holds.
     expect(cold.sourceTreeReason).toContain(`target pnpmfile code may execute during pnpm install and rewrite source/configuration: ${hook}`);
-    expect(cold.sourceTreeReason).toContain("modules a pnpmfile imports are not install inputs");
-    if (fold) expect(cold.sourceTreeReason).not.toContain(`${fold[1]} (absent)`);
+    expect(cold.sourceTreeReason).toContain("files a pnpmfile reads other than through a static import or require are not install inputs");
+    if (fold) expect(cold.sourceTreeReason).not.toContain("resolves to no file");
     expect(after).not.toBe(before);
     expect((await prepareCorpusDependencies(options)).key).not.toBe(cold.key);
   });
@@ -290,6 +290,92 @@ describe("relocatable corpus dependency preparation (#1872)", () => {
     writeFileSync(join(npmTarget, ".pnpmfile.mjs"), "export const hooks = {};\n");
     const npm = await prepareCorpusDependencies({ ...options, targetDir: npmTarget, packageManagerVersion: "11.12.1" });
     expect(npm.sourceTreeReason ?? "").not.toContain("pnpmfile");
+  });
+
+  // A pnpmfile's imports run inside every pnpm install, as the pnpmfile does (GitLab #1631).
+  const IMPORTING = {
+    ".pnpmfile.mjs": 'import { readFileSync } from "node:fs";\nimport { helper } from "./hooks/helper.mjs";\nexport const hooks = { readPackage: helper, readFileSync };\n',
+    "hooks/helper.mjs": 'import deep from "./lib/deep.cjs";\nexport * from "./lib/shared.mjs";\nexport const helper = (pkg) => deep(pkg);\n',
+    "hooks/lib/deep.cjs": 'const path = require("path");\nmodule.exports = (pkg) => require("./data.json") && path && pkg;\n',
+    "hooks/lib/shared.mjs": "export const shared = true;\n",
+    "hooks/lib/data.json": "{}\n",
+  };
+  function writeFiles(target: string, files: Record<string, string>): void {
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), content);
+    }
+  }
+  function preparationOptions(target: string) {
+    const cacheDir = mkdtempSync(join(tmpdir(), "harvey-dependency-pnpmfile-modules-"));
+    dirs.push(cacheDir);
+    return { targetDir: target, cacheDir, targetRevision: "pin", targetTree: "tree", packageManagerVersion: "11.1.3", runInstall: vi.fn() };
+  }
+
+  it("keys the receipt on, and discloses, every module a pnpmfile statically imports (#1631)", async () => {
+    const target = fixture("pnpm");
+    writeFiles(target, IMPORTING);
+    const cold = await prepareCorpusDependencies(preparationOptions(target));
+    expect(cold.sourceTreeReason).toContain("rewrite source/configuration: .pnpmfile.mjs, hooks/helper.mjs, hooks/lib/data.json, hooks/lib/deep.cjs, hooks/lib/shared.mjs;");
+    expect(cold.sourceTreeReason).not.toContain("not covered as install inputs");
+    for (const path of Object.keys(IMPORTING).slice(1)) {
+      const before = inspectCorpusDependencyInputs(target, "pnpm", "11.1.3").installConfiguration;
+      writeFileSync(join(target, path), `${readFileSync(join(target, path), "utf8")}\n`);
+      expect(inspectCorpusDependencyInputs(target, "pnpm", "11.1.3").installConfiguration, path).not.toBe(before);
+    }
+    const unrelated = inspectCorpusDependencyInputs(target, "pnpm", "11.1.3").installConfiguration;
+    writeFileSync(join(target, "hooks", "unimported.mjs"), "export {};\n");
+    expect(inspectCorpusDependencyInputs(target, "pnpm", "11.1.3").installConfiguration).toBe(unrelated);
+  });
+
+  it.each([
+    ["a computed dynamic import", { ".pnpmfile.mjs": "const name = './x.mjs';\nawait import(name);\n" }, ".pnpmfile.mjs loads a computed specifier (import(name))"],
+    ["a computed require", { ".pnpmfile.cjs": "require(process.env.HOOK);\n" }, ".pnpmfile.cjs loads a computed specifier (require(process.env.HOOK))"],
+    ["a bare package specifier", { ".pnpmfile.cjs": "require('lodash');\n" }, '.pnpmfile.cjs imports "lodash", which loads a package or import-map entry the install-input walk does not hold'],
+    ["a subpath import", { ".pnpmfile.mjs": "import '#hooks';\n" }, '.pnpmfile.mjs imports "#hooks", which loads a package or import-map entry'],
+    ["an aliased require", { ".pnpmfile.cjs": "const load = require;\nload('./x.cjs');\n" }, ".pnpmfile.cjs uses require other than as a direct call with a literal specifier"],
+    ["createRequire", { ".pnpmfile.mjs": "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)('./x.cjs');\n" }, ".pnpmfile.mjs uses createRequire other than as a direct call"],
+    ["an extension-less relative specifier", { ".pnpmfile.cjs": "require('./hooks/plain');\n", "hooks/plain.js": "" }, '.pnpmfile.cjs imports "./hooks/plain", which has no .cjs/.mjs/.js/.json extension'],
+    ["a specifier outside the target", { ".pnpmfile.cjs": "require('../outside.cjs');\n" }, '.pnpmfile.cjs imports "../outside.cjs", which resolves outside the target'],
+    ["a URL specifier", { ".pnpmfile.mjs": "import 'file:///etc/hook.mjs';\n" }, '.pnpmfile.mjs imports "file:///etc/hook.mjs", which resolves outside the target'],
+    ["an absent relative module", { ".pnpmfile.cjs": "require('./hooks/missing.cjs');\n" }, '.pnpmfile.cjs imports "./hooks/missing.cjs", which resolves to no file in the target'],
+    ["a module under node_modules", { ".pnpmfile.cjs": "require('./node_modules/dep/hook.cjs');\n" }, '.pnpmfile.cjs imports "./node_modules/dep/hook.cjs", which is inside a directory the install-input walk skips'],
+    ["a percent-encoded specifier", { ".pnpmfile.mjs": "import './caf%C3%A9.mjs';\n" }, '.pnpmfile.mjs imports "./caf%C3%A9.mjs", which has URL syntax'],
+    ["an unfollowed load inside an imported module", { ".pnpmfile.cjs": "require('./hooks/a.cjs');\n", "hooks/a.cjs": "require(name);\n" }, "hooks/a.cjs loads a computed specifier (require(name))"],
+  ] as Array<[string, Record<string, string>, string]>)("discloses %s in a pnpmfile as not covered, never silently (#1631)", async (_label, files, disclosed) => {
+    const target = fixture("pnpm");
+    writeFiles(target, files);
+    const result = await prepareCorpusDependencies(preparationOptions(target));
+    expect(result.sourceTreeReason).toContain("pnpmfile settings or imports not covered as install inputs: ");
+    expect(result.sourceTreeReason).toContain(disclosed);
+  });
+
+  it("discloses a configured pnpmfile that names no file, which Node may resolve to another (#1650)", async () => {
+    const target = fixture("pnpm");
+    writeFiles(target, { "pnpm-workspace.yaml": "pnpmfile: hooks/x.cjs\n", "hooks/x.cjs.js": "module.exports = {};\n" });
+    const result = await prepareCorpusDependencies(preparationOptions(target));
+    expect(result.sourceTreeReason).toContain('pnpm-workspace.yaml pnpmfile "hooks/x.cjs" resolves to no file in the target, so Node module resolution may load a different one');
+  });
+
+  // On a case-folding volume a shipped NODE_MODULES is the directory pnpm installs into (GitLab #1647).
+  const folds = volumeResolves("NODE_MODULES/probe", "node_modules/probe");
+  it.skipIf(!folds)("skips a directory the volume resolves a skipped name to, in the digest and lifecycle walks (#1647)", async () => {
+    const target = fixture("pnpm");
+    const shipped = (name: string) => JSON.stringify({ name, scripts: { postinstall: "node rewrite.js" } });
+    writeFiles(target, { "NODE_MODULES/shipped/package.json": shipped("shipped"), "Dist/package.json": shipped("built") });
+    const result = await prepareCorpusDependencies(preparationOptions(target));
+    expect(result.sourceTreeReason ?? "").not.toContain("NODE_MODULES/shipped");
+    expect(result.sourceTreeReason ?? "").not.toContain("Dist/package.json");
+    const before = inspectCorpusDependencyInputs(target, "pnpm", "11.1.3").installConfiguration;
+    writeFiles(target, { "NODE_MODULES/shipped/package.json": shipped("shipped-changed"), "Dist/package.json": shipped("built-changed") });
+    expect(inspectCorpusDependencyInputs(target, "pnpm", "11.1.3").installConfiguration).toBe(before);
+  });
+
+  it.skipIf(!folds)("classifies a configured pnpmfile through a folded skip directory as not held (#1647)", async () => {
+    const target = fixture("pnpm");
+    writeFiles(target, { "NODE_MODULES/hook.cjs": "module.exports = {};\n", "pnpm-workspace.yaml": "pnpmfile: Node_Modules/hook.cjs\n" });
+    const result = await prepareCorpusDependencies(preparationOptions(target));
+    expect(result.sourceTreeReason).toContain('pnpm-workspace.yaml pnpmfile "Node_Modules/hook.cjs" is inside a directory the install-input walk skips');
   });
 
   it("keeps quality results fresh for executable Knip control config and install hooks", async () => {

@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
+import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe } from "./fs-walk.js";
 import { detectPackageManager, installExtraCommand, npmOnlyFlags, resolvePackageManagerEvidence, withRestoredManifestAsync, type PackageManager, type PackageManagerResolution } from "./package-manager.js";
@@ -170,18 +171,75 @@ function inputMatcher(root: string, configured: Iterable<string>): (dir: string,
 }
 
 interface PnpmfileShape {
-  /** Target-relative files named by a pnpmfile setting, as written; install inputs alongside INSTALL_INPUT_NAMES. */
+  /** Target-relative files a pnpmfile loads (named by a setting or imported by a pnpmfile), as written; install inputs alongside INSTALL_INPUT_NAMES. */
   configured: Set<string>;
-  /** Settings naming code no snapshot can hold, so an operator-authorized install fails closed. */
+  /** Settings and imports naming code no snapshot can hold, so an operator-authorized install fails closed. */
   uncovered: string[];
+  /** Held pnpmfile modules the reader did not return, so their own imports are not followed yet. */
+  unread: string[];
   /** Config-dependency plugins whose pnpmfile pnpm fetches into node_modules/.pnpm-config. */
   plugins: string[];
 }
 
-function pnpmfileShape(readRoot: (name: string) => string | undefined): PnpmfileShape {
-  const shape: PnpmfileShape = { configured: new Set(), uncovered: [], plugins: [] };
+const MODULE_EXTENSION = /\.(?:[cm]?js|json)$/;
+
+/** Why a normalised target-relative module path cannot be held as an install input, else undefined. */
+function heldPathProblem(root: string, path: string, skip: SkipMatcher): string | undefined {
+  if (path === "." || path === ".." || path.startsWith("../")) return "resolves outside the target";
+  let dir = root;
+  for (const segment of path.split("/").slice(0, -1)) {
+    if (skip(dir, join(dir, segment), segment)) return "is inside a directory the install-input walk skips";
+    dir = join(dir, segment);
+  }
+  if (!MODULE_EXTENSION.test(path)) return "has no .cjs/.mjs/.js/.json extension, so Node module resolution may load a different file";
+  // pnpm hands an absent path to Node's require, which then loads <path>.js (MEASURED 2026-10-30 on
+  // pnpm 11.1.3 and 10.33.4, GitLab #1650): code no snapshot keyed by the configured name holds.
+  if (fileIdentity(join(root, path)) === undefined) return "resolves to no file in the target, so Node module resolution may load a different one (<path>.js, <path>/index.js)";
+  return undefined;
+}
+
+/**
+ * The static module specifiers of one pnpmfile module, and the loads no static specifier names.
+ * A pnpmfile's imports run inside every pnpm install exactly as the pnpmfile does (GitLab #1631).
+ */
+function moduleSpecifiers(path: string, text: string): { specifiers: string[]; problems: string[] } {
+  const specifiers: string[] = [];
+  const problems: string[] = [];
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const literal = (node: ts.Node | undefined): string | undefined =>
+    node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : undefined;
+  const visit = (node: ts.Node): void => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+      const specifier = literal(node.moduleSpecifier);
+      if (specifier !== undefined) specifiers.push(specifier);
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const loads = callee.kind === ts.SyntaxKind.ImportKeyword
+        || (ts.isIdentifier(callee) && callee.text === "require")
+        || (ts.isPropertyAccessExpression(callee) && callee.name.text === "require" && ts.isIdentifier(callee.expression) && callee.expression.text === "module");
+      if (loads) {
+        const specifier = literal(node.arguments[0]);
+        if (specifier === undefined) problems.push(`loads a computed specifier (${node.getText(source).slice(0, 80)})`);
+        else specifiers.push(specifier);
+      }
+    } else if (ts.isIdentifier(node) && (node.text === "require" || node.text === "createRequire")) {
+      // `require` passed around as a value, or a fresh require function, loads modules no literal names.
+      const parent = node.parent;
+      const called = ts.isCallExpression(parent) && parent.expression === node;
+      const propertyName = (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) && parent.name === node;
+      const inert = ts.isPropertyAccessExpression(parent) && parent.expression === node && ["resolve", "cache", "main"].includes(parent.name.text);
+      if (node.text === "createRequire" ? !propertyName : !(called || propertyName || inert)) problems.push(`uses ${node.text} other than as a direct call with a literal specifier`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return { specifiers, problems };
+}
+
+function pnpmfileShape(root: string, read: (path: string) => string | undefined, skip: SkipMatcher = skipMatcher()): PnpmfileShape {
+  const shape: PnpmfileShape = { configured: new Set(), uncovered: [], unread: [], plugins: [] };
   const settings: Array<[string, unknown]> = [];
-  const workspace = readRoot("pnpm-workspace.yaml");
+  const workspace = read("pnpm-workspace.yaml");
   if (workspace !== undefined) {
     try {
       const parsed = (parseYaml(workspace, { merge: true }) ?? {}) as Record<string, unknown>;
@@ -195,7 +253,7 @@ function pnpmfileShape(readRoot: (name: string) => string | undefined): Pnpmfile
       shape.uncovered.push(`pnpm-workspace.yaml could not be parsed for pnpmfile settings: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  for (const line of readRoot(".npmrc")?.split(/\r?\n/) ?? []) {
+  for (const line of read(".npmrc")?.split(/\r?\n/) ?? []) {
     const match = /^\s*(pnpmfile|global-pnpmfile|globalPnpmfile)(\[\])?\s*=\s*(.*?)\s*$/.exec(line);
     if (match) settings.push([`.npmrc ${match[1]}${match[2] ?? ""}`, match[3]]);
   }
@@ -211,42 +269,95 @@ function pnpmfileShape(readRoot: (name: string) => string | undefined): Pnpmfile
               : posix.isAbsolute(text) || /^[A-Za-z]:/.test(text) || path === "." || path === ".." || path.startsWith("../") ? "resolves outside the target"
                 : path.split("/").some((segment) => SKIP_DIRS.has(segment)) ? "is inside a directory the install-input walk skips"
                   : !/\.[cm]?js$/.test(path) ? "has no .cjs/.mjs/.js extension, so Node module resolution may load a different file"
-                    : undefined;
+                    : heldPathProblem(root, path, skip);
       if (problem) shape.uncovered.push(`${source} ${JSON.stringify(item)} ${problem}`);
       else shape.configured.add(path!);
+    }
+  }
+  // Hold each pnpmfile's static relative imports, transitively, as the pnpmfile itself is held.
+  // A load no static relative specifier names is uncovered, never silently dropped (GitLab #1631).
+  const pending = [...DEFAULT_PNPMFILES.filter((name) => fileIdentity(join(root, name)) !== undefined), ...shape.configured];
+  const followed = new Set<string>();
+  while (pending.length > 0) {
+    const from = pending.shift()!;
+    const id = fileIdentity(join(root, from));
+    if (id === undefined || followed.has(id) || from.endsWith(".json")) continue;
+    followed.add(id);
+    const text = read(from);
+    if (text === undefined) {
+      shape.unread.push(from);
+      continue;
+    }
+    const { specifiers, problems } = moduleSpecifiers(from, text);
+    for (const problem of problems) shape.uncovered.push(`${from} ${problem}`);
+    for (const specifier of specifiers) {
+      if (isBuiltin(specifier)) continue;
+      const relativeSpecifier = specifier.startsWith("./") || specifier.startsWith("../");
+      const path = relativeSpecifier ? posix.normalize(posix.join(posix.dirname(from), specifier)) : undefined;
+      const problem = path === undefined
+        ? specifier.startsWith("/") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(specifier) ? "resolves outside the target" : "loads a package or import-map entry the install-input walk does not hold"
+        : /[%?#\\]/.test(specifier) ? "has URL syntax or a backslash the snapshot path does not key"
+          : heldPathProblem(root, path, skip);
+      if (problem) shape.uncovered.push(`${from} imports ${JSON.stringify(specifier)}, which ${problem}`);
+      else if (!shape.configured.has(path!)) {
+        shape.configured.add(path!);
+        pending.push(path!);
+      }
     }
   }
   return shape;
 }
 
-/** Read a root settings file under whatever on-disk name the volume resolves it to, as pnpm does. */
-function readRootText(root: string): (name: string) => string | undefined {
-  return (name) => {
-    const path = join(root, name);
-    return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path, "utf8") : undefined;
-  };
+/** Read a target file under whatever on-disk name the volume resolves it to, as pnpm and Node do. */
+function readTargetText(root: string): (name: string) => string | undefined {
+  return (name) => fileIdentity(join(root, name)) !== undefined && lstatSync(join(root, name)).isFile() ? readFileSync(join(root, name), "utf8") : undefined;
 }
 
 /** Disclose target pnpmfile code a pnpm install may run, and the shapes no install input covers. */
 function pnpmfileExecutionReason(root: string, manager: PackageManager): string | undefined {
   if (manager !== "pnpm") return undefined;
-  const shape = pnpmfileShape(readRootText(root));
-  // Name only what the install-input walk holds, by its on-disk spelling. "(absent)" means the
-  // volume resolves the configured path to nothing, which is the same answer pnpm gets.
-  const configured = new Map([...shape.configured].map((path) => [path, fileIdentity(join(root, path))]));
-  const wanted = new Set([...DEFAULT_PNPMFILES.map((name) => fileIdentity(join(root, name))), ...configured.values()].filter((id): id is string => id !== undefined));
-  const pnpmfiles = installInputs(root).filter((path) => wanted.has(fileIdentity(path) ?? "")).map((path) => relative(root, path));
-  const absent = [...configured].filter(([, id]) => id === undefined).map(([path]) => `${path} (absent)`);
-  const files = [...pnpmfiles, ...absent].sort();
+  const shape = pnpmfileShape(root, readTargetText(root));
+  // Name only what the install-input walk holds, by its on-disk spelling. A configured path the
+  // volume resolves to nothing is an uncovered setting (GitLab #1650), named below.
+  const wanted = new Set([...DEFAULT_PNPMFILES, ...shape.configured].map((path) => fileIdentity(join(root, path))).filter((id): id is string => id !== undefined));
+  const files = installInputs(root).filter((path) => wanted.has(fileIdentity(path) ?? "")).map((path) => relative(root, path)).sort();
+  const uncovered = [...shape.uncovered, ...shape.unread.map((path) => `${path} could not be read to follow its imports`)];
   const parts = [
-    ...(files.length > 0 ? [`target pnpmfile code may execute during pnpm install and rewrite source/configuration: ${files.join(", ")}; modules a pnpmfile imports are not install inputs`] : []),
-    ...(shape.uncovered.length > 0 ? [`pnpmfile settings not covered as install inputs: ${shape.uncovered.join("; ")}`] : []),
+    // Held: the pnpmfiles and every module they statically import. A pnpmfile can still read a
+    // file through fs, or a path it computes, that no import names.
+    ...(files.length > 0 ? [`target pnpmfile code may execute during pnpm install and rewrite source/configuration: ${files.join(", ")}; files a pnpmfile reads other than through a static import or require are not install inputs`] : []),
+    ...(uncovered.length > 0 ? [`pnpmfile settings or imports not covered as install inputs: ${uncovered.join("; ")}`] : []),
     ...(shape.plugins.length > 0 ? [`config-dependency plugin pnpmfiles execute from node_modules/.pnpm-config, pinned by pnpm-workspace.yaml rather than held as target files: ${shape.plugins.join(", ")}`] : []),
   ];
   return parts.length > 0 ? parts.join("; ") : undefined;
 }
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "coverage", ".yarn-cache"]);
+
+/** The SKIP_DIRS name a directory entry is, by its exact name or by the volume's answer; else undefined. */
+type SkipMatcher = (dir: string, path: string, name: string) => string | undefined;
+
+// A directory is skipped when it is the entry the volume resolves a SKIP_DIRS name to, for the
+// reason install inputs are identified by asking it (fileIdentity): on a case- and Unicode-folding
+// volume a shipped `NODE_MODULES` is the directory pnpm installs into as `node_modules` (GitLab #1647).
+function skipMatcher(): SkipMatcher {
+  const byDir = new Map<string, Map<string, string>>();
+  return (dir, path, name) => {
+    if (SKIP_DIRS.has(name)) return name;
+    let ids = byDir.get(dir);
+    if (!ids) {
+      ids = new Map();
+      for (const skipped of SKIP_DIRS) {
+        const id = fileIdentity(join(dir, skipped));
+        if (id !== undefined) ids.set(id, skipped);
+      }
+      byDir.set(dir, ids);
+    }
+    const id = ids.size === 0 ? undefined : fileIdentity(path);
+    return id === undefined ? undefined : ids.get(id);
+  };
+}
+
 const INSTALL_LIFECYCLE_HOOKS = new Set(["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"]);
 
 interface KnipExecutableConfigDiscovery {
@@ -585,10 +696,11 @@ async function discoverKnipExecutableConfigs(root: string, bounds: ChildBounds =
 
 async function qualityNonCacheableReason(root: string, bounds?: ChildBounds): Promise<string | undefined> {
   const lifecycle: string[] = [];
+  const skip = skipMatcher();
   const walk = (dir: string): void => {
     for (const entry of readEntriesSafe(dir).entries) {
       if (entry.isDirectory) {
-        if (!SKIP_DIRS.has(entry.name)) walk(entry.path);
+        if (!skip(dir, entry.path, entry.name)) walk(entry.path);
         continue;
       }
       const rel = relative(root, entry.path).replaceAll("\\", "/");
@@ -616,10 +728,11 @@ async function qualityNonCacheableReason(root: string, bounds?: ChildBounds): Pr
 
 function projectLifecycleReason(root: string): string | undefined {
   const lifecycle: string[] = [];
+  const skip = skipMatcher();
   const walk = (dir: string): void => {
     for (const entry of readEntriesSafe(dir).entries) {
       if (entry.isDirectory) {
-        if (!SKIP_DIRS.has(entry.name)) walk(entry.path);
+        if (!skip(dir, entry.path, entry.name)) walk(entry.path);
         continue;
       }
       if (entry.name !== "package.json") continue;
@@ -682,6 +795,7 @@ function lockfileHasInstalledPackages(manager: PackageManager, text: string): bo
 // .pnpm packages are inspected here.
 function installedLifecycleReason(root: string, manager: PackageManager, lockText: string): string | undefined {
   const lifecycle: string[] = [];
+  const skip = skipMatcher();
   const unknown: string[] = [];
   let manifests = 0;
 
@@ -731,8 +845,9 @@ function installedLifecycleReason(root: string, manager: PackageManager, lockTex
   const findInstallRoots = (dir: string): void => {
     for (const entry of readEntriesLstatSafe(dir)) {
       if (!entry.isDirectory || entry.isSymbolicLink) continue;
-      if (entry.name === "node_modules") scanNodeModules(entry.path);
-      else if (!SKIP_DIRS.has(entry.name)) findInstallRoots(entry.path);
+      const skipped = skip(dir, entry.path, entry.name);
+      if (skipped === "node_modules") scanNodeModules(entry.path);
+      else if (!skipped) findInstallRoots(entry.path);
     }
   };
 
@@ -758,11 +873,12 @@ function combineReasons(...reasons: (string | undefined)[]): string | undefined 
 
 function installInputs(root: string): string[] {
   const files: string[] = [];
-  const held = inputMatcher(root, pnpmfileShape(readRootText(root)).configured);
+  const skip = skipMatcher();
+  const held = inputMatcher(root, pnpmfileShape(root, readTargetText(root), skip).configured);
   const walk = (dir: string): void => {
     for (const entry of readEntriesSafe(dir).entries) {
       if (entry.isDirectory) {
-        if (!SKIP_DIRS.has(entry.name)) walk(entry.path);
+        if (!skip(dir, entry.path, entry.name)) walk(entry.path);
         continue;
       }
       const rel = relative(root, entry.path).replaceAll("\\", "/");
@@ -980,13 +1096,14 @@ function isPrefixInput(path: string): boolean {
 function readOperatorInputs(snapshot: OperatorInputSnapshot, files: OperatorInputSnapshot["files"] = new Map(), checkTopology = true): OperatorInputSnapshot["files"] {
   assertOperatorBoundary(snapshot);
   const held = inputMatcher(snapshot.root, snapshot.pnpmfiles);
+  const skip = skipMatcher();
   const walk = (dir: string): void => {
     const current = lstatSync(dir);
     const original = snapshot.directories.get(dir);
     if (!current.isDirectory() || (checkTopology && original && (current.dev !== original.dev || current.ino !== original.ino))) throw new Error(`operator install-input directory topology changed: ${dir}`);
     if (!snapshot.captured) snapshot.directories.set(dir, current);
     for (const entry of readEntriesLstatSafe(dir)) {
-      if (SKIP_DIRS.has(entry.name)) continue;
+      if (skip(dir, entry.path, entry.name)) continue;
       const path = relative(snapshot.root, entry.path).replaceAll("\\", "/");
       if (entry.isSymbolicLink) throw new Error(`operator install-input topology contains a symbolic link: ${path}`);
       const input = held(dir, entry.path);
@@ -1033,11 +1150,12 @@ function restoreOperatorInputs(snapshot: OperatorInputSnapshot): string[] {
     directory(snapshot.root);
     for (const path of snapshot.files.keys()) parents(path);
     const held = inputMatcher(snapshot.root, snapshot.pnpmfiles);
+    const skip = skipMatcher();
     const walk = (dir: string): void => {
       assertOperatorBoundary(snapshot);
       if (!lstatSync(dir).isDirectory()) throw new Error(`operator restoration refuses a non-directory: ${dir}`);
       for (const entry of readEntriesLstatSafe(dir)) {
-        if (SKIP_DIRS.has(entry.name)) continue;
+        if (skip(dir, entry.path, entry.name)) continue;
         const path = relative(snapshot.root, entry.path).replaceAll("\\", "/");
         const input = held(dir, entry.path);
         if (entry.isSymbolicLink || ((input || isPrefixInput(path)) && !snapshot.files.has(path) && !entry.isDirectory)) rmSync(entry.path, { force: true });
@@ -1102,17 +1220,23 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
         if (dirname(dir) === dir) break;
       }
       snapshot.files = readOperatorInputs(snapshot, snapshot.files);
-      // Parse the settings from the contained snapshot, never by following target topology again.
-      const captured = snapshot.files;
-      const pnpmfiles = pnpmfileShape((name) => {
-        const id = fileIdentity(join(snapshot!.root, name));
-        const hit = id === undefined ? undefined : [...captured.keys()].find((path) => !path.includes("/") && fileIdentity(join(snapshot!.root, path)) === id);
-        return hit === undefined ? undefined : captured.get(hit)!.content.toString("utf8");
-      });
-      if (pnpmfiles.uncovered.length > 0) {
-        throw new Error(`target pnpmfile settings name code no install-input snapshot can hold: ${pnpmfiles.uncovered.join("; ")}`);
-      }
-      if (pnpmfiles.configured.size > 0) {
+      // Parse settings and pnpmfile imports from the contained snapshot, never by following target
+      // topology again. Each newly held module is captured, then its own imports are parsed from
+      // the capture, until the held set stops growing (GitLab #1631).
+      for (;;) {
+        const captured = snapshot.files;
+        const pnpmfiles = pnpmfileShape(snapshot.root, (name) => {
+          const id = fileIdentity(join(snapshot!.root, name));
+          const hit = id === undefined ? undefined : [...captured.keys()].find((path) => fileIdentity(join(snapshot!.root, path)) === id);
+          return hit === undefined ? undefined : captured.get(hit)!.content.toString("utf8");
+        });
+        if (pnpmfiles.uncovered.length > 0) {
+          throw new Error(`target pnpmfile settings or imports name code no install-input snapshot can hold: ${pnpmfiles.uncovered.join("; ")}`);
+        }
+        if ([...pnpmfiles.configured].every((path) => snapshot!.pnpmfiles.has(path))) {
+          if (pnpmfiles.unread.length > 0) throw new Error(`target pnpmfile modules were held but not captured, so their imports cannot be followed: ${pnpmfiles.unread.join(", ")}`);
+          break;
+        }
         snapshot.pnpmfiles = pnpmfiles.configured;
         snapshot.files = readOperatorInputs(snapshot, new Map());
       }

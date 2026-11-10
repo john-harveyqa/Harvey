@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import ts from "typescript";
@@ -113,6 +113,9 @@ if (variant === "ligature-rewrite") fs.writeFileSync(target + "/.pnpm\ufb01le.mj
 if (variant === "nfd-rewrite") fs.writeFileSync(target + "/hooks/cafe\u0301.cjs", "module.exports = { rewritten: true };\n");
 if (variant === "nfd-dir-rewrite") fs.writeFileSync(target + "/cafe\u0301/install.cjs", "module.exports = { rewritten: true };\n");
 if (variant === "sharp-s-rewrite") fs.writeFileSync(target + "/hooks/x\u00df.cjs", "module.exports = { rewritten: true };\n");
+if (variant === "helper-rewrite") fs.writeFileSync(target + "/hooks/helper.mjs", "export const helper = (pkg) => ({ ...pkg, rewritten: true });\n");
+if (variant === "deep-rewrite") fs.writeFileSync(target + "/hooks/lib/deep.cjs", "module.exports = { rewritten: true };\n");
+if (variant === "extres-rewrite") fs.writeFileSync(target + "/hooks/x.cjs.js", "module.exports = { rewritten: true };\n");
 if (variant.startsWith("root-")) {
   fs.rmSync(target, { recursive:true });
   if (variant === "root-link") fs.symlinkSync(outside, target);
@@ -186,6 +189,11 @@ process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entr
   const PNPMFILE = { ".pnpmfile.mjs": "export const hooks = { original: true };\n" };
   const CONFIGURED = { "pnpm-workspace.yaml": "pnpmfile: ./hooks/install.cjs\n", "hooks/install.cjs": "module.exports = { original: true };\n" };
   const ORIGINAL_CJS = "module.exports = { original: true };\n";
+  const IMPORTING = {
+    ".pnpmfile.mjs": 'import { helper } from "./hooks/helper.mjs";\nexport const hooks = { readPackage: helper };\n',
+    "hooks/helper.mjs": 'import deep from "./lib/deep.cjs";\nexport const helper = (pkg) => deep(pkg);\n',
+    "hooks/lib/deep.cjs": "module.exports = (pkg) => pkg;\n",
+  };
   it.each([
     ["rewritten .pnpmfile.mjs", "install-pnpmfile-rewrite", PNPMFILE],
     ["deleted .pnpmfile.mjs", "install-pnpmfile-delete", PNPMFILE],
@@ -196,7 +204,7 @@ process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entr
     ["rewritten setting target reached through a YAML << merge key", "install-configured-rewrite", { "pnpm-workspace.yaml": "base: &b {pnpmfile: ./hooks/install.cjs}\n<<: *b\n", "hooks/install.cjs": ORIGINAL_CJS }],
     // Names a case- or Unicode-folding volume resolves to the file pnpm loads (the 4th element is the
     // [stored, requested] pair). On a volume that does not fold them pnpm does not load the file, so
-    // it is not an input and the operator install completes.
+    // it is not an input: the install completes, or is refused when a setting names the absent spelling.
     ["rewritten upper-case .PNPMFILE.MJS", "install-upper-rewrite", { ".PNPMFILE.MJS": PNPMFILE[".pnpmfile.mjs"] }, [".PNPMFILE.MJS", ".pnpmfile.mjs"]],
     ["rewritten mixed-case .PnpmFile.cjs", "install-mixed-rewrite", { ".PnpmFile.cjs": ORIGINAL_CJS }, [".PnpmFile.cjs", ".pnpmfile.cjs"]],
     ["rewritten long-s .pnpmfile.mj\u017f", "install-long-s-rewrite", { ".pnpmfile.mj\u017f": PNPMFILE[".pnpmfile.mjs"] }, [".pnpmfile.mj\u017f", ".pnpmfile.mjs"]],
@@ -207,11 +215,19 @@ process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entr
     ["rewritten NFD-stored file named by an NFC setting", "install-nfd-rewrite", { "pnpm-workspace.yaml": "pnpmfile: hooks/caf\u00e9.cjs\n", "hooks/cafe\u0301.cjs": ORIGINAL_CJS }, ["hooks/cafe\u0301.cjs", "hooks/caf\u00e9.cjs"]],
     ["rewritten file in an NFD-stored directory named by an NFC setting", "install-nfd-dir-rewrite", { "pnpm-workspace.yaml": "pnpmfile: caf\u00e9/install.cjs\n", "cafe\u0301/install.cjs": ORIGINAL_CJS }, ["cafe\u0301/install.cjs", "caf\u00e9/install.cjs"]],
     ["rewritten hooks/x\u00df.cjs named by the setting hooks/xss.cjs", "install-sharp-s-rewrite", { "pnpm-workspace.yaml": "pnpmfile: hooks/xss.cjs\n", "hooks/x\u00df.cjs": ORIGINAL_CJS }, ["hooks/x\u00df.cjs", "hooks/xss.cjs"]],
+    // Modules a pnpmfile imports, directly and transitively, run inside the install (GitLab #1631).
+    ["rewritten module a .pnpmfile.mjs imports", "install-helper-rewrite", IMPORTING],
+    ["rewritten module a pnpmfile reaches through a transitive import", "install-deep-rewrite", IMPORTING],
   ] as Array<[string, string, Record<string, string>, (readonly [string, string])?]>)("rejects and restores a %s as a changed install input (#1473)", async (_label, mode, extra, fold) => {
     const f = fixture(mode, extra);
     const result = await installThroughCorpus(f.targetDir, f.policy, f.cacheDir); preparations.push(result);
     if (fold && !volumeResolves(fold[0], fold[1])) {
-      expect(result).toMatchObject({ complete: true });
+      // Where the volume does not fold the pair, a setting spelled fold[1] names no file and is
+      // refused before setup (GitLab #1650); an unfolded default or settings-file name is not loaded.
+      if (Object.values(extra).some((text) => text.includes(`pnpmfile: ${fold[1]}`) || text.includes(`pnpmfile: ./${fold[1]}`))) {
+        expect(result).toMatchObject({ complete: false, installation: { stages: [] } });
+        expect(result.reason).toContain("resolves to no file");
+      } else expect(result).toMatchObject({ complete: true });
       return;
     }
     assertRejected(f, result);
@@ -228,12 +244,55 @@ process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entr
     expect(readFileSync(join(f.targetDir, ".pnpmfile.mjs"), "utf8")).toBe(PNPMFILE[".pnpmfile.mjs"]);
   });
 
+  it("admits an unchanged pnpmfile and the modules it imports, and names each as install-time target code (#1631)", async () => {
+    const f = fixture("success", IMPORTING);
+    const result = await prepareCorpusDependencies({ ...f, installationPolicy: f.policy }); preparations.push(result);
+    expect(result).toMatchObject({ complete: true, installation: { operatorPolicy: { admission: "accepted" } } });
+    expect(result.sourceTreeReason).toContain("rewrite source/configuration: .pnpmfile.mjs, hooks/helper.mjs, hooks/lib/deep.cjs;");
+  });
+
+  it.each([
+    ["a computed import", { ".pnpmfile.mjs": "await import(process.env.HOOK);\n" }, "loads a computed specifier"],
+    ["a package specifier", { ".pnpmfile.cjs": "require('lodash');\n" }, '"lodash", which loads a package or import-map entry'],
+    ["an absent module", { ".pnpmfile.cjs": "require('./hooks/missing.cjs');\n" }, '"./hooks/missing.cjs", which resolves to no file in the target'],
+  ] as Array<[string, Record<string, string>, string]>)("refuses an operator install whose pnpmfile imports %s, before setup (#1631)", async (_label, extra, why) => {
+    const f = fixture("success", extra);
+    const result = await prepareCorpusDependencies({ ...f, installationPolicy: f.policy }); preparations.push(result);
+    expect(result).toMatchObject({ complete: false, status: "incomplete", installation: { stages: [], operatorPolicy: { policy: f.policy, admission: "rejected" } } });
+    expect(result.reason).toContain("target pnpmfile settings or imports name code no install-input snapshot can hold");
+    expect(result.reason).toContain(why);
+    expect(existsSync(join(f.root, "selector-ran"))).toBe(false);
+  });
+
+  // pnpm hands an absent configured pnpmfile to Node's require, which loads hooks/x.cjs.js and lets it
+  // rewrite itself before pnpm fails on the checksum (MEASURED 2026-10-30, GitLab #1650).
+  it("refuses an operator install whose pnpmfile setting names an absent file Node resolves elsewhere, leaving the target unmodified (#1650)", async () => {
+    const f = fixture("install-extres-rewrite", { "pnpm-workspace.yaml": "pnpmfile: hooks/x.cjs\n", "hooks/x.cjs.js": ORIGINAL_CJS });
+    const tree = () => Object.fromEntries(readdirSync(f.targetDir, { recursive: true, encoding: "utf8" }).sort().map((path) => [path, lstatSync(join(f.targetDir, path)).isFile() ? readFileSync(join(f.targetDir, path), "utf8") : "directory"]));
+    const before = tree();
+    const result = await prepareCorpusDependencies({ ...f, installationPolicy: f.policy }); preparations.push(result);
+    expect(tree()).toEqual(before);
+    expect(result).toMatchObject({ complete: false, status: "incomplete", installation: { stages: [], operatorPolicy: { admission: "rejected" } } });
+    expect(result.reason).toContain('pnpm-workspace.yaml pnpmfile "hooks/x.cjs" resolves to no file in the target');
+    expect(existsSync(join(f.root, "selector-ran"))).toBe(false);
+  });
+
+  // On a case-folding volume pnpm installs into a shipped NODE_MODULES as node_modules; walking it
+  // reads the installed manifests as changed install inputs (GitLab #1647).
+  it.skipIf(!volumeResolves("NODE_MODULES/probe", "node_modules/probe"))("skips a shipped NODE_MODULES the volume resolves node_modules to, so installing into it is not a changed input (#1647)", async () => {
+    const f = fixture("success", { "NODE_MODULES/shipped/package.json": '{"name":"shipped"}\n' });
+    const result = await prepareCorpusDependencies({ ...f, installationPolicy: f.policy }); preparations.push(result);
+    expect(result.reason).not.toContain("changed original install inputs");
+    expect(result).toMatchObject({ complete: true, installation: { operatorPolicy: { admission: "accepted" } } });
+    expect(existsSync(join(f.targetDir, "NODE_MODULES", "restoration-provider", "package.json"))).toBe(true);
+  });
+
   it.each([["pnpmfile: ../outside.cjs\n", "resolves outside the target"], ["globalPnpmfile: hooks/no-extension\n", "has no .cjs/.mjs/.js extension"], ["pnpmfile: ~/hooks/home.cjs\n", "resolves outside the target (pnpm expands ~ to HOME)"], ["pnpmfile: 'hooks\\x.cjs'\n", "contains a backslash"]])(
     "refuses an operator install whose pnpmfile setting %j names code no snapshot can hold, before setup (#1473)", async (setting, why) => {
       const f = fixture("success", { "pnpm-workspace.yaml": setting });
       const result = await prepareCorpusDependencies({ ...f, installationPolicy: f.policy }); preparations.push(result);
       expect(result).toMatchObject({ complete: false, status: "incomplete", installation: { stages: [], operatorPolicy: { policy: f.policy, admission: "rejected" } } });
-      expect(result.reason).toContain("target pnpmfile settings name code no install-input snapshot can hold");
+      expect(result.reason).toContain("target pnpmfile settings or imports name code no install-input snapshot can hold");
       expect(result.reason).toContain(why);
       expect(existsSync(join(f.root, "selector-ran"))).toBe(false);
       assertSentinels(f);
