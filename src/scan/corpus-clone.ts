@@ -9,7 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { readNamesSafe } from "../fs-walk.js";
+import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
 
 // Copying and scanning read the fetched object store immediately. Suppress automatic
@@ -99,22 +99,50 @@ export function ensureCorpusCloneCache(repo: string, commit: string, cacheDir: s
       if (existsSync(cached) || !existsSync(join(swap, "old"))) rmSync(swap, { recursive: true, force: true });
     }
   }
+  sweepLeftoverSwaps(cached);
   return cached;
+}
+
+// GitLab #1745: the slot is now a complete clone of the pin, so every `<slot>.swap-*` directory
+// still beside it is a crash leftover: a partial clone (killed during the clone, no `old`) or a
+// superseded aside copy (killed after the rename-in). Neither is a copy anyone needs, and left
+// alone they accumulate forever because a present slot makes every later call skip them. Each is
+// named before it goes. Callers are sequential; a second process sharing one cache directory
+// could lose an in-flight swap here, and the cache was never safe for that.
+function sweepLeftoverSwaps(cached: string): void {
+  for (const swap of swapDirsFor(cached)) {
+    const shape = existsSync(join(swap, "old")) ? "a superseded aside copy" : "a partial clone";
+    rmSync(swap, { recursive: true, force: true });
+    console.error(`  corpus-clone-cache: removed leftover swap directory ${swap} (${shape} from an interrupted refresh)`);
+  }
+}
+
+function swapDirsFor(cached: string): string[] {
+  if (!existsSync(dirname(cached))) return [];
+  const prefix = `${basename(cached)}.swap-`;
+  // The slug check allows dots, so `owner/repo.swap-x` is a valid slug whose own SLOT matches this
+  // prefix. A swap directory holds only `new` and `old`; a slot holds a checkout (`.git`), and a
+  // sibling target's slot must never be swept or restored from.
+  const isSwapShape = (swap: string): boolean => readNamesSafe(swap).every((entry) => entry === "new" || entry === "old");
+  return readNamesSafe(dirname(cached)).filter((name) => name.startsWith(prefix)).map((name) => join(dirname(cached), name)).filter(isSwapShape);
 }
 
 // A crash between moving the slot aside and moving its replacement in leaves no slot and the only
 // copy in a sibling `<slot>.swap-*/old`. Put it back before anything decides whether to clone.
 function restoreOrphanedSlot(cached: string): void {
   if (existsSync(cached) || !existsSync(dirname(cached))) return;
-  const prefix = `${basename(cached)}.swap-`;
-  for (const name of readNamesSafe(dirname(cached))) {
-    const swap = join(dirname(cached), name);
-    if (!name.startsWith(prefix) || !existsSync(join(swap, "old"))) continue;
-    renameSync(join(swap, "old"), cached);
-    rmSync(swap, { recursive: true, force: true });
-    console.error(`  corpus-clone-cache: restored ${cached} from interrupted swap ${swap}`);
-    return;
-  }
+  // Two aside copies can exist (a stale one from a crash after a rename-in, then a crash between
+  // the two renames of a later refresh). The swap directory's mtime is when its last entry moved,
+  // so the newest is the later aside move; ties break on name so the choice is deterministic.
+  const candidates = swapDirsFor(cached).filter((swap) => existsSync(join(swap, "old")))
+    .map((swap) => ({ swap, mtimeMs: statSafe(swap)?.mtimeMs ?? 0 }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || b.swap.localeCompare(a.swap));
+  const [newest, ...others] = candidates;
+  if (!newest) return;
+  renameSync(join(newest.swap, "old"), cached);
+  rmSync(newest.swap, { recursive: true, force: true });
+  console.error(`  corpus-clone-cache: restored ${cached} from interrupted swap ${newest.swap}`);
+  for (const other of others) console.error(`  corpus-clone-cache: older aside copy ${join(other.swap, "old")} was not restored; it is removed once the slot is verified`);
 }
 
 // Exported so the validity check itself is directly testable without a network clone (see
