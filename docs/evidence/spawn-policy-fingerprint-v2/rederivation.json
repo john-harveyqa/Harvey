@@ -1,0 +1,3423 @@
+{
+  "oldPolicy": "12b8cb54da789f52f896734476df1710ef96b64b:src/secret-spawn-policy.json",
+  "newPolicySha256": "021762159bc04922c40a030522a587118c047d75f8b8c826656dfb19ef0c7793",
+  "entries": 166,
+  "templates": 1,
+  "rowsCompared": 167,
+  "anchorsCompared": 401,
+  "anchorsWithUnchangedFingerprint": [
+    "src/scan/rules/splinter.sql"
+  ],
+  "failures": [],
+  "verdict": "pure re-stamp",
+  "rows": [
+    {
+      "list": "entries",
+      "key": "src/cli/breadth-sweep.ts#runScanner:execFileSync:ab375fbb9e3b750b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/breadth-sweep.ts",
+          "old": "5f5926ed3ef6160d62463bc387f7fdd3737825f9bc3216385863cd723755142c",
+          "new": "2878cf28c4c2bdb0265b27014d3b0d3e6d79adbc65a8d858cecc21b5cc10145b"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/breadth-sweep.ts",
+          "old": "38ea144ac5a2485fd0f4b1870f2d7f9c2df599af0989e5263b0bf78bb5c6d293",
+          "new": "90c335cb935022da1df963d4671a0aa84955991ece9549ad39d92f664dd49cb3"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/corpus-drift.ts#runMutationScan:execFileSync:aa9532169b61c609:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/m8-corpus.ts",
+          "old": "fcb8b0e587ef24dd07f3efa41f5ae06d8f08730eef20a383045e05daf4089f0d",
+          "new": "1f033fa7be5364b0385605c0d88395ff7e4a143880b6a1f2034d31a45ba2fcc7"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/corpus-m8.ts#<module>:spawn:94652c664c73c50f:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/corpus-m8.ts",
+          "old": "82f60f5573eab2e6cc99e4358d94faa49fdea3c069bdde66033c67d258e0a750",
+          "new": "5637c07740b809e73c4f6239675feab37207ebe2b5b4f1a8b3d9dbe2b2508b20"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/args.ts",
+          "old": "6987db02569e31d79fac61c01ef39efee34d7cab79d8d549ebe11c6c1610ad74",
+          "new": "4826c5537c8a9356b310e141b8432f0442a802a3984d0b974d3fc615d6561752"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/m8-corpus-artifacts.ts",
+          "old": "87f8b28c9c961cfa7a4098f45dc5fa6305d9c3eb22448dcd61ebcb85c3dd0b9e",
+          "new": "3663e8332322a1ddba17b304487fc51ec686b8af55ad5cbb537d2b69467db3db"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/m8-corpus.ts",
+          "old": "fcb8b0e587ef24dd07f3efa41f5ae06d8f08730eef20a383045e05daf4089f0d",
+          "new": "1f033fa7be5364b0385605c0d88395ff7e4a143880b6a1f2034d31a45ba2fcc7"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/cpu-bound-child-test-support.ts#startCpuBoundedChild:spawn:00598d5e1a61a818:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/cpu-bound-child-test-support.ts",
+          "old": "d79b86a61818ac5e4f4ad56699a4db13b618399ad917ebff42d605b07cfaf8e9",
+          "new": "a9069e3423805ee16a38cc8faceed5d3cc7a40bb549ee06a341a3657264fbde4"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/dry-run-observe-cli.test.ts",
+          "old": "1d131fe3eac45c6747caf030ef096c710fc80fd118eea1d671f81a87ccc25802",
+          "new": "9bf684aae3a0f94cde19888a2ff8d87de2399611a5f6ef82a6200a04e46c6096"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/mechanical-phase-cross-process.test.ts",
+          "old": "03abff2d565e0739b4a0f520c795c1d3ef1da666cb4c500e040b29e9fba81e4e",
+          "new": "e23dc4cff831e03084c494c2495846f4681a425a7c97ae2fefdf032b7b91312c"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/dry-run.ts#buildScratchTarget:execFileSync:27fd7a9ff38697aa:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/dry-run.ts",
+          "old": "4586a747d672433fc77bfe89adec81ba2b78621a723043d2a507c8801831b434",
+          "new": "e76540ddf1a5849347dc5917891f5eedccc849ab191dcdcb61e6b6da4eb8228b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/dry-run.ts#buildScratchTarget:execFileSync:abdb112b514bda6f:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/dry-run.ts",
+          "old": "4586a747d672433fc77bfe89adec81ba2b78621a723043d2a507c8801831b434",
+          "new": "e76540ddf1a5849347dc5917891f5eedccc849ab191dcdcb61e6b6da4eb8228b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/dry-run.ts#buildScratchTarget:execFileSync:6e316620b0d03de7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/dry-run.ts",
+          "old": "4586a747d672433fc77bfe89adec81ba2b78621a723043d2a507c8801831b434",
+          "new": "e76540ddf1a5849347dc5917891f5eedccc849ab191dcdcb61e6b6da4eb8228b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/dry-run.ts#buildScratchTarget:execFileSync:c29e1fe463317961:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/dry-run.ts",
+          "old": "4586a747d672433fc77bfe89adec81ba2b78621a723043d2a507c8801831b434",
+          "new": "e76540ddf1a5849347dc5917891f5eedccc849ab191dcdcb61e6b6da4eb8228b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/dry-run.ts#buildScratchTarget:execFileSync:c0bb00a570a8da4a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/dry-run.ts",
+          "old": "4586a747d672433fc77bfe89adec81ba2b78621a723043d2a507c8801831b434",
+          "new": "e76540ddf1a5849347dc5917891f5eedccc849ab191dcdcb61e6b6da4eb8228b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/epic.ts#openEditor:spawnSync:9eac1d05e67fd5fb:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/epic.ts",
+          "old": "1d7890cf78b1273f877e97a5f4f252382b0096c7d1b69b3d2bba1b3d7baa6f00",
+          "new": "02490e61ad11d957a3b2c66c647d29bb9bcfcaa759dc94e2eabbbc0c03df63d4"
+        },
+        {
+          "role": "input",
+          "path": "src/epic-builder/frontmatter.ts",
+          "old": "042794daa353a8fb9f34db39c35cfddfa6fe5b06c66659bbc80de19f0a803f19",
+          "new": "b1ca60530c7190e8917a98b26128f9df6ea14c2d4988716623786c504603259d"
+        },
+        {
+          "role": "input",
+          "path": "src/epic-builder/model-scaffold.ts",
+          "old": "b40cd247d8750dcd3234fe131651655c6931cf7eaaabbb4871dbd776cff1b387",
+          "new": "f6b4d63c879b5c6831fc671c7fb61adf7d64c960ce97b60cf3f7442b61f939b1"
+        },
+        {
+          "role": "input",
+          "path": "src/epic-builder/session.ts",
+          "old": "22212495260168c4bcd8a517adf6309629657ceacd83ddd8f6f95094201edebe",
+          "new": "71ce2fa7a05fda6a41b8fd06342ce60e5e80291f22511e170696dc7ba746126d"
+        },
+        {
+          "role": "input",
+          "path": "src/epic-builder/workspace.ts",
+          "old": "38fb096d108ec9451ea31c5a3bc2504658d4bf35d15a5a7a022933e77cfb8286",
+          "new": "fbec3a729eba0ed778a0c0dc0d047fb748eead36ad3658deb3f9213473e82885"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#jscpdDrift.<callback:requireBinary:1>:execFileSync:98b45d2d51555fff:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#jscpdDrift.rerun:execFileSync:0af7bab46531c925:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        },
+        {
+          "role": "input",
+          "path": "src/quality-scan.ts",
+          "old": "a3327a25e7c52cd2b739fda3ed41efdd55de82f63cc2fa2c345073bf434cbbb8",
+          "new": "2c305d2a32b7d4abd4acb8431d64313b37a9236d387b338992da891351e9b817"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#knipDrift.<callback:requireBinary:1>:execFileSync:98b45d2d51555fff:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#knipDrift.rerun:execFileSync:fa5498a57dfe931f:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#trufflehogDrift.<callback:requireBinary:1>:spawnSync:cfdb3a0182ef0adf:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#resolveVitals:spawnSync:3d3242a0bd3f0f39:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#vitalsDrift:execFileSync:fa7af69c5a2487f3:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#vitalsDrift.rerun:execFileSync:e4ff16bfbd7c2007:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#strykerDrift:execFileSync:fd13e79c4f5db99d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#strykerDrift.rerun:execFileSync:975b2571396f61b1:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#semgrepDrift.<callback:requireBinary:1>:execFileSync:703220ba695fc390:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#semgrepDrift.rerun:execFileSync:c85c362de4ecc0f8:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#gitleaksDrift.<callback:requireBinary:1>:execFileSync:83e1d5b56ca4e7c5:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/fixture-drift.ts#gitleaksDrift.rerun:execFileSync:8373e83471a3c5a2:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/fixture-drift.ts",
+          "old": "0e7c54ad2b2a9494063ed5d90e718c0584343fb821cbdb868394082bf01361c5",
+          "new": "662d93f956f48f38213ab0ad9eeb84b0dcee72bd8c2461eabc2093d96efeed12"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#<module>:execFileSync:4ad9f0c1f693d603:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#<module>:execFileSync:cf066ae67003cb78:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#<module>:execFileSync:ecf3db4f0de24372:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#<module>:execFileSync:b08e30b876ac5323:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/genai-admission.ts",
+          "old": "f58732ae600b5bfa98ab075d410122e7f456d5106c20591dfaf0e96b7cdfb5d7",
+          "new": "dd324cbf4e2948d6e74cbd26a8c63dfedf5fdbb2b350dcd9b74f804fe3b1557e"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#tallyFor:execFileSync:4ad9f0c1f693d603:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#tallyFor:execFileSync:f19d64d3f3895fe2:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#tallyFor:execFileSync:8a9c8db3f1416e9b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#tallyFor:execFileSync:7de0c24886aa7185:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#tallyFor:execFileSync:dd87ae8bf5888c1d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/genai-admission.ts",
+          "old": "f58732ae600b5bfa98ab075d410122e7f456d5106c20591dfaf0e96b7cdfb5d7",
+          "new": "dd324cbf4e2948d6e74cbd26a8c63dfedf5fdbb2b350dcd9b74f804fe3b1557e"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/genai-admission-census.ts#tallyFor:execFileSync:b7f81f2ec77d60f9:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/genai-admission-census.ts",
+          "old": "40bb12d1f4958275684b33a834382fb263363a54459d2d14b9cc892ad719b815",
+          "new": "e00c9caa9d0587232e28d98fc7f37dda5b29000d9f57a6073f707aa99e9b6ec6"
+        },
+        {
+          "role": "input",
+          "path": "src/detectors/load-sources.ts",
+          "old": "8ec0d67591df6da0e6b2020e3c3afde9d3c979d0577145f9ac4420e8395c4915",
+          "new": "71ebe16ec36c27f5b39831e1364e1e22427968d8cb198b67676570ea61ee3f41"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/handrolled-frequency.ts",
+          "old": "c0dd1a543ee0aea906662b382ae2b7bd83fc28e0aab55fe4b46fead0398670ff",
+          "new": "fcb3a67b3cf51673943b6ed645d89350b6212be82ca1d44cc244790f3100164d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/guard-mutation-census.ts#main.<callback:Promise:0>:execFile:6758ad45d209a5a8:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/guard-mutation-census.ts",
+          "old": "26782201d1fbaef5de6319a4bd3d952f0336df635e888e70752a9dc3c79f541a",
+          "new": "9b40d100d75362ba5712b47283e37717c39c700927a471afc94f03bc45d2501e"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/args.ts",
+          "old": "6987db02569e31d79fac61c01ef39efee34d7cab79d8d549ebe11c6c1610ad74",
+          "new": "4826c5537c8a9356b310e141b8432f0442a802a3984d0b974d3fc615d6561752"
+        },
+        {
+          "role": "input",
+          "path": "src/guard-mutation-baseline.ts",
+          "old": "0218d608c49ee6f6dca854218291dab189c7402382c77e1893b778480f89634c",
+          "new": "bc4316df405e1487a05491c590385389943099d12c476f1c1bb5309021f653f2"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/hotspot-scan.ts#checkVersion:execFileSync:2516d7c9b74ad6b1:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/hotspot-scan.ts",
+          "old": "7aa85eb1ea8b16dcdc6da4a969b758061d61513e82590620a08069d7554b0bfd",
+          "new": "9333ebc2f3c4baae872aac72eebd0f673372be3b998d4580138b82af45210bdd"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/hotspot-scan.ts#deriveCouplingTotal:execFileSync:700e516902659b31:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/hotspot-scan.ts",
+          "old": "7aa85eb1ea8b16dcdc6da4a969b758061d61513e82590620a08069d7554b0bfd",
+          "new": "9333ebc2f3c4baae872aac72eebd0f673372be3b998d4580138b82af45210bdd"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/hotspot-scan.ts#buildReducedReport:execFileSync:adc2f625958b5ed5:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/hotspot-scan.ts",
+          "old": "7aa85eb1ea8b16dcdc6da4a969b758061d61513e82590620a08069d7554b0bfd",
+          "new": "9333ebc2f3c4baae872aac72eebd0f673372be3b998d4580138b82af45210bdd"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/hotspot-scan.ts#loadReport:execFileSync:8eb057025aacbfc5:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/hotspot-scan.ts",
+          "old": "7aa85eb1ea8b16dcdc6da4a969b758061d61513e82590620a08069d7554b0bfd",
+          "new": "9333ebc2f3c4baae872aac72eebd0f673372be3b998d4580138b82af45210bdd"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/hotspot-scan.ts#loadReport:execFileSync:8eb057025aacbfc5:2",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/hotspot-scan.ts",
+          "old": "7aa85eb1ea8b16dcdc6da4a969b758061d61513e82590620a08069d7554b0bfd",
+          "new": "9333ebc2f3c4baae872aac72eebd0f673372be3b998d4580138b82af45210bdd"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/hotspot-scan.ts#initializeHistorySchema:execFileSync:f53d1b258ee20eb4:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/hotspot-scan.ts",
+          "old": "7aa85eb1ea8b16dcdc6da4a969b758061d61513e82590620a08069d7554b0bfd",
+          "new": "9333ebc2f3c4baae872aac72eebd0f673372be3b998d4580138b82af45210bdd"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/coverage-census.ts#git:execFileSync:aea491a33927d10a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/coverage-census.ts",
+          "old": "6d1ac9dfae5abb105e6594d140fe5574311bd37bbb746e78fedc8a5252a1c425",
+          "new": "cc332f60e5aeb89e7c9d5019ba8cb705358ef9805e4159b4dde9758ead7e7822"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/grouped-spawn.ts#runInOwnGroup.<callback:Promise:0>:spawn:691e4142f5fdc059:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/grouped-spawn.ts",
+          "old": "456583676246b57e64393efae1620b152455eed93a88a3833c6f467f787f4958",
+          "new": "f2fac2a8dfe582240dd2c27f54c41cb879b9617464b05de3207672800b5973fd"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/test-deps.ts",
+          "old": "ecb21466adb881bd3eb6b3a77d06d4761e075c40da26e506e21b1f47b16904e3",
+          "new": "e2acf08e75820aaa45d23c1255cc094a9b67437ad27cf01abe0a856756be85a4"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/fix/syntax-checkers.ts#runChecker:execFileSync:aeee0869fe81f51b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/fix/syntax-checkers.ts",
+          "old": "390a4c69d57862c56558607dc665e01c07f0a6baded458d129925fda9f35e6fa",
+          "new": "1acfa212d795b377914935cd2c241119bded6933cffb9cf1329ab108e07da89a"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/detector-rerun.ts",
+          "old": "c8e3209120f724ef4e3a0d51e21c852ece867fa981ee2c7712571a23bfe08aeb",
+          "new": "b501ce3fe37a52f97c82a99de520f736d0fd1773895cb2c5cac98dff91939e81"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/fix/syntax-checkers.test.ts",
+          "old": "db3f6f13a3bfcb543ef8a334e5cdfd48bce2c40e2f58f25063966b4a3e70cfe5",
+          "new": "fb22d4eb501842407004795a8ed7c685bdb443dc2a3b3071a8dd23fb1d8bfa61"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/vitals-history.ts#backupSqlite:execFileSync:c5fad076f16d5d34:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/vitals-history.ts",
+          "old": "4b24ae2d901c9628d413666d572e58761157856cf62284fe535d4268883335a9",
+          "new": "610d7c5461f42582bd68004c049e648fd35d33547153e18e8faa553af6b69756"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/vitals-history.ts#gitText:execFileSync:893cc5704ca6ceb3:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/vitals-history.ts",
+          "old": "4b24ae2d901c9628d413666d572e58761157856cf62284fe535d4268883335a9",
+          "new": "610d7c5461f42582bd68004c049e648fd35d33547153e18e8faa553af6b69756"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/vitals-history.ts#prepareVitalsRun:execFileSync:76418b0e96f0f935:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/vitals-history.ts",
+          "old": "4b24ae2d901c9628d413666d572e58761157856cf62284fe535d4268883335a9",
+          "new": "610d7c5461f42582bd68004c049e648fd35d33547153e18e8faa553af6b69756"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/lighthouse-scan.ts#resolveTarget:spawnSync:2a428745c82e4bb4:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/lighthouse-scan.ts",
+          "old": "4809e14f30f3d39bac0e35a958ad28c7dcc7b142a5201c6603c527ea437444c7",
+          "new": "f5d09979ed1c9bde47973f70810385f97ddd73a645b784a534cdffe4fe3cdb25"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/lighthouse-scan.ts#resolveTarget:spawn:b3ac4170d1361040:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/lighthouse-scan.ts",
+          "old": "4809e14f30f3d39bac0e35a958ad28c7dcc7b142a5201c6603c527ea437444c7",
+          "new": "f5d09979ed1c9bde47973f70810385f97ddd73a645b784a534cdffe4fe3cdb25"
+        },
+        {
+          "role": "input",
+          "path": "src/lighthouse.ts",
+          "old": "6bd238a6aef24556707e243c59ce9d7d6527c580ecf4095140610c18dd247c84",
+          "new": "630bdc22d5aaf184d9a33353cd9ae20b37f82271df75c8cca31278c56614a25f"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/mutation-scan.ts#attemptRootScopedRun.<callback:withRestoredManifest:2>:execFileSync:374d9c69dfb1ba56:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/mutation-scan.ts",
+          "old": "9c5e9e10136fca66699d463345a01384ca64c295302c2023e1834c6dea02e1ee",
+          "new": "f4201119c221b53a1dbea4ef0dfc9acc59e0e7e3e388fcaf6e7df59060b61a1b"
+        },
+        {
+          "role": "input",
+          "path": "src/mutation-scan.ts",
+          "old": "800981de91315b36853c8a16f17ddb8ed0dc10c12597afba06a22c8d8bb93617",
+          "new": "71cc0ddf49a191854d33fb04cb74fa8078a2fdf2a5da298ae6d8149ab2d3dc19"
+        },
+        {
+          "role": "input",
+          "path": "src/package-manager.ts",
+          "old": "cc9d3eb0a18066275afbde6c51a5ed0a1c7f12f971276641f4baf82682f04cf9",
+          "new": "1ae63e0dbec72d04dc43402fbe9ead92f702b9567d12bbaa04b9a15ea7973538"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/mutation-scan.ts#runSuite:spawnSync:996fba3cfd60c260:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/mutation-scan.ts",
+          "old": "9c5e9e10136fca66699d463345a01384ca64c295302c2023e1834c6dea02e1ee",
+          "new": "f4201119c221b53a1dbea4ef0dfc9acc59e0e7e3e388fcaf6e7df59060b61a1b"
+        },
+        {
+          "role": "input",
+          "path": "src/audit-runners.ts",
+          "old": "ecaacc7ba1cc1b949ea5d6834574542b17c84739993ff06281ae4e64e762361d",
+          "new": "8059f7966d753c66d387532f830bccd488a6c3b377838bee7ee33b7694599b4c"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/breadth-sweep.ts",
+          "old": "5f5926ed3ef6160d62463bc387f7fdd3737825f9bc3216385863cd723755142c",
+          "new": "2878cf28c4c2bdb0265b27014d3b0d3e6d79adbc65a8d858cecc21b5cc10145b"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-redact.ts",
+          "old": "51c5d455085f9d7bb6c0905135a24ddb48a632d71607ebd6e4e55a64acdcb673",
+          "new": "6b2d81e08aee6b20e195f2622104b479cd96b5054a411c34a1a956bdc9439e5c"
+        },
+        {
+          "role": "input",
+          "path": "src/stub-check.ts",
+          "old": "861ccd2ff1f6e44aa22a487c7c6d3e46ec6daddf01b8d62f9a83bb892b3ee150",
+          "new": "c37b01e0f42af8cdc03e554b94ffdd29e9d2e677381d7a76ad96079da24a8390"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/mutation-scan.ts#runStryker:spawnSync:28c15a4e805a8cba:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/mutation-scan.ts",
+          "old": "9c5e9e10136fca66699d463345a01384ca64c295302c2023e1834c6dea02e1ee",
+          "new": "f4201119c221b53a1dbea4ef0dfc9acc59e0e7e3e388fcaf6e7df59060b61a1b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/mutation-scan.ts#runLineCoverage:execFileSync:0a7d6847cc9d37c8:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/mutation-scan.ts",
+          "old": "9c5e9e10136fca66699d463345a01384ca64c295302c2023e1834c6dea02e1ee",
+          "new": "f4201119c221b53a1dbea4ef0dfc9acc59e0e7e3e388fcaf6e7df59060b61a1b"
+        },
+        {
+          "role": "input",
+          "path": "src/mutation-scan.ts",
+          "old": "800981de91315b36853c8a16f17ddb8ed0dc10c12597afba06a22c8d8bb93617",
+          "new": "71cc0ddf49a191854d33fb04cb74fa8078a2fdf2a5da298ae6d8149ab2d3dc19"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/mutation-scan.ts#<callback:withRestoredManifest:2>:execFileSync:85d0e5be36297b81:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/mutation-scan.ts",
+          "old": "9c5e9e10136fca66699d463345a01384ca64c295302c2023e1834c6dea02e1ee",
+          "new": "f4201119c221b53a1dbea4ef0dfc9acc59e0e7e3e388fcaf6e7df59060b61a1b"
+        },
+        {
+          "role": "input",
+          "path": "src/mutation-scan.ts",
+          "old": "800981de91315b36853c8a16f17ddb8ed0dc10c12597afba06a22c8d8bb93617",
+          "new": "71cc0ddf49a191854d33fb04cb74fa8078a2fdf2a5da298ae6d8149ab2d3dc19"
+        },
+        {
+          "role": "input",
+          "path": "src/package-manager.ts",
+          "old": "cc9d3eb0a18066275afbde6c51a5ed0a1c7f12f971276641f4baf82682f04cf9",
+          "new": "1ae63e0dbec72d04dc43402fbe9ead92f702b9567d12bbaa04b9a15ea7973538"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/osv-fixture-drift.ts#osvVersion:execFileSync:e5b0cf36ea56160d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/osv-fixture-drift.ts",
+          "old": "5a20e8939cc28b7489e7bcea85b66d8d157840abf6fb62a9e75443ef4cf4b98c",
+          "new": "565195fa210bb82dfa270b71ec3bdc1b426e86d8fecbb209142dbc84d65cbbf2"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/osv-fixture-drift.ts#runOsvScanner:execFileSync:0ad877a260502eff:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/osv-fixture-drift.ts",
+          "old": "5a20e8939cc28b7489e7bcea85b66d8d157840abf6fb62a9e75443ef4cf4b98c",
+          "new": "565195fa210bb82dfa270b71ec3bdc1b426e86d8fecbb209142dbc84d65cbbf2"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/osv-fixture-contract.ts",
+          "old": "0039d1164529e25048e452ae0a306da77e7e7b4c58efc0aeda9dafb86ac7e05f",
+          "new": "4bd350eb4f6567b176bdba2c38663cf5631c70e2a53bfc164abb70473da6946c"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/path-scope-census.ts#git:execFileSync:3073080acaee5aa8:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/path-scope-census.ts",
+          "old": "858aaed990dfa10df1caafaa2e710e49d01442413546b6e8bbf857dec6f6639d",
+          "new": "845be30b1ffa0e9c0c068766acb507753246704ed4ffee2ce97e6cfe627487f6"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/quality-scan.ts#execKnip:execFileSync:015af3bd47f8066b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/quality-scan.ts",
+          "old": "f2d87aa849218376911006c1ac4333b1e5b21b9ae7e84a7181cb037772c411f1",
+          "new": "306bb7c7fc7f2d4b258d8c92e03f924bf419a539fc56b6be4f31ef9b7071b9af"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/recapture-trufflehog-fixtures.ts#<module>:spawnSync:cfdb3a0182ef0adf:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/recapture-trufflehog-fixtures.ts",
+          "old": "efcfeea146963ee95e256348933bbb1da99b6c612c0384e78646939fb7996df8",
+          "new": "3479810862e741765c013d17ce11735760d9d20f078bf88749ae988e15f9d28d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/relay-census.ts#<module>:spawnSync:b8cf996793909698:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/relay-census.ts",
+          "old": "fe3de3d843455a6e3de5b9890e7492c88cf547a9261e4f1f701f9300167a2404",
+          "new": "a7913d7aaef5df235e8c6aa41b92d48765a42220172ef8ee02477c19bf979f22"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/secbench-tree.ts#build:execFile:a5f0439df629a9cc:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/secbench-tree.ts",
+          "old": "c95799de32f688d4024f906ab18f46e370e7602e3f20691242634773432dcbe0",
+          "new": "a2c584b8616bbb7917f9902502a13fb2cc248befe5804d068584b76a82099442"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/superseded-acceptance-census.ts#<module>:spawnSync:b8cf996793909698:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/superseded-acceptance-census.ts",
+          "old": "ab9da8361fcfcfbb9c0d77c20c7f2238fa51c5145d0ab60983cf23107191e6c4",
+          "new": "4c30029f7fe5bb38c127eab3f36d6e2d9116204f7b39de62667ac882c2a785e3"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/test-deps.ts#git:execFileSync:aea491a33927d10a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/test-deps.ts",
+          "old": "ecb21466adb881bd3eb6b3a77d06d4761e075c40da26e506e21b1f47b16904e3",
+          "new": "e2acf08e75820aaa45d23c1255cc094a9b67437ad27cf01abe0a856756be85a4"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/test-deps.ts#lightSuite:execFileSync:1ae03a373df21ec7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/test-deps.ts",
+          "old": "ecb21466adb881bd3eb6b3a77d06d4761e075c40da26e506e21b1f47b16904e3",
+          "new": "e2acf08e75820aaa45d23c1255cc094a9b67437ad27cf01abe0a856756be85a4"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-acceptance.ts#gh:spawnSync:bf07429cc3cb0679:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-acceptance.ts",
+          "old": "42a3b140aab72ae118bcaad74dbfba825584765dda3b975816364ee08e401bf3",
+          "new": "93b2eccce3d088fb79e48beac7922affeb7f48f738ffb59e641206bc980e0f22"
+        },
+        {
+          "role": "input",
+          "path": "src/acceptance-conservation.ts",
+          "old": "84deadbe40e6e4c1fca09feed3cf6f55b2e5ca284cf7ee7358bd600c18c0581e",
+          "new": "5fde45fb9cd7c20a900dee6a934506409ba73da4be1996388892002f7e3d2002"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "guard",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/cli/validate-acceptance.test.ts",
+          "old": "aa9eab13a05b0e5aa78c2c864ce2b1a0d0b6d608d50f815806fa2f595e6c233d",
+          "new": "f2e775eb9109890f2f81334943eecaf05dba493d07bc1f916de4a355a626e460"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/cli/validate-acceptance.test.ts",
+          "old": "aa9eab13a05b0e5aa78c2c864ce2b1a0d0b6d608d50f815806fa2f595e6c233d",
+          "new": "f2e775eb9109890f2f81334943eecaf05dba493d07bc1f916de4a355a626e460"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-acceptance.ts#currentRepo:spawnSync:504f311e16465e9d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-acceptance.ts",
+          "old": "42a3b140aab72ae118bcaad74dbfba825584765dda3b975816364ee08e401bf3",
+          "new": "93b2eccce3d088fb79e48beac7922affeb7f48f738ffb59e641206bc980e0f22"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-alert-paths.ts#<module>:spawnSync:5f11452a03ea5409:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-alert-paths.ts",
+          "old": "3f7a9a153d1dba1aac10283afd1596737b906788fd9ed9430407d23205e2bcaf",
+          "new": "2bc4eebfcd477c21c842b808b73b1542ff10116436aa341d808e6ed173157473"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-alert-paths.ts#runGh.<callback:retrying:0>:spawnSync:442f350c1333a570:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-alert-paths.ts",
+          "old": "3f7a9a153d1dba1aac10283afd1596737b906788fd9ed9430407d23205e2bcaf",
+          "new": "2bc4eebfcd477c21c842b808b73b1542ff10116436aa341d808e6ed173157473"
+        },
+        {
+          "role": "input",
+          "path": "src/alert-paths.ts",
+          "old": "e39e3c234ad3ad1aabfab887e4f64e6acf594343731096d78dd800a606fbfa06",
+          "new": "06c8873d19b5c1bedb8f8e47f1299189d4d9e3259ac243707de99888dc0f619f"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-free-recall.ts#<module>:execFileSync:c86f2b7ee2f422f0:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-free-recall.ts",
+          "old": "3611e7c951457690a14cc606ba5663d9ad30d8ca67a1096292509a21a982167c",
+          "new": "ed95e598fc296b8cd671acf6cc6510648dbb3118ae87de3734f9bf866eb4968d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/free-recall-corpus.ts",
+          "old": "111eaf2f9e1c8b07f99a3c48df1a1a3ba800d1b00e555914a569ef9421c66c29",
+          "new": "819ade7f31681678330db2971fea18d9b8578cf11be6b9fd9bf1c8ecf5e0fcc1"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/semantic-corpus.ts",
+          "old": "12133ad6cff550df07ec84a916b29564dacddb45316681d333d6f299090d6511",
+          "new": "feb06818322fa486b78e93f93818a13c8d2f937ea47ba3b5d1d64d448b9ca3bb"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-free-recall.ts#<module>:execFileSync:e36ae30ff36b1dfc:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-free-recall.ts",
+          "old": "3611e7c951457690a14cc606ba5663d9ad30d8ca67a1096292509a21a982167c",
+          "new": "ed95e598fc296b8cd671acf6cc6510648dbb3118ae87de3734f9bf866eb4968d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/free-recall-corpus.ts",
+          "old": "111eaf2f9e1c8b07f99a3c48df1a1a3ba800d1b00e555914a569ef9421c66c29",
+          "new": "819ade7f31681678330db2971fea18d9b8578cf11be6b9fd9bf1c8ecf5e0fcc1"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/semantic-corpus.ts",
+          "old": "12133ad6cff550df07ec84a916b29564dacddb45316681d333d6f299090d6511",
+          "new": "feb06818322fa486b78e93f93818a13c8d2f937ea47ba3b5d1d64d448b9ca3bb"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-free-recall.ts#runMechanicalTier:execFileSync:59298286b60d8451:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-free-recall.ts",
+          "old": "3611e7c951457690a14cc606ba5663d9ad30d8ca67a1096292509a21a982167c",
+          "new": "ed95e598fc296b8cd671acf6cc6510648dbb3118ae87de3734f9bf866eb4968d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/free-recall-corpus.ts",
+          "old": "111eaf2f9e1c8b07f99a3c48df1a1a3ba800d1b00e555914a569ef9421c66c29",
+          "new": "819ade7f31681678330db2971fea18d9b8578cf11be6b9fd9bf1c8ecf5e0fcc1"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/semantic-corpus.ts",
+          "old": "12133ad6cff550df07ec84a916b29564dacddb45316681d333d6f299090d6511",
+          "new": "feb06818322fa486b78e93f93818a13c8d2f937ea47ba3b5d1d64d448b9ca3bb"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-free-recall.ts#runMechanicalTier:execFileSync:021fd0a941def2ad:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-free-recall.ts",
+          "old": "3611e7c951457690a14cc606ba5663d9ad30d8ca67a1096292509a21a982167c",
+          "new": "ed95e598fc296b8cd671acf6cc6510648dbb3118ae87de3734f9bf866eb4968d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/free-recall-corpus.ts",
+          "old": "111eaf2f9e1c8b07f99a3c48df1a1a3ba800d1b00e555914a569ef9421c66c29",
+          "new": "819ade7f31681678330db2971fea18d9b8578cf11be6b9fd9bf1c8ecf5e0fcc1"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/semantic-corpus.ts",
+          "old": "12133ad6cff550df07ec84a916b29564dacddb45316681d333d6f299090d6511",
+          "new": "feb06818322fa486b78e93f93818a13c8d2f937ea47ba3b5d1d64d448b9ca3bb"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-memory.ts#gitRaw:execFileSync:b798240e0b8337ef:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-memory.ts",
+          "old": "e118428167897e6bf88c696459e696be92e100dde605fcd3a6e1d40ce37ed818",
+          "new": "a148177cdccaa9e18f7a55ebf390b758a882a4bab90e870791290add450a9a7d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-reasons.ts#runFalsifier:spawnSync:4cf5e954cf882170:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-reasons.ts",
+          "old": "139f4ff615c0385959d18d07a01a5f7e33c718d4ac02eb6e2d9b35186835ab0b",
+          "new": "7da46c43c03ee0fc6b951c57cd0c651d8819ba54482c21f2c8167da9b19a44d4"
+        },
+        {
+          "role": "input",
+          "path": "src/recorded-reasons.ts",
+          "old": "595c3ea7451e22e1d217ee730d62e88cb4a5690661ad2b414ec551678643f676",
+          "new": "d6f56c9dd3ae0bc5348d5c8d9ddf841dda3406b136f859e77e71103d83512f8b"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "guard",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/cli/validate-reasons.test.ts",
+          "old": "532a858f34b507912e15a92fa71a3121d879ee189e585493a4b7f17cdef5a6e1",
+          "new": "1001e64b26f6e8545b31cc410e68ec0cacb38233fda9ad72c2543e1f36900958"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/cli/validate-reasons.test.ts",
+          "old": "532a858f34b507912e15a92fa71a3121d879ee189e585493a4b7f17cdef5a6e1",
+          "new": "1001e64b26f6e8545b31cc410e68ec0cacb38233fda9ad72c2543e1f36900958"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/cli/validate-reasons.test.ts",
+          "old": "532a858f34b507912e15a92fa71a3121d879ee189e585493a4b7f17cdef5a6e1",
+          "new": "1001e64b26f6e8545b31cc410e68ec0cacb38233fda9ad72c2543e1f36900958"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-reasons.ts#commitsSince:spawnSync:352ba96483abef4e:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-reasons.ts",
+          "old": "139f4ff615c0385959d18d07a01a5f7e33c718d4ac02eb6e2d9b35186835ab0b",
+          "new": "7da46c43c03ee0fc6b951c57cd0c651d8819ba54482c21f2c8167da9b19a44d4"
+        },
+        {
+          "role": "input",
+          "path": "src/recorded-reasons.ts",
+          "old": "595c3ea7451e22e1d217ee730d62e88cb4a5690661ad2b414ec551678643f676",
+          "new": "d6f56c9dd3ae0bc5348d5c8d9ddf841dda3406b136f859e77e71103d83512f8b"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "guard",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/cli/validate-reasons.test.ts",
+          "old": "532a858f34b507912e15a92fa71a3121d879ee189e585493a4b7f17cdef5a6e1",
+          "new": "1001e64b26f6e8545b31cc410e68ec0cacb38233fda9ad72c2543e1f36900958"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/cli/validate-reasons.test.ts",
+          "old": "532a858f34b507912e15a92fa71a3121d879ee189e585493a4b7f17cdef5a6e1",
+          "new": "1001e64b26f6e8545b31cc410e68ec0cacb38233fda9ad72c2543e1f36900958"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-reasons.ts#blameLine:spawnSync:579ea7f57d25abf7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-reasons.ts",
+          "old": "139f4ff615c0385959d18d07a01a5f7e33c718d4ac02eb6e2d9b35186835ab0b",
+          "new": "7da46c43c03ee0fc6b951c57cd0c651d8819ba54482c21f2c8167da9b19a44d4"
+        },
+        {
+          "role": "input",
+          "path": "src/fs-walk.ts",
+          "old": "585ea4bc873b1eba1b9abce65906fce0eae757e6dacefe507d70add7a8634d41",
+          "new": "2708f9ee57a00a39b855e5ad5280b2ed03846952a5cd404a753673e5364a99e0"
+        },
+        {
+          "role": "input",
+          "path": "src/recorded-reasons.ts",
+          "old": "595c3ea7451e22e1d217ee730d62e88cb4a5690661ad2b414ec551678643f676",
+          "new": "d6f56c9dd3ae0bc5348d5c8d9ddf841dda3406b136f859e77e71103d83512f8b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-reasons.ts#blameLine:spawnSync:8694eb6100c60b6c:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-reasons.ts",
+          "old": "139f4ff615c0385959d18d07a01a5f7e33c718d4ac02eb6e2d9b35186835ab0b",
+          "new": "7da46c43c03ee0fc6b951c57cd0c651d8819ba54482c21f2c8167da9b19a44d4"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-reasons.ts#branchCommits:spawnSync:bd15eee7ee002f9a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-reasons.ts",
+          "old": "139f4ff615c0385959d18d07a01a5f7e33c718d4ac02eb6e2d9b35186835ab0b",
+          "new": "7da46c43c03ee0fc6b951c57cd0c651d8819ba54482c21f2c8167da9b19a44d4"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-reasons.ts#branchCommits:spawnSync:6b26e33e93c6f777:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-reasons.ts",
+          "old": "139f4ff615c0385959d18d07a01a5f7e33c718d4ac02eb6e2d9b35186835ab0b",
+          "new": "7da46c43c03ee0fc6b951c57cd0c651d8819ba54482c21f2c8167da9b19a44d4"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-reasons.ts#ghOutput:spawnSync:c1ab2a2919f6b324:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-reasons.ts",
+          "old": "139f4ff615c0385959d18d07a01a5f7e33c718d4ac02eb6e2d9b35186835ab0b",
+          "new": "7da46c43c03ee0fc6b951c57cd0c651d8819ba54482c21f2c8167da9b19a44d4"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-source-recall.ts#git:execFileSync:c98ba2febf045c9b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-source-recall.ts",
+          "old": "3bf1394c3e3df9f30b2e7e0db181e90f37702c0043f40830cdedff96ea34332a",
+          "new": "ca0c3620542703a424bb09292b82638243c4bcc9508a793156c8a2a9fe90c4cd"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/real-source-recall.ts",
+          "old": "17dac4126042cf628194825f6ac6c465772443bd41aecca76d6f8670481daf15",
+          "new": "993569eca5e169c6a70c10ac3c2b1bc4347bb0b9e7fbc8108221732725307d73"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-source-recall.ts#<module>:execFileSync:ba583b29d7d05543:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-source-recall.ts",
+          "old": "3bf1394c3e3df9f30b2e7e0db181e90f37702c0043f40830cdedff96ea34332a",
+          "new": "ca0c3620542703a424bb09292b82638243c4bcc9508a793156c8a2a9fe90c4cd"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/real-source-recall.ts",
+          "old": "17dac4126042cf628194825f6ac6c465772443bd41aecca76d6f8670481daf15",
+          "new": "993569eca5e169c6a70c10ac3c2b1bc4347bb0b9e7fbc8108221732725307d73"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-supervised-declines.ts#gh:spawnSync:5a5647de36c77798:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-supervised-declines.ts",
+          "old": "5ec1ab5d30d938251cc71be43b37ccf0ea4bfc275eb78413dd1811cde1466d6b",
+          "new": "e6a12ce8088be1d4daacca02eecc3c71ab3d79b1026c63190a9642a16d6d8135"
+        },
+        {
+          "role": "input",
+          "path": "src/supervised-declines.ts",
+          "old": "a896232a704396174845a57c95b82391bdc748efb25503d568ebc4cc7c75eee4",
+          "new": "ac7de9571a4173a589356e40f8719ca59a0421806c6c3838b752a21d954a38b1"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/validate-test-only-exports.ts#runKnip:spawnSync:064165901fda6795:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/validate-test-only-exports.ts",
+          "old": "897dd24c5a0955355fa4cef1d7176c829b707947c2d7a9f4d3d2fd07ed797d95",
+          "new": "e8dde7185cbced6e0090779d66ad6cc023db9f0653b0a32959915ef69fb5e8f3"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/args.ts",
+          "old": "6987db02569e31d79fac61c01ef39efee34d7cab79d8d549ebe11c6c1610ad74",
+          "new": "4826c5537c8a9356b310e141b8432f0442a802a3984d0b974d3fc615d6561752"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-dependency-preparation.ts#discoverKnipExecutableConfigs.<callback:Promise:0>:execFile:119d3186691c96cb:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-dependency-preparation.ts",
+          "old": "92b2d10ed9d9f0a82a02f3de9dc89c672fca69bf99107283b51322d9458661e1",
+          "new": "152bec0f72a43bd2cbe06c40b6d158ce6a9d12593c3bdaf2c02663870d301af6"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/corpus-dependency-preparation.test.ts",
+          "old": "6f308b81da4411f9ada6a2a41607cbddf57f104d2eda3f2163923605d0d2523b",
+          "new": "3204232875474a72bf1bdde88967a746e2622683f387a0f691c190b45b081740"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/corpus-dependency-preparation.test.ts",
+          "old": "6f308b81da4411f9ada6a2a41607cbddf57f104d2eda3f2163923605d0d2523b",
+          "new": "3204232875474a72bf1bdde88967a746e2622683f387a0f691c190b45b081740"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-drift-relevance.ts#git:spawnSync:77216c78d5ff30b7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-drift-relevance.ts",
+          "old": "4cea5b6ec95d51136e1b28203d5dc399afbdc18f732187b9904078b8987eebbe",
+          "new": "a5a1aa389aee4b3f82ad1cda2c7ceaed9fcdd90cf75f37fbaa43e4a936746d59"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-drift-relevance.ts#prefetchBlobs:spawnSync:0ec8b0a42dcb8a19:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-drift-relevance.ts",
+          "old": "4cea5b6ec95d51136e1b28203d5dc399afbdc18f732187b9904078b8987eebbe",
+          "new": "a5a1aa389aee4b3f82ad1cda2c7ceaed9fcdd90cf75f37fbaa43e4a936746d59"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-mechanical-readiness.ts#currentMechanicalTargetProvenanceAdapter.git:execFileSync:0ad1c45eb92c2451:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-mechanical-readiness.ts#currentHarnessReceipt:execFileSync:6af8b5285946cb68:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-mechanical-readiness.ts#currentHarnessReceipt:execFileSync:f6af18557fd88103:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-mechanical-readiness.ts#currentHarnessReceipt:execFileSync:12632053760c514b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget:execFileSync:b36e4311ff01c380:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget:execFileSync:894519fa5e602d94:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/replay-current-mechanical.ts",
+          "old": "852bdb5db4ef959751aa563480d8afe0675d5601115c5e445152af88d53f3629",
+          "new": "21c733a37c2f295235c9dcd922a0d867c8a218566758afda81693d32a27adc8c"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget:execFileSync:4bc59e419065ce28:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/replay-current-mechanical.ts",
+          "old": "852bdb5db4ef959751aa563480d8afe0675d5601115c5e445152af88d53f3629",
+          "new": "21c733a37c2f295235c9dcd922a0d867c8a218566758afda81693d32a27adc8c"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-mechanical-readiness.ts#materializePinnedTrackedTree:execFileSync:2dd2d2a61b725ee0:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-scanner-runner.ts#waitForScannerChild.<callback:Promise:0>:spawn:17d31bb39a35ed4c:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-scanner-runner.ts",
+          "old": "2114570a2ce32192d63262ea98550a54234d5e65fc27d658ed0fbbef58db98e7",
+          "new": "2ddb3399345c48725479557bda4d4cf31ed514560603f814da766467fd6157d7"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/quality-scan.ts",
+          "old": "f2d87aa849218376911006c1ac4333b1e5b21b9ae7e84a7181cb037772c411f1",
+          "new": "306bb7c7fc7f2d4b258d8c92e03f924bf419a539fc56b6be4f31ef9b7071b9af"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-dependency-preparation.ts",
+          "old": "92b2d10ed9d9f0a82a02f3de9dc89c672fca69bf99107283b51322d9458661e1",
+          "new": "152bec0f72a43bd2cbe06c40b6d158ce6a9d12593c3bdaf2c02663870d301af6"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-scanner-cache.ts",
+          "old": "afc33c9c62937a73e942db5cf8d00b352b58b26724db52560b22330217a22953",
+          "new": "d8b30fbd202ba45ede8804f7eca79102fb55229137d3f9b380ab1d8b0989b060"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-scanner-identity.ts",
+          "old": "283dab3a9b0fda38c21fd7eef4344ae2f5eb6cf8e9eb9b61fa7faee3ff621353",
+          "new": "feba00c76f41706f27f2fb0cf80ff158ea78c5db336cfd105c5e68046740718b"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-scanner-scope.ts",
+          "old": "13ff3d6ae0bf8ee80518ac5a3f36138195929fb8ba4e2e03dcdb914bbd69a8cb",
+          "new": "e442115346e8a5b273e4cc7118ffd869f3213bbc38c5c4d6778648156c7157b1"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "guard",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/corpus-scanner-cross-process.test.ts",
+          "old": "1d9dfeebe0cc6ec194a80d668212fb4ce8aad3787d525dd74d27cbec2da5aedd",
+          "new": "6f4a05af72c270835fa114fc2895386a8a3b76080aee6662832b42bc13c38239"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/corpus-scanner-cross-process.test.ts",
+          "old": "1d9dfeebe0cc6ec194a80d668212fb4ce8aad3787d525dd74d27cbec2da5aedd",
+          "new": "6f4a05af72c270835fa114fc2895386a8a3b76080aee6662832b42bc13c38239"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/fix/execute.ts#git:execFile:ea7a949fde9964d0:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/fix/execute.ts",
+          "old": "f364ab67d1bbde91b0c0572aea38140e29a3eaa908dfc577cb8394ac59b714b8",
+          "new": "20a6f0809fd706baaa6b79c024a8948cd594e312ef464996a4bae88908d95201"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/fix/execute.ts#applyDiff.<callback:Promise:0>:execFile:afed37b3c8964b76:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/fix/execute.ts",
+          "old": "f364ab67d1bbde91b0c0572aea38140e29a3eaa908dfc577cb8394ac59b714b8",
+          "new": "20a6f0809fd706baaa6b79c024a8948cd594e312ef464996a4bae88908d95201"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/fix/gate.ts#targetCommit:execFileSync:fc4aa00bdd2c4913:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/fix/gate.ts",
+          "old": "94d6c54c4abeb87ce77e24fc999fb86f2819b590ef3d7a7f302a1e8b1cc1fda9",
+          "new": "3c4680eb3678f526f452cd779611dd1d20403ecb2a3034aca6f16add9c22029d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/fix/materialize-calibration.ts#git:execFileSync:76c8dfa183e3e6e7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/fix/materialize-calibration.ts",
+          "old": "ac991b196f99b985a2e4fce1978785a5d883fa8cb90d447b0084a5d7a166f1b6",
+          "new": "508a65cfdc3ae235002bf406c8801c3e79038ceae64e55bbb7cea6146e5a2f53"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/acceptance.ts",
+          "old": "b08ff1bb57f9731b636283c260d96916d44f86e3b97cfc811a49a86034e3222d",
+          "new": "4bf07afca585fa80349c608df7ba3892401c7718bcd72f36f953e3608cb46c16"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/fix/transport.ts#defaultRunner:execFileSync:1e7ad680165ba0d7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/fix/transport.ts",
+          "old": "2fdffa3c5a48286f7b9474caf0b6e2e810670f9c06779c9e1ac2989444ac5f86",
+          "new": "d8fc3eeb49b2e30794fbca96357dd6f627ca830f51308218a55d6bc33d2b381a"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/plan.ts",
+          "old": "1939d522c8aa17bcd04ebe23a849a21fe42734e0e25be8a5f081e799e7a11d73",
+          "new": "9ae449a846928955cd2d4b66aa2ba72fc3a5a2d4a9a6d757c498827ad605499e"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/rails.ts",
+          "old": "4a55b2811651a6a815846e6f186f8a189bcbc3ca65343daf20fc3a592b3d751c",
+          "new": "23bfd7334266566da7d8dbefca845e30687fc5909c04867ecea349e370f0f7b8"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/result.ts",
+          "old": "759c5e580bb611621d602f6f42f5bde248b31f3b3bdf58760a5b93e29663a1ed",
+          "new": "12c26b38f5f18b78339a5459d0ffbe6c6840b5d264d5eb2a4a1b3747de74c661"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/verify.ts",
+          "old": "530c635fae76445e5da96d64bb93fdfe664bf8cff19f9c5fed09e5de44a31dda",
+          "new": "25ade7e15f96d5fedc11a4c6daa66968f9b11657458e8d2aebce375461416933"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/fix/verify-harness.ts#withBaselineWorktree.git:execFile:3e52e8bcdef6eac7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/fix/verify-harness.ts",
+          "old": "12f224adb0bbb1cc795dd4093613525adde1b0007cf717c542cf72dea0fa9cbf",
+          "new": "bc60be84088e7078563a37b37bae88e61feaae8a6c621ea3d3ad500c179e6d8b"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/interactive.ts",
+          "old": "ecdd627f38d95d36563a230f607a108071beaed60e664957b20e8d792b67063a",
+          "new": "a04ecd6c6a62ab7c458efe4843912ec1f209c1321d245441aa81d00a258883e4"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/fix/verify.ts#runCommand.<callback:Promise:0>:spawn:ed4bb3eefe474569:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/fix/verify.ts",
+          "old": "530c635fae76445e5da96d64bb93fdfe664bf8cff19f9c5fed09e5de44a31dda",
+          "new": "25ade7e15f96d5fedc11a4c6daa66968f9b11657458e8d2aebce375461416933"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/execute.ts",
+          "old": "f364ab67d1bbde91b0c0572aea38140e29a3eaa908dfc577cb8394ac59b714b8",
+          "new": "20a6f0809fd706baaa6b79c024a8948cd594e312ef464996a4bae88908d95201"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/interactive.ts",
+          "old": "ecdd627f38d95d36563a230f607a108071beaed60e664957b20e8d792b67063a",
+          "new": "a04ecd6c6a62ab7c458efe4843912ec1f209c1321d245441aa81d00a258883e4"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/verify-harness.ts",
+          "old": "12f224adb0bbb1cc795dd4093613525adde1b0007cf717c542cf72dea0fa9cbf",
+          "new": "bc60be84088e7078563a37b37bae88e61feaae8a6c621ea3d3ad500c179e6d8b"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "guard",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/fix/verify.test.ts",
+          "old": "0393af01e00efe97b97cf1d66c0b0040c5c34897c23a8c4709cce76a6d6713d9",
+          "new": "876edf0f0e60701068b83807c1ba1bd8398fba810977e6b3fcad3798c4f31e62"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/fix/verify.test.ts",
+          "old": "0393af01e00efe97b97cf1d66c0b0040c5c34897c23a8c4709cce76a6d6713d9",
+          "new": "876edf0f0e60701068b83807c1ba1bd8398fba810977e6b3fcad3798c4f31e62"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/fix/verify.test.ts",
+          "old": "0393af01e00efe97b97cf1d66c0b0040c5c34897c23a8c4709cce76a6d6713d9",
+          "new": "876edf0f0e60701068b83807c1ba1bd8398fba810977e6b3fcad3798c4f31e62"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/guard-mutation-process.ts#runGuardCommand:spawn:5c93ae6e88595799:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/guard-mutation-process.ts",
+          "old": "1dd771a678d3a9ca565b2c468ee96ae223d547d2aebc53620b6b2d5ed9dd47be",
+          "new": "d15ee309b0c91ef79fafc5e34c56435614e516007996ec2f017084ec60759b54"
+        },
+        {
+          "role": "input",
+          "path": "src/guard-mutation-shards.ts",
+          "old": "c92d2dbe35b5cf7fb6a7372e38907af86c171aee03d13321d6fa45c9dee8473b",
+          "new": "33c8a21063e228aba79482b5646e292925f59e258b7a94d5d090819694291710"
+        },
+        {
+          "role": "input",
+          "path": "src/guard-mutation-bundle.ts",
+          "old": "f3076aad0e5ca08a8ead6886c90708892ea9ebd62a5e9871c487494057ffc2d9",
+          "new": "d8f58c46850c2b4792c6a8e60205caaa9cf79cb3016787f46400ec509158f733"
+        },
+        {
+          "role": "input",
+          "path": "src/guard-mutation-census.ts",
+          "old": "fc2344aefc5b83246c538f7ea98c63bf6dcdb4bad5482ff2a356e5ad7968db94",
+          "new": "2a811e84816459724d67122f9b97f7578f3d0ea484d22fe9755a5d3a00cef0be"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/guard-mutation-census.ts",
+          "old": "26782201d1fbaef5de6319a4bd3d952f0336df635e888e70752a9dc3c79f541a",
+          "new": "9b40d100d75362ba5712b47283e37717c39c700927a471afc94f03bc45d2501e"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/args.ts",
+          "old": "6987db02569e31d79fac61c01ef39efee34d7cab79d8d549ebe11c6c1610ad74",
+          "new": "4826c5537c8a9356b310e141b8432f0442a802a3984d0b974d3fc615d6561752"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/quick-scan-test-support.ts",
+          "old": "2a96221d6ac330260909a29caa05f07af953093f6c87d56dfd917ef51b70b88c",
+          "new": "848a2b1abd762c87d4e7a4e6ca5f07d72ca79dcdcca121d06025b24e6f140b60"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/quality-scan-test-support.ts",
+          "old": "19b6d95a7ec49507364a9f81e09e70c1d34239c6caeeb139d1f9108023fc6f28",
+          "new": "8ca23b6990fc0c518deb0218008b14eb7230c607f8a79fb6db98ed35e7faa27d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/scan-scope.ts",
+          "old": "2f78af10c77676899d31de711db456346a909578d271b0ab7555acf34441a0b3",
+          "new": "9ff7d7d24aa0fce79f265730685c8172d2c79426fcd9ab050fcc199fb283ff3b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/journey-run-exec.ts#spawnBoundedJourneyTask.<callback:Promise:0>:spawn:b14c14348e740bc3:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/journey-run-exec.ts",
+          "old": "ee2638a29ffa78db4d52cccc9d077d2b861de509d35152c7d2c62f872a10a32f",
+          "new": "5358687c32d820dd9e6175806bf761c5ac4b923f5bad9830c06f9541cba3d097"
+        },
+        {
+          "role": "input",
+          "path": "src/journey-run-admission.ts",
+          "old": "60fbd8d78c6c69f289f324675b04f5b764b53c2424112d5f6503c5319afdcdd3",
+          "new": "a468b87eaecc6a6087d028091396ceb621cfb830b27a61ca876c82ae3d5be396"
+        },
+        {
+          "role": "input",
+          "path": "src/journey-run-plan.ts",
+          "old": "be3b0bba87af308d92f116a65050d93c57b759d3d25b695415dce7ee0d1692e8",
+          "new": "d9286446dfb2ac07055fee09adc1a0e211461f9b04a277c8d999738f425a702a"
+        },
+        {
+          "role": "input",
+          "path": "src/journey-run-registry.ts",
+          "old": "82c102e99ccadbcf48cbfe0f4e5ae254e3664d8f1d4b6b7bde4e9eab7f70be9c",
+          "new": "e025a8822d167b6aa371492e65b0a1271b6f7a8492d87ec3392a6fb538797e42"
+        },
+        {
+          "role": "guard",
+          "path": "src/journey-run-admission.ts",
+          "old": "60fbd8d78c6c69f289f324675b04f5b764b53c2424112d5f6503c5319afdcdd3",
+          "new": "a468b87eaecc6a6087d028091396ceb621cfb830b27a61ca876c82ae3d5be396"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/journey-run-admission.test.ts",
+          "old": "ba5d3d06ff622df5af0b67a8f0097c65c5e2039eba77de565939c81335d68cde",
+          "new": "b243f749b95b59394440863f49c80f9e5f74dde55c2420571f753afb1ff01055"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/journey-run.e2e.test.ts",
+          "old": "897d9bd475d94b8284c9993853f0a7e395b38951255e6c0f5cbb47bf8f53bc01",
+          "new": "acc1ae5d38d34275894ccfc1470f84e834dee00d6a6a170d8b96e7336e568a3a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/heavy-test-plan.mjs#main:execFileSync:f14a9bb6844679b7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/heavy-test-plan.mjs",
+          "old": "1b6b4bdee57900630b91736bef68d1ecde5c7218c2693a33e22bae6227be8e7d",
+          "new": "f1fac3344f0935b840061e19b28bf68ebed3e57d8e1c42d2270376a67e6d0a5a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/local-verify.ts#capture:spawnSync:e209db8b801bec07:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/local-verify.ts",
+          "old": "a80014f31463e011523becdd8d893c45cb895336be24163c3ecc88ddfcec17b3",
+          "new": "ad063c7a561fd332ca482f85ce2d8eeaab7f28825964bccde2d6a691fe2cda76"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/local-verify.ts#run:spawnSync:a486206eb4d23b2a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/local-verify.ts",
+          "old": "a80014f31463e011523becdd8d893c45cb895336be24163c3ecc88ddfcec17b3",
+          "new": "ad063c7a561fd332ca482f85ce2d8eeaab7f28825964bccde2d6a691fe2cda76"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/pentest/live-standup.ts#createStandUpCommands.sh:execFileSync:7a84d777e51c51ac:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/pentest/live-standup.ts",
+          "old": "2d0a157db3bd3d3bb40c32b62a4d2832ce1d892558a13b1c601d9d6d24aff8d8",
+          "new": "4209ccf3f3be3c100736c19bb6683ded57ffba920b6c4932aa9d7f5aa81e3f38"
+        },
+        {
+          "role": "input",
+          "path": "src/pentest/prisma-standup.ts",
+          "old": "3f0f94e92016f7cf3eba951298b62818105cbf1701c4ce6f7fb0c8a45e2339ea",
+          "new": "c86a1e59ca9e51f3d7adb502bdfd1ec6c57aa7508cec634ab12eb38c335ad70a"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "guard",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/pentest/psql-guard.test.ts",
+          "old": "3e7c8b2efb9b15a8eb80a3a9716323588ead4df568c9670e7f5a15e0a5cdd5b7",
+          "new": "6b3aaf57cc40e449d747ee5bc238391a49e0871cf26d7f1c9a1c2f0e24c59fda"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/pentest/psql-guard.test.ts",
+          "old": "3e7c8b2efb9b15a8eb80a3a9716323588ead4df568c9670e7f5a15e0a5cdd5b7",
+          "new": "6b3aaf57cc40e449d747ee5bc238391a49e0871cf26d7f1c9a1c2f0e24c59fda"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/pentest/psql-guard.test.ts",
+          "old": "3e7c8b2efb9b15a8eb80a3a9716323588ead4df568c9670e7f5a15e0a5cdd5b7",
+          "new": "6b3aaf57cc40e449d747ee5bc238391a49e0871cf26d7f1c9a1c2f0e24c59fda"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/pentest/live-standup.ts#createLiveStandUp.runApp:spawn:6f386ce2e8935b8d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/pentest/live-standup.ts",
+          "old": "2d0a157db3bd3d3bb40c32b62a4d2832ce1d892558a13b1c601d9d6d24aff8d8",
+          "new": "4209ccf3f3be3c100736c19bb6683ded57ffba920b6c4932aa9d7f5aa81e3f38"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/pentest/next-auth-session.ts#mintNextAuthSession:execFileSync:e13b1246c0957025:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/pentest/next-auth-session.ts",
+          "old": "86caee000033c2de95d86e69828b3ce6ffd1724dd5ca9018fdaf2a69d7471840",
+          "new": "88de9ce60f5e554d1cff7840629e206637db5db870f56cd2724058e9c6c77d88"
+        },
+        {
+          "role": "input",
+          "path": "src/pentest/prisma-standup.ts",
+          "old": "3f0f94e92016f7cf3eba951298b62818105cbf1701c4ce6f7fb0c8a45e2339ea",
+          "new": "c86a1e59ca9e51f3d7adb502bdfd1ec6c57aa7508cec634ab12eb38c335ad70a"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "guard",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/pentest/next-auth-session.test.ts",
+          "old": "ffaea749b74bbf146eef8825badf3098370fbe2c3824707eb0bae54118985d62",
+          "new": "7189d55146ec5a635d582a863e7173186b4b7fcaf3acd37e5df65dba8e49d39a"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/pentest/next-auth-session.test.ts",
+          "old": "ffaea749b74bbf146eef8825badf3098370fbe2c3824707eb0bae54118985d62",
+          "new": "7189d55146ec5a635d582a863e7173186b4b7fcaf3acd37e5df65dba8e49d39a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/pentest/prisma-standup.ts#createPrismaLiveStandUp.runApp:spawn:6f386ce2e8935b8d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/pentest/prisma-standup.ts",
+          "old": "3f0f94e92016f7cf3eba951298b62818105cbf1701c4ce6f7fb0c8a45e2339ea",
+          "new": "c86a1e59ca9e51f3d7adb502bdfd1ec6c57aa7508cec634ab12eb38c335ad70a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/corpus-clone.ts#cloneAtPin.git:execFileSync:4497a9d7821d8481:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/corpus-clone.ts",
+          "old": "7fbad2f9f08dc2f4be56c25811d32180a19e8fb4e8f063827514c3068fc2ded4",
+          "new": "c0b27c1f92ea39f29a21259dfcb6bb283f79416a6dff91cad24cfdc33384dfaa"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/dynamic-validate.ts",
+          "old": "16811d7fa4954d08e12da998224b7b1942b837fc78c9b49fdca6eba968707a2c",
+          "new": "e02ebf42895b414f91c75982634fc74d1e4d79dcdc59ca31664e25005ca9ff7c"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/path-scope-census.ts",
+          "old": "858aaed990dfa10df1caafaa2e710e49d01442413546b6e8bbf857dec6f6639d",
+          "new": "845be30b1ffa0e9c0c068766acb507753246704ed4ffee2ce97e6cfe627487f6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/replay-current-mechanical.ts",
+          "old": "852bdb5db4ef959751aa563480d8afe0675d5601115c5e445152af88d53f3629",
+          "new": "21c733a37c2f295235c9dcd922a0d867c8a218566758afda81693d32a27adc8c"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-pins.ts",
+          "old": "cb3d9bb5ecb038c29410cbbea48f5b03bafbecfa814661b7f94900902245d86f",
+          "new": "445e243094213bc04395f6511b30df030d6592265a7dc4c2c42d8afe676b835a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/corpus-clone.ts#cloneAtPin:execFileSync:30a9989a552e21d8:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/corpus-clone.ts",
+          "old": "7fbad2f9f08dc2f4be56c25811d32180a19e8fb4e8f063827514c3068fc2ded4",
+          "new": "c0b27c1f92ea39f29a21259dfcb6bb283f79416a6dff91cad24cfdc33384dfaa"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/dynamic-validate.ts",
+          "old": "16811d7fa4954d08e12da998224b7b1942b837fc78c9b49fdca6eba968707a2c",
+          "new": "e02ebf42895b414f91c75982634fc74d1e4d79dcdc59ca31664e25005ca9ff7c"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/path-scope-census.ts",
+          "old": "858aaed990dfa10df1caafaa2e710e49d01442413546b6e8bbf857dec6f6639d",
+          "new": "845be30b1ffa0e9c0c068766acb507753246704ed4ffee2ce97e6cfe627487f6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/replay-current-mechanical.ts",
+          "old": "852bdb5db4ef959751aa563480d8afe0675d5601115c5e445152af88d53f3629",
+          "new": "21c733a37c2f295235c9dcd922a0d867c8a218566758afda81693d32a27adc8c"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-pins.ts",
+          "old": "cb3d9bb5ecb038c29410cbbea48f5b03bafbecfa814661b7f94900902245d86f",
+          "new": "445e243094213bc04395f6511b30df030d6592265a7dc4c2c42d8afe676b835a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/corpus-clone.ts#cloneAtPinCached:execFileSync:aaab5b016ad1ab88:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/corpus-clone.ts",
+          "old": "7fbad2f9f08dc2f4be56c25811d32180a19e8fb4e8f063827514c3068fc2ded4",
+          "new": "c0b27c1f92ea39f29a21259dfcb6bb283f79416a6dff91cad24cfdc33384dfaa"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/dynamic-validate.ts",
+          "old": "16811d7fa4954d08e12da998224b7b1942b837fc78c9b49fdca6eba968707a2c",
+          "new": "e02ebf42895b414f91c75982634fc74d1e4d79dcdc59ca31664e25005ca9ff7c"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/path-scope-census.ts",
+          "old": "858aaed990dfa10df1caafaa2e710e49d01442413546b6e8bbf857dec6f6639d",
+          "new": "845be30b1ffa0e9c0c068766acb507753246704ed4ffee2ce97e6cfe627487f6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/replay-current-mechanical.ts",
+          "old": "852bdb5db4ef959751aa563480d8afe0675d5601115c5e445152af88d53f3629",
+          "new": "21c733a37c2f295235c9dcd922a0d867c8a218566758afda81693d32a27adc8c"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/corpus-clone.ts#isFreshClone:execFileSync:e8e64be297b9e00f:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/corpus-clone.ts",
+          "old": "7fbad2f9f08dc2f4be56c25811d32180a19e8fb4e8f063827514c3068fc2ded4",
+          "new": "c0b27c1f92ea39f29a21259dfcb6bb283f79416a6dff91cad24cfdc33384dfaa"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/dynamic-validate.ts",
+          "old": "16811d7fa4954d08e12da998224b7b1942b837fc78c9b49fdca6eba968707a2c",
+          "new": "e02ebf42895b414f91c75982634fc74d1e4d79dcdc59ca31664e25005ca9ff7c"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/path-scope-census.ts",
+          "old": "858aaed990dfa10df1caafaa2e710e49d01442413546b6e8bbf857dec6f6639d",
+          "new": "845be30b1ffa0e9c0c068766acb507753246704ed4ffee2ce97e6cfe627487f6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/replay-current-mechanical.ts",
+          "old": "852bdb5db4ef959751aa563480d8afe0675d5601115c5e445152af88d53f3629",
+          "new": "21c733a37c2f295235c9dcd922a0d867c8a218566758afda81693d32a27adc8c"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-pins.ts",
+          "old": "cb3d9bb5ecb038c29410cbbea48f5b03bafbecfa814661b7f94900902245d86f",
+          "new": "445e243094213bc04395f6511b30df030d6592265a7dc4c2c42d8afe676b835a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/corpus-clone.ts#isFreshClone:execFileSync:c5accb4c71d5686a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/corpus-clone.ts",
+          "old": "7fbad2f9f08dc2f4be56c25811d32180a19e8fb4e8f063827514c3068fc2ded4",
+          "new": "c0b27c1f92ea39f29a21259dfcb6bb283f79416a6dff91cad24cfdc33384dfaa"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-advisory-snapshot.ts",
+          "old": "49f6a426505ebd15c570361d636ef4bf683b946ccc0200cc3cc4b47229807a22",
+          "new": "b8428dc9db8034bb62db3e69dc9661456df8df327a920d3040ea69c8de2343c6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/dynamic-validate.ts",
+          "old": "16811d7fa4954d08e12da998224b7b1942b837fc78c9b49fdca6eba968707a2c",
+          "new": "e02ebf42895b414f91c75982634fc74d1e4d79dcdc59ca31664e25005ca9ff7c"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/path-scope-census.ts",
+          "old": "858aaed990dfa10df1caafaa2e710e49d01442413546b6e8bbf857dec6f6639d",
+          "new": "845be30b1ffa0e9c0c068766acb507753246704ed4ffee2ce97e6cfe627487f6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/replay-current-mechanical.ts",
+          "old": "852bdb5db4ef959751aa563480d8afe0675d5601115c5e445152af88d53f3629",
+          "new": "21c733a37c2f295235c9dcd922a0d867c8a218566758afda81693d32a27adc8c"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-mechanical-readiness.ts",
+          "old": "5421259b935bcf0a896c18ff5a5ea1c9a23b7d9c7310c32684efc054236c12ae",
+          "new": "a0b2abbec7c640482fc88504274f0aacfcc13d9e5c9a677febc30731cc8fcb4d"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-pins.ts",
+          "old": "cb3d9bb5ecb038c29410cbbea48f5b03bafbecfa814661b7f94900902245d86f",
+          "new": "445e243094213bc04395f6511b30df030d6592265a7dc4c2c42d8afe676b835a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/dependencies.ts#runOsvScanner:execFileSync:63f0f71895c91832:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/dependencies.ts",
+          "old": "99341a09b5784bb2372122cb7f2f1b3b2d0699c801016547eec6f614da651cb3",
+          "new": "c912e1097ced4e38b91ef7a3bd0c621570ee20b71cc90504a00c455f38e9133e"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/duplication.ts#runJscpd:execFileSync:64941304bc38a889:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/duplication.ts",
+          "old": "a0ff66c6c1f9ede5ba747dc61f1edbb89e3ff19438dad5bd260013c482b16abe",
+          "new": "9f81534eecc4c8650a3fa57c44efa2892a02e018aff9b9a2a4f737fa19faebe0"
+        },
+        {
+          "role": "input",
+          "path": "src/quality-scan.ts",
+          "old": "a3327a25e7c52cd2b739fda3ed41efdd55de82f63cc2fa2c345073bf434cbbb8",
+          "new": "2c305d2a32b7d4abd4acb8431d64313b37a9236d387b338992da891351e9b817"
+        },
+        {
+          "role": "input",
+          "path": "src/source-inventory.ts",
+          "old": "981c28c2d773f44c284489a964a3f99286657efcc1118ea6897ffe99aac9d66d",
+          "new": "1c7b980cc5873ddceb760f51c36fb1a7bd88ed2c3c2c115da696ae88ac9dd9e7"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/git-history-secret-gate.ts#git:execFileSync:d60cf7906493e331:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/git-history-secret-gate.ts",
+          "old": "b508f0bd61171127a487e7b4b188c5ba167a21100989372bd6c2106d9d66f5dd",
+          "new": "a3ebbc3ff126419d566a15e15eea23a8e6289b29f71201a9531b610b3ba81033"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/git-history-secret-gate.ts#runTruffleHogGitJson:spawnSync:5017a8ec99b8b0a8:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/git-history-secret-gate.ts",
+          "old": "b508f0bd61171127a487e7b4b188c5ba167a21100989372bd6c2106d9d66f5dd",
+          "new": "a3ebbc3ff126419d566a15e15eea23a8e6289b29f71201a9531b610b3ba81033"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/mechanical-phase-cache.ts#binaryVersion:execFileSync:e8acee2200419bf0:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/mechanical-phase-cache.ts",
+          "old": "6a3e4d157640f3ae4a504d771f1c4edd4a6ac6ce0a22a578f72fc970a6a5387e",
+          "new": "df8ffc6e1380e9a7da9a7700210ced6b458486bd44685edf471545f21b87013b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/knip-calibration.ts#scoreKnipCalibration:execFileSync:8a77bccb5abd4649:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/knip-calibration.ts",
+          "old": "c4f482b76ae813647e8dc71777acab3e273d507b805a6cab02fe21ad4f3e407e",
+          "new": "62e8d7e2dbb7788bfed966ad7449c6d76f049ed9b26159cba8aa173bcdf181ca"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/mechanical-phase-cache.ts#resolveGitTree:execFileSync:428d612974a1d14b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/mechanical-phase-cache.ts",
+          "old": "6a3e4d157640f3ae4a504d771f1c4edd4a6ac6ce0a22a578f72fc970a6a5387e",
+          "new": "df8ffc6e1380e9a7da9a7700210ced6b458486bd44685edf471545f21b87013b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/rule-corpus-pairing.ts#pairUnits:execFileSync:a0caaea6f34506e7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/rule-corpus-pairing.ts",
+          "old": "9022546b723453d62d06b8f9809efd3b67bb739430c491807f43bd437c0f595f",
+          "new": "d5e2d5277105d4900adfb462040436db0e8dd30a458daf707a5922098e0ccbf7"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/scan-scope.ts#gitWorkTreeState:execFileSync:fc63b7ae348e658b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/scan-scope.ts",
+          "old": "2f78af10c77676899d31de711db456346a909578d271b0ab7555acf34441a0b3",
+          "new": "9ff7d7d24aa0fce79f265730685c8172d2c79426fcd9ab050fcc199fb283ff3b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/scan-scope.ts#trackedFiles:execFileSync:b92f746cdaa4e81a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/scan-scope.ts",
+          "old": "2f78af10c77676899d31de711db456346a909578d271b0ab7555acf34441a0b3",
+          "new": "9ff7d7d24aa0fce79f265730685c8172d2c79426fcd9ab050fcc199fb283ff3b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/secrets.ts#runTruffleHogJson:spawnSync:af2c4b084b54ce56:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/secrets.ts",
+          "old": "945fb095c4bccc082437085c75e4cd272c0bfe9ca147097b787ad65eb9acb012",
+          "new": "d7b0ae98a76e8e2e6a59fdd4692c194b7dd20887fa28b13fa9cfae41b7023b07"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/git-probe.ts#gitRepoRootStatus:execFileSync:1cbd755dc2b714ef:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/git-probe.ts",
+          "old": "096196fe6bf5190bd823506737e3e7a8f9cddcf2d9c6a435985ca06cf6fface2",
+          "new": "d99966abe84e59f5d6157d3174e2de78ac95e442bb4eda3a22ed9512ed22fdf1"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/secrets.ts#runGitleaks:execFileSync:77557526bff7400f:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/secrets.ts",
+          "old": "945fb095c4bccc082437085c75e4cd272c0bfe9ca147097b787ad65eb9acb012",
+          "new": "d7b0ae98a76e8e2e6a59fdd4692c194b7dd20887fa28b13fa9cfae41b7023b07"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/semgrep.ts#validateRegistryPackConfigs:execFileSync:aebe48762e7cb1b4:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/semgrep.ts",
+          "old": "7f09367592d5abe5e4a9ddfabe9049249bd94e004d3904c10bd2afb7aaf25cd2",
+          "new": "93d682ca67df286a72a5e8bcc75c2c1af24095d6c4630e82472fa3d33e357b70"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/semgrep.ts#validateRegistryPackConfigs:execFileSync:77e2e3ed57566452:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/semgrep.ts",
+          "old": "7f09367592d5abe5e4a9ddfabe9049249bd94e004d3904c10bd2afb7aaf25cd2",
+          "new": "93d682ca67df286a72a5e8bcc75c2c1af24095d6c4630e82472fa3d33e357b70"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/semgrep.ts#fetchRegistryPack:execFileSync:7202c7039ef95d73:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/semgrep.ts",
+          "old": "7f09367592d5abe5e4a9ddfabe9049249bd94e004d3904c10bd2afb7aaf25cd2",
+          "new": "93d682ca67df286a72a5e8bcc75c2c1af24095d6c4630e82472fa3d33e357b70"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/semgrep.ts#execSemgrep:execFileSync:da5ada1db8eea52b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/semgrep.ts",
+          "old": "7f09367592d5abe5e4a9ddfabe9049249bd94e004d3904c10bd2afb7aaf25cd2",
+          "new": "93d682ca67df286a72a5e8bcc75c2c1af24095d6c4630e82472fa3d33e357b70"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/validate-secbench.ts",
+          "old": "31dfff51edf427d53202ea3b8104855f158e39a0651249dd5bb08428e19ff28f",
+          "new": "97f7785fd0b635c037fde2e75572f8952ce86c035390d56b461559d20bcc0285"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/semgrep.ts#execSemgrepAsync.<callback:Promise:0>:execFile:44f8e04aad756f6e:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/semgrep.ts",
+          "old": "7f09367592d5abe5e4a9ddfabe9049249bd94e004d3904c10bd2afb7aaf25cd2",
+          "new": "93d682ca67df286a72a5e8bcc75c2c1af24095d6c4630e82472fa3d33e357b70"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/supabase-splinter.ts#runSplinter:execFileSync:7e38c73b284afa32:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/supabase-splinter.ts",
+          "old": "394bb150d162ffff2896b0e668413b99235af1c99a72aeb89f6d692f4cceb517",
+          "new": "a52be335fd5b4514867293aa029ef144d09b3b63729ffe50c0acc6e3fcb9ac87"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/rules/splinter.sql",
+          "old": "82a4a2b780a8ed88986bb2fcf08f87d4502f52a2318f51a2c0a4e151896434cd",
+          "new": "82a4a2b780a8ed88986bb2fcf08f87d4502f52a2318f51a2c0a4e151896434cd"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/supabase.ts",
+          "old": "0832004bdc9cb5a05c8cc66888d62023ced5e910694cd66fac5e8c7c14f4eb91",
+          "new": "2f78162b7541b1c29c8d2cde008940ed9d494a9e501d79ef2dc5cc7a1e1fad31"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/scan.ts",
+          "old": "339f5f338c9c7b282f0b9578f3af2d1007ddea9382be42a411fb1325f962d092",
+          "new": "e825ce5c8dc385c2c90c3db5776a5a8db8c9f6692f52eaead265260baa9846ba"
+        },
+        {
+          "role": "guard",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/scan/supabase-splinter.test.ts",
+          "old": "d333b290a6edbeaf624b0c4f91ecc5625629446309011a3134f7655fd752baee",
+          "new": "7faa6d960b4ae8a8b8ab1706ac00792ac326673f52d9f347112d927329276dff"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/scan/supabase-splinter.test.ts",
+          "old": "d333b290a6edbeaf624b0c4f91ecc5625629446309011a3134f7655fd752baee",
+          "new": "7faa6d960b4ae8a8b8ab1706ac00792ac326673f52d9f347112d927329276dff"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/trackers/fix-diff.ts#defaultRunner.<callback:Promise:0>:execFile:b730319b552ca5d3:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/trackers/fix-diff.ts",
+          "old": "6e98ca76997ffa8fcdb32c5d4e0e017fee081550093eb09cbce53fe97720b7a3",
+          "new": "996fe25aa41def52697a833772152fd4b03a8a55212e0d425c8462b8a4cbe24a"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/execute.ts",
+          "old": "f364ab67d1bbde91b0c0572aea38140e29a3eaa908dfc577cb8394ac59b714b8",
+          "new": "20a6f0809fd706baaa6b79c024a8948cd594e312ef464996a4bae88908d95201"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/interactive.ts",
+          "old": "ecdd627f38d95d36563a230f607a108071beaed60e664957b20e8d792b67063a",
+          "new": "a04ecd6c6a62ab7c458efe4843912ec1f209c1321d245441aa81d00a258883e4"
+        },
+        {
+          "role": "input",
+          "path": "src/fix/acceptance.ts",
+          "old": "b08ff1bb57f9731b636283c260d96916d44f86e3b97cfc811a49a86034e3222d",
+          "new": "4bf07afca585fa80349c608df7ba3892401c7718bcd72f36f953e3608cb46c16"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/fix-execute.ts",
+          "old": "2d53d952f6500e10358624b7ba65507e0fcc8f697a910d06c50603145b8a9f9d",
+          "new": "cb2300b0c344ccd6f3adc0c2bdf0c1521ef2febd1cbff6b1e955ace69a0da8c5"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/fix-interactive.ts",
+          "old": "68b2bab8d02d7e32346ffc976736147cfe4c48c12882300803917945c03f5006",
+          "new": "dd6cfa8acb66d61119be2b5b54d4864b07062d2a1c64b932806338137e503324"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/dry-run.ts#generateDryRun:execFileSync:f6e690ce02aa50fa:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/dry-run.ts",
+          "old": "4586a747d672433fc77bfe89adec81ba2b78621a723043d2a507c8801831b434",
+          "new": "e76540ddf1a5849347dc5917891f5eedccc849ab191dcdcb61e6b6da4eb8228b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/dry-run.ts#main:execFileSync:012881b0231aeae8:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/dry-run.ts",
+          "old": "4586a747d672433fc77bfe89adec81ba2b78621a723043d2a507c8801831b434",
+          "new": "e76540ddf1a5849347dc5917891f5eedccc849ab191dcdcb61e6b6da4eb8228b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>:execFile:75ccf88cf1ad994a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/corpus-package-manager.ts",
+          "old": "cc2253fc04f3a2334ec61b7cce00aad4bfbda7acd023b0c1b05fb545f6a11e06",
+          "new": "899b50fa20ddebfcb0540c8e95e960801f3d1818fb49ae9596338fb19368d19f"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-dependency-preparation.ts",
+          "old": "92b2d10ed9d9f0a82a02f3de9dc89c672fca69bf99107283b51322d9458661e1",
+          "new": "152bec0f72a43bd2cbe06c40b6d158ce6a9d12593c3bdaf2c02663870d301af6"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/corpus-drift.ts",
+          "old": "89e41eed1a7af2335774b841c38e86e54038c1bc49ff0f53e401feae78dec429",
+          "new": "15497ec7868f4520f280dc4b7edc3b8df010ae8e3567759fd5841ade55445f39"
+        },
+        {
+          "role": "input",
+          "path": "src/package-manager.ts",
+          "old": "cc9d3eb0a18066275afbde6c51a5ed0a1c7f12f971276641f4baf82682f04cf9",
+          "new": "1ae63e0dbec72d04dc43402fbe9ead92f702b9567d12bbaa04b9a15ea7973538"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/m8-corpus.ts",
+          "old": "fcb8b0e587ef24dd07f3efa41f5ae06d8f08730eef20a383045e05daf4089f0d",
+          "new": "1f033fa7be5364b0385605c0d88395ff7e4a143880b6a1f2034d31a45ba2fcc7"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/external-corpus.ts",
+          "old": "2310722394297af1c85362a05b4c6d52c2328f7c8322c5fda364661c2dcdf1c5",
+          "new": "5344fdc1faac5f38f0ae06958080a6897161698862ab0d6cd8868b6d32c905b8"
+        },
+        {
+          "role": "input",
+          "path": "src/corpus-scanner-runner.ts",
+          "old": "2114570a2ce32192d63262ea98550a54234d5e65fc27d658ed0fbbef58db98e7",
+          "new": "2ddb3399345c48725479557bda4d4cf31ed514560603f814da766467fd6157d7"
+        },
+        {
+          "role": "input",
+          "path": "src/secret-argv.ts",
+          "old": "71d80ea89461f3866c830d342af4cdc2851a762329ffa4d38a12b9839e13aa96",
+          "new": "702f1ae541bf50b91f17825be46f76d4a220e044229338d0eb0e89cc3ef805dc"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/corpus-package-manager.test.ts",
+          "old": "35870b28893fcb640bf1bce53d84a46697e90c9e48e6b2065e357e395b32d608",
+          "new": "6d7f5396ef49b7dcacae04c36441e447eaba464edf39da3ef7f9c02fec6806af"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/corpus-package-manager.test.ts",
+          "old": "35870b28893fcb640bf1bce53d84a46697e90c9e48e6b2065e357e395b32d608",
+          "new": "6d7f5396ef49b7dcacae04c36441e447eaba464edf39da3ef7f9c02fec6806af"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/package-manager.test.ts",
+          "old": "2a3241b7bc4f47a8d7a4d8c07bd8b122cff849a23585dbddf1f67bb1bf45f13d",
+          "new": "a06ed54d76ff81405832a02a8662c7821edb25f7b96642dadd1d5cdb514081a5"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/environment-dependency-census-discovery.ts#readCensusSnapshot.git:execFileSync:fc35c6aa42d7769f:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/environment-dependency-census-discovery.ts",
+          "old": "65862bdd5020d0553b0e1bc49ca80a9c7d00721f78bfed47da860ac3c1e44743",
+          "new": "c4e2e3c77814f67b659b3418825a8d3433600619988d140bc736391225eec5c5"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/environment-dependency-census.ts",
+          "old": "d7b62ea7e5305b58176400f2421b8787818bb924b610437e938af50a155b89ba",
+          "new": "255ddae7854aaff9d48196b11787a3136c701720d4fbabeb727c78c4305aa163"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/environment-dependency-census.ts#generateInOwnProcess:execFileSync:72a452c30c03fc6d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/environment-dependency-census.ts",
+          "old": "d7b62ea7e5305b58176400f2421b8787818bb924b610437e938af50a155b89ba",
+          "new": "255ddae7854aaff9d48196b11787a3136c701720d4fbabeb727c78c4305aa163"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/environment-dependency-census.ts#git:execFileSync:aacf839f9441f3ff:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/environment-dependency-census.ts",
+          "old": "d7b62ea7e5305b58176400f2421b8787818bb924b610437e938af50a155b89ba",
+          "new": "255ddae7854aaff9d48196b11787a3136c701720d4fbabeb727c78c4305aa163"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/heavy-test-plan.mjs#main:execFileSync:f2f7edd707a18470:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/heavy-test-plan.mjs",
+          "old": "1b6b4bdee57900630b91736bef68d1ecde5c7218c2693a33e22bae6227be8e7d",
+          "new": "f1fac3344f0935b840061e19b28bf68ebed3e57d8e1c42d2270376a67e6d0a5a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/heavy-test-plan.mjs#main:execFileSync:4ea781d3630e0e77:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/heavy-test-plan.mjs",
+          "old": "1b6b4bdee57900630b91736bef68d1ecde5c7218c2693a33e22bae6227be8e7d",
+          "new": "f1fac3344f0935b840061e19b28bf68ebed3e57d8e1c42d2270376a67e6d0a5a"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/dry-run-drift.ts#changedPaths:execFileSync:dda35080167ef604:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/dry-run-drift.ts",
+          "old": "93a67bb8cb0b0b85c755f4a8532109f40b76dde4f39dd5e6d0046579f46a5629",
+          "new": "a7e1694528ea6a51133ebca9023fa74673eb2ef018c496e8b63c28aaa07123e7"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/vitals-history.ts#priorHistoryFiles:execFileSync:82dda4934c11f16d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/vitals-history.ts",
+          "old": "4b24ae2d901c9628d413666d572e58761157856cf62284fe535d4268883335a9",
+          "new": "610d7c5461f42582bd68004c049e648fd35d33547153e18e8faa553af6b69756"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/vitals-history.ts#knowledgePopulations:execFileSync:790a250434f99566:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/vitals-history.ts",
+          "old": "4b24ae2d901c9628d413666d572e58761157856cf62284fe535d4268883335a9",
+          "new": "610d7c5461f42582bd68004c049e648fd35d33547153e18e8faa553af6b69756"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/mutation-scan.ts#compareMutantWithNativeVitest:spawnSync:64f1630fd888f50b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/mutation-scan.ts",
+          "old": "9c5e9e10136fca66699d463345a01384ca64c295302c2023e1834c6dea02e1ee",
+          "new": "f4201119c221b53a1dbea4ef0dfc9acc59e0e7e3e388fcaf6e7df59060b61a1b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/mutation-workspace-runner.ts#command:spawnSync:a1920038d6b2cac4:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/mutation-workspace-runner.ts",
+          "old": "24da2392acec1d36326f0939e6211641ea2d17e5e01c060f049052393353506e",
+          "new": "14702a420b9a30cb9754bc8bb807156e7eb7e1f90fc1decba672b98b429b0c8e"
+        },
+        {
+          "role": "input",
+          "path": "src/mutation-workspace.ts",
+          "old": "e9184ba97323918d6dc0f880e17ea4b3dc7bddfd4a5647eb8a5aaefced6d2da4",
+          "new": "11bb9d6e394872ec5c2c4bb17c26b32e2ba02710bfc0d1f261642702cfcdb9f6"
+        },
+        {
+          "role": "input",
+          "path": "src/source-inventory.ts",
+          "old": "981c28c2d773f44c284489a964a3f99286657efcc1118ea6897ffe99aac9d66d",
+          "new": "1c7b980cc5873ddceb760f51c36fb1a7bd88ed2c3c2c115da696ae88ac9dd9e7"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/disposable-target.ts#gitSentinel:execFile:613579d1a2fc462d:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/disposable-target.ts",
+          "old": "b51d1974886f0a9ffa2e76c1ddb0e6bc02823ab9e33deb87d90a0a3f761a3f6a",
+          "new": "d39e41f15d4373007ae43820c793582979166fb1da64627526aaadf9c3c61c95"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/disposable-target.ts#gitSentinel:execFile:5b59028d1c2cf0e7:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/disposable-target.ts",
+          "old": "b51d1974886f0a9ffa2e76c1ddb0e6bc02823ab9e33deb87d90a0a3f761a3f6a",
+          "new": "d39e41f15d4373007ae43820c793582979166fb1da64627526aaadf9c3c61c95"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/probe-exec.ts#executeChild.<callback:Promise:0>:spawn:8773585046f3b99a:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/probe-exec.ts",
+          "old": "38a1bbc76033830d91b8c5866e8db209201bc6e77915d49e4e82c4bfe99a6036",
+          "new": "4f13dca81992f6475a277bce20b6baa8c57ab25df79e249ab75d7049ad17563b"
+        },
+        {
+          "role": "input",
+          "path": "src/audit-runners.ts",
+          "old": "ecaacc7ba1cc1b949ea5d6834574542b17c84739993ff06281ae4e64e762361d",
+          "new": "8059f7966d753c66d387532f830bccd488a6c3b377838bee7ee33b7694599b4c"
+        },
+        {
+          "role": "input",
+          "path": "src/captured-output-paths.ts",
+          "old": "2dc11acbfc967039f872f23f29b47b324a9806e21f0f6a0567c75c7df1b36983",
+          "new": "5b236cbbb4987955d830af05082a0ff570c40b225b7e5b29af62f3892d52c126"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/run-audit.ts",
+          "old": "e37f8d5da9c02ce37eb918704803c25cd63e5878406b96b17f1eed133a18eff8",
+          "new": "fabe8607bbb9945a64301e109ba59f8255083b068f28c5c45cc2cb5fd17d759d"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/validate-conservation.ts",
+          "old": "64ed2fb231dea452a68b5d1b023b1d1a4ced2e31a7ed4c9898ddfa8a229f0f55",
+          "new": "f21011765702bbe8e5a6acecaf7a5d30f679cc737524c0aaa88abfbc5d9f2d9e"
+        },
+        {
+          "role": "input",
+          "path": "src/semgrep-registry-input.ts",
+          "old": "09e954f79ecfbd9874cdbceae53a186c5221733198f220e7ff766e7dc28d0ac8",
+          "new": "b4bbffc57b3abb4a13a65575b2eacece2eb10e49d8267cb168ca46f345b2440d"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/disposable-target.ts#gitSentinel.flatten:execFile:4b6937a9e2c75121:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/disposable-target.ts",
+          "old": "b51d1974886f0a9ffa2e76c1ddb0e6bc02823ab9e33deb87d90a0a3f761a3f6a",
+          "new": "d39e41f15d4373007ae43820c793582979166fb1da64627526aaadf9c3c61c95"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/cli/verified-source-policy.ts#trackedFiles.git:execFileSync:81bb250449665d13:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/cli/verified-source-policy.ts",
+          "old": "b5cac5d81d4a5f0d58dcc73bf262dd9c5906a3ec63660855d0e96a03d21b0b48",
+          "new": "dfe97d432f66f7b463b809ed5dc58b6d11716d83e8b18ad89c5fe90b106c88f7"
+        },
+        {
+          "role": "input",
+          "path": "src/scan/scan-scope.ts",
+          "old": "2f78af10c77676899d31de711db456346a909578d271b0ab7555acf34441a0b3",
+          "new": "9ff7d7d24aa0fce79f265730685c8172d2c79426fcd9ab050fcc199fb283ff3b"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/built-bundle-secrets.ts#runBounded.<callback:Promise:0>:spawn:e8f457cfc97bbf32:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/built-bundle-secrets.ts",
+          "old": "1bf1e53dc0be80bc4dd6ce493d65f0496c6496f22e68eb8b53c917a392c53b5b",
+          "new": "af86e85650b631bc7e59eb41715e0a6d191af7e2b6eab46a9cf2b36b30e6ff3f"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/history-publication-inspection.ts#git:execFile:bac695c99c71adc5:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/history-publication-inspection.ts",
+          "old": "7a85f7f35a2f73b7dfcb0385f62f6b54e4f8032198cb9204269187a4314e19f2",
+          "new": "409494d1019ca0c2c83f085cf746a44c42abfa7463d4b9013f174b48ad3b6743"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/history-publication-inspection.ts#readObjects.<callback:Promise:0>:spawn:331146116279e2f5:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/history-publication-inspection.ts",
+          "old": "7a85f7f35a2f73b7dfcb0385f62f6b54e4f8032198cb9204269187a4314e19f2",
+          "new": "409494d1019ca0c2c83f085cf746a44c42abfa7463d4b9013f174b48ad3b6743"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/history-publication-inspection.ts#scan:execFile:84b3069bf16b0409:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/history-publication-inspection.ts",
+          "old": "7a85f7f35a2f73b7dfcb0385f62f6b54e4f8032198cb9204269187a4314e19f2",
+          "new": "409494d1019ca0c2c83f085cf746a44c42abfa7463d4b9013f174b48ad3b6743"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/history-publication-inspection.ts#scan:execFile:802a25fdf94f394b:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/history-publication-inspection.ts",
+          "old": "7a85f7f35a2f73b7dfcb0385f62f6b54e4f8032198cb9204269187a4314e19f2",
+          "new": "409494d1019ca0c2c83f085cf746a44c42abfa7463d4b9013f174b48ad3b6743"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/doctrine.ts#supervisedFiles:execFileSync:833e7f6864d5cf57:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/doctrine.ts",
+          "old": "8639aad77605238f9564e225cc7c3f24eb61f997e7bcaf3e20e02fe24a380f4f",
+          "new": "3f9b08f26be106fb03c6670d8352fc6340de9619fce866a886dc7ecdf934313f"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/doctrine.ts#checkoutDrift.git:execFileSync:999309578f1fd876:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/doctrine.ts",
+          "old": "8639aad77605238f9564e225cc7c3f24eb61f997e7bcaf3e20e02fe24a380f4f",
+          "new": "3f9b08f26be106fb03c6670d8352fc6340de9619fce866a886dc7ecdf934313f"
+        },
+        {
+          "role": "input",
+          "path": "src/cli/doctrine.ts",
+          "old": "ab1a895fc1acb883e5653ff83faf9c46606f20d1b0b9247d5ec2ea9f0ab50bef",
+          "new": "11ead39af0a9dacdd99d90f4fc26967dd69d3184ad5e5ad5cc703b6ba43bee95"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/process-group-cpu.ts#processGroupCpuMs.<callback:Promise:0>:execFile:9f0f043287a4daed:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/process-group-cpu.ts",
+          "old": "4576ce47a307ae93f5ff03b7ec9240d38916f5bf1efb645537755e1190a3c59d",
+          "new": "f4e11bfc9ebc5f9107df78534f790748fb7a621bf63101fe001c2974c6268386"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/process-group-cpu.ts#reapedChildrenMs.<callback:Promise:0>:execFile:03608aba00121759:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/process-group-cpu.ts",
+          "old": "4576ce47a307ae93f5ff03b7ec9240d38916f5bf1efb645537755e1190a3c59d",
+          "new": "f4e11bfc9ebc5f9107df78534f790748fb7a621bf63101fe001c2974c6268386"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/semgrep-pin.ts#semgrepEngineMismatch:execFileSync:2102158fb8c47460:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/semgrep-pin.ts",
+          "old": "62087b128e21cac59045896c6c84b016e13b956ea8ca15a509ee808e5d47ef19",
+          "new": "2e3d338d9f9be9c123773cbdc12907a52af3f9f684b827365f896647c5e4e50c"
+        }
+      ]
+    },
+    {
+      "list": "entries",
+      "key": "src/scan/semgrep-pin.ts#venvVersion:execFileSync:2f069ad48fdd59cd:1",
+      "anchors": [
+        {
+          "role": "spawning",
+          "path": "src/scan/semgrep-pin.ts",
+          "old": "62087b128e21cac59045896c6c84b016e13b956ea8ca15a509ee808e5d47ef19",
+          "new": "2e3d338d9f9be9c123773cbdc12907a52af3f9f684b827365f896647c5e4e50c"
+        }
+      ]
+    },
+    {
+      "list": "templates",
+      "key": "src/readiness-process-containment.ts#template:OBSERVER",
+      "anchors": [
+        {
+          "role": "guard",
+          "path": "src/readiness-process-containment.ts",
+          "old": "34dd4526ecc2a8ab450d373adbb3b7cfd26aa00777bb3f7c76568e0e5e74f554",
+          "new": "997b44a4487cc8fb8a564872e6a23f1824dcc2f705580835d246ad1127d10b3b"
+        },
+        {
+          "role": "inputConstructor",
+          "path": "src/readiness-process-containment.ts",
+          "old": "34dd4526ecc2a8ab450d373adbb3b7cfd26aa00777bb3f7c76568e0e5e74f554",
+          "new": "997b44a4487cc8fb8a564872e6a23f1824dcc2f705580835d246ad1127d10b3b"
+        },
+        {
+          "role": "consumer",
+          "path": "src/readiness-process-containment.ts",
+          "old": "34dd4526ecc2a8ab450d373adbb3b7cfd26aa00777bb3f7c76568e0e5e74f554",
+          "new": "997b44a4487cc8fb8a564872e6a23f1824dcc2f705580835d246ad1127d10b3b"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/readiness-process-containment.test.ts",
+          "old": "9e8d207f9106660d810b4f788a61d65bd7befda1ad079693be6d91ea32a7ed30",
+          "new": "6dda484ac89ae5e2fcf2019c990e1e1c48d5c430f3a4ada122770632f56a4ca4"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/readiness-process-containment.test.ts",
+          "old": "9e8d207f9106660d810b4f788a61d65bd7befda1ad079693be6d91ea32a7ed30",
+          "new": "6dda484ac89ae5e2fcf2019c990e1e1c48d5c430f3a4ada122770632f56a4ca4"
+        },
+        {
+          "role": "runtimeTest",
+          "path": "src/readiness-process-containment.test.ts",
+          "old": "9e8d207f9106660d810b4f788a61d65bd7befda1ad079693be6d91ea32a7ed30",
+          "new": "6dda484ac89ae5e2fcf2019c990e1e1c48d5c430f3a4ada122770632f56a4ca4"
+        }
+      ]
+    }
+  ]
+}

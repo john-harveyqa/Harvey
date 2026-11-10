@@ -48,6 +48,7 @@ interface TemplatePolicyEntry {
   path: string;
   symbol: string;
   templateSha256: string;
+  fingerprintVersion: typeof FINGERPRINT_VERSION;
   callKeys: string[];
   inputConstructor: SymbolAnchor;
   guard: SymbolAnchor;
@@ -68,6 +69,7 @@ interface PolicyEntry {
   provenance: { reviewer: string; evidence: string; inputs: SourceAnchor[] };
   falsifier: string;
   reviewedSourceSha256: string;
+  fingerprintVersion: typeof FINGERPRINT_VERSION;
   guard?: SourceAnchor & { symbol: string };
   runtimeTests?: (SourceAnchor & { name: string })[];
 }
@@ -108,6 +110,27 @@ function parsedSource(path: string, text: string): { source: ts.SourceFile; chec
   const program = ts.createProgram([filename], options, host);
   const source = program.getSourceFile(filename)!;
   return { source, checker: program.getTypeChecker(), syntaxErrors: program.getSyntacticDiagnostics(source) };
+}
+
+// Fingerprint version 2 (GitLab #1895): a source anchor binds the SHA-256 of its AST printed with
+// comments removed, by the printer call keys already use. A comment edit, or a whitespace edit that
+// keeps each block on one line or several, leaves the audit valid; any token change, a shebang
+// included, still makes the row stale. A `//` inside a string is a token, not a comment. A non-source
+// anchor (SQL, JSON) or a source the parser rejects binds its raw bytes, as version 1 did for every
+// anchor. Not covered: a spawn whose argv embeds a function's own text (`fn.toString()`) would see a
+// comment edit that this fingerprint ignores, so such an input must be bound some other way.
+const FINGERPRINT_VERSION = 2;
+const fingerprints = new Map<string, string>();
+function sourceFingerprint(path: string, text: string, parsed?: { source: ts.SourceFile; syntaxErrors: readonly ts.Diagnostic[] }): string {
+  if (!SOURCE_EXTENSIONS.has(extname(path))) return sha256(text);
+  const key = `${path}\0${sha256(text)}`;
+  let fingerprint = fingerprints.get(key);
+  if (fingerprint === undefined) {
+    const { source, syntaxErrors } = parsed ?? parsedSource(path, text);
+    fingerprint = syntaxErrors.length > 0 ? sha256(text) : sha256(ts.createPrinter({ removeComments: true }).printFile(source));
+    fingerprints.set(key, fingerprint);
+  }
+  return fingerprint;
 }
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -346,7 +369,7 @@ function scanSource(path: string, text: string): { calls: SpawnCall[]; errors: s
         const occurrence = (occurrences.get(base) ?? 0) + 1;
         occurrences.set(base, occurrence);
         const argvIndex = value.primitive === "exec" || value.primitive === "execSync" ? 0 : 1;
-        calls.push({ path, symbol, primitive: value.primitive, callKey: `${base}:${occurrence}`, reviewedSourceSha256: sha256(text),
+        calls.push({ path, symbol, primitive: value.primitive, callKey: `${base}:${occurrence}`, reviewedSourceSha256: sourceFingerprint(path, text, { source, syntaxErrors }),
           line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, callee: printed(source, node.expression),
           commandExpression: node.arguments[0] ? printed(source, node.arguments[0]) : "<omitted>",
           argvExpression: node.arguments[argvIndex] ? printed(source, node.arguments[argvIndex]) : "<omitted>", callExpression });
@@ -486,11 +509,17 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
   const substantial = (value: unknown, label: string, minimum = 30): void => {
     if (typeof value !== "string" || value.trim().length < minimum || /^(?:fixed|safe|internal|toolchain|no target|no secret|reviewed|not applicable)[\w\s/-]*[.!]?$/i.test(value.trim())) errors.push(`${label}: expected a specific audited explanation`);
   };
+  // A row's fingerprints are only comparable under the function that made them (GitLab #1895).
+  const fingerprintVersion = (row: Record<string, unknown>, at: string): void => {
+    if (row.fingerprintVersion !== FINGERPRINT_VERSION) errors.push(`${at}.fingerprintVersion: expected ${FINGERPRINT_VERSION}, found ${JSON.stringify(row.fingerprintVersion)}; re-derive this row's fingerprints with the version ${FINGERPRINT_VERSION} function`);
+  };
   function anchor(value: unknown, at: string): { path: string; text: string } | undefined {
     if (!record(value) || !sourcePath(value.path) || typeof value.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.sourceSha256)) { errors.push(`${at}: expected repository path and SHA-256 source anchor`); return; }
     try {
       const text = readSource(value.path);
-      if (sha256(text) !== value.sourceSha256) errors.push(`${at}: stale source fingerprint for ${value.path}`);
+      // The current value is printed so a re-stamp after review needs no separate tool to compute it.
+      const current = sourceFingerprint(value.path, text);
+      if (current !== value.sourceSha256) errors.push(`${at}: stale source fingerprint for ${value.path} (version ${FINGERPRINT_VERSION} fingerprint of the current file: ${current})`);
       return { path: value.path, text };
     } catch { errors.push(`${at}: source does not exist: ${value.path}`); }
   }
@@ -499,9 +528,10 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
     if (!record(entry) || typeof entry.callKey !== "string") { errors.push(`${at}: expected per-call policy object`); continue; }
     if (seen.has(entry.callKey)) errors.push(`${at}: duplicate policy key ${entry.callKey}`);
     seen.add(entry.callKey);
+    fingerprintVersion(entry, at);
     const call = discovered.get(entry.callKey);
     if (!call) errors.push(`${at}: stale policy key ${entry.callKey}`);
-    else for (const field of ["path", "symbol", "primitive", "reviewedSourceSha256"] as const) if (entry[field] !== call[field]) errors.push(`${at}.${field}: does not match discovered source`);
+    else for (const field of ["path", "symbol", "primitive", "reviewedSourceSha256"] as const) if (entry[field] !== call[field]) errors.push(`${at}.${field}: does not match discovered source (discovered: ${call[field]})`);
     if (entry.disposition !== "guarded" && entry.disposition !== "no-target-secret") errors.push(`${at}.disposition: expected guarded or no-target-secret`);
     substantial(entry.argvSource, `${at}.argvSource`);
     substantial(entry.reason, `${at}.reason`);
@@ -556,6 +586,7 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
     if (!record(row) || typeof row.templateKey !== "string") { errors.push(`${at}: expected embedded launcher template object`); continue; }
     if (seenTemplates.has(row.templateKey)) errors.push(`${at}: duplicate template key ${row.templateKey}`);
     seenTemplates.add(row.templateKey);
+    fingerprintVersion(row, at);
     const template = discoveredTemplates.get(row.templateKey);
     if (!template) { errors.push(`${at}: stale template key ${row.templateKey}`); continue; }
     if (row.path !== template.path || row.symbol !== template.symbol) errors.push(`${at}: path/symbol does not match discovered template`);
@@ -632,7 +663,7 @@ function repositoryReader(root: string): (path: string) => string {
 
 function fixturePolicy(census: SpawnCensus): SpawnPolicy {
   return { schemaVersion: 1, sourceRoot: "src", entries: census.calls.map((call) => ({
-    path: call.path, symbol: call.symbol, primitive: call.primitive, callKey: call.callKey, reviewedSourceSha256: call.reviewedSourceSha256,
+    path: call.path, symbol: call.symbol, primitive: call.primitive, callKey: call.callKey, reviewedSourceSha256: call.reviewedSourceSha256, fingerprintVersion: FINGERPRINT_VERSION,
     argvSource: "The fixture builds argv from the literal `--version` string in this function.", disposition: "no-target-secret",
     reason: "Only the literal `--version` argument reaches this fixture call; neither parameters nor external input are read.",
     provenance: { reviewer: "fixture reviewer", evidence: "Read the complete fixture function and traced its literal command and argv construction.", inputs: [] },
@@ -855,8 +886,8 @@ describe("spawn policy conservation (#1778)", () => {
     const read = (path: string): string => path === guardPath ? guard : path === testPath ? test : readSource(path);
     const policy = fixturePolicy(census); const row = policy.entries[0]!; row.disposition = "guarded";
     expect(validatePolicy(census, policy, read).join("\n")).toContain("owning runtime-test anchors");
-    row.guard = { path: guardPath, symbol: "assertArgvClean", sourceSha256: sha256(guard) };
-    row.runtimeTests = [{ path: testPath, name: "refuses watched argv", sourceSha256: sha256(test) }];
+    row.guard = { path: guardPath, symbol: "assertArgvClean", sourceSha256: sourceFingerprint(guardPath, guard) };
+    row.runtimeTests = [{ path: testPath, name: "refuses watched argv", sourceSha256: sourceFingerprint(testPath, test) }];
     expect(validatePolicy(census, policy, read)).toEqual([]);
     row.guard.symbol = "nonexistent";
     expect(validatePolicy(census, policy, read).join("\n")).toContain("production guard definition");
@@ -864,7 +895,7 @@ describe("spawn policy conservation (#1778)", () => {
     row.runtimeTests[0]!.name = "does not exist";
     expect(validatePolicy(census, policy, read).join("\n")).toContain("existing runtime test");
     row.runtimeTests[0]!.name = "refuses watched argv";
-    const skipped = test.replace('it("refuses', 'it.skip("refuses'); row.runtimeTests[0]!.sourceSha256 = sha256(skipped);
+    const skipped = test.replace('it("refuses', 'it.skip("refuses'); row.runtimeTests[0]!.sourceSha256 = sourceFingerprint(testPath, skipped);
     expect(validatePolicy(census, policy, (path) => path === testPath ? skipped : read(path)).join("\n")).toContain("existing runtime test");
   });
   it("checks runtimeTests anchors on a no-target-secret row exactly as on a guarded row (#1636)", () => {
@@ -873,9 +904,9 @@ describe("spawn policy conservation (#1778)", () => {
     const read = (path: string): string => path === testPath ? test : readSource(path);
     const policy = fixturePolicy(census); const row = policy.entries[0]!;
     expect(row.disposition).toBe("no-target-secret");
-    row.runtimeTests = [{ path: testPath, name: "builds a fixed argv", sourceSha256: sha256(test) }];
+    row.runtimeTests = [{ path: testPath, name: "builds a fixed argv", sourceSha256: sourceFingerprint(testPath, test) }];
     expect(validatePolicy(census, policy, read)).toEqual([]);
-    const changed = `${test}// edited after review`;
+    const changed = `${test} it("added after review",()=>{});`;
     const stale = validatePolicy(census, policy, (path) => path === testPath ? changed : read(path)).join("\n");
     expect(stale).toContain(`stale source fingerprint for ${testPath}`);
     expect(stale).toContain(`(${row.callKey})`);
@@ -890,6 +921,76 @@ describe("spawn policy conservation (#1778)", () => {
   it.each(["skip", "skipIf(true)", "runIf(false)", "todo"])("does not accept an anchor hidden in describe.%s", (modifier) => {
     const source = `import {describe as suite,it as check} from "vitest"; suite.${modifier}("inactive",()=>{check("hidden",()=>{});}); check("ordinary",()=>{});`;
     expect(runtimeTestNames(source, "src/guard.test.ts")).toEqual(["ordinary"]);
+  });
+});
+
+describe("spawn policy fingerprint version 2 (GitLab #1895)", () => {
+  // A comment or formatting edit must not stale an audited row; a token edit must, wherever it lands.
+  const spawning = 'import {spawn} from "node:child_process"; import {ARGS} from "./argv-builder"; const extra=["--version"]; function run(){spawn("tool",[...ARGS,...extra]);}';
+  const input = 'export const ARGS = ["--quiet"];';
+  const rowFor = (files: Record<string, string>): { census: SpawnCensus; policy: SpawnPolicy } => {
+    const census = discoverSources({ "src/fixture.ts": files["src/fixture.ts"]! });
+    const policy = fixturePolicy(census);
+    policy.entries[0]!.provenance.inputs = [{ path: "src/argv-builder.ts", sourceSha256: sourceFingerprint("src/argv-builder.ts", files["src/argv-builder.ts"]!) }];
+    return { census, policy };
+  };
+  const check = (reviewed: Record<string, string>, edited: Record<string, string>): string[] => {
+    const census = discoverSources({ "src/fixture.ts": edited["src/fixture.ts"]! });
+    const read = (path: string): string => { const text = edited[path]; if (text === undefined) throw new Error("missing"); return text; };
+    return validatePolicy(census, rowFor(reviewed).policy, read);
+  };
+  const reviewed = { "src/fixture.ts": spawning, "src/argv-builder.ts": input };
+
+  it("accepts the reviewed sources unchanged", () => { expect(check(reviewed, reviewed)).toEqual([]); });
+
+  it("keeps the row valid after a comment-only and formatting-only edit to the spawning file and its input", () => {
+    const edited = {
+      "src/fixture.ts": `// Launches the tool.\n\n${spawning.replace("function run(){", "/** Runs it. */ function run() { ").replace("spawn(\"tool\",", "spawn( \"tool\" , /* the binary */  ")}\n\n/* end */\n`,
+      "src/argv-builder.ts": `/* reviewed argv */\nexport const ARGS = [ "--quiet" ]; // trailing note\n`,
+    };
+    expect(edited["src/fixture.ts"]).not.toBe(spawning);
+    expect(check(reviewed, edited)).toEqual([]);
+  });
+
+  it("still stales a row when a block moves between one-line and multi-line layout (the printer keeps that choice)", () => {
+    // Conservative, not a guarantee: replaying 120 merges, a full token-tree fingerprint avoided no more re-stamps.
+    const relaid = spawning.replace("function run(){", "function run(){\n");
+    expect(check(reviewed, { ...reviewed, "src/fixture.ts": relaid }).join("\n")).toContain("entries[0].reviewedSourceSha256: does not match discovered source");
+  });
+
+  it("makes the row stale when one token of an argv expression changes in the spawning file or in an input", () => {
+    const editedSpawning = spawning.replace('const extra=["--version"]', 'const extra=["--verbose"]');
+    const spawningEdit = check(reviewed, { ...reviewed, "src/fixture.ts": editedSpawning }).join("\n");
+    expect(spawningEdit).toContain(`entries[0].reviewedSourceSha256: does not match discovered source (discovered: ${sourceFingerprint("src/fixture.ts", editedSpawning)})`);
+    const editedInput = input.replace('"--quiet"', '"--debug"');
+    const inputEdit = check(reviewed, { ...reviewed, "src/argv-builder.ts": editedInput }).join("\n");
+    expect(inputEdit).toContain(`stale source fingerprint for src/argv-builder.ts (version 2 fingerprint of the current file: ${sourceFingerprint("src/argv-builder.ts", editedInput)})`);
+  });
+
+  it("keeps a `//` or `/*` inside a string or template literal in the fingerprint", () => {
+    const fingerprint = (text: string): string => sourceFingerprint("src/url.ts", text);
+    expect(fingerprint('const u = "https://a.example//b";')).not.toBe(fingerprint('const u = "https://a.example//c";'));
+    expect(fingerprint("const u = `x//${y}/*kept*/`;")).not.toBe(fingerprint("const u = `x//${y}/*gone*/`;"));
+    expect(fingerprint('const u = "https://a.example"; // b')).toBe(fingerprint('const u = "https://a.example"; // c'));
+    const urlInput = 'export const ARGS = ["--url=https://a.example//x"];';
+    const urlReviewed = { ...reviewed, "src/argv-builder.ts": urlInput };
+    expect(check(urlReviewed, urlReviewed)).toEqual([]);
+    expect(check(urlReviewed, { ...urlReviewed, "src/argv-builder.ts": urlInput.replace("//x", "//y") }).join("\n")).toContain("stale source fingerprint for src/argv-builder.ts");
+  });
+
+  it("binds the shebang, a non-source anchor and a source the parser rejects by every byte", () => {
+    expect(sourceFingerprint("src/bin.mjs", "#!/usr/bin/env node\nrun();")).not.toBe(sourceFingerprint("src/bin.mjs", "#!/usr/bin/env -S node --inspect\nrun();"));
+    expect(sourceFingerprint("src/args.sql", "select 1; -- a")).not.toBe(sourceFingerprint("src/args.sql", "select 1; -- b"));
+    expect(sourceFingerprint("src/broken.ts", "const = ; // a")).not.toBe(sourceFingerprint("src/broken.ts", "const = ; // b"));
+  });
+
+  it("refuses a row that does not carry fingerprint version 2", () => {
+    const { census, policy } = rowFor(reviewed);
+    const read = (path: string): string => reviewed[path as keyof typeof reviewed];
+    for (const version of [undefined, 1]) {
+      (policy.entries[0] as unknown as Record<string, unknown>).fingerprintVersion = version;
+      expect(validatePolicy(census, policy, read).join("\n")).toContain(`entries[0].fingerprintVersion: expected 2, found ${JSON.stringify(version)}`);
+    }
   });
 });
 
@@ -956,14 +1057,14 @@ describe("embedded launcher templates (GitLab #1360)", () => {
   const read = (text: string) => (path: string): string => path === "src/owned.ts" ? text : path === "src/owned.test.ts" ? testText : (() => { throw new Error("missing"); })();
   const rowFor = (census: SpawnCensus, text = host): TemplatePolicyEntry => {
     const template = census.templates[0]!;
-    const anchorTo = (symbol: string): SymbolAnchor => ({ path: "src/owned.ts", symbol, sourceSha256: sha256(text) });
+    const anchorTo = (symbol: string): SymbolAnchor => ({ path: "src/owned.ts", symbol, sourceSha256: sourceFingerprint("src/owned.ts", text) });
     return {
-      templateKey: template.templateKey, path: template.path, symbol: template.symbol, templateSha256: template.templateSha256, callKeys: template.calls.map((call) => call.callKey),
+      templateKey: template.templateKey, path: template.path, symbol: template.symbol, templateSha256: template.templateSha256, fingerprintVersion: FINGERPRINT_VERSION, callKeys: template.calls.map((call) => call.callKey),
       inputConstructor: anchorTo("payload"), guard: anchorTo("guardArgv"), consumer: anchorTo("ship"),
       reason: "The owned template launches only the admitted request through `cp.spawn(r.bin,r.args` after the parent guard ran.",
       provenance: { reviewer: "fixture reviewer", evidence: "Read the complete fixture template, its payload constructor and the shipping consumer." },
       falsifier: "Append an environment value to the template argv and rerun this fixture to require a new audit.",
-      runtimeTests: [{ path: "src/owned.test.ts", name: "runs the owned launcher", sourceSha256: sha256(testText), gate: "physical-docker" }],
+      runtimeTests: [{ path: "src/owned.test.ts", name: "runs the owned launcher", sourceSha256: sourceFingerprint("src/owned.test.ts", testText), gate: "physical-docker" }],
     };
   };
   const census = discoverSources(sources);
