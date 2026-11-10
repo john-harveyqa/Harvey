@@ -52,11 +52,34 @@ function readableTargetFile(dir: string, path: string): string | undefined {
  * A result about a credential or key: its excerpt would quote the very secret the finding reports, so it
  * carries no excerpt and no trace (GitLab #1708 fix round). Read off the rule's CWE and its id.
  */
-const SECRET_CWE = /CWE-(?:798|259|321|312|522|256|532|321)\b/;
-const SECRET_RULE = /secret|credential|password|passwd|token|private-key|api-key|apikey|hardcoded|bcrypt|hmac|signing-key|jwt/i;
+const SECRET_CWE = /CWE-(?:798|259|321|312|522|256|532)\b/;
+// `token`, `jwt` and `hardcoded` alone are not here: they name non-credential rules too (harvey-insecure-random-token),
+// and a real hardcoded credential carries CWE-798 or one of the words below.
+const SECRET_RULE = /secret|credential|password|passwd|private-key|api-key|apikey|bcrypt|hmac|signing-key|access-key/i;
 function isSecretClassResult(result: SemgrepResult): boolean {
   const cwe = result.extra?.metadata?.cwe;
   return SECRET_RULE.test(result.check_id) || (Array.isArray(cwe) ? cwe : cwe ? [cwe] : []).some((entry) => SECRET_CWE.test(entry));
+}
+
+/** Shown where an excerpt or trace line carries a credential that another finding reports (GitLab #1708 fix round 2). */
+const WITHHELD_LINE = "[withheld: this line carries a credential reported as its own finding]";
+
+/**
+ * Lines a credential-class result flags, by file. A finding of any other rule on the same line quotes the same
+ * literal in its excerpt (a hardcoded fallback beside a read of the same variable), so those lines are masked
+ * for every result in the file, whatever rule carries the excerpt.
+ */
+function credentialLines(dir: string, results: readonly SemgrepResult[]): Map<string, Set<number>> {
+  const flagged = new Map<string, Set<number>>();
+  for (const result of results) {
+    const first = result.start?.line;
+    if (!first || !isSecretClassResult(result)) continue;
+    const file = relative(dir, isAbsolute(result.path) ? result.path : resolve(dir, result.path));
+    const lines = flagged.get(file) ?? new Set<number>();
+    for (let line = first; line <= Math.max(first, result.end?.line ?? first); line += 1) lines.add(line);
+    flagged.set(file, lines);
+  }
+  return flagged;
 }
 
 /**
@@ -222,6 +245,7 @@ export function annotateSemgrepResults(dir: string, results: readonly SemgrepRes
     return texts.get(path);
   };
   const known = taintRules();
+  const flagged = credentialLines(dir, results);
   const traceable = results.flatMap((result, index) => {
     const id = shortRuleId(result.check_id, known);
     return id && result.start?.line && !isSecretClassResult(result) ? [{ index, id, path: relative(dir, isAbsolute(result.path) ? result.path : resolve(dir, result.path)) }] : [];
@@ -234,10 +258,14 @@ export function annotateSemgrepResults(dir: string, results: readonly SemgrepRes
   return results.map((result, index) => {
     const line = result.start?.line;
     const text = line && !isSecretClassResult(result) ? textOf(result.path) : undefined;
-    const sourceSnippet = text !== undefined && line ? snippetFor(text, line) : undefined;
+    const masked = flagged.get(relative(dir, isAbsolute(result.path) ? result.path : resolve(dir, result.path)));
+    const snippet = text !== undefined && line ? snippetFor(text, line) : undefined;
+    const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => masked.has(snippet.startLine + i) ? WITHHELD_LINE : entry) } : snippet;
     const entry = traceableByIndex.get(index);
     const parsed = entry ? traces.get(`${entry.path}\0${entry.id}\0${line}`) : undefined;
-    const taintTrace = parsed ? toTrace(parsed) : undefined;
+    const trace = parsed ? toTrace(parsed) : undefined;
+    const hide = (stepEntry: TaintTraceStep): TaintTraceStep => (masked?.has(stepEntry.line) ? { line: stepEntry.line, text: WITHHELD_LINE } : stepEntry);
+    const taintTrace = trace && masked ? { source: hide(trace.source), intermediates: trace.intermediates.map(hide), sink: hide(trace.sink) } : trace;
     return sourceSnippet || taintTrace
       ? { ...result, harvey: { ...(taintTrace ? { taintTrace } : {}), ...(sourceSnippet ? { sourceSnippet } : {}) } }
       : result;

@@ -191,6 +191,33 @@ describe("annotateSemgrepResults (GitLab #1708)", () => {
     expect(JSON.stringify(hmac)).not.toContain("s3cr3t-hmac");
   });
 
+  it("masks a credential line in the excerpt and the trace of a DIFFERENT rule's finding on the same line", () => {
+    writeFileSync(join(dir, "a.ts"), A_TS.replace("const id = req.query.id;", 'const id = req.query.id || "literal-secret-fallback";'));
+    stub.output = RECORDED.replaceAll("harvey-sql-injection", "harvey-idor-param");
+    const [sameLine, credential, otherFile] = annotateSemgrepResults(dir, [
+      result("harvey-idor-param", "a.ts", 4),
+      { ...result("harvey-node-secret-fallback", "a.ts", 2), end: { line: 2 } },
+      result("harvey-idor-param", "b.ts", 3),
+    ]);
+    expect(credential!.harvey).toBeUndefined();
+    const text = JSON.stringify(sameLine!.harvey);
+    expect(text).not.toContain("literal-secret-fallback");
+    expect(sameLine!.harvey!.sourceSnippet!.lines.filter((line) => line.startsWith("[withheld:"))).toHaveLength(1);
+    expect(sameLine!.harvey!.taintTrace!.source.text).toContain("[withheld:");
+    // The other lines of the excerpt, and a file with no credential finding, are untouched.
+    expect(sameLine!.harvey!.taintTrace!.sink.text).toBe("return db.query(q);");
+    expect(otherFile!.harvey!.sourceSnippet!.lines.some((line) => line.startsWith("[withheld:"))).toBe(false);
+  });
+
+  it("withholds only credential-class rules: a token or jwt rule that is not about a credential keeps its excerpt", () => {
+    const [random, jwtSecret] = annotateSemgrepResults(dir, [
+      { check_id: "src.scan.rules.semgrep.harvey-insecure-random-token", path: join(dir, "a.ts"), start: { line: 2 } },
+      { check_id: "src.scan.rules.semgrep.harvey-hardcoded-jwt-secret", path: join(dir, "a.ts"), start: { line: 2 } },
+    ]);
+    expect(random!.harvey?.sourceSnippet).toBeDefined();
+    expect(jwtSecret!.harvey).toBeUndefined();
+  });
+
   it("reads nothing through a symlink out of the target, from a binary file or from a missing file", () => {
     const outside = mkdtempSync(join(tmpdir(), "harvey-evidence-outside-"));
     try {

@@ -462,7 +462,12 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("Semgrep excerpts never quote the 
       "s3cr3t-hmac-signing-key-do-not-share",
       "re_FAKE1234",
       "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy",
+      // lib/jwt-signing.ts:7 `process.env.JWT_SECRET || "notevault-dev-secret"`: a credential finding flags the fallback
+      // and harvey-missing-server-only reports the same line, so its excerpt must not quote it either.
+      "notevault-dev-secret",
     ];
+    // The raw findings document too (findings.json is what the dry-run family commits), not only its renderings.
+    expect(JSON.stringify(findings).includes("notevault-dev-secret"), "findings carry the fallback literal").toBe(false);
     const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, findings, {
       client: "Excerpt redaction seam", subtitle: "Client report", date: "2026-11-09", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 0,
       tenantIsolation: "Not assessed", authModel: "Not assessed", headline: "Redaction", scope: "calibration", methodology: "real scan to report", outOfScope: "none",
