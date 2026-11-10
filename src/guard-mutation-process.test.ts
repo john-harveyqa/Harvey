@@ -161,7 +161,7 @@ while(!fs.existsSync('release')) spin(); process.stdout.write('DONE\\n');`;
     expect(result.cpu!.usedMs).toBeGreaterThanOrEqual(400);
   });
 
-  // #1744: without python3 the macOS meter cannot read reaped children's CPU; the bound still fires and says so.
+  // #1744: without python3 the macOS meter reads only live members' CPU; the bound still fires and says so.
   it.skipIf(process.platform !== "darwin")("discloses a lower-bound meter in the bound's message and the cpu record when python3 is absent on macOS", async () => {
     const bin = mkdtempSync(join(tmpdir(), "harvey-guard-nopython-")); dirs.push(bin);
     symlinkSync("/bin/ps", join(bin, "ps"));
