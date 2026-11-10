@@ -8,7 +8,8 @@ workflow:
     # shards (#1323) and heavy:render-fidelity (#1041) on main, and HARVEY_SCHEDULE_KIND=connected
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
-    # schedule:coverage-light, the same collection under coverage with its ratchet (#1121). Any
+    # schedule:coverage-light, the same collection under coverage with its ratchet (#1121), and
+    # schedule:semgrep-fixture-drift, the pinned Semgrep corpus rebuild compared in full (#1676). Any
     # other schedule is inert.
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
@@ -259,9 +260,9 @@ policy:disclosure-and-conditional-scans:
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       source ci/gitlab/independent-gates.sh
       gate disclosure-venue tools/harvey-tsx src/cli/validate-disclosure-venue.ts --list
-      gate disclosure-venue-seeded-violation ci/gitlab/expect-failure.sh "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation
+      gate disclosure-venue-seeded-violation ci/gitlab/expect-failure.sh --exit 1 "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation
       gate conditional-scan tools/harvey-tsx src/cli/validate-conditional-scan.ts --list
-      gate conditional-scan-seeded-omission ci/gitlab/expect-failure.sh "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission
+      gate conditional-scan-seeded-omission ci/gitlab/expect-failure.sh --exit 1 "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission
       gates_verdict disclosure-venue disclosure-venue-seeded-violation conditional-scan conditional-scan-seeded-omission
       HARVEY_CI_SCRIPT
 
@@ -367,8 +368,8 @@ heavy:conservation:
       source ci/gitlab/independent-gates.sh
       gate conservation tools/harvey-tsx src/cli/validate-conservation.ts
       gate conservation-e2e env HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts
-      gate conservation-seeded-m7-loss ci/gitlab/expect-failure.sh "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7
-      gate conservation-seeded-unaccounted ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted
+      gate conservation-seeded-m7-loss ci/gitlab/expect-failure.sh --exit 1 "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7
+      gate conservation-seeded-unaccounted ci/gitlab/expect-failure.sh --exit 1 "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted
       gate conservation-seeded-probe-drop ci/gitlab/expect-failure.sh --exit 1 "seeded in-probe result drop (GitLab #1551)" tools/harvey-tsx src/cli/validate-conservation.ts --seed-probe-drop
       gates_verdict conservation conservation-e2e conservation-seeded-m7-loss conservation-seeded-unaccounted conservation-seeded-probe-drop
       HARVEY_CI_SCRIPT
@@ -394,7 +395,7 @@ heavy:render-fidelity:
       mkdir -p "$CI_PROJECT_DIR/.render-fidelity"
       tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out "$CI_PROJECT_DIR/.render-fidelity/findings.json"
       gate render-fidelity tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json"
-      gate render-fidelity-seeded-loss ci/gitlab/expect-failure.sh "render-seam seeded coverage-row loss" tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json" --seed-loss
+      gate render-fidelity-seeded-loss ci/gitlab/expect-failure.sh --exit 1 "render-seam seeded coverage-row loss" tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json" --seed-loss
       gates_verdict render-fidelity render-fidelity-seeded-loss
       HARVEY_CI_SCRIPT
   artifacts:
@@ -603,6 +604,28 @@ schedule:coverage-light:
       - coverage/
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "coverage-light"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
+
+# GitLab #1676: the committed Semgrep corpus tracks the shipped rules, and this is the scheduled full
+# comparison: it rebuilds the corpus under the pinned 1.173.0 (registry packs included, so it needs the
+# network) and fails when the committed copy and the rebuild differ. It rides the weekly
+# HARVEY_SCHEDULE_KIND=light schedule on main, beside light:verify (the only weekly kind; heavy is
+# nightly, and a rule or registry-pack change needs no daily rebuild), and on demand
+# (HARVEY_RUN_JOB=semgrep-fixture-drift). It is never in a merge-request pipeline, so it blocks no merge;
+# GitLab's pipeline-failure email to the schedule owner is the alert, as for schedule:coverage-light.
+schedule:semgrep-fixture-drift:
+  extends: .manual-controlled-compute
+  stage: campaign
+  needs: []
+  timeout: 20m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      pnpm semgrep-fixture-drift
+      HARVEY_CI_SCRIPT
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "semgrep-fixture-drift"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
 
 manual:site-smoke:
