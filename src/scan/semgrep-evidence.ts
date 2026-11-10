@@ -8,15 +8,14 @@
 // MEASURED 2026-11-09 (semgrep 1.173.0, the CI pin): `--json --dataflow-traces` does NOT carry the trace
 // for a local rule. `extra.dataflow_trace` is absent from the JSON and `codeFlows` from `--sarif`, while the
 // same run in text mode prints it ("Taint comes from:" / "Taint flows through these intermediate
-// variables:" / "This is how taint reaches the sink:"). The pysemgrep JSON formatter hands the match to its
-// OCaml side with `is_logged_in` false, which is also why `extra.lines` reads "requires login". So the trace
-// is recovered from the text channel: one extra run, over only the files that have a taint-mode Harvey rule
-// result, with only those rules, keyed back to the JSON result by path, rule id and sink line. A trace
-// Semgrep does not print for a result (a registry rule, a rule the re-run does not reproduce) leaves that
-// finding without one; nothing is invented. Falsifier for "the JSON never carries it" (exits 0 once it
-// does, 1 while it does not, 127 when semgrep is absent):
-//   command -v semgrep >/dev/null || exit 127; d=$(mktemp -d) || exit 127; ... (see the MR body for the
-//   exact command and its two exit codes).
+// variables:" / "This is how taint reaches the sink:"). The JSON also carries `extra.lines: "requires login"`,
+// and the installed formatter hands field filtering to a login-aware step; whether the trace is one of the
+// fields it drops was not isolated. So the trace is recovered from the text channel: one extra run, over only
+// the files that have a taint-mode Harvey rule result, with only those rules, keyed back to the JSON result by
+// path, rule id and the line the match starts on. A result Semgrep prints no trace for (a registry-pack rule,
+// which this pass does not know, or a rule the re-run does not reproduce) leaves that finding without one;
+// nothing is invented. GitLab #1866 tracks the registry rules and carries the falsifier for "the JSON never
+// carries it" (1 while it does not, 127 when semgrep is absent).
 
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

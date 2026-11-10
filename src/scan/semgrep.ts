@@ -2236,16 +2236,12 @@ function analysableFiles(dir: string): string[] {
   return out;
 }
 
-function viteConfigExplicitTargets(dir: string): string[] {
-  return analysableFiles(dir).filter((file) => VITE_CONFIG_EXPLICIT.test(basename(file)));
-}
-
 /**
  * Read `vite.config*.mts`/`.cts` through an explicit-target Semgrep run and return only the Vite rule's
  * results. A failed run adds nothing to `scanned`, so SEM-SCOPE-00 names the files it did not read.
  */
 export function runViteConfigExplicitPass(dir: string): { results: SemgrepResult[]; scanned: string[] } {
-  const targets = viteConfigExplicitTargets(dir);
+  const targets = analysableFiles(dir).filter((file) => VITE_CONFIG_EXPLICIT.test(basename(file)));
   if (targets.length === 0) return { results: [], scanned: [] };
   const run = execSemgrep([
     "--config", join(CUSTOM_RULES, "secrets.yml"), "--scan-unknown-extensions", "--metrics=off",
