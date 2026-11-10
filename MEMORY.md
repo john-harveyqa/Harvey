@@ -6,17 +6,17 @@ and search this file only when a relevant index line points here.
 
 ---
 
-## D-005 — 2026-11-10 — The OWASP Next.js corpus is operator-authored, not an independent key
+## D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship
 
-**Decision.** Build the OWASP Next.js Security Cheat Sheet corpus at pin 995524d4 and flag every row `operatorAuthored: true`; `independentAnswerKeyRows` excludes those rows from every independent-coverage figure and client-facing independence claim.
+**Decision.** Build the OWASP Next.js Security Cheat Sheet corpus at pin 995524d4 and treat it as an independent answer key like the other OWASP corpora: its 30 rows count in independent-coverage figures and client-facing independence claims. Each row carries `operatorAuthored: true` as disclosed provenance only; `independentAnswerKeyRows` does not exclude them.
 
 **Why.**
-- The sheet's only adding commit (OWASP 057627b3) is authored by the operator (MEASURED 2026-11-10 through the GitHub API), so the corpus premise of a third-party checklist we did not write does not hold for it.
-- OWASP maintainers reviewed, merged and later edited it (995524d4), so its items are still worth planting and scoring; only the independence claim is withdrawn.
+- OWASP maintainers reviewed, merged (057627b3) and later edited (995524d4) the sheet, so the list of what to check carries OWASP's review even though the operator wrote the draft (MEASURED 2026-11-10 through the GitHub API).
+- Thirteen measured gaps (GitLab #1877 to #1889) show the planted items expose real detector gaps, so the corpus measures coverage.
 
 **Rejected.**
-- *Build it as a fourth independent corpus.* Authorship contradicts the independence premise.
-- *Do not build it.* Thirteen measured gaps (GitLab #1877 to #1889) show the planted items expose real detector gaps.
+- *Exclude the rows from independence claims (option 2 of the 2026-11-10 ruling on #1519).* Reversed the same day on #1893 question 3: OWASP's merge and later edits make the checklist theirs; authorship is disclosed instead of excluded.
+- *Do not build it.* The measured gaps show its value.
 
 **Related artifacts.** `src/scan/calibration/owasp-nextjs.entries.ts`, `src/scan/calibration/registry.ts` (`independentAnswerKeyRows`), `src/scan/owasp-nextjs-corpus.test.ts`, `targets/calibration/GROUND-TRUTH.md`, GitLab #1519, #1893.
 

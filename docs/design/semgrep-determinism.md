@@ -32,7 +32,7 @@ states the current 1.173.0 production contract and its newer Carbon evidence.
 | supabase-security-labs | 0 ×5 | 1 — STABLE | 0 | 3.3-3.4 |
 | tanstack-com | 54 ×5 | 1 — STABLE | 0, 0, 1, 3, 1 | 21-45 |
 
-_flori-web was retired from the corpus on 2026-11-10 (operator ruling on GitLab #1399); its rows above are historical measurements._
+_flori-web and effective were retired from the corpus on 2026-11-10 (operator rulings on GitLab #1399); their rows above are historical measurements._
 
 15 of 17 repos were byte-stable at n=5. The two movers are the two with the largest single
 source files (carbon's 2000+-line Supabase edge functions and ERP service modules; documenso's
