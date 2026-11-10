@@ -202,31 +202,52 @@ describe("cache slot replacement is atomic (#1739)", () => {
     expect(isFreshClone(slot, pin)).toBe(true);
   });
 
-  it("restores the newest aside copy when two exist, and names the other", () => {
+  it("restores the aside copy with the newest mtime out of three, whatever the name or readdir order, and names the others", () => {
     const { repo, source, pin, cache, slot } = seedDirtySlot();
-    const older = `${slot}.swap-aaaa`;
-    const newer = `${slot}.swap-zzzz`;
-    for (const [swap, content] of [[older, "older copy\n"], [newer, "newer copy\n"]] as const) {
+    // The newest by mtime sorts in the MIDDLE by name, so ascending name, descending name and
+    // readdir order each pick a different wrong copy.
+    const copies = [
+      { swap: `${slot}.swap-aaaa`, content: "oldest copy\n", at: "2026-11-01T00:00:00Z" },
+      { swap: `${slot}.swap-mmmm`, content: "newest copy\n", at: "2026-11-03T00:00:00Z" },
+      { swap: `${slot}.swap-zzzz`, content: "middle copy\n", at: "2026-11-02T00:00:00Z" },
+    ];
+    for (const { swap, content } of copies) {
       mkdirSync(join(swap, "old"), { recursive: true });
       writeFileSync(join(swap, "old", "which.txt"), content);
     }
     renameSync(slot, join(tmp("slot-moved-"), "gone"));
-    // mtime order opposes name order, so a name or readdir pick would fail here.
-    utimesSync(newer, new Date("2026-11-02T00:00:00Z"), new Date("2026-11-02T00:00:00Z"));
-    utimesSync(older, new Date("2026-11-01T00:00:00Z"), new Date("2026-11-01T00:00:00Z"));
-    expect(readNamesSafe(cache).filter((n) => n.includes(".swap-"))).toHaveLength(2);
+    for (const { swap, at } of copies) utimesSync(swap, new Date(at), new Date(at));
     rmSync(source, { recursive: true, force: true });
     const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
       expect(() => ensureCorpusCloneCache(repo, pin, cache)).toThrow();
       const lines = stderr.mock.calls.map((call) => String(call[0]));
-      expect(lines).toContain(`  corpus-clone-cache: restored ${slot} from interrupted swap ${newer}`);
-      expect(lines.some((line) => line.includes(`older aside copy ${join(older, "old")} was not restored`))).toBe(true);
+      expect(lines).toContain(`  corpus-clone-cache: restored ${slot} from interrupted swap ${copies[1]!.swap}`);
+      for (const other of [copies[0]!, copies[2]!]) {
+        expect(lines.some((line) => line.includes(`older aside copy ${join(other.swap, "old")} was not restored`))).toBe(true);
+        expect(existsSync(join(other.swap, "old", "which.txt"))).toBe(true);
+      }
     } finally {
       stderr.mockRestore();
     }
-    expect(readFileSync(join(slot, "which.txt"), "utf8")).toBe("newer copy\n");
-    expect(existsSync(join(older, "old", "which.txt"))).toBe(true);
+    expect(readFileSync(join(slot, "which.txt"), "utf8")).toBe("newest copy\n");
+  });
+
+  it("never sweeps a sibling target's own slot whose name merely starts with <slot>.swap-", () => {
+    const { repo, pin } = offlineOrigin();
+    const cache = tmp("slot-sibling-");
+    const slot = ensureCorpusCloneCache(repo, pin, cache);
+    const siblingSlot = `${slot}.swap-lookalike`;
+    mkdirSync(join(siblingSlot, ".git"), { recursive: true });
+    writeFileSync(join(siblingSlot, "marker.txt"), "another target's checkout\n");
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      ensureCorpusCloneCache(repo, pin, cache);
+      expect(stderr.mock.calls.map((call) => String(call[0])).some((line) => line.includes(siblingSlot))).toBe(false);
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(readFileSync(join(siblingSlot, "marker.txt"), "utf8")).toBe("another target's checkout\n");
   });
 
   it("keeps the only copy and names it when the swap and the restore both fail", () => {

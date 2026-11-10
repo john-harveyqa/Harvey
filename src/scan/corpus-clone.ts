@@ -120,7 +120,11 @@ function sweepLeftoverSwaps(cached: string): void {
 function swapDirsFor(cached: string): string[] {
   if (!existsSync(dirname(cached))) return [];
   const prefix = `${basename(cached)}.swap-`;
-  return readNamesSafe(dirname(cached)).filter((name) => name.startsWith(prefix)).map((name) => join(dirname(cached), name));
+  // The slug check allows dots, so `owner/repo.swap-x` is a valid slug whose own SLOT matches this
+  // prefix. A swap directory holds only `new` and `old`; a slot holds a checkout (`.git`), and a
+  // sibling target's slot must never be swept or restored from.
+  const isSwapShape = (swap: string): boolean => readNamesSafe(swap).every((entry) => entry === "new" || entry === "old");
+  return readNamesSafe(dirname(cached)).filter((name) => name.startsWith(prefix)).map((name) => join(dirname(cached), name)).filter(isSwapShape);
 }
 
 // A crash between moving the slot aside and moving its replacement in leaves no slot and the only
