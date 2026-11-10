@@ -29,7 +29,6 @@ export const TARGET_SCAN_SECONDS: Readonly<Record<string, number>> = {
   ghostfolio: 356,
   rallly: 410,
   cravab: 235,
-  "flori-web": 224,
   proposit: 149,
   boxyhq: 159,
   "saas-lite": 185,

@@ -19,16 +19,16 @@ import { EXTERNAL_CORPUS } from "./external-corpus.js";
 const SLUGS = EXTERNAL_CORPUS.map((t) => t.slug);
 const load = (shard: string[]): number => shard.reduce((n, s) => n + weightOf(s), 0);
 const FOUR_SHARD_ASSIGNMENT = [
-  ["carbon", "mvp-boilerplate"],
-  ["documenso", "ghostfolio", "saas-lite", "launch-mvp", "subscription-payments"],
-  ["inbox-zero", "flori-web", "proposit", "multi-tenant-starter"],
-  ["rallly", "tanstack-com", "cravab", "boxyhq", "effective", "supabase-security-labs"],
+  ["carbon"],
+  ["documenso", "ghostfolio", "boxyhq", "multi-tenant-starter", "subscription-payments"],
+  ["inbox-zero", "saas-lite", "launch-mvp", "effective", "supabase-security-labs"],
+  ["rallly", "tanstack-com", "cravab", "proposit", "mvp-boilerplate"],
 ];
-const FOUR_SHARD_LOADS = [2150, 1636, 1332, 1361];
+const FOUR_SHARD_LOADS = [2057, 1599, 1322, 1277];
 
 const EXPECTED_WEIGHTS: Readonly<Record<string, number>> = {
   carbon: 2057, documenso: 898, "inbox-zero": 865, "tanstack-com": 390,
-  ghostfolio: 356, rallly: 410, cravab: 235, "flori-web": 224, proposit: 149,
+  ghostfolio: 356, rallly: 410, cravab: 235, proposit: 149,
   boxyhq: 159, "saas-lite": 185, "mvp-boilerplate": 93, "multi-tenant-starter": 94,
   "launch-mvp": 105, "subscription-payments": 92, effective: 96, "supabase-security-labs": 71,
 };

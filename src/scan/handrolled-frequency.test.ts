@@ -142,7 +142,7 @@ describe("catalogue bookkeeping", () => {
         expect(t.capturedHistory.sourceRun, t.slug).toBeGreaterThan(0);
         expect(t.capturedHistory.census.commits, t.slug).toBeGreaterThan(0);
       }
-      expect(buildFrequencyTargets().filter((t) => t.capturedHistory).map((t) => t.slug)).toContain("flori-web");
+      expect(buildFrequencyTargets().filter((t) => t.capturedHistory).map((t) => t.slug)).toContain("effective");
     });
   });
 

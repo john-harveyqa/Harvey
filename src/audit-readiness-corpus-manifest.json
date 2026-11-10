@@ -4,7 +4,7 @@
   "state": "preparation",
   "population": {
     "source": "src/scan/external-corpus.ts",
-    "sha256": "4e7868924aba491448c4b747ad534724b172b1e15358a4a68c700e59c84fc380"
+    "sha256": "c0806ca7d735ba862e09cefc87e416967488e73a430d12555808b9cda4f32203"
   },
   "tool": null,
   "targets": [
@@ -295,75 +295,6 @@
           "scripts": {
             "reasonCode": "scripts-not-observed",
             "reason": "scripts constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
-          }
-        }
-      }
-    },
-    {
-      "slug": "flori-web",
-      "repo": "jharvieux/harvey-corpus-flori-web",
-      "revision": "908eaff6fcf598c0fe1043faaaecb6a4083c90d5",
-      "requestedStageKinds": [
-        "install",
-        "codegen",
-        "build",
-        "typecheck",
-        "lint",
-        "test"
-      ],
-      "priorInstallationPolicy": {
-        "kind": "operator-selected",
-        "targetSlug": "flori-web",
-        "targetRevision": "908eaff6fcf598c0fe1043faaaecb6a4083c90d5",
-        "sourceRoot": ".",
-        "packageManager": "pnpm",
-        "packageManagerVersion": "11.1.3",
-        "lockfile": "pnpm-lock.yaml",
-        "installConfigurationSha256": "bf830351e2b7fa6817e9abf0751d3f2b152a7f1f9677145449966d1625a27df2",
-        "provenance": "#2047: operator approved pnpm 11.1.3 for this exact Flori revision and retained install inputs. package.json declares no manager; valid npm and pnpm locks conflict. Both locks remain audit inputs. Installation and quality results are never reused under this policy."
-      },
-      "admission": {
-        "state": "unprepared",
-        "constraints": {
-          "source": {
-            "reasonCode": "source-not-observed",
-            "reason": "source constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
-          },
-          "toolchain": {
-            "reasonCode": "toolchain-not-observed",
-            "reason": "toolchain constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
-          },
-          "platform": {
-            "reasonCode": "platform-not-observed",
-            "reason": "platform constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
-          },
-          "lockfiles": {
-            "reasonCode": "lockfiles-not-observed",
-            "reason": "lockfiles constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
-          },
-          "scripts": {
-            "reasonCode": "scripts-not-observed",
-            "reason": "scripts constraints have not been observed for jharvieux/harvey-corpus-flori-web@908eaff6fcf598c0fe1043faaaecb6a4083c90d5 in an authorized cold preparation.",
             "provenance": [
               "src/scan/external-corpus.ts immutable target population; readiness preparation only"
             ],

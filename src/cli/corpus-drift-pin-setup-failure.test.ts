@@ -21,14 +21,14 @@ describe("corpus-drift against an unfetchable pin (#1399)", () => {
     const refusal = "remote: Your account is suspended. Please visit https://support.github.com for more information.\\nfatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403";
     writeFileSync(script, `#!/bin/sh\nfor a in "$@"; do if [ "$a" = fetch ]; then printf '${refusal}\\n' >&2; exit 128; fi; done\nexec /usr/bin/git "$@"\n`);
     chmodSync(script, 0o755);
-    const result = spawnSync(process.execPath, ["--import", "tsx", "src/cli/corpus-drift.ts", "--target", "flori-web", "--detect-only"], {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "src/cli/corpus-drift.ts", "--target", "effective", "--detect-only"], {
       cwd: process.cwd(),
       env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_CORPUS_CACHE_DIR: "" },
       encoding: "utf8",
       timeout: 50_000,
     });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("corpus-drift: corpus pin jharvieux/harvey-corpus-flori-web@908eaff6 is not fetchable");
+    expect(result.stderr).toContain("corpus-drift: corpus pin jharvieux/harvey-corpus-effective@6c86752d is not fetchable");
     expect(result.stderr).toContain("the account that owns this repository is suspended");
     expect(result.stderr).toContain("setup failure of the pin, not drift");
     expect(result.stderr).not.toMatch(/Buffer|\d+, +\d+, +\d+, +\d+/);

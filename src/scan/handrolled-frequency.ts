@@ -20,8 +20,8 @@ import type { CommitCensus } from "./genai-admission.js";
 
 // #413: AI-authored repos measured for M6 hand-rolled-frequency. The M6 frequency question — "do
 // the catalogue's 17 measured-zero YES shapes fire on genuinely AI-generated code?" — needs only
-// the source tree, so this stayed a lightweight clone-and-count list even after #1524 gave three
-// of these four (cravab, flori-web, effective) a full ExternalTarget entry in external-corpus.ts
+// the source tree, so this stayed a lightweight clone-and-count list even after #1524 gave
+// cravab and effective (and flori-web until its 2026-11-10 retirement, GitLab #1399) a full ExternalTarget entry in external-corpus.ts
 // too: the two measurements are independent questions (shape frequency vs. drift baseline) over
 // the SAME pinned tree, so a slug legitimately lives in both lists — handrolled-frequency.test.ts's
 // "never duplicate a slug" check was relaxed to "if a slug is in both, the pin must agree" once
@@ -67,23 +67,6 @@ export const AI_FREQUENCY_CORPUS: FrequencyTarget[] = [
     provenanceNote: "#413: .cursor/rules mandating tenant_id isolation + AI-slop README; strong stack fit (tenant_id everywhere, RLS, migrations, App Router). AGPL — scan-only, never vendor.",
   },
   {
-    slug: "flori-web",
-    repo: "jharvieux/harvey-corpus-flori-web",
-    commit: "908eaff6fcf598c0fe1043faaaecb6a4083c90d5",
-    license: "none (all rights reserved)",
-    provenance: "ai-generated",
-    provenanceNote: "#413/#1832: original flori-ai-kr/web@bead044 had Co-Authored-By: Claude on ~40 commits + CLAUDE.md + .claude/; many RLS migrations, user-scoped tenancy. Upstream became inaccessible, so the private recovery mirror pins a synthetic root commit whose tree is byte-identical (tree 062ad8ac) without claiming the shallow cache recovered unavailable ancestry. No license — clone-and-scan only, never vendor.",
-    capturedHistory: {
-      snapshotRepo: "jharvieux/harvey-corpus-flori-web",
-      snapshotCommit: "908eaff6fcf598c0fe1043faaaecb6a4083c90d5",
-      originalRepo: "flori-ai-kr/web",
-      originalCommit: "bead044955f069525edac4134696d0a8f1a3071b",
-      measuredAt: "2026-07-31",
-      sourceRun: 30658181195,
-      census: { commits: 145, productCommits: 127, trailerAdmitted: 128, proseOnlyAdmitted: 5, admittedProduct: 119, unadmittedProduct: 8 },
-    },
-  },
-  {
     slug: "effective",
     repo: "jharvieux/harvey-corpus-effective",
     commit: "6c86752d118e262fa15e8c46d3f4d38f9b53b5ce",
@@ -122,7 +105,7 @@ interface FrequencyCorpusTarget {
   capturedHistory?: FrequencyTarget["capturedHistory"];
 }
 
-// #1524: three AI_FREQUENCY_CORPUS slugs (cravab, flori-web, effective) also gained a full
+// #1524: AI_FREQUENCY_CORPUS slugs (cravab, effective; flori-web until its 2026-11-10 retirement) also gained a full
 // EXTERNAL_CORPUS entry for the unrelated drift-baseline measurement, so the two lists can
 // legitimately share a slug now (handrolled-frequency.test.ts's "pins must agree" check).
 // Concatenating the two lists undeduped would make a shared slug contribute TWICE to a
