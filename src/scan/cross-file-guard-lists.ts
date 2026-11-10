@@ -117,7 +117,7 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
 // segment, but a path builder defined in another module (carbon's `path.to.stockTransfer(id)`) is out
 // of reach of Semgrep's one-file taint. This reader resolves each builder an importing file names to its
 // definition and classifies what it returns: a "path" head is a literal `/` plus an unreserved path
-// character (a path-absolute reference, which cannot leave the origin whatever follows it), a "local"
+// character (a path-absolute reference, which stays on the origin whatever follows it), a "local"
 // head is a literal `?` or `#` (a query or fragment of the current page). src/scan/semgrep.ts re-runs the
 // rule on the importing file with each classified builder added as a sanitizer.
 //
@@ -138,7 +138,7 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
 type HeadClass = "path" | "local";
 type Prefix = { text: string; complete: boolean } | { head: HeadClass };
 // "absent": the chain names a key an object literal (no spread, no computed key) does not have, so this
-// module cannot be the one the importer reaches; a candidate that resolves "absent" is not a candidate.
+// module is not the one the importer reaches; a candidate that resolves "absent" is not a candidate.
 type Resolution = HeadClass | "absent" | undefined;
 const isHead = (resolution: Resolution): resolution is HeadClass => resolution === "path" || resolution === "local";
 

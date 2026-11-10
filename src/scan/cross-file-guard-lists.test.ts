@@ -152,7 +152,7 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
     expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: 'const k = "a";\nexport const path = { to: { [k]: (t: string) => t } };' }])).toBe(false);
     expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "const more = {};\nexport const path = { to: { ...more } };" }])).toBe(false);
     expect(verdict("export const path = { to: {} };", use, "call:path.to.a")).toBe(false);
-    // A module whose member is a string cannot be the one a call reaches (carbon: mes `issue: `${x}/issue``),
+    // A module whose member is a string is not the one a call reaches (carbon: mes `issue: `${x}/issue``),
     // nor the one a deeper key reaches (mes `onboarding: `${ERP_URL}/onboarding`` against erp `onboarding.company`).
     expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: `/m/a` } };" }])).toBe(true);
     const nested = 'const o = "/onboarding";\nexport const path = { to: { onboarding: { company: `${o}/company` } } };';
