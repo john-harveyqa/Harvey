@@ -18,6 +18,7 @@ import {
   builtBundleSection,
   derivedScopeLimits,
   draftTermsBadge,
+  footerLabel,
   legalTermsSection,
   notApplicableSection,
   readinessDiffSection,
@@ -316,6 +317,12 @@ describe("§0 Limitations & liability (#1048)", () => {
     expect(html).not.toContain(DRAFT_NOTICE);
     expect(html).not.toContain("Limitation of liability"); // the draft's own headings are gone
     expect(draftTermsBadge(doc({ legalTerms: { text: "x" } }))).toBe("");
+  });
+
+  it("marks the PDF footer confidential only when the document is", () => {
+    expect(footerLabel({ client: "Acme <Ltd>", confidential: true })).toBe("Acme &lt;Ltd&gt; — Confidential");
+    // GitLab #410: the public sample is rendered through the same path and is not confidential.
+    expect(footerLabel({ client: "Harvey calibration app (sample)", confidential: false })).toBe("Harvey calibration app (sample)");
   });
 
   it("derives what was NOT assessed from the coverage ledger, with each reason", () => {

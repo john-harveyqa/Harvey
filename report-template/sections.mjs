@@ -608,6 +608,12 @@ export function draftTermsBadge(data) {
   return data.legalTerms?.text ? "" : `<div class="conf" style="margin-left:8px">${DRAFT_NOTICE}</div>`;
 }
 
+// The PDF's running footer. "Confidential" follows the document's own flag: it was a constant, so
+// the public sample (GitLab #410), which is not confidential, carried it on every page.
+export function footerLabel(meta) {
+  return `${esc(meta.client)}${meta.confidential ? " — Confidential" : ""}`;
+}
+
 // ---------------------------------------------------------------------------
 // §"Checked & ruled out (not applicable)" — the N/A rows — #1262
 // ---------------------------------------------------------------------------

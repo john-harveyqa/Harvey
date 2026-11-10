@@ -1,229 +1,540 @@
 {
   "meta": {
-    "client": "Larkspur (sample)",
-    "subtitle": "Multi-tenant Supabase / Next.js booking app",
-    "date": "2026-07-30",
-    "commit": "sample @ demo",
+    "client": "Harvey calibration app (sample)",
+    "subtitle": "Synthetic multi-tenant Supabase / Next.js app written by Harvey, with defects planted on purpose",
+    "date": "2026-11-10",
+    "commit": "targets/calibration at content:9fa95c375e57",
     "auditor": "Harvey (harvey-qa.com)",
     "confidential": false,
-    "overallHealth": 5.4,
-    "tenantIsolation": "GAP FOUND",
-    "authModel": "Supabase Auth (email magic link and Google OAuth); tenant membership resolved through RLS on auth.uid().",
-    "headline": "One cross-tenant read was proven live and one N+1 will not survive traffic. The rest are hardening, test-quality, and maintainability wins — all with named fixes.",
-    "scope": "RLS policies, service-role code paths, API routes, auth/permission layer, the booking and billing modules, and the test suite.",
-    "methodology": "A live two-tenant stand-up (M2), Supabase RLS/advisor review (M1), vitals (hotspots), knip (dead code), jscpd (duplication), Stryker (mutation testing on money-critical code), and the M9 static Server Action/boundary detectors. Every finding passes a correctness check (repro/evidence) and an applicability check.",
-    "outOfScope": "Infrastructure, third-party dependencies, social engineering."
+    "overallHealth": 2,
+    "tenantIsolation": "GAPS FOUND IN SOURCE",
+    "authModel": "Supabase Auth with row-level security keyed on a tenant_id column. Several policies and routes are broken on purpose.",
+    "headline": "This is a synthetic app Harvey wrote to test itself, so it fails on purpose. A source-only run found planted defects in every module that can run from source, and each module that could not fully run says why.",
+    "scope": "targets/calibration in the Harvey repository: a synthetic Supabase / Next.js app Harvey wrote to test its own scanners, with defects planted on purpose. No client code.",
+    "methodology": "A source-only Harvey audit: the mechanical and static tier of each of the ten modules, with no database connection, no running app and no LLM review. Source run: tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out <engagement.json>, on 2026-11-10, against targets/calibration at content:9fa95c375e57b763abfa0c8e777cbe24b81adf06e147026040caad6728122ba9. That run produced 1957 findings; this sample shows 16 of them, chosen by report-template/sample-manifest.json. Module statuses are the run's own.",
+    "outOfScope": "Everything that needs more than source: the live pen-test, the connected-database tiers, the LLM review tiers, the mutation run and the Lighthouse pass. Each is listed under Module coverage with its reason."
   },
   "findings": [
     {
-      "id": "F-01",
-      "module": "M1",
-      "assessment": {"disposition": "confirmed", "evidenceKind": "runtime", "reviewStatus": "reviewed", "sourceScope": "current", "reason": "Reproduced on the live two-tenant stand-up: a tenant A session read tenant B's bookings.", "review": {"reviewer": "Harvey reviewer (sample data)", "evidence": ["M2 two-tenant matrix: GET /rest/v1/bookings as tenant A returned tenant B rows"]}},
-      "title": "Cross-tenant read proven: user A can read user B's bookings",
-      "category": "Security",
-      "severity": "Critical",
-      "confidence": "Confirmed",
-      "value": 5,
-      "ease": 4,
-      "safety": 5,
-      "taxonomy": "cross-tenant-read",
-      "location": "public.bookings (RLS policy \"read own bookings\")",
-      "evidence": "On the stood-up stack, signed in as tenant A, a request to /rest/v1/bookings returned tenant B's rows. The policy uses USING (auth.role() = 'authenticated') — it checks that you're logged in, not that the row is yours.",
-      "impact": "Any signed-in customer can read every other customer's bookings, including names, dates, and contact details. This is a direct data-exposure incident, not a theoretical one.",
-      "fix": "Rewrite the policy to scope by owner: USING (user_id = auth.uid()). Re-run the cross-tenant matrix to confirm the boundary now holds.",
-      "status": "Open"
-    },
-    {
-      "id": "F-02",
-      "module": "M7",
-      "title": "N+1 query on the dashboard loads one query per booking",
-      "category": "Performance",
+      "id": "SB-RLS-POLICY-public.documents.documents_select_all",
+      "title": "RLS policy public.documents.documents_select_all — semantic tenancy review",
       "severity": "High",
-      "confidence": "Confirmed",
-      "value": 5,
-      "ease": 4,
-      "safety": 5,
-      "taxonomy": "n-plus-one-query",
-      "location": "app/dashboard/page.tsx",
-      "evidence": "The dashboard fetches the booking list, then issues a separate customer lookup inside the render loop — N+1 queries that scale linearly with row count.",
-      "impact": "At 20 bookings the page is fine; at 2,000 it issues 2,000 queries per load and times out. This is what falls over on launch day.",
-      "fix": "Replace the per-row lookup with a single joined query (select with an embedded resource), or batch the customer IDs into one in() query.",
-      "status": "Open"
+      "confidence": "Review",
+      "category": "Multi-tenant security",
+      "taxonomy": "M1 — Multi-tenant security",
+      "location": "supabase/migrations/20260708000002_rls.sql:31 (public.documents.documents_select_all)",
+      "status": "Open",
+      "evidence": "USING is \"true\" — the policy puts every row of a table that declares the tenant key \"tenant_id\" in scope, so every caller the policy applies to (including anon, unless a role restriction narrows it) reads every tenant's rows. Live clauses — SELECT USING: true; WITH CHECK: (none). Review question: Does this policy restrict every row it exposes/accepts to the caller's own tenant under the declared tenancy model (tenant key \"tenant_id\")?",
+      "impact": "A policy that keys on the wrong column or under-constrains writes lets one tenant read or write another tenant's rows even though RLS is enabled.",
+      "fix": "Compare the tenant key \"tenant_id\" against the caller's verified tenant (e.g. a JWT claim) in both USING and WITH CHECK, and make WITH CHECK at least as strict as USING.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic calibration app. The app's answer key records this defect at this location as RLS-USING-TRUE.",
+        "review": {
+          "reviewer": "Harvey calibration answer key",
+          "evidence": [
+            "targets/calibration/GROUND-TRUTH.md: RLS-USING-TRUE"
+          ]
+        }
+      },
+      "dataClass": {
+        "table": "documents",
+        "categories": [
+          "PII"
+        ],
+        "infotypes": [
+          "FREE_TEXT_REVIEW"
+        ],
+        "reason": "`documents` holds PII (FREE_TEXT_REVIEW) (M10 data score 0.3) — no escalation: the finding's own severity already meets or exceeds the table's data severity Low."
+      },
+      "module": "M1"
     },
     {
-      "id": "F-03",
-      "module": "M1",
-      "title": "service_role key reachable from a client-imported module",
-      "category": "Security",
+      "id": "AUTH-unscoped-write-pages-api-profile-update-js",
+      "title": "pages/api/profile/update.js runs a raw UPDATE/DELETE with no WHERE clause",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Broken access control",
+      "taxonomy": "Unscoped service-role UPDATE/DELETE (no WHERE)",
+      "location": "pages/api/profile/update.js",
+      "status": "Open",
+      "evidence": "Heuristic \"unscoped-write\" matched a raw-SQL UPDATE/DELETE string literal with no WHERE clause passed to a .query()/.execute() sink in pages/api/profile/update.js.",
+      "impact": "The write hits every row in the table (every tenant), not just the caller's — a single request rewrites or deletes all rows.",
+      "fix": "Scope the statement with a WHERE clause parameterised on the authenticated caller's id/tenant (e.g. `WHERE id = $2`).",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-639: Authorization Bypass Through User-Controlled Key"
+      ],
+      "owasp": [
+        "A01:2021 - Broken Access Control"
+      ],
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic calibration app. The app's answer key records this defect at this location as UPDATE-UNSCOPED.",
+        "review": {
+          "reviewer": "Harvey calibration answer key",
+          "evidence": [
+            "targets/calibration/GROUND-TRUTH.md: UPDATE-UNSCOPED"
+          ]
+        }
+      },
+      "module": "M1"
+    },
+    {
+      "id": "M3-TRUCKFACTOR-targets/calibration/src/owasp-react/prop-spread-rest-shadow-block-scoped.tsx",
+      "title": "Truck-factor-1 (sole-author): targets/calibration/src/owasp-react/prop-spread-rest-shadow-block-scoped.tsx",
+      "severity": "Watch",
+      "confidence": "Confirmed",
+      "category": "Maintainability",
+      "taxonomy": "Knowledge risk (truck-factor-1)",
+      "location": "targets/calibration/src/owasp-react/prop-spread-rest-shadow-block-scoped.tsx",
+      "status": "Open",
+      "evidence": "vitals: targets/calibration/src/owasp-react/prop-spread-rest-shadow-block-scoped.tsx committed only by its sole author.",
+      "impact": "Single point of failure for this file's institutional knowledge.",
+      "fix": "Pair or document before the sole author is unavailable.",
+      "value": 2,
+      "ease": 3,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "onHotspot": true,
+      "hotspotRank": 5,
+      "module": "M3"
+    },
+    {
+      "id": "M4-01",
+      "title": "Duplicated code: dup/report-a.ts ↔ dup/report-b.ts",
+      "severity": "Medium",
+      "confidence": "Confirmed",
+      "category": "Maintainability",
+      "taxonomy": "M4 — Duplication",
+      "location": "dup/report-a.ts:13-64 ↔ dup/report-b.ts:13-64",
+      "status": "Open",
+      "evidence": "// shared helper. /   for (const row of rows) { /     if (row.metric === \"requests\") { /       summary.requests = (summary.requests ?? 0) + row.value; /     } /     if (row.metric === \"storage\") { /       summary.storage = (summary.storage ?? 0) + row.…",
+      "impact": "52 duplicated lines (658 tokens) — a fix in one copy is a fix missed in the other.",
+      "fix": "Extract the shared logic into one function/module and have both call sites use it.",
+      "value": 4,
+      "ease": 4,
+      "safety": 4,
+      "precisionTier": "high",
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M4"
+    },
+    {
+      "id": "M4-02",
+      "title": "Duplicated code: dup/invoice-total.ts ↔ dup/order-total.ts",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Maintainability",
+      "taxonomy": "M4 — Duplication",
+      "location": "dup/invoice-total.ts:17-43 ↔ dup/order-total.ts:17-43",
+      "status": "Open",
+      "evidence": "; /   let total = subtotal + taxAmount; /   total = Math.round(total * 100) / 100; /   if (total < 0) { /     total = 0; /   } /   if (subtotal > 1000) { /     total = total * 0.98; /   } /   const cents = Math.round(total * 100); /   const dollars = Math.floo…",
+      "impact": "27 duplicated lines (299 tokens) — a fix in one copy is a fix missed in the other.",
+      "fix": "Extract the shared logic into one function/module and have both call sites use it.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "precisionTier": "high",
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M4"
+    },
+    {
+      "id": "M5-01",
+      "title": "Unused file: dead/never-imported.ts",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Maintainability",
+      "taxonomy": "M5 — Slop / dead code",
+      "location": "dead/never-imported.ts",
+      "status": "Open",
+      "evidence": "knip: file is never imported from any entry point.",
+      "impact": "Entire file (6 lines) is unreferenced.",
+      "fix": "Delete the file (confirm it isn't a planned/unwired entry point first).",
+      "value": 2,
+      "ease": 5,
+      "safety": 4,
+      "precisionTier": "high",
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M5"
+    },
+    {
+      "id": "M5-09",
+      "title": "Unused exports in dead/orphan.ts",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Maintainability",
+      "taxonomy": "M5 — Slop / dead code",
+      "location": "dead/orphan.ts",
+      "status": "Open",
+      "evidence": "knip: unreferenced export(s) unusedHelper.",
+      "impact": "1 unused export — exact line reduction needs a manual look (knip reports the declaration, not its body size).",
+      "fix": "Delete the unused exports, or inline them if they're only used internally.",
+      "value": 2,
+      "ease": 4,
+      "safety": 4,
+      "precisionTier": "high",
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M5"
+    },
+    {
+      "id": "M6IND-01",
+      "status": "Open",
+      "category": "Maintainability",
+      "severity": "Info",
+      "confidence": "Review",
+      "precisionTier": "review",
+      "impact": "If unintentional, a hand-rolled copy of standard behavior adds maintenance cost and can differ from the standard behavior in edge cases; if deliberate, the reason is worth recording.",
+      "fix": "Non-grading indicator — worth investigating whether this shape is deliberate. The paid M6 triage decides whether it is a genuine reinvention and names the concrete replacement; if it is deliberate, record the reason in a WHY comment.",
+      "value": 2,
+      "ease": 3,
+      "safety": 4,
+      "location": "lib/token.js:7",
+      "title": "Looks hand-rolled: random-string id from Math.random() — may be worth investigating",
+      "taxonomy": "M6 — Indicator: random-string id",
+      "evidence": "`Math.random().toString(36)` — builds an identifier from Math.random(), which is neither collision-safe nor unpredictable.",
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M6"
+    },
+    {
+      "id": "M7C-02",
+      "status": "Open",
+      "category": "Performance",
+      "precisionTier": "review",
+      "title": "Raw <img> instead of next/image (1× in components/ImgAttr.jsx)",
+      "severity": "Perf",
+      "confidence": "Likely",
+      "taxonomy": "M7 — Raw <img> instead of next/image",
+      "location": "components/ImgAttr.jsx:14",
+      "evidence": "`<img ref={ref} alt=\"\" />` — served at original size/format with no lazy-loading or srcset, and no reserved layout box.",
+      "impact": "Slower LCP (unoptimized bytes, no priority hints) and CLS from late-loading unsized images.",
+      "fix": "Use `next/image` (automatic resizing, modern formats, lazy-load, layout reservation); add `priority` on the LCP image.",
+      "value": 3,
+      "ease": 4,
+      "safety": 5,
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M7"
+    },
+    {
+      "id": "M7C-06",
+      "status": "Open",
+      "category": "Performance",
+      "precisionTier": "review",
+      "title": "Per-item await inside a loop — serial N+1 round-trips (1 loop in src/d091/batch-send-claim.ts)",
+      "severity": "Perf",
+      "confidence": "Review",
+      "taxonomy": "M7 — Await in loop (N+1)",
+      "location": "src/d091/batch-send-claim.ts:11",
+      "evidence": "`await sendReminder(row.recipient)` runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips. This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency.",
+      "impact": "Job/batch runtime and DB load scale linearly with collection size; long-running workers hold connections and delay downstream steps.",
+      "fix": "Batch into one query (`.in(…)` / a join / an RPC) or run iterations concurrently with `Promise.all` (bounded if n can be large).",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M7"
+    },
+    {
+      "id": "TESTINT-01",
+      "status": "Open",
+      "category": "Test quality",
+      "precisionTier": "review",
+      "title": "Assertion-free test: \"records an audit entry\"",
       "severity": "Medium",
       "confidence": "Likely",
-      "value": 4,
-      "ease": 3,
-      "safety": 4,
-      "taxonomy": "service-role-exposure",
-      "location": "lib/supabase/admin.ts",
-      "evidence": "The admin client is instantiated with the service_role key in a module that is transitively imported by a client component. It is not currently called from the browser, but nothing prevents it.",
-      "impact": "The service_role key bypasses RLS entirely. A future accidental client import would bundle a master key to the database into the browser.",
-      "fix": "Move the admin client behind a server-only boundary and add import 'server-only' so an accidental client import fails the build.",
-      "status": "Open"
-    },
-    {
-      "id": "F-04",
-      "module": "M8",
-      "title": "The refund guard has a test that can't fail",
-      "category": "Test quality",
-      "severity": "Medium",
-      "confidence": "Confirmed",
-      "value": 4,
-      "ease": 5,
-      "safety": 5,
-      "taxonomy": "tests-verify-intent",
-      "location": "lib/billing/refund.ts",
-      "evidence": "Mutation testing: deleting the amount <= originalCharge check left every test green. No test asserts that an over-refund is rejected on money-critical logic.",
-      "impact": "A regression that allows refunding more than was charged would ship undetected — the suite would still pass.",
-      "fix": "Add one test asserting a refund greater than the original charge is rejected.",
-      "status": "Open"
-    },
-    {
-      "id": "F-05",
-      "module": "M10",
-      "title": "PII sitting in three columns with no access policy",
-      "category": "Data classification",
-      "severity": "Medium",
-      "confidence": "Confirmed",
+      "taxonomy": "M8 — Assertion-free test",
+      "location": "test-quality/audit-log.deletion-surviving.test.ts:9",
+      "evidence": "The test body calls `logAuditEvent` but contains no expect/assert/should — it can only fail if the code throws, so it pads coverage while asserting nothing.",
+      "impact": "Coverage numbers count this test, but no behavior regression short of a crash can ever fail it.",
+      "fix": "Assert on the call's observable result (return value, state change, emitted call args) — or delete the test.",
       "value": 3,
-      "ease": 3,
-      "safety": 4,
-      "taxonomy": "pii-broad-grant",
-      "location": "customers.phone, customers.address, customers.date_of_birth",
-      "evidence": "Schema classification flagged three PII columns on a table whose RLS is enabled but whose SELECT grant is broader than the policy intends.",
-      "impact": "Personal contact data is more broadly readable than the app appears to intend — a privacy and compliance exposure.",
-      "fix": "Tighten the SELECT grant to match the intended policy, and confirm no client path reads these columns unnecessarily.",
-      "status": "Open"
-    },
-    {
-      "id": "F-06",
-      "module": "M1",
-      "assessment": {"disposition": "confirmed", "evidenceKind": "source-review", "reviewStatus": "reviewed", "sourceScope": "current", "reason": "Source review confirmed the action mutates a booking without checking that it belongs to the caller.", "review": {"reviewer": "Harvey reviewer (sample data)", "evidence": ["Server Action source: no ownership check before the booking update"]}},
-      "title": "A Server Action mutates without checking the caller",
-      "category": "Security",
-      "severity": "Low",
-      "confidence": "Confirmed",
-      "value": 3,
-      "ease": 3,
-      "safety": 4,
-      "taxonomy": "server-action-idor",
-      "location": "app/bookings/actions.ts (cancelBooking)",
-      "evidence": "The Server Action accepts a bookingId and cancels it with no ownership check — it trusts that the UI only offers the button on the user's own bookings.",
-      "impact": "Anyone who can call the action with an arbitrary bookingId can cancel another tenant's booking (IDOR via a Server Action).",
-      "fix": "Verify the booking belongs to auth.uid() inside the action before mutating; never rely on the UI to enforce authorization.",
-      "status": "Open"
-    },
-    {
-      "id": "F-07",
-      "module": "M4",
-      "title": "Date-formatting logic copy-pasted across six components",
-      "category": "Duplication",
-      "severity": "Low",
-      "confidence": "Confirmed",
-      "value": 2,
       "ease": 4,
       "safety": 5,
-      "taxonomy": "clone-detection",
-      "location": "components/** (6 clones)",
-      "evidence": "jscpd: the same timezone-handling block appears in six components, already diverged in two of them.",
-      "impact": "A fix to one copy silently misses the others — the two that diverged already render times differently.",
-      "fix": "Extract one formatBookingTime helper and replace the six copies.",
-      "status": "Open"
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M8"
     },
     {
-      "id": "F-08",
-      "module": "M6",
-      "title": "Hand-rolled session parsing where a library exists",
-      "category": "Maintainability",
+      "id": "TESTINT-02",
+      "status": "Open",
+      "category": "Test quality",
+      "precisionTier": "review",
+      "title": "Happy-path-only tests on security/money-critical `discount.ts`",
+      "severity": "Medium",
+      "confidence": "Review",
+      "taxonomy": "M8 — Happy-path-only tests on security-critical code",
+      "location": "test-quality/discount.ts:1",
+      "evidence": "Covered by `test-quality/discount.tautological.test.ts`, but no test name mentions a denial/negative/boundary case and no assertion checks a denial shape (throw/rejects/false/null).",
+      "impact": "For authz/tenant/money paths the DENIAL case is the one that matters — a suite that only proves the allowed path passes while a broken guard lets everything through.",
+      "fix": "Add the denial-path tests (wrong role, wrong tenant, negative/boundary amounts) and assert the operation is refused; confirm against a mutation run when available.",
+      "value": 4,
+      "ease": 3,
+      "safety": 5,
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M8"
+    },
+    {
+      "id": "M9-07",
+      "status": "Open",
+      "precisionTier": "review",
+      "title": "Full DB row passed to client component <DocumentCard>",
+      "severity": "High",
+      "confidence": "Likely",
+      "category": "Security",
+      "taxonomy": "M9 — Server→client data leak",
+      "location": "app/documents/detail-page.tsx:10",
+      "evidence": "`{...data}` — a query result variable is passed whole into <DocumentCard /> ('use client' at components/DocumentCard.jsx). Every field on it is serialized into the RSC payload sent to the browser.",
+      "impact": "Any field on the row not rendered by the client (other-tenant data, secrets, hashes, internal flags) still ships to the browser and is readable in devtools/view-source.",
+      "fix": "Project the query result to an explicit minimal DTO (whitelist only the fields <DocumentCard /> renders) before passing it as a prop.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "cwe": [
+        "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+      ],
+      "owasp": [
+        "A01:2021 - Broken Access Control"
+      ],
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M9"
+    },
+    {
+      "id": "M9-33",
+      "status": "Open",
+      "precisionTier": "review",
+      "title": "Server Action `archiveDocument` has no input schema validation",
+      "severity": "High",
+      "confidence": "Likely",
+      "category": "Security",
+      "taxonomy": "M9 — Server Action missing input validation",
+      "location": "app/actions-auth.ts:9",
+      "evidence": "`archiveDocument` reads its arguments/formData straight into a DB mutation with no Zod/valibot (or similar) `.parse`/`.safeParse` call found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. A validator reached only through a package import stays invisible here.",
+      "impact": "Unvalidated input is type-unsafe and injectable, and any id/tenant field on it is trusted from the client.",
+      "fix": "Parse the action's input through a schema (Zod/valibot) before using any field in the DB call.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M9"
+    },
+    {
+      "id": "M10-09",
+      "title": "Table `profiles` has candidate PII columns (EMAIL)",
       "severity": "Low",
-      "confidence": "Confirmed",
+      "confidence": "Review",
+      "category": "Data classification",
+      "taxonomy": "M10 — Data classification (PII/PHI/PCI)",
+      "location": "profiles",
+      "status": "Open",
+      "evidence": "static migration-SQL schema parse (no DB connection), CREATE TABLE + ALTER TABLE ADD COLUMN columns only — views, materialized views, and generated columns are not parsed on this tier; name/type classification only — no values were read. Classified columns: email → EMAIL (PII, high). Potential-sensitivity score 1 → Low; this priority does not establish stored sensitive values, readable plaintext, an exposure or a compliance violation.",
+      "impact": "If the candidate columns contain sensitive values and an unauthorized principal can read them, an over-broad read path on `profiles` could expose PII data. Neither contents nor effective access was verified by this classification.",
+      "fix": "Confirm the candidate classification and data need, then verify the table's effective RLS/grants and protection controls for the owning tenant/user.",
       "value": 2,
       "ease": 3,
       "safety": 4,
-      "taxonomy": "reinvented-library",
-      "location": "lib/auth/session.ts",
-      "evidence": "Custom cookie parsing and JWT decoding reimplement what the Supabase auth-helpers already provide, with an edge case that mishandles an expired token.",
-      "impact": "Fragile reinvented auth code — the exact category that quietly breaks and is hard to reason about.",
-      "fix": "Replace with the maintained Supabase auth-helpers session handling.",
-      "status": "Open"
+      "mechanical": true,
+      "precisionTier": "review",
+      "reviewFlagOnly": false,
+      "reviewFlagColumns": [],
+      "assessment": {
+        "disposition": "inventory",
+        "evidenceKind": "inventory",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Data classification records sensitivity and review needs; it does not establish a vulnerability."
+      },
+      "module": "M10"
     },
     {
-      "id": "F-09",
-      "module": "M3",
-      "title": "app/api/webhook/route.ts is the #1 hotspot",
-      "category": "Hotspots",
-      "severity": "Info",
-      "confidence": "Confirmed",
-      "value": 3,
-      "ease": 2,
-      "safety": 3,
-      "taxonomy": "churn-complexity-hotspot",
-      "location": "app/api/webhook/route.ts",
-      "evidence": "vitals: high complexity, 28 changes in 90 days, co-changes with 14 files.",
-      "impact": "Central, churny, and complex — a future-bug magnet with wide blast radius.",
-      "fix": "Decompose into handlers. High value but slow and risky — schedule as a planned refactor, not a quick win.",
+      "id": "M10-01",
+      "title": "Table `pii_calibration_fixture` has candidate PII/SENSITIVE_PII/PCI/PHI columns (EMAIL, DOB, US_SSN, PASSPORT, CVV, CARD, PIN, TRACK_DATA, DEVICE_ID, VEHICLE_ID, PHOTO, NATIONAL_ID, BLOOD_TYPE, COMPENSATION, AGE, MAIDEN_NAME, SECURITY_QA, SPECIAL_CATEGORY, NAME?)",
+      "severity": "Critical",
+      "confidence": "Review",
+      "category": "Data classification",
+      "taxonomy": "M10 — Data classification (PII/PHI/PCI)",
+      "location": "pii_calibration_fixture",
       "status": "Open",
-      "onHotspot": true
-    },
-    {
-      "id": "F-10",
-      "module": "M5",
-      "title": "No dead code worth pruning",
-      "category": "Dead code",
-      "severity": "Info",
-      "confidence": "Confirmed",
-      "value": 1,
-      "ease": 5,
-      "safety": 5,
-      "taxonomy": "dead-code-clean",
-      "location": "repo-wide",
-      "evidence": "knip found 3 unused exports, all framework entry points — nothing to remove.",
-      "impact": "Clean. Noted for transparency; not every module produces a finding.",
-      "fix": "No action.",
-      "status": "Open"
+      "evidence": "static migration-SQL schema parse (no DB connection), CREATE TABLE + ALTER TABLE ADD COLUMN columns only — views, materialized views, and generated columns are not parsed on this tier; name/type classification only — no values were read. Classified columns: email → EMAIL (PII, high); date_of_birth → DOB (PII, high); customer_ssn → US_SSN (SENSITIVE_PII, high); passport_number → PASSPORT (SENSITIVE_PII, high); cvv → CVV (PCI, high); card_last4 → CARD (PCI, high); pin_block → PIN (PCI, high); track2 → TRACK_DATA (PCI, high); mac_address → DEVICE_ID (SENSITIVE_PII, medium); license_plate → VEHICLE_ID (PII, medium); avatar_url → PHOTO (PII, medium); national_id → NATIONAL_ID (SENSITIVE_PII, medium); blood_type → BLOOD_TYPE (PHI, high); salary → COMPENSATION (SENSITIVE_PII, medium); age → AGE (PII, low); mothers_maiden_name → MAIDEN_NAME (SENSITIVE_PII, high); security_question → SECURITY_QA (SENSITIVE_PII, high); orientation → SPECIAL_CATEGORY (SENSITIVE_PII, medium); product_name → NAME? (PII, low). Review for nested PII (flagged, not asserted): profile — denormalization-container json column(s); inspect their keys. Review for unstructured PII/PHI (flagged, not asserted): case_notes — free-text column(s) whose values a name-only scan can't see; inspect for names/SSNs/health details. Potential-sensitivity score 78 → Critical; this priority does not establish stored sensitive values, readable plaintext, an exposure or a compliance violation.",
+      "impact": "If the candidate columns contain sensitive values and an unauthorized principal can read them, an over-broad read path on `pii_calibration_fixture` could expose PII/SENSITIVE_PII/PCI/PHI data. Neither contents nor effective access was verified by this classification. Compliance surface: potential PHI — confirm HIPAA applicability; potential cardholder/sensitive-authentication data — confirm PCI-DSS applicability. Candidate sensitive-authentication fields (CVV, PIN, TRACK_DATA) require review of actual contents, authorization lifecycle and applicable retention requirements. Column names alone do not establish post-authorization storage or a PCI-DSS violation.",
+      "fix": "Confirm the candidate classification and data need, then verify the table's effective RLS/grants and protection controls for the owning tenant/user. Confirm whether these columns contain sensitive authentication data and retain it after authorization; if prohibited retention is established, remove that retained data and prevent its collection or retention. Inspect the flagged JSON container(s); promote any nested PII to first-class columns so it is classified and protected explicitly. Review the flagged free-text column(s) for unstructured PII/PHI; a content-classification pass or structured fields make regulated data visible and protectable.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "reviewFlagOnly": false,
+      "reviewFlagColumns": [
+        "profile",
+        "case_notes"
+      ],
+      "assessment": {
+        "disposition": "inventory",
+        "evidenceKind": "inventory",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Data classification records sensitivity and review needs; it does not establish a vulnerability."
+      },
+      "module": "M10"
     }
   ],
   "coverage": [
-    { "module": "M1", "name": "Multi-tenant security", "status": "ran", "detail": "RLS + auth reviewed, live-verified" },
-    { "module": "M2", "name": "Local pen-test (dynamic)", "status": "ran", "detail": "stack stood up, cross-tenant matrix run" },
-    { "module": "M3", "name": "Hotspot analysis", "status": "ran", "detail": "churn × complexity computed" },
-    { "module": "M4", "name": "Duplication", "status": "ran", "detail": "jscpd + near-miss pass" },
-    { "module": "M5", "name": "Slop / dead code", "status": "ran", "detail": "knip over installed deps" },
-    { "module": "M6", "name": "Simplification / maintainability", "status": "ran", "detail": "indicators + reviewed verdict" },
-    { "module": "M7", "name": "Performance", "status": "ran", "detail": "code tier + DB advisors + Lighthouse" },
-    { "module": "M8", "name": "Test quality", "status": "ran", "detail": "mutation run complete" },
-    { "module": "M9", "name": "App Router boundary/rendering", "status": "ran", "detail": "static AST pass" },
-    { "module": "M10", "name": "Data classification (PII/PHI/PCI)", "status": "partial", "reason": "schema classification ran; live PII-grant check pending client DB sign-off" }
+    {
+      "module": "M1",
+      "name": "Multi-tenant security",
+      "status": "partial",
+      "reason": "Mechanical tier only. The semantic review, the live policy review and the connected Supabase pass left no record of having run, so their findings are not collected here, which is not the same as clean. The git-history secret scan also did not run, because the target is a subdirectory and not a git repository root, so secrets in commit history were not assessed",
+      "detail": "pnpm quick-scan (mechanical tier) [examined 973 application source files]"
+    },
+    {
+      "module": "M2",
+      "name": "Local pen-test (dynamic)",
+      "status": "requires-live-run",
+      "reason": "No local Supabase stack was in scope for this run. The pen-test probes a running two-tenant stack, so no pen-test findings are collected here"
+    },
+    {
+      "module": "M3",
+      "name": "Hotspot analysis",
+      "status": "ran",
+      "detail": "pnpm exec tsx src/cli/hotspot-scan.ts targets/calibration [examined 6 ranked source files]"
+    },
+    {
+      "module": "M4",
+      "name": "Duplication",
+      "status": "ran",
+      "detail": "pnpm quality-scan targets/calibration [examined 19319 source lines compared by jscpd]"
+    },
+    {
+      "module": "M5",
+      "name": "Slop / dead code",
+      "status": "partial",
+      "reason": "The target has no installed dependencies, so the dead-code pass ran from source alone against an inferred entry graph and its file-level findings are review-tier, not confirmed. Python, Go and Rust files were examined by a bounded rule set only. The C#, C and C++ files were not assessed",
+      "detail": "pnpm quality-scan targets/calibration; pnpm detect-static targets/calibration (source tier; 985 identified, 982 examined) [examined 1 workspace scopes analysed by knip]"
+    },
+    {
+      "module": "M6",
+      "name": "Simplification / maintainability",
+      "status": "partial",
+      "reason": "The free indicator layer ran. The paid review that decides which indicators are genuine reinventions, and names the replacement, was not in scope. Python, Go, Rust, C#, C and C++ files were not assessed",
+      "detail": "pnpm detect-static targets/calibration [examined 973 product source files]"
+    },
+    {
+      "module": "M7",
+      "name": "Performance",
+      "status": "partial",
+      "reason": "Code tier only. The database advisors were not invoked because no connected database was requested, and the Lighthouse pass was not run, so Core Web Vitals were not measured",
+      "detail": "pnpm detect-static (code tier) [examined 973 product source files]"
+    },
+    {
+      "module": "M8",
+      "name": "Test quality",
+      "status": "partial",
+      "reason": "Mutation coverage is incomplete: the target's test runner, Vitest, is not installed in the target, so related-test discovery did not run and no mutation score was produced. The test-intent tier ran",
+      "detail": "pnpm mutation-scan targets/calibration [examined 993 source files (test-intent tier, tests included)]"
+    },
+    {
+      "module": "M9",
+      "name": "App Router boundary/rendering",
+      "status": "ran",
+      "detail": "pnpm detect-static targets/calibration [examined 973 product source files]"
+    },
+    {
+      "module": "M10",
+      "name": "Data classification (PII/PHI/PCI)",
+      "status": "partial",
+      "reason": "Schema tier only. Columns were classified by name and type from the migration SQL; row values were not sampled and PII protection was not verified. Column grants, row policies, encryption and masking need a connected database and a review",
+      "detail": "pnpm pii-classify --schema targets/calibration/supabase/migrations [examined 223 database columns (parsed from schema DDL)]"
+    }
   ],
-  "testQuality": {
-    "mutationScore": 71,
-    "mutationScoreBasedOnCoveredCode": 84,
-    "coveredScope": ["lib/billing/**", "lib/bookings/**"],
-    "wholeRepo": false,
-    "scopeNote": "Scoped to money-critical and booking-core modules for this sample.",
-    "rows": [
-      {
-        "module": "lib/billing/refund.ts",
-        "lineCoverage": 92,
-        "mutationScore": 71,
-        "survivingCount": 1,
-        "hotspotSurvivingCount": 0,
-        "action": "Add a test asserting a refund greater than the original charge is rejected."
-      }
-    ],
-    "lineCoverage": { "status": "ran" },
-    "survivorTotal": 1,
-    "survivors": [
-      { "file": "lib/billing/refund.ts", "line": 42, "mutator": "ConditionalExpression", "hotspot": false }
-    ]
-  },
   "legalTerms": {
-    "text": "SAMPLE REPORT — DEMONSTRATION DATA ONLY.\n\nThis document uses a fictional application (\"Larkspur\") and synthetic findings to illustrate the format and depth of a Harvey audit report. It does not describe a real audit engagement, is not a professional-services deliverable, and creates no engagement relationship, warranty, or liability of any kind between Harvey and the reader.\n\nA real engagement's report carries counsel-approved engagement terms in this section instead of this notice. To see what Harvey finds in your own codebase, request the free scan at harvey-qa.com."
+    "text": "SAMPLE REPORT: SYNTHETIC EXAMPLES GENERATED BY HARVEY.\n\nThe code audited here is a synthetic application that Harvey wrote to test its own scanners, with defects planted on purpose. The findings are real output of Harvey's audit pipeline run against that synthetic code. This document is not a client engagement, it describes no client's code, and it is not evidence about any live or deployed system.\n\nIt illustrates the format and depth of a Harvey audit report. It is not a professional-services deliverable and it creates no engagement relationship, warranty or liability of any kind between Harvey and the reader. A real engagement's report carries that engagement's own terms in this section."
   }
 }
