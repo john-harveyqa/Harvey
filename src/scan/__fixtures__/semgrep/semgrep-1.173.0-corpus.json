@@ -764,6 +764,7 @@
       "src.scan.rules.semgrep.harvey-sensitive-response-cached",
       "src.scan.rules.semgrep.harvey-server-action-noauth",
       "src.scan.rules.semgrep.harvey-server-client-leak",
+      "src.scan.rules.semgrep.harvey-serveractions-origin-env",
       "src.scan.rules.semgrep.harvey-serveractions-origin-wild",
       "src.scan.rules.semgrep.harvey-service-role-in-client",
       "src.scan.rules.semgrep.harvey-set-attribute-xss",

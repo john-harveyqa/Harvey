@@ -140,10 +140,11 @@ export function m1TaggedMechanicalCorpus(corpus: CorpusEntry[] = CORPUS): Corpus
   return corpus.filter((e) => e.module === "M1");
 }
 
-// GitLab #1519. The rows whose checklist the operator wrote (`operatorAuthored`, owasp-nextjs.entries.ts) are
-// scored like any other row but are not independent evidence. Anything that reports or implies coverage
-// measured against a checklist we did not write must be computed from this view, not from a file name or an
-// id prefix, so a future corpus of the same kind is excluded by its flag and not by someone remembering.
+// GitLab #1519, #1893. The independent answer-key view. It once excluded rows flagged `operatorAuthored`;
+// the operator ruled on 2026-11-10 (GitLab #1893) that the OWASP Next.js corpus counts as independent
+// (OWASP maintainers reviewed and merged the sheet), so the flag is now disclosed provenance and no longer
+// removes a row. Anything that reports independent coverage goes through this view, not a file name or an id
+// prefix, so a future exclusion rule lands in one place.
 export function independentAnswerKeyRows(corpus: CorpusEntry[] = CORPUS): CorpusEntry[] {
-  return corpus.filter((e) => e.operatorAuthored !== true);
+  return corpus.slice();
 }

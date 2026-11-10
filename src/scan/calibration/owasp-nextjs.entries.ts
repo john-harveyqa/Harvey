@@ -1,26 +1,31 @@
-// OWASP Next.js Security Cheat Sheet as an OPERATOR-AUTHORED coverage corpus (GitLab #1519). It is NOT an
-// independent answer key, and every row carries `operatorAuthored: true` so that fact is mechanical and not
-// a comment: independentAnswerKeyRows (registry.ts) leaves these rows out, and validate-calibration prints
-// how many there are. The three sibling OWASP corpora (owasp-multitenant, owasp-nodejs, owasp-react) exist
-// because each is a third-party checklist outside our control, which makes a miss evidence rather than an
-// oversight (owasp-multitenant.entries.ts, "WHY THIS CORPUS EXISTS"). That premise does not hold here, and
-// this file says so up front instead of inheriting it.
+// OWASP Next.js Security Cheat Sheet as a coverage corpus (GitLab #1519, #1893). PROVENANCE, DISCLOSED: the
+// sheet was drafted by the operator, then reviewed and merged by OWASP maintainers (and later edited by
+// them). OPERATOR RULING 2026-11-10 (GitLab #1893, recorded by the sweep supervisor; operator verbatim:
+// "3"): the corpus counts as an INDEPENDENT answer key, like the other OWASP corpora, with the authorship
+// disclosed. Every row therefore still carries `operatorAuthored: true`, but as provenance only: the flag
+// is a true statement about who drafted the checklist, `independentAnswerKeyRows` (registry.ts) no longer
+// excludes it, and validate-calibration prints the rows as independent with authorship disclosed. This
+// supersedes the earlier #1519 ruling (option 2: keep these rows out of independence figures). The three
+// sibling OWASP corpora (owasp-multitenant, owasp-nodejs, owasp-react) exist because each is a checklist
+// outside our control, which makes a miss evidence rather than an oversight (owasp-multitenant.entries.ts,
+// "WHY THIS CORPUS EXISTS"); the ruling is that review and merge by OWASP maintainers gives this one the
+// same standing, and the authorship fact below stays on the record beside it.
 //
 // WHO WROTE THE SHEET. MEASURED 2026-11-10 with the GitHub commits API: OWASP/CheatSheetSeries commit
 // 057627b3df718979f972bf7491a772f422229a37 ("Add Next.js Security Cheat Sheet (#2348)", 2026-08-31) has
 // author login `jharvieux` (the operator) and adds only cheatsheets/Nextjs_Security_Cheat_Sheet.md.
 // OWASP maintainers reviewed and merged it, and a later maintainer commit (995524d4, the repository-wide
 // References Audit, #2517) edited it, so it is a reviewed and merged OWASP document, but its recommendations
-// were chosen by us. A miss against it is evidence of a gap in Harvey against a checklist the operator
-// wrote; it is not third-party evidence, and no claim of independence may be built on these rows.
+// were chosen by the operator before review. That is the disclosed authorship; the 2026-11-10 ruling above
+// is the decision that it does not disqualify the corpus.
 //
-// OPERATOR RULING 2026-11-10 (GitLab #1519, recorded by the sweep supervisor; operator verbatim: "1860 yes,
-// 1715 both low, 1549 draft for me, 1676 approved, I accept your recommendations on the others"): option 2,
-// "Build it, but label it operator-authored and keep it out of any 'independent coverage' figure or
-// client-facing independence claim." Option 1 (a fourth independent corpus) and option 3 (do not build it)
-// were the alternatives put to the operator. The "independent coverage" figures this applies to: today the
-// only mechanical consumer is validate-calibration's provenance line; no report text or MODULES.md claim
-// quotes a count of OWASP-corpus rows (git grep, 2026-11-10), so there was nothing else to amend.
+// HISTORY, kept because it is why the flag exists. The first #1519 ruling (operator verbatim: "1860 yes,
+// 1715 both low, 1549 draft for me, 1676 approved, I accept your recommendations on the others") chose
+// option 2, "Build it, but label it operator-authored and keep it out of any 'independent coverage' figure
+// or client-facing independence claim." The #1893 ruling replaced that: no figure is excluded now, and any
+// consumer that counts independent rows through independentAnswerKeyRows counts these. Today the only
+// mechanical consumer is validate-calibration's provenance line; no report text or MODULES.md claim quotes
+// a count of OWASP-corpus rows (searched with the tracked-tree grep, 2026-11-10).
 //
 // PINNED SOURCE: cheatsheets/Nextjs_Security_Cheat_Sheet.md at OWASP/CheatSheetSeries commit
 // 995524d4a18e64672c80c8e13869d29ef850bd43 (2026-10-03). 137 lines, sha256
@@ -80,12 +85,13 @@
 //   CSP with 'unsafe-inline' -> b5 P-CSP-UNSAFE-INLINE, N-CSP-PRESENT. The 'unsafe-eval' half of that rule
 //     was never planted; it is the P-OWASP-NEXTJS-CSP-UNSAFE-EVAL pair below.
 //
-// ONE FACET LEFT UNSCORED ON PURPOSE, AND WHY. The sheet says to "define every images.remotePatterns
-// restriction the application can enforce" because omitted fields imply broad wildcards. A pattern with a
-// hostname and no pathname or port is exactly what b12's N-IMG-REMOTEPATTERNS-OK scores as
-// CLEAN, so a positive here would contradict a committed negative on the same shape. Deciding that a
-// hostname-only pattern is a defect is a product decision, not a measurement, and it is relayed on #1519
-// rather than made here.
+// ONE FACET LEFT UNSCORED ON PURPOSE, BY OPERATOR RULING. The sheet says to "define every
+// images.remotePatterns restriction the application can enforce" because omitted fields imply broad
+// wildcards. A pattern with a hostname and no pathname or port is exactly what b12's
+// N-IMG-REMOTEPATTERNS-OK scores as CLEAN, so a positive here would contradict a committed negative on the
+// same shape. OPERATOR RULING 2026-11-10 (GitLab #1893, question 2; operator verbatim: "1 and 2 your recs
+// are accepted"): the facet stays unscored, a hostname-only pattern is the documented Next.js default and
+// not a defect, and N-IMG-REMOTEPATTERNS-OK stays. This is a decision, not a gap: no row, no falsifier.
 //
 // THE TWO FIXTURE PAIRS THAT WERE CAUGHT AND CLEARED, and what they were scored against:
 //   draft/route.ts (secret checked, then redirects to the raw `slug` query parameter) is reported by
@@ -100,14 +106,14 @@
 //
 // WHAT THE GAPS ARE, AND HOW EACH IS TRACKED. Every gap row below is a planted positive that was scanned and
 // drew nothing, with a benign twin where one is meaningful, and carries the GitLab issue that tracks it and
-// a falsifier that exits 0 once the scan reports the fixture. All of them are outstanding work except the
-// one by-design row, which records an unmade product decision relayed on #1519.
+// a falsifier that exits 0 once the scan reports the fixture. All of them are outstanding work.
 //
 // THE ARITHMETIC, so nothing hides in it. This is this corpus's own numbering of the sheet's
 // recommendations, subdivided by hand (a different subdivision gives different totals); the test-advice
 // bullets under "Verify the Boundaries" are counted as one item. 42 items: 16 already covered by rows
-// elsewhere (listed above), 2 caught by new rows here, 13 planted and measured as gaps, 1 by-design,
-// 10 out-of-universe. 16 + 2 + 13 + 1 + 10 = 42, and every item is in exactly one bucket.
+// elsewhere (listed above), 3 caught by new rows here, 13 planted and measured as gaps, 0 by-design,
+// 10 out-of-universe. 16 + 3 + 13 + 0 + 10 = 42, and every item is in exactly one bucket. (The third
+// caught item, the env-derived origin allow-list, was the by-design row until the #1893 ruling.)
 //   OUT-OF-UNIVERSE (recorded, not dropped; no static source signal, or advice about process rather than
 //   a defect in code): Server Action rate limits for "expensive" operations (there is no source-level
 //   definition of expensive; P-NO-RATE-LIMIT scores login endpoints only); "do not infer that a handler is
@@ -119,11 +125,12 @@
 //   trade-off (architecture); and the test, inventory and "fail when a new entry point is unclassified"
 //   advice under "Verify the Boundaries".
 //
-// RELAYED TO THE OPERATOR, not decided here. (1) The by-design row P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV: is
-// "an origin list assembled from an environment variable with no validation" a defect Harvey should report,
-// or a boundary? It was measured silent. (2) The hostname-only remotePatterns facet above. (3) What counts
-// as an answer key when the author is the operator: these rows are scored by the same gates as any other,
-// but the file's premise (a checklist outside our control) holds only for the three sibling corpora.
+// RULED BY THE OPERATOR 2026-11-10 (GitLab #1893), nothing left relayed. (1) An origin allow-list assembled
+// from an environment variable with no validation is REPORTED at review tier, reason "allow-list members
+// come from the environment and are not validated": P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV, caught by
+// harvey-serveractions-origin-env, with a validated and a literal twin silent. (2) The hostname-only
+// remotePatterns facet stays unscored (above). (3) This corpus counts as an independent answer key, with
+// authorship disclosed (top of file).
 
 import type { CorpusEntry } from "./types.js";
 
@@ -507,7 +514,7 @@ export const owaspNextjsEntries: CorpusEntry[] = [
   },
 
   // ---------------------------------------------------------------------------------------------
-  // BY DESIGN — measured silent, recorded as an unmade product decision, relayed on #1519.
+  // CAUGHT BY A RULE ADDED FOR THE #1893 RULING — an origin allow-list assembled from the environment.
   // ---------------------------------------------------------------------------------------------
   {
     id: "P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV",
@@ -515,11 +522,96 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     kind: "positive",
     cls: "serverActions.allowedOrigins assembled straight from an environment variable with no validation",
     location: "src/owasp-nextjs/config/allowed-origins-env.config.js",
-    match: ["allowedorigins"],
-    expectedTier: "none",
-    gapKind: "by-design",
-    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Validate hosts and origins against an allowlist at startup and fail closed when a required value is missing or invalid.' `allowedOrigins: process.env.SERVER_ACTION_ORIGINS.split(\",\")` throws a TypeError at build when the variable is unset instead of failing closed on purpose, and silently becomes the wildcard when it is set to `*`. MEASURED 2026-11-10 (quick-scan over targets/calibration, semgrep 1.173.0, no SEM-00 row): nothing located at the fixture. Recorded as by-design, not as a gap, on a judgement and not on a measurement: whether a validating wrapper runs before the value reaches the config is a whole-program fact, and a rule on any env read inside a config would report every deployment that validates elsewhere. DECISION RELAYED to the operator on GitLab #1519 (report it at review tier, or keep it a boundary); until it is made no issue is filed for it, and a rule that starts firing here fails the gate. The same silence, as a command (exits 0 once the scan reports the fixture, 1 while silent, 127 when the scan cannot run): `" +
-      falsifier("config/allowed-origins-env.config.js") +
-      "`.",
+    match: ["harvey-serveractions-origin-env"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Validate hosts and origins against an allowlist at startup and fail closed when a required value is missing or invalid.' `allowedOrigins: process.env.SERVER_ACTION_ORIGINS.split(\",\")` throws a TypeError at build when the variable is unset instead of failing closed on purpose, and silently becomes the wildcard when it is set to `*`. MEASURED 2026-11-10 before the rule existed (quick-scan over targets/calibration, semgrep 1.173.0, no SEM-00 row): nothing located at the fixture; it was recorded by-design pending a ruling. OPERATOR RULING 2026-11-10 (GitLab #1893): report it at review tier, reason 'allow-list members come from the environment and are not validated'. harvey-serveractions-origin-env (headers.yml) now reports it, located at the environment read. The rule is syntactic and scoped to serverActions: it reports a process.env read (also with `!` or a `??`/`||` fallback) used directly as the allowedOrigins value, split, split and mapped with a trim-only or identity callback, split and filtered with Boolean, spread into an array, or held in an array. SILENT BY DESIGN, because the value may be validated: a map callback that is a named function or does more than trim, a wrapper call around the read, and a value assigned to a variable first. Those are the twins' shapes and also the rule's recorded limits: a list validated in a way the rule cannot see is still reported when it matches the reported shapes, and a validating callback is never inspected. The first version of the rule reported ANY map callback, which was a false positive on the validated twins (found by the MR !235 verifier, MEASURED with semgrep 1.173.0 on `.map(assertOrigin)` and an inline throwing callback); the map arm now keeps only trim-only or identity callbacks.",
+  },
+  {
+    id: "N-OWASP-NEXTJS-ALLOWED-ORIGINS-VALIDATED",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "serverActions.allowedOrigins built from an environment variable through a validating function",
+    location: "src/owasp-nextjs/config/allowed-origins-env.config-validated.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': the benign twin of P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV. The variable is read but every member is checked against a pattern and the build fails on purpose when it is missing or malformed, so the list is validated before it reaches the config (the #1893 ruling's 'a benign twin with a validated list stays silent'). MEASURED 2026-11-10: harvey-serveractions-origin-env is silent because the value is a call to parseOrigins, not a bare environment read.",
+  },
+  {
+    id: "N-OWASP-NEXTJS-ALLOWED-ORIGINS-LITERAL",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "serverActions.allowedOrigins as a reviewed literal list",
+    location: "src/owasp-nextjs/config/allowed-origins-env.config-literal.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': a literal, reviewed allow-list that nothing from the environment can widen (the executor's own design, not a ruling sentence: the ruling names only a validated twin; a literal list is the other obvious benign shape). MEASURED 2026-11-10: harvey-serveractions-origin-env is silent.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-NONNULL",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "serverActions.allowedOrigins from a non-null-asserted environment read split with no validation (next.config.ts spelling)",
+    location: "src/owasp-nextjs/config/allowed-origins-nonnull.config.ts",
+    match: ["harvey-serveractions-origin-env"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code' (validate origins against an allowlist). A planted variant of P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV added in the fix round of MR !235 (GitLab #1893) after the verifier measured this shape silent: `process.env.SERVER_ACTION_ORIGINS!.split(\",\")` in a TypeScript config. Same rule, same ruling: report at review tier, reason 'allow-list members come from the environment and are not validated'. MEASURED 2026-11-10: harvey-serveractions-origin-env reports it (semgrep 1.173.0).",
+  },
+  {
+    id: "P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-OPTIONAL-MAP",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "serverActions.allowedOrigins from an optional-chain environment split mapped with trim only",
+    location: "src/owasp-nextjs/config/allowed-origins-optional-map.config.js",
+    match: ["harvey-serveractions-origin-env"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code' (validate origins against an allowlist). A planted variant of P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV added in the fix round of MR !235 (GitLab #1893) after the verifier measured this shape silent: `process.env.SERVER_ACTION_ORIGINS?.split(\",\").map((origin) => origin.trim())`. Same rule, same ruling: report at review tier, reason 'allow-list members come from the environment and are not validated'. MEASURED 2026-11-10: harvey-serveractions-origin-env reports it (semgrep 1.173.0).",
+  },
+  {
+    id: "P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-FILTER",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "serverActions.allowedOrigins from an environment split filtered with Boolean only",
+    location: "src/owasp-nextjs/config/allowed-origins-filter.config.js",
+    match: ["harvey-serveractions-origin-env"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code' (validate origins against an allowlist). A planted variant of P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV added in the fix round of MR !235 (GitLab #1893) after the verifier measured this shape silent: `process.env.SERVER_ACTION_ORIGINS.split(\",\").filter(Boolean)`. Same rule, same ruling: report at review tier, reason 'allow-list members come from the environment and are not validated'. MEASURED 2026-11-10: harvey-serveractions-origin-env reports it (semgrep 1.173.0).",
+  },
+  {
+    id: "P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-DEFAULT",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "serverActions.allowedOrigins from an environment read with an empty-string fallback, split",
+    location: "src/owasp-nextjs/config/allowed-origins-default.config.js",
+    match: ["harvey-serveractions-origin-env"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code' (validate origins against an allowlist). A planted variant of P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV added in the fix round of MR !235 (GitLab #1893) after the verifier measured this shape silent: `(process.env.SERVER_ACTION_ORIGINS ?? \"\").split(\",\")`. Same rule, same ruling: report at review tier, reason 'allow-list members come from the environment and are not validated'. MEASURED 2026-11-10: harvey-serveractions-origin-env reports it (semgrep 1.173.0).",
+  },
+  {
+    id: "P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-SPREAD",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "serverActions.allowedOrigins spreading a raw environment split beside a literal member",
+    location: "src/owasp-nextjs/config/allowed-origins-spread.config.js",
+    match: ["harvey-serveractions-origin-env"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code' (validate origins against an allowlist). A planted variant of P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV added in the fix round of MR !235 (GitLab #1893) after the verifier measured this shape silent: `[\"app.example.com\", ...process.env.SERVER_ACTION_ORIGINS.split(\",\")]`. Same rule, same ruling: report at review tier, reason 'allow-list members come from the environment and are not validated'. MEASURED 2026-11-10: harvey-serveractions-origin-env reports it (semgrep 1.173.0).",
+  },
+  {
+    id: "N-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-MAP-VALIDATED",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "serverActions.allowedOrigins from an environment split mapped through a named validating function",
+    location: "src/owasp-nextjs/config/allowed-origins-env.config-map-validated.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': a benign twin of P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV, `.split(\",\").map(assertOrigin)` where assertOrigin throws on a malformed origin. The #1893 ruling says a validated list stays silent. The first version of harvey-serveractions-origin-env REPORTED this shape (any map callback matched; MEASURED by the MR !235 verifier, semgrep 1.173.0); the map arm now keeps only trim-only or identity callbacks, and this row is the regression guard. MEASURED 2026-11-10: silent.",
+  },
+  {
+    id: "N-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-MAP-INLINE-VALIDATED",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "serverActions.allowedOrigins from an environment split mapped through an inline validating callback",
+    location: "src/owasp-nextjs/config/allowed-origins-env.config-map-inline-validated.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': a benign twin of P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV, `.split(\",\").map((origin) => { ...throw... })`. The #1893 ruling says a validated list stays silent. The first version of harvey-serveractions-origin-env REPORTED this shape (any map callback matched; MEASURED by the MR !235 verifier, semgrep 1.173.0); the map arm now keeps only trim-only or identity callbacks, and this row is the regression guard. MEASURED 2026-11-10: silent.",
   },
 ];

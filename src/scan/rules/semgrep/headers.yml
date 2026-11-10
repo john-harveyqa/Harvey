@@ -1021,6 +1021,59 @@ rules:
     patterns:
       - pattern: "{ ..., allowedOrigins: [..., \"*\", ...], ... }"
 
+  # GitLab #1893 (operator ruling 2026-11-10): a Server Actions origin allow-list whose members come
+  # straight from the environment is REPORTED at review tier. Scoped to the value of `serverActions: {...}`
+  # so a CORS object elsewhere in the config is not read, and located at the allowedOrigins value. The value
+  # must be an environment read ($S, matched by a regex over its text: process.env.X, process.env[K], either
+  # followed by `!`, or with a `??` / `||` fallback) used bare, split on a separator, split and mapped with a
+  # trim-only or identity callback, split and filtered with Boolean, spread into an array, or held in an array.
+  # Anything else is treated as possibly validated and stays silent: a `.map` callback that is a named function
+  # or does more than trim (the case that was a false positive on the first version), a wrapper call such as
+  # parseOrigins(process.env.X), a value assigned to a variable first. Heuristic by construction.
+  - id: harvey-serveractions-origin-env
+    languages: [javascript, typescript]
+    severity: WARNING
+    metadata:
+      cwe: ["CWE-346: Origin Validation Error"]
+      owasp: ["A07:2021 - Identification and Authentication Failures"]
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+    message: >
+      experimental.serverActions.allowedOrigins is built from an environment variable with no
+      validation: allow-list members come from the environment and are not validated. An unset
+      variable fails at build instead of failing closed, and a value of '*' silently becomes the
+      wildcard. Validate each origin against an expected shape before it reaches the config.
+      SCOPE OF THIS CHECK: it reports only a list written directly as allowedOrigins and built from an
+      environment read with no more than a split, a trim, a Boolean filter or a spread. A map callback that is a
+      named function or does more than trim, a wrapper call around the read, and a value assigned to a variable
+      first are not reported, because they may validate each origin; a list validated elsewhere in the program
+      is not seen as validated when it matches the reported shapes. Confirm how the list is built.
+    patterns:
+      - pattern-inside: "{ ..., serverActions: { ... }, ... }"
+      - pattern-either:
+          - pattern: "{ ..., allowedOrigins: $S, ... }"
+          - pattern: "{ ..., allowedOrigins: [..., $S, ...], ... }"
+          - pattern: "{ ..., allowedOrigins: $S.split(...), ... }"
+          - pattern: "{ ..., allowedOrigins: $S?.split(...), ... }"
+          - pattern: "{ ..., allowedOrigins: [..., ...$S.split(...), ...], ... }"
+          - pattern: "{ ..., allowedOrigins: [..., ...$S?.split(...), ...], ... }"
+          - pattern: "{ ..., allowedOrigins: $S.split(...).filter(Boolean), ... }"
+          - pattern: "{ ..., allowedOrigins: $S?.split(...).filter(Boolean), ... }"
+          - patterns:
+              - pattern-either:
+                  - pattern: "{ ..., allowedOrigins: $S.split(...).map($CB), ... }"
+                  - pattern: "{ ..., allowedOrigins: $S?.split(...).map($CB), ... }"
+                  - pattern: "{ ..., allowedOrigins: $S.split(...).map($CB).filter(Boolean), ... }"
+                  - pattern: "{ ..., allowedOrigins: $S?.split(...).map($CB).filter(Boolean), ... }"
+              - metavariable-regex:
+                  metavariable: $CB
+                  regex: ^\(?\s*(\w+)\s*\)?\s*=>\s*\1(?:\.trim\(\))?\s*$
+      - metavariable-regex:
+          metavariable: $S
+          regex: ^\(?\s*process\.env(?:\.[A-Za-z_]\w*|\[[^\]]+\])!?\s*(?:(?:\?\?|\|\|)[^)]*)?\)?$
+      - focus-metavariable: $S
+
   # A Supabase Storage signed URL minted with an excessive numeric TTL (here: > 7 days). Signed URLs
   # are meant to be short-lived; a multi-month/year expiry is effectively a permanent public link
   # that survives any later access revocation. metavariable-comparison fires only on a literal
