@@ -15,11 +15,11 @@ export interface RegistryIntegrityRefreshTarget {
   commit: string;
 }
 
-export async function refreshCorpusRegistryIntegrity(options: {
-  targets: readonly RegistryIntegrityRefreshTarget[];
+export async function refreshCorpusRegistryIntegrity<T extends RegistryIntegrityRefreshTarget>(options: {
+  targets: readonly T[];
   outDir: string;
   /** Clones, prepares and captures one target; throws when its pin does not clone or a lookup fails. */
-  capture: (target: RegistryIntegrityRefreshTarget, capturedAt: string) => Promise<{ snapshot: RegistryIntegritySnapshot; selectedLockfiles: number }>;
+  capture: (target: T, capturedAt: string) => Promise<{ snapshot: RegistryIntegritySnapshot; selectedLockfiles: number }>;
 }): Promise<{ exitCode: 0 | 1 }> {
   const { targets, outDir, capture } = options;
   const priorPath = join(outDir, "manifest.json");
