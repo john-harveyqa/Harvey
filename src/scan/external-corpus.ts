@@ -1091,7 +1091,7 @@ export const EXTERNAL_CORPUS: ExternalTarget[] = [
   },
   // RETIRED 2026-11-10 (operator ruling on GitLab #1399, "Retire flori web."): flori-web is no longer a corpus target.
   // Upstream flori-ai-kr/web is gone and the synthetic-root pin 908eaff6 lived only in a private mirror under the suspended
-  // GitHub account, so it cannot be fetched. Its baseline rows, advisory and registry-integrity captures were removed with it.
+  // GitHub account, so the pin is not fetchable. Its baseline rows, advisory and registry-integrity captures were removed with it.
   {
     slug: "effective",
     repo: "jharvieux/harvey-corpus-effective",
