@@ -26,7 +26,7 @@ import { dirname, join, resolve } from "node:path";
 import { unnamedRecallMisses } from "../calibration-verdict.js";
 import { recordMeasured } from "../ci-liveness.js";
 import { readEntriesSafe } from "../fs-walk.js";
-import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, unkeyedPositives, validateParityExemptions, type CorpusEntry, type MatrixRow } from "../scan/calibration.js";
+import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, independentAnswerKeyRows, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, unkeyedPositives, validateParityExemptions, type CorpusEntry, type MatrixRow } from "../scan/calibration.js";
 import { scoreKnipCalibration } from "../scan/knip-calibration.js";
 import { allSelfMatchingKeys, undeclaredMatchKeyedShapes } from "../scan/match-keyed-corpora.js";
 import { misplacedNeighbourDeclarations, scoreGraduationGuards } from "../scan/calibration/graduation.js";
@@ -316,6 +316,14 @@ if (matrix.noRuleTotal) {
     `No-mechanical-rule gaps (excluded from recall): ${matrix.noRuleHeld}/${matrix.noRuleTotal} held` +
       ` — ${byDesign} by design, ${matrix.noRuleMeasuredGap} measured-gap (OUTSTANDING work, not a boundary; see the entry note for the tracking issue).` +
       ` A rule firing on one is a GATE FAIL`,
+  );
+}
+// GitLab #1519: a row planted from a checklist the operator wrote is scored above like any other, but it is not
+// an independent answer key. Said here, beside the counts, so no reader takes them for third-party coverage.
+const operatorAuthoredRows = CORPUS.length - independentAnswerKeyRows(CORPUS).length;
+if (operatorAuthoredRows > 0) {
+  console.log(
+    `Operator-authored answer-key rows: ${operatorAuthoredRows} of ${CORPUS.length} (scored above, EXCLUDED from any independent third-party coverage claim; independentAnswerKeyRows, GitLab #1519).`,
   );
 }
 // #1628: this used to read "Review-tier recall gaps (non-fatal, tracked)". There is no such

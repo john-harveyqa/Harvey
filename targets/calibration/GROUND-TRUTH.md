@@ -2796,6 +2796,45 @@ that was scanned and missed. Without the control, "six measured gaps" is an unfa
 believed.** The same reasoning is why `M1-EXT-00` (#1065) reports files LOADED against files PRESENT:
 a scan that silently shrinks looks exactly like a codebase that is clean.
 
+## The Next.js corpus (GitLab #1519) — operator-authored, NOT an independent answer key
+
+The three corpora above are third-party checklists. This one is not, and the difference is the point of
+this section. The OWASP Next.js Security Cheat Sheet was written by the operator: OWASP/CheatSheetSeries
+commit `057627b3df718979f972bf7491a772f422229a37` ("Add Next.js Security Cheat Sheet (#2348)") has author
+login `jharvieux` (MEASURED 2026-11-10, GitHub commits API). OWASP maintainers reviewed and merged it and a
+later maintainer commit edited it, but the recommendations were chosen by us, so a miss here is evidence
+against a checklist we wrote, not against one we could not edit to suit our detectors. Operator ruling
+2026-11-10 (GitLab #1519): build it, label it operator-authored, and keep it out of every "independent
+coverage" figure and client-facing independence claim. The label is mechanical: every row carries
+`operatorAuthored: true` (`src/scan/calibration/types.ts`), `independentAnswerKeyRows`
+(`src/scan/calibration/registry.ts`) excludes them, and `validate-calibration` prints the count. There is
+deliberately no percentage here either.
+
+| corpus | entries file | fixtures | pinned source |
+|---|---|---|---|
+| Next.js (operator-authored) | `src/scan/calibration/owasp-nextjs.entries.ts` | `src/owasp-nextjs/*` | `cheatsheets/Nextjs_Security_Cheat_Sheet.md` @ `995524d4a18e64672c80c8e13869d29ef850bd43` (137 lines, sha256 `f69020ede46658477769b75a3c184b565ec80fd55ae4b3b9c0f8a50d91f63150`) |
+
+Reproduce the pin with a `curl` of
+`raw.githubusercontent.com/OWASP/CheatSheetSeries/995524d4…/cheatsheets/Nextjs_Security_Cheat_Sheet.md`
+piped to `shasum -a 256`. MEASURED 2026-11-10 it is byte-identical to the same path on master.
+
+The sheet's 42 recommendations (the entries file's own numbering, subdivided by hand) fall into: 16 already
+scored by rows elsewhere in the corpus (named in the entries file, not re-planted), 2 caught by new rows
+(Draft Mode redirecting to an untrusted query parameter; `'unsafe-eval'` in a production CSP), 13 planted and
+measured as gaps, 1 by-design row (an origin list assembled from an environment variable) awaiting an
+operator decision, and 10 out-of-universe (process and architecture advice with no source-level signal). Every
+gap row carries its tracking issue (GitLab #1877 to #1889) and a falsifier that exits 0 once the scan reports
+the fixture. One false positive found on the way, on the Next.js CSP guide's own development-gated spelling,
+is GitLab #1890 and has no row (a negative that expects a finding would hide it).
+
+The initial-state (`__NEXT_DATA__`) item is not planted here: the pinned sheet has no text about it
+(MEASURED 2026-11-10), and it is scored once, in the React corpus (`P-OWASP-REACT-JSON-STATE-JSX`,
+`P-OWASP-REACT-JSON-STATE-TEMPLATE`).
+
+`src/owasp-nextjs/scope-control-innerhtml.tsx` (`P-OWASP-NEXTJS-SCOPE-CONTROL`) is the same instrument check
+as the React one: a class Harvey already catches, planted in this directory, so that a silent gap row and an
+unread directory cannot look alike.
+
 ## Batch B24 (#1299, finishing #140/#141/#142) — connected-tier PostgREST / pg_graphql / Realtime
 
 Fixtures: `supabase/migrations/20260728000001_connected_postgrest_realtime.sql` plus `[api] schemas`

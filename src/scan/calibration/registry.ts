@@ -38,6 +38,7 @@ import { b30CrispOsvTierEntries } from "./b30-crisp-osv-tier.entries.js";
 import { b31BenignTwinEntries } from "./b31-benign-twins.entries.js";
 import { knownPublicCredsEntries } from "./known-public-creds.entries.js";
 import { owaspMultiTenantEntries } from "./owasp-multitenant.entries.js";
+import { owaspNextjsEntries } from "./owasp-nextjs.entries.js";
 import { owaspNodejsEntries } from "./owasp-nodejs.entries.js";
 import { owaspReactEntries } from "./owasp-react.entries.js";
 import { rlsStaticSemanticsEntries } from "./rls-static-semantics.entries.js";
@@ -100,6 +101,7 @@ export const CORPUS: CorpusEntry[] = [
   ...b31BenignTwinEntries,
   ...knownPublicCredsEntries,
   ...owaspMultiTenantEntries,
+  ...owaspNextjsEntries,
   ...owaspNodejsEntries,
   ...owaspReactEntries,
   ...rlsStaticSemanticsEntries,
@@ -136,4 +138,12 @@ export function mechanicalCorpus(corpus: CorpusEntry[] = CORPUS): CorpusEntry[] 
 // are scored by their own named block in validate-calibration.ts instead (#1447) — never by neither.
 export function m1TaggedMechanicalCorpus(corpus: CorpusEntry[] = CORPUS): CorpusEntry[] {
   return corpus.filter((e) => e.module === "M1");
+}
+
+// GitLab #1519. The rows whose checklist the operator wrote (`operatorAuthored`, owasp-nextjs.entries.ts) are
+// scored like any other row but are not independent evidence. Anything that reports or implies coverage
+// measured against a checklist we did not write must be computed from this view, not from a file name or an
+// id prefix, so a future corpus of the same kind is excluded by its flag and not by someone remembering.
+export function independentAnswerKeyRows(corpus: CorpusEntry[] = CORPUS): CorpusEntry[] {
+  return corpus.filter((e) => e.operatorAuthored !== true);
 }
