@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { GroupCpuMeter } from "./process-group-cpu.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
 
@@ -108,11 +110,11 @@ describe("process-group CPU meter (#1497)", () => {
     });
   });
 
-  // #1734: the platform control for a member that starts and exits between two reads. Linux credits it
-  // through the leader's reaped-children CPU (#1537). macOS `ps` has no such figure, so there the meter
-  // reads only the leader's own CPU: the REASON beside MemberCpu in process-group-cpu.ts. When the
-  // macOS half fails, that REASON is stale; retire it with GitLab #1744.
-  it("credits CPU of a child that started and exited between two reads on Linux, and not on macOS", async () => {
+  // #1734, #1744: the platform control for a member that starts and exits between two reads. Linux credits
+  // it through the leader's reaped-children CPU from /proc (#1537); macOS through proc_pid_rusage, read by
+  // a python3 helper. `ps` alone has no such figure, so macOS with the helper off (or python3 absent)
+  // is a disclosed lower bound: the second and third tests hold that half.
+  async function childExitingBetweenReads(meterFor: (pid: number) => GroupCpuMeter): Promise<{ childMs: number; gained: number; meter: GroupCpuMeter }> {
     const child = "const t=process.cpuUsage();while(process.cpuUsage(t).user+process.cpuUsage(t).system<600000){}const u=process.cpuUsage();process.stdout.write(String((u.user+u.system)/1000))";
     const leader = `process.stdout.write('ready\\n');process.stdin.once('data',()=>{const ms=require('child_process').execFileSync(process.execPath,['-e',${JSON.stringify(child)}],{encoding:'utf8'});process.stdout.write('child '+ms+'\\n')})`;
     const proc = spawn(process.execPath, ["-e", leader], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
@@ -120,19 +122,47 @@ describe("process-group CPU meter (#1497)", () => {
       let output = "";
       proc.stdout!.on("data", (chunk: Buffer) => { output += chunk.toString(); });
       while (!output.includes("ready\n")) await new Promise((done) => setTimeout(done, 20));
-      const meter = new GroupCpuMeter(proc.pid!);
+      const meter = meterFor(proc.pid!);
       await meter.advance();
       proc.stdin!.write("go\n");
       // No read while the child runs: it starts and exits between these two.
       while (!output.includes("child ")) await new Promise((done) => setTimeout(done, 20));
       const gained = await meter.advance();
-      const childMs = Number(/child ([\d.]+)/.exec(output)![1]);
-      console.log(`#1734 ${process.platform}: child used ${childMs.toFixed(0)}ms, meter credited ${gained}ms between the two reads`);
-      expect(childMs).toBeGreaterThanOrEqual(600);
-      if (process.platform === "linux") expect(gained).toBeGreaterThanOrEqual(childMs * 0.9);
-      else expect(gained).toBeLessThan(childMs * 0.5);
+      return { childMs: Number(/child ([\d.]+)/.exec(output)![1]), gained, meter };
     } finally {
       await signalOwnedGroup(proc.pid!, "SIGKILL").catch(() => undefined);
+    }
+  }
+
+  it("credits CPU of a child that started and exited between two reads, within 10% (Linux /proc, macOS proc_pid_rusage)", async () => {
+    const { childMs, gained, meter } = await childExitingBetweenReads((pid) => new GroupCpuMeter(pid));
+    console.log(`#1744 ${process.platform} helper on: child used ${childMs.toFixed(0)}ms, meter credited ${gained}ms, lowerBound=${meter.lowerBound}`);
+    expect(childMs).toBeGreaterThanOrEqual(500);
+    expect(gained).toBeGreaterThanOrEqual(childMs * 0.9);
+    expect(gained).toBeLessThanOrEqual(childMs * 1.1 + 100);
+    expect(meter.lowerBound).toBeNull();
+  });
+
+  // The failing direction: the same group with the helper switched off is what the `ps` sampler read before #1744.
+  it.skipIf(process.platform !== "darwin")("misses that child when the macOS helper is off, and says the figure is a lower bound", async () => {
+    const { childMs, gained, meter } = await childExitingBetweenReads((pid) => new GroupCpuMeter(pid, undefined, false));
+    console.log(`#1744 darwin helper off: child used ${childMs.toFixed(0)}ms, meter credited ${gained}ms, lowerBound=${meter.lowerBound}`);
+    expect(gained).toBeLessThan(childMs * 0.5);
+    expect(meter.lowerBound).toContain("switched off");
+  });
+
+  it.skipIf(process.platform !== "darwin")("falls back to the disclosed lower bound when python3 is not on PATH", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "harvey-no-python-"));
+    symlinkSync("/bin/ps", join(bin, "ps"));
+    vi.stubEnv("PATH", bin);
+    try {
+      const { childMs, gained, meter } = await childExitingBetweenReads((pid) => new GroupCpuMeter(pid));
+      console.log(`#1744 darwin python3 absent: child used ${childMs.toFixed(0)}ms, meter credited ${gained}ms, lowerBound=${meter.lowerBound}`);
+      expect(gained).toBeLessThan(childMs * 0.5);
+      expect(meter.lowerBound).toMatch(/python3 proc_pid_rusage helper failed/);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(bin, { recursive: true, force: true });
     }
   });
 

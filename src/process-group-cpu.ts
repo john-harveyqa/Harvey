@@ -9,32 +9,67 @@ import { readNamesVolatile } from "./fs-walk.js";
 const PID_MAX_LIMIT = 4_194_304;
 
 /**
- * What one sample reports for a member. macOS `ps` reports only `cpuMs` and has no reaped-children
- * counter, so there a child that starts and exits between two samples goes unmeasured; Linux adds
- * the reaping accounting.
+ * What one sample reports for a member: its own CPU, its parent, and the CPU of the children it has
+ * reaped. Linux reads all three from /proc (cutime/cstime). macOS `ps` reports only the own CPU, so the
+ * reaped half comes from proc_pid_rusage through a python3 helper (#1744); without python3 a child that
+ * starts and exits between two samples goes unmeasured and the meter is a lower bound, disclosed
+ * through `lowerBound` on the sample and `GroupCpuMeter.lowerBound`.
  */
-// #1734: on macOS the meter is a lower bound. A member is counted only up to its last sample, so a
-// budget under-counts a group whose work runs in short-lived children (the wall ceiling in
-// guard-mutation-process.ts still ends it), and a stall is misread only when a whole stall window's
-// progress happened in members that started and exited between reads while the leader used no CPU.
-// The kernel does keep the figure: proc_pid_rusage(RUSAGE_INFO_V2).ri_child_user_time read 1.03 s, via
-// python3 ctypes, for a parent that had reaped a 1 s CPU child (MEASURED 2026-11-05); Node has no
-// binding for it, and choosing a transport (native addon, helper process) was not attempted this
-// round: GitLab #1744. The control in process-group-cpu.test.ts ("credits CPU of a child that started
-// and exited between two reads") pins this on macOS and the #1537 accounting on Linux. The falsifier
-// runs this meter across a leader that reaps a 600 ms child between two reads and exits 0 once the
-// meter credits it.
-//
-// REASON: on macOS the meter credits none of a group member's CPU after its last sample, because `ps` (including under -S, "sum exited children") reports only a live member's own CPU
-// KIND: empirical
-// PROVENANCE: MEASURED 2026-11-05
-// FALSIFIER: test -f src/process-group-cpu.ts && test -d node_modules/tsx || exit 127; [ "$(uname)" = Darwin ] || exit 127; node --import tsx --input-type=module -e 'try { const {GroupCpuMeter}=await import("./src/process-group-cpu.ts"); const {spawn}=await import("node:child_process"); const leader=`console.log("ready");process.stdin.once("data",()=>{require("node:child_process").spawnSync(process.execPath,["-e","const t=process.cpuUsage();while(process.cpuUsage(t).user<6e5);"]);console.log("done")})`; const p=spawn(process.execPath,["-e",leader],{detached:true,stdio:["pipe","pipe","ignore"]}); const end=(code)=>{try{process.kill(-p.pid,"SIGKILL")}catch{} process.exit(code)}; setTimeout(()=>end(127),60e3).unref(); let out=""; p.stdout.on("data",(d)=>{out+=d}); const until=async(s)=>{while(!out.includes(s)) await new Promise((r)=>setTimeout(r,20))}; await until("ready"); const meter=new GroupCpuMeter(p.pid); await meter.advance(); p.stdin.write("go\n"); await until("done"); end((await meter.advance())>=400?0:1) } catch { process.exit(127) }'
-// TOUCHES: src/process-group-cpu.ts, src/guard-mutation-process.ts
 type MemberCpu = number | { cpuMs: number; ppid: number; reapedMs: number };
+type GroupSample = Map<number, MemberCpu> & { lowerBound?: string };
+
+// RUSAGE_INFO_V2 fills 16 bytes of uuid, then u64 slots: ri_child_user_time and ri_child_system_time
+// are slots 12 and 13, in mach absolute-time ticks that mach_timebase_info converts (125/3 on Apple
+// silicon). MEASURED 2026-11-10, macOS 27.0.1: 1023 ms read for a parent that had reaped a 1 s CPU
+// child. Pids arrive as argv and the answer leaves on stdout; nothing else crosses. Exit 3 means every
+// proc_pid_rusage call failed. TRIED 2026-11-09: perl syscall(336, ...) answers EINVAL or ESRCH on this
+// OS build, so it is not a transport. The fallback (python3 absent or failing) is the old lower bound,
+// never worse than before #1744. Linux is unchanged: /proc already carries reaped children (#1537).
+const RUSAGE_HELPER = [
+  "import ctypes,sys",
+  "l=ctypes.CDLL('/usr/lib/libSystem.B.dylib')",
+  "class T(ctypes.Structure):_fields_=[('n',ctypes.c_uint32),('d',ctypes.c_uint32)]",
+  "t=T();l.mach_timebase_info(ctypes.byref(t))",
+  "b=(ctypes.c_uint64*32)();ok=0",
+  "for a in sys.argv[1:]:",
+  " p=int(a)",
+  " if l.proc_pid_rusage(p,2,b)==0:",
+  "  ok+=1;print(p,(b[12]+b[13])*t.n//t.d//1000000)",
+  "sys.exit(0 if ok or len(sys.argv)<2 else 3)",
+].join("\n");
+
+// Each meter latches python3 as absent or broken after one failure, so a clean macOS (where
+// /usr/bin/python3 is a shim that can open an install prompt) is asked once per meter, not once per
+// sample. A timeout does not latch.
+interface RusageHelper { enabled: boolean; failure: string | null }
+
+/** Reaped-children CPU in ms per pid, or the reason it could not be read. */
+async function reapedChildrenMs(helper: RusageHelper, pids: number[]): Promise<Map<number, number> | string> {
+  if (helper.failure !== null) return helper.failure;
+  try {
+    const reaped = new Map<number, number>();
+    // Wrapped here rather than promisified at module scope: the environment census evaluates this
+    // module's top level when it walks registry imports, and admits only demonstrably inert statements.
+    const stdout = await new Promise<string>((done, fail) => {
+      execFile("python3", ["-I", "-c", RUSAGE_HELPER, ...pids.map(String)], { encoding: "utf8", timeout: 5_000 }, (error, output) => { if (error) fail(error); else done(output); });
+    });
+    for (const line of stdout.split("\n")) {
+      if (line.trim() === "") continue;
+      const match = /^(\d+) (\d+)$/.exec(line);
+      if (match === null) throw new Error(`the helper printed ${JSON.stringify(line.slice(0, 80))}`);
+      reaped.set(Number(match[1]), Number(match[2]));
+    }
+    return reaped;
+  } catch (cause) {
+    const reason = `python3 proc_pid_rusage helper failed: ${(cause as Error).message.split("\n")[0]}`;
+    if ((cause as { killed?: boolean }).killed !== true) helper.failure = reason;
+    return reason;
+  }
+}
 
 /** Each live member of process group `pgid` mapped to its cumulative CPU in ms. */
-async function processGroupCpuMs(pgid: number): Promise<Map<number, MemberCpu>> {
-  const members = new Map<number, MemberCpu>();
+async function processGroupCpuMs(pgid: number, helper: RusageHelper): Promise<GroupSample> {
+  const members: GroupSample = new Map();
   if (process.platform === "linux") {
     for (const entry of readNamesVolatile("/proc", PID_MAX_LIMIT, () => new Error("/proc lists more entries than Linux allows pids"))) {
       if (!/^\d+$/.test(entry)) continue;
@@ -56,24 +91,28 @@ async function processGroupCpuMs(pgid: number): Promise<Map<number, MemberCpu>> 
     }
     return members;
   }
-  // Wrapped here rather than promisified at module scope: the environment census evaluates this
-  // module's top level when it walks registry imports, and admits only demonstrably inert statements.
   const stdout = await new Promise<string>((done, fail) => {
-    execFile("ps", ["-Ao", "pid=,pgid=,time="], { encoding: "utf8", timeout: 5_000 }, (error, output) => { if (error) fail(error); else done(output); });
+    execFile("ps", ["-Ao", "pid=,ppid=,pgid=,time="], { encoding: "utf8", timeout: 5_000 }, (error, output) => { if (error) fail(error); else done(output); });
   });
   // #1734: output this parser does not recognise is a failed sample, never an empty group. Read as
   // an empty group it would show no CPU progress, and a stall bound would kill a child it never saw.
   let rows = 0;
+  const parents = new Map<number, number>();
   for (const line of stdout.split("\n")) {
     if (line.trim() === "") continue;
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+(?::\d+)*(?:\.\d+)?)\s*$/.exec(line);
-    if (match === null) throw new Error(`ps printed a line that is not pid, pgid and time: ${JSON.stringify(line.slice(0, 80))}`);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+(?::\d+)*(?:\.\d+)?)\s*$/.exec(line);
+    if (match === null) throw new Error(`ps printed a line that is not pid, ppid, pgid and time: ${JSON.stringify(line.slice(0, 80))}`);
     rows++;
-    if (Number(match[2]) !== pgid) continue;
+    if (Number(match[3]) !== pgid) continue;
+    parents.set(Number(match[1]), Number(match[2]));
     // [[hh:]mm:]ss.cc
-    members.set(Number(match[1]), Math.round(match[3]!.split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000));
+    members.set(Number(match[1]), Math.round(match[4]!.split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000));
   }
   if (rows === 0) throw new Error("ps listed no processes");
+  if (members.size === 0) return members;
+  const reaped = helper.enabled ? await reapedChildrenMs(helper, [...members.keys()]) : "the proc_pid_rusage helper is switched off";
+  if (typeof reaped === "string") members.lowerBound = reaped;
+  for (const [pid, cpuMs] of members) members.set(pid, { cpuMs: cpuMs as number, ppid: parents.get(pid)!, reapedMs: typeof reaped === "string" ? 0 : reaped.get(pid) ?? 0 });
   return members;
 }
 
@@ -96,13 +135,24 @@ export class GroupCpuMeter {
   total = 0;
   /** How many members the latest successful sample found; 0 means the sample did not see the group. */
   members = 0;
+  /**
+   * Why `total` is only a lower bound (the first sample that could not read reaped-children CPU, #1744),
+   * or null. A bound that fires on this meter says so in its message.
+   */
+  lowerBound: string | null = null;
+  private readonly sample: (pgid: number) => Promise<GroupSample>;
 
-  constructor(private readonly pgid: number, private readonly sample: (pgid: number) => Promise<Map<number, MemberCpu>> = processGroupCpuMs) {}
+  /** `rusageHelper: false` reads macOS the way it was read before #1744; the tests use it to measure what the helper adds. */
+  constructor(private readonly pgid: number, sample?: (pgid: number) => Promise<GroupSample>, rusageHelper = true) {
+    const helper: RusageHelper = { enabled: rusageHelper, failure: null };
+    this.sample = sample ?? ((group) => processGroupCpuMs(group, helper));
+  }
 
   /** Returns how much CPU the group used since the previous call. */
   async advance(): Promise<number> {
     const members = await this.sample(this.pgid);
     this.members = members.size;
+    this.lowerBound ??= members.lowerBound ?? null;
     let gained = 0;
     for (const pid of this.parent.keys()) {
       if (members.has(pid) || this.gone.has(pid)) continue;
@@ -140,7 +190,7 @@ export class GroupCpuMeter {
 
 export type CpuBoundKind = "cpu-budget" | "cpu-stall" | "wall-ceiling";
 interface CpuBoundLimits { budgetMs: number; stallMs: number; wallCeilingMs: number }
-export type CpuMeterReading = Pick<GroupCpuMeter, "advance" | "total" | "members">;
+export type CpuMeterReading = Pick<GroupCpuMeter, "advance" | "total" | "members"> & Partial<Pick<GroupCpuMeter, "lowerBound">>;
 
 export interface CpuBoundJudge {
   /** Takes at most one sample at a time, then reports a bound through `onBound` the first time one is reached. Never rejects. */
@@ -148,6 +198,8 @@ export interface CpuBoundJudge {
   /** A sample that failed, or that listed no member of the group, is `sampler-unavailable`: evidence of nothing, never a stall. */
   readonly samples: { read: number; "sampler-unavailable": number };
   readonly lastSamplerError: string | null;
+  /** Why the CPU figure is only a lower bound (#1744), or null. */
+  readonly lowerBound: string | null;
   /** The meter's total at the latest successful read. */
   readonly usedMs: number;
 }
@@ -187,12 +239,13 @@ export function createCpuBoundJudge(options: {
     ended = true;
     const unavailable = samples["sampler-unavailable"];
     const inFlight = samplingSince === null ? "" : `; a CPU sample has been in flight for ${Math.round(now() - samplingSince)}ms`;
-    onBound(kind, `${why}${unavailable === 0 ? "" : `; ${unavailable} CPU sample(s) sampler-unavailable, last: ${lastSamplerError}`}${inFlight}`);
+    onBound(kind, `${why}${unavailable === 0 ? "" : `; ${unavailable} CPU sample(s) sampler-unavailable, last: ${lastSamplerError}`}${inFlight}${meter.lowerBound ? `; the CPU figure is a lower bound, so the group may have used more: ${meter.lowerBound}` : ""}`);
   };
   const unavailable = (why: string): void => { samples["sampler-unavailable"]++; lastSamplerError = why; };
   return {
     samples,
     get lastSamplerError() { return lastSamplerError; },
+    get lowerBound() { return meter.lowerBound ?? null; },
     get usedMs() { return usedMs; },
     async tick() {
       if (ended || !live()) return;

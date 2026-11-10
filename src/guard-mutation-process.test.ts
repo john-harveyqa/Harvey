@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -161,6 +161,18 @@ while(!fs.existsSync('release')) spin(); process.stdout.write('DONE\\n');`;
     expect(result.cpu!.usedMs).toBeGreaterThanOrEqual(400);
   });
 
+  // #1744: without python3 the macOS meter cannot read reaped children's CPU; the bound still fires and says so.
+  it.skipIf(process.platform !== "darwin")("discloses a lower-bound meter in the bound's message and the cpu record when python3 is absent on macOS", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "harvey-guard-nopython-")); dirs.push(bin);
+    symlinkSync("/bin/ps", join(bin, "ps"));
+    vi.stubEnv("PATH", bin);
+    const p = fixture("process.stdout.write('READY\\n'); for(;;){}");
+    const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 400, stallMs: 5_000 } });
+    expect(result).toMatchObject({ state: "timed-out", boundReached: "cpu-budget" });
+    expect(result.error).toContain("the CPU figure is a lower bound, so the group may have used more: python3 proc_pid_rusage helper failed");
+    expect(result.cpu!.lowerBound).toContain("python3 proc_pid_rusage helper failed");
+  });
+
   it("lets a starved child that keeps progressing finish, where a wall deadline of the stall bound kills it", async () => {
     const run = async (bound: { timeoutMs: number } | { cpuBound: { budgetMs: number; stallMs: number } }) => {
       const p = fixture(worker);
@@ -278,7 +290,7 @@ describe("CPU-bound decisions when the meter cannot read the group (#1734)", () 
     const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 10_000, stallMs: 500 } });
     expect(result).toMatchObject({ state: "exited", exitCode: 0, error: null, boundReached: null });
     expect(result.cpu!.samples.read).toBe(0);
-    expect(result.cpu!.lastSamplerError).toContain("not pid, pgid and time");
+    expect(result.cpu!.lastSamplerError).toContain("not pid, ppid, pgid and time");
   });
 
   it("refuses both bounds at once, and neither", async () => {
