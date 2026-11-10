@@ -88,7 +88,7 @@ Two checks keep it from drifting again. `src/scan/semgrep-corpus-rules.test.ts` 
 compares every custom rule's id, message, severity and metadata against the YAML under
 `src/scan/rules/semgrep/`. `pnpm semgrep-fixture-drift` is the full live comparison including the
 registry packs; it exits 1 on the pre-#1676 copy and 0 on this one (it needs the network and the pinned
-binary, and no GitLab schedule runs it yet).
+binary; the `schedule:semgrep-fixture-drift` job runs it weekly on the light schedule, GitLab #1676).
 
 The committed 1.173.0 fixture canonically contains 314 executed rule IDs and 0 fixpoint timeouts
 (re-measured 2026-11-09; it moves with any rule or registry-pack change).

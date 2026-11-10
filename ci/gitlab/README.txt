@@ -226,7 +226,7 @@ schedule:dry-run-advisory (#1036): the dry-run with --observe-live-osv, which ru
 calibration lockfiles, compares it with the committed capture the dry-run replays
 (src/scan/__fixtures__/dry-run-osv/), retains the observation receipt for 30 days, and fails when the
 database would change a delivered row. Both alert through GitLab's pipeline-failure email to the schedule owner.
-The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify and schedule:coverage-light (#1121): the
+The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify, schedule:semgrep-fixture-drift (#1676: `pnpm semgrep-fixture-drift`, the committed Semgrep corpus rebuilt under the pinned 1.173.0 with registry packs and compared in full; it needs the network, so it is never in `pnpm verify`; HARVEY_RUN_JOB=semgrep-fixture-drift runs it on demand) and schedule:coverage-light (#1121): the
 full light collection under coverage (pnpm coverage:light), its CoverageReceiptV1, the measured ratchet
 against coverage.baseline.json and two seeded controls, keeping coverage/ (raw map, summary, LCOV, HTML,
 receipt, ratchet report) for 30 days; HARVEY_RUN_JOB=coverage-light runs it on demand. It is never in a

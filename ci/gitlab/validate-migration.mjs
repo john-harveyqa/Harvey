@@ -33,9 +33,9 @@ const exactScripts = new Map([
   ["policy:disclosure-and-conditional-scans", [
     "source ci/gitlab/independent-gates.sh",
     "gate disclosure-venue tools/harvey-tsx src/cli/validate-disclosure-venue.ts --list",
-    'gate disclosure-venue-seeded-violation ci/gitlab/expect-failure.sh "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation',
+    'gate disclosure-venue-seeded-violation ci/gitlab/expect-failure.sh --exit 1 "disclosure venue seeded violation" tools/harvey-tsx src/cli/validate-disclosure-venue.ts --seed-violation',
     "gate conditional-scan tools/harvey-tsx src/cli/validate-conditional-scan.ts --list",
-    'gate conditional-scan-seeded-omission ci/gitlab/expect-failure.sh "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission',
+    'gate conditional-scan-seeded-omission ci/gitlab/expect-failure.sh --exit 1 "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission',
     "gates_verdict disclosure-venue disclosure-venue-seeded-violation conditional-scan conditional-scan-seeded-omission",
   ]],
   ["heavy:cli", ["source ci/gitlab/install-mechanical-binaries.sh", 'HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 3']],
@@ -45,8 +45,8 @@ const exactScripts = new Map([
     "source ci/gitlab/independent-gates.sh",
     "gate conservation tools/harvey-tsx src/cli/validate-conservation.ts",
     "gate conservation-e2e env HARVEY_CONSERVATION_E2E=1 pnpm exec vitest run src/cli/validate-conservation.test.ts",
-    'gate conservation-seeded-m7-loss ci/gitlab/expect-failure.sh "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7',
-    'gate conservation-seeded-unaccounted ci/gitlab/expect-failure.sh "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted',
+    'gate conservation-seeded-m7-loss ci/gitlab/expect-failure.sh --exit 1 "M7 seeded producer loss" tools/harvey-tsx src/cli/validate-conservation.ts --seed-loss M7',
+    'gate conservation-seeded-unaccounted ci/gitlab/expect-failure.sh --exit 1 "seeded unaccounted delivery drop" tools/harvey-tsx src/cli/validate-conservation.ts --seed-unaccounted',
     'gate conservation-seeded-probe-drop ci/gitlab/expect-failure.sh --exit 1 "seeded in-probe result drop (GitLab #1551)" tools/harvey-tsx src/cli/validate-conservation.ts --seed-probe-drop',
     "gates_verdict conservation conservation-e2e conservation-seeded-m7-loss conservation-seeded-unaccounted conservation-seeded-probe-drop",
   ]],
@@ -56,7 +56,7 @@ const exactScripts = new Map([
     'mkdir -p "$CI_PROJECT_DIR/.render-fidelity"',
     'tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out "$CI_PROJECT_DIR/.render-fidelity/findings.json"',
     'gate render-fidelity tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json"',
-    'gate render-fidelity-seeded-loss ci/gitlab/expect-failure.sh "render-seam seeded coverage-row loss" tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json" --seed-loss',
+    'gate render-fidelity-seeded-loss ci/gitlab/expect-failure.sh --exit 1 "render-seam seeded coverage-row loss" tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json" --seed-loss',
     "gates_verdict render-fidelity render-fidelity-seeded-loss",
   ]],
   ["heavy:dry-run-drift", [
@@ -105,6 +105,11 @@ const exactScripts = new Map([
     "if [ -f coverage/light/receipt.json ]; then cp coverage.baseline.json coverage/light/baseline.next.json; fi",
     "if [ -f coverage/light/receipt.json ]; then tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json; fi",
     "gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion",
+  ]],
+  // GitLab #1676: the full Semgrep corpus rebuild under the pinned engine, weekly.
+  ["schedule:semgrep-fixture-drift", [
+    "source ci/gitlab/install-mechanical-binaries.sh",
+    "pnpm semgrep-fixture-drift",
   ]],
   ["manual:site-smoke", ["pnpm site-smoke"]],
   ["manual:supervised-declines-selftest", ["tools/harvey-tsx src/cli/validate-supervised-declines.ts --selftest"]],
@@ -447,6 +452,10 @@ expectRejected("render-fidelity blocks merge requests", config, map, sourceWorkf
 expectRejected("coverage ratchet runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("coverage ratchet blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("coverage ratchet drops its browsable report", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].artifacts.paths = ["coverage/light/receipt.json"]; });
+// GitLab #1676: the Semgrep corpus drift rebuild rides the light schedule on main only, never a merge request, and runs the drift check.
+expectRejected("semgrep fixture drift runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("semgrep fixture drift blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+expectRejected("semgrep fixture drift stops running the drift check", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].script = [c["schedule:semgrep-fixture-drift"].script[0].replace(/^pnpm semgrep-fixture-drift\n/m, "")]; });
 // GitLab #1042: every job with independent gates keeps the `gate <id>` wrapper on each of them and
 // the verdict that claims them; stripping the wrappers restores the first-failure masking shape.
 for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity", "schedule:coverage-light"]) {
