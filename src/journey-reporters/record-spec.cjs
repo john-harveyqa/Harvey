@@ -17,14 +17,17 @@ function withLock(reportPath, action) {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
-      fs.closeSync(fs.openSync(lock, "wx"));
+      // The lock carries its creation time, so a holder that died is recognized without a stat call.
+      fs.writeFileSync(lock, String(Date.now()), { flag: "wx" });
       break;
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.unlinkSync(lock);
+        // An empty file is a lock still being written, not an old one.
+        const created = Number(fs.readFileSync(lock, "utf8"));
+        if (created > 0 && Date.now() - created > LOCK_STALE_MS) fs.unlinkSync(lock);
       } catch {
-        // The holder released it between the failed create and the stat; the next attempt takes it.
+        // The holder released it between the failed create and the read; the next attempt takes it.
       }
       if (Date.now() > deadline) throw new Error(`timed out waiting for ${lock}`);
       pause(25);
