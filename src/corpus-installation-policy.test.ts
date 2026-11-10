@@ -96,15 +96,10 @@ process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entr
     const result = await prepareCorpusDependencies(options); preparations.push(result); return result;
   }
 
-  it("configures only the approved Flori pin, manager, lock and original input identity", async () => {
-    const configured = EXTERNAL_CORPUS.filter((target) => target.installationPolicy);
-    expect(configured).toHaveLength(1);
-    const target = configured[0]!;
-    expect(target).toMatchObject({ slug: "flori-web", commit: "908eaff6fcf598c0fe1043faaaecb6a4083c90d5", installationPolicy: {
-      targetSlug: "flori-web", targetRevision: target.commit, packageManager: "pnpm", packageManagerVersion: "11.1.3", lockfile: "pnpm-lock.yaml",
-      installConfigurationSha256: "bf830351e2b7fa6817e9abf0751d3f2b152a7f1f9677145449966d1625a27df2",
-    } });
-    expect(target.modules["M5-knip"]).toMatchObject({ counted: 54, total: 54 });
+  it("no corpus target configures an operator installation policy since flori-web was retired", () => {
+    // The only holder was flori-web (retired 2026-11-10, operator ruling on GitLab #1399). The policy
+    // mechanism stays covered by the fixtures below; a new holder must be a reviewed, deliberate addition.
+    expect(EXTERNAL_CORPUS.filter((target) => target.installationPolicy).map((target) => target.slug)).toEqual([]);
   });
 
   it("requires both shipping policy transfers before the installed M5 provider can reach the client", async () => {

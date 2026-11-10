@@ -121,14 +121,6 @@
       "expiresAt": "2026-10-03T12:11:27.941Z",
       "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
     },
-    "flori-web": {
-      "file": "flori-web.f2b743b246e01f433e7c7d88a2a8d9dbe9b478b4da122f94500e1d237bfe4c32.osv.json.gz",
-      "sha256": "f2b743b246e01f433e7c7d88a2a8d9dbe9b478b4da122f94500e1d237bfe4c32",
-      "targetCommit": "908eaff6fcf598c0fe1043faaaecb6a4083c90d5",
-      "capturedAt": "2026-09-26T12:11:27.941Z",
-      "expiresAt": "2026-10-03T12:11:27.941Z",
-      "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
-    },
     "effective": {
       "file": "effective.29ed32a7d1389f73f60b0971a1b78364a0dd5bb5650e62798e251576c3a32e04.osv.json.gz",
       "sha256": "29ed32a7d1389f73f60b0971a1b78364a0dd5bb5650e62798e251576c3a32e04",

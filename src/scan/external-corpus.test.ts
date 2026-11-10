@@ -116,7 +116,7 @@ describe("external corpus manifest", () => {
     // dropping to not-run is exactly what this asserts against.
     const scored = EXTERNAL_CORPUS.filter((t) => !isNotRun(t.modules["M5-knip"]!)).map((t) => t.slug);
     expect(scored.sort()).toEqual([
-      "boxyhq", "carbon", "cravab", "documenso", "effective", "flori-web", "ghostfolio",
+      "boxyhq", "carbon", "cravab", "documenso", "effective", "ghostfolio",
       "inbox-zero", "launch-mvp", "multi-tenant-starter", "mvp-boilerplate", "proposit",
       "rallly", "saas-lite", "subscription-payments", "supabase-security-labs", "tanstack-com",
     ]);
@@ -150,7 +150,6 @@ describe("external corpus manifest", () => {
       { slug: "saas-lite", module: "M5-slop", before: [68, 71], after: [70, 73], added: 2, classes: ["1 ambiguous exception success", "1 empty catch"] },
       { slug: "tanstack-com", module: "M5-slop", before: [454, 514], after: [706, 766], added: 252, classes: ["42 ambiguous exception success", "19 empty catch", "17 log-only catch", "167 `as any`", "7 double assertions"] },
       { slug: "cravab", module: "M5-slop", before: [476, 575], after: [736, 835], added: 260, classes: ["14 ambiguous exception success", "22 empty catch", "31 log-only catch", "183 `as any`", "10 double assertions"] },
-      { slug: "flori-web", module: "M5-slop", before: [95, 108], after: [135, 148], added: 40, classes: ["15 ambiguous exception success", "17 empty catch", "7 log-only catch", "1 double assertion"] },
       { slug: "multi-tenant-starter", module: "M5-slop", before: [1, 1], after: [6, 6], added: 5, classes: ["3 `as any`", "2 double assertions"] },
       // #2132 later excluded the inactive Monero patch overlay, so the current product-scope
       // baseline is 22/29. Keep #1948's hosted 24/29 -> 31/36 detector movement intact here.
@@ -164,7 +163,7 @@ describe("external corpus manifest", () => {
       { slug: "carbon", module: "M8-intent", before: [3, 3], after: [5, 5], added: 2, classes: ["packages/checks/src/smoke.test.ts:5", "packages/harness/src/smoke.test.ts:5"] },
     ] as const;
 
-    expect(movements).toHaveLength(17);
+    expect(movements).toHaveLength(16);
     for (const movement of movements) {
       const baseline = target(movement.slug).modules[movement.module];
       if (!baseline) throw new Error(`missing ${movement.slug}/${movement.module} baseline`);
@@ -263,7 +262,9 @@ describe("#1485: the false-positive floor role is asserted, not assumed", () => 
     expect([...triaged].filter((k) => !keys.includes(k) || flagged.has(k)), "stale triage entry").toEqual([]);
     // The claim population itself, so a phrasing change that quietly shrinks the net shows up here
     // rather than making the reconciliation vacuously true.
-    expect(claims.length).toBeGreaterThanOrEqual(34);
+    // 34 -> 32 on 2026-11-10: flori-web's two floor claims (M1-boundary, M4-diverged) retired with the
+    // target (GitLab #1399); MEASURED at 32 on the remaining 16 targets.
+    expect(claims.length).toBeGreaterThanOrEqual(32);
   });
 });
 
@@ -1318,7 +1319,8 @@ describe("#1436 — every recorded not-run carries a falsifier the reason regist
     // population of the day (5 of 5) rather than leaving slack. It was briefly dropped to 4, which
     // would have let two not-runs silently stop being watched. When a reason is retired, drop this
     // by one in the same commit; when one is added, raise it.
-    expect(notRuns.length).toBeGreaterThanOrEqual(5);
+    // 5 -> 4 on 2026-11-10: flori-web's M8 not-run retired with the target (GitLab #1399), per the rule above.
+    expect(notRuns.length).toBeGreaterThanOrEqual(4);
     expect(notRuns.map((n) => `${n.slug}/${n.module}`)).toContain("carbon/M8");
   });
 

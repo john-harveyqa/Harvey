@@ -45,8 +45,8 @@ describe("corpus-registry-integrity-snapshot CLI failure handling", () => {
   });
 
   it("names the target and exits 1 when the one requested target is unreachable", () => {
-    const { status, stderr } = run(["--target", "flori-web"]);
+    const { status, stderr } = run(["--target", "effective"]);
     expect(status).toBe(1);
-    expect(stderr).toContain("flori-web: NOT CAPTURED, ");
+    expect(stderr).toContain("effective: NOT CAPTURED, ");
   });
 });
