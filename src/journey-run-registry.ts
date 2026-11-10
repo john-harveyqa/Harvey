@@ -7,6 +7,7 @@
 // measured against a named tool version on the date given; nothing here is recalled from docs.
 // `src/journey-run-registry.test.ts` fails when a registered discovery adapter has no profile
 // here, so a newly discovered framework turns that test red instead of running with no observation plan.
+import { fileURLToPath } from "node:url";
 import { parseVitestVerboseOrder } from "./journey-run-report-vitest.js";
 import type { JourneyAdapterId } from "./journey-schema.js";
 import type { JourneyReportExpectation, JourneyRunRepetition, JourneyRunShuffle } from "./journey-run-schema.js";
@@ -38,7 +39,9 @@ const WDIO_REPEAT_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent
 const VITEST_REPEAT_FALSIFIER = "test -x node_modules/.bin/vitest || exit 127; node_modules/.bin/vitest --help 2>/dev/null | grep -qiE -- '--repeat'";
 const CYPRESS_CONTROL_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" cypress 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -d "$d/package/dist" || exit 127; grep -rqiE -- '--(repeat|shuffle)' "$d/package/dist"; r=$?; rm -rf "$d"; exit $r`;
 const WDIO_SHUFFLE_FALSIFIER = `d=$(mktemp -d) || exit 127; f=$(npm pack --silent --pack-destination "$d" @wdio/cli 2>/dev/null) || exit 127; tar -xzf "$d/$f" -C "$d" 2>/dev/null || exit 127; test -f "$d/package/build/index.js" || exit 127; grep -qi shuffle "$d/package/build/index.js"; r=$?; rm -rf "$d"; exit $r`;
-const NO_REPORT_FALSIFIER = (adapter: string): string => `grep -q '${adapter}' src/journey-run-report.ts`;
+const reporterModule = (name: string): string => fileURLToPath(new URL(`./journey-reporters/${name}`, import.meta.url));
+/** The one environment variable both Harvey-owned reporters read the report path from; admission sets it per task. */
+const REPORTER_REPORT_ENV = "HARVEY_JOURNEY_REPORT_PATH";
 
 function unsupportedRepetition(count: number, falsifier: string): ReturnType<JourneyExecutionProfile["repetition"]> {
   return count > 1 ? { mechanism: "unsupported", applied: 1, falsifier, args: [] } : { mechanism: "not-requested", applied: 1, args: [] };
@@ -115,16 +118,16 @@ const vitestBrowser: JourneyExecutionProfile = {
 const cypress: JourneyExecutionProfile = {
   adapterId: "cypress",
   dependencyPackages: ["cypress"],
-  measured: { tool: "cypress", version: "16.2.0", method: "CLI option strings read from the published tarball (2026-10-20); json and junit reporters executed against a real Electron run (2026-11-04)", date: "2026-11-04" },
-  report: () => ({
-    expectation: {
-      kind: "none",
-      parser: "not-implemented",
-      reason: "Measured 2026-11-04: Cypress's built-in json reporter writes to stdout with no spec path and its junit reporter cannot tell a retried pass from a clean pass, so no built-in report gives per-test, flaky and spec-bound rows; binding needs a Harvey-owned reporter module (GitLab #1434 remainder). Outcomes for this suite are exit-code-only.",
-      falsifier: NO_REPORT_FALSIFIER("cypress-json"),
-    },
-    args: [],
-    env: {},
+  measured: { tool: "cypress", version: "16.2.0", method: "CLI option strings read from the published tarball (2026-10-20); json and junit reporters executed against a real Electron run (2026-11-04); Harvey-owned reporter executed against src/__fixtures__/journey-run/cypress (2026-11-10)", date: "2026-11-10" },
+  // REASON: Cypress per-test outcomes are bound through a Harvey-owned reporter passed with `--reporter <path>`, because Cypress's built-in reporters cannot give per-test, spec-bound rows that keep the retry sequence: `--reporter json` prints to stdout with no file for a test, and `--reporter junit` cannot tell a retried pass from a clean pass and omits a skipped test.
+  // KIND: empirical
+  // PROVENANCE: MEASURED 2026-11-04 (built-in json and junit reporters) and 2026-11-10 (the Harvey reporter) by executing cypress 16.2.0 (Electron, `retries: 2`) against src/__fixtures__/journey-run/cypress: the Harvey reporter's one JSON document held a passing, a failing (3 attempts), a flaky (a failed then a passed attempt) and a skipped test, each bound to its spec path and title path; the spec path comes from `runner.suite.file` of the per-spec root suite and the report path from HARVEY_JOURNEY_REPORT_PATH, which the reporter process inherits.
+  // FALSIFIER: test -f src/journey-reporters/cypress-reporter.cjs || exit 127; test -f src/journey-run-report-reporter.ts || exit 127; grep -q 'recordSpec(reportPath, "harvey-cypress"' src/journey-reporters/cypress-reporter.cjs
+  // TOUCHES: src/journey-run-registry.ts src/journey-reporters/cypress-reporter.cjs src/journey-run-report-reporter.ts
+  report: (reportPath) => ({
+    expectation: { kind: "cypress-harvey-reporter", parser: "implemented", envName: REPORTER_REPORT_ENV },
+    args: ["--reporter", reporterModule("cypress-reporter.cjs")],
+    env: { [REPORTER_REPORT_ENV]: reportPath },
   }),
   repetition: (count) => unsupportedRepetition(count, CYPRESS_CONTROL_FALSIFIER),
   shuffle: (seed) => unsupportedShuffle(seed, CYPRESS_CONTROL_FALSIFIER),
@@ -139,16 +142,16 @@ const cypress: JourneyExecutionProfile = {
 const webdriverio: JourneyExecutionProfile = {
   adapterId: "webdriverio",
   dependencyPackages: ["@wdio/cli", "webdriverio"],
-  measured: { tool: "@wdio/cli", version: "10.1.0", method: "run-command option table read from the published tarball (2026-10-20); executed with mocha framework, spec and junit reporters and --repeat (2026-11-04)", date: "2026-11-04" },
-  report: () => ({
-    expectation: {
-      kind: "none",
-      parser: "not-implemented",
-      reason: "Measured 2026-11-04: WebdriverIO's built-in spec reporter prints to stdout and its junit and json reporters are separate packages (@wdio/junit-reporter, wdio-json-reporter) the target may not declare, so no built-in report is guaranteed; binding needs a Harvey-owned reporter module (GitLab #1434 remainder). Outcomes for this suite are exit-code-only.",
-      falsifier: NO_REPORT_FALSIFIER("wdio-json"),
-    },
-    args: [],
-    env: {},
+  measured: { tool: "@wdio/cli", version: "10.1.0", method: "run-command option table read from the published tarball (2026-10-20); executed with mocha framework, spec and junit reporters and --repeat (2026-11-04); Harvey-owned reporter executed against src/__fixtures__/journey-run/webdriverio (2026-11-10)", date: "2026-11-10" },
+  // REASON: WebdriverIO per-test outcomes are bound through a Harvey-owned reporter passed with `--reporters <path>`, because the built-in spec reporter prints to stdout and the junit and json reporters are separate packages (@wdio/junit-reporter, wdio-json-reporter) a target may not declare.
+  // KIND: empirical
+  // PROVENANCE: MEASURED 2026-11-04 (built-in reporters) and 2026-11-10 (the Harvey reporter) by executing @wdio/cli 10.1.0 (mocha, Chrome for Testing headless, `mochaOpts.retries: 2`) against src/__fixtures__/journey-run/webdriverio: `--reporters <absolute path>` adds to the config's reporters instead of replacing them, loads from outside the target, and the reporter's one JSON document held a passing, a failing (3 attempts), a flaky (a failed then a passed attempt) and a skipped test, each bound to its spec path and title path.
+  // FALSIFIER: test -f src/journey-reporters/wdio-reporter.cjs || exit 127; test -f src/journey-run-report-reporter.ts || exit 127; grep -q 'recordSpec(this.reportPath, "harvey-webdriverio"' src/journey-reporters/wdio-reporter.cjs
+  // TOUCHES: src/journey-run-registry.ts src/journey-reporters/wdio-reporter.cjs src/journey-run-report-reporter.ts
+  report: (reportPath) => ({
+    expectation: { kind: "webdriverio-harvey-reporter", parser: "implemented", envName: REPORTER_REPORT_ENV },
+    args: ["--reporters", reporterModule("wdio-reporter.cjs")],
+    env: { [REPORTER_REPORT_ENV]: reportPath },
   }),
   repetition: (count) => (count > 1
     ? { mechanism: "unsupported", applied: 1, falsifier: WDIO_REPEAT_FALSIFIER, args: [] }

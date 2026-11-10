@@ -1,0 +1,19 @@
+const { defineConfig } = require('cypress');
+
+// Harvey-owned fixture (GitLab #1727). retries: 2 is the fixture's own declaration so the
+// `attempt` task makes one test flaky without any Harvey flag; Harvey only adds its reporter.
+module.exports = defineConfig({
+  retries: 2,
+  video: false,
+  screenshotOnRunFailure: false,
+  e2e: {
+    supportFile: false,
+    specPattern: 'cypress/e2e/**/*.cy.js',
+    // Cypress clears browser storage between attempts, so the flaky test counts its attempts in the
+    // config process, which outlives them.
+    setupNodeEvents(on) {
+      let attempts = 0;
+      on('task', { attempt: () => (attempts += 1) });
+    },
+  },
+});

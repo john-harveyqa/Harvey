@@ -1,0 +1,10 @@
+import assert from 'node:assert';
+
+describe('account', () => {
+  context('profile', () => {
+    it('shows the name', async () => {
+      await browser.url('data:text/html,<title>profile</title>');
+      assert.strictEqual(await browser.getTitle(), 'profile');
+    });
+  });
+});

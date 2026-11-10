@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { planJourneyRun } from "./journey-run-plan.js";
@@ -141,8 +142,8 @@ export default defineConfig({
     expect(task.browsers).toEqual(["chrome", "firefox"]);
     expect(task.services).toEqual([{ kind: "remote-driver", url: "http://grid.example.com:4444", port: 4444, source: { path: "wdio.conf.ts", pointer: "/hostname" } }]);
     expect(task.origins.map((row) => [row.origin, row.classification])).toEqual([["http://grid.example.com:4444", "public"], ["http://localhost:4000", "loopback"]]);
-    expect(task.report).toMatchObject({ kind: "none", parser: "not-implemented" });
-    expect(task.argv).toEqual(["npm", "run", "wdio:e2e"]);
+    expect(task.report).toEqual({ kind: "webdriverio-harvey-reporter", parser: "implemented", envName: "HARVEY_JOURNEY_REPORT_PATH" });
+    expect(task.argv).toEqual(["npm", "run", "wdio:e2e", "--", "--reporters", fileURLToPath(new URL("./journey-reporters/wdio-reporter.cjs", import.meta.url))]);
   });
 
   it("applies repetition and shuffle only through framework-native flags and records the refusal otherwise", () => {

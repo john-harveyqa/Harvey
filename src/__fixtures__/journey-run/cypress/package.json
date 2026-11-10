@@ -1,0 +1,11 @@
+{
+  "name": "harvey-journey-fixture-cypress",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test:e2e": "cypress run"
+  },
+  "devDependencies": {
+    "cypress": "16.2.0"
+  }
+}

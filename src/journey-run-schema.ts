@@ -68,6 +68,7 @@ export interface JourneyRunShuffle {
 export type JourneyReportExpectation =
   | { kind: "playwright-json"; parser: "implemented"; envName: string }
   | { kind: "vitest-json"; parser: "implemented"; envName?: undefined }
+  | { kind: "cypress-harvey-reporter" | "webdriverio-harvey-reporter"; parser: "implemented"; envName: string }
   | { kind: "none"; parser: "not-implemented"; reason: string; falsifier: string };
 
 export interface JourneyRunCommandSelection {

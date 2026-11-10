@@ -1,0 +1,17 @@
+import assert from 'node:assert';
+
+let attempts = 0;
+
+describe('checkout', () => {
+  it('renders the cart total', async () => {
+    assert.strictEqual(await browser.getUrl() !== '', true);
+  });
+  it('rejects an expired coupon', () => {
+    assert.strictEqual(1 + 1, 3);
+  });
+  it('recovers on retry', () => {
+    attempts += 1;
+    assert.ok(attempts > 1);
+  });
+  it.skip('is skipped by the suite', () => {});
+});

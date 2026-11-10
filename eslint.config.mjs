@@ -51,4 +51,11 @@ export default tseslint.config(
     files: ["**/*.mjs"],
     languageOptions: { globals: { console: "readonly", process: "readonly", fetch: "readonly" } },
   },
+  // GitLab #1727: Harvey's Cypress and WebdriverIO reporters are plain CommonJS because the frameworks load them by path
+  // inside the target's own process, where no TypeScript loader exists.
+  {
+    files: ["**/*.cjs"],
+    languageOptions: { sourceType: "commonjs", globals: { require: "readonly", module: "writable", process: "readonly", SharedArrayBuffer: "readonly", Atomics: "readonly" } },
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
 );
