@@ -2,8 +2,13 @@
 // Finding[] (src/findings.ts) for §3b of the audit report. Pure transforms only;
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
+import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
+
+// #1804: the clone ladder and the security-path test moved unchanged to the import-free
+// src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
+export { touchesSecurityPath };
 
 // #1470 — M4 and M5 finding ids are POSITIONAL (`M4-01`, `M4-02`, …), and the same two modules also
 // mint FIXED sentinel ids in the very same namespace: M4-97 (the diverged-clone scope disclosure),
@@ -212,22 +217,6 @@ export function jscpdIgnoreScopeFinding(matches: JscpdGlobMatch[]): Finding | un
     safety: 5,
     precisionTier: "high",
   };
-}
-
-function severityForClone(lines: number): Finding["severity"] {
-  if (lines >= 50) return "Medium";
-  if (lines >= 15) return "Low";
-  return "Info";
-}
-
-// #361: a clone in an auth/guard/security path is the highest-value instance of M4's
-// bug-multiplier framing — it's the code most likely to become an M1 finding when one copy gets
-// patched and its siblings don't. One tier up, capped at Medium: still a maintainability finding
-// (the copies are identical today), not a confirmed security defect.
-function elevateForSecurityPath(severity: Finding["severity"]): Finding["severity"] {
-  if (severity === "Info") return "Low";
-  if (severity === "Low") return "Medium";
-  return severity;
 }
 
 // #232 excluded self-file clones on the assumption they were internally-repetitive DATA (SVG
@@ -623,19 +612,6 @@ export function mergeKnipReports(reports: KnipReport[]): KnipReport {
     files: reports.flatMap((r) => r.files),
     issues: reports.flatMap((r) => r.issues),
   };
-}
-
-// #226: dead code sitting in auth/guard/middleware/security paths is a different signal than
-// routine slop — jharvieux/atc's cross-tenant Critical was preceded by exactly this (a guard
-// helper written and never wired in, while the app leaned on broken RLS instead). Tokenizes on
-// path separators, punctuation, and camelCase boundaries so it catches `AuthGuard.tsx` /
-// `useAuthMiddleware.ts` as well as `lib/security/guards.ts`, without the false hits a loose
-// substring match would produce (e.g. "author"/"authors" containing "auth").
-const SECURITY_PATH_KEYWORDS = new Set(["auth", "guard", "guards", "middleware", "security"]);
-
-export function touchesSecurityPath(path: string): boolean {
-  const tokens = path.split(/[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])/).map((t) => t.toLowerCase());
-  return tokens.some((t) => SECURITY_PATH_KEYWORDS.has(t));
 }
 
 // #400: same test-path shape src/cli/quality-scan.ts's SKIP_FILE/SKIP_DIRS already excludes from

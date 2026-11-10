@@ -48,8 +48,10 @@
 // detection remains out of scope (an open research problem; see #360).
 
 import ts from "typescript";
+import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
+import { mechanicalFinding } from "./scan/common.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
 import { TENANT_KEY_RE, TENANT_SCOPE_COLUMN } from "./scan/scope-vocabulary.js";
 
@@ -95,6 +97,10 @@ interface FnTokens {
   normJoined: string;
   /** #1400: per-token TYPE_SYNTAX / NESTED_BODY bits, index-aligned with norm (see tokenMarks). */
   marks: Uint8Array;
+  /** #1804: every name the function itself binds (parameters, variables, nested declarations). */
+  locals: Set<string>;
+  /** #1804: token index range [from, to) of the function's own parameter list. */
+  params: [number, number];
 }
 
 // #1400: TypeScript type syntax (an annotation, a type literal, `as T`, `<T>` type arguments) is
@@ -219,6 +225,25 @@ const THIRD_PARTY_IDP_STRATEGIES = new Set([
 // providers (AI vendors, mail transports — `provider` is an overloaded key) stay compared.
 const isOAuthProviderId = (id: string): boolean => THIRD_PARTY_IDP_STRATEGIES.has(id) || id === "azure";
 
+// #1804: the names a function binds itself. A consistent rename of one of these is alpha-renaming
+// (`serviceId` -> `userId` as a parameter changes nothing the code does); a rename of anything else
+// (a property, a callee, a module-level name) changes what the code reaches.
+function boundNames(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const bind = (name: ts.BindingName | undefined): void => {
+    if (!name) return;
+    if (ts.isIdentifier(name)) names.add(name.text);
+    else for (const el of name.elements) if (!ts.isOmittedExpression(el)) bind(el.name);
+  };
+  const visit = (n: ts.Node): void => {
+    if (ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isBindingElement(n)) bind(n.name);
+    else if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) names.add(n.name.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return names;
+}
+
 function decoratorName(d: ts.Decorator): string | undefined {
   const callee = ts.isCallExpression(d.expression) ? d.expression.expression : d.expression;
   if (ts.isIdentifier(callee)) return callee.text;
@@ -294,6 +319,10 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
       if (starts[i]! < compared.bodyAt) continue; // kept decorator text is compared as-is, never marked
       marks[i] = sourceMarks[starts[i]! - compared.bodyAt + compared.bodyFrom - node.pos] ?? 0;
     }
+    const at = (filePos: number): number => filePos - compared.bodyFrom + compared.bodyAt;
+    const parameters = (node as ts.SignatureDeclaration).parameters;
+    const paramFrom = parameters ? starts.findIndex((s) => s >= at(parameters.pos)) : -1;
+    const paramTo = parameters ? starts.findIndex((s) => s >= at(parameters.end)) : -1;
     fns.push({
       path: file.path,
       name,
@@ -304,6 +333,8 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
       rawJoined: raw.join(TOKEN_SEP),
       normJoined: norm.join(TOKEN_SEP),
       marks,
+      locals: boundNames(node),
+      params: paramFrom < 0 ? [0, 0] : [paramFrom, paramTo < 0 ? norm.length : paramTo],
     });
   };
 
@@ -346,6 +377,8 @@ interface Divergence {
   diffs?: string[];
   /** Similarity for the structural-edit case. */
   similarity?: number;
+  /** #1804: the copies differ only in data (dataOnlySubstitution): a plain duplicate, not drift. */
+  dataOnly?: boolean;
 }
 
 // Norm-identical pair: same structure, only identifier/literal values can differ. Returns the
@@ -641,19 +674,285 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
   return subA.size > 0 || literalMap.size > 0;
 }
 
+// #1804 (operator ruling 2026-11-10): copies whose code structure is identical and whose only
+// differences are DATA (message or help text, a route, an entity name) are plain duplicates, M4's
+// ordinary duplication class, not diverged checks. Measured on the corpus they were four FALSE
+// diverged rows: two notification senders differing in message text (inbox-zero bot.ts), two
+// per-entity delete hooks (cravab useQueries.ts), two fetchers differing in endpoint (cravab
+// apiQueries.ts) and two help-text builders (cravab jarvis/chat/route.ts).
+//
+// A text unit is a string literal or a whole template literal. With type syntax erased, the pair is
+// data-only when:
+//  - every other token is identical, except identifiers that map one-to-one across the pair and
+//    are not a swap (a name renamed into one the other copy also uses). A renamed name that is a
+//    scope name or a check callee is allowed only as a name the function binds itself, used outside
+//    any check position (not a shorthand property such as `where: { tenant_id }`, not inside a
+//    query-filter or guard argument or a filter/scope-keyed object): that is alpha-renaming;
+//  - numbers and regular expressions are identical, and so are the digit runs inside differing
+//    text: a limit or a pattern is behaviour, which keeps M4-P-DIVERGED-WIDE's `maxRows: 500` vs
+//    `2000` and a route's `?limit=500` vs `?limit=2000` reported;
+//  - each differing text unit is data on BOTH sides (message text, a route, a wholly replaced
+//    local lookup table, or an entity word the pair's own renames corroborate) and sits in no check
+//    position: not an argument of a query filter or guard, not under a query-filter or scope key,
+//    not a comparison or `case` operand, naming no scope, holding no SQL;
+//  - a template whose substitutions differ in shape interpolates only names the function binds
+//    (and their properties), none of them a scope name, and a differing template interpolates no
+//    tenant key (TENANT_KEY_RE), so a tenant segment moved within a route stays drift;
+//  - the one structural difference allowed is a parameter on one side that only feeds such a
+//    template (cravab's `period: string = '30d'`, read only in `/api/reports?period=${period}`).
+//
+// What this costs, stated because it is a recall trade: a copy whose only change is such data is
+// reported as a plain duplicate (duplicateFamilyFinding), not as a drifted check. Residuals: a
+// route that now reaches a different handler is data under the ruling; a user-, owner- or
+// member-keyed segment moved within a route is data, because the moved-segment test uses the tenant
+// vocabulary only (cravab's per-entity `/api/company/employees/${userId}` is one of the four ruled
+// rows); and a scope name outside both vocabularies (`tid`) is not recognised anywhere, the name
+// gap GitLab #1806 holds.
+interface TextUnit {
+  from: number;
+  to: number;
+}
+
+/** One jscpd clone (src/quality-scan.ts JscpdDuplicate), read structurally so this module does not
+ *  import src/quality-scan.ts. */
+interface ExactClone {
+  firstFile: { name: string; start: number; end: number };
+  secondFile: { name: string; start: number; end: number };
+}
+
+const COMPARISON = new Set(["===", "!==", "==", "!=", "<", ">", "<=", ">="]);
+const SIMPLE_SUBSTITUTION = new Set([".", "?.", "(", ")", ",", "[", "]"]);
+const SQL_TEXT = /\b(select|insert|update|delete|upsert)\b[\s\S]*\b(from|into|set|where)\b/i;
+const MESSAGE_TEXT = /[A-Za-z]{2,} +[A-Za-z]{2,}/;
+const ROUTE_TEXT = /^(\/|https?:\/\/)\S*$/;
+const WORD_TEXT = /^[A-Za-z][\w-]*$/;
+
+const isTemplateHead = (t: string): boolean => t.length > 2 && t.startsWith("`") && t.endsWith("${");
+const isTemplateTail = (t: string): boolean => t.startsWith("}") && t.endsWith("`");
+
+// The function's units: a whole template literal or a string literal is one TEXT unit, every other
+// token its own unit keyed by its structure class. Type syntax is erased.
+function textUnits(fn: FnTokens): { kind: string; unit: TextUnit }[] {
+  const out: { kind: string; unit: TextUnit }[] = [];
+  for (let i = 0; i < fn.raw.length; i++) {
+    if (fn.marks[i]! & TYPE_SYNTAX) continue;
+    const t = fn.raw[i]!;
+    if (fn.norm[i] === "LIT" && isTemplateHead(t)) {
+      let depth = 1;
+      let j = i + 1;
+      for (; j < fn.raw.length && depth > 0; j++) {
+        if (fn.norm[j] !== "LIT") continue;
+        if (isTemplateHead(fn.raw[j]!)) depth++;
+        else if (isTemplateTail(fn.raw[j]!)) depth--;
+      }
+      out.push({ kind: "TEXT", unit: { from: i, to: j } });
+      i = j - 1;
+    } else {
+      out.push({ kind: fn.norm[i] === "LIT" && /^['"`]/.test(t) ? "TEXT" : fn.norm[i]!, unit: { from: i, to: i + 1 } });
+    }
+  }
+  return out;
+}
+
+// The literal text of a unit, each substitution replaced by `{}`.
+function textOf(fn: FnTokens, u: TextUnit): string {
+  let text = "";
+  for (let i = u.from; i < u.to; i++) {
+    if (fn.norm[i] !== "LIT") continue;
+    const t = fn.raw[i]!;
+    const open = t.endsWith("${");
+    text += t.slice(1, open ? -2 : -1) + (open ? "{}" : "");
+  }
+  return text;
+}
+
+const isPropertyName = (fn: FnTokens, i: number): boolean =>
+  fn.raw[i - 1] === "." || fn.raw[i - 1] === "?." || (fn.raw[i + 1] === ":" && !(fn.marks[i + 1]! & TYPE_SYNTAX) && (fn.raw[i - 1] === "{" || fn.raw[i - 1] === ","));
+
+// `{ tenant_id }` / `{ tenantId, …}`: a shorthand property is a key as well as a reference.
+const isShorthand = (fn: FnTokens, shape: CallShape, i: number): boolean =>
+  fn.raw[shape.enclosing[i]!] === "{" && (fn.raw[i - 1] === "{" || fn.raw[i - 1] === ",") && (fn.raw[i + 1] === "," || fn.raw[i + 1] === "}");
+
+const isBoundRef = (fn: FnTokens, shape: CallShape, i: number): boolean => fn.locals.has(fn.raw[i]!) && !isPropertyName(fn, i) && !isShorthand(fn, shape, i);
+
+// A unit whose value is a check: a query-filter or guard argument, a value under a query-filter or
+// scope key, a comparison or `case` operand.
+function inCheckPosition(fn: FnTokens, shape: CallShape, callees: Map<number, number>, u: TextUnit): boolean {
+  const keyed = (k: number): boolean => fn.raw[k - 1] === ":" && (QUERY_SCOPE_KEYS.has(fn.raw[k - 2]!) || isScopeName(fn.raw[k - 2]!));
+  const before = fn.raw[u.from - 1]!;
+  if (keyed(u.from) || COMPARISON.has(before) || COMPARISON.has(fn.raw[u.to] ?? "") || before === "case") return true;
+  for (let k = shape.enclosing[u.from]!; k >= 0; k = shape.enclosing[k]!) {
+    const callee = callees.get(k);
+    if (callee !== undefined && isCheckCallee(fn.raw[callee]!)) return true;
+    if ((fn.raw[k] === "{" || fn.raw[k] === "[") && keyed(k)) return true;
+  }
+  return false;
+}
+
+const namesScope = (text: string): boolean => TENANT_KEY_RE.test(text) || isScopeName(text.trim());
+const digits = (text: string): string => (text.match(/\d+/g) ?? []).join(",");
+const interpolatesTenantKey = (fn: FnTokens, u: TextUnit): boolean => fn.raw.slice(u.from, u.to).some((t, k) => fn.norm[u.from + k] === "ID" && TENANT_KEY_RE.test(t));
+
+// The stem an entity word shares with the names renamed around it: `services` / `serviceId`.
+const stem = (w: string): string => w.toLowerCase().replace(/s$/, "");
+
+// A local lookup table (`const tutorials = ['appointments', 'clients', …]`): its `[`, or -1.
+function localTable(fn: FnTokens, shape: CallShape, u: TextUnit): number {
+  const k = shape.enclosing[u.from]!;
+  if (k < 0 || fn.raw[k] !== "[" || fn.raw[k - 1] !== "=" || fn.norm[k - 2] !== "ID") return -1;
+  return ["const", "let", "var"].includes(fn.raw[k - 3]!) ? k : -1;
+}
+
+function tableSize(fn: FnTokens, shape: CallShape, table: number): number {
+  let elements = 0;
+  for (let i = table + 1; i < fn.raw.length && shape.enclosing[i] === table; i++) if (fn.raw[i] !== "," && fn.raw[i] !== "]") elements++;
+  return elements;
+}
+
+function dataOnlySubstitution(a: FnTokens, b: FnTokens): boolean {
+  const unitsA = textUnits(a);
+  const unitsB = textUnits(b);
+  const kindsA = unitsA.map((u) => u.kind);
+  const kindsB = unitsB.map((u) => u.kind);
+  // A differing shape is aligned with every name both copies use keyed by itself, so a parameter
+  // added beside a shared one (`tenantId, period` vs `tenantId`) aligns the shared one.
+  const shared = (fn: FnTokens, other: FnTokens, units: { kind: string; unit: TextUnit }[]): string[] =>
+    units.map(({ kind, unit }) => (kind === "ID" && other.raw.includes(fn.raw[unit.from]!) ? `ID:${fn.raw[unit.from]}` : kind));
+  const pairs: [number, number][] =
+    kindsA.join(TOKEN_SEP) === kindsB.join(TOKEN_SEP) ? kindsA.map((_, i) => [i, i]) : lcsAlignment(shared(a, b, unitsA), shared(b, a, unitsB));
+
+  const shapeA = callShape(a);
+  const shapeB = callShape(b);
+  const calleesA = new Map([...shapeA.callParen].map(([callee, paren]) => [paren, callee]));
+  const calleesB = new Map([...shapeB.callParen].map(([callee, paren]) => [paren, callee]));
+  const namesA = new Set(a.raw.filter((_, i) => a.norm[i] === "ID"));
+  const namesB = new Set(b.raw.filter((_, i) => b.norm[i] === "ID"));
+
+  const fwd = new Map<string, string>();
+  const rev = new Map<string, string>();
+  const renames: [string, string][] = [];
+  const mapId = (i: number, j: number): boolean => {
+    const ra = a.raw[i]!;
+    const rb = b.raw[j]!;
+    if (ra === a.name && rb === b.name && !isPropertyName(a, i) && !isPropertyName(b, j)) return true;
+    if ((fwd.get(ra) ?? rb) !== rb || (rev.get(rb) ?? ra) !== ra) return false;
+    fwd.set(ra, rb);
+    rev.set(rb, ra);
+    if (ra === rb) return true;
+    renames.push([ra, rb]);
+    if (namesB.has(ra) || namesA.has(rb)) return false; // a swap: both copies use both names
+    if (![ra, rb].some((n) => isScopeName(n) || isCheckCallee(n))) return true;
+    const unit = (k: number): TextUnit => ({ from: k, to: k + 1 });
+    return isBoundRef(a, shapeA, i) && isBoundRef(b, shapeB, j) && !inCheckPosition(a, shapeA, calleesA, unit(i)) && !inCheckPosition(b, shapeB, calleesB, unit(j));
+  };
+
+  const texts: [TextUnit, TextUnit][] = [];
+  const reshaped: [TextUnit, TextUnit][] = [];
+  for (const [x, y] of pairs) {
+    const { kind, unit: ua } = unitsA[x]!;
+    const ub = unitsB[y]!.unit;
+    if (kind === "TEXT") {
+      if (a.norm.slice(ua.from, ua.to).join(TOKEN_SEP) !== b.norm.slice(ub.from, ub.to).join(TOKEN_SEP)) {
+        reshaped.push([ua, ub]);
+        continue;
+      }
+      for (let k = 0; k < ua.to - ua.from; k++) {
+        const i = ua.from + k;
+        const j = ub.from + k;
+        if (a.norm[i] === "ID" ? !mapId(i, j) : a.norm[i] !== "LIT" && a.raw[i] !== b.raw[j]) return false;
+      }
+      if (textOf(a, ua) !== textOf(b, ub)) texts.push([ua, ub]);
+    } else if (kind === "ID") {
+      if (!mapId(ua.from, ub.from)) return false;
+    } else if (a.raw[ua.from] !== b.raw[ub.from]) {
+      return false; // a number, a regular expression, an operator or a keyword
+    }
+  }
+
+  const unmatched = (units: { unit: TextUnit }[], matched: Set<number>): number[] => units.flatMap((u, x) => (matched.has(x) ? [] : [u.unit.from]));
+  const gapA = unmatched(unitsA, new Set(pairs.map(([x]) => x)));
+  const gapB = unmatched(unitsB, new Set(pairs.map(([, y]) => y)));
+  if (gapA.length > 0 && gapB.length > 0) return false;
+  if (gapA.length > 0 && !templateOnlyParameter(a, gapA, reshaped.map(([u]) => u))) return false;
+  if (gapB.length > 0 && !templateOnlyParameter(b, gapB, reshaped.map(([, u]) => u))) return false;
+
+  const interpolatesBoundNames = (fn: FnTokens, u: TextUnit): boolean => {
+    for (let i = u.from; i < u.to; i++) {
+      if (fn.norm[i] === "LIT") {
+        if (i !== u.from && !fn.raw[i]!.startsWith("}")) return false; // a literal inside a substitution
+        continue;
+      }
+      if (fn.norm[i] !== "ID") {
+        if (!SIMPLE_SUBSTITUTION.has(fn.raw[i]!)) return false;
+      } else if (isScopeName(fn.raw[i]!) || !(isPropertyName(fn, i) || fn.locals.has(fn.raw[i]!))) {
+        return false;
+      }
+    }
+    return true;
+  };
+  for (const [ua, ub] of reshaped) {
+    if (!interpolatesBoundNames(a, ua) || !interpolatesBoundNames(b, ub)) return false;
+    texts.push([ua, ub]);
+  }
+  if (texts.length === 0) return false;
+
+  const tableDiffs = new Map<number, number>();
+  for (const [ua] of texts) {
+    const table = localTable(a, shapeA, ua);
+    if (table >= 0) tableDiffs.set(table, (tableDiffs.get(table) ?? 0) + 1);
+  }
+  const entityWord = (wordA: string, wordB: string): boolean =>
+    WORD_TEXT.test(wordA) && WORD_TEXT.test(wordB) && stem(wordA).length >= 3 && stem(wordB).length >= 3 &&
+    renames.some(([ra, rb]) => ra.toLowerCase().includes(stem(wordA)) && rb.toLowerCase().includes(stem(wordB)));
+  const isText = (t: string): boolean => MESSAGE_TEXT.test(t) || ROUTE_TEXT.test(t);
+  for (const [ua, ub] of texts) {
+    const textA = textOf(a, ua);
+    const textB = textOf(b, ub);
+    if (inCheckPosition(a, shapeA, calleesA, ua) || inCheckPosition(b, shapeB, calleesB, ub)) return false;
+    if ([textA, textB].some((t) => namesScope(t) || SQL_TEXT.test(t))) return false;
+    if (digits(textA) !== digits(textB)) return false;
+    if (interpolatesTenantKey(a, ua) || interpolatesTenantKey(b, ub)) return false;
+    // A wholly replaced local lookup table: every element of an array of at least three differs.
+    const table = localTable(a, shapeA, ua);
+    const wholeTable = table >= 0 && localTable(b, shapeB, ub) >= 0 && tableSize(a, shapeA, table) >= 3 && tableDiffs.get(table) === tableSize(a, shapeA, table);
+    if (!wholeTable && !(isText(textA) && isText(textB)) && !entityWord(textA, textB)) return false;
+  }
+  return true;
+}
+
+// cravab's getReportsData(tenantId, period = '30d'): the extra parameter (`, period = '30d'`, its
+// type erased) is the only unmatched code, sits in the parameter list, and is read only inside a
+// template whose shape differs between the copies.
+function templateOnlyParameter(fn: FnTokens, gap: number[], templates: TextUnit[]): boolean {
+  if (gap.some((i) => i < fn.params[0] || i >= fn.params[1])) return false;
+  const at = gap[0] !== undefined && fn.raw[gap[0]] === "," ? gap.slice(1) : gap.at(-1) !== undefined && fn.raw[gap.at(-1)!] === "," ? gap.slice(0, -1) : gap;
+  const nameAt = at[0];
+  if (nameAt === undefined || fn.norm[nameAt] !== "ID" || isScopeName(fn.raw[nameAt]!)) return false;
+  if (!(at.length === 1 || (at.length === 3 && fn.raw[at[1]!] === "=" && fn.norm[at[2]!] === "LIT"))) return false;
+  for (let i = 0; i < fn.raw.length; i++) {
+    if (i === nameAt || fn.raw[i] !== fn.raw[nameAt] || fn.norm[i] !== "ID" || isPropertyName(fn, i)) continue;
+    if (!templates.some((u) => i >= u.from && i < u.to)) return false;
+  }
+  return true;
+}
+
 function compare(a: FnTokens, b: FnTokens): Divergence | null {
   if (isNested(a, b)) return null;
   if (a.rawJoined === b.rawJoined) return null; // Type-1 exact — jscpd's job
+  let divergence: Divergence | null;
   if (a.normJoined === b.normJoined) {
     const diffs = alignedDivergence(a, b);
     if (!diffs) return null; // consistent Type-2 rename, skip
-    return explainedVariation(a, b, a.norm.map((_, i) => [i, i])) ? null : { a, b, diffs };
+    divergence = explainedVariation(a, b, a.norm.map((_, i) => [i, i])) ? null : { a, b, diffs };
+  } else {
+    const [shorter, longer] = a.norm.length <= b.norm.length ? [a.norm, b.norm] : [b.norm, a.norm];
+    if (shorter.length / longer.length < MIN_LENGTH_RATIO) return null;
+    const similarity = (2 * lcsLength(a.norm, b.norm)) / (a.norm.length + b.norm.length);
+    if (similarity < MIN_SIMILARITY) return null;
+    divergence = explainedVariation(a, b, lcsAlignment(a.norm, b.norm)) ? null : { a, b, similarity };
   }
-  const [shorter, longer] = a.norm.length <= b.norm.length ? [a.norm, b.norm] : [b.norm, a.norm];
-  if (shorter.length / longer.length < MIN_LENGTH_RATIO) return null;
-  const similarity = (2 * lcsLength(a.norm, b.norm)) / (a.norm.length + b.norm.length);
-  if (similarity < MIN_SIMILARITY) return null;
-  return explainedVariation(a, b, lcsAlignment(a.norm, b.norm)) ? null : { a, b, similarity };
+  if (divergence && dataOnlySubstitution(a, b)) divergence.dataOnly = true;
+  return divergence;
 }
 
 const MAX_DIFFS_SHOWN = 4;
@@ -736,7 +1035,9 @@ function familyFinding(fam: Family, i: number): Finding {
 // The entry point. `files` must already be the security-relevant subset (the caller applies
 // touchesSecurityPath and, since #399, touchesTenantSupabasePath) — this pass is scoped, not
 // repo-wide, by design (#360). For whole-repo coverage, see wholeRepoDivergedCloneFindings (#809).
-export function divergedCloneFindings(files: SecurityPathFile[]): Finding[] {
+// `exactClones` is jscpd's report over the same tree (#1804): a data-only pair it already reports is
+// left to it.
+export function divergedCloneFindings(files: SecurityPathFile[], opts: { exactClones?: readonly ExactClone[] } = {}): Finding[] {
   const fns = files.flatMap(functionsOf);
   const divergences: Divergence[] = [];
   for (let i = 0; i < fns.length; i++) {
@@ -747,7 +1048,49 @@ export function divergedCloneFindings(files: SecurityPathFile[]): Finding[] {
       if (d) divergences.push(d);
     }
   }
-  return buildFamilies(divergences).map(familyFinding);
+  return [
+    ...buildFamilies(divergences.filter((d) => !d.dataOnly)).map(familyFinding),
+    ...duplicateFindings(divergences, opts.exactClones ?? [], "M4-DUPD", true),
+  ];
+}
+
+// #1804: a family of copies that differ only in data (dataOnlySubstitution) is reported as what it
+// is under the 2026-11-10 ruling, a plain duplicate in M4's ordinary duplication class, with jscpd's
+// severity ladder by size. Where jscpd already reports the pair (an exact clone overlapping both
+// functions), its row is the duplicate report and this pass adds none. Where it does not, this row is
+// the only one: none of the four #1804 pairs is in jscpd's report on its pinned checkout (MEASURED
+// 2026-11-10), so without it a reclassified pair would leave the deliverable.
+function duplicateFindings(divergences: Divergence[], exactClones: readonly ExactClone[], idPrefix: string, securityPass: boolean): Finding[] {
+  const overlaps = (f: FnTokens, ref: { name: string; start: number; end: number }): boolean => ref.name === f.path && ref.start <= f.endLine && ref.end >= f.startLine;
+  const reported = (d: Divergence): boolean =>
+    exactClones.some((c) => (overlaps(d.a, c.firstFile) && overlaps(d.b, c.secondFile)) || (overlaps(d.b, c.firstFile) && overlaps(d.a, c.secondFile)));
+  return buildFamilies(divergences.filter((d) => d.dataOnly && !reported(d))).map((fam, i) => duplicateFamilyFinding(fam, i, idPrefix, securityPass));
+}
+
+function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securityPass: boolean): Finding {
+  const members = [...fam.members].sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine);
+  const loc = (f: FnTokens): string => `${f.path}:${f.startLine}-${f.endLine}`;
+  const lines = Math.max(...members.map((f) => f.endLine - f.startLine + 1));
+  const securityPath = securityPass && members.some((f) => touchesSecurityPath(f.path));
+  const severity = securityPath ? elevateForSecurityPath(severityForClone(lines)) : severityForClone(lines);
+  const best = fam.divergences.find((d) => d.diffs) ?? fam.divergences[0]!;
+  const shown = best.diffs ? `: ${best.diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${best.diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}` : "";
+  const overflow = members.length > MAX_MEMBERS_SHOWN ? ` (+${members.length - MAX_MEMBERS_SHOWN} more)` : "";
+  return mechanicalFinding({
+    id: `${idPrefix}-${String(i + 1).padStart(2, "0")}`,
+    title:
+      members.length === 2
+        ? `Duplicated code differing only in data: ${pairLabel(members[0]!, members[1]!)}`
+        : `Duplicated code differing only in data (${members.length} functions): ${members[0]!.name} et al.`,
+    severity,
+    category: "Maintainability",
+    taxonomy: "M4 — Duplication",
+    location: members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ") + overflow,
+    evidence: `${members.length} copies of one function (up to ${lines} lines each) have identical code structure and differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
+    impact: `${members.length} copies of the same logic: a fix in one copy is a fix missed in the others.`,
+    fix: "Extract one function that takes the differing text, route or entity name as a parameter, and call it from each site.",
+    precisionTier: "high",
+  });
 }
 
 // #809: the whole-repo counterpart's finding shape — same evidence math (aligned literal diffs or
@@ -848,7 +1191,7 @@ const MAX_WIDE_FUNCTIONS = 4000;
 //     pairs that could never reach MIN_SIMILARITY are never even enumerated, not just rejected —
 //     this changes nothing about which pairs fire (compare() is unchanged), only how many pairs
 //     the loop itself considers.
-export function wholeRepoDivergedCloneFindings(files: SecurityPathFile[], opts: { maxFunctions?: number } = {}): Finding[] {
+export function wholeRepoDivergedCloneFindings(files: SecurityPathFile[], opts: { maxFunctions?: number; exactClones?: readonly ExactClone[] } = {}): Finding[] {
   const maxFunctions = opts.maxFunctions ?? MAX_WIDE_FUNCTIONS;
   const allFns = files.flatMap(functionsOf).sort((a, b) => a.path.localeCompare(b.path) || a.name.localeCompare(b.name));
   const capped = allFns.length > maxFunctions;
@@ -866,7 +1209,10 @@ export function wholeRepoDivergedCloneFindings(files: SecurityPathFile[], opts: 
     }
   }
 
-  const findings = buildFamilies(divergences).map(wideFamilyFinding);
+  const findings = [
+    ...buildFamilies(divergences.filter((d) => !d.dataOnly)).map(wideFamilyFinding),
+    ...duplicateFindings(divergences, opts.exactClones ?? [], "M4-DUPDW", false),
+  ];
   if (capped) findings.push(volumeCapFinding(allFns.length, maxFunctions));
   return findings;
 }

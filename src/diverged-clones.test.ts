@@ -715,3 +715,309 @@ describe("divergedScopeFinding (#1080)", () => {
     expect(finding.evidence).toContain("188 file(s) were NOT compared");
   });
 });
+
+// #1804 (operator ruling 2026-11-10): copies with identical code structure whose only differences
+// are data (message or help text, routes, entity names) are plain duplicates, not diverged checks.
+// One synthetic pair per measured corpus shape, then benign-looking pairs that ARE drift.
+describe("data-only substitutions are plain duplicates (#1804)", () => {
+  const duplicateRows = (findings: ReturnType<typeof divergedCloneFindings>) => findings.filter((f) => f.taxonomy === "M4 — Duplication");
+  const divergedRows = (findings: ReturnType<typeof divergedCloneFindings>) => findings.filter((f) => f.taxonomy === M4_DIVERGED_TAXONOMY);
+
+  // inbox-zero bot.ts:2556-2594: the message templates carry 2 vs 1 substitutions.
+  const senders = (dmTemplate: string, dmCall = "postMessage({\n    thread,\n    logger,") => `
+async function sendLinkRequiredMessage({ provider, thread, logger }: { provider: "teams" | "telegram"; thread: Thread; logger: Logger }): Promise<void> {
+  const providerName = provider === "teams" ? "Teams" : "Telegram";
+  await postMessage({
+    thread,
+    logger,
+    message: \`Your \${providerName} account is not linked yet. Generate a \${providerName} connect code and send it here.\`,
+    errorLogMessage: "Failed to send link-required message",
+    logMeta: { provider },
+  });
+}
+
+async function sendDmRequiredMessage({ provider, thread, logger }: { provider: "teams" | "telegram"; thread: Thread; logger: Logger }): Promise<void> {
+  const providerName = provider === "teams" ? "Teams" : "Telegram";
+  await ${dmCall}
+    message: ${dmTemplate},
+    errorLogMessage: "Failed to send DM-required message",
+    logMeta: { provider },
+  });
+}
+`;
+  const DM_TEMPLATE = "`For privacy, ${providerName} support only works in direct messages. Open a DM and try again.`";
+  const inDm = (source: string, from: string, to: string): string => source.replace(new RegExp(`(sendDmRequiredMessage[\\s\\S]*?)${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), `$1${to}`);
+
+  it("reports two notification senders differing only in message text as a duplicate (bot.ts shape)", () => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: senders(DM_TEMPLATE) }]);
+    expect(divergedRows(findings)).toEqual([]);
+    const [row] = duplicateRows(findings);
+    expect(row?.id).toBe("M4-DUPD-01");
+    expect(row?.location).toBe("lib/auth/bot.ts:2-11 ↔ lib/auth/bot.ts:13-22");
+    expect(row?.evidence).toContain("differ only in data");
+    expect(row?.evidence).toContain("GitLab #1804");
+    expect(row?.precisionTier).toBe("high");
+  });
+
+  // cravab useQueries.ts:551-749: route, entity key and message per entity, renamed consistently.
+  const deleteHook = (fn: string, entity: string, param: string, route: string, singular: string, dataType = entity) => `
+export function ${fn}(tenantId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (${param}: string) => {
+      const response = await fetch(\`${route}/\${${param}}\`, { method: "DELETE" });
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || "Failed to delete ${singular}");
+      }
+    },
+    onSuccess: async (_, ${param}) => {
+      queryClient.removeQueries({ queryKey: queryKeys.${entity}.detail(tenantId, ${param}) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.${entity}.list(tenantId) });
+      await cacheManager.invalidateData({ tenantId, dataType: "${dataType}", specificId: ${param} });
+    },
+  });
+}
+`;
+
+  it("reports two per-entity delete hooks as a duplicate (useQueries.ts shape)", () => {
+    const source = deleteHook("useDeleteService", "services", "serviceId", "/api/services", "service") + deleteHook("useDeleteUser", "users", "userId", "/api/company/employees", "user");
+    const findings = divergedCloneFindings([{ path: "src/auth/useQueries.ts", source }]);
+    expect(divergedRows(findings)).toEqual([]);
+    expect(duplicateRows(findings).map((f) => f.title)).toEqual(["Duplicated code differing only in data: src/auth/useQueries.ts::useDeleteService ↔ ::useDeleteUser"]);
+  });
+
+  it("keeps an entity word no rename corroborates as drift: dataType 'services' vs 'admins'", () => {
+    const source = deleteHook("useDeleteService", "services", "serviceId", "/api/services", "service") + deleteHook("useDeleteUser", "services", "userId", "/api/company/employees", "user", "admins");
+    const findings = divergedCloneFindings([{ path: "src/auth/useQueries.ts", source }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  // cravab apiQueries.ts:304-329: one copy adds a parameter read only inside its route template.
+  const fetchers = (firstParams: string, firstRoute: string, secondParams = "tenantId: string") => `
+class Api {
+  async getReportsData(${firstParams}) {
+    return this.fetchWithErrorHandling(
+      async () => {
+        const response = await fetch(${firstRoute});
+        if (!response.ok) {
+          throw new Error(\`HTTP \${response.status}: \${response.statusText}\`);
+        }
+        return await response.json();
+      },
+      "Failed to fetch reports data",
+    );
+  }
+
+  async getCompanySettings(${secondParams}) {
+    return this.fetchWithErrorHandling(
+      async () => {
+        const response = await fetch('/api/company/settings');
+        if (!response.ok) {
+          throw new Error(\`HTTP \${response.status}: \${response.statusText}\`);
+        }
+        return await response.json();
+      },
+      "Failed to fetch company settings",
+    );
+  }
+}
+`;
+
+  it("reports two fetchers differing only in endpoint and message as a duplicate (apiQueries.ts shape)", () => {
+    const findings = divergedCloneFindings([{ path: "src/auth/apiQueries.ts", source: fetchers('tenantId: string, period: string = "30d"', "`/api/reports?period=${period}`") }]);
+    expect(divergedRows(findings)).toEqual([]);
+    expect(duplicateRows(findings)).toHaveLength(1);
+  });
+
+  it("keeps a route that drops a scope name from its template as drift: `/api/${workspace.slug}/reports` vs a bare route", () => {
+    const both = "tenantId: string, workspace: Workspace";
+    const findings = divergedCloneFindings([{ path: "src/auth/apiQueries.ts", source: fetchers(both, "`/api/${workspace.slug}/reports`", both) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps an added scope parameter as drift, even when nothing reads it", () => {
+    const findings = divergedCloneFindings([{ path: "src/auth/apiQueries.ts", source: fetchers("tenantId: string, orgId: string", "'/api/reports'") }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  // cravab jarvis/chat/route.ts:354-449: a wholly replaced local keyword table plus help text.
+  const helper = (fn: string, table: string, items: string, steps: string, intro: string) => `
+function ${fn}(message: string) {
+  const ${table} = [${items}];
+  const matched = ${table}.find((entry) => message.includes(entry));
+  if (matched) {
+    return \`${intro} \${matched}. Here is a guide:
+
+\${${steps}(matched)}
+
+Would you like more help with this?\`;
+  }
+  return \`I can help with several topics. What specific topic would you like?\`;
+}
+`;
+
+  it("reports two help-text builders with wholly replaced keyword tables as a duplicate (jarvis route.ts shape)", () => {
+    const source =
+      helper("getTutorialHelp", "tutorials", "'appointments', 'clients', 'services', 'calls'", "getTutorialSteps", "I can help you with") +
+      helper("getTroubleshootingHelp", "commonIssues", "'login', 'appointment', 'client', 'service'", "getTroubleshootingSteps", "I can help troubleshoot");
+    const findings = divergedCloneFindings([{ path: "src/app/api/auth/route.ts", source }]);
+    expect(divergedRows(findings)).toEqual([]);
+    expect(duplicateRows(findings)).toHaveLength(1);
+  });
+
+  it("keeps an edited allowlist entry as drift: one of four table entries changed", () => {
+    const source =
+      helper("getTutorialHelp", "roles", "'viewer', 'editor', 'member', 'admin'", "getTutorialSteps", "I can help you with") +
+      helper("getTroubleshootingHelp", "roles", "'viewer', 'editor', 'member', 'superadmin'", "getTutorialSteps", "I can help troubleshoot");
+    const findings = divergedCloneFindings([{ path: "src/app/api/auth/route.ts", source }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  // Benign-looking pairs that ARE drift: the same senders with one code change beside the text.
+  it("keeps a changed operator as drift", () => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: inDm(senders(DM_TEMPLATE), 'provider === "teams"', 'provider !== "teams"') }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps an added guard as drift", () => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: inDm(senders(DM_TEMPLATE), '"Telegram";', '"Telegram";\n  if (!thread.isDirect) return;') }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a swapped argument order as drift", () => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: senders(DM_TEMPLATE, "postMessage({\n    logger,\n    thread,") }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a changed number as drift, the M4-P-DIVERGED-WIDE class", () => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: inDm(senders(DM_TEMPLATE), "logMeta: { provider }", "logMeta: { provider: 2 }").replace("logMeta: { provider }", "logMeta: { provider: 1 }") }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  const withMeta = (link: string, dm: string): string => inDm(senders(DM_TEMPLATE), "logMeta: { provider }", `logMeta: ${dm}`).replace("logMeta: { provider }", `logMeta: ${link}`);
+
+  it("keeps a route naming a scope as drift: `?tenant_id=` vs `?owner_id=`", () => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: withMeta('{ route: "/api/records?tenant_id=1" }', '{ route: "/api/records?owner_id=1" }') }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps SQL text as drift", () => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: withMeta('{ query: "select name from records where active" }', '{ query: "select name from records where archived" }') }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a comparison operand as drift, even when both operands read as text", () => {
+    const source = inDm(senders(DM_TEMPLATE), 'provider === "teams"', 'provider === "teams chat"').replace('provider === "teams"', 'provider === "teams app"');
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a guard argument as drift, even when both arguments read as text", () => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: withMeta('requireRole("billing admin")', 'requireRole("billing viewer")') }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  // MR !232 verifier probes: renames and route text that change a filter, a limit or a tenant segment.
+  const lister = (name: string, params: string, route: string, msg: string, where: string, extra = "") => `
+export async function ${name}(${params}) {
+  const client = getClient();
+  const response = await fetch(${route}, { method: "GET", headers: { accept: "application/json" } });
+  if (!response.ok) {
+    throw new Error(${msg});
+  }
+  const body = await response.json();
+  const rows = await client.records.findMany({ where: ${where}, take: body.count });
+  ${extra}
+  return rows.map((row) => ({ id: row.id, label: row.label }));
+}
+`;
+  const listers = (a: [string, string, string], b: [string, string, string], extra: [string, string] = ["", ""]) =>
+    lister("listA", a[0], a[1], '"Failed to load services list"', a[2], extra[0]) + lister("listB", b[0], b[1], '"Failed to load users list"', b[2], extra[1]);
+
+  it("keeps a shorthand filter key renamed with its parameter as drift: where { tenant_id } vs { owner_id }", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenant_id: string", "'/api/records'", "{ tenant_id }"], ["owner_id: string", "'/api/records'", "{ owner_id }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a shorthand filter key renamed with its parameter as drift: where { tenantId } vs { userId }", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenantId: string", "'/api/records'", "{ tenantId }"], ["userId: string", "'/api/records'", "{ userId }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a shorthand property renamed with its parameter as drift outside any filter key: { tenant_id } vs { owner_id }", () => {
+    const extra: [string, string] = ["await audit.record({ tenant_id, action: 'list' });", "await audit.record({ owner_id, action: 'list' });"];
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenant_id: string", "'/api/records'", "{ active: true }"], ["owner_id: string", "'/api/records'", "{ active: true }"], extra) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a scope-named parameter renamed inside a query filter argument as drift", () => {
+    const extra: [string, string] = ["await client.from('records').select('*').eq('org_id', orgId);", "await client.from('records').select('*').eq('org_id', ownerId);"];
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["orgId: string", "'/api/records'", "{ active: true }"], ["ownerId: string", "'/api/records'", "{ active: true }"], extra) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a swap of two names both copies use as drift", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["ctx: Ctx", "`/api/${ctx.source}/${ctx.target}`", "{ active: true }"], ["ctx: Ctx", "`/api/${ctx.target}/${ctx.source}`", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a number inside route text as drift: ?limit=500 vs ?limit=2000", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["id: string", "'/api/records?limit=500'", "{ active: true }"], ["id: string", "'/api/records?limit=2000'", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a number inside a reshaped template's substitution as drift", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["parts: string[]", "`/api/${parts[2]}/records`", "{ active: true }"], ["parts: string[]", "'/api/records'", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a tenant segment moved within a route as drift", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenantId: string", "`/api/${tenantId}/records`", "{ active: true }"], ["tenantId: string", "`/api/records/${tenantId}`", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("reports the same lister pair with only message and route text changed as a duplicate (control)", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["id: string", "`/api/services/${id}`", "{ active: true }"], ["id: string", "`/api/users/${id}`", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toEqual([]);
+    expect(duplicateRows(findings)).toHaveLength(1);
+  });
+
+  it("leaves a data-only pair jscpd already reports to jscpd", () => {
+    const exactClones = [{ format: "typescript", lines: 8, tokens: 80, fragment: "", firstFile: { name: "lib/auth/bot.ts", start: 2, end: 9 }, secondFile: { name: "lib/auth/bot.ts", start: 13, end: 20 } }];
+    expect(divergedCloneFindings([{ path: "lib/auth/bot.ts", source: senders(DM_TEMPLATE) }], { exactClones })).toEqual([]);
+  });
+
+  it("reports a whole-repo data-only pair as a duplicate, not a diverged clone", () => {
+    const findings = wholeRepoDivergedCloneFindings([{ path: "lib/bot.ts", source: senders(DM_TEMPLATE) }]);
+    expect(findings.map((f) => [f.id, f.taxonomy])).toEqual([["M4-DUPDW-01", "M4 — Duplication"]]);
+  });
+
+  it("still reports the planted tenant and same-file positives as drift", () => {
+    for (const names of [["require-tenant-api.ts", "require-tenant-admin.ts"], ["workspace-guard.ts"]]) {
+      const findings = divergedCloneFindings(names.map(fixture));
+      expect(divergedRows(findings)).toHaveLength(1);
+      expect(duplicateRows(findings)).toEqual([]);
+    }
+  });
+});

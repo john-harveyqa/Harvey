@@ -885,7 +885,7 @@ const jscpdReport = mergeJscpdReports(jscpdReports);
 // touchesTenantSupabasePath).
 const observedProductSources = new Set<string>();
 const narrowFiles = securityPathFiles(targetDir, "", observedProductSources);
-const divergedFindings = divergedCloneFindings(narrowFiles);
+const divergedFindings = divergedCloneFindings(narrowFiles, { exactClones: jscpdReport.duplicates });
 
 // #809: opt-in whole-codebase extension. Runs over the COMPLEMENT of narrowFiles — every other
 // eligible source file — so a security-path family is never reported twice (once High under
@@ -894,7 +894,7 @@ let wholeRepoDivergedFindings: Finding[] = [];
 if (wholeRepoDiverged) {
   const narrowPaths = new Set(narrowFiles.map((f) => f.path));
   const wideFiles = allSourceFiles(targetDir).filter((f) => !narrowPaths.has(f.path));
-  wholeRepoDivergedFindings = wholeRepoDivergedCloneFindings(wideFiles);
+  wholeRepoDivergedFindings = wholeRepoDivergedCloneFindings(wideFiles, { exactClones: jscpdReport.duplicates });
 }
 
 // #1080: disclose the security-path-only scope of the pass above when nothing wider ran — suppressed
@@ -1007,11 +1007,11 @@ const dup = duplicationSummary(jscpdReport);
 console.error(
   // #1109: `${dup.duplicatedLines}/${dup.totalLines} lines` is M4's unit of examination — the audit
   // orchestrator reads the total off stderr to say how much source jscpd actually compared.
-  `M4 duplication: ${dup.percentage}% (${dup.duplicatedLines}/${dup.totalLines} lines) — ${jscpdReport.duplicates.length} clone cluster(s), ${dup.subThresholdCloneCount} sub-threshold small clone(s) disclosed in M4-00 (#365), ${dup.selfFileCloneCount} sub-threshold self-file clone(s) disclosed in M4-SELF-00 (#1080/#1095), ${divergedFindings.length} diverged security-path clone pair(s) (#360, review tier)` +
+  `M4 duplication: ${dup.percentage}% (${dup.duplicatedLines}/${dup.totalLines} lines) — ${jscpdReport.duplicates.length} clone cluster(s), ${dup.subThresholdCloneCount} sub-threshold small clone(s) disclosed in M4-00 (#365), ${dup.selfFileCloneCount} sub-threshold self-file clone(s) disclosed in M4-SELF-00 (#1080/#1095), ${divergedFindings.filter((f) => f.taxonomy !== "M4 — Duplication").length} diverged security-path clone famil(ies) (#360, review tier), ${divergedFindings.filter((f) => f.taxonomy === "M4 — Duplication").length} data-only duplicate famil(ies) (#1804)` +
     (jscpdGaps.length ? `, whole-repo scan incomplete (#544, see M4-99)` : "") +
     (jscpdScopeDisclosure ? `, ${jscpdGlobMatches.reduce((sum, m) => sum + m.count, 0)} file(s) excluded by ignore globs disclosed in M4-SCOPE-00 (#1080)` : "") +
     (divergedScopeDisclosure ? `, diverged-clone pass covered ${narrowFiles.length}/${eligibleFileCount} eligible files (#1080, see M4-97)` : "") +
-    (wholeRepoDiverged ? `, ${wholeRepoDivergedFindings.filter((f) => f.id !== "M4-98").length} diverged clone(s) outside the security path (#809, review tier)` : ""),
+    (wholeRepoDiverged ? `, ${wholeRepoDivergedFindings.filter((f) => f.id !== "M4-98" && f.taxonomy !== "M4 — Duplication").length} diverged clone(s) outside the security path (#809, review tier)` : ""),
 );
 if (knipReport) {
   console.error(
