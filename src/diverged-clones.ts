@@ -683,24 +683,31 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
 //
 // A text unit is a string literal or a whole template literal. With type syntax erased, the pair is
 // data-only when:
-//  - every other token is identical, except identifiers that map one-to-one across the pair. A
-//    renamed name the function binds itself is alpha-renaming; any other renamed name (a property,
-//    a callee) must name neither scope nor a check;
-//  - numbers and regular expressions are identical: a limit or a pattern is behaviour, which keeps
-//    M4-P-DIVERGED-WIDE's `maxRows: 500` vs `2000` reported;
+//  - every other token is identical, except identifiers that map one-to-one across the pair and
+//    are not a swap (a name renamed into one the other copy also uses). A renamed name that is a
+//    scope name or a check callee is allowed only as a name the function binds itself, used outside
+//    any check position (not a shorthand property such as `where: { tenant_id }`, not inside a
+//    query-filter or guard argument or a filter/scope-keyed object): that is alpha-renaming;
+//  - numbers and regular expressions are identical, and so are the digit runs inside differing
+//    text: a limit or a pattern is behaviour, which keeps M4-P-DIVERGED-WIDE's `maxRows: 500` vs
+//    `2000` and a route's `?limit=500` vs `?limit=2000` reported;
 //  - each differing text unit is data on BOTH sides (message text, a route, a wholly replaced
 //    local lookup table, or an entity word the pair's own renames corroborate) and sits in no check
 //    position: not an argument of a query filter or guard, not under a query-filter or scope key,
 //    not a comparison or `case` operand, naming no scope, holding no SQL;
 //  - a template whose substitutions differ in shape interpolates only names the function binds
-//    (and their properties), none of them a scope name;
+//    (and their properties), none of them a scope name, and a differing template interpolates no
+//    tenant key (TENANT_KEY_RE), so a tenant segment moved within a route stays drift;
 //  - the one structural difference allowed is a parameter on one side that only feeds such a
 //    template (cravab's `period: string = '30d'`, read only in `/api/reports?period=${period}`).
 //
 // What this costs, stated because it is a recall trade: a copy whose only change is such data is
-// reported as a plain duplicate (duplicateFamilyFinding), not as a drifted check. A route that now
-// reaches a different handler is the residual: data under the ruling, and the duplicate row still
-// names both copies.
+// reported as a plain duplicate (duplicateFamilyFinding), not as a drifted check. Residuals: a
+// route that now reaches a different handler is data under the ruling; a user-, owner- or
+// member-keyed segment moved within a route is data, because the moved-segment test uses the tenant
+// vocabulary only (cravab's per-entity `/api/company/employees/${userId}` is one of the four ruled
+// rows); and a scope name outside both vocabularies (`tid`) is not recognised anywhere, the name
+// gap GitLab #1806 holds.
 interface TextUnit {
   from: number;
   to: number;
@@ -762,10 +769,14 @@ function textOf(fn: FnTokens, u: TextUnit): string {
 const isPropertyName = (fn: FnTokens, i: number): boolean =>
   fn.raw[i - 1] === "." || fn.raw[i - 1] === "?." || (fn.raw[i + 1] === ":" && !(fn.marks[i + 1]! & TYPE_SYNTAX) && (fn.raw[i - 1] === "{" || fn.raw[i - 1] === ","));
 
-const isBoundRef = (fn: FnTokens, i: number): boolean => fn.locals.has(fn.raw[i]!) && !isPropertyName(fn, i);
+// `{ tenant_id }` / `{ tenantId, …}`: a shorthand property is a key as well as a reference.
+const isShorthand = (fn: FnTokens, shape: CallShape, i: number): boolean =>
+  fn.raw[shape.enclosing[i]!] === "{" && (fn.raw[i - 1] === "{" || fn.raw[i - 1] === ",") && (fn.raw[i + 1] === "," || fn.raw[i + 1] === "}");
 
-// A text unit whose value is a check: a query-filter or guard argument, a value under a
-// query-filter or scope key, a comparison or `case` operand.
+const isBoundRef = (fn: FnTokens, shape: CallShape, i: number): boolean => fn.locals.has(fn.raw[i]!) && !isPropertyName(fn, i) && !isShorthand(fn, shape, i);
+
+// A unit whose value is a check: a query-filter or guard argument, a value under a query-filter or
+// scope key, a comparison or `case` operand.
 function inCheckPosition(fn: FnTokens, shape: CallShape, callees: Map<number, number>, u: TextUnit): boolean {
   const keyed = (k: number): boolean => fn.raw[k - 1] === ":" && (QUERY_SCOPE_KEYS.has(fn.raw[k - 2]!) || isScopeName(fn.raw[k - 2]!));
   const before = fn.raw[u.from - 1]!;
@@ -779,6 +790,8 @@ function inCheckPosition(fn: FnTokens, shape: CallShape, callees: Map<number, nu
 }
 
 const namesScope = (text: string): boolean => TENANT_KEY_RE.test(text) || isScopeName(text.trim());
+const digits = (text: string): string => (text.match(/\d+/g) ?? []).join(",");
+const interpolatesTenantKey = (fn: FnTokens, u: TextUnit): boolean => fn.raw.slice(u.from, u.to).some((t, k) => fn.norm[u.from + k] === "ID" && TENANT_KEY_RE.test(t));
 
 // The stem an entity word shares with the names renamed around it: `services` / `serviceId`.
 const stem = (w: string): string => w.toLowerCase().replace(/s$/, "");
@@ -808,6 +821,13 @@ function dataOnlySubstitution(a: FnTokens, b: FnTokens): boolean {
   const pairs: [number, number][] =
     kindsA.join(TOKEN_SEP) === kindsB.join(TOKEN_SEP) ? kindsA.map((_, i) => [i, i]) : lcsAlignment(shared(a, b, unitsA), shared(b, a, unitsB));
 
+  const shapeA = callShape(a);
+  const shapeB = callShape(b);
+  const calleesA = new Map([...shapeA.callParen].map(([callee, paren]) => [paren, callee]));
+  const calleesB = new Map([...shapeB.callParen].map(([callee, paren]) => [paren, callee]));
+  const namesA = new Set(a.raw.filter((_, i) => a.norm[i] === "ID"));
+  const namesB = new Set(b.raw.filter((_, i) => b.norm[i] === "ID"));
+
   const fwd = new Map<string, string>();
   const rev = new Map<string, string>();
   const renames: [string, string][] = [];
@@ -820,7 +840,10 @@ function dataOnlySubstitution(a: FnTokens, b: FnTokens): boolean {
     rev.set(rb, ra);
     if (ra === rb) return true;
     renames.push([ra, rb]);
-    return (isBoundRef(a, i) && isBoundRef(b, j)) || ![ra, rb].some((n) => isScopeName(n) || isCheckCallee(n));
+    if (namesB.has(ra) || namesA.has(rb)) return false; // a swap: both copies use both names
+    if (![ra, rb].some((n) => isScopeName(n) || isCheckCallee(n))) return true;
+    const unit = (k: number): TextUnit => ({ from: k, to: k + 1 });
+    return isBoundRef(a, shapeA, i) && isBoundRef(b, shapeB, j) && !inCheckPosition(a, shapeA, calleesA, unit(i)) && !inCheckPosition(b, shapeB, calleesB, unit(j));
   };
 
   const texts: [TextUnit, TextUnit][] = [];
@@ -855,7 +878,10 @@ function dataOnlySubstitution(a: FnTokens, b: FnTokens): boolean {
 
   const interpolatesBoundNames = (fn: FnTokens, u: TextUnit): boolean => {
     for (let i = u.from; i < u.to; i++) {
-      if (fn.norm[i] === "LIT") continue;
+      if (fn.norm[i] === "LIT") {
+        if (i !== u.from && !fn.raw[i]!.startsWith("}")) return false; // a literal inside a substitution
+        continue;
+      }
       if (fn.norm[i] !== "ID") {
         if (!SIMPLE_SUBSTITUTION.has(fn.raw[i]!)) return false;
       } else if (isScopeName(fn.raw[i]!) || !(isPropertyName(fn, i) || fn.locals.has(fn.raw[i]!))) {
@@ -870,10 +896,6 @@ function dataOnlySubstitution(a: FnTokens, b: FnTokens): boolean {
   }
   if (texts.length === 0) return false;
 
-  const shapeA = callShape(a);
-  const shapeB = callShape(b);
-  const calleesA = new Map([...shapeA.callParen].map(([callee, paren]) => [paren, callee]));
-  const calleesB = new Map([...shapeB.callParen].map(([callee, paren]) => [paren, callee]));
   const tableDiffs = new Map<number, number>();
   for (const [ua] of texts) {
     const table = localTable(a, shapeA, ua);
@@ -888,6 +910,8 @@ function dataOnlySubstitution(a: FnTokens, b: FnTokens): boolean {
     const textB = textOf(b, ub);
     if (inCheckPosition(a, shapeA, calleesA, ua) || inCheckPosition(b, shapeB, calleesB, ub)) return false;
     if ([textA, textB].some((t) => namesScope(t) || SQL_TEXT.test(t))) return false;
+    if (digits(textA) !== digits(textB)) return false;
+    if (interpolatesTenantKey(a, ua) || interpolatesTenantKey(b, ub)) return false;
     // A wholly replaced local lookup table: every element of an array of at least three differs.
     const table = localTable(a, shapeA, ua);
     const wholeTable = table >= 0 && localTable(b, shapeB, ub) >= 0 && tableSize(a, shapeA, table) >= 3 && tableDiffs.get(table) === tableSize(a, shapeA, table);
@@ -1062,7 +1086,7 @@ function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securi
     category: "Maintainability",
     taxonomy: "M4 — Duplication",
     location: members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ") + overflow,
-    evidence: `${members.length} copies of one function (up to ${lines} lines each) have identical code structure and differ only in data: message or help text, routes, entity names${shown}. No check, filter, number or operator differs between them, so this is a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10).`,
+    evidence: `${members.length} copies of one function (up to ${lines} lines each) have identical code structure and differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
     impact: `${members.length} copies of the same logic: a fix in one copy is a fix missed in the others.`,
     fix: "Extract one function that takes the differing text, route or entity name as a parameter, and call it from each site.",
     precisionTier: "high",

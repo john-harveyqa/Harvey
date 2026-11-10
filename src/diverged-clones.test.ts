@@ -831,9 +831,9 @@ class Api {
     expect(duplicateRows(findings)).toHaveLength(1);
   });
 
-  it("keeps a route that drops a scope name from its template as drift: `/api/orgs/${orgId}/reports` vs a bare route", () => {
-    const both = "tenantId: string, orgId: string";
-    const findings = divergedCloneFindings([{ path: "src/auth/apiQueries.ts", source: fetchers(both, "`/api/orgs/${orgId}/reports`", both) }]);
+  it("keeps a route that drops a scope name from its template as drift: `/api/${workspace.slug}/reports` vs a bare route", () => {
+    const both = "tenantId: string, workspace: Workspace";
+    const findings = divergedCloneFindings([{ path: "src/auth/apiQueries.ts", source: fetchers(both, "`/api/${workspace.slug}/reports`", both) }]);
     expect(divergedRows(findings)).toHaveLength(1);
     expect(duplicateRows(findings)).toEqual([]);
   });
@@ -928,6 +928,79 @@ Would you like more help with this?\`;
     const findings = divergedCloneFindings([{ path: "lib/auth/bot.ts", source: withMeta('requireRole("billing admin")', 'requireRole("billing viewer")') }]);
     expect(divergedRows(findings)).toHaveLength(1);
     expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  // MR !232 verifier probes: renames and route text that change a filter, a limit or a tenant segment.
+  const lister = (name: string, params: string, route: string, msg: string, where: string, extra = "") => `
+export async function ${name}(${params}) {
+  const client = getClient();
+  const response = await fetch(${route}, { method: "GET", headers: { accept: "application/json" } });
+  if (!response.ok) {
+    throw new Error(${msg});
+  }
+  const body = await response.json();
+  const rows = await client.records.findMany({ where: ${where}, take: body.count });
+  ${extra}
+  return rows.map((row) => ({ id: row.id, label: row.label }));
+}
+`;
+  const listers = (a: [string, string, string], b: [string, string, string], extra: [string, string] = ["", ""]) =>
+    lister("listA", a[0], a[1], '"Failed to load services list"', a[2], extra[0]) + lister("listB", b[0], b[1], '"Failed to load users list"', b[2], extra[1]);
+
+  it("keeps a shorthand filter key renamed with its parameter as drift: where { tenant_id } vs { owner_id }", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenant_id: string", "'/api/records'", "{ tenant_id }"], ["owner_id: string", "'/api/records'", "{ owner_id }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a shorthand filter key renamed with its parameter as drift: where { tenantId } vs { userId }", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenantId: string", "'/api/records'", "{ tenantId }"], ["userId: string", "'/api/records'", "{ userId }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a shorthand property renamed with its parameter as drift outside any filter key: { tenant_id } vs { owner_id }", () => {
+    const extra: [string, string] = ["await audit.record({ tenant_id, action: 'list' });", "await audit.record({ owner_id, action: 'list' });"];
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenant_id: string", "'/api/records'", "{ active: true }"], ["owner_id: string", "'/api/records'", "{ active: true }"], extra) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a scope-named parameter renamed inside a query filter argument as drift", () => {
+    const extra: [string, string] = ["await client.from('records').select('*').eq('org_id', orgId);", "await client.from('records').select('*').eq('org_id', ownerId);"];
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["orgId: string", "'/api/records'", "{ active: true }"], ["ownerId: string", "'/api/records'", "{ active: true }"], extra) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a swap of two names both copies use as drift", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["ctx: Ctx", "`/api/${ctx.source}/${ctx.target}`", "{ active: true }"], ["ctx: Ctx", "`/api/${ctx.target}/${ctx.source}`", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a number inside route text as drift: ?limit=500 vs ?limit=2000", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["id: string", "'/api/records?limit=500'", "{ active: true }"], ["id: string", "'/api/records?limit=2000'", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a number inside a reshaped template's substitution as drift", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["parts: string[]", "`/api/${parts[2]}/records`", "{ active: true }"], ["parts: string[]", "'/api/records'", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("keeps a tenant segment moved within a route as drift", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenantId: string", "`/api/${tenantId}/records`", "{ active: true }"], ["tenantId: string", "`/api/records/${tenantId}`", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  it("reports the same lister pair with only message and route text changed as a duplicate (control)", () => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["id: string", "`/api/services/${id}`", "{ active: true }"], ["id: string", "`/api/users/${id}`", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toEqual([]);
+    expect(duplicateRows(findings)).toHaveLength(1);
   });
 
   it("leaves a data-only pair jscpd already reports to jscpd", () => {
