@@ -294,11 +294,63 @@ describe("#1450: transformed request input and a same-function options object", 
     expect(prod(axiosRoute(`req.nextUrl.searchParams.get("u")`), AXIOS).state).toBe("proven-reachable");
   });
 
-  // The calibration fixture app/api/admin/users-jwt/route.ts is exactly this shape: a transformation only
-  // defeats a trigger that is a value's START. A forged token survives `.replace("Bearer ", "")`.
-  it("a content trigger survives a string method: jwt.verify(header.replace('Bearer ', '')) stays proven reachable", () => {
-    const verdict = prod(jwtRoute(`  const token = req.headers.get("authorization")?.replace("Bearer ", "") ?? "";\n  return jwt.verify(token, "k");`), JWT);
-    expect(verdict.state).toBe("proven-reachable");
+  // GitLab #1860 (operator ruling 2026-11-10): for a CONTENT trigger (a forged token) only a literal-prefix
+  // strip keeps the request value proven reachable. The calibration fixture
+  // app/api/admin/users-jwt/route.ts is exactly that shape.
+  const tokenIn = (expr: string) => prod(jwtRoute(`  const raw = req.headers.get("authorization");\n  const token = ${expr};\n  return jwt.verify(token, "k");`), JWT);
+
+  it.each([
+    ["the calibration shape: ?.replace('Bearer ', '') ?? ''", `req.headers.get("authorization")?.replace("Bearer ", "") ?? ""`],
+    ["a literal-prefix strip with single quotes", `req.headers.get("authorization")!.replace('Bearer ', '')`],
+    ["a no-substitution template literal prefix", "raw!.replace(`Bearer `, \"\")"],
+    ["the bare header", `raw!`],
+    ["an identity read (toString)", `raw!.toString()`],
+  ])("content trigger stays proven reachable: %s", (_label, expr) => {
+    expect(tokenIn(expr).state).toBe("proven-reachable");
+  });
+
+  it.each([
+    ["slice", `raw!.slice(7)`, "`.slice(...)`"],
+    ["substring", `raw!.substring(7)`, "`.substring(...)`"],
+    ["split", `raw!.split(" ")[1]`, "`.split(...)`"],
+    ["a regular-expression replace", `raw!.replace(/^Bearer /, "")`, "`.replace(...)` with a regular expression"],
+    ["a replace that substitutes text", `raw!.replace("Bearer ", "x")`, "`.replace(...)` that substitutes text rather than stripping it"],
+    ["a replace whose pattern is not a literal", `raw!.replace(prefix, "")`, "`.replace(...)` with a pattern that is not a string literal"],
+    ["replaceAll", `raw!.replaceAll("Bearer ", "")`, "`.replaceAll(...)`"],
+    ["trim after the literal strip", `raw!.replace("Bearer ", "").trim()`, "`.trim(...)`"],
+    ["trim before the literal strip", `raw!.trim().replace("Bearer ", "")`, "`.trim(...)`"],
+    ["toLowerCase", `raw!.toLowerCase()`, "`.toLowerCase(...)`"],
+    ["a template literal re-assembly", "`${raw}`", "a template literal"],
+    ["a + concatenation", `"" + raw`, "a `+` concatenation"],
+  ])("content trigger ends unresolved and names the method: %s", (_label, expr, named) => {
+    const verdict = tokenIn(expr);
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain(`first passes through ${named}, which ends the proof`);
+    expect(verdict.reason).toContain('only a literal-prefix strip such as `.replace("Bearer ", "")`');
+    expect(verdict.missingEvidence).toContain(named);
+  });
+
+  it("the content-trigger ending reaches DEP-REVIEW-00 and the rendered report", () => {
+    const root = target(LOCK, jwtRoute(`  const token = req.headers.get("authorization")!.split(" ")[1];\n  return jwt.verify(token, "k");`));
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const row = findings.find((f) => f.id === "DEP-REVIEW-00")!;
+    expect(row.evidence).toContain("first passes through `.split(...)`, which ends the proof");
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    expect(buildHtml(document)).toContain("first passes through `.split(...)`, which ends the proof");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is read as plain JSON, the way a consumer would.
+    const sarif = toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }) as any;
+    expect(JSON.stringify(sarif)).toContain("first passes through `.split(...)`, which ends the proof");
+  });
+
+  // The calibration fixture itself, read from disk, and a twin that differs from it only in the method.
+  it("the calibration fixture users-jwt stays proven; the same file with .slice(7) is unresolved and named", () => {
+    const fixture = readFileSync(join(__dirname, "../../targets/calibration/app/api/admin/users-jwt/route.ts"), "utf8").replace(/\.\.\/\.\.\/\.\.\/\.\.\/lib\//g, "./lib/");
+    expect(fixture).toContain('?.replace("Bearer ", "")');
+    const files = { ...FILES, "app/api/admin/users-jwt/route.ts": fixture };
+    expect(prod(files, JWT).state).toBe("proven-reachable");
+    const twin = prod({ ...files, "app/api/admin/users-jwt/route.ts": fixture.replace('?.replace("Bearer ", "")', "?.slice(7)") }, JWT);
+    expect(twin.state).toBe("unresolved");
+    expect(twin.reason).toContain("`.slice(...)`");
   });
 
   it("a request branch that is not transformed still proves reachability", () => {
