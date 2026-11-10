@@ -174,6 +174,11 @@
       "activation": "Create a pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=heavy, owned by the account that should receive GitLab's pipeline-failure email. The three shards share the owned-linux runner with merge-request light jobs, so schedule it outside working hours."
     },
     {
+      "job": "heavy:journey-runners",
+      "purpose": "The real Cypress and WebdriverIO journey cases (src/journey-run.runners.test.ts, pnpm test:journey-runners; #1727, #1867), which no source workflow ran: Harvey's journey reporters checked against the real frameworks on the Linux runner image, nightly on the default branch.",
+      "activation": "None; it rides the existing HARVEY_SCHEDULE_KIND=heavy schedule (see heavy:cli) and runs on demand with HARVEY_RUN_JOB=journey-runners."
+    },
+    {
       "job": "light:verify",
       "purpose": "Weekly full light suite on the default branch (#1613): merge-request pipelines select tests from a dependency manifest (#1603), and the selector returns FULL on schedule pipelines, so this schedule is the merge-independent backstop behind that selection.",
       "activation": "Create a weekly (Wednesday) pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=light, owned by the account that should receive GitLab's pipeline-failure email."
