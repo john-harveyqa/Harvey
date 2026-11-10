@@ -517,7 +517,9 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
     if (!record(value) || !sourcePath(value.path) || typeof value.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.sourceSha256)) { errors.push(`${at}: expected repository path and SHA-256 source anchor`); return; }
     try {
       const text = readSource(value.path);
-      if (sourceFingerprint(value.path, text) !== value.sourceSha256) errors.push(`${at}: stale source fingerprint for ${value.path}`);
+      // The current value is printed so a re-stamp after review needs no separate tool to compute it.
+      const current = sourceFingerprint(value.path, text);
+      if (current !== value.sourceSha256) errors.push(`${at}: stale source fingerprint for ${value.path} (version ${FINGERPRINT_VERSION} fingerprint of the current file: ${current})`);
       return { path: value.path, text };
     } catch { errors.push(`${at}: source does not exist: ${value.path}`); }
   }
@@ -529,7 +531,7 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
     fingerprintVersion(entry, at);
     const call = discovered.get(entry.callKey);
     if (!call) errors.push(`${at}: stale policy key ${entry.callKey}`);
-    else for (const field of ["path", "symbol", "primitive", "reviewedSourceSha256"] as const) if (entry[field] !== call[field]) errors.push(`${at}.${field}: does not match discovered source`);
+    else for (const field of ["path", "symbol", "primitive", "reviewedSourceSha256"] as const) if (entry[field] !== call[field]) errors.push(`${at}.${field}: does not match discovered source (discovered: ${call[field]})`);
     if (entry.disposition !== "guarded" && entry.disposition !== "no-target-secret") errors.push(`${at}.disposition: expected guarded or no-target-secret`);
     substantial(entry.argvSource, `${at}.argvSource`);
     substantial(entry.reason, `${at}.reason`);
@@ -957,10 +959,12 @@ describe("spawn policy fingerprint version 2 (GitLab #1895)", () => {
   });
 
   it("makes the row stale when one token of an argv expression changes in the spawning file or in an input", () => {
-    const spawningEdit = check(reviewed, { ...reviewed, "src/fixture.ts": spawning.replace('const extra=["--version"]', 'const extra=["--verbose"]') }).join("\n");
-    expect(spawningEdit).toContain("entries[0].reviewedSourceSha256: does not match discovered source");
-    const inputEdit = check(reviewed, { ...reviewed, "src/argv-builder.ts": input.replace('"--quiet"', '"--debug"') }).join("\n");
-    expect(inputEdit).toContain("stale source fingerprint for src/argv-builder.ts");
+    const editedSpawning = spawning.replace('const extra=["--version"]', 'const extra=["--verbose"]');
+    const spawningEdit = check(reviewed, { ...reviewed, "src/fixture.ts": editedSpawning }).join("\n");
+    expect(spawningEdit).toContain(`entries[0].reviewedSourceSha256: does not match discovered source (discovered: ${sourceFingerprint("src/fixture.ts", editedSpawning)})`);
+    const editedInput = input.replace('"--quiet"', '"--debug"');
+    const inputEdit = check(reviewed, { ...reviewed, "src/argv-builder.ts": editedInput }).join("\n");
+    expect(inputEdit).toContain(`stale source fingerprint for src/argv-builder.ts (version 2 fingerprint of the current file: ${sourceFingerprint("src/argv-builder.ts", editedInput)})`);
   });
 
   it("keeps a `//` or `/*` inside a string or template literal in the fingerprint", () => {
