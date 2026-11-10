@@ -131,11 +131,16 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
 // Not read, so the redirect stays reported: a computed key (`path.to[k]`), an object holding a spread, a
 // getter, a re-export through a barrel file or `export { NAME }`, a default export, `require`, a builder
 // module outside the scan or over the size cap, an import whose path alias names several files of the
-// scan that disagree, and a head that is not literal (`${target}/x`, `/${id}`).
+// scan that disagree (a file whose object lacks the key, or holds a non-callable literal there, is not a
+// candidate: carbon's four apps each export a `path`), and a head that is not literal (`${target}/x`, `/${id}`).
 
 /** How a builder's output begins: a path-absolute reference, or a query or fragment of the current page. */
 type HeadClass = "path" | "local";
 type Prefix = { text: string; complete: boolean } | { head: HeadClass };
+// "absent": the chain names a key an object literal (no spread, no computed key) does not have, so this
+// module cannot be the one the importer reaches; a candidate that resolves "absent" is not a candidate.
+type Resolution = HeadClass | "absent" | undefined;
+const isHead = (resolution: Resolution): resolution is HeadClass => resolution === "path" || resolution === "local";
 
 const PATH_HEAD = /^\/[A-Za-z0-9_.~-]/;
 const LOCAL_HEAD = /^[?#]/;
@@ -217,7 +222,7 @@ function boundNames(node: ts.Node): Set<string> {
 
 class PathBuilderResolver {
   private readonly modules = new Map<string, ModuleIndex | undefined>();
-  private readonly memo = new Map<string, HeadClass | undefined>();
+  private readonly memo = new Map<string, Resolution>();
   private readonly active = new Set<string>();
   private readonly exporterMemo = new Map<string, ModuleIndex[]>();
 
@@ -249,12 +254,12 @@ class PathBuilderResolver {
   }
 
   /** The head class of `root.members...`, called when `call`, as module `mod` sees it. Undefined when unresolved. */
-  chain(mod: ModuleIndex, root: string, members: readonly string[], call: boolean, depth = 0): HeadClass | undefined {
+  chain(mod: ModuleIndex, root: string, members: readonly string[], call: boolean, depth = 0): Resolution {
     const key = `${mod.path}\0${root}\0${members.join(".")}\0${call}`;
     if (this.memo.has(key)) return this.memo.get(key);
     if (this.active.has(key) || depth > MAX_RESOLUTION_DEPTH) return undefined;
     this.active.add(key);
-    let verdict: HeadClass | undefined;
+    let verdict: Resolution;
     try {
       verdict = this.resolveChain(mod, root, members, call, depth);
     } finally {
@@ -264,28 +269,43 @@ class PathBuilderResolver {
     return verdict;
   }
 
-  private resolveChain(mod: ModuleIndex, root: string, members: readonly string[], call: boolean, depth: number): HeadClass | undefined {
+  private resolveChain(mod: ModuleIndex, root: string, members: readonly string[], call: boolean, depth: number): Resolution {
     const namespace = mod.namespaces.get(root);
     if (namespace !== undefined) {
       const [name, ...rest] = members;
-      return name === undefined ? undefined : this.agree(this.exporters(mod.path, namespace, name).map((target) => this.chain(target, name, rest, call, depth + 1)));
+      return name === undefined ? undefined : this.candidates(this.exporters(mod.path, namespace, name).map((target) => this.chain(target, name, rest, call, depth + 1)));
     }
     const imported = mod.imports.get(root);
-    if (imported) return this.agree(this.exporters(mod.path, imported.specifier, imported.name).map((target) => this.chain(target, imported.name, members, call, depth + 1)));
+    if (imported) return this.candidates(this.exporters(mod.path, imported.specifier, imported.name).map((target) => this.chain(target, imported.name, members, call, depth + 1)));
     const fn = mod.functions.get(root);
     if (fn) return members.length === 0 && call ? this.functionHead(mod, fn, depth) : undefined;
     const init = mod.consts.get(root);
     return init ? this.member(mod, init, members, call, depth) : undefined;
   }
 
-  /** Every candidate module must resolve, and to a head; the weaker class wins when they differ. */
-  private agree(verdicts: (HeadClass | undefined)[]): HeadClass | undefined {
-    if (verdicts.length === 0 || verdicts.some((verdict) => verdict === undefined)) return undefined;
+  /**
+   * The modules an import can name: one that lacks the key is not the target and drops out; every other
+   * one must resolve to a head. With none left the chain is absent, with none at all it is unresolved.
+   */
+  private candidates(verdicts: Resolution[]): Resolution {
+    const present = verdicts.filter((verdict) => verdict !== "absent");
+    if (present.length === 0) return verdicts.length === 0 ? undefined : "absent";
+    return this.agree(present);
+  }
+
+  /** Every verdict must be a head; the weaker class wins when they differ. */
+  private agree(verdicts: Resolution[]): HeadClass | undefined {
+    if (verdicts.length === 0 || !verdicts.every(isHead)) return undefined;
     return verdicts.every((verdict) => verdict === "path") ? "path" : "local";
   }
 
-  private member(mod: ModuleIndex, node: ts.Expression, members: readonly string[], call: boolean, depth: number): HeadClass | undefined {
+  private member(mod: ModuleIndex, node: ts.Expression, members: readonly string[], call: boolean, depth: number): Resolution {
     const target = unwrap(node);
+    // A string, number, object or array literal is never callable, and a string or number has no key outside
+    // its prototype, so a module whose builder is one of these is not the module a call or a deeper key reaches.
+    const scalar = ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target) || ts.isTemplateExpression(target) || ts.isNumericLiteral(target);
+    if (call && members.length === 0 && (scalar || ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target))) return "absent";
+    if (scalar && members.length > 0) return members[0]! in String.prototype || members[0]! in Number.prototype ? undefined : "absent";
     if (members.length === 0) {
       if (ts.isArrowFunction(target) || ts.isFunctionExpression(target)) return call ? this.functionHead(mod, target, depth) : undefined;
       const chain = chainOf(target);
@@ -298,7 +318,8 @@ class PathBuilderResolver {
     const [name, ...rest] = members;
     const named = target.properties.filter((property) => property.name && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === name);
     const property = named[0];
-    if (!property || named.length !== 1) return undefined;
+    if (!property) return target.properties.some((candidate) => candidate.name && ts.isComputedPropertyName(candidate.name)) ? undefined : "absent";
+    if (named.length !== 1) return undefined;
     if (ts.isPropertyAssignment(property)) return this.member(mod, property.initializer, rest, call, depth);
     if (ts.isShorthandPropertyAssignment(property)) return this.chain(mod, property.name.text, rest, call, depth + 1);
     if (ts.isMethodDeclaration(property) && rest.length === 0 && call && property.body) return this.functionHead(mod, property, depth);
@@ -346,7 +367,7 @@ class PathBuilderResolver {
         return first && classOf(this.prefix(mod, first, shadow, depth + 1)) === "path" ? { head: "path" } : unknown;
       }
       const head = this.chain(mod, callee[0]!, callee.slice(1), true, depth + 1);
-      return head ? { head } : unknown;
+      return isHead(head) ? { head } : unknown;
     }
     const chain = chainOf(target);
     if (!chain || shadow.has(chain[0]!)) return unknown;
@@ -354,7 +375,7 @@ class PathBuilderResolver {
     const local = chain.length === 1 && !mod.imports.has(chain[0]!) ? mod.consts.get(chain[0]!) : undefined;
     if (local) return this.prefix(mod, local, new Set(), depth + 1);
     const head = this.chain(mod, chain[0]!, chain.slice(1), false, depth + 1);
-    return head ? { head } : unknown;
+    return isHead(head) ? { head } : unknown;
   }
 
   /** The prefix of a concatenation: literal characters accumulate until a piece is unknown or a builder. */
@@ -397,7 +418,7 @@ export function crossFilePathBuilders(files: readonly GuardListSource[], importe
       // clears and another uses with a different meaning (a local `path`, another module's builder).
       if (chain && (call || chain.length > 1)) {
         const key = `${call ? "call" : "value"}:${chain.join(".")}`;
-        if (!verdicts.has(key)) verdicts.set(key, roots.has(chain[0]!) && resolver.chain(mod, chain[0]!, chain.slice(1), call) !== undefined);
+        if (!verdicts.has(key)) verdicts.set(key, roots.has(chain[0]!) && isHead(resolver.chain(mod, chain[0]!, chain.slice(1), call)));
       }
       ts.forEachChild(node, visit);
     };

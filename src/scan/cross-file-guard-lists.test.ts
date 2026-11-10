@@ -145,8 +145,22 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
     const use = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.a(v);\n';
     expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: (t: string) => t } };" }])).toBe(false);
     expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/y/${id}` } };" }])).toBe(true);
-    // A module of the alias that does not export the name is not a candidate.
+    // A module of the alias that does not export the name, or whose object lacks the key, is not a candidate
+    // (carbon: apps/mes/app/utils/path.ts has no `stockTransfer`); one whose object could hold it is.
     expect(verdict(erp, use, "call:path.to.a", [{ path: "academy/app/utils/path.ts", text: "export const other = 1;\n" }])).toBe(true);
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { b: (t: string) => t } };" }])).toBe(true);
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: 'const k = "a";\nexport const path = { to: { [k]: (t: string) => t } };' }])).toBe(false);
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "const more = {};\nexport const path = { to: { ...more } };" }])).toBe(false);
+    expect(verdict("export const path = { to: {} };", use, "call:path.to.a")).toBe(false);
+    // A module whose member is a string cannot be the one a call reaches (carbon: mes `issue: `${x}/issue``),
+    // nor the one a deeper key reaches (mes `onboarding: `${ERP_URL}/onboarding`` against erp `onboarding.company`).
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: `/m/a` } };" }])).toBe(true);
+    const nested = 'const o = "/onboarding";\nexport const path = { to: { onboarding: { company: `${o}/company` } } };';
+    const useNested = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.onboarding.company + v;\n';
+    expect(verdict(nested, useNested, "value:path.to.onboarding.company", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { onboarding: `${base}/onboarding` } };" }])).toBe(true);
+    // ...unless the deeper key is a string method, which a string does have.
+    const useLength = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.onboarding.length + v;\n';
+    expect(verdict('export const path = { to: { onboarding: { length: "/x" } } };', useLength, "value:path.to.onboarding.length", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { onboarding: `${base}/onboarding` } };" }])).toBe(false);
     const rebound = 'import { path } from "../utils/path";\nexport function go(v: string) { const path = { to: { a: (t: string) => t } }; return path.to.a(v); }\n';
     expect(verdict(erp, rebound, "call:path.to.a")).toBe(false);
   });

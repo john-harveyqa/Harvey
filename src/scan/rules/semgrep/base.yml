@@ -783,9 +783,11 @@ rules:
       computed key (`path.to[key]`), one reached through a barrel re-export, `export { name }`, a
       default export or require, an object that holds a spread, a builder whose head is not literal
       (`/${id}`, `${base}/x` with a base that is not a module const), a builder in a file outside
-      the scan or over 1 MB, an import written through a path alias that matches several files of
-      the scan when they do not all agree, and a file that also binds the imported name itself (a
-      parameter or local of the same name). A
+      the scan or over 1 MB, an import written through a path alias (`~/utils/path`) when the files
+      of the scan whose path ends that way do not all agree (each one that holds the builder must
+      give it such a head; one whose object has no such key, or a string there, is not the imported
+      module), and a file that also binds the imported name itself (a parameter or local of the same
+      name). A
       `safeRedirect`-style check (starts with `/`, not `//`) is not treated as a guard: an interior
       tab (`/<TAB>/evil.example`) passes it and still resolves to another site (GitLab #1588).
     pattern-sources:
