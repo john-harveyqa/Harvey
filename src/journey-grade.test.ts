@@ -164,7 +164,7 @@ describe("conversion conserves the discovery and run populations (#1160 criterio
       expect(graded.tests.map((row) => row.id)).toEqual(fixture.inventory.tests.map((row) => row.id));
       expect(graded.repetitions.map((row) => row.taskId)).toEqual(fixture.run.tasks.map((row) => row.id));
       expect(graded.ledger).toMatchObject({ ok: true, problems: [], suites: { input: fixture.inventory.suites.length, graded: fixture.inventory.suites.length }, tests: { input: fixture.inventory.tests.length, graded: fixture.inventory.tests.length } });
-      expect(graded.inputs).toMatchObject({ inventorySha256: sha256Text(fixture.inventoryText), runSha256: sha256Text(fixture.runText) });
+      expect(graded.inputs).toMatchObject({ inventorySha256: sha256Text(fixture.inventoryText), runSha256: sha256Text(fixture.runText), run: { startedAt: fixture.run.startedAt, endedAt: fixture.run.endedAt } });
     }
     expect(multi.inventory.projects.length, "the multi-project fixture exercises more than one project per suite").toBeGreaterThan(1);
     expect(failing.inventory.tests.length).toBe(2);
@@ -181,6 +181,16 @@ describe("conversion conserves the discovery and run populations (#1160 criterio
     // The blocker keeps the producer's own words: the task's reason and falsifier are not reworded.
     const task = blockedTasks[0]!;
     expect(graded.blockers.find((row) => row.subject.includes(task.id))).toMatchObject({ reasonCode: task.healthReason!.reasonCode, reason: task.healthReason!.reason, falsifier: task.healthReason!.falsifier });
+  });
+
+  it("the delivered artifact names the bytes it was graded from and when that run happened", () => {
+    const graded = grade(failing);
+    const undated = structuredClone(graded) as unknown as { inputs: { run?: unknown } };
+    delete undated.inputs.run;
+    expect(validateJourneyCoverageV1(undated)).toEqual(expect.arrayContaining(["journeyCoverage.inputs.run.startedAt: expected the run's own ISO timestamp", "journeyCoverage.inputs.run.endedAt: expected the run's own ISO timestamp"]));
+    const unbound = structuredClone(graded) as unknown as { inputs: { runSha256: string } };
+    unbound.inputs.runSha256 = "unknown";
+    expect(validateJourneyCoverageV1(unbound)).toContain("journeyCoverage.inputs.runSha256: expected sha256");
   });
 
   it("carries each run task's repetition and shuffle request verbatim", () => {
@@ -456,8 +466,8 @@ describe("the journey tier's verdict feeds M8's degradation (#1160 criterion 4)"
   it("the committed clean-run grade other probe doubles read is what the grader produces for an empty package", () => {
     const committed = JSON.parse(readFileSync(join(REPO_ROOT, "src", "__fixtures__", "journey-grade", "no-suite.grade.json"), "utf8")) as JourneyGradeV1;
     const fresh = grade(empty);
-    // The run artifact carries its own timestamps, so its digest is the one field two runs differ in.
-    expect({ ...committed, inputs: { ...committed.inputs, runSha256: fresh.inputs.runSha256 } }).toEqual(fresh);
+    // The run artifact carries its own timestamps, so they and its digest are what two runs differ in.
+    expect({ ...committed, inputs: { ...committed.inputs, runSha256: fresh.inputs.runSha256, run: fresh.inputs.run } }).toEqual(fresh);
   });
 
   it("a tier that produced no grade always degrades M8, with its reason, provenance and falsifier", () => {

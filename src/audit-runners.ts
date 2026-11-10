@@ -1561,7 +1561,7 @@ const journeyTier = async (ctx: RunContext, testIntent: Finding[] | undefined): 
 };
 
 // The journey tier joins M8's ladder the way the other two tiers do: its record always travels, and
-// a tier that fell short adds its reason, so M8 cannot read `ran` over a journey tier that did not.
+// a tier that fell short adds its reason, which keeps M8 from reading `ran` over a journey tier that did not.
 const withJourneyTier = (result: ProbeResult, journey: JourneyTierResult): ProbeResult => {
   if (result.kind === "examined") {
     const reason = [result.reason, journey.note].filter(Boolean).join(" ");

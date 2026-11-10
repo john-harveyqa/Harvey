@@ -288,7 +288,7 @@ export function gradeJourneys(input: JourneyGradeInput): JourneyGradeV1 {
 
   const grade: JourneyGradeV1 = {
     schemaVersion: 1, kind: "harvey-journey-grade", state: "graded",
-    inputs: { inventorySha256, runSha256: sha256Text(input.runText), testIntent: TEST_INTENT_ABSENT },
+    inputs: { inventorySha256, runSha256: sha256Text(input.runText), run: { startedAt: run.startedAt, endedAt: run.endedAt }, testIntent: TEST_INTENT_ABSENT },
     confirmation, subject: { assesses: "client-existing-tests", independentProof: false },
     tier: tierOf(inventory, tests, journeys, blockers, confirmation, run),
     journeys, tests, suites, projects, blockers, repetitions, reportOnlyTests, ledger,

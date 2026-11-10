@@ -5,6 +5,16 @@
 // production grade-journeys entry point converts the bytes that run wrote, the real M8 probe reads
 // that grade through runAudit, the assembler builds the engagement document and the renderer builds
 // the report. The receipt is the conservation ledger at each of the two delivery seams.
+//
+// Verification commands (retained here per #1160 criterion 8):
+//   focused   pnpm exec vitest run src/journey-grade.test.ts src/journey-grade.e2e.test.ts
+//   full      pnpm verify:changed
+//   real CLI  tools/harvey-tsx src/cli/discover-journeys.ts <target> --out journeys.json
+//             tools/harvey-tsx src/cli/run-journeys.ts --target <target> --inventory journeys.json --out run --authorization authorization.json
+//             tools/harvey-tsx src/cli/run-audit.ts <target> --findings-out engagement.json --journey-run run --journey-confirmation confirmation.json
+//             node report-template/render.mjs engagement.json out
+//   The audit prints `JOURNEY LEDGER PASS` with produced/delivered per population, and
+//   out/report.html carries the Journey Coverage section the renderer reconciled before writing it.
 import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -101,7 +111,7 @@ describe("journey grade — real runner to rendered report (GitLab #1160 criteri
     // 2. Real grader: converts the bytes the runner wrote.
     await quietly(() => gradeJourneysCli(["node", "grade-journeys", "--run", runDir, "--confirmation", confirmationPath, "--out", gradePath], environment));
     const grade = parseJourneyCoverageV1(JSON.parse(readFileSync(gradePath, "utf8"))) as JourneyGradeV1;
-    expect(grade.inputs).toMatchObject({ inventorySha256: sha256Text(inventoryText), runSha256: sha256Text(runText) });
+    expect(grade.inputs).toMatchObject({ inventorySha256: sha256Text(inventoryText), runSha256: sha256Text(runText), run: { startedAt: run.startedAt, endedAt: run.endedAt } });
     expect(grade.ledger).toMatchObject({ ok: true, suites: { input: 1, graded: 1 }, tests: { input: 2, graded: 2 }, repetitions: { input: 1, graded: 1 } });
     expect(grade.tier).toMatchObject({ execution: "complete", reasons: [] });
     expect(Object.fromEntries(grade.journeys.map((row) => [row.id, row.status]))).toEqual({ checkout: "failing", refund: "absent" });

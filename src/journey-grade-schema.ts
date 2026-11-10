@@ -157,7 +157,8 @@ export interface JourneyGradeV1 {
   schemaVersion: 1;
   kind: "harvey-journey-grade";
   state: "graded";
-  inputs: { inventorySha256: string; runSha256: string; testIntent: JourneyTestIntentInputV1 };
+  /** Which bytes were graded and when that run happened, so a grade of an earlier run reads as one. */
+  inputs: { inventorySha256: string; runSha256: string; run: { startedAt: string; endedAt: string }; testIntent: JourneyTestIntentInputV1 };
   confirmation: JourneyConfirmationStateV1;
   /** Fixed, so no row can be read as an independent proof of the application journey. */
   subject: { assesses: "client-existing-tests"; independentProof: false };
@@ -185,7 +186,7 @@ export interface JourneyCoverageNotAssessedV1 {
 
 export type JourneyCoverageV1 = JourneyGradeV1 | JourneyCoverageNotAssessedV1;
 
-/** Client-authored. Binds to the exact inventory bytes so a mapping cannot drift onto a re-discovered tree. */
+/** Client-authored. Binds to the exact inventory bytes, so a mapping made for one discovery is refused against another. */
 export interface JourneyConfirmationV1 {
   schemaVersion: 1;
   kind: "harvey-journey-confirmation";
@@ -295,6 +296,11 @@ export function validateJourneyCoverageV1(value: unknown): string[] {
   if (value.state !== "graded") return [...problems, "journeyCoverage.state: expected graded or not-assessed"];
   exactKeys(value, ["schemaVersion", "kind", "state", "inputs", "confirmation", "subject", "tier", "journeys", "tests", "suites", "projects", "blockers", "repetitions", "reportOnlyTests", "ledger"], "journeyCoverage", problems);
   if (!isObject(value.subject) || value.subject.assesses !== "client-existing-tests" || value.subject.independentProof !== false) problems.push("journeyCoverage.subject: a journey grade assesses the client's existing tests and is never an independent proof");
+  const inputs = isObject(value.inputs) ? value.inputs : {};
+  for (const key of ["inventorySha256", "runSha256"]) if (typeof inputs[key] !== "string" || !/^[a-f0-9]{64}$/.test(inputs[key])) problems.push(`journeyCoverage.inputs.${key}: expected sha256`);
+  const ranAt = isObject(inputs.run) ? inputs.run : {};
+  for (const key of ["startedAt", "endedAt"]) if (!text(ranAt[key]) || Number.isNaN(Date.parse(ranAt[key]))) problems.push(`journeyCoverage.inputs.run.${key}: expected the run's own ISO timestamp`);
+  if (!isObject(inputs.testIntent) || !["consumed", "absent"].includes(String(inputs.testIntent.state))) problems.push("journeyCoverage.inputs.testIntent.state: expected consumed or absent");
   const confirmation = isObject(value.confirmation) ? value.confirmation : {};
   if (!["bound", "absent", "invalid"].includes(String(confirmation.state))) problems.push("journeyCoverage.confirmation.state: expected bound, absent or invalid");
 

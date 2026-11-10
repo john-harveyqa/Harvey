@@ -4,7 +4,11 @@
   "state": "graded",
   "inputs": {
     "inventorySha256": "8134a21ddac8f40c6c65a09780619e25ea81bd6c3f8bb38c398583a76ae1b993",
-    "runSha256": "a7350eace7668bf9389908b367fef23a2643c838bff612baa037dc9de8ccf82f",
+    "runSha256": "e913ff0290bf5a948b224cca22974177e31911f4a89af79ec807a1ddd3611339",
+    "run": {
+      "startedAt": "2026-11-10T22:38:06.707Z",
+      "endedAt": "2026-11-10T22:38:06.709Z"
+    },
     "testIntent": {
       "state": "absent",
       "reason": "The test-intent tier's findings were not supplied to the grader, so no assertion finding could be linked to this test.",
