@@ -1637,5 +1637,21 @@
     "approvedAt": "2026-11-10",
     "appliedAt": "2026-11-10",
     "appliedHash": "7a98fb121e9acf90ca386f07077c347810ffb5854c24bf953018b25e950a26aa"
+  },
+  {
+    "id": "DD-0105",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "Bound such children by CPU progress instead of\nwall time (see `cpuProgress` in `src/cli/dry-run-registry-input-cli.test.ts`, GitLab #1395).",
+    "recommended": "Bound such children by CPU progress instead of\nwall time (GitLab #1395). The one decision for stall, budget and wall ceiling is `createCpuBoundJudge` in `src/process-group-cpu.ts`, and the one test-side runner is `startCpuBoundedChild` in `src/cli/cpu-bound-child-test-support.ts` (GitLab #1684): it spawns the child detached so the whole process group, never the leader alone, is measured (`/proc` on Linux, `ps` on macOS), and it kills the group when the child closes, on cancel, and when the vitest worker itself exits (GitLab #1831). Do not add another runner; `cpuProgress` in `src/cli/dry-run-registry-input-cli.test.ts` is the same judge and meter behind an older option name. A stall window is judged to the moment the CPU sample was requested, not to when its result landed, so a slow sampler never counts as a stall on its own (GitLab #1748).",
+    "claim": "the section points at the hand-rolled cpuProgress reader and does not name the shared judge (createCpuBoundJudge) and runner (startCpuBoundedChild) that !211 made the single decision",
+    "provenance": "MEASURED 2026-11-10 — src/process-group-cpu.ts createCpuBoundJudge; src/cli/cpu-bound-child-test-support.ts startCpuBoundedChild; request-time stall window (#1748) at src/process-group-cpu.ts:164-166",
+    "reportedBy": "sweep supervisor",
+    "reportedAt": "2026-11-10",
+    "status": "applied",
+    "approvedWording": "Bound such children by CPU progress instead of\nwall time (GitLab #1395). The one decision for stall, budget and wall ceiling is `createCpuBoundJudge` in `src/process-group-cpu.ts`, and the one test-side runner is `startCpuBoundedChild` in `src/cli/cpu-bound-child-test-support.ts` (GitLab #1684): it spawns the child detached so the whole process group, never the leader alone, is measured (`/proc` on Linux, `ps` on macOS), and it kills the group when the child closes, on cancel, and when the vitest worker itself exits (GitLab #1831). Do not add another runner; `cpuProgress` in `src/cli/dry-run-registry-input-cli.test.ts` is the same judge and meter behind an older option name. A stall window is judged to the moment the CPU sample was requested, not to when its result landed, so a slow sampler never counts as a stall on its own (GitLab #1748).",
+    "approvedBy": "operator (chat 2026-11-10: exact reworded text shown, All approved)",
+    "approvedAt": "2026-11-10",
+    "appliedAt": "2026-11-10",
+    "appliedHash": "ca57996a0149f967920f86dd77400a93a6b4d012405a31d640d3215e65a41f3f"
   }
 ]
