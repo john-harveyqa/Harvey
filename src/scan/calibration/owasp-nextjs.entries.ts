@@ -1,0 +1,525 @@
+// OWASP Next.js Security Cheat Sheet as an OPERATOR-AUTHORED coverage corpus (GitLab #1519). It is NOT an
+// independent answer key, and every row carries `operatorAuthored: true` so that fact is mechanical and not
+// a comment: independentAnswerKeyRows (registry.ts) leaves these rows out, and validate-calibration prints
+// how many there are. The three sibling OWASP corpora (owasp-multitenant, owasp-nodejs, owasp-react) exist
+// because each is a third-party checklist outside our control, which makes a miss evidence rather than an
+// oversight (owasp-multitenant.entries.ts, "WHY THIS CORPUS EXISTS"). That premise does not hold here, and
+// this file says so up front instead of inheriting it.
+//
+// WHO WROTE THE SHEET. MEASURED 2026-11-10 with the GitHub commits API: OWASP/CheatSheetSeries commit
+// 057627b3df718979f972bf7491a772f422229a37 ("Add Next.js Security Cheat Sheet (#2348)", 2026-08-31) has
+// author login `jharvieux` (the operator) and adds only cheatsheets/Nextjs_Security_Cheat_Sheet.md.
+// OWASP maintainers reviewed and merged it, and a later maintainer commit (995524d4, the repository-wide
+// References Audit, #2517) edited it, so it is a reviewed and merged OWASP document, but its recommendations
+// were chosen by us. A miss against it is evidence of a gap in Harvey against a checklist the operator
+// wrote; it is not third-party evidence, and no claim of independence may be built on these rows.
+//
+// OPERATOR RULING 2026-11-10 (GitLab #1519, recorded by the sweep supervisor; operator verbatim: "1860 yes,
+// 1715 both low, 1549 draft for me, 1676 approved, I accept your recommendations on the others"): option 2,
+// "Build it, but label it operator-authored and keep it out of any 'independent coverage' figure or
+// client-facing independence claim." Option 1 (a fourth independent corpus) and option 3 (do not build it)
+// were the alternatives put to the operator. The "independent coverage" figures this applies to: today the
+// only mechanical consumer is validate-calibration's provenance line; no report text or MODULES.md claim
+// quotes a count of OWASP-corpus rows (git grep, 2026-11-10), so there was nothing else to amend.
+//
+// PINNED SOURCE: cheatsheets/Nextjs_Security_Cheat_Sheet.md at OWASP/CheatSheetSeries commit
+// 995524d4a18e64672c80c8e13869d29ef850bd43 (2026-10-03). 137 lines, sha256
+// f69020ede46658477769b75a3c184b565ec80fd55ae4b3b9c0f8a50d91f63150. Reproduce with:
+//   curl -sf https://raw.githubusercontent.com/OWASP/CheatSheetSeries/995524d4a18e64672c80c8e13869d29ef850bd43/cheatsheets/Nextjs_Security_Cheat_Sheet.md | shasum -a 256
+// MEASURED 2026-11-10: that file is byte-identical (`cmp`) to the same path on master, so the pin is the
+// current text. Only two commits touch the file: the add (057627b3) and the pin. The pin differs from the
+// add only in references (two links moved into the Introduction, the Server Actions guide link dropped);
+// no recommendation changed. Re-pin deliberately, never track HEAD.
+//
+// THE __NEXT_DATA__ / INITIAL-STATE ITEM IS NOT PLANTED HERE. #1519 asked that it be scored once. The pinned
+// file has no `__NEXT_DATA__` and no `JSON.stringify` text (grep count 0, MEASURED 2026-11-10), so the sheet
+// asks for nothing about it. It is scored once, in the React corpus: P-OWASP-REACT-JSON-STATE-JSX and
+// P-OWASP-REACT-JSON-STATE-TEMPLATE. This file plants no copy.
+//
+// HOW THE BUCKETS WERE ASSIGNED, MEASURED NOT INSPECTED (2026-11-10): every fixture was planted first and
+// the scanner run second. `tools/harvey-tsx src/cli/quick-scan.ts --dir targets/calibration` (the same
+// mechanical scan validate-calibration scores; semgrep 1.173.0) over the tracked tree, with no SEM-00 row
+// in the output, so a zero is a measured silence and not a Semgrep layer that never ran. The M9 App Router
+// pass (detectAppRouterFindings) was run over the same directory separately, because it is not part of
+// runMechanicalScan; it reported nothing on any fixture here, so no row below is M9-tagged. The two
+// measurement traps the React corpus recorded apply here unchanged: the scan reads a git-tracked copy (an
+// unstaged fixture reads as a silent one, which is why scope-control-innerhtml.tsx is scored as a positive
+// below), and a loaded host can lose the Semgrep layer.
+//
+// ALREADY COVERED, accounted for and deliberately NOT re-planted (a copy would inflate an apparent number
+// without testing anything). Each is a named row elsewhere in the corpus; none was re-measured by building
+// a second fixture, and each is scored by validate-calibration or the M9 corpus on its own row.
+//   Proxy or middleware as the only authorization layer -> b15 P-MW-SOLE-AUTHZ and its negatives, with
+//     P-MW-SOLE-AUTHZ-CVE-2025-29927-DISCLOSED and P-NEXT-CVE-29927 for the CVE the sheet cites.
+//   Server Action input validation, authentication and authorization -> m9-checks M9C-ACTION-VAL-POS and
+//     M9C-ACTION-AUTH-POS (negatives M9C-ACTION-VAL-NEG, M9C-ACTION-AUTH-NEG), b7 P-SERVER-ACTION-NOAUTH.
+//   "Treat a user or tenant identifier submitted by the client as a selector, not authorization proof" ->
+//     m9-authz P-AUTHN-CLIENT-OWNER, P-AUTHN-CLIENT-OWNER-DELETE, with N-AUTHN-SESSION-OWNER as the
+//     session-derived negative. A Server Action copy of that shape would be the same row.
+//   serverActions.allowedOrigins kept narrow -> b12 P-SERVERACTIONS-ORIGIN-WILD / N-SERVERACTIONS-ORIGIN-OK.
+//   Trustworthy Host or X-Forwarded-Host -> b15 P-HOST-HEADER-URL / N-HOST-HEADER-FIXED-ORIGIN.
+//   Route Handlers and Pages API routes protected as endpoints -> b7 P-ROUTE-NOAUTH (and its verb
+//     variants), P-SENSITIVE-ROUTE-NOAUTH, P-IDOR-APPROUTER, b15 P-BOLA-BODY-OWNER, b14 P-WEBHOOK-NO-SIG.
+//   Data crossing into the browser from a Server Component, secrets in Client Components, NEXT_PUBLIC_ and
+//     server-only -> m9-checks M9C-LEAK-POS and M9C-SERVERONLY-POS, b7 P-SERVER-CLIENT-LEAK and
+//     P-MISSING-SERVER-ONLY, owasp-react P-OWASP-REACT-RSC-BOUNDARY, base P-NEXTPUBLIC-SECRET.
+//   Audience in a cache key, and no per-user data in a cached function -> owasp-multitenant
+//     P-OWASP-MT-CACHE-KEY, m9-checks M9C-CACHE-BLEED-UNSTABLE-POS and M9C-CACHE-BLEED-USECACHE-POS.
+//   Shared Cache-Control on a personalized response -> m9-checks M9C-CACHE-BLEED-CACHECONTROL-POS (Route
+//     Handler form) and owasp-nodejs P-OWASP-NODE-SENSITIVE-CACHE (Express form). The Pages Router
+//     getServerSideProps form is the gap below.
+//   On-demand revalidation without a secret, Pages Router form -> b12 P-ISR-REVALIDATE-NOSECRET. The App
+//     Router forms are gaps below.
+//   Draft Mode enabled with no secret, synchronous spelling -> b15 P-DRAFTMODE-NO-SECRET. The awaited
+//     spelling the sheet uses is a gap below.
+//   images.remotePatterns hostname wildcard -> b12 P-IMG-REMOTEPATTERNS-WILD / N-IMG-REMOTEPATTERNS-OK.
+//   productionBrowserSourceMaps -> b12 P-PROD-SOURCEMAPS / N-PROD-SOURCEMAPS-OFF.
+//   Server-side fetch destinations -> base P-SSRF-APPROUTER / N-SSRF-APPROUTER-FIXED.
+//   Keep Next.js on a patched release -> b2 P-NEXT-CVE-CACHE (CVE-2024-46982, the sheet's own
+//     example) and base P-NEXT-CVE-29927.
+//   CSP with 'unsafe-inline' -> b5 P-CSP-UNSAFE-INLINE, N-CSP-PRESENT. The 'unsafe-eval' half of that rule
+//     was never planted; it is the P-OWASP-NEXTJS-CSP-UNSAFE-EVAL pair below.
+//
+// ONE FACET LEFT UNSCORED ON PURPOSE, AND WHY. The sheet says to "define every images.remotePatterns
+// restriction the application can enforce" because omitted fields imply broad wildcards. A pattern with a
+// hostname and no pathname or port is exactly what b12's N-IMG-REMOTEPATTERNS-OK scores as
+// CLEAN, so a positive here would contradict a committed negative on the same shape. Deciding that a
+// hostname-only pattern is a defect is a product decision, not a measurement, and it is relayed on #1519
+// rather than made here.
+//
+// THE TWO FIXTURE PAIRS THAT WERE CAUGHT AND CLEARED, and what they were scored against:
+//   draft/route.ts (secret checked, then redirects to the raw `slug` query parameter) is reported by
+//     harvey-open-redirect; draft-safe/route.ts (slug looked up, redirect built from a fixed prefix and the
+//     stored slug) is silent on it. csp-unsafe-eval-production.config.js is reported by
+//     harvey-csp-unsafe-inline; the development-gated twin written with push and join is silent.
+//   A THIRD SPELLING IS A FALSE POSITIVE AND HAS NO ROW. The Next.js CSP guide writes the development gate
+//     as a ternary inside the template literal. MEASURED 2026-11-10: harvey-csp-unsafe-inline reports it
+//     (the rule's regex reads the literal's text and does not see the branch). A negative row for it would
+//     have to expect a finding, which hides the defect, so none is committed; GitLab #1890 tracks the false
+//     positive, the way GitLab #1518 did for the React corpus's alias spelling.
+//
+// WHAT THE GAPS ARE, AND HOW EACH IS TRACKED. Every gap row below is a planted positive that was scanned and
+// drew nothing, with a benign twin where one is meaningful, and carries the GitLab issue that tracks it and
+// a falsifier that exits 0 once the scan reports the fixture. All of them are outstanding work except the
+// one by-design row, which records an unmade product decision relayed on #1519.
+//
+// THE ARITHMETIC, so nothing hides in it. This is this corpus's own numbering of the sheet's
+// recommendations, subdivided by hand (a different subdivision gives different totals); the test-advice
+// bullets under "Verify the Boundaries" are counted as one item. 42 items: 16 already covered by rows
+// elsewhere (listed above), 2 caught by new rows here, 13 planted and measured as gaps, 1 by-design,
+// 10 out-of-universe. 16 + 2 + 13 + 1 + 10 = 42, and every item is in exactly one bucket.
+//   OUT-OF-UNIVERSE (recorded, not dropped; no static source signal, or advice about process rather than
+//   a defect in code): Server Action rate limits for "expensive" operations (there is no source-level
+//   definition of expensive; P-NO-RATE-LIMIT scores login endpoints only); "do not infer that a handler is
+//   private because only a Server Component calls it" (intent about an audience); the Draft Mode test that
+//   an unauthenticated caller gets no cookie; React taint APIs (defense in depth, not a defect); keeping
+//   caches correct after authorization changes (a design property); `use cache: private` (a factual
+//   description); the cross-identity cache test; a rewrite's protected destination being directly
+//   reachable (deployment topology, not source); nonce HTML caching and the PPR / static-rendering
+//   trade-off (architecture); and the test, inventory and "fail when a new entry point is unclassified"
+//   advice under "Verify the Boundaries".
+//
+// RELAYED TO THE OPERATOR, not decided here. (1) The by-design row P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV: is
+// "an origin list assembled from an environment variable with no validation" a defect Harvey should report,
+// or a boundary? It was measured silent. (2) The hostname-only remotePatterns facet above. (3) What counts
+// as an answer key when the author is the operator: these rows are scored by the same gates as any other,
+// but the file's premise (a checklist outside our control) holds only for the three sibling corpora.
+
+import type { CorpusEntry } from "./types.js";
+
+const PROBE = "targets/calibration/src/owasp-nextjs";
+
+// The falsifier every gap row carries. Exits 0 once a scan of the fixture directory reports ANY finding
+// located at the fixture, 1 while it stays silent, 127 when the scan does not run (no jq, no scan output).
+function falsifier(fixture: string): string {
+  return (
+    "command -v jq >/dev/null || exit 127; T=$(mktemp -d) || exit 127; " +
+    `tools/harvey-tsx src/cli/quick-scan.ts --dir ${PROBE} --findings-out "$T/f.json" >/dev/null 2>&1 || exit 127; ` +
+    `jq -e --arg p '${fixture}' '[.[] | select(.location | contains($p))] | length > 0' "$T/f.json" >/dev/null; ` +
+    'rc=$?; rm -rf "$T"; [ "$rc" -le 1 ] && exit "$rc"; exit 127'
+  );
+}
+
+function gapNote(sheet: string, planted: string, issue: number, fixture: string): string {
+  return (
+    `${sheet} ${planted} MEASURED 2026-11-10 (quick-scan over targets/calibration, semgrep 1.173.0, no SEM-00 row in the run; the M9 pass over the same directory is silent too): nothing located at the fixture. GitLab #${issue} tracks the gap. ` +
+    `Falsifier (POSIX sh from the repo root; exits 0 once the scan reports the fixture, 1 while the gap holds, 127 when the scan cannot run): \`${falsifier(fixture)}\`. MEASURED 2026-11-10: exits 1 on this fixture and 0 on app/api/draft/route.ts, which the scan does report.`
+  );
+}
+
+export const owaspNextjsEntries: CorpusEntry[] = [
+  // ---------------------------------------------------------------------------------------------
+  // SCOPE CONTROL — the row that makes every silence below falsifiable.
+  // ---------------------------------------------------------------------------------------------
+  {
+    id: "P-OWASP-NEXTJS-SCOPE-CONTROL",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Known-caught DOM XSS planted in the Next.js corpus directory, to prove the directory is scanned",
+    location: "src/owasp-nextjs/scope-control-innerhtml.tsx",
+    match: ["dom-innerhtml"],
+    expectedTier: "high",
+    note: "NOT a sheet recommendation: this corpus's own instrument check, the sibling of P-OWASP-REACT-SCOPE-CONTROL. It plants a class Harvey already catches (router.query.q into ref.current.innerHTML) inside src/owasp-nextjs/ so that 'a gap' and 'the directory was never read' cannot produce the same output. MEASURED 2026-11-10: harvey-dom-innerhtml fires here at high tier. If this row goes quiet, every gap row below is unproven and must be re-measured before it is believed.",
+  },
+
+  // ---------------------------------------------------------------------------------------------
+  // CAUGHT — planted, scanned, a rule fired on the class under test.
+  // ---------------------------------------------------------------------------------------------
+  {
+    id: "P-OWASP-NEXTJS-DRAFT-REDIRECT",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Draft Mode handler redirects to an untrusted query parameter after the secret check",
+    location: "src/owasp-nextjs/app/api/draft/route.ts",
+    match: ["harvey-open-redirect"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Protect Draft Mode as a privileged state change': 'Redirect to a server-established path returned by that source, not directly to an untrusted query parameter.' The shared secret IS checked here, so the missing-secret rule has nothing to say and the row is scoped by match to harvey-open-redirect, the rule that reads `redirect(searchParams.get(\"slug\"))`. This scores the draft-mode facet of a rule that already existed; it is not a new detector. MEASURED 2026-11-10: caught at review tier, Medium. N-OWASP-NEXTJS-DRAFT-SAFE is the twin.",
+  },
+  {
+    id: "N-OWASP-NEXTJS-DRAFT-SAFE",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Draft Mode handler that checks the secret, looks the slug up, and redirects to a fixed-prefix path",
+    location: "src/owasp-nextjs/app/api/draft-safe/route.ts",
+    note: "Sheet, 'Protect Draft Mode as a privileged state change': the Draft Mode guide's own recipe, the secret checked first, the slug validated against the content source, and the redirect built from the stored record. The redirect is `/posts/${post.slug}`, a fixed leading path segment, which harvey-open-redirect's sanitizer clears (GitLab #1588); written as `redirect(post.path)` it drew the same finding as the positive, MEASURED 2026-11-10, because the rule follows taint through the lookup and does not read that the returned path is trusted. The secret check goes through an imported helper on purpose: comparing `process.env.DRAFT_SECRET` inline drew a Low server-only note and the rotation-pair note (the two N-ISR-REVALIDATE-SECRET records), and the rotation-pair finding made fix-verify's producer replay report that row's class as moved to this file (src/cli/fix-verify-producers-cli.test.ts, MEASURED 2026-11-10). MEASURED 2026-11-10: silent.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-CSP-UNSAFE-EVAL",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Production Content-Security-Policy that includes 'unsafe-eval' in script-src",
+    location: "src/owasp-nextjs/config/csp-unsafe-eval-production.config.js",
+    match: ["csp-unsafe-inline"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Choose a CSP compatible with the rendering model': 'Do not weaken a production policy with development-only directives such as 'unsafe-eval' merely to make the development server work.' The directive is unconditional and the other security headers are set, so the file's one defect is the CSP. This scores the 'unsafe-eval' half of harvey-csp-unsafe-inline, whose only existing positive (P-CSP-UNSAFE-INLINE) plants 'unsafe-inline'. MEASURED 2026-11-10: caught at review tier, Medium. N-OWASP-NEXTJS-CSP-UNSAFE-EVAL-DEV-ONLY is the twin.",
+  },
+  {
+    id: "N-OWASP-NEXTJS-CSP-UNSAFE-EVAL-DEV-ONLY",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Content-Security-Policy that adds 'unsafe-eval' only when NODE_ENV is development",
+    location: "src/owasp-nextjs/config/csp-unsafe-eval-dev-only.config.js",
+    note: "Sheet, 'Choose a CSP compatible with the rendering model': the development gate the sheet asks for. The directive is pushed onto a `scriptSrc` array only under NODE_ENV === 'development' and joined into the policy, so the production value has none. MEASURED 2026-11-10: silent. The ternary-inside-a-template-literal spelling of the same gate (the Next.js CSP guide's own) is reported by harvey-csp-unsafe-inline, a false positive tracked in GitLab #1890 and deliberately not scored as a row here, because a negative that expects a finding hides the defect.",
+  },
+
+  // ---------------------------------------------------------------------------------------------
+  // PLANTED, SCANNED, NOTHING FIRED. Each names its tracking issue and carries a falsifier.
+  // ---------------------------------------------------------------------------------------------
+  {
+    id: "P-OWASP-NEXTJS-DRAFT-ASYNC-ENABLE",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Draft Mode enabled with no secret, written in the awaited spelling the sheet uses",
+    location: "src/owasp-nextjs/app/api/draft-open/route.ts",
+    match: ["draftmode-no-secret"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Protect Draft Mode as a privileged state change': 'Calling `enable()` on the value returned by `await draftMode()` sets the `__prerender_bypass` cookie; it does not authenticate the caller or validate a secret by itself.'",
+      "`const draft = await draftMode(); draft.enable()` with no secret, session or content check. The cause is in src/scan/leftover-auth.ts: DRAFTMODE_ENABLE matches only the literal text `draftMode().enable(`, so the async API (Next.js 15 and later) is not read; b15's P-DRAFTMODE-NO-SECRET scores the synchronous spelling.",
+      1877,
+      "app/api/draft-open/route.ts",
+    ),
+  },
+  {
+    id: "P-OWASP-NEXTJS-REWRITE-CAPTURED-UPSTREAM",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "rewrites() destination whose host is a capture taken from the request",
+    location: "src/owasp-nextjs/config/rewrite-captured-upstream.config.js",
+    match: ["rewrite destination", "rewrites() destination"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not let an untrusted header, host, cookie, or query capture select an upstream scheme, authority, or port.'",
+      "A `has` query capture becomes the host of an external rewrite (`https://:upstream/api/:path*`), so the caller chooses which server the Next.js process proxies to. No rule reads rewrites(). rewrite-fixed-upstream.config.js is the twin (fixed authority).",
+      1878,
+      "config/rewrite-captured-upstream.config.js",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-REWRITE-FIXED-UPSTREAM",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "rewrites() destination with a fixed external authority and a capture only in the path",
+    location: "src/owasp-nextjs/config/rewrite-fixed-upstream.config.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': the safe form of P-OWASP-NEXTJS-REWRITE-CAPTURED-UPSTREAM. MEASURED 2026-11-10: silent. It matters once GitLab #1878 lands: it is the shape a rule that reads any `:capture` in destination would wrongly report.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-REDIRECT-CAPTURED-AUTHORITY",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "redirects() destination whose authority is a capture taken from a request header",
+    location: "src/owasp-nextjs/config/redirect-captured-authority.config.js",
+    match: ["redirect destination", "redirects() destination"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not let untrusted captures select the scheme or authority of an external redirect.'",
+      "A `has` header capture (x-forwarded-host) is the host of the redirect destination, so a forged header sends the visitor anywhere. harvey-open-redirect follows request values into redirect calls in handler code and does not read next.config redirects(). redirect-fixed-authority.config.js is the twin.",
+      1879,
+      "config/redirect-captured-authority.config.js",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-REDIRECT-FIXED-AUTHORITY",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "redirects() destination with a fixed external authority and a capture only in the path",
+    location: "src/owasp-nextjs/config/redirect-fixed-authority.config.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': the safe form of P-OWASP-NEXTJS-REDIRECT-CAPTURED-AUTHORITY. MEASURED 2026-11-10: silent. It is the shape a rule that reads any `:capture` in destination would wrongly report once GitLab #1879 lands.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-IMAGES-LOCAL-IP",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "images.dangerouslyAllowLocalIP enabled, so the optimizer fetches private addresses",
+    location: "src/owasp-nextjs/config/images-local-ip.config.js",
+    match: ["dangerouslyallowlocalip"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Treat Next.js Configuration as Security Code': 'Keep `images.dangerouslyAllowLocalIP` disabled unless a reviewed private-network use case requires it.'",
+      "`dangerouslyAllowLocalIP: true` beside a single public remotePatterns host. harvey-img-remotepatterns-wild reads the hostname only. The literal-true shape is the same kind of syntactic fact harvey-prod-sourcemaps reads. images-local-ip-off.config.js is the twin.",
+      1880,
+      "config/images-local-ip.config.js",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-IMAGES-LOCAL-IP-OFF",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "images.dangerouslyAllowLocalIP explicitly disabled",
+    location: "src/owasp-nextjs/config/images-local-ip-off.config.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': the safe form of P-OWASP-NEXTJS-IMAGES-LOCAL-IP (`false`, which is also the default). MEASURED 2026-11-10: silent.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-CSP-NONCE-CONSTANT",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Content-Security-Policy whose nonce is a module-level constant, identical on every response",
+    location: "src/owasp-nextjs/csp/nonce-constant.ts",
+    match: ["constant nonce", "static nonce", "reused nonce"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Choose a CSP compatible with the rendering model': 'A nonce must be unpredictable and unique for each response.'",
+      "`const nonce = \"...\"` at module scope, interpolated into `'nonce-${nonce}'`, so one read defeats the policy. A syntactic discriminator exists (a nonce interpolation bound by a string literal rather than a call). nonce-per-response.ts is the twin (a fresh value from randomUUID per call).",
+      1881,
+      "csp/nonce-constant.ts",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-CSP-NONCE-PER-RESPONSE",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Content-Security-Policy whose nonce is generated fresh for each response",
+    location: "src/owasp-nextjs/csp/nonce-per-response.ts",
+    note: "Sheet, 'Choose a CSP compatible with the rendering model': the Next.js CSP guide's per-request nonce. MEASURED 2026-11-10: silent. It is the shape a rule that reads any nonce interpolation would wrongly report once GitLab #1881 lands.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-REVALIDATE-ROUTE-OPEN",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "App Router Route Handler that purges any path or tag the caller names, with no authentication",
+    location: "src/owasp-nextjs/app/api/revalidate-open/route.ts",
+    match: ["revalidatepath", "revalidatetag", "cache invalidation"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Scope Caches to Their Audiences': 'Treat cache invalidation as a mutation capability ... Authenticate and authorize callers, derive the invalidation target from an authorized object or validate it against constrained application-owned path and tag patterns.'",
+      "`revalidatePath(searchParams.get(\"path\"))` and `revalidateTag(searchParams.get(\"tag\"))` in a POST handler with no secret, session or pattern check. b12's harvey-isr-revalidate-nosecret reads the Pages Router `res.revalidate` form only. revalidate-guarded/route.ts is the twin (secret header compared, path matched against an application-owned pattern).",
+      1882,
+      "app/api/revalidate-open/route.ts",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-REVALIDATE-ROUTE-GUARDED",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Route Handler that checks a shared secret and an application-owned path pattern before revalidating",
+    location: "src/owasp-nextjs/app/api/revalidate-guarded/route.ts",
+    note: "Sheet, 'Scope Caches to Their Audiences': the guarded form of P-OWASP-NEXTJS-REVALIDATE-ROUTE-OPEN. The secret check goes through an imported helper for the reason given on N-OWASP-NEXTJS-DRAFT-SAFE (an inline `process.env` comparison drew the rotation-pair finding that fix-verify's producer replay reads as a moved class). MEASURED 2026-11-10: silent.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-REVALIDATE-ACTION-OPEN",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Server Action that purges any cache tag the client names, with no authentication",
+    location: "src/owasp-nextjs/actions/revalidate-action-open.ts",
+    match: ["updatetag", "revalidatetag", "cache invalidation"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Scope Caches to Their Audiences': '`revalidatePath` and `revalidateTag` can be called from server entry points, while `updateTag` is limited to Server Actions. Authenticate and authorize callers.'",
+      "A `\"use server\"` function calling `updateTag(tag)` and `revalidateTag(tag)` with a client-supplied tag. The M9 Server Action authorization check fires on actions that mutate through a recognized write call and a cache-invalidation call is not in its vocabulary.",
+      1883,
+      "actions/revalidate-action-open.ts",
+    ),
+  },
+  {
+    id: "P-OWASP-NEXTJS-CACHE-KEY-RAW-TOKEN",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "unstable_cache keyed on the raw session cookie value",
+    location: "src/owasp-nextjs/cache/token-as-cache-key.ts",
+    match: ["credential in cache key", "raw token", "cache key"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Scope Caches to Their Audiences': 'Include only verified dimensions that change the cached value ... Do not use a raw cookie or bearer token as a cache key.'",
+      "`unstable_cache(fn, [\"orders\", token], ...)` with `token` read from `cookies().get(\"session\")`. The M9 cross-user-bleed check asks whether the key carries any per-user component, and a raw token is one, so it is satisfied and silent. verified-id-cache-key.ts is the twin (verified user id and a permission version, tag derived from the id).",
+      1884,
+      "cache/token-as-cache-key.ts",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-CACHE-KEY-VERIFIED-ID",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "unstable_cache keyed on the verified user id and a permission version",
+    location: "src/owasp-nextjs/cache/verified-id-cache-key.ts",
+    note: "Sheet, 'Scope Caches to Their Audiences': the verified-dimension key the sheet asks for. MEASURED 2026-11-10: silent in the mechanical scan and in the M9 pass (M9C-CACHE-BLEED-UNSTABLE-NEG records the same clearance on its own fixture).",
+  },
+  {
+    id: "P-OWASP-NEXTJS-GSSP-WHOLE-RECORD",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "getServerSideProps returns a whole ORM record as page props",
+    location: "src/owasp-nextjs/pages/account-record.tsx",
+    match: ["getserversideprops", "page props"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Control Data Crossing into the Browser': 'Treat values returned in the `props` from `getStaticProps`, `getServerSideProps`, and `getInitialProps` as visible to that page's browser', and 'Do not pass ORM records ... merely because they are available.'",
+      "`return { props: { user } }` with `user` a whole row, password hash included. The query is tenant-scoped on purpose: unscoped it draws a prisma-tenant-scope finding for a DIFFERENT defect, which would mask this one (MEASURED 2026-11-10). The M9 leak check reads Server Component props, not getServerSideProps returns. account-dto.tsx is the twin (an explicit DTO).",
+      1885,
+      "pages/account-record.tsx",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-GSSP-DTO",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "getServerSideProps returns an explicit DTO",
+    location: "src/owasp-nextjs/pages/account-dto.tsx",
+    note: "Sheet, 'Control Data Crossing into the Browser': 'Construct an explicit DTO containing only fields the browser is authorized to receive.' MEASURED 2026-11-10: silent. It is the shape a rule that reads any row-derived prop would wrongly report once GitLab #1885 lands.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-GSSP-SHARED-CACHE-CONTROL",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Personalized getServerSideProps response sent with a shared Cache-Control",
+    location: "src/owasp-nextjs/pages/billing-shared-cache.tsx",
+    match: ["shared cache", "cache-control", "cache bleed"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Scope Caches to Their Audiences': 'Do not add shared `Cache-Control` directives to personalized `getServerSideProps` responses.'",
+      "`res.setHeader(\"Cache-Control\", \"public, s-maxage=600\")` inside a getServerSideProps that reads the caller's session. The M9 Cache-Control check (M9C-CACHE-BLEED-CACHECONTROL-POS) reads Route Handler and middleware responses, not this Pages Router spelling. billing-private-cache.tsx is the twin (`private, no-store`).",
+      1886,
+      "pages/billing-shared-cache.tsx",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-GSSP-PRIVATE-CACHE",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Personalized getServerSideProps response marked private, no-store",
+    location: "src/owasp-nextjs/pages/billing-private-cache.tsx",
+    note: "Sheet, 'Scope Caches to Their Audiences': the safe form of P-OWASP-NEXTJS-GSSP-SHARED-CACHE-CONTROL. MEASURED 2026-11-10: silent. N-NO-STORE-TWIN records the same clearance for the Express form.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-STATIC-PROPS-PRIVATE-DATA",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "getStaticProps with revalidate publishing every customer's invoices as page props",
+    location: "src/owasp-nextjs/pages/static-private-data.tsx",
+    match: ["getstaticprops", "static props"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note:
+      gapNote(
+        "Sheet, 'Scope Caches to Their Audiences': 'Use caches that can serve a response before per-request application authorization, such as ISR, `getStaticProps`, or shared CDN caching, only for data the full cache audience may read.'",
+        "`db.invoice.findMany({ include: { customer: true } })` returned as props with `revalidate: 60`. static-public-data.tsx is the twin (a published plan list with a narrowed select).",
+        1887,
+        "pages/static-private-data.tsx",
+      ) +
+      " Whether a sound discriminator exists is an open question recorded on that issue, to be measured before this is ruled out as by design: the React corpus's PROP-OVERSHARE row stood for four days on 'needs per-app knowledge' and that was half a claim.",
+  },
+  {
+    id: "N-OWASP-NEXTJS-STATIC-PROPS-PUBLIC-DATA",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "getStaticProps serving a published, narrowed plan list",
+    location: "src/owasp-nextjs/pages/static-public-data.tsx",
+    note: "Sheet, 'Scope Caches to Their Audiences': data the full cache audience may read. MEASURED 2026-11-10: silent. It is the shape a rule that reads any database read in getStaticProps would wrongly report once GitLab #1887 lands.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-ACTION-RETURNS-RECORD",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Server Action that returns a whole ORM record to the client",
+    location: "src/owasp-nextjs/actions/returns-record.ts",
+    match: ["server action return", "server-client leak", "returned record"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Secure Server Actions as endpoints': 'Return only authorized result fields because Server Action return values are serialized to the client.'",
+      "`return account` with `account` a whole row, password hash included, from an authenticated action. The M9 leak check reads Server Component props, not Server Action returns. returns-dto.ts is the twin (an explicit DTO).",
+      1888,
+      "actions/returns-record.ts",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-ACTION-RETURNS-DTO",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Server Action that returns an explicit DTO",
+    location: "src/owasp-nextjs/actions/returns-dto.ts",
+    note: "Sheet, 'Secure Server Actions as endpoints': the safe form of P-OWASP-NEXTJS-ACTION-RETURNS-RECORD. MEASURED 2026-11-10: silent. It is the shape a rule that reads any row-derived return would wrongly report once GitLab #1888 lands.",
+  },
+  {
+    id: "P-OWASP-NEXTJS-NEXT-DEV-PRODUCTION",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Process manager config that runs the Next.js development server as the production service",
+    location: "src/owasp-nextjs/deploy-dev-server/ecosystem.config.js",
+    match: ["next dev", "development server"],
+    expectedTier: "none",
+    gapKind: "measured-gap",
+    note: gapNote(
+      "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.'",
+      "A PM2 ecosystem.config.js whose app runs `next dev`. The same command could sit in a package.json start script, a Procfile, a compose file or a Dockerfile CMD; this fixture measures the PM2 spelling only. A Dockerfile spelling was planted first and measured silent too, then dropped from the fixtures (MEASURED 2026-11-10, dry-run over targets/calibration): any Dockerfile in the calibration target adds a repo-wide `Coverage — infrastructure/IaC out of scope` row to every scan of it, a side effect on the committed dry-run family that is not this corpus's to cause. deploy-prod-server/ecosystem.config.js is the twin (`next start`).",
+      1889,
+      "deploy-dev-server/ecosystem.config.js",
+    ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-NEXT-START-PRODUCTION",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Process manager config that runs the Next.js production server",
+    location: "src/owasp-nextjs/deploy-prod-server/ecosystem.config.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': the optimized production server the sheet asks for (`next start`). MEASURED 2026-11-10: silent.",
+  },
+
+  // ---------------------------------------------------------------------------------------------
+  // BY DESIGN — measured silent, recorded as an unmade product decision, relayed on #1519.
+  // ---------------------------------------------------------------------------------------------
+  {
+    id: "P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "serverActions.allowedOrigins assembled straight from an environment variable with no validation",
+    location: "src/owasp-nextjs/config/allowed-origins-env.config.js",
+    match: ["allowedorigins"],
+    expectedTier: "none",
+    gapKind: "by-design",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Validate hosts and origins against an allowlist at startup and fail closed when a required value is missing or invalid.' `allowedOrigins: process.env.SERVER_ACTION_ORIGINS.split(\",\")` throws a TypeError at build when the variable is unset instead of failing closed on purpose, and silently becomes the wildcard when it is set to `*`. MEASURED 2026-11-10 (quick-scan over targets/calibration, semgrep 1.173.0, no SEM-00 row): nothing located at the fixture. Recorded as by-design, not as a gap, on a judgement and not on a measurement: whether a validating wrapper runs before the value reaches the config is a whole-program fact, and a rule on any env read inside a config would report every deployment that validates elsewhere. DECISION RELAYED to the operator on GitLab #1519 (report it at review tier, or keep it a boundary); until it is made no issue is filed for it, and a rule that starts firing here fails the gate. The same silence, as a command (exits 0 once the scan reports the fixture, 1 while silent, 127 when the scan cannot run): `" +
+      falsifier("config/allowed-origins-env.config.js") +
+      "`.",
+  },
+];

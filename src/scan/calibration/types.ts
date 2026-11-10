@@ -147,6 +147,12 @@ export interface CorpusEntry {
   // P-PATH-TRAVERSAL-THROW-SWALLOWED) were in the same unguarded state: three regression guards
   // that could not fail. Same shape as #1344 — "until now no gate could fail on it".
   mustCatch?: true;
+  // GitLab #1519. The checklist this row was planted from was WRITTEN BY THE OPERATOR, so a miss here is
+  // not independent evidence: the answer key the other OWASP corpora offer (a third-party checklist outside
+  // our control, so a miss is evidence rather than an oversight) does not hold for it. The row is still scored by every
+  // gate like any other, but `independentAnswerKeyRows` (registry.ts) excludes it, and any figure or claim
+  // of independent third-party coverage must be computed through that filter, never by id prefix or file.
+  operatorAuthored?: true;
   note: string;
 }
 

@@ -36,7 +36,7 @@ import { parityVerdict as parityVerdictOf, type ParityExemption, type ParityVerd
 
 export type { CorpusEntry, LiveTier } from "./calibration/types.js";
 export { AUDIT_MODULES, isLiveTier, LIVE_TIERS, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE } from "./calibration/constants.js";
-export { CORPUS, m1TaggedMechanicalCorpus, mechanicalCorpus } from "./calibration/registry.js";
+export { CORPUS, independentAnswerKeyRows, m1TaggedMechanicalCorpus, mechanicalCorpus } from "./calibration/registry.js";
 export { relevantFindings, selfMatchingKeys, type MatchKeyedRow, type SelfMatchingKeyRow } from "./calibration/matching.js";
 export { darkenEntry, fatalRecallMisses, scoreEntry, type CoverageMatrix, type MatrixRow } from "./calibration/scoring.js";
 export type { CadenceVenues, SubstituteGate } from "./calibration/cadence.js";
