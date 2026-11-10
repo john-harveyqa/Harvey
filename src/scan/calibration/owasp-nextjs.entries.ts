@@ -2,9 +2,9 @@
 // independent answer key, and every row carries `operatorAuthored: true` so that fact is mechanical and not
 // a comment: independentAnswerKeyRows (registry.ts) leaves these rows out, and validate-calibration prints
 // how many there are. The three sibling OWASP corpora (owasp-multitenant, owasp-nodejs, owasp-react) exist
-// because each is "a third-party checklist we did not write and cannot quietly edit to match our detectors,
-// which makes a miss here evidence rather than an oversight" (owasp-multitenant.entries.ts, "WHY THIS CORPUS
-// EXISTS"). That premise does not hold here, and this file says so up front instead of inheriting it.
+// because each is a third-party checklist outside our control, which makes a miss evidence rather than an
+// oversight (owasp-multitenant.entries.ts, "WHY THIS CORPUS EXISTS"). That premise does not hold here, and
+// this file says so up front instead of inheriting it.
 //
 // WHO WROTE THE SHEET. MEASURED 2026-11-10 with the GitHub commits API: OWASP/CheatSheetSeries commit
 // 057627b3df718979f972bf7491a772f422229a37 ("Add Next.js Security Cheat Sheet (#2348)", 2026-08-31) has
@@ -94,7 +94,7 @@
 //     harvey-csp-unsafe-inline; the development-gated twin written with push and join is silent.
 //   A THIRD SPELLING IS A FALSE POSITIVE AND HAS NO ROW. The Next.js CSP guide writes the development gate
 //     as a ternary inside the template literal. MEASURED 2026-11-10: harvey-csp-unsafe-inline reports it
-//     (the rule's regex reads the literal's text and cannot see the branch). A negative row for it would
+//     (the rule's regex reads the literal's text and does not see the branch). A negative row for it would
 //     have to expect a finding, which hides the defect, so none is committed; GitLab #1890 tracks the false
 //     positive, the way GitLab #1518 did for the React corpus's alias spelling.
 //
@@ -123,14 +123,14 @@
 // "an origin list assembled from an environment variable with no validation" a defect Harvey should report,
 // or a boundary? It was measured silent. (2) The hostname-only remotePatterns facet above. (3) What counts
 // as an answer key when the author is the operator: these rows are scored by the same gates as any other,
-// but the file's premise (a checklist we cannot edit) holds only for the three sibling corpora.
+// but the file's premise (a checklist outside our control) holds only for the three sibling corpora.
 
 import type { CorpusEntry } from "./types.js";
 
 const PROBE = "targets/calibration/src/owasp-nextjs";
 
 // The falsifier every gap row carries. Exits 0 once a scan of the fixture directory reports ANY finding
-// located at the fixture, 1 while it stays silent, 127 when the scan cannot run (no jq, no scan output).
+// located at the fixture, 1 while it stays silent, 127 when the scan does not run (no jq, no scan output).
 function falsifier(fixture: string): string {
   return (
     "command -v jq >/dev/null || exit 127; T=$(mktemp -d) || exit 127; " +
@@ -182,8 +182,7 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     kind: "negative",
     cls: "Draft Mode handler that checks the secret, looks the slug up, and redirects to a fixed-prefix path",
     location: "src/owasp-nextjs/app/api/draft-safe/route.ts",
-    reviewTierHits: ["src.scan.rules.semgrep.harvey-missing-server-only", "Static secret verified with no rotation-pair acceptance window"],
-    note: "Sheet, 'Protect Draft Mode as a privileged state change': the Draft Mode guide's own recipe, the secret compared first, the slug validated against the content source, and the redirect built from the stored record. The redirect is `/posts/${post.slug}`, a fixed leading path segment, which harvey-open-redirect's sanitizer clears (GitLab #1588); written as `redirect(post.path)` it drew the same finding as the positive, MEASURED 2026-11-10, because the rule follows taint through the lookup and cannot read that the returned path is trusted. The two review-tier hits listed are accepted noise from reading `process.env.DRAFT_SECRET` (a Low server-only finding and the rotation-pair note), the same two N-ISR-REVALIDATE-SECRET records; neither is about the redirect.",
+    note: "Sheet, 'Protect Draft Mode as a privileged state change': the Draft Mode guide's own recipe, the secret checked first, the slug validated against the content source, and the redirect built from the stored record. The redirect is `/posts/${post.slug}`, a fixed leading path segment, which harvey-open-redirect's sanitizer clears (GitLab #1588); written as `redirect(post.path)` it drew the same finding as the positive, MEASURED 2026-11-10, because the rule follows taint through the lookup and does not read that the returned path is trusted. The secret check goes through an imported helper on purpose: comparing `process.env.DRAFT_SECRET` inline drew a Low server-only note and the rotation-pair note (the two N-ISR-REVALIDATE-SECRET records), and the rotation-pair finding made fix-verify's producer replay report that row's class as moved to this file (src/cli/fix-verify-producers-cli.test.ts, MEASURED 2026-11-10). MEASURED 2026-11-10: silent.",
   },
   {
     id: "P-OWASP-NEXTJS-CSP-UNSAFE-EVAL",
@@ -342,8 +341,7 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     kind: "negative",
     cls: "Route Handler that checks a shared secret and an application-owned path pattern before revalidating",
     location: "src/owasp-nextjs/app/api/revalidate-guarded/route.ts",
-    reviewTierHits: ["src.scan.rules.semgrep.harvey-missing-server-only", "Static secret verified with no rotation-pair acceptance window"],
-    note: "Sheet, 'Scope Caches to Their Audiences': the guarded form of P-OWASP-NEXTJS-REVALIDATE-ROUTE-OPEN. MEASURED 2026-11-10: the only findings are the two accepted review-tier ones, a Low server-only note and the rotation-pair note, both from reading `process.env.REVALIDATE_SECRET` (the same two N-ISR-REVALIDATE-SECRET records); neither is about revalidation.",
+    note: "Sheet, 'Scope Caches to Their Audiences': the guarded form of P-OWASP-NEXTJS-REVALIDATE-ROUTE-OPEN. The secret check goes through an imported helper for the reason given on N-OWASP-NEXTJS-DRAFT-SAFE (an inline `process.env` comparison drew the rotation-pair finding that fix-verify's producer replay reads as a moved class). MEASURED 2026-11-10: silent.",
   },
   {
     id: "P-OWASP-NEXTJS-REVALIDATE-ACTION-OPEN",

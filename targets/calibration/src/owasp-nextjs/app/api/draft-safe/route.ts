@@ -3,11 +3,11 @@
 // the redirect goes to a fixed-prefix path built from the stored slug, never to the query parameter itself.
 import { draftMode } from "next/headers";
 import { redirect } from "next/navigation";
-import { getPostBySlug } from "../../../lib/cms";
+import { getPostBySlug, isValidDraftToken } from "../../../lib/cms";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
-  if (searchParams.get("secret") !== process.env.DRAFT_SECRET) {
+  if (!isValidDraftToken(searchParams.get("secret"))) {
     return new Response("Invalid token", { status: 401 });
   }
   const post = await getPostBySlug(searchParams.get("slug") ?? "");
