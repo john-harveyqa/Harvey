@@ -1021,6 +1021,38 @@ rules:
     patterns:
       - pattern: "{ ..., allowedOrigins: [..., \"*\", ...], ... }"
 
+  # GitLab #1893 (operator ruling 2026-11-10): a Server Actions origin allow-list whose members come
+  # straight from the environment is REPORTED at review tier. Silent for a literal list, and for a list
+  # that goes through any call other than split/map (a validating wrapper such as parseOrigins(process.env.X)
+  # is a different expression shape and does not match). Heuristic by construction: a value assigned to a
+  # variable first, then passed, is not followed, and a validator applied inside .map(...) is not read.
+  - id: harvey-serveractions-origin-env
+    languages: [javascript, typescript]
+    severity: WARNING
+    metadata:
+      cwe: ["CWE-346: Origin Validation Error"]
+      owasp: ["A07:2021 - Identification and Authentication Failures"]
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+    message: >
+      experimental.serverActions.allowedOrigins is built from an environment variable with no
+      validation: allow-list members come from the environment and are not validated. An unset
+      variable fails at build instead of failing closed, and a value of '*' silently becomes the
+      wildcard. Validate each origin against an expected shape before it reaches the config.
+      SCOPE OF THIS CHECK: it reads the value written directly as allowedOrigins. A value assigned to a
+      variable first and then passed, or validated inside a map callback, is not followed, so a list that
+      is validated elsewhere in the program is not seen as validated; confirm how the list is built.
+    patterns:
+      - pattern-either:
+          - pattern: "{ ..., allowedOrigins: process.env.$X, ... }"
+          - pattern: "{ ..., allowedOrigins: process.env.$X.split(...), ... }"
+          - pattern: "{ ..., allowedOrigins: process.env.$X?.split(...), ... }"
+          - pattern: "{ ..., allowedOrigins: process.env[$K], ... }"
+          - pattern: "{ ..., allowedOrigins: process.env[$K].split(...), ... }"
+          - pattern: "{ ..., allowedOrigins: process.env.$X.split(...).map(...), ... }"
+          - pattern: "{ ..., allowedOrigins: [..., process.env.$X, ...], ... }"
+
   # A Supabase Storage signed URL minted with an excessive numeric TTL (here: > 7 days). Signed URLs
   # are meant to be short-lived; a multi-month/year expiry is effectively a permanent public link
   # that survives any later access revocation. metavariable-comparison fires only on a literal

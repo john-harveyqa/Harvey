@@ -318,12 +318,13 @@ if (matrix.noRuleTotal) {
       ` A rule firing on one is a GATE FAIL`,
   );
 }
-// GitLab #1519: a row planted from a checklist the operator wrote is scored above like any other, but it is not
-// an independent answer key. Said here, beside the counts, so no reader takes them for third-party coverage.
-const operatorAuthoredRows = CORPUS.length - independentAnswerKeyRows(CORPUS).length;
-if (operatorAuthoredRows > 0) {
+// GitLab #1519, #1893: rows planted from a checklist the operator drafted (reviewed and merged by OWASP
+// maintainers) count as independent by operator ruling 2026-11-10, with the authorship disclosed here.
+const operatorDraftedRows = CORPUS.filter((e) => e.operatorAuthored === true).length;
+if (operatorDraftedRows > 0) {
+  const independentDrafted = independentAnswerKeyRows(CORPUS).filter((e) => e.operatorAuthored === true).length;
   console.log(
-    `Operator-authored answer-key rows: ${operatorAuthoredRows} of ${CORPUS.length} (scored above, EXCLUDED from any independent third-party coverage claim; independentAnswerKeyRows, GitLab #1519).`,
+    `Independent answer-key rows with operator authorship disclosed: ${independentDrafted} of ${operatorDraftedRows} operator-drafted rows count as independent, of ${CORPUS.length} (OWASP-reviewed and merged sheet; independentAnswerKeyRows, GitLab #1893).`,
   );
 }
 // #1628: this used to read "Review-tier recall gaps (non-fatal, tracked)". There is no such
