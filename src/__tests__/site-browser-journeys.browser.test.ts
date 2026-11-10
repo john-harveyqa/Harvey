@@ -130,7 +130,7 @@ async function healthy(route: Route) {
 describe("shipping browser form journeys", () => {
   it.each([
     { path: "/", input: "email", button: "Run the free scan", success: "Request received.", payload: { email: "lead@example.invalid", repo: "https://repo.example.invalid/owned", context: "owned fixture" } },
-    { path: "/sample-report", input: "pdf-email", button: "Email me the PDF", success: "Sent — check your inbox for the PDF.", payload: { kind: "sample-report-pdf", email: "lead@example.invalid" } },
+    { path: "/sample-report", input: "pdf-email", button: "Email me the PDF", success: "Request accepted. Look for the PDF in your inbox in the next few minutes, and check spam. If it does not arrive, email info@harvey-qa.com.", payload: { kind: "sample-report-pdf", email: "lead@example.invalid" } },
   ])("submits $path exact payload, rejects invalid input and retries failures", async testCase => {
     let pending: Route | undefined;
     const { context, page, seen } = await pageWithTransport(async route => { pending = route; });
@@ -315,7 +315,11 @@ describe("shipping PDF requester delivery", () => {
     expect(mail[0]!.body.attachments).toHaveLength(1);
     expect(mail[0]!.body.attachments![0]!.filename).toBe("harvey-sample-report.pdf");
     expect(Buffer.from(mail[0]!.body.attachments![0]!.content, "base64").equals(site.pdf)).toBe(true);
-    if (response.ok) expect(await response.json()).toEqual({ ok: true });
+    if (response.ok) expect(await response.json()).toEqual({ ok: true, requestId: expect.stringMatching(/^[0-9a-f-]{13}$/) });
+    // GitLab #410: the request is transactional. No promotion in the email, no reply-to on the record.
+    expect(String(mail[0]!.body.html)).toContain("synthetic example");
+    expect(String(mail[0]!.body.html)).not.toMatch(/free scan|#scan/i);
+    if (mail[1]) expect(mail[1].body.reply_to).toBeUndefined();
   });
 
   it("shows real requester failure then succeeds on retry through the browser, API and attachment transport", async () => {
@@ -326,11 +330,13 @@ describe("shipping PDF requester delivery", () => {
       await page.locator("#pdf-email").fill("journey@example.invalid");
       await page.getByRole("button", { name: "Email me the PDF" }).click();
       await page.locator(".form-err").waitFor();
-      expect(await page.getByText("Sent — check your inbox for the PDF.", { exact: true }).count()).toBe(0);
+      // The real route answers with its request reference, which the page quotes back.
+      const accepted = /^Request accepted\. .* email info@harvey-qa\.com and quote reference [0-9a-f-]{13}\.$/;
+      expect(await page.getByText(accepted).count()).toBe(0);
       expect(site.mail()).toHaveLength(1);
       site.setMailMode({ operator: 502 });
       await page.getByRole("button", { name: "Email me the PDF" }).click();
-      await page.getByText("Sent — check your inbox for the PDF.", { exact: true }).waitFor();
+      await page.getByText(accepted).waitFor();
       const mail = site.mail();
       expect(mail).toHaveLength(2);
       expect(mail[0]!.body.to).toEqual(["journey@example.invalid"]);
